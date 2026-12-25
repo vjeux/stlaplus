@@ -262,7 +262,7 @@ namespace stla
 @derive(Copy, Eq) pub struct trans { pub r: u32 }
 pub const trans.null: trans = trans { r: 0 }
 @inline(always) pub fn trans.nn(this: trans, site: u64) -> trans fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn trans.keep(this: trans, at: u32, vm: VM) -> trans { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn trans.keep(this: trans, sf: u32, k: u64, vm: VM) -> trans { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn trans.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_trans || (k >= CLASS_COUNT && vm.isUser(k, C_trans)) }
 @inline(always) pub fn trans.cast(o: u32, vm: VM) -> trans fails { Ex } { if o != 0 && !trans.is(o, vm) { fail badCast(o, C_trans, vm) }; trans { r: o } }
 pub const trans.STATUS_OK: i32 = 1
@@ -305,7 +305,6 @@ pub fn trans.new(vm: VM, mut th: Th) -> trans needs { Os } fails { Ex } {
 /// null.
 @overflow(wrap)
 pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     // Get and print version number.                                      *
     // String lastModified =
     // "last modified on Wed 11 March 2009 at 14:52:58 PST by lamport";
@@ -323,30 +322,35 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
     // Get and process arguments.
     let status: i32 = trans.parseAndProcessArguments(args, vm, mut th)?
     if status != trans.STATUS_OK {
-        return leave(trans.exitWithStatus(status, vm, mut th)?, sf, mut th)
+        return trans.exitWithStatus(status, vm, mut th)?
     }
     // Read the input file, and set the Vector inputVec equal to its      *
     // contents, where inputVec[i] is the string containing the contents  *
     // of line i+1 of the input file.                                     *
-    let inputVec: List_java = List_java.null.keep(sf, vm)
+    let inputVec: List_java = List_java.null
+    let base1: u32 = th.sp
     try {
-        inputVec = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        inputVec = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
         // (PcalParams.fromPcalFile ? ".pcal" :
         // )
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 7
-        vm.drop(sf + 1, sf + 7)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if FileToStringVectorException.is(xx2.r, vm) {
-            let e: FileToStringVectorException = FileToStringVectorException { r: xx2.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if FileToStringVectorException.is(xx1.r, vm) {
+            let e: FileToStringVectorException = FileToStringVectorException { r: xx1.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 1, vm), vm, mut th)?
             return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     // outputVec is an alias for inputVec if the input is a .tla file,    *
     // which was not always the case in the aborted version 1.31.         *
     // Vector outputVec = PcalParams.fromPcalFile ? new Vector() : inputVec;
-    let outputVec: List_java = trans.performTranslation_List_java(inputVec, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(3, 6, vm)?
+    let outputVec: List_java = trans.performTranslation_List_java(inputVec.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     if outputVec.r == 0 {
         return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
     }
@@ -358,21 +362,24 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
     if renameToOld {
         let file: File = File.null
         try {
-            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), S_old, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 2, vm)
+            th.more(sf, 3, 5, vm)
+            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 2, vm), S_old, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).keep(sf, 1, vm)
             if File.exists_v(file.nn(0x73b5afe)?, vm, mut th)? {
                 let _ = File.delete_v(file.nn(0xc91565c)?, vm, mut th)?
             }
-            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 2, vm)
-            let _ = { let t1: File = file; let t2: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 3, vm), S_old, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).keep(sf + 5, vm); File.renameTo_v(t1.nn(0xa25187b)?, t2, vm, mut th)? }
-        } catch { ee3 => {
-            th.sp = sf + 7
-            vm.drop(sf + 3, sf + 7)
-            let xx4: Throwable = caught(ee3, sf + 3, vm, mut th)
-            if Exception.is(xx4.r, vm) {
-                let e: Exception = Exception { r: xx4.r }
-                PcalDebug.reportError_Str(cat6(S_Could_not_rename_input_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 5, vm), TLAConstants_Files.TLA_EXTENSION, S_to__9ad0, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_old, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+            file = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 2, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).keep(sf, 1, vm)
+            let _ = { let t1: File = file; let t2: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 2, vm), S_old, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).keep(sf, 4, vm); File.renameTo_v(t1.nn(0xa25187b)?, t2, vm, mut th)? }
+            th.sp = sf + 3
+        } catch { ee2 => {
+            th.sp = sf + 3
+            vm.drop(sf + 2, sf + 3)
+            let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+            if Exception.is(xx2.r, vm) {
+                let e: Exception = Exception { r: xx2.r }
+                th.more(sf, 3, 6, vm)
+                PcalDebug.reportError_Str(cat6(S_Could_not_rename_input_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 4, vm), TLAConstants_Files.TLA_EXTENSION, S_to__9ad0, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), S_old, vm, mut th)?.keep(sf, 5, vm), vm, mut th)?
                 return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
-            } else { fail ee3 }
+            } else { fail ee2 }
         } }
     }
     // }
@@ -402,51 +409,61 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
     // }
     // Write the output file.                                             *
     try {
-        trans.WriteStringVectorToFile(outputVec, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-    } catch { ee5 => {
-        th.sp = sf + 7
-        vm.drop(sf + 2, sf + 7)
-        let xx6: Throwable = caught(ee5, sf + 2, vm, mut th)
-        if StringVectorToFileException.is(xx6.r, vm) {
-            let e: StringVectorToFileException = StringVectorToFileException { r: xx6.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 3, vm), vm, mut th)?
+        trans.WriteStringVectorToFile(outputVec, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.drop(sf + 1, sf + 3)
+        let xx3: Throwable = caught(ee3, sf + 1, vm, mut th)
+        if StringVectorToFileException.is(xx3.r, vm) {
+            let e: StringVectorToFileException = StringVectorToFileException { r: xx3.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 2, vm), vm, mut th)?
             return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
-        } else { fail ee5 }
+        } else { fail ee3 }
     } }
-    PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, S_written, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+    PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), TLAConstants_Files.TLA_EXTENSION, S_written, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
     // Write the cfg file, unless the -nocfg option is used.              *
-    let cfgFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).keep(sf + 2, vm)
-    let cfg: List_java = List_java.null.keep(sf + 3, vm)
+    let cfgFile: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).keep(sf, 1, vm)
+    let cfg: List_java = List_java.null
     let writeCfg: bool = !PcalParams.Nocfg_(PcalParams.on(vm, mut th)?)
     if writeCfg && File.exists_v(cfgFile.nn(0x8a1451b)?, vm, mut th)? {
         if File.canRead_v(cfgFile.nn(0x8b4d95b)?, vm, mut th)? {
             try {
-                cfg = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 3, vm)
-            } catch { ee7 => {
-                th.sp = sf + 7
-                vm.drop(sf + 4, sf + 7)
-                let xx8: Throwable = caught(ee7, sf + 4, vm, mut th)
-                if FileToStringVectorException.is(xx8.r, vm) {
-                    let e: FileToStringVectorException = FileToStringVectorException { r: xx8.r }
-                    PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+                th.more(sf, 3, 5, vm)
+                cfg = trans.fileToStringVector(cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 2, vm)
+                th.sp = sf + 3
+            } catch { ee4 => {
+                th.sp = sf + 3
+                th.more(sf, 3, 4, vm)
+                let xx4: Throwable = caught(ee4, sf + 3, vm, mut th)
+                if FileToStringVectorException.is(xx4.r, vm) {
+                    let e: FileToStringVectorException = FileToStringVectorException { r: xx4.r }
+                    th.more(sf, 4, 5, vm)
+                    PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 4, vm), vm, mut th)?
                     return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
-                } else { fail ee7 }
+                } else { fail ee4 }
+                th.sp = sf + 3
             } }
         } else {
             // cfg file is read-only.                                     *
             writeCfg = false
-            PcalDebug.reportInfo(cat3(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_cfg_is_read_only_new_version_not_writt, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+            th.more(sf, 3, 5, vm)
+            PcalDebug.reportInfo(cat3(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), S_cfg_is_read_only_new_version_not_writt, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+            th.sp = sf + 3
         }
     } else {
-        cfg = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 3, vm)
-        let _ = { let t3: List_java = cfg; let t4: Object = Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }.keep(sf + 4, vm); List_java.add_Object_v(t3.nn(0xd2b73a8)?, t4, vm, mut th)? }
+        cfg = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 2, vm)
+        th.more(sf, 3, 4, vm)
+        let _ = { let t3: List_java = cfg; let t4: Object = Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }.keep(sf, 3, vm); List_java.add_Object_v(t3.nn(0xd2b73a8)?, t4, vm, mut th)? }
+        th.sp = sf + 3
     }
     // Delete previously written part of cfg file.                        *
     if writeCfg {
         let j: i32 = 0
         let done: bool = false
+        th.more(sf, 3, 5, vm)
         while (!done && (Collection.size_v(Collection { r: cfg.r }.nn(0xd14ffe8)?, vm, mut th)? > j)) {
-            if (({ let t5: Str = Str.cast(List_java.get_v(cfg.nn(0x88d8e6c)?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm); let t6: Str = PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?); Str.indexOf_Str(t5.nn(0xfb48199)?, t6, vm)? }) == (-1)) {
+            th.poll(vm)
+            if (({ let t5: Str = Str.cast(List_java.get_v(cfg.nn(0x88d8e6c)?, j, vm, mut th)?.r, vm)?.keep(sf, 3, vm); let t6: Str = PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?); Str.indexOf_Str(t5.nn(0xfb48199)?, t6, vm)? }) == (-1)) {
                 j = j + 1
             } else {
                 done = true
@@ -455,6 +472,7 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
         if done {
             // Delete all lines before the delimiting comment string.     *
             while j > 0 {
+                th.poll(vm)
                 let _ = List_java.remove_int_v(cfg.nn(0x01b3ff8)?, 0, vm, mut th)?
                 j = j - 1
             }
@@ -463,7 +481,7 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
             // not found in the cfg file, so presumably the user created  *
             // the cfg file before running the translator on the input    *
             // file.  We insert the delimiter.                            *
-            { let t7: List_java = cfg; let t8: Object = Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }.keep(sf + 4, vm); List_java.add_int_Object_v(t7.nn(0x4c7221f)?, 0, t8, vm, mut th)? }
+            { let t7: List_java = cfg; let t8: Object = Object { r: PcalParams.CfgFileDelimiter_(PcalParams.on(vm, mut th)?).r }.keep(sf, 3, vm); List_java.add_int_Object_v(t7.nn(0x4c7221f)?, 0, t8, vm, mut th)? }
         }
         // If defaultInitValue is used, add a CONSTANT statement setting   *
         // it to a model value of the same name.                           *
@@ -478,8 +496,9 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
         // Insert the SPECIFICATION line if there isn't already one.       *
         let hasSpec: bool = false
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: cfg.r }.nn(0xdc4e954)?, vm, mut th)?.keep(sf + 4, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: cfg.r }.nn(0xdc4e954)?, vm, mut th)?.keep(sf, 3, vm)
             while Iterator.hasNext_v(i_.nn(0xda039ea)?, vm, mut th)? {
+                th.poll(vm)
                 let thisLine: Str = Str.cast(Iterator.next_v(i_.nn(0xc37a442)?, vm, mut th)?.r, vm)?
                 {
                     if (Str.indexOf_Str(thisLine.nn(0x38f24f3)?, TLAConstants_KeyWords.SPECIFICATION, vm)? != (-1)) && ((Str.indexOf_Str(thisLine.nn(0x38f24f3)?, S__9721, vm)? == (-1)) || (Str.indexOf_Str(thisLine.nn(0x38f24f3)?, S__9721, vm)? > Str.indexOf_Str(thisLine.nn(0x38f24f3)?, TLAConstants_KeyWords.SPECIFICATION, vm)?)) {
@@ -490,23 +509,24 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
             }
         }
         if hasSpec {
-            PcalDebug.reportInfo(cat5(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), S_cfg_already_contains, TLAConstants_KeyWords.SPECIFICATION, S_statement_so_new_one_not_written, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+            PcalDebug.reportInfo(cat5(S_File, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), S_cfg_already_contains, TLAConstants_KeyWords.SPECIFICATION, S_statement_so_new_one_not_written, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
         } else {
             List_java.add_int_Object_v(cfg.nn(0x4c7221f)?, 0, Object { r: S_SPECIFICATION_Spec.r }, vm, mut th)?
         }
         try {
-            trans.WriteStringVectorToFile(cfg, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
-        } catch { ee9 => {
-            th.sp = sf + 7
-            vm.drop(sf + 4, sf + 7)
-            let xx10: Throwable = caught(ee9, sf + 4, vm, mut th)
-            if StringVectorToFileException.is(xx10.r, vm) {
-                let e: StringVectorToFileException = StringVectorToFileException { r: xx10.r }
-                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+            trans.WriteStringVectorToFile(cfg, cat2(PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+        } catch { ee5 => {
+            th.sp = sf + 5
+            vm.drop(sf + 3, sf + 5)
+            let xx5: Throwable = caught(ee5, sf + 3, vm, mut th)
+            if StringVectorToFileException.is(xx5.r, vm) {
+                let e: StringVectorToFileException = StringVectorToFileException { r: xx5.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 4, vm), vm, mut th)?
                 return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITH_ERRORS, vm, mut th)?, sf, mut th)
-            } else { fail ee9 }
+            } else { fail ee5 }
         } }
-        PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf + 4, vm), TLAConstants_Files.CONFIG_EXTENSION, S_written, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+        PcalDebug.reportInfo(cat4(S_New_file, PcalParams.TLAInputFile_(PcalParams.on(vm, mut th)?).keep(sf, 3, vm), TLAConstants_Files.CONFIG_EXTENSION, S_written, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+        th.sp = sf + 3
     }
     return leave(trans.exitWithStatus(trans.STATUS_EXIT_WITHOUT_ERROR, vm, mut th)?, sf, mut th)
 }
@@ -516,16 +536,16 @@ pub fn trans.runMe(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex
 // For some reason this method used to both mutate the argument, and then also returns that argument... ?
 //        Now we copy the argument, mutate the copy, and return that.
 pub fn trans.performTranslation_List_java(specificationText: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(trans.performTranslation_List_java_ValidationCallBack(specificationText, ValidationCallBack { r: ValidationCallBack_Noop.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(trans.performTranslation_List_java_ValidationCallBack(specificationText, ValidationCallBack { r: ValidationCallBack_Noop.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: List_java, cb: ValidationCallBack, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(17, vm)?
     // Create the new TLAtoPCalMapping object, call it mapping
     // here and set PcalParams.tlaPcalMapping to point to it.
-    let mapping: TLAtoPCalMapping = TLAtoPCalMapping.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(10, 17, vm)?
+    let mapping: TLAtoPCalMapping = TLAtoPCalMapping.new(vm, mut th)?.keep(sf, 0, vm)
     PcalParams.tlaPcalMapping_set(mapping, PcalParams.on(vm, mut th)?)
     // Set untabInputVec to be the vector of strings obtained from        *
     // inputVec by replacing tabs with spaces.                            *
@@ -542,7 +562,7 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     // input, the parts of the output file that are not produced by the   *
     // translator are copied from inputVec, so any tabs the user wants    *
     // are kept.                                                          *
-    let untabInputVec: Vector_java = trans.removeTabs(specificationText, vm, mut th)?.keep(sf + 1, vm)
+    let untabInputVec: Vector_java = trans.removeTabs(specificationText, vm, mut th)?.keep(sf, 1, vm)
     //  Look through the file for PlusCal options.  They are put anywhere
     //  in the file (either before or after the module or in a comment)
     //  with the following sequence
@@ -551,17 +571,18 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     //
     //  where <options> has the same format as options on the command
     //  line.
-    let searchLoc: IntPair = IntPair.new(0, 0, vm, mut th)?.keep(sf + 2, vm)
+    let searchLoc: IntPair = IntPair.new(0, 0, vm, mut th)?.keep(sf, 2, vm)
     let notDone: bool = true
     while notDone {
+        th.poll(vm)
         try {
             ParseAlgorithm.FindToken(S_PlusCal, untabInputVec, searchLoc, S__0000, ParseAlgorithm.on(vm, mut th)?, mut th)?
             let line: Str = ParseAlgorithm.GotoNextNonSpace(untabInputVec, searchLoc, ParseAlgorithm.on(vm, mut th)?, mut th)?
-            let restOfLine: Str = { let t1: Str = line.keep(sf + 3, vm); let t2: i32 = searchLoc.nn(0x4d894b9)?.two_(vm); Str.substring_int(t1.nn(0x484d087)?, t2, vm, mut th)? }
+            let restOfLine: Str = { let t1: Str = line.keep(sf, 3, vm); let t2: i32 = searchLoc.nn(0x4d894b9)?.two_(vm); Str.substring_int(t1.nn(0x484d087)?, t2, vm, mut th)? }
             if Str.startsWith_Str(restOfLine.nn(0xd08fa8d)?, S_options, vm)? {
                 // The first string after "PlusCal" not starting with a
                 // space character is "options"
-                if ParseAlgorithm.NextNonIdChar(restOfLine.keep(sf + 3, vm), 0, ParseAlgorithm.on(vm, mut th)?, mut th)? == 7 {
+                if ParseAlgorithm.NextNonIdChar(restOfLine.keep(sf, 3, vm), 0, ParseAlgorithm.on(vm, mut th)?, mut th)? == 7 {
                     // The "options" should begin an options line
                     PcalParams.optionsInFile_set(true, PcalParams.on(vm, mut th)?)
                     let _ = ParseAlgorithm.ProcessOptions(untabInputVec, searchLoc, ParseAlgorithm.on(vm, mut th)?, mut th)?
@@ -569,11 +590,11 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
                 }
             }
         } catch { ee1 => {
-            th.sp = sf + 17
-            vm.drop(sf + 3, sf + 17)
-            let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
-            if ParseAlgorithmException.is(xx2.r, vm) {
-                let e: ParseAlgorithmException = ParseAlgorithmException { r: xx2.r }
+            th.sp = sf + 10
+            vm.drop(sf + 3, sf + 10)
+            let xx1: Throwable = caught(ee1, sf + 3, vm, mut th)
+            if ParseAlgorithmException.is(xx1.r, vm) {
+                let e: ParseAlgorithmException = ParseAlgorithmException { r: xx1.r }
                 // The token "PlusCal" not found.
                 notDone = false
             } else { fail ee1 }
@@ -614,7 +635,7 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     // from untabInputVec, because we will then detect if the begin     *
     // and end translation lines contain part of the algorithm within   *
     // them.                                                            *
-    let output: ArrayList = ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: specificationText.r }, vm, mut th)? }).keep(sf + 3, vm)
+    let output: ArrayList = ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: specificationText.r }, vm, mut th)? }).keep(sf, 3, vm)
     translationLine = trans.findTokenPair(untabInputVec, 0, PcalParams.BeginXlation1, PcalParams.BeginXlation2, vm, mut th)?
     let endTranslationLine: i32 = -1
     if translationLine != (-1) {
@@ -625,6 +646,7 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
         }
         let etl: i32 = endTranslationLine - 1
         while translationLine < etl {
+            th.poll(vm)
             let _ = ArrayList.remove_int_v(output.nn(0xe3ff8e4)?, etl, vm, mut th)?
             let _ = Vector_java.remove_int_v(untabInputVec.nn(0x8a514f6)?, etl, vm, mut th)?
             etl = etl - 1
@@ -677,7 +699,8 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
         let ecCol: i32 = algCol
         let notFound: bool = true
         while notFound && (ecLine < Vector_java.size_v(untabInputVec.nn(0xff5b0d7)?, vm, mut th)?) {
-            let line: CharArr = Str.toCharArray(Str.cast(Vector_java.elementAt_v(untabInputVec.nn(0x2feb565)?, ecLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm).nn(0xeaa4e25)?, vm, mut th)?
+            th.poll(vm)
+            let line: CharArr = Str.toCharArray(Str.cast(Vector_java.elementAt_v(untabInputVec.nn(0x2feb565)?, ecLine, vm, mut th)?.r, vm)?.keep(sf, 4, vm).nn(0xeaa4e25)?, vm, mut th)?
             // check current line
             while notFound && (ecCol < (line.len(0xba6a8db, vm)? - 1)) {
                 let ch: u16 = line.at(ecCol, 0x08cc638, vm)?
@@ -737,12 +760,12 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
             return leave(List_java.null, sf, mut th)
         }
         // Report an error  if there's something else on the line that doesn't begin with "\*".  This is probably
-        let endStuff: Str = Str.trim(Str.substring_int(Str.cast(Vector_java.elementAt_v(untabInputVec.nn(0x2feb565)?, ecLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm).nn(0xc9039a6)?, ecCol, vm, mut th)?.keep(sf + 5, vm).nn(0x40d6a46)?, vm, mut th)?.keep(sf + 4, vm)
+        let endStuff: Str = Str.trim(Str.substring_int(Str.cast(Vector_java.elementAt_v(untabInputVec.nn(0x2feb565)?, ecLine, vm, mut th)?.r, vm)?.keep(sf, 4, vm).nn(0xc9039a6)?, ecCol, vm, mut th)?.keep(sf, 5, vm).nn(0x40d6a46)?, vm, mut th)?.keep(sf, 4, vm)
         if (!Str.equals(endStuff.nn(0x4147b3f)?, Object { r: S__0000.r }, vm, mut th)? && !Str.startsWith_Str(endStuff.nn(0xb2c7fa7)?, S__9721, vm)?) {
             PcalDebug.reportError_Str(S_Text_on_same_line_following_that_ends_t, vm, mut th)?
             return leave(List_java.null, sf, mut th)
         }
-        { let t3: ArrayList = output; let t4: i32 = ecLine + 1; let t5: Object = Object { r: cat2(S_BEGIN_TRANSLATION__ea7e, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: S_ffffffff.r }.r, Object { r: S_ffffffff.r }.r], C_Object, vm, mut th)?.keep(sf + 5, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.r }.keep(sf + 7, vm); ArrayList.add_int_Object_v(t3.nn(0x45f437f)?, t4, t5, vm, mut th)? }
+        { let t3: ArrayList = output; let t4: i32 = ecLine + 1; let t5: Object = Object { r: cat2(S_BEGIN_TRANSLATION__ea7e, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: S_ffffffff.r }.r, Object { r: S_ffffffff.r }.r], C_Object, vm, mut th)?.keep(sf, 5, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 6, vm), vm, mut th)?.r }.keep(sf, 7, vm); ArrayList.add_int_Object_v(t3.nn(0x45f437f)?, t4, t5, vm, mut th)? }
         Vector_java.insertElementAt_v(untabInputVec.nn(0x293fc7f)?, Object { r: trans.PCAL_TRANSLATION_COMMENT_LINE_PREFIX.r }, ecLine + 1, vm, mut th)?
         ArrayList.add_int_Object_v(output.nn(0x45f437f)?, ecLine + 2, Object { r: S_END_TRANSLATION__48f1.r }, vm, mut th)?
         Vector_java.insertElementAt_v(untabInputVec.nn(0x293fc7f)?, Object { r: trans.TLA_TRANSLATION_COMMENT_LINE_PREFIX.r }, ecLine + 2, vm, mut th)?
@@ -753,10 +776,10 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
         // Check if the existing TLA+ translation has been modified by the user and
         // raise a warning (via cb) if translation should be cancelled to not
         // lose/overwrite the user changes.
-        let m: Matcher = ({ let t6: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t7: CharSequence = CharSequence.cast(ArrayList.get_v(output.nn(0xe710d8e)?, translationLine, vm, mut th)?.r, vm)?.keep(sf + 4, vm); Pattern.matcher(t6.nn(0xefadf16)?, t7, vm, mut th)? }).keep(sf + 4, vm)
+        let m: Matcher = ({ let t6: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t7: CharSequence = CharSequence.cast(ArrayList.get_v(output.nn(0xe710d8e)?, translationLine, vm, mut th)?.r, vm)?.keep(sf, 4, vm); Pattern.matcher(t6.nn(0xefadf16)?, t7, vm, mut th)? }).keep(sf, 4, vm)
         if Matcher.find(m.nn(0x76991ee)?, vm, mut th)? && (Matcher.group_Str(m.nn(0x3257bd5)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.r != 0) {
-            let checksumTLATranslation: Str = Validator_pcal.checksum_Vector_java(Vector_java.new_Collection(Collection { r: List_java.subList_v(specificationText.nn(0xd13a7e2)?, translationLine + 1, endTranslationLine, vm, mut th)?.r }.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 5, vm)
-            if (!Str.equals(Matcher.group_Str(m.nn(0x3257bd5)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.keep(sf + 6, vm).nn(0x1c15916)?, Object { r: checksumTLATranslation.r }, vm, mut th)? && ValidationCallBack.shouldCancel_v(cb.nn(0x4c05156)?, vm, mut th)?) {
+            let checksumTLATranslation: Str = Validator_pcal.checksum_Vector_java(Vector_java.new_Collection(Collection { r: List_java.subList_v(specificationText.nn(0xd13a7e2)?, translationLine + 1, endTranslationLine, vm, mut th)?.r }.keep(sf, 5, vm), vm, mut th)?.keep(sf, 6, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf, 5, vm)
+            if (!Str.equals(Matcher.group_Str(m.nn(0x3257bd5)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.keep(sf, 6, vm).nn(0x1c15916)?, Object { r: checksumTLATranslation.r }, vm, mut th)? && ValidationCallBack.shouldCancel_v(cb.nn(0x4c05156)?, vm, mut th)?) {
                 return leave(List_java.null, sf, mut th)
             }
         }
@@ -771,17 +794,17 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     // in the same positions for error reporting.                         *
     try {
         ParseAlgorithm.uncomment(untabInputVec, algLine, algCol, ParseAlgorithm.on(vm, mut th)?, mut th)?
-    } catch { ee3 => {
-        th.sp = sf + 17
-        vm.drop(sf + 4, sf + 17)
-        let xx4: Throwable = caught(ee3, sf + 4, vm, mut th)
-        if ParseAlgorithmException.is(xx4.r, vm) {
-            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx4.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 5, vm), vm, mut th)?
+    } catch { ee2 => {
+        th.sp = sf + 10
+        vm.drop(sf + 4, sf + 10)
+        let xx2: Throwable = caught(ee2, sf + 4, vm, mut th)
+        if ParseAlgorithmException.is(xx2.r, vm) {
+            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx2.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 5, vm), vm, mut th)?
             //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
             return leave(List_java.null, sf, mut th)
             // added for testing
-        } else { fail ee3 }
+        } else { fail ee2 }
     } }
     // } // end else of if (PcalParams.fromPcalFile) -- i.e., end processing
     // of .tla input file.
@@ -790,9 +813,9 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     // PcalParams.BeginAlg string.                                        *
     let reader: PcalCharReader = PcalCharReader.new(untabInputVec, algLine, algCol, ArrayList.size_v(output.nn(0x23196a2)?, vm, mut th)?, 0, vm, mut th)?
     // Set ast to the AST node representing the entire algorithm.         *
-    let ast: AST = AST.null.keep(sf + 4, vm)
+    let ast: AST = AST.null
     try {
-        ast = ParseAlgorithm.getAlgorithm(reader.keep(sf + 5, vm), foundFairBegin, ParseAlgorithm.on(vm, mut th)?, mut th)?.keep(sf + 4, vm)
+        ast = ParseAlgorithm.getAlgorithm(reader.keep(sf, 5, vm), foundFairBegin, ParseAlgorithm.on(vm, mut th)?, mut th)?.keep(sf, 4, vm)
         // System.out.println(ast.toString());
         // For testing, we print out when the new code for eliminating the
         // suttering-on-done and pc is used.
@@ -800,17 +823,17 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
         //  System.out.println("omit pc = " + ParseAlgorithm.omitPC +
         //          ", omitStutteringWhenDone = " + ParseAlgorithm.omitStutteringWhenDone);
         // }
-    } catch { ee5 => {
-        th.sp = sf + 17
-        vm.drop(sf + 5, sf + 17)
-        let xx6: Throwable = caught(ee5, sf + 5, vm, mut th)
-        if ParseAlgorithmException.is(xx6.r, vm) {
-            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx6.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 6, vm), vm, mut th)?
+    } catch { ee3 => {
+        th.sp = sf + 10
+        vm.drop(sf + 5, sf + 10)
+        let xx3: Throwable = caught(ee3, sf + 5, vm, mut th)
+        if ParseAlgorithmException.is(xx3.r, vm) {
+            let e: ParseAlgorithmException = ParseAlgorithmException { r: xx3.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 6, vm), vm, mut th)?
             //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
             return leave(List_java.null, sf, mut th)
             // added for testing
-        } else { fail ee5 }
+        } else { fail ee3 }
     } }
     PcalDebug.reportInfo(S_Parsing_completed, vm, mut th)?
     // tla-pcal debugging
@@ -836,80 +859,89 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
     // some operator defined elsewhere in the TLA+ module.  So it's not   *
     // worth going overboard in this checking.                            *
     // SZ February.15 2009: made non-static to make PCal stateless for tool runs
-    let pcalTLAGenerator: PCalTLAGenerator = PCalTLAGenerator.new(ast, vm, mut th)?.keep(sf + 5, vm)
+    let pcalTLAGenerator: PCalTLAGenerator = PCalTLAGenerator.new(ast, vm, mut th)?.keep(sf, 5, vm)
     try {
         PCalTLAGenerator.removeNameConflicts_v(pcalTLAGenerator.nn(0x57232ae)?, vm, mut th)?
-    } catch { ee7 => {
-        th.sp = sf + 17
-        vm.drop(sf + 6, sf + 17)
-        let xx8: Throwable = caught(ee7, sf + 6, vm, mut th)
-        if RemoveNameConflictsException.is(xx8.r, vm) {
-            let e1: RemoveNameConflictsException = RemoveNameConflictsException { r: xx8.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e1.r }.keep(sf + 7, vm), vm, mut th)?
+    } catch { ee4 => {
+        th.sp = sf + 10
+        vm.drop(sf + 6, sf + 10)
+        let xx4: Throwable = caught(ee4, sf + 6, vm, mut th)
+        if RemoveNameConflictsException.is(xx4.r, vm) {
+            let e1: RemoveNameConflictsException = RemoveNameConflictsException { r: xx4.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e1.r }.keep(sf, 7, vm), vm, mut th)?
             //            return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
             return leave(List_java.null, sf, mut th)
             // added for testing
-        } else { fail ee7 }
+        } else { fail ee4 }
     } }
     // Set the vector `translation' to the translation of the algorithm   *
     // represented by the AST ast.  If called with the -spec option,      *
     // do the translation by calling TLC. Otherwise, call the ordinary    *
     // Translate method.                                                  *
-    let translation: Vector_java = Vector_java.null.keep(sf + 6, vm)
+    let translation: Vector_java = Vector_java.null
     if PcalParams.tlcTranslation(PcalParams.on(vm, mut th)?) {
         try {
-            translation = trans.TLCTranslate(ast, vm, mut th)?.keep(sf + 6, vm)
-        } catch { ee9 => {
-            th.sp = sf + 17
-            vm.drop(sf + 7, sf + 17)
-            let xx10: Throwable = caught(ee9, sf + 7, vm, mut th)
-            if TLCTranslationException.is(xx10.r, vm) {
-                let e: TLCTranslationException = TLCTranslationException { r: xx10.r }
-                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 8, vm), vm, mut th)?
+            translation = trans.TLCTranslate(ast, vm, mut th)?.keep(sf, 6, vm)
+        } catch { ee5 => {
+            th.sp = sf + 10
+            vm.drop(sf + 7, sf + 10)
+            let xx5: Throwable = caught(ee5, sf + 7, vm, mut th)
+            if TLCTranslationException.is(xx5.r, vm) {
+                let e: TLCTranslationException = TLCTranslationException { r: xx5.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 8, vm), vm, mut th)?
                 //                return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
                 return leave(List_java.null, sf, mut th)
                 // added for testing
-            } else { fail ee9 }
+            } else { fail ee5 }
         } }
     } else {
         try {
-            translation = PCalTLAGenerator.translate_v(pcalTLAGenerator.nn(0xfec57bb)?, vm, mut th)?.keep(sf + 6, vm)
-        } catch { ee11 => {
-            th.sp = sf + 17
-            vm.drop(sf + 7, sf + 17)
-            let xx12: Throwable = caught(ee11, sf + 7, vm, mut th)
-            if RemoveNameConflictsException.is(xx12.r, vm) {
-                let e: RemoveNameConflictsException = RemoveNameConflictsException { r: xx12.r }
-                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 8, vm), vm, mut th)?
+            translation = PCalTLAGenerator.translate_v(pcalTLAGenerator.nn(0xfec57bb)?, vm, mut th)?.keep(sf, 6, vm)
+        } catch { ee6 => {
+            th.sp = sf + 10
+            vm.drop(sf + 7, sf + 10)
+            let xx6: Throwable = caught(ee6, sf + 7, vm, mut th)
+            if RemoveNameConflictsException.is(xx6.r, vm) {
+                let e: RemoveNameConflictsException = RemoveNameConflictsException { r: xx6.r }
+                PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 8, vm), vm, mut th)?
                 //                return exitWithStatus(STATUS_EXIT_WITH_ERRORS);
                 return leave(List_java.null, sf, mut th)
                 // added for testing
-            } else { fail ee11 }
+            } else { fail ee6 }
         } }
     }
-    let m: Matcher = ({ let t10: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t11: CharSequence = CharSequence.cast(({ let t8: ArrayList = output; let t9: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t8.nn(0xe710d8e)?, t9, vm, mut th)? }).r, vm)?.keep(sf + 7, vm); Pattern.matcher(t10.nn(0xefadf16)?, t11, vm, mut th)? }).keep(sf + 7, vm)
-    let g: ValidationCallBack_Generate = ValidationCallBack_Generate.null.keep(sf + 8, vm)
+    let m: Matcher = ({ let t10: Pattern = Validator_pcal.CHECKSUM_PATTERN_(Validator_pcal.on(vm, mut th)?); let t11: CharSequence = CharSequence.cast(({ let t8: ArrayList = output; let t9: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t8.nn(0xe710d8e)?, t9, vm, mut th)? }).r, vm)?.keep(sf, 7, vm); Pattern.matcher(t10.nn(0xefadf16)?, t11, vm, mut th)? }).keep(sf, 7, vm)
+    let g: ValidationCallBack_Generate = ValidationCallBack_Generate.null
     if Matcher.find(m.nn(0x76991ee)?, vm, mut th)? {
         // Do TLA_CHECKSUM first because doing PCAL_CHECKSUM (at the front of the
         // string) invalidates start end enf of the TLA_CHECKSUM match.
         if Matcher.group_Str(m.nn(0x3257bd5)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?.r != 0 {
-            let _ = { let t14: ArrayList = output; let t15: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t16: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t12: ArrayList = output; let t13: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t12.nn(0xe710d8e)?, t13, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 11, vm), Matcher.start_Str(m.nn(0xa834814)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn(0xdef3fbb)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 10, vm), vm, mut th)?.keep(sf + 12, vm).nn(0x8c9a7b0)?, vm, mut th)?.r }.keep(sf + 13, vm); ArrayList.set_v(t14.nn(0x40fe595)?, t15, t16, vm, mut th)? }
+            th.more(sf, 10, 13, vm)
+            let _ = { let t14: ArrayList = output; let t15: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t16: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t12: ArrayList = output; let t13: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t12.nn(0xe710d8e)?, t13, vm, mut th)? }).r, vm)?.keep(sf, 9, vm), vm, mut th)?.keep(sf, 11, vm), Matcher.start_Str(m.nn(0xa834814)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn(0xdef3fbb)?, Validator_pcal.TLA_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf, 10, vm), vm, mut th)?.nn(0x8c9a7b0)?, vm, mut th)?.r }.keep(sf, 12, vm); ArrayList.set_v(t14.nn(0x40fe595)?, t15, t16, vm, mut th)? }
+            th.sp = sf + 10
         }
         if Matcher.group_Str(m.nn(0x3257bd5)?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?.r != 0 {
-            let _ = { let t19: ArrayList = output; let t20: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t21: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t17: ArrayList = output; let t18: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t17.nn(0xe710d8e)?, t18, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 13, vm), Matcher.start_Str(m.nn(0xa834814)?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn(0xdef3fbb)?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__0000, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf + 10, vm), vm, mut th)? }).keep(sf + 11, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf + 12, vm), vm, mut th)?.keep(sf + 14, vm).nn(0x8c9a7b0)?, vm, mut th)?.r }.keep(sf + 15, vm); ArrayList.set_v(t19.nn(0x40fe595)?, t20, t21, vm, mut th)? }
+            th.more(sf, 10, 15, vm)
+            let _ = { let t19: ArrayList = output; let t20: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t21: Object = Object { r: StringBuilder.toString(StringBuilder.replace(StringBuilder.new_Str(Str.cast(({ let t17: ArrayList = output; let t18: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t17.nn(0xe710d8e)?, t18, vm, mut th)? }).r, vm)?.keep(sf, 9, vm), vm, mut th)?.keep(sf, 13, vm), Matcher.start_Str(m.nn(0xa834814)?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Matcher.end_Str(m.nn(0xdef3fbb)?, Validator_pcal.PCAL_CHECKSUM, vm, mut th)?, Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__0000, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf, 10, vm), vm, mut th)? }).keep(sf, 11, vm), Validator_pcal.on(vm, mut th)?, mut th)?.keep(sf, 12, vm), vm, mut th)?.nn(0x8c9a7b0)?, vm, mut th)?.r }.keep(sf, 14, vm); ArrayList.set_v(t19.nn(0x40fe595)?, t20, t21, vm, mut th)? }
             // --fair algorithm is not reflected in the AST, which is why we prepend it here.
+            th.sp = sf + 10
         }
-    } else if (({ g = ValidationCallBack.shouldGenerate_v(cb.nn(0x95e5207)?, vm, mut th)?.keep(sf + 8, vm); g }).r != ValidationCallBack_Generate.NOT_NOW_(ValidationCallBack_Generate.on(vm, mut th)?).r) {
+    } else if (({ g = ValidationCallBack.shouldGenerate_v(cb.nn(0x95e5207)?, vm, mut th)?.keep(sf, 8, vm); g }).r != ValidationCallBack_Generate.NOT_NOW_(ValidationCallBack_Generate.on(vm, mut th)?).r) {
         if g.r == ValidationCallBack_Generate.DO_IT_(ValidationCallBack_Generate.on(vm, mut th)?).r {
-            let _ = { let t24: ArrayList = output; let t25: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t26: Object = Object { r: cat3(Str.cast(({ let t22: ArrayList = output; let t23: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t22.nn(0xe710d8e)?, t23, vm, mut th)? }).r, vm)?.keep(sf + 15, vm), S__c6ef, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__0000, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf + 9, vm), vm, mut th)? }).keep(sf + 10, vm), Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf + 12, vm).r, Object { r: Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf + 11, vm).r], C_Object, vm, mut th)?.keep(sf + 13, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 14, vm), vm, mut th)?.r }.keep(sf + 16, vm); ArrayList.set_v(t24.nn(0x40fe595)?, t25, t26, vm, mut th)? }
+            th.more(sf, 10, 17, vm)
+            let _ = { let t24: ArrayList = output; let t25: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t26: Object = Object { r: cat3(Str.cast(({ let t22: ArrayList = output; let t23: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t22.nn(0xe710d8e)?, t23, vm, mut th)? }).r, vm)?.keep(sf, 15, vm), S__c6ef, Str.format_Str_Objects(Validator_pcal.CHECKSUM_TEMPLATE, Arr.from([Object { r: Validator_pcal.checksum_Str((if foundFairBegin { Validator_pcal.FAIR } else { cat2(S__0000, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf, 9, vm), vm, mut th)? }).keep(sf, 10, vm), Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf, 12, vm).r, Object { r: Validator_pcal.checksum_Vector_java(translation, Validator_pcal.on(vm, mut th)?, mut th)?.r }.keep(sf, 11, vm).r], C_Object, vm, mut th)?.keep(sf, 13, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 14, vm), vm, mut th)?.r }.keep(sf, 16, vm); ArrayList.set_v(t24.nn(0x40fe595)?, t25, t26, vm, mut th)? }
+            th.sp = sf + 10
         } else {
-            let _ = { let t29: ArrayList = output; let t30: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t31: Object = Object { r: cat3(Str.cast(({ let t27: ArrayList = output; let t28: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t27.nn(0xe710d8e)?, t28, vm, mut th)? }).r, vm)?.keep(sf + 9, vm), S__c6ef, Validator_pcal.CHECKSUM_TEMPLATE_IGNORE, vm, mut th)?.r }.keep(sf + 10, vm); ArrayList.set_v(t29.nn(0x40fe595)?, t30, t31, vm, mut th)? }
+            th.more(sf, 10, 11, vm)
+            let _ = { let t29: ArrayList = output; let t30: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; let t31: Object = Object { r: cat3(Str.cast(({ let t27: ArrayList = output; let t28: i32 = mapping.nn(0x8cb5b4a)?.tlaStartLine_(vm) - 1; ArrayList.get_v(t27.nn(0xe710d8e)?, t28, vm, mut th)? }).r, vm)?.keep(sf, 9, vm), S__c6ef, Validator_pcal.CHECKSUM_TEMPLATE_IGNORE, vm, mut th)?.r }.keep(sf, 10, vm); ArrayList.set_v(t29.nn(0x40fe595)?, t30, t31, vm, mut th)? }
+            th.sp = sf + 10
         }
     }
     // Add the translation to outputVec.                                  *
     let i: i32 = 0
     while i < Vector_java.size_v(translation.nn(0xe79ec18)?, vm, mut th)? {
-        { let t32: ArrayList = output; let t33: i32 = (i + translationLine) + 1; let t34: Object = Object { r: Str.cast(Vector_java.elementAt_v(translation.nn(0x0b19b62)?, i, vm, mut th)?.r, vm)?.r }.keep(sf + 9, vm); ArrayList.add_int_Object_v(t32.nn(0x45f437f)?, t33, t34, vm, mut th)? }
+        th.poll(vm)
+        { let t32: ArrayList = output; let t33: i32 = (i + translationLine) + 1; let t34: Object = Object { r: Str.cast(Vector_java.elementAt_v(translation.nn(0x0b19b62)?, i, vm, mut th)?.r, vm)?.r }.keep(sf, 9, vm); ArrayList.add_int_Object_v(t32.nn(0x45f437f)?, t33, t34, vm, mut th)? }
         i = i + 1
     }
     PcalDebug.reportInfo(S_Translation_completed, vm, mut th)?
@@ -931,24 +963,24 @@ pub fn trans.performTranslation_List_java_ValidationCallBack(specificationText: 
 
 /// Writing the AST ***********************************
 pub fn trans.WriteAST(ast: AST, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let astFile: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let astFile: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 0, vm)
     Vector_java.addElement_v(astFile.nn(0x2f91ba7)?, Object { r: S_MODULE_AST.r }, vm, mut th)?
     Vector_java.addElement_v(astFile.nn(0x2f91ba7)?, Object { r: S_EXTENDS_TLC.r }, vm, mut th)?
-    { let t1: Vector_java = astFile; let t2: Object = Object { r: cat3(S_fairness__6a57, PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), S__035e, vm, mut th)?.r }.keep(sf + 2, vm); Vector_java.addElement_v(t1.nn(0x2f91ba7)?, t2, vm, mut th)? }
+    { let t1: Vector_java = astFile; let t2: Object = Object { r: cat3(S_fairness__6a57, PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), S__035e, vm, mut th)?.r }.keep(sf, 2, vm); Vector_java.addElement_v(t1.nn(0x2f91ba7)?, t2, vm, mut th)? }
     Vector_java.addElement_v(astFile.nn(0x2f91ba7)?, Object { r: S__c6ef.r }, vm, mut th)?
     Vector_java.addElement_v(astFile.nn(0x2f91ba7)?, Object { r: S_ast.r }, vm, mut th)?
-    { let t3: Vector_java = astFile; let t4: Object = Object { r: Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement_v(t3.nn(0x2f91ba7)?, t4, vm, mut th)? }
+    { let t3: Vector_java = astFile; let t4: Object = Object { r: Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.r }.keep(sf, 1, vm); Vector_java.addElement_v(t3.nn(0x2f91ba7)?, t4, vm, mut th)? }
     Vector_java.addElement_v(astFile.nn(0x2f91ba7)?, Object { r: S__3067.r }, vm, mut th)?
     try {
         trans.WriteStringVectorToFile(List_java { r: astFile.r }, S_AST_tla, vm, mut th)?
     } catch { ee1 => {
         th.sp = sf + 3
         vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if StringVectorToFileException.is(xx2.r, vm) {
-            let e: StringVectorToFileException = StringVectorToFileException { r: xx2.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if StringVectorToFileException.is(xx1.r, vm) {
+            let e: StringVectorToFileException = StringVectorToFileException { r: xx1.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 2, vm), vm, mut th)?
             return leave(false, sf, mut th)
         } else { fail ee1 }
     } }
@@ -959,27 +991,25 @@ pub fn trans.WriteAST(ast: AST, vm: VM, mut th: Th) -> bool needs { Os } fails {
 /// THE TLC TRANSLATION ****************************
 @overflow(wrap)
 pub fn trans.TLCTranslate(ast: AST, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     // Write the file AST.tla that contains                               *
     let _ = trans.WriteAST(ast, vm, mut th)?
     // For the -spec (rather than -myspec) option, copy the               *
     // specification's .tla and .cfg files PlusCal.tla to current         *
     // directory.                                                         *
     if PcalParams.SpecOption_(PcalParams.on(vm, mut th)?) || PcalParams.Spec2Option_(PcalParams.on(vm, mut th)?) {
+        let base1: u32 = th.sp
         try {
-            let parseFile: Vector_java = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
-            trans.WriteStringVectorToFile(List_java { r: parseFile.r }, cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
-            parseFile = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
-            trans.WriteStringVectorToFile(List_java { r: parseFile.r }, cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
-            PcalDebug.reportInfo(cat7(S_Wrote_files, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), TLAConstants_Files.TLA_EXTENSION, S_and__3fe5, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm), TLAConstants_Files.CONFIG_EXTENSION, S__6df7, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+            let sf = th.enter(3, 3, vm)?
+            let parseFile: Vector_java = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            trans.WriteStringVectorToFile(List_java { r: parseFile.r }.keep(sf, 2, vm), cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            parseFile = PcalResourceFileReader.ResourceFileToStringVector(cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            trans.WriteStringVectorToFile(List_java { r: parseFile.r }.keep(sf, 2, vm), cat2(PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.CONFIG_EXTENSION, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            PcalDebug.reportInfo(cat7(S_Wrote_files, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), TLAConstants_Files.TLA_EXTENSION, S_and__3fe5, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm), TLAConstants_Files.CONFIG_EXTENSION, S__6df7, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+            th.sp = sf
         } catch { ee1 => {
-            th.sp = sf + 7
-            vm.drop(sf, sf + 7)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if UnrecoverableException.is(xx2.r, vm) {
-                let e: UnrecoverableException = UnrecoverableException { r: xx2.r }.keep(sf + 1, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(Throwable.getMessage_v(Throwable { r: e.r }.nn(0x3ce3bb6)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = base1
+            trans.TLCTranslate_x1(ee1, vm, mut th)?
+            return Vector_java.null
         } }
     }
     // Run TLC on the specification file and set tlcOut to TLC's output.  *
@@ -988,80 +1018,86 @@ pub fn trans.TLCTranslate(ast: AST, vm: VM, mut th: Th) -> Vector_java needs { O
         // Modified on 29 May 2010 by LL so tlc2 is run in
         // all cases.
         PcalDebug.reportInfo(S_Running_TLC2, vm, mut th)?
-        javaInvocation = S_java_Xss1m_tlc2_TLC.keep(sf, vm)
+        javaInvocation = S_java_Xss1m_tlc2_TLC
     } else {
         PcalDebug.reportInfo(S_Running_TLC2, vm, mut th)?
-        javaInvocation = S_java_Xss1m_tlc2_TLC.keep(sf, vm)
+        javaInvocation = S_java_Xss1m_tlc2_TLC
     }
-    let tlcOut: Str = S__2211.keep(sf + 1, vm)
+    let tlcOut: Str = S__2211
     let rt: Runtime = Runtime.getRuntime(Runtime.on(vm, mut th)?)
+    let sf = th.open(3, 5, vm)?
     try {
         // Modified on 29 May 2010 by LL to replace getErrorStream() with
         // getInputStream(), which by Java logic gets standard out.  (And no,
         // getErrorStream() did not get standard non-error.)  Apparently,
         // TLC has been changed to put its output on stdout.
-        let bufferedReader: BufferedReader = BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream(Process.getInputStream(({ let t1: Runtime = rt.keep(sf + 4, vm); let t2: Str = cat2(javaInvocation, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); Runtime.exec_Str_v(t1.nn(0x293b712)?, t2, vm, mut th)? }).nn(0x0a13986)?, vm).keep(sf + 5, vm), vm, mut th)?.r }.keep(sf + 6, vm), vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 3, 5, vm)
+        let bufferedReader: BufferedReader = BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream(Process.getInputStream(({ let t1: Runtime = rt; let t2: Str = cat2(javaInvocation, PcalParams.SpecFile_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); Runtime.exec_Str_v(t1.nn(0x293b712)?, t2, vm, mut th)? }).nn(0x0a13986)?, vm).keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 4, vm), vm, mut th)?.keep(sf, 1, vm)
         while Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S__a010, vm)? == (-1) {
-            tlcOut = BufferedReader.readLine_v(bufferedReader.nn(0x281e268)?, vm, mut th)?.keep(sf + 1, vm)
+            th.poll(vm)
+            tlcOut = BufferedReader.readLine_v(bufferedReader.nn(0x281e268)?, vm, mut th)?.keep(sf, 0, vm)
         }
         BufferedReader.close_v(bufferedReader.nn(0x79b5e68)?, vm, mut th)?
-    } catch { ee3 => {
-        th.sp = sf + 7
-        vm.drop(sf + 2, sf + 7)
-        let xx4: Throwable = caught(ee3, sf + 2, vm, mut th)
-        if Exception.is(xx4.r, vm) {
-            let e: Exception = Exception { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_Error_reading_output_of_TLC, vm, mut th)? }).r)
-        } else { fail ee3 }
+        th.sp = sf + 3
+    } catch { ee2 => {
+        th.sp = sf + 3
+        vm.drop(sf + 1, sf + 3)
+        trans.TLCTranslate_x2(ee2, vm, mut th)?
+        return leave(Vector_java.null, sf, mut th)
     } }
     // Test if the translation failed and reported an error message,      *
     // bracketed by "@Error@" and "@EndError@" strings.  If it did,       *
     // report the error and halt.  If not, set tlcOut to the value of     *
     // Translation(ast) with the outermost "<<" and ">>" removed.         *
     if Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S_Error__f359, vm)? != (-1) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat2(S_TLC_s_translation_of_the_parsed_algori, ({ let t3: Str = tlcOut; let t4: i32 = Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S_Error__f359, vm)? + 7; let t5: i32 = Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S_EndError, vm)?; Str.substring_int_int(t3.nn(0x9dea77d)?, t4, t5, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        trans.TLCTranslate_x3(tlcOut, vm, mut th)?
+        return leave(Vector_java.null, sf, mut th)
     }
-    tlcOut = cat2(({ let t6: Str = tlcOut; let t7: i32 = Str.lastIndexOf_Str(tlcOut.nn(0x9f10ff1)?, S__2def, vm)?; Str.substring_int_int(t6.nn(0x9dea77d)?, 2, t7, vm, mut th)? }).keep(sf + 2, vm), S__dde6, vm, mut th)?.keep(sf + 1, vm)
+    tlcOut = cat2(({ let t3: Str = tlcOut; let t4: i32 = Str.lastIndexOf_Str(tlcOut.nn(0x9f10ff1)?, S__2def, vm)?; Str.substring_int_int(t3.nn(0x9dea77d)?, 2, t4, vm, mut th)? }).keep(sf, 1, vm), S__dde6, vm, mut th)?.keep(sf, 0, vm)
     PcalDebug.reportInfo(S_Read_TLC_output, vm, mut th)?
     // Set transl to the string obtained by converting tlcOut, which is   *
     // a comma-separated sequence of strings, to the single string that   *
     // they represent.  See PlusCal.tla for an explanation of the         *
     // encoding of TLA+ statements as sequences of strings.               *
     let i: i32 = 0
-    let transl: Str = S__0000.keep(sf + 2, vm)
+    let transl: Str = S__0000
     while i < Str.length(tlcOut.nn(0xb2118c4)?, vm)? {
+        th.poll(vm)
         if Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? == '"' {
             i = i + 1
             if (Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? == '\\') && (Str.charAt(tlcOut.nn(0xb3ce4db)?, i + 1, vm, mut th)? == '"') {
                 // This is a quoted string.                             *
                 if Str.charAt(tlcOut.nn(0xb3ce4db)?, i + 2, vm, mut th)? != '"' {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_I_m_confused, vm, mut th)? }).r)
+                    trans.TLCTranslate_x4(vm, mut th)?
+                    return leave(Vector_java.null, sf, mut th)
                 }
                 i = i + 3
                 while Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? != '"' {
                     i = i + 1
                 }
                 i = i + 1
-                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf + 2, vm)
+                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf, 1, vm)
                 while Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? != '"' {
+                    th.poll(vm)
                     // "
                     if Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? == '\\' {
                         // Get special character.                       *
-                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 2, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 2, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 1, vm)
                         i = i + 2
                     } else {
-                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                        transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 1, vm)
                         i = i + 1
                     }
                 }
                 i = i + 8
-                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf + 2, vm)
+                transl = cat2(transl, S__035e, vm, mut th)?.keep(sf, 1, vm)
             } else {
                 while Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? != '"' {
+                    th.poll(vm)
                     if (Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? == '\\') && (Str.charAt(tlcOut.nn(0xb3ce4db)?, i + 1, vm, mut th)? == '\\') {
                         i = i + 1
                     }
-                    transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+                    transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 1, vm)
                     i = i + 1
                 }
                 i = i + 1
@@ -1071,18 +1107,66 @@ pub fn trans.TLCTranslate(ast: AST, vm: VM, mut th: Th) -> Vector_java needs { O
             i = i + 1
         } else {
             if Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)? != ' ' {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat3(S_Expected_space_but_found, Str.valueOf_char(Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__1a73, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+                trans.TLCTranslate_x5(tlcOut, i, vm, mut th)?
+                return leave(Vector_java.null, sf, mut th)
             }
-            transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+            transl = cat2(transl, Str.substring_int_int(tlcOut.nn(0x9dea77d)?, i, i + 1, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 1, vm)
             i = i + 1
         }
     }
     // END while
     // Wrap the translated string into approximately 80 character lines *
-    transl = trans.WrapString(transl, 78, vm, mut th)?.keep(sf + 2, vm)
-    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 3, vm)
+    transl = trans.WrapString(transl, 78, vm, mut th)?.keep(sf, 1, vm)
+    let result: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 2, vm)
     Vector_java.addElement_v(result.nn(0xf7ba601)?, Object { r: transl.r }, vm, mut th)?
     return leave(result, sf, mut th)
+}
+
+// A part of TLCTranslate that ends with an exception.
+@cold fn trans.TLCTranslate_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if UnrecoverableException.is(xx1.r, vm) {
+        let e: UnrecoverableException = UnrecoverableException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(Throwable.getMessage_v(Throwable { r: e.r }.nn(0x3ce3bb6)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of TLCTranslate that ends with an exception.
+@cold fn trans.TLCTranslate_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if Exception.is(xx2.r, vm) {
+        let e: Exception = Exception { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_Error_reading_output_of_TLC, vm, mut th)? }).r)
+    } else { fail ee2 }
+}
+
+// A part of TLCTranslate that ends with an exception.
+@cold @overflow(wrap) fn trans.TLCTranslate_x3(tlcOut: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, tlcOut.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat2(S_TLC_s_translation_of_the_parsed_algori, ({ let t1: Str = tlcOut; let t2: i32 = Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S_Error__f359, vm)? + 7; let t3: i32 = Str.indexOf_Str(tlcOut.nn(0xda8c5d3)?, S_EndError, vm)?; Str.substring_int_int(t1.nn(0x9dea77d)?, t2, t3, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of TLCTranslate that ends with an exception.
+@cold fn trans.TLCTranslate_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(S_I_m_confused, vm, mut th)? }).r)
+}
+
+// A part of TLCTranslate that ends with an exception.
+@cold fn trans.TLCTranslate_x5(tlcOut: Str, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, tlcOut.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TLCTranslationException.new(cat3(S_Expected_space_but_found, Str.valueOf_char(Str.charAt(tlcOut.nn(0xb3ce4db)?, i, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S__1a73, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 // The result is a translation of the algorithm represented by ast      *
@@ -1111,9 +1195,10 @@ pub fn trans.TLCTranslate(ast: AST, vm: VM, mut th: Th) -> Vector_java needs { O
 // end of the translation.                                              *
 /// METHODS FOR READING AND WRITING FILES ****************
 pub fn trans.WriteStringVectorToFile(inputVec: List_java, fileName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
+    let base1: u32 = th.sp
     try {
-        let fileW: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, vm)
+        let sf = th.enter(3, 3, vm)?
+        let fileW: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
         try {
             // I have no idea what Java does if you try to write a new version
             // of a read-only file. On Windows, it's happy to write it. Who
@@ -1131,75 +1216,106 @@ pub fn trans.WriteStringVectorToFile(inputVec: List_java, fileName: Str, vm: VM,
             // file.setWritable(true);
             // }
             {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: inputVec.r }.nn(0x22d6ea6)?, vm, mut th)?.keep(sf + 1, vm)
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: inputVec.r }.nn(0x22d6ea6)?, vm, mut th)?.keep(sf, 1, vm)
                 while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+                    th.poll(vm)
                     let line: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
                     {
-                        Writer.write_Str_v(Writer { r: fileW.r }.nn(0xc327750)?, line.keep(sf + 2, vm), vm, mut th)?
+                        Writer.write_Str_v(Writer { r: fileW.r }.nn(0xc327750)?, line.keep(sf, 2, vm), vm, mut th)?
                         BufferedWriter.newLine_v(fileW.nn(0xe5aa384)?, vm, mut th)?
                     }
                 }
             }
         } catch { ee2 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 2, vm)
-                if fileW.r != 0 {
-                    try {
-                        BufferedWriter.close_v(fileW.nn(0x965924f)?, vm, mut th)?
-                    } catch { ee4 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
-                        if Throwable.is(xx5.r, vm) {
-                            let x2: Throwable = xx5
-                            Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee4 }
-                    } }
-                }
-                fail thrown(t_.nn(0x300e8c1)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 3
+            vm.drop(sf + 1, sf + 3)
+            trans.WriteStringVectorToFile_x1(fileW, ee2, vm, mut th)?
+            th.sp = sf; return ()
         } }
         {
             if fileW.r != 0 {
-                BufferedWriter.close_v(fileW.nn(0x965924f)?, vm, mut th)?
+                BufferedWriter.close_v(fileW, vm, mut th)?
             }
         }
-    } catch { ee6 => {
-        th.sp = sf + 5
-        vm.drop(sf, sf + 5)
-        let xx7: Throwable = caught(ee6, sf, vm, mut th)
-        if Exception.is(xx7.r, vm) {
-            let e: Exception = Exception { r: xx7.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringVectorToFileException.new(cat2(S_Could_not_write_file, fileName, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
-        } else { fail ee6 }
+        th.sp = sf
+    } catch { ee3 => {
+        th.sp = base1
+        trans.WriteStringVectorToFile_x2(fileName, ee3, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of WriteStringVectorToFile that ends with an exception.
+@cold fn trans.WriteStringVectorToFile_x1(fileW: BufferedWriter, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, fileW.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if fileW.r != 0 {
+            try {
+                BufferedWriter.close_v(fileW, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x300e8c1)?.r)
+    } else { fail ee2 }
+}
+
+// A part of WriteStringVectorToFile that ends with an exception.
+@cold fn trans.WriteStringVectorToFile_x2(fileName: Str, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, fileName.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Exception.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringVectorToFileException.new(cat2(S_Could_not_write_file, fileName, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee3 }
 }
 
 // Writes the List of strings inputVec to file named fileName, with     *
 // each element of inputVec written on a new line.                      *
 pub fn trans.fileToStringVector(fileName: Str, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(Files.readAllLines_Path(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?, sf, mut th)
+        let sf = th.enter(2, 2, vm)?
+        return leave(Files.readAllLines_Path(Path.of_Str_Strs(fileName, Arr.new(0, C_Str, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if NoSuchFileException.is(xx2.r, vm) {
-            let e: NoSuchFileException = NoSuchFileException { r: xx2.r }
-            // Input file could not be found.                              *
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Input_file, fileName, S_not_found__5655, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
-        } else if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            // Error while reading input file.                        *
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Error_reading_file__6220, fileName, S__6df7, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        trans.fileToStringVector_x1(fileName, ee1, vm, mut th)?
+        return List_java.null
     } }
     return List_java.null
+}
+
+// A part of fileToStringVector that ends with an exception.
+@cold fn trans.fileToStringVector_x1(fileName: Str, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, fileName.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if NoSuchFileException.is(xx1.r, vm) {
+        let e: NoSuchFileException = NoSuchFileException { r: xx1.r }
+        // Input file could not be found.                              *
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Input_file, fileName, S_not_found__5655, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        // Error while reading input file.                        *
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileToStringVectorException.new(cat3(S_Error_reading_file__6220, fileName, S__6df7, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // Reads file fileName into a StringVector, a vector in which each      *
@@ -1228,7 +1344,6 @@ pub fn trans.fileToStringVector(fileName: Str, vm: VM, mut th: Th) -> List_java 
 /// for options specified inside the module.
 @overflow(wrap)
 pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // *******************************************************************
     // <pre>
     // Get the command-line arguments and set the appropriate parameters.  *
@@ -1338,22 +1453,24 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
     // The number of option arguments.  (For processing command-line   *
     // arguments, the last element of args is the input-file name.)    *
     if maxArg < 0 {
-        return leave(trans.CommandLineError(S_No_arguments_specified, vm, mut th)?, sf, mut th)
+        return trans.CommandLineError(S_No_arguments_specified, vm, mut th)?
     }
-    if ((notInFile && (Str.length(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.nn(0x94cef36)?, vm)? != 0)) && (Str.charAt(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.keep(sf, vm).nn(0xfff2904)?, 0, vm, mut th)? == '-')) {
+    if ((notInFile && (Str.length(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.nn(0x94cef36)?, vm)? != 0)) && (Str.charAt(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.nn(0xfff2904)?, 0, vm, mut th)? == '-')) {
         // If the last argument begins with "-", then no file has been     *
         // specified.  This should mean that the user has typed "-help",   *
         // but it could be a mistake.  But let's just assume she typed     *
         // "-help", since she either wants or needs help.                  *
         if trans.OutputHelpMessage(vm, mut th)? {
-            return leave(trans.STATUS_EXIT_WITHOUT_ERROR, sf, mut th)
+            return trans.STATUS_EXIT_WITHOUT_ERROR
         } else {
-            return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
+            return trans.STATUS_EXIT_WITH_ERRORS
         }
     }
+    let sf = th.enter(3, 3, vm)?
     while nextArg < maxArg {
+        th.poll(vm)
         // Process all the arguments, except for the input-file name.       *
-        let option: Str = Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, vm)
+        let option: Str = Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 0, vm)
         if (notInFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_help__4b33.r }, vm, mut th)?) {
             if trans.OutputHelpMessage(vm, mut th)? {
                 return leave(trans.STATUS_EXIT_WITHOUT_ERROR, sf, mut th)
@@ -1374,7 +1491,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Specification_name_must_follow_spec_op, vm, mut th)?, sf, mut th)
             }
-            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), PcalParams.on(vm, mut th)?)
         } else if (Str.equals(option.nn(0xb9a530d)?, Object { r: S_myspec__7508.r }, vm, mut th)? || (inFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_myspec.r }, vm, mut th)?)) {
             PcalParams.MyspecOption_set(true, PcalParams.on(vm, mut th)?)
             if trans.CheckForConflictingSpecOptions(vm, mut th)? {
@@ -1384,7 +1501,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Specification_name_must_follow_myspec_o, vm, mut th)?, sf, mut th)
             }
-            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), PcalParams.on(vm, mut th)?)
         } else if (notInFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_spec2.r }, vm, mut th)?) {
             PcalParams.Spec2Option_set(true, PcalParams.on(vm, mut th)?)
             if trans.CheckForConflictingSpecOptions(vm, mut th)? {
@@ -1394,7 +1511,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Specification_name_must_follow_spec_op, vm, mut th)?, sf, mut th)
             }
-            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), PcalParams.on(vm, mut th)?)
         } else if (notInFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_myspec2.r }, vm, mut th)?) {
             PcalParams.Myspec2Option_set(true, PcalParams.on(vm, mut th)?)
             if trans.CheckForConflictingSpecOptions(vm, mut th)? {
@@ -1404,7 +1521,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Specification_name_must_follow_myspec_o, vm, mut th)?, sf, mut th)
             }
-            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
+            PcalParams.SpecFile_set(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), PcalParams.on(vm, mut th)?)
         } else if (notInFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_debug__ca54.r }, vm, mut th)?) {
             PcalParams.Debug_set(true, PcalParams.on(vm, mut th)?)
         } else if (notInFile && Str.equals(option.nn(0xb9a530d)?, Object { r: S_unixEOL.r }, vm, mut th)?) {
@@ -1422,7 +1539,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
                 PcalParams.FairnessOption_set(S__0000, PcalParams.on(vm, mut th)?)
                 firstFairness = false
             }
-            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
                 return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
             }
             PcalParams.FairnessOption_set(S_wf, PcalParams.on(vm, mut th)?)
@@ -1431,7 +1548,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
                 PcalParams.FairnessOption_set(S__0000, PcalParams.on(vm, mut th)?)
                 firstFairness = false
             }
-            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
                 return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
             }
             PcalParams.FairnessOption_set(S_sf, PcalParams.on(vm, mut th)?)
@@ -1440,7 +1557,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
                 PcalParams.FairnessOption_set(S__0000, PcalParams.on(vm, mut th)?)
                 firstFairness = false
             }
-            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
                 return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
             }
             PcalParams.FairnessOption_set(S_wfNext, PcalParams.on(vm, mut th)?)
@@ -1449,7 +1566,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
                 PcalParams.FairnessOption_set(S__0000, PcalParams.on(vm, mut th)?)
                 firstFairness = false
             }
-            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf + 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
+            if (!Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 1, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) {
                 return leave(trans.CommandLineError(S_Can_only_have_one_of_wf_sf_wfNext_and_n, vm, mut th)?, sf, mut th)
             }
             PcalParams.FairnessOption_set(S_nof, PcalParams.on(vm, mut th)?)
@@ -1464,8 +1581,8 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Label_root_must_follow_labelRoot_optio, vm, mut th)?, sf, mut th)
             }
-            let labelRootArg: Str = Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm)
-            if (!Matcher.matches(Pattern.matcher(trans.LABEL_ROOT_PATTERN_(vm).nn(0x9a4408b)?, CharSequence { r: labelRootArg.r }, vm, mut th)?.keep(sf + 2, vm).nn(0x71e8cce)?, vm, mut th)?) {
+            let labelRootArg: Str = Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm)
+            if (!Matcher.matches(Pattern.matcher(trans.LABEL_ROOT_PATTERN_(vm).nn(0x9a4408b)?, CharSequence { r: labelRootArg.r }, vm, mut th)?.keep(sf, 2, vm).nn(0x71e8cce)?, vm, mut th)?) {
                 return leave(trans.CommandLineError(S_Label_root_must_be_a_valid_PlusCal_ide, vm, mut th)?, sf, mut th)
             }
             PcalParams.LabelRoot_set(labelRootArg, PcalParams.on(vm, mut th)?)
@@ -1480,34 +1597,36 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
             if nextArg == maxArg {
                 return leave(trans.CommandLineError(S_Version_number_must_follow_version_opt, vm, mut th)?, sf, mut th)
             }
-            if (!PcalParams.ProcessVersion(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), PcalParams.on(vm, mut th)?, mut th)?) {
+            if (!PcalParams.ProcessVersion(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), PcalParams.on(vm, mut th)?, mut th)?) {
                 return leave(trans.CommandLineError(S_Bad_version_number, vm, mut th)?, sf, mut th)
             }
         } else if (Str.equals(option.nn(0xb9a530d)?, Object { r: S_lineWidth.r }, vm, mut th)?) {
             nextArg = nextArg + 1
             try {
                 if nextArg == maxArg {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+                    trans.parseAndProcessArguments_x1(vm, mut th)?
+                    return leave(0, sf, mut th)
                 }
-                let a: i32 = Integer.parseInt_Str(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf + 1, vm), Integer.on(vm, mut th)?, mut th)?
+                let a: i32 = Integer.parseInt_Str(Str { r: args.at(nextArg, 0x0e7bf55, vm)? }.keep(sf, 1, vm), Integer.on(vm, mut th)?, mut th)?
                 if a < 60 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+                    trans.parseAndProcessArguments_x2(vm, mut th)?
+                    return leave(0, sf, mut th)
                 }
                 PcalTLAGen.wrapColumn_set(a, vm)
                 PcalTLAGen.ssWrapColumn_set(a - 33, vm)
             } catch { ee1 => {
                 th.sp = sf + 3
                 vm.drop(sf + 1, sf + 3)
-                let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-                if Exception.is(xx2.r, vm) {
-                    let e: Exception = Exception { r: xx2.r }
+                let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+                if Exception.is(xx1.r, vm) {
+                    let e: Exception = Exception { r: xx1.r }
                     return leave(trans.CommandLineError(S_Integer_value_at_least_60_must_follow_l, vm, mut th)?, sf, mut th)
                 } else { fail ee1 }
             } }
         } else if notInFile {
-            return leave(trans.CommandLineError(cat2(S_Unknown_command_line_option, option, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+            return leave(trans.CommandLineError(cat2(S_Unknown_command_line_option, option, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
         } else {
-            return leave(trans.CommandLineError(cat2(S_Unknown_or_illegal_option_in_options_s, option, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+            return leave(trans.CommandLineError(cat2(S_Unknown_or_illegal_option_in_options_s, option, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
         }
         nextArg = nextArg + 1
     }
@@ -1519,10 +1638,10 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
     }
     // SZ 02.16.2009: since this is a modification of the parameters, moved
     // to the parameter handling method
-    if (Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, vm).nn(0xa9c9109)?, Object { r: S_nof__56f3.r }, vm, mut th)?) {
+    if (Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm).nn(0xa9c9109)?, Object { r: S_nof__56f3.r }, vm, mut th)?) {
         PcalParams.FairnessOption_set(S__0000, PcalParams.on(vm, mut th)?)
     }
-    if ((PcalParams.CheckTermination_(PcalParams.on(vm, mut th)?) && Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) && !explicitNof) {
+    if ((PcalParams.CheckTermination_(PcalParams.on(vm, mut th)?) && Str.equals(PcalParams.FairnessOption_(PcalParams.on(vm, mut th)?).keep(sf, 0, vm).nn(0xa9c9109)?, Object { r: S__0000.r }, vm, mut th)?) && !explicitNof) {
         PcalParams.FairnessOption_set(S_wf, PcalParams.on(vm, mut th)?)
     }
     // If we are processing the command-line arguments, we need to get  *
@@ -1547,12 +1666,12 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
     //        }
     // SZ 02.16.2009: check for correct file extension (ignoring case)
     // and file existence. also handles dots in the pathname
-    let file: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let file: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(Str { r: args.at(maxArg, 0x0e7bf55, vm)? }.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 0, vm)
     let hasExtension: bool = false
     if Str.lastIndexOf_Str(File.getName_v(file.nn(0xea40edb)?, vm, mut th)?.nn(0x25ba4a0)?, S__6df7, vm)? == (-1) {
         // no extension
-        PcalParams.TLAInputFile_set(File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.keep(sf + 1, vm), PcalParams.on(vm, mut th)?)
-    } else if Str.endsWith(Str.toLowerCase(File.getName_v(file.nn(0xea40edb)?, vm, mut th)?.keep(sf + 1, vm).nn(0xd5c804a)?, vm, mut th)?.nn(0xe0958ce)?, TLAConstants_Files.TLA_EXTENSION, vm)? {
+        PcalParams.TLAInputFile_set(File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.keep(sf, 1, vm), PcalParams.on(vm, mut th)?)
+    } else if Str.endsWith(Str.toLowerCase(File.getName_v(file.nn(0xea40edb)?, vm, mut th)?.keep(sf, 1, vm).nn(0xd5c804a)?, vm, mut th)?.nn(0xe0958ce)?, TLAConstants_Files.TLA_EXTENSION, vm)? {
         // extension present
         hasExtension = true
     } else {
@@ -1566,7 +1685,7 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
     }
     if hasExtension {
         // cut the extension
-        PcalParams.TLAInputFile_set(({ let t1: Str = File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.keep(sf + 1, vm); let t2: i32 = Str.lastIndexOf_Str(File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.nn(0x055fac5)?, S__6df7, vm)?; Str.substring_int_int(t1.nn(0xb536078)?, 0, t2, vm, mut th)? }).keep(sf + 2, vm), PcalParams.on(vm, mut th)?)
+        PcalParams.TLAInputFile_set(({ let t1: Str = File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.keep(sf, 1, vm); let t2: i32 = Str.lastIndexOf_Str(File.getPath_v(file.nn(0xb0cdf6b)?, vm, mut th)?.nn(0x055fac5)?, S__6df7, vm)?; Str.substring_int_int(t1.nn(0xb536078)?, 0, t2, vm, mut th)? }).keep(sf, 2, vm), PcalParams.on(vm, mut th)?)
     }
     // else
     // {
@@ -1593,27 +1712,42 @@ pub fn trans.parseAndProcessArguments(args: Arr, vm: VM, mut th: Th) -> i32 need
     return leave(trans.STATUS_OK, sf, mut th)
 }
 
+// A part of parseAndProcessArguments that ends with an exception.
+@cold fn trans.parseAndProcessArguments_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+}
+
+// A part of parseAndProcessArguments that ends with an exception.
+@cold fn trans.parseAndProcessArguments_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new(vm, mut th)? }).r)
+}
+
 /// Prints out the help message
 /// @return status if it has been successfully printed
 @overflow(wrap)
 pub fn trans.OutputHelpMessage(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let helpVec: Vector_java = Vector_java.null.keep(sf, vm)
+    let helpVec: Vector_java = Vector_java.null
+    let sf = th.enter(3, 3, vm)?
     try {
-        helpVec = PcalResourceFileReader.ResourceFileToStringVector(S_help_txt, vm, mut th)?.keep(sf, vm)
+        helpVec = PcalResourceFileReader.ResourceFileToStringVector(S_help_txt, vm, mut th)?.keep(sf, 0, vm)
     } catch { ee1 => {
         th.sp = sf + 3
         vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if PcalResourceFileReaderException.is(xx2.r, vm) {
-            let e: PcalResourceFileReaderException = PcalResourceFileReaderException { r: xx2.r }
-            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf + 2, vm), vm, mut th)?
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if PcalResourceFileReaderException.is(xx1.r, vm) {
+            let e: PcalResourceFileReaderException = PcalResourceFileReaderException { r: xx1.r }
+            PcalDebug.reportError_UnrecoverableException(UnrecoverableException { r: e.r }.keep(sf, 2, vm), vm, mut th)?
             return leave(false, sf, mut th)
         } else { fail ee1 }
     } }
     let i: i32 = 0
     while i < Vector_java.size_v(helpVec.nn(0x867dee8)?, vm, mut th)? {
-        { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm); let t2: Str = Str.cast(Vector_java.elementAt_v(helpVec.nn(0xd7b20a9)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
+        th.poll(vm)
+        { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 2, vm); let t2: Str = Str.cast(Vector_java.elementAt_v(helpVec.nn(0xd7b20a9)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
         i = i + 1
     }
     return leave(true, sf, mut th)
@@ -1623,17 +1757,16 @@ pub fn trans.OutputHelpMessage(vm: VM, mut th: Th) -> bool needs { Os } fails { 
 /// @return true if the provided options are conflicting, false otherwise
 @overflow(wrap)
 pub fn trans.CheckForConflictingSpecOptions(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ((((((if PcalParams.SpecOption_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 }) + (if PcalParams.MyspecOption_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.Spec2Option_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.Myspec2Option_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) + (if PcalParams.WriteASTFlag_(PcalParams.on(vm, mut th)?) { 1i32 } else { 0 })) > 1) {
         let _ = trans.CommandLineError(S_Can_have_at_most_one_of_the_options_sp, vm, mut th)?
-        return leave(true, sf, mut th)
+        return true
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 pub fn trans.CommandLineError(msg: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    PcalDebug.reportError_Str(cat3(S_Command_line_error, msg, S__6df7, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    PcalDebug.reportError_Str(cat3(S_Command_line_error, msg, S__6df7, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
     //        ToolIO.out.println("Command-line error: " + msg + ".");
     //        ToolIO.out.println("Use -help option for more information.");
     return leave(trans.STATUS_EXIT_WITH_ERRORS, sf, mut th)
@@ -1643,10 +1776,9 @@ pub fn trans.CommandLineError(msg: Str, vm: VM, mut th: Th) -> i32 needs { Os } 
 // explanation and halt.                                              *
 @overflow(wrap)
 pub fn trans.findTokenPair(vec: Vector_java, lineNum: i32, tok1: Str, tok2: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = lineNum
     while i < Vector_java.size_v(vec.nn(0xbe28fae)?, vm, mut th)? {
-        let line: Str = Str.cast(Vector_java.elementAt_v(vec.nn(0xfad5fe8)?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+        let line: Str = Str.cast(Vector_java.elementAt_v(vec.nn(0xfad5fe8)?, i, vm, mut th)?.r, vm)?
         let col: i32 = Str.indexOf_Str(line.nn(0x8ec5ce5)?, tok1, vm)?
         let nextcol: i32 = col + Str.length(tok1.nn(0x863cc3b)?, vm)?
         if col != (-1) {
@@ -1654,12 +1786,12 @@ pub fn trans.findTokenPair(vec: Vector_java, lineNum: i32, tok1: Str, tok2: Str,
                 nextcol = nextcol + 1
             }
             if (nextcol < Str.length(line.nn(0x541ffbe)?, vm)?) && (nextcol == Str.indexOf_Str(line.nn(0x8ec5ce5)?, tok2, vm)?) {
-                return leave(i, sf, mut th)
+                return i
             }
         }
         i = i + 1
     }
-    return leave(-1, sf, mut th)
+    return -1
 }
 
 // Returns the number of the first line at or after lineNum in the    *
@@ -1668,7 +1800,6 @@ pub fn trans.findTokenPair(vec: Vector_java, lineNum: i32, tok1: Str, tok2: Str,
 ///  RemoveTabs  ********************************
 @overflow(wrap)
 pub fn trans.removeTabs(input: List_java, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     // Returns a string vector obtained from the string vector vec by   *
     // replacing any evil tabs with the appropriate number of spaces,   *
     // where "appropriate" means adding from 1 to 8 spaces in order to  *
@@ -1676,23 +1807,27 @@ pub fn trans.removeTabs(input: List_java, vm: VM, mut th: Th) -> Vector_java nee
     // number (counting from 0) congruent to 0 mod 8.  This is what     *
     // Emacs does when told to remove tabs, which makes it good enough  *
     // for me.                                                          *
-    let newVec: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let newVec: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: input.r }.nn(0x0ee3d80)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 5, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: input.r }.nn(0x0ee3d80)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let oldLine: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let oldLine: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             {
-                let newLine: Str = S__0000.keep(sf + 3, vm)
+                let newLine: Str = S__0000
                 let next: i32 = 0
                 while next < Str.length(oldLine.nn(0xec8b3e3)?, vm)? {
+                    th.poll(vm)
                     if Str.charAt(oldLine.nn(0x2266a98)?, next, vm, mut th)? == '\t' {
                         let toAdd: i32 = 8 - (Str.length(newLine.nn(0xb2eda92)?, vm)? % 8)
                         while toAdd > 0 {
-                            newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf + 3, vm)
+                            newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf, 3, vm)
                             toAdd = toAdd - 1
                         }
                     } else {
-                        newLine = cat2(newLine, Str.substring_int_int(oldLine.nn(0x7bcfc30)?, next, next + 1, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 3, vm)
+                        newLine = cat2(newLine, Str.substring_int_int(oldLine.nn(0x7bcfc30)?, next, next + 1, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 3, vm)
                     }
                     next = next + 1
                 }
@@ -1702,10 +1837,11 @@ pub fn trans.removeTabs(input: List_java, vm: VM, mut th: Th) -> Vector_java nee
                 // a legal token but has a prefix that is a legal token--for
                 // example "(+" and "::" (since ::= is a legal operator).
                 // It was added by LL on 13 May 2020
-                newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf + 3, vm)
+                newLine = cat2(newLine, S__c6ef, vm, mut th)?.keep(sf, 3, vm)
                 let _ = Vector_java.add_Object_v(newVec.nn(0x9f40977)?, Object { r: newLine.r }, vm, mut th)?
             }
         }
+        th.sp = sf + 1
     }
     return leave(newVec, sf, mut th)
 }
@@ -1733,11 +1869,12 @@ pub fn trans.NextSpace(s: Str, cur: i32, vm: VM, mut th: Th) -> i32 needs { Os }
 // are not treated as spaces. Assumes s[cur] is not in a string.     *
 @overflow(wrap)
 pub fn trans.WrapString(inString: Str, col: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = 0
     let ccol: i32 = 1
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     while i < Str.length(inString.nn(0x2ca451a)?, vm)? {
+        th.poll(vm)
         if Str.charAt(inString.nn(0xb236519)?, i, vm, mut th)? == ' ' {
             // An initial space or a space
             let _ = StringBuffer.append_char(sb.nn(0x1c57ccc)?, ' ', vm, mut th)?
@@ -1753,6 +1890,7 @@ pub fn trans.WrapString(inString: Str, col: i32, vm: VM, mut th: Th) -> Str need
                 ccol = 1
             }
             while i <= j {
+                th.poll(vm)
                 // If this overflows col, then the word
                 let _ = { let t1: StringBuffer = sb; let t2: u16 = Str.charAt(inString.nn(0xb236519)?, i, vm, mut th)?; StringBuffer.append_char(t1.nn(0x1c57ccc)?, t2, vm, mut th)? }
                 // is longer than col.
@@ -1766,9 +1904,8 @@ pub fn trans.WrapString(inString: Str, col: i32, vm: VM, mut th: Th) -> Str need
 
 // Static initializers
 pub fn trans.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     trans.LABEL_ROOT_PATTERN_set(Pattern.compile_Str(trans.LABEL_ROOT_REGEX, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn trans.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2038) { return vm }; trans.start(vm, mut th)?; vm }
 @cold pub fn trans.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {

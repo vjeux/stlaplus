@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ObjectStack { pub r: u32 }
 pub const ObjectStack.null: ObjectStack = ObjectStack { r: 0 }
 @inline(always) pub fn ObjectStack.nn(this: ObjectStack, site: u64) -> ObjectStack fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ObjectStack.keep(this: ObjectStack, at: u32, vm: VM) -> ObjectStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ObjectStack.keep(this: ObjectStack, sf: u32, k: u64, vm: VM) -> ObjectStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ObjectStack.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ObjectStack && k <= 3091) || (k >= CLASS_COUNT && vm.isUser(k, C_ObjectStack)) }
 @inline(always) pub fn ObjectStack.cast(o: u32, vm: VM) -> ObjectStack fails { Ex } { if o != 0 && !ObjectStack.is(o, vm) { fail badCast(o, C_ObjectStack, vm) }; ObjectStack { r: o } }
 @inline(always) @overflow(wrap) pub fn ObjectStack.len_(this: ObjectStack, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -34,79 +34,82 @@ pub const ObjectStack.null: ObjectStack = ObjectStack { r: 0 }
 /// queue is empty. It is not thread-safe.
 @overflow(wrap)
 pub fn ObjectStack.pop(this: ObjectStack, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.len_(vm) == 0 {
-        return leave(Object.null, sf, mut th)
+        return Object.null
     }
     let state: Object = ObjectStack.dequeueInner_v(this, vm, mut th)?
     this.len_set(this.len_(vm) - 1, vm)
-    return leave(state, sf, mut th)
+    return state
 }
 
 // Enqueues a state. Wake up any waiting thread.
 @overflow(wrap)
 pub fn ObjectStack.spush_Object(this: ObjectStack, state: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         ObjectStack.enqueueInner_v(this, state, vm, mut th)?
         this.len_set(this.len_(vm) + 1, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Enqueues a list of states. Wake up any waiting thread.
 @overflow(wrap)
 pub fn ObjectStack.spush_Objects(this: ObjectStack, states: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             let i: i32 = 0
+            let sf = th.open(1, 1, vm)?
             while i < states.len(0x3c66300, vm)? {
-                ObjectStack.enqueueInner_v(this, Object { r: states.at(i, 0x1f6327a, vm)? }.keep(sf, vm), vm, mut th)?
+                th.poll(vm)
+                ObjectStack.enqueueInner_v(this, Object { r: states.at(i, 0x1f6327a, vm)? }.keep(sf, 0, vm), vm, mut th)?
                 i = i + 1
             }
+            th.sp = sf
         }
         this.len_set(this.len_(vm) + states.len(0x3c66300, vm)?, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Return the first element in the queue.  Wait if empty.
 @overflow(wrap)
 pub fn ObjectStack.spop(this: ObjectStack, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let state: Object = ObjectStack.dequeueInner_v(this, vm, mut th)?
         this.len_set(this.len_(vm) - 1, vm)
-        let rr3: Object = state.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Object = state.keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -117,23 +120,25 @@ pub fn ObjectStack.spop(this: ObjectStack, vm: VM, mut th: Th) -> Object needs {
 // Return (up to) the first cnt elements in the queue. Wait if empty.
 @overflow(wrap)
 pub fn ObjectStack.spop_int(this: ObjectStack, cnt: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let states: Arr = Arr.new(cnt, C_Object, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(2, 2, vm)?
+        let states: Arr = Arr.new(cnt, C_Object, vm, mut th)?.keep(sf, 0, vm)
         let idx: i32 = 0
         {
             idx = 0
             while (idx < cnt) && (this.len_(vm) > 0) {
+                th.poll(vm)
                 states.set(idx, ObjectStack.dequeueInner_v(this, vm, mut th)?.r, C_Object, 0x24823b3, vm)?
                 this.len_set(this.len_(vm) - 1, vm)
                 idx = idx + 1
             }
         }
         if idx == cnt {
-            let rr3: Arr = states
+            let rr3: Arr = states.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
@@ -146,14 +151,14 @@ pub fn ObjectStack.spop_int(this: ObjectStack, cnt: i32, vm: VM, mut th: Th) -> 
                 i = i + 1
             }
         }
-        let rr4: Arr = res.keep(sf + 1, vm)
+        let rr4: Arr = res.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr4, sf, mut th)
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5

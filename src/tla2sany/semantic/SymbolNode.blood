@@ -19,7 +19,7 @@ namespace stla
 @derive(Copy, Eq) pub struct SymbolNode { pub r: u32 }
 pub const SymbolNode.null: SymbolNode = SymbolNode { r: 0 }
 @inline(always) pub fn SymbolNode.nn(this: SymbolNode, site: u64) -> SymbolNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SymbolNode.keep(this: SymbolNode, at: u32, vm: VM) -> SymbolNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SymbolNode.keep(this: SymbolNode, sf: u32, k: u64, vm: VM) -> SymbolNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SymbolNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_SymbolNode && k <= 2538) || (k >= CLASS_COUNT && vm.isUser(k, C_SymbolNode)) }
 @inline(always) pub fn SymbolNode.cast(o: u32, vm: VM) -> SymbolNode fails { Ex } { if o != 0 && !SymbolNode.is(o, vm) { fail badCast(o, C_SymbolNode, vm) }; SymbolNode { r: o } }
 @inline(always) pub fn SymbolNode.name_(this: SymbolNode, vm: VM) -> UniqueString { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UniqueString { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
@@ -93,25 +93,28 @@ pub fn SymbolNode.occur(this: SymbolNode, params: Arr, vm: VM) -> bool fails { E
 /// @param otherNode
 /// @return
 pub fn SymbolNode.sameOriginallyDefinedInModule(this: SymbolNode, otherNode: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r == Object.getClass(Object { r: otherNode.r }.nn(0x3044843)?, vm, mut th)?.r) {
-        let thisModule: ModuleNode = ModuleNode.null.keep(sf + 1, vm)
+    let sf = th.enter(1, 3, vm)?
+    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r == Object.getClass(Object { r: otherNode.r }.nn(0x3044843)?, vm, mut th)?.r) {
+        let thisModule: ModuleNode = ModuleNode.null
+        th.more(sf, 1, 2, vm)
         if OpDefNode.is(this.r, vm) {
             let thisSrc: OpDefNode = OpDefNode.getSource(OpDefNode.cast(this.r, vm)?, vm)
             if thisSrc.r != OpDefNode.getSource(OpDefNode.cast(otherNode.r, vm)?.nn(0x68eb1c6)?, vm).r {
                 return leave(false, sf, mut th)
             }
-            thisModule = OpDefOrDeclNode.getOriginallyDefinedInModuleNode(OpDefOrDeclNode { r: thisSrc.r }.nn(0x05d1538)?, vm).keep(sf + 1, vm)
+            thisModule = OpDefOrDeclNode.getOriginallyDefinedInModuleNode(OpDefOrDeclNode { r: thisSrc.r }.nn(0x05d1538)?, vm)
         } else if ThmOrAssumpDefNode.is(this.r, vm) {
-            let thisSrc: ThmOrAssumpDefNode = ThmOrAssumpDefNode.getSource_v(ThmOrAssumpDefNode.cast(this.r, vm)?, vm, mut th)?.keep(sf + 2, vm)
+            th.more(sf, 2, 3, vm)
+            let thisSrc: ThmOrAssumpDefNode = ThmOrAssumpDefNode.getSource_v(ThmOrAssumpDefNode.cast(this.r, vm)?, vm, mut th)?.keep(sf, 2, vm)
             if thisSrc.r != ThmOrAssumpDefNode.getSource_v(ThmOrAssumpDefNode.cast(otherNode.r, vm)?.nn(0x5555ddc)?, vm, mut th)?.r {
                 return leave(false, sf, mut th)
             }
-            thisModule = ThmOrAssumpDefNode.getOriginallyDefinedInModuleNode_v(thisSrc.nn(0x71c3eda)?, vm, mut th)?.keep(sf + 1, vm)
+            thisModule = ThmOrAssumpDefNode.getOriginallyDefinedInModuleNode_v(thisSrc.nn(0x71c3eda)?, vm, mut th)?.keep(sf, 1, vm)
+            th.sp = sf + 2
         } else {
             return leave(false, sf, mut th)
         }
-        return leave((thisModule.r == 0) || ((ModuleNode.getConstantDecls(thisModule.nn(0xf19aa16)?, vm, mut th)?.len(0x688c06d, vm)? == 0) && (ModuleNode.getVariableDecls(thisModule.nn(0xbfac1d1)?, vm, mut th)?.len(0x03a7922, vm)? == 0)), sf, mut th)
+        return leave((thisModule.r == 0) || ((ModuleNode.getConstantDecls(thisModule, vm, mut th)?.len(0x688c06d, vm)? == 0) && (ModuleNode.getVariableDecls(thisModule, vm, mut th)?.len(0x03a7922, vm)? == 0)), sf, mut th)
     }
     return leave(false, sf, mut th)
     // The compiler doesn't realize this is unreachable.
@@ -122,52 +125,77 @@ pub fn SymbolNode.sameOriginallyDefinedInModule(this: SymbolNode, otherNode: Sym
 /// we want to expand their whole definitions and are using this method
 /// we need to add location and level information here.
 pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if !SymbolContext.isTop_level_entry_v(context.nn(0xc26c694)?, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat5(S_Exporting_definition, Str.valueOf_Object(Object { r: SymbolNode.getName(this, vm).r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_ref__a676, SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf + 1, vm), S_twice, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        SymbolNode.exportDefinition_x1(this, vm, mut th)?
+        return Element.null
     }
     SymbolContext.resetTop_level_entry_v(context.nn(0xdcab8a9)?, vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let e: Element = SymbolNode.getSymbolElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 3, vm)?
+        let e: Element = SymbolNode.getSymbolElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, 0, vm)
         // level
         try {
-            let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
-            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf + 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf + 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+            th.more(sf, 1, 3, vm)
+            let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf, 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf, 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+            th.sp = sf + 1
         } catch { ee1 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-            if RuntimeException.is(xx2.r, vm) {
-                let ee_: RuntimeException = RuntimeException { r: xx2.r }
+            th.sp = sf + 1
+            th.more(sf, 1, 2, vm)
+            let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+            if RuntimeException.is(xx1.r, vm) {
+                let ee_: RuntimeException = RuntimeException { r: xx1.r }
                 // not sure it is legal for a LevelNode not to have level, debug it!
             } else { fail ee1 }
+            th.sp = sf + 1
         } }
         // location
         try {
             let loc: Element = SemanticNode.getLocationElement_v(SemanticNode { r: this.r }, doc, vm, mut th)?
-            let _ = { let t4: Node_java = Node_java { r: e.r }; let t5: Node_java = Node_java { r: loc.r }.keep(sf + 2, vm); let t6: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf + 1, vm); Node_java.insertBefore_v(t4.nn(0x44edcea)?, t5, t6, vm, mut th)? }
-        } catch { ee3 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if RuntimeException.is(xx4.r, vm) {
-                let ee_: RuntimeException = RuntimeException { r: xx4.r }
+            th.more(sf, 1, 3, vm)
+            let _ = { let t4: Node_java = Node_java { r: e.r }; let t5: Node_java = Node_java { r: loc.r }.keep(sf, 2, vm); let t6: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf, 1, vm); Node_java.insertBefore_v(t4.nn(0x44edcea)?, t5, t6, vm, mut th)? }
+            th.sp = sf + 1
+        } catch { ee2 => {
+            th.sp = sf + 1
+            th.more(sf, 1, 2, vm)
+            let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if RuntimeException.is(xx2.r, vm) {
+                let ee_: RuntimeException = RuntimeException { r: xx2.r }
                 // do nothing if no location
-            } else { fail ee3 }
+            } else { fail ee2 }
+            th.sp = sf + 1
         } }
         return leave(e, sf, mut th)
-    } catch { ee5 => {
-        th.sp = sf + 5
-        vm.drop(sf, sf + 5)
-        let xx6: Throwable = caught(ee5, sf, vm, mut th)
-        if RuntimeException.is(xx6.r, vm) {
-            let ee_: RuntimeException = RuntimeException { r: xx6.r }.keep(sf + 1, vm)
-            { let t7: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 4, vm); let t8: Str = cat3(S_failed_for_node_toString, SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf + 2, vm), S_with_error, vm, mut th)?.keep(sf + 3, vm); PrintStream.println_Str_v(t7.nn(0x81c6378)?, t8, vm, mut th)? }
-            Throwable.printStackTrace_v(Throwable { r: ee_.r }.nn(0xfff1d0d)?, vm, mut th)?
-            fail thrown(ee_.nn(0x6438f76)?.r)
-        } else { fail ee5 }
+    } catch { ee3 => {
+        th.sp = base1
+        SymbolNode.exportDefinition_x2(this, ee3, vm, mut th)?
+        return Element.null
     } }
     return Element.null
+}
+
+// A part of exportDefinition that ends with an exception.
+@cold fn SymbolNode.exportDefinition_x1(this: SymbolNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat5(S_Exporting_definition, Str.valueOf_Object(Object { r: SymbolNode.getName(this, vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_ref__a676, SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf, 1, vm), S_twice, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of exportDefinition that ends with an exception.
+@cold fn SymbolNode.exportDefinition_x2(this: SymbolNode, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if RuntimeException.is(xx3.r, vm) {
+        let ee_: RuntimeException = RuntimeException { r: xx3.r }.keep(sf, 3, vm)
+        { let t1: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf, 6, vm); let t2: Str = cat3(S_failed_for_node_toString, SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf, 4, vm), S_with_error, vm, mut th)?.keep(sf, 5, vm); PrintStream.println_Str_v(t1.nn(0x81c6378)?, t2, vm, mut th)? }
+        Throwable.printStackTrace_v(Throwable { r: ee_.r }.nn(0xfff1d0d)?, vm, mut th)?
+        fail thrown(ee_.nn(0x6438f76)?.r)
+    } else { fail ee3 }
 }
 
 // abstract getSymbolElement(Lorg.w3c.dom.Document;Ltla2sany.xml.SymbolContext;Ljava.util.function.BiPredicate;)Lorg.w3c.dom.Element;
@@ -176,7 +204,7 @@ pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: Sym
 
 /// TL
 /// we also override getLevelElement as it should never be called
-@inline(always) pub fn SymbolNode.getLevelElement(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
+@cold pub fn SymbolNode.getLevelElement(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_implementation_Error_A_symbol_node_may, vm, mut th)? }).r)
 }
 
@@ -184,10 +212,10 @@ pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: Sym
 /// We override export in order not to export location and level.
 /// We only export names.
 pub fn SymbolNode.export(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // first add symbol to context
     SymbolContext.put_SymbolNode_Document_BiPredicate_v(context.nn(0x5fb5784)?, this, doc, filter, vm, mut th)?
-    let e: Element = ({ let t1: Document = doc; let t2: Str = SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf, vm); Document.createElement_v(t1.nn(0x7da6c90)?, t2, vm, mut th)? }).keep(sf, vm)
-    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let e: Element = ({ let t1: Document = doc; let t2: Str = SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf, 0, vm); Document.createElement_v(t1.nn(0x7da6c90)?, t2, vm, mut th)? }).keep(sf, 0, vm)
+    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
     return leave(e, sf, mut th)
 }

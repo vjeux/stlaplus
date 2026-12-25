@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Level { pub r: u32 }
 pub const Level.null: Level = Level { r: 0 }
 @inline(always) pub fn Level.nn(this: Level, site: u64) -> Level fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Level.keep(this: Level, at: u32, vm: VM) -> Level { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Level.keep(this: Level, sf: u32, k: u64, vm: VM) -> Level { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Level.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Level || (k >= CLASS_COUNT && vm.isUser(k, C_Level)) }
 @inline(always) pub fn Level.cast(o: u32, vm: VM) -> Level fails { Ex } { if o != 0 && !Level.is(o, vm) { fail badCast(o, C_Level, vm) }; Level { r: o } }
 @inline(always) pub fn Level.name_(this: Level, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -35,17 +35,16 @@ pub const Level.null: Level = Level { r: 0 }
 @inline(always) pub fn Level.KNOWN_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[386].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Level.init(this: Level, n: Str, v: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if n.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
     }
     this.name_set(n, vm)
     this.value_set(v, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Level.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> Level needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Level { r: alloc(C_Level, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Level { r: alloc(C_Level, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -54,68 +53,85 @@ pub fn Level.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> Level needs { Os } fai
 /// The level with a name or a number.
 @overflow(wrap)
 pub fn Level.parse(name: Str, vm: VM, mut th: Th) -> Level needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: classOf(C_Level).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if Str.length(name.nn(0xe59d2e6)?, vm)? > 0 {
             {
-                let arr_: Arr = Level.KNOWN_(vm).keep(sf, vm)
+                let arr_: Arr = Level.KNOWN_(vm)
                 let len_: i32 = arr_.len(0xecac649, vm)?
                 let i_: i32 = 0
+                let sf = th.open(2, 2, vm)?
                 while i_ < len_ {
-                    let l: Level = Level { r: arr_.at(i_, 0x0449d62, vm)? }.keep(sf + 1, vm)
+                    th.poll(vm)
+                    let l: Level = Level { r: arr_.at(i_, 0x0449d62, vm)? }.keep(sf, 0, vm)
                     if (Str.equals(l.nn(0x5f90afd)?.name_(vm).nn(0xc530e0f)?, Object { r: name.r }, vm, mut th)?) {
-                        let rr3: Level = l
+                        let rr3: Level = l.keep(sf, 1, vm)
                         ff2 = true
                         mm1.exit(vm, mut th)
                         return leave(rr3, sf, mut th)
                     }
                     i_ = i_ + 1
                 }
+                th.sp = sf
             }
+            let base2: u32 = th.sp
             try {
                 let v: i32 = Integer.parseInt_Str(name, Integer.on(vm, mut th)?, mut th)?
                 {
                     let arr_: Arr = Level.KNOWN_(vm)
                     let len_: i32 = arr_.len(0x7cc0350, vm)?
                     let i_: i32 = 0
+                    let sf = th.open(1, 1, vm)?
                     while i_ < len_ {
                         let l: Level = Level { r: arr_.at(i_, 0x945da69, vm)? }
                         if l.nn(0x1e00f92)?.value_(vm) == v {
-                            let rr4: Level = l.keep(sf, vm)
+                            let rr4: Level = l.keep(sf, 0, vm)
                             ff2 = true
                             mm1.exit(vm, mut th)
                             return leave(rr4, sf, mut th)
                         }
                         i_ = i_ + 1
                     }
+                    th.sp = sf
                 }
-                let rr5: Level = Level.new(name, v, vm, mut th)?.keep(sf, vm)
+                let sf = th.open(1, 1, vm)?
+                let rr5: Level = Level.new(name, v, vm, mut th)?.keep(sf, 0, vm)
                 ff2 = true
                 mm1.exit(vm, mut th)
                 return leave(rr5, sf, mut th)
             } catch { ee6 => {
                 if ff2 { fail ee6 }
-                th.sp = sf + 2
-                vm.drop(sf, sf + 2)
-                let xx7: Throwable = caught(ee6, sf, vm, mut th)
-                if NumberFormatException.is(xx7.r, vm) {
-                    let e: NumberFormatException = NumberFormatException { r: xx7.r }
+                th.sp = base2
+                let sf = th.begin(1, vm)
+                let xx6: Throwable = caught(ee6, sf, vm, mut th)
+                if NumberFormatException.is(xx6.r, vm) {
+                    let e: NumberFormatException = NumberFormatException { r: xx6.r }
                 } else { fail ee6 }
+                th.sp = sf
             } }
         }
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_Bad_level, name, S__035e, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
-    } catch { ee8 => {
-        if ff2 { fail ee8 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        vm.st(sf, ee8.ref())
+        Level.parse_x1(name, vm, mut th)?
+        return Level.null
+    } catch { ee7 => {
+        if ff2 { fail ee7 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee7.ref())
         mm1.exit(vm, mut th)
-        fail ee8
+        fail ee7
     } }
     return Level.null
+}
+
+// A part of parse that ends with an exception.
+@cold fn Level.parse_x1(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_Bad_level, name, S__035e, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Level.getName(this: Level, vm: VM) -> Str {
@@ -134,8 +150,8 @@ pub fn Level.parse(name: Str, vm: VM, mut th: Th) -> Level needs { Os } fails { 
     return this.name_(vm)
 }
 
-@inline(always) pub fn Level.equals(this: Level, ox: Object, vm: VM) -> bool fails { Ex } {
-    return Level.is(ox.r, vm) && (Level.cast(ox.r, vm)?.nn(0x85bbf5c)?.value_(vm) == this.value_(vm))
+@inline(always) pub fn Level.equals(this: Level, ox: Object, vm: VM) -> bool {
+    return Level.is(ox.r, vm) && (Level { r: ox.r }.value_(vm) == this.value_(vm))
 }
 
 @inline(always) pub fn Level.hashCode(this: Level, vm: VM) -> i32 {
@@ -144,7 +160,6 @@ pub fn Level.parse(name: Str, vm: VM, mut th: Th) -> Level needs { Os } fails { 
 
 // Static initializers
 pub fn Level.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Level.OFF_set(Level.new(S_OFF, Integer.MAX_VALUE, vm, mut th)?, vm)
     Level.SEVERE_set(Level.new(S_SEVERE, 1000, vm, mut th)?, vm)
     Level.WARNING_set(Level.new(S_WARNING, 900, vm, mut th)?, vm)
@@ -155,7 +170,7 @@ pub fn Level.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Level.FINEST_set(Level.new(S_FINEST, 300, vm, mut th)?, vm)
     Level.ALL_set(Level.new(S_ALL, Integer.MIN_VALUE, vm, mut th)?, vm)
     Level.KNOWN_set(Arr.from([Level.OFF_(vm).r, Level.SEVERE_(vm).r, Level.WARNING_(vm).r, Level.INFO_(vm).r, Level.CONFIG_(vm).r, Level.FINE_(vm).r, Level.FINER_(vm).r, Level.FINEST_(vm).r, Level.ALL_(vm).r], C_Level, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn Level.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(376) { return vm }; Level.start(vm, mut th)?; vm }
 @cold pub fn Level.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {

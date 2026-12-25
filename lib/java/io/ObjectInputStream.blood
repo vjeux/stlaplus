@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ObjectInputStream { pub r: u32 }
 pub const ObjectInputStream.null: ObjectInputStream = ObjectInputStream { r: 0 }
 @inline(always) pub fn ObjectInputStream.nn(this: ObjectInputStream, site: u64) -> ObjectInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ObjectInputStream.keep(this: ObjectInputStream, at: u32, vm: VM) -> ObjectInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ObjectInputStream.keep(this: ObjectInputStream, sf: u32, k: u64, vm: VM) -> ObjectInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ObjectInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ObjectInputStream && k <= 229) || (k >= CLASS_COUNT && vm.isUser(k, C_ObjectInputStream)) }
 @inline(always) pub fn ObjectInputStream.cast(o: u32, vm: VM) -> ObjectInputStream fails { Ex } { if o != 0 && !ObjectInputStream.is(o, vm) { fail badCast(o, C_ObjectInputStream, vm) }; ObjectInputStream { r: o } }
 @inline(always) pub fn ObjectInputStream.in__(this: ObjectInputStream, vm: VM) -> InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; InputStream { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -34,7 +34,6 @@ pub const ObjectInputStream.null: ObjectInputStream = ObjectInputStream { r: 0 }
 // bytes that remain in the block, -1 after the last one
 // the default data of an object ended, nothing else may be read
 pub fn ObjectInputStream.init(this: ObjectInputStream, in_: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     InputStream.init(InputStream { r: this.r })
     this.peeked_set(-2, vm)
     this.handles_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
@@ -42,14 +41,15 @@ pub fn ObjectInputStream.init(this: ObjectInputStream, in_: InputStream, vm: VM,
     let magic: i32 = ObjectInputStream.readUnsignedShort_v(this, vm, mut th)?
     let version: i32 = ObjectInputStream.readUnsignedShort_v(this, vm, mut th)?
     if (magic != 44269) || (version != ObjectStreamConstants.STREAM_VERSION.to_i32()) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_stream_header_04X_04X, Arr.from([Object { r: Integer.valueOf_int(magic, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(version, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        let sf = th.enter(4, 4, vm)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_stream_header_04X_04X, Arr.from([Object { r: Integer.valueOf_int(magic, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r, Object { r: Integer.valueOf_int(version, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
     }
     this.blocks_set(true, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn ObjectInputStream.new(a0: InputStream, vm: VM, mut th: Th) -> ObjectInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ObjectInputStream { r: alloc(C_ObjectInputStream, 10, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ObjectInputStream { r: alloc(C_ObjectInputStream, 10, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -70,31 +70,38 @@ pub fn ObjectInputStream.new(a0: InputStream, vm: VM, mut th: Th) -> ObjectInput
 }
 
 pub fn ObjectInputStream.need(this: ObjectInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let b: i32 = ObjectInputStream.next(this, vm, mut th)?
     if b < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
+        ObjectInputStream.need_x1(vm, mut th)?
+        return 0
     }
-    return leave(b, sf, mut th)
+    return b
+}
+
+// A part of need that ends with an exception.
+@cold fn ObjectInputStream.need_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.raw(this: ObjectInputStream, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = n
     let v: i32 = 0
     while (({ let t1: i32 = n; n = t1 - 1; t1 }) > 0) {
+        th.poll(vm)
         v = (v << 8) | ObjectInputStream.need(this, vm, mut th)?
     }
-    return leave(v, sf, mut th)
+    return v
 }
 
 /// Goes to the next block. False if objects or the end follow.
 pub fn ObjectInputStream.block(this: ObjectInputStream, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     while this.left_(vm) == 0 {
+        th.poll(vm)
         if this.dataEnd_(vm) {
-            return leave(false, sf, mut th)
+            return false
         }
         let t: i32 = ObjectInputStream.peek(this, vm, mut th)?
         if t == ObjectStreamConstants.TC_BLOCKDATA.to_i32() {
@@ -104,23 +111,40 @@ pub fn ObjectInputStream.block(this: ObjectInputStream, vm: VM, mut th: Th) -> b
             let _ = ObjectInputStream.next(this, vm, mut th)?
             this.left_set(ObjectInputStream.raw(this, 4, vm, mut th)?, vm)
             if this.left_(vm) < 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(cat2(S_illegal_block_data_header_length, Str.valueOf_int(this.left_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+                ObjectInputStream.block_x1(this, vm, mut th)?
+                return false
             }
         } else if t == ObjectStreamConstants.TC_RESET.to_i32() {
             let _ = ObjectInputStream.next(this, vm, mut th)?
             Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
         } else if (t >= 0) && ((t < ObjectStreamConstants.TC_NULL.to_i32()) || (t > ObjectStreamConstants.TC_ENUM.to_i32())) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            ObjectInputStream.block_x2(t, vm, mut th)?
+            return false
         } else {
-            return leave(false, sf, mut th)
+            return false
         }
     }
-    return leave(true, sf, mut th)
+    return true
+}
+
+// A part of block that ends with an exception.
+@cold fn ObjectInputStream.block_x1(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(cat2(S_illegal_block_data_header_length, Str.valueOf_int(this.left_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of block that ends with an exception.
+@cold fn ObjectInputStream.block_x2(t: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.read(this: ObjectInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     if !this.blocks_(vm) {
         return leave(ObjectInputStream.next(this, vm, mut th)?, sf, mut th)
     }
@@ -137,7 +161,7 @@ pub fn ObjectInputStream.read(this: ObjectInputStream, vm: VM, mut th: Th) -> i3
 
 @overflow(wrap)
 pub fn ObjectInputStream.read_bytes_int_int(this: ObjectInputStream, buf_: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let n: i32 = n
     let _ = Objects.checkFromIndexSize(off, n, buf_.len(0x27c2f22, vm)?, vm, mut th)?
     if n == 0 {
@@ -164,7 +188,8 @@ pub fn ObjectInputStream.read_bytes_int_int(this: ObjectInputStream, buf_: ByteA
             k = k + r
         } else if k == 0 {
             if this.blocks_(vm) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_EOF_in_middle_of_data_block, vm, mut th)? }).r)
+                ObjectInputStream.read_bytes_int_int_x1(vm, mut th)?
+                return leave(0, sf, mut th)
             }
             return leave(-1, sf, mut th)
         }
@@ -175,14 +200,21 @@ pub fn ObjectInputStream.read_bytes_int_int(this: ObjectInputStream, buf_: ByteA
     return leave(k, sf, mut th)
 }
 
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn ObjectInputStream.read_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_EOF_in_middle_of_data_block, vm, mut th)? }).r)
+}
+
 /// What can be read without waiting.
 pub fn ObjectInputStream.available(this: ObjectInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(if !this.blocks_(vm) { InputStream.available_v(this.in__(vm).nn(0x70b9a79)?, vm, mut th)? } else { if ((this.left_(vm) == 0) && (this.peeked_(vm) == (-2))) && (InputStream.available_v(this.in__(vm).nn(0x70b9a79)?, vm, mut th)? == 0) { 0 } else { if ObjectInputStream.block(this, vm, mut th)? { this.left_(vm) } else { 0 } } }, sf, mut th)
 }
 
 pub fn ObjectInputStream.close(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
     InputStream.close_v(this.in__(vm).nn(0x0992acf)?, vm, mut th)?
     th.sp = sf; return ()
@@ -195,37 +227,52 @@ pub fn ObjectInputStream.close(this: ObjectInputStream, vm: VM, mut th: Th) need
 
 @overflow(wrap)
 pub fn ObjectInputStream.readFully_bytes_int_int(this: ObjectInputStream, buf_: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let n: i32 = n
     while n > 0 {
+        th.poll(vm)
         let k: i32 = ObjectInputStream.read_bytes_int_int_v(this, buf_, off, n, vm, mut th)?
         if k < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
+            ObjectInputStream.readFully_bytes_int_int_x1(vm, mut th)?
+            return ()
         }
         off = off + k
         n = n - k
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of readFully_bytes_int_int that ends with an exception.
+@cold fn ObjectInputStream.readFully_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.skipBytes(this: ObjectInputStream, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let k: i32 = 0
     while (k < n) && (ObjectInputStream.read_v(this, vm, mut th)? >= 0) {
+        th.poll(vm)
         k = k + 1
     }
-    return leave(k, sf, mut th)
+    return k
 }
 
 pub fn ObjectInputStream.readUnsignedByte(this: ObjectInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let b: i32 = ObjectInputStream.read_v(this, vm, mut th)?
     if b < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
+        ObjectInputStream.readUnsignedByte_x1(vm, mut th)?
+        return 0
     }
-    return leave(b, sf, mut th)
+    return b
+}
+
+// A part of readUnsignedByte that ends with an exception.
+@cold fn ObjectInputStream.readUnsignedByte_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ObjectInputStream.readByte(this: ObjectInputStream, vm: VM, mut th: Th) -> i8 needs { Os } fails { Ex } {
@@ -272,20 +319,21 @@ pub fn ObjectInputStream.readUnsignedByte(this: ObjectInputStream, vm: VM, mut t
 }
 
 pub fn ObjectInputStream.text(this: ObjectInputStream, n: i64, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(n.to_i32(), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(n.to_i32(), vm, mut th)?.keep(sf, 0, vm)
     ObjectInputStream.readFully_bytes_v(this, b, vm, mut th)?
     return leave(DataInputStream.utf(b, b.len(0x4cceb80, vm)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn ObjectInputStream.readLine(this: ObjectInputStream, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     let c: i32 = ObjectInputStream.read_v(this, vm, mut th)?
     if c < 0 {
         return leave(Str.null, sf, mut th)
     }
     while (c >= 0) && (c != 10) {
+        th.poll(vm)
         if c != 13 {
             let _ = StringBuilder.append_char(b.nn(0x030dbde)?, c.to_u16(), vm, mut th)?
         }
@@ -297,22 +345,25 @@ pub fn ObjectInputStream.readLine(this: ObjectInputStream, vm: VM, mut th: Th) -
 // ---------------------------------------------------------------- objects
 @overflow(wrap)
 pub fn ObjectInputStream.readObject(this: ObjectInputStream, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let before: bool = this.blocks_(vm)
     if before {
         if this.left_(vm) > 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_int(this.left_(vm), vm, mut th)? }).r)
+            ObjectInputStream.readObject_x1(this, vm, mut th)?
+            return Object.null
         }
         if this.dataEnd_(vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_boolean(true, vm, mut th)? }).r)
+            ObjectInputStream.readObject_x2(vm, mut th)?
+            return Object.null
         }
         this.blocks_set(false, vm)
     }
     this.depth_set(this.depth_(vm) + 1, vm)
     let ff1: bool = false
+    let base1: u32 = th.sp
     try {
         {
-            let rr2: Object = ObjectInputStream.object(this, before, vm, mut th)?.keep(sf, vm)
+            let sf = th.enter(1, 1, vm)?
+            let rr2: Object = ObjectInputStream.object(this, before, vm, mut th)?.keep(sf, 0, vm)
             ff1 = true
             {
                 this.depth_set(this.depth_(vm) - 1, vm)
@@ -322,8 +373,8 @@ pub fn ObjectInputStream.readObject(this: ObjectInputStream, vm: VM, mut th: Th)
         }
     } catch { ee3 => {
         if ff1 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         {
             this.depth_set(this.depth_(vm) - 1, vm)
@@ -334,15 +385,31 @@ pub fn ObjectInputStream.readObject(this: ObjectInputStream, vm: VM, mut th: Th)
     return Object.null
 }
 
+// A part of readObject that ends with an exception.
+@cold fn ObjectInputStream.readObject_x1(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_int(this.left_(vm), vm, mut th)? }).r)
+}
+
+// A part of readObject that ends with an exception.
+@cold fn ObjectInputStream.readObject_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_boolean(true, vm, mut th)? }).r)
+}
+
 /// Reads the fields of the current object.
 @overflow(wrap)
 pub fn ObjectInputStream.defaultReadObject(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.current_(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotActiveException.new_Str(S_not_in_call_to_readObject, vm, mut th)? }).r)
+        ObjectInputStream.defaultReadObject_x1(vm, mut th)?
+        return ()
     }
     this.blocks_set(false, vm)
-    ObjectInputStream.fields(this, this.current_(vm).keep(sf + 1, vm), this.currentClass_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    ObjectInputStream.fields(this, this.current_(vm).keep(sf, 1, vm), this.currentClass_(vm).keep(sf, 0, vm), vm, mut th)?
     this.blocks_set(true, vm)
     this.left_set(0, vm)
     if (this.currentClass_(vm).nn(0x833946a)?.flags_(vm) & ObjectStreamConstants.SC_WRITE_METHOD.to_i32()) == 0 {
@@ -351,15 +418,23 @@ pub fn ObjectInputStream.defaultReadObject(this: ObjectInputStream, vm: VM, mut 
     th.sp = sf; return ()
 }
 
+// A part of defaultReadObject that ends with an exception.
+@cold fn ObjectInputStream.defaultReadObject_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotActiveException.new_Str(S_not_in_call_to_readObject, vm, mut th)? }).r)
+}
+
 // Whether the stream has no such field.
 @overflow(wrap)
 pub fn ObjectInputStream.readFields(this: ObjectInputStream, vm: VM, mut th: Th) -> ObjectInputStream_GetField needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.current_(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotActiveException.new_Str(S_not_in_call_to_readObject, vm, mut th)? }).r)
+        ObjectInputStream.readFields_x1(vm, mut th)?
+        return ObjectInputStream_GetField.null
     }
     this.blocks_set(false, vm)
-    let g: ObjectInputStream_Get = ObjectInputStream_Get.new(this, this.currentClass_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let g: ObjectInputStream_Get = ObjectInputStream_Get.new(this, this.currentClass_(vm).keep(sf, 0, vm), vm, mut th)?
     this.blocks_set(true, vm)
     this.left_set(0, vm)
     if (this.currentClass_(vm).nn(0x833946a)?.flags_(vm) & ObjectStreamConstants.SC_WRITE_METHOD.to_i32()) == 0 {
@@ -368,24 +443,32 @@ pub fn ObjectInputStream.readFields(this: ObjectInputStream, vm: VM, mut th: Th)
     return leave(ObjectInputStream_GetField { r: g.r }, sf, mut th)
 }
 
+// A part of readFields that ends with an exception.
+@cold fn ObjectInputStream.readFields_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotActiveException.new_Str(S_not_in_call_to_readObject, vm, mut th)? }).r)
+}
+
 /// Makes an object of a class. Subclasses may look elsewhere.
 pub fn ObjectInputStream.resolveClass(this: ObjectInputStream, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Class.forName_Str_boolean_ClassLoader(name, false, Thread.getContextClassLoader_v(Thread.currentThread(vm, mut th).keep(sf, vm).nn(0x38b9bf7)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Class.forName_Str_boolean_ClassLoader(name, false, Thread.getContextClassLoader_v(Thread.currentThread(vm, mut th).keep(sf, 0, vm).nn(0x38b9bf7)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.resolveProxyClass(this: ObjectInputStream, interfaces: Arr, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: Arr = Arr.new(interfaces.len(0xac19fab, vm)?, C_Class, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let l: Arr = Arr.new(interfaces.len(0xac19fab, vm)?, C_Class, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < l.len(0xcddd5e6, vm)? {
-            l.set(i, ObjectInputStream.resolveClass_v(this, Str { r: interfaces.at(i, 0x5221664, vm)? }.keep(sf + 1, vm), vm, mut th)?.r, C_Class, 0x4f60fa3, vm)?
+            th.poll(vm)
+            l.set(i, ObjectInputStream.resolveClass_v(this, Str { r: interfaces.at(i, 0x5221664, vm)? }.keep(sf, 1, vm), vm, mut th)?.r, C_Class, 0x4f60fa3, vm)?
             i = i + 1
         }
     }
-    return leave(Proxy.getProxyClass(Thread.getContextClassLoader_v(Thread.currentThread(vm, mut th).keep(sf + 1, vm).nn(0x38b9bf7)?, vm, mut th)?.keep(sf + 2, vm), l, Proxy.on(vm, mut th)?, mut th)?, sf, mut th)
+    return leave(Proxy.getProxyClass(Thread.getContextClassLoader_v(Thread.currentThread(vm, mut th).keep(sf, 1, vm).nn(0x38b9bf7)?, vm, mut th)?.keep(sf, 2, vm), l, Proxy.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 /// For subclasses: reads what annotateClass wrote.
@@ -394,25 +477,27 @@ pub fn ObjectInputStream.resolveProxyClass(this: ObjectInputStream, interfaces: 
 }
 
 pub fn ObjectInputStream.object(this: ObjectInputStream, inData: bool, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let t: i32 = ObjectInputStream.need(this, vm, mut th)?
     while t == ObjectStreamConstants.TC_RESET.to_i32() {
+        th.poll(vm)
         Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
         t = ObjectInputStream.need(this, vm, mut th)?
     }
     match t {
         112 => {
-            return leave(Object.null, sf, mut th)
+            return Object.null
         }
         113 => {
-            return leave(ObjectInputStream.handle(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.handle(this, vm, mut th)?
         }
         118 => {
             {
-                let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, vm)
-                let _ = { let t1: List_java = this.handles_(vm); let t2: Object = Object { r: d.nn(0xe8d585b)?.type__(vm).r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0xc970cbc)?, t2, vm, mut th)? }
+                let sf = th.enter(2, 2, vm)?
+                let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, 0, vm)
+                let _ = { let t1: List_java = this.handles_(vm); let t2: Object = Object { r: d.nn(0xe8d585b)?.type__(vm).r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0xc970cbc)?, t2, vm, mut th)? }
                 if d.nn(0xe8d585b)?.type__(vm).r == 0 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), vm, mut th)? }).r)
+                    ObjectInputStream.object_x1(d, vm, mut th)?
+                    return leave(Object.null, sf, mut th)
                 }
                 return leave(Object { r: d.nn(0xe8d585b)?.type__(vm).r }, sf, mut th)
             }
@@ -420,108 +505,174 @@ pub fn ObjectInputStream.object(this: ObjectInputStream, inData: bool, vm: VM, m
         114 => {
             {
                 let d: ObjectInputStream_Desc = ObjectInputStream.newClass(this, vm, mut th)?
-                return leave(Object { r: d.nn(0xf20cc61)?.local_(vm).r }, sf, mut th)
+                return Object { r: d.nn(0xf20cc61)?.local_(vm).r }
             }
         }
         125 => {
             {
                 let d: ObjectInputStream_Desc = ObjectInputStream.proxyClass(this, vm, mut th)?
-                return leave(Object { r: d.nn(0xf20cc61)?.local_(vm).r }, sf, mut th)
+                return Object { r: d.nn(0xf20cc61)?.local_(vm).r }
             }
         }
         116 | 124 => {
-            return leave(Object { r: ObjectInputStream.string(this, t, vm, mut th)?.r }, sf, mut th)
+            return Object { r: ObjectInputStream.string(this, t, vm, mut th)?.r }
         }
         117 => {
-            return leave(ObjectInputStream.array(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.array(this, vm, mut th)?
         }
         126 => {
-            return leave(ObjectInputStream.constant(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.constant(this, vm, mut th)?
         }
         115 => {
-            return leave(ObjectInputStream.ordinary(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.ordinary(this, vm, mut th)?
         }
         123 => {
-            {
-                Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
-                let e: IOException = IOException.cast(ObjectInputStream.object(this, false, vm, mut th)?.r, vm)?.keep(sf, vm)
-                Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; WriteAbortedException.new(S_writing_aborted, Exception { r: e.r }, vm, mut th)? }).r)
-            }
+            ObjectInputStream.object_x2(this, vm, mut th)?
+            return Object.null
         }
         119 | 122 => {
-            if !inData {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_block_data, vm, mut th)? }).r)
-            }
-            this.left_set(ObjectInputStream.raw(this, if t == ObjectStreamConstants.TC_BLOCKDATA.to_i32() { 1i32 } else { 4 }, vm, mut th)?, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_int(this.left_(vm), vm, mut th)? }).r)
+            ObjectInputStream.object_x3(this, inData, t, vm, mut th)?
+            return Object.null
         }
         120 => {
-            if !inData {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_end_of_block_data, vm, mut th)? }).r)
-            }
-            this.peeked_set(t, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_boolean(true, vm, mut th)? }).r)
+            ObjectInputStream.object_x4(this, inData, t, vm, mut th)?
+            return Object.null
         }
         _ => {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            ObjectInputStream.object_x5(t, vm, mut th)?
+            return Object.null
         }
     }
     return Object.null
 }
 
+// A part of object that ends with an exception.
+@cold fn ObjectInputStream.object_x1(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of object that ends with an exception.
+@cold fn ObjectInputStream.object_x2(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    {
+        Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
+        let e: IOException = IOException.cast(ObjectInputStream.object(this, false, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+        Collection.clear_v(Collection { r: this.handles_(vm).r }.nn(0xbb800cb)?, vm, mut th)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WriteAbortedException.new(S_writing_aborted, Exception { r: e.r }, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+// A part of object that ends with an exception.
+@cold fn ObjectInputStream.object_x3(this: ObjectInputStream, inData: bool, t: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    if !inData {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_block_data, vm, mut th)? }).r)
+    }
+    this.left_set(ObjectInputStream.raw(this, if t == ObjectStreamConstants.TC_BLOCKDATA.to_i32() { 1i32 } else { 4 }, vm, mut th)?, vm)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_int(this.left_(vm), vm, mut th)? }).r)
+}
+
+// A part of object that ends with an exception.
+@cold fn ObjectInputStream.object_x4(this: ObjectInputStream, inData: bool, t: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    if !inData {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_unexpected_end_of_block_data, vm, mut th)? }).r)
+    }
+    this.peeked_set(t, vm)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OptionalDataException.new_boolean(true, vm, mut th)? }).r)
+}
+
+// A part of object that ends with an exception.
+@cold fn ObjectInputStream.object_x5(t: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn ObjectInputStream.handle(this: ObjectInputStream, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let h: i32 = ObjectInputStream.raw(this, 4, vm, mut th)? - ObjectStreamConstants.baseWireHandle
     if ((h < 0) || (h >= Collection.size_v(Collection { r: this.handles_(vm).r }.nn(0xfc2b16a)?, vm, mut th)?)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_handle_value_08X, Arr.from([Object { r: Integer.valueOf_int(h + ObjectStreamConstants.baseWireHandle, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        ObjectInputStream.handle_x1(h, vm, mut th)?
+        return Object.null
     }
     let o: Object = List_java.get_v(this.handles_(vm).nn(0x53a50b2)?, h, vm, mut th)?
-    return leave(if ObjectInputStream_Desc.is(o.r, vm) { Object { r: ObjectInputStream_Desc.cast(o.r, vm)?.nn(0x800349d)?.local_(vm).r } } else { o }, sf, mut th)
+    return if ObjectInputStream_Desc.is(o.r, vm) { Object { r: ObjectInputStream_Desc { r: o.r }.local_(vm).r } } else { o }
+}
+
+// A part of handle that ends with an exception.
+@cold @overflow(wrap) fn ObjectInputStream.handle_x1(h: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_handle_value_08X, Arr.from([Object { r: Integer.valueOf_int(h + ObjectStreamConstants.baseWireHandle, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 pub fn ObjectInputStream.string(this: ObjectInputStream, t: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: Str = ObjectInputStream.text(this, if t == ObjectStreamConstants.TC_STRING.to_i32() { ObjectInputStream.readUnsignedShort_v(this, vm, mut th)?.to_i64() } else { ObjectInputStream.readLong_v(this, vm, mut th)? }, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: Str = ObjectInputStream.text(this, if t == ObjectStreamConstants.TC_STRING.to_i32() { ObjectInputStream.readUnsignedShort_v(this, vm, mut th)?.to_i64() } else { ObjectInputStream.readLong_v(this, vm, mut th)? }, vm, mut th)?.keep(sf, 0, vm)
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, Object { r: s.r }, vm, mut th)?
     return leave(s, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.describe(this: ObjectInputStream, vm: VM, mut th: Th) -> ObjectInputStream_Desc needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let t: i32 = ObjectInputStream.need(this, vm, mut th)?
     match t {
         112 => {
-            return leave(ObjectInputStream_Desc.null, sf, mut th)
+            return ObjectInputStream_Desc.null
         }
         113 => {
             {
                 let h: i32 = ObjectInputStream.raw(this, 4, vm, mut th)? - ObjectStreamConstants.baseWireHandle
                 if (((h < 0) || (h >= Collection.size_v(Collection { r: this.handles_(vm).r }.nn(0xfc2b16a)?, vm, mut th)?)) || !ObjectInputStream_Desc.is(List_java.get_v(this.handles_(vm).nn(0x53a50b2)?, h, vm, mut th)?.r, vm)) {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_handle_value_08X, Arr.from([Object { r: Integer.valueOf_int(h + ObjectStreamConstants.baseWireHandle, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+                    ObjectInputStream.describe_x1(h, vm, mut th)?
+                    return ObjectInputStream_Desc.null
                 }
-                return leave(ObjectInputStream_Desc.cast(List_java.get_v(this.handles_(vm).nn(0x53a50b2)?, h, vm, mut th)?.r, vm)?, sf, mut th)
+                return ObjectInputStream_Desc.cast(List_java.get_v(this.handles_(vm).nn(0x53a50b2)?, h, vm, mut th)?.r, vm)?
             }
         }
         114 => {
-            return leave(ObjectInputStream.newClass(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.newClass(this, vm, mut th)?
         }
         125 => {
-            return leave(ObjectInputStream.proxyClass(this, vm, mut th)?, sf, mut th)
+            return ObjectInputStream.proxyClass(this, vm, mut th)?
         }
         _ => {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            ObjectInputStream.describe_x2(t, vm, mut th)?
+            return ObjectInputStream_Desc.null
         }
     }
     return ObjectInputStream_Desc.null
 }
 
+// A part of describe that ends with an exception.
+@cold @overflow(wrap) fn ObjectInputStream.describe_x1(h: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_handle_value_08X, Arr.from([Object { r: Integer.valueOf_int(h + ObjectStreamConstants.baseWireHandle, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of describe that ends with an exception.
+@cold fn ObjectInputStream.describe_x2(t: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(Str.format_Str_Objects(S_invalid_type_code_02X, Arr.from([Object { r: Integer.valueOf_int(t, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn ObjectInputStream.newClass(this: ObjectInputStream, vm: VM, mut th: Th) -> ObjectInputStream_Desc needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let d: ObjectInputStream_Desc = ObjectInputStream_Desc.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 5, vm)?
+    let d: ObjectInputStream_Desc = ObjectInputStream_Desc.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, Object { r: d.r }, vm, mut th)?
     let t1: ObjectInputStream_Desc = d; let t2: Str = ObjectInputStream.readUTF_v(this, vm, mut th)?; t1.nn(0xbae16b3)?.name_set(t2, vm)
     let suid: i64 = ObjectInputStream.readLong_v(this, vm, mut th)?
@@ -529,26 +680,29 @@ pub fn ObjectInputStream.newClass(this: ObjectInputStream, vm: VM, mut th: Th) -
     let t5: ObjectInputStream_Desc = d; let t6: Arr = Arr.new(ObjectInputStream.readUnsignedShort_v(this, vm, mut th)?, C_ObjectStreamClass_Fld, vm, mut th)?; t5.nn(0x514fd02)?.fields_set(t6, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 4, vm)
         while i < d.nn(0xf40e830)?.fields_(vm).len(0x8a800c3, vm)? {
+            th.poll(vm)
             let k: u16 = ObjectInputStream.readUnsignedByte_v(this, vm, mut th)?.to_u16()
-            let n: Str = ObjectInputStream.readUTF_v(this, vm, mut th)?.keep(sf + 1, vm)
-            let s: Str = S__cfc0.keep(sf + 2, vm)
+            let n: Str = ObjectInputStream.readUTF_v(this, vm, mut th)?.keep(sf, 1, vm)
+            let s: Str = S__cfc0
             if (k == 'L') || (k == '[') {
                 let t: i32 = ObjectInputStream.need(this, vm, mut th)?
-                s = (if t == ObjectStreamConstants.TC_REFERENCE.to_i32() { Str.cast(ObjectInputStream.handle(this, vm, mut th)?.r, vm)? } else { ObjectInputStream.string(this, t, vm, mut th)? }).keep(sf + 2, vm)
+                s = if t == ObjectStreamConstants.TC_REFERENCE.to_i32() { Str.cast(ObjectInputStream.handle(this, vm, mut th)?.r, vm)? } else { ObjectInputStream.string(this, t, vm, mut th)? }
             }
-            d.nn(0xf40e830)?.fields_(vm).keep(sf + 3, vm).set(i, ObjectStreamClass_Fld.new(k, n, s, -1, vm, mut th)?.r, C_ObjectStreamClass_Fld, 0xdbc5ed6, vm)?
+            d.nn(0xf40e830)?.fields_(vm).keep(sf, 3, vm).set(i, ObjectStreamClass_Fld.new(k, n, s.keep(sf, 2, vm), -1, vm, mut th)?.r, C_ObjectStreamClass_Fld, 0xdbc5ed6, vm)?
             i = i + 1
         }
+        th.sp = sf + 2
     }
     try {
-        let t7: ObjectInputStream_Desc = d; let t8: Class = ObjectInputStream.resolveClass_v(this, d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), vm, mut th)?; t7.nn(0xab652c9)?.type__set(t8, vm)
+        let t7: ObjectInputStream_Desc = d; let t8: Class = ObjectInputStream.resolveClass_v(this, d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), vm, mut th)?; t7.nn(0xab652c9)?.type__set(t8, vm)
     } catch { ee1 => {
-        th.sp = sf + 7
-        vm.drop(sf + 1, sf + 7)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
+        th.sp = sf + 2
+        vm.drop(sf + 1, sf + 2)
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if ClassNotFoundException.is(xx1.r, vm) {
+            let e: ClassNotFoundException = ClassNotFoundException { r: xx1.r }
         } else { fail ee1 }
     } }
     ObjectInputStream.annotation(this, vm, mut th)?
@@ -556,23 +710,28 @@ pub fn ObjectInputStream.newClass(this: ObjectInputStream, vm: VM, mut th: Th) -
     if d.nn(0xe8d585b)?.type__(vm).r == 0 {
         return leave(d, sf, mut th)
     }
-    let l: ObjectStreamClass = ({ let t11: ObjectInputStream_Desc = d; let t12: ObjectStreamClass = ObjectStreamClass.of(d.nn(0xe8d585b)?.type__(vm).keep(sf + 1, vm), ObjectStreamClass.on(vm, mut th)?, mut th)?; t11.nn(0x8171fa2)?.local_set(t12, vm); t12 }).keep(sf + 1, vm)
+    let l: ObjectStreamClass = ({ let t11: ObjectInputStream_Desc = d; let t12: ObjectStreamClass = ObjectStreamClass.of(d.nn(0xe8d585b)?.type__(vm).keep(sf, 1, vm), ObjectStreamClass.on(vm, mut th)?, mut th)?; t11.nn(0x8171fa2)?.local_set(t12, vm); t12 }).keep(sf, 1, vm)
     if (l.nn(0xc852064)?.suid_(vm) != suid) && !Class.isArray(d.nn(0xe8d585b)?.type__(vm).nn(0x9357718)?, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 5, vm), cat4(S_local_class_incompatible_stream_classd, Str.valueOf_long(suid, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_local_class_serialVersionUID, Str.valueOf_long(l.nn(0xc852064)?.suid_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        ObjectInputStream.newClass_x1(d, suid, l, vm, mut th)?
+        return leave(ObjectInputStream_Desc.null, sf, mut th)
     }
     // Fields go by name.
     {
         let i: i32 = 0
+        th.more(sf, 2, 5, vm)
         while i < d.nn(0xf40e830)?.fields_(vm).len(0x8a800c3, vm)? {
+            th.poll(vm)
             {
-                let arr_: Arr = l.nn(0x5b4d6e8)?.fields_(vm).keep(sf + 2, vm)
+                let arr_: Arr = l.nn(0x5b4d6e8)?.fields_(vm).keep(sf, 2, vm)
                 let len_: i32 = arr_.len(0xbd0f76c, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
-                    let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0xd4ace85, vm)? }.keep(sf + 3, vm)
-                    if ({ let t13: Str = f.nn(0x12217f3)?.name_(vm); let t14: Object = Object { r: ObjectStreamClass_Fld { r: d.nn(0xf40e830)?.fields_(vm).at(i, 0xa21d7dd, vm)? }.nn(0x3200b1f)?.name_(vm).r }.keep(sf + 4, vm); Str.equals(t13.nn(0x15d7c15)?, t14, vm, mut th)? }) {
+                    th.poll(vm)
+                    let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0xd4ace85, vm)? }.keep(sf, 3, vm)
+                    if ({ let t13: Str = f.nn(0x12217f3)?.name_(vm); let t14: Object = Object { r: ObjectStreamClass_Fld { r: d.nn(0xf40e830)?.fields_(vm).at(i, 0xa21d7dd, vm)? }.nn(0x3200b1f)?.name_(vm).r }.keep(sf, 4, vm); Str.equals(t13.nn(0x15d7c15)?, t14, vm, mut th)? }) {
                         if (f.nn(0x02a5409)?.type__(vm) != ObjectStreamClass_Fld { r: d.nn(0xf40e830)?.fields_(vm).at(i, 0xa21d7dd, vm)? }.nn(0x702eee1)?.type__(vm)) {
-                            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 6, vm), cat2(S_incompatible_types_for_field, f.nn(0x12217f3)?.name_(vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+                            ObjectInputStream.newClass_x2(d, f, vm, mut th)?
+                            return leave(ObjectInputStream_Desc.null, sf, mut th)
                         }
                         d.nn(0xf40e830)?.fields_(vm).set(i, f.r, C_ObjectStreamClass_Fld, 0xdbc5ed6, vm)?
                     }
@@ -581,29 +740,48 @@ pub fn ObjectInputStream.newClass(this: ObjectInputStream, vm: VM, mut th: Th) -
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(d, sf, mut th)
 }
 
+// A part of newClass that ends with an exception.
+@cold fn ObjectInputStream.newClass_x1(d: ObjectInputStream_Desc, suid: i64, l: ObjectStreamClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, d.r)
+    vm.st(sf + 1, l.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 5, vm), cat4(S_local_class_incompatible_stream_classd, Str.valueOf_long(suid, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S_local_class_serialVersionUID, Str.valueOf_long(l.nn(0xc852064)?.suid_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
+}
+
+// A part of newClass that ends with an exception.
+@cold fn ObjectInputStream.newClass_x2(d: ObjectInputStream_Desc, f: ObjectStreamClass_Fld, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, d.r)
+    vm.st(sf + 1, f.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 3, vm), cat2(S_incompatible_types_for_field, f.nn(0x12217f3)?.name_(vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 pub fn ObjectInputStream.annotation(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.dataEnd_set(false, vm)
     this.blocks_set(true, vm)
     this.left_set(0, vm)
     ObjectInputStream.readAnnotation_v(this, vm, mut th)?
     ObjectInputStream.skipData(this, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.proxyClass(this: ObjectInputStream, vm: VM, mut th: Th) -> ObjectInputStream_Desc needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let d: ObjectInputStream_Desc = ObjectInputStream_Desc.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let d: ObjectInputStream_Desc = ObjectInputStream_Desc.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, Object { r: d.r }, vm, mut th)?
-    let ifs: Arr = Arr.new(ObjectInputStream.readInt_v(this, vm, mut th)?, C_Str, vm, mut th)?.keep(sf + 1, vm)
+    let ifs: Arr = Arr.new(ObjectInputStream.readInt_v(this, vm, mut th)?, C_Str, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
         while i < ifs.len(0x7f2ba9f, vm)? {
+            th.poll(vm)
             ifs.set(i, ObjectInputStream.readUTF_v(this, vm, mut th)?.r, C_Str, 0xae37afd, vm)?
             i = i + 1
         }
@@ -611,8 +789,8 @@ pub fn ObjectInputStream.proxyClass(this: ObjectInputStream, vm: VM, mut th: Th)
     d.nn(0x9f1d1d4)?.flags_set(ObjectStreamConstants.SC_SERIALIZABLE.to_i32(), vm)
     let t1: ObjectInputStream_Desc = d; let t2: Arr = Arr.new(0, C_ObjectStreamClass_Fld, vm, mut th)?; t1.nn(0x514fd02)?.fields_set(t2, vm)
     let t3: ObjectInputStream_Desc = d; let t4: Class = ObjectInputStream.resolveProxyClass_v(this, ifs, vm, mut th)?; t3.nn(0xab652c9)?.type__set(t4, vm)
-    let t5: ObjectInputStream_Desc = d; let t6: Str = Class.getName(d.nn(0xe8d585b)?.type__(vm).keep(sf + 2, vm).nn(0x96aef29)?, vm, mut th)?; t5.nn(0xbae16b3)?.name_set(t6, vm)
-    let t7: ObjectInputStream_Desc = d; let t8: ObjectStreamClass = ObjectStreamClass.of(d.nn(0xe8d585b)?.type__(vm).keep(sf + 2, vm), ObjectStreamClass.on(vm, mut th)?, mut th)?; t7.nn(0x8171fa2)?.local_set(t8, vm)
+    let t5: ObjectInputStream_Desc = d; let t6: Str = Class.getName(d.nn(0xe8d585b)?.type__(vm).keep(sf, 2, vm).nn(0x96aef29)?, vm, mut th)?; t5.nn(0xbae16b3)?.name_set(t6, vm)
+    let t7: ObjectInputStream_Desc = d; let t8: ObjectStreamClass = ObjectStreamClass.of(d.nn(0xe8d585b)?.type__(vm).keep(sf, 2, vm), ObjectStreamClass.on(vm, mut th)?, mut th)?; t7.nn(0x8171fa2)?.local_set(t8, vm)
     ObjectInputStream.annotation(this, vm, mut th)?
     let t9: ObjectInputStream_Desc = d; let t10: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?; t9.nn(0xa1b3540)?.sup_set(t10, vm)
     return leave(d, sf, mut th)
@@ -620,19 +798,21 @@ pub fn ObjectInputStream.proxyClass(this: ObjectInputStream, vm: VM, mut th: Th)
 
 /// Skips what a writeObject wrote and nobody read, up to the end mark.
 pub fn ObjectInputStream.skipData(this: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.dataEnd_set(false, vm)
     loop {
+        th.poll(vm)
         this.blocks_set(true, vm)
         while ObjectInputStream.block(this, vm, mut th)? {
+            th.poll(vm)
             while this.left_(vm) > 0 {
+                th.poll(vm)
                 let _ = ObjectInputStream.read_v(this, vm, mut th)?
             }
         }
         this.blocks_set(false, vm)
         if ObjectInputStream.peek(this, vm, mut th)? == ObjectStreamConstants.TC_ENDBLOCKDATA.to_i32() {
             let _ = ObjectInputStream.next(this, vm, mut th)?
-            th.sp = sf; return ()
+            return ()
         }
         let _ = ObjectInputStream.object(this, false, vm, mut th)?
     }
@@ -640,39 +820,47 @@ pub fn ObjectInputStream.skipData(this: ObjectInputStream, vm: VM, mut th: Th) n
 
 @overflow(wrap)
 pub fn ObjectInputStream.ordinary(this: ObjectInputStream, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 8, vm)?
+    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, 0, vm)
     if d.nn(0xe8d585b)?.type__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), vm, mut th)? }).r)
+        ObjectInputStream.ordinary_x1(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     if (((d.nn(0xe8d585b)?.type__(vm).r == classOf(C_Str).r) || (d.nn(0xe8d585b)?.type__(vm).r == classOf(C_Class).r)) || Class.isArray(d.nn(0xe8d585b)?.type__(vm).nn(0x9357718)?, vm)) || Class.isEnum(d.nn(0xe8d585b)?.type__(vm).nn(0x8f23f53)?, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), S_invalid_class_descriptor, vm, mut th)? }).r)
+        ObjectInputStream.ordinary_x2(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     if !Class.isAssignableFrom(classOf(C_Serializable), d.nn(0xe8d585b)?.type__(vm), vm)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), S_class_invalid_for_deserialization, vm, mut th)? }).r)
+        ObjectInputStream.ordinary_x3(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
-    let o: Object = Reflection.fresh(d.nn(0xe8d585b)?.type__(vm).keep(sf + 1, vm), d.nn(0xf20cc61)?.local_(vm).nn(0x66ad402)?.start_(vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    let o: Object = Reflection.fresh(d.nn(0xe8d585b)?.type__(vm).keep(sf, 1, vm), d.nn(0xf20cc61)?.local_(vm).nn(0x66ad402)?.start_(vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
     if o.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 2, vm), S_no_valid_constructor, vm, mut th)? }).r)
+        ObjectInputStream.ordinary_x4(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     let h: i32 = Collection.size_v(Collection { r: this.handles_(vm).r }.nn(0xfc2b16a)?, vm, mut th)?
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, o, vm, mut th)?
-    let slots: LinkedList = LinkedList.new(vm, mut th)?.keep(sf + 2, vm)
+    let slots: LinkedList = LinkedList.new(vm, mut th)?.keep(sf, 2, vm)
     {
-        let k: ObjectInputStream_Desc = d.keep(sf + 3, vm)
+        th.more(sf, 3, 4, vm)
+        let k: ObjectInputStream_Desc = d.keep(sf, 3, vm)
         while k.r != 0 {
             LinkedList.addFirst_v(slots.nn(0x9de5935)?, Object { r: k.r }, vm, mut th)?
-            k = k.nn(0xfe05bfc)?.sup_(vm).keep(sf + 3, vm)
+            k = k.sup_(vm).keep(sf, 3, vm)
         }
+        th.sp = sf + 3
     }
     {
-        let i_: Iterator = AbstractSequentialList.iterator_v(AbstractSequentialList { r: slots.r }.nn(0xb273339)?, vm, mut th)?.keep(sf + 3, vm)
+        th.more(sf, 3, 8, vm)
+        let i_: Iterator = AbstractSequentialList.iterator_v(AbstractSequentialList { r: slots.r }.nn(0xb273339)?, vm, mut th)?.keep(sf, 3, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
-            let k: ObjectInputStream_Desc = ObjectInputStream_Desc.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+            th.poll(vm)
+            let k: ObjectInputStream_Desc = ObjectInputStream_Desc.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 4, vm)
             {
                 if (k.nn(0x4c63d42)?.local_(vm).r != 0) && (k.nn(0x4c63d42)?.local_(vm).nn(0x223487d)?.read_(vm) != (-1)) {
-                    let c: Object = this.current_(vm).keep(sf + 5, vm)
-                    let cc: ObjectInputStream_Desc = this.currentClass_(vm).keep(sf + 6, vm)
+                    let c: Object = this.current_(vm).keep(sf, 5, vm)
+                    let cc: ObjectInputStream_Desc = this.currentClass_(vm).keep(sf, 6, vm)
                     this.current_set(o, vm)
                     this.currentClass_set(k, vm)
                     this.blocks_set(true, vm)
@@ -709,49 +897,92 @@ pub fn ObjectInputStream.ordinary(this: ObjectInputStream, vm: VM, mut th: Th) -
                 }
             }
         }
+        th.sp = sf + 3
     }
     if d.nn(0xf20cc61)?.local_(vm).nn(0x72c5fbb)?.resolve_(vm) != (-1) {
-        o = ObjectInputStream.call(d.nn(0xf20cc61)?.local_(vm).nn(0x72c5fbb)?.resolve_(vm), o, Object.null, vm, mut th)?.keep(sf + 1, vm)
+        o = ObjectInputStream.call(d.nn(0xf20cc61)?.local_(vm).nn(0x72c5fbb)?.resolve_(vm), o, Object.null, vm, mut th)?.keep(sf, 1, vm)
         let _ = List_java.set_v(this.handles_(vm).nn(0x4c08a7e)?, h, o, vm, mut th)?
     }
     return leave(o, sf, mut th)
 }
 
+// A part of ordinary that ends with an exception.
+@cold fn ObjectInputStream.ordinary_x1(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of ordinary that ends with an exception.
+@cold fn ObjectInputStream.ordinary_x2(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), S_invalid_class_descriptor, vm, mut th)? }).r)
+}
+
+// A part of ordinary that ends with an exception.
+@cold fn ObjectInputStream.ordinary_x3(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), S_class_invalid_for_deserialization, vm, mut th)? }).r)
+}
+
+// A part of ordinary that ends with an exception.
+@cold fn ObjectInputStream.ordinary_x4(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidClassException.new_Str_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), S_no_valid_constructor, vm, mut th)? }).r)
+}
+
 pub fn ObjectInputStream.call(method: i32, self_: Object, arg: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(Reflection.invoke_(method, self_, (if arg.r == 0 { Arr.new(0, C_Object, vm, mut th)? } else { Arr.from([arg.r], C_Object, vm, mut th)? }).keep(sf, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Reflection.invoke_(method, self_, (if arg.r == 0 { Arr.new(0, C_Object, vm, mut th)? } else { Arr.from([arg.r], C_Object, vm, mut th)? }).keep(sf, 0, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if InvocationTargetException.is(xx2.r, vm) {
-            let e: InvocationTargetException = InvocationTargetException { r: xx2.r }
-            let t: Throwable = InvocationTargetException.getCause_v(e.keep(sf + 1, vm).nn(0x2474a5f)?, vm, mut th)?
-            if IOException.is(t.r, vm) {
-                fail thrown(IOException.cast(t.r, vm)?.nn(0x703b865)?.r)
-            }
-            if ClassNotFoundException.is(t.r, vm) {
-                fail thrown(ClassNotFoundException.cast(t.r, vm)?.nn(0x703b865)?.r)
-            }
-            fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t.keep(sf + 1, vm))? }).nn(0xf0ddfe8)?.r)
-        } else { fail ee1 }
+        th.sp = base1
+        ObjectInputStream.call_x1(ee1, vm, mut th)?
+        return Object.null
     } }
     return Object.null
 }
 
+// A part of call that ends with an exception.
+@cold fn ObjectInputStream.call_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InvocationTargetException.is(xx1.r, vm) {
+        let e: InvocationTargetException = InvocationTargetException { r: xx1.r }
+        let t: Throwable = InvocationTargetException.getCause_v(e.keep(sf, 2, vm).nn(0x2474a5f)?, vm, mut th)?.keep(sf, 2, vm)
+        if IOException.is(t.r, vm) {
+            fail thrown(IOException { r: t.r }.r)
+        }
+        if ClassNotFoundException.is(t.r, vm) {
+            fail thrown(ClassNotFoundException { r: t.r }.r)
+        }
+        fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t)? }).nn(0xf0ddfe8)?.r)
+    } else { fail ee1 }
+}
+
 @overflow(wrap)
 pub fn ObjectInputStream.fields(this: ObjectInputStream, o: Object, d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(12, vm)?
     {
-        let arr_: Arr = d.nn(0xf40e830)?.fields_(vm).keep(sf, vm)
+        let sf = th.enter(4, 4, vm)?
+        let arr_: Arr = d.nn(0xf40e830)?.fields_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf + 1, vm)
+            th.poll(vm)
+            let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 1, vm)
             {
                 let v: i64 = 0i64
-                let x: Object = Object.null.keep(sf + 2, vm)
+                let x: Object = Object.null
                 match f.nn(0x02a5409)?.type__(vm) {
                     'B' => {
                         v = ObjectInputStream.readByte_v(this, vm, mut th)?.to_i64()
@@ -772,7 +1003,7 @@ pub fn ObjectInputStream.fields(this: ObjectInputStream, o: Object, d: ObjectInp
                         v = ObjectInputStream.readLong_v(this, vm, mut th)?
                     }
                     _ => {
-                        x = ObjectInputStream.object(this, false, vm, mut th)?.keep(sf + 2, vm)
+                        x = ObjectInputStream.object(this, false, vm, mut th)?.keep(sf, 2, vm)
                     }
                 }
                 if f.nn(0x2a85275)?.at_(vm) < 0 {
@@ -784,64 +1015,103 @@ pub fn ObjectInputStream.fields(this: ObjectInputStream, o: Object, d: ObjectInp
                 } else if ObjectStreamClass_Fld.primitive(f.nn(0xd8bab0b)?, vm) {
                     Raw.putInt(o, f.nn(0x2a85275)?.at_(vm), v.to_i32(), vm)
                 } else {
-                    let c: Class = Reflection.type_(Str.replace_char_char(f.nn(0x60ea0e5)?.signature_(vm).nn(0x8ae92ea)?, '/', '.', vm, mut th)?.keep(sf + 3, vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+                    let c: Class = Reflection.type_(Str.replace_char_char(f.nn(0x60ea0e5)?.signature_(vm).nn(0x8ae92ea)?, '/', '.', vm, mut th)?.keep(sf, 3, vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
                     if (x.r != 0) && !Class.isInstance(c.nn(0x7276c04)?, x, vm, mut th)? {
-                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat3(cat8(S_cannot_assign_instance_of, Class.getName(Object.getClass(x.nn(0xd2e6a89)?, vm, mut th)?.keep(sf + 4, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 8, vm), S_to_field, d.nn(0xf851c45)?.name_(vm).keep(sf + 7, vm), S__6df7, f.nn(0x12217f3)?.name_(vm), S_of_type, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 10, vm), S_in_instance_of, Class.getName(Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?.keep(sf + 5, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 11, vm), vm, mut th)? }).r)
+                        ObjectInputStream.fields_x1(x, d, f, c, o, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                     Raw.putObject(o, f.nn(0x2a85275)?.at_(vm), x, vm)
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of fields that ends with an exception.
+@cold fn ObjectInputStream.fields_x1(x: Object, d: ObjectInputStream_Desc, f: ObjectStreamClass_Fld, c: Class, o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(13, vm)
+    vm.st(sf, x.r)
+    vm.st(sf + 1, d.r)
+    vm.st(sf + 2, f.r)
+    vm.st(sf + 3, c.r)
+    vm.st(sf + 4, o.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat3(cat8(S_cannot_assign_instance_of, Class.getName(Object.getClass(x, vm, mut th)?.keep(sf, 5, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 9, vm), S_to_field, d.nn(0xf851c45)?.name_(vm).keep(sf, 8, vm), S__6df7, f.nn(0x12217f3)?.name_(vm), S_of_type, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf, 7, vm), vm, mut th)?.keep(sf, 11, vm), S_in_instance_of, Class.getName(Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?.keep(sf, 6, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 10, vm), vm, mut th)?.keep(sf, 12, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.constant(this: ObjectInputStream, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 4, vm)?
+    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, 0, vm)
     let h: i32 = Collection.size_v(Collection { r: this.handles_(vm).r }.nn(0xfc2b16a)?, vm, mut th)?
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, Object.null, vm, mut th)?
     let t: i32 = ObjectInputStream.need(this, vm, mut th)?
-    let n: Str = (if t == ObjectStreamConstants.TC_REFERENCE.to_i32() { Str.cast(ObjectInputStream.handle(this, vm, mut th)?.r, vm)? } else { ObjectInputStream.string(this, t, vm, mut th)? }).keep(sf + 1, vm)
+    let n: Str = (if t == ObjectStreamConstants.TC_REFERENCE.to_i32() { Str.cast(ObjectInputStream.handle(this, vm, mut th)?.r, vm)? } else { ObjectInputStream.string(this, t, vm, mut th)? }).keep(sf, 1, vm)
     if d.nn(0xe8d585b)?.type__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 2, vm), vm, mut th)? }).r)
+        ObjectInputStream.constant_x1(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     {
-        let arr_: Arr = Class.getEnumConstants(d.nn(0xe8d585b)?.type__(vm).keep(sf + 2, vm).nn(0x6bca08b)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 4, vm)
+        let arr_: Arr = Class.getEnumConstants(d.nn(0xe8d585b)?.type__(vm).keep(sf, 2, vm).nn(0x6bca08b)?, vm, mut th)?.keep(sf, 2, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let c: Object = Object { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 3, vm)
-            if (Str.equals(Enum.name(Enum.cast(c.r, vm)?.nn(0xcfa2e07)?, vm).keep(sf + 4, vm).nn(0xd2937b6)?, Object { r: n.r }, vm, mut th)?) {
+            th.poll(vm)
+            let c: Object = Object { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 3, vm)
+            if (Str.equals(Enum.name(Enum.cast(c.r, vm)?.nn(0xcfa2e07)?, vm).nn(0xd2937b6)?, Object { r: n.r }, vm, mut th)?) {
                 let _ = List_java.set_v(this.handles_(vm).nn(0x4c08a7e)?, h, c, vm, mut th)?
                 return leave(c, sf, mut th)
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 2
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(cat4(S_enum_constant, n, S_does_not_exist_in, Str.valueOf_Object(Object { r: d.nn(0xe8d585b)?.type__(vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    ObjectInputStream.constant_x2(n, d, vm, mut th)?
+    return leave(Object.null, sf, mut th)
+}
+
+// A part of constant that ends with an exception.
+@cold fn ObjectInputStream.constant_x1(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of constant that ends with an exception.
+@cold fn ObjectInputStream.constant_x2(n: Str, d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, n.r)
+    vm.st(sf + 1, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(cat4(S_enum_constant, n, S_does_not_exist_in, Str.valueOf_Object(Object { r: d.nn(0xe8d585b)?.type__(vm).r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ObjectInputStream.array(this: ObjectInputStream, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let d: ObjectInputStream_Desc = ObjectInputStream.describe(this, vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = ObjectInputStream.readInt_v(this, vm, mut th)?
     if d.nn(0xe8d585b)?.type__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf + 1, vm), vm, mut th)? }).r)
+        ObjectInputStream.array_x1(d, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     if n < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_Array_length_is_negative, vm, mut th)? }).r)
+        ObjectInputStream.array_x2(vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
-    let o: Object = Array.newInstance_Class_int(Class.getComponentType(d.nn(0xe8d585b)?.type__(vm).keep(sf + 1, vm).nn(0xa27034f)?, vm, mut th)?.keep(sf + 2, vm), n, vm, mut th)?.keep(sf + 1, vm)
+    let o: Object = Array.newInstance_Class_int(Class.getComponentType(d.nn(0xe8d585b)?.type__(vm).keep(sf, 1, vm).nn(0xa27034f)?, vm, mut th)?.keep(sf, 2, vm), n, vm, mut th)?.keep(sf, 1, vm)
     let _ = List_java.add_Object_v(this.handles_(vm).nn(0xc970cbc)?, o, vm, mut th)?
     if Arr.is(o.r, C_Object, vm) {
-        let a: Arr = Arr.cast(o.r, C_Object, vm)?.keep(sf + 2, vm)
+        let a: Arr = Arr.cast(o.r, C_Object, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.object(this, false, vm, mut th)?.r, C_Object, 0xc16a767, vm)?
                 i = i + 1
             }
@@ -849,64 +1119,71 @@ pub fn ObjectInputStream.array(this: ObjectInputStream, vm: VM, mut th: Th) -> O
     } else if ByteArr.is(o.r, vm) {
         ObjectInputStream.readFully_bytes_v(this, ByteArr.cast(o.r, vm)?, vm, mut th)?
     } else if IntArr.is(o.r, vm) {
-        let a: IntArr = IntArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: IntArr = IntArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readInt_v(this, vm, mut th)?, 0xe55bd75, vm)?
                 i = i + 1
             }
         }
     } else if LongArr.is(o.r, vm) {
-        let a: LongArr = LongArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: LongArr = LongArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readLong_v(this, vm, mut th)?, 0x189c34a, vm)?
                 i = i + 1
             }
         }
     } else if CharArr.is(o.r, vm) {
-        let a: CharArr = CharArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: CharArr = CharArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readChar_v(this, vm, mut th)?, 0xa5450cd, vm)?
                 i = i + 1
             }
         }
     } else if BoolArr.is(o.r, vm) {
-        let a: BoolArr = BoolArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: BoolArr = BoolArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readBoolean_v(this, vm, mut th)?, 0x7ed8c57, vm)?
                 i = i + 1
             }
         }
     } else if ShortArr.is(o.r, vm) {
-        let a: ShortArr = ShortArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: ShortArr = ShortArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readShort_v(this, vm, mut th)?, 0x377219d, vm)?
                 i = i + 1
             }
         }
     } else if DoubleArr.is(o.r, vm) {
-        let a: DoubleArr = DoubleArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: DoubleArr = DoubleArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readDouble_v(this, vm, mut th)?, 0xde618ae, vm)?
                 i = i + 1
             }
         }
     } else {
-        let a: FloatArr = FloatArr.cast(o.r, vm)?.keep(sf + 2, vm)
+        let a: FloatArr = FloatArr.cast(o.r, vm)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < n {
+                th.poll(vm)
                 a.set(i, ObjectInputStream.readFloat_v(this, vm, mut th)?, 0xa8ac09b, vm)?
                 i = i + 1
             }
@@ -915,12 +1192,27 @@ pub fn ObjectInputStream.array(this: ObjectInputStream, vm: VM, mut th: Th) -> O
     return leave(o, sf, mut th)
 }
 
+// A part of array that ends with an exception.
+@cold fn ObjectInputStream.array_x1(d: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, d.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(d.nn(0xf851c45)?.name_(vm).keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of array that ends with an exception.
+@cold fn ObjectInputStream.array_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_Array_length_is_negative, vm, mut th)? }).r)
+}
+
 // A class as the stream describes it, with the fields that the local class has too.
 // class java.io.ObjectInputStream$Desc
 @derive(Copy, Eq) pub struct ObjectInputStream_Desc { pub r: u32 }
 pub const ObjectInputStream_Desc.null: ObjectInputStream_Desc = ObjectInputStream_Desc { r: 0 }
 @inline(always) pub fn ObjectInputStream_Desc.nn(this: ObjectInputStream_Desc, site: u64) -> ObjectInputStream_Desc fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ObjectInputStream_Desc.keep(this: ObjectInputStream_Desc, at: u32, vm: VM) -> ObjectInputStream_Desc { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ObjectInputStream_Desc.keep(this: ObjectInputStream_Desc, sf: u32, k: u64, vm: VM) -> ObjectInputStream_Desc { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ObjectInputStream_Desc.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjectInputStream_Desc }
 @inline(always) pub fn ObjectInputStream_Desc.cast(o: u32, vm: VM) -> ObjectInputStream_Desc fails { Ex } { if o != 0 && !ObjectInputStream_Desc.is(o, vm) { fail badCast(o, C_ObjectInputStream_Desc, vm) }; ObjectInputStream_Desc { r: o } }
 @inline(always) pub fn ObjectInputStream_Desc.name_(this: ObjectInputStream_Desc, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -951,7 +1243,7 @@ pub fn ObjectInputStream_Desc.new(vm: VM, mut th: Th) -> ObjectInputStream_Desc 
 @derive(Copy, Eq) pub struct ObjectInputStream_GetField { pub r: u32 }
 pub const ObjectInputStream_GetField.null: ObjectInputStream_GetField = ObjectInputStream_GetField { r: 0 }
 @inline(always) pub fn ObjectInputStream_GetField.nn(this: ObjectInputStream_GetField, site: u64) -> ObjectInputStream_GetField fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ObjectInputStream_GetField.keep(this: ObjectInputStream_GetField, at: u32, vm: VM) -> ObjectInputStream_GetField { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ObjectInputStream_GetField.keep(this: ObjectInputStream_GetField, sf: u32, k: u64, vm: VM) -> ObjectInputStream_GetField { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ObjectInputStream_GetField.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ObjectInputStream_GetField && k <= 243) || (k >= CLASS_COUNT && vm.isUser(k, C_ObjectInputStream_GetField)) }
 @inline(always) pub fn ObjectInputStream_GetField.cast(o: u32, vm: VM) -> ObjectInputStream_GetField fails { Ex } { if o != 0 && !ObjectInputStream_GetField.is(o, vm) { fail badCast(o, C_ObjectInputStream_GetField, vm) }; ObjectInputStream_GetField { r: o } }
 
@@ -985,7 +1277,7 @@ pub const ObjectInputStream_GetField.null: ObjectInputStream_GetField = ObjectIn
 @derive(Copy, Eq) pub struct ObjectInputStream_Get { pub r: u32 }
 pub const ObjectInputStream_Get.null: ObjectInputStream_Get = ObjectInputStream_Get { r: 0 }
 @inline(always) pub fn ObjectInputStream_Get.nn(this: ObjectInputStream_Get, site: u64) -> ObjectInputStream_Get fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ObjectInputStream_Get.keep(this: ObjectInputStream_Get, at: u32, vm: VM) -> ObjectInputStream_Get { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ObjectInputStream_Get.keep(this: ObjectInputStream_Get, sf: u32, k: u64, vm: VM) -> ObjectInputStream_Get { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ObjectInputStream_Get.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ObjectInputStream_Get }
 @inline(always) pub fn ObjectInputStream_Get.cast(o: u32, vm: VM) -> ObjectInputStream_Get fails { Ex } { if o != 0 && !ObjectInputStream_Get.is(o, vm) { fail badCast(o, C_ObjectInputStream_Get, vm) }; ObjectInputStream_Get { r: o } }
 @inline(always) pub fn ObjectInputStream_Get.d_(this: ObjectInputStream_Get, vm: VM) -> ObjectStreamClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ObjectStreamClass { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -995,57 +1287,59 @@ pub const ObjectInputStream_Get.null: ObjectInputStream_Get = ObjectInputStream_
 
 @overflow(wrap)
 pub fn ObjectInputStream_Get.init(this: ObjectInputStream_Get, this_0: ObjectInputStream, k: ObjectInputStream_Desc, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     ObjectInputStream_GetField.init(ObjectInputStream_GetField { r: this.r })
     this.v_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
     this.d_set(k.nn(0x4c63d42)?.local_(vm), vm)
     {
-        let arr_: Arr = k.nn(0x4e65911)?.fields_(vm).keep(sf, vm)
+        let sf = th.enter(5, 5, vm)?
+        let arr_: Arr = k.nn(0x4e65911)?.fields_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf + 1, vm)
+            th.poll(vm)
+            let f: ObjectStreamClass_Fld = ObjectStreamClass_Fld { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 1, vm)
             {
                 let x: Object = Object.null
                 match f.nn(0x02a5409)?.type__(vm) {
                     'B' => {
-                        x = Object { r: Byte.valueOf(ObjectInputStream.readByte_v(this_0.nn(0x188d6ab)?, vm, mut th)?, Byte.on(vm, mut th)?)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Byte.valueOf(ObjectInputStream.readByte_v(this_0.nn(0x188d6ab)?, vm, mut th)?, Byte.on(vm, mut th)?)?.r }
                     }
                     'Z' => {
-                        x = Object { r: Boolean.valueOf_boolean(ObjectInputStream.readBoolean_v(this_0.nn(0x830bb53)?, vm, mut th)?, Boolean.on(vm, mut th)?).r }.keep(sf + 2, vm)
+                        x = Object { r: Boolean.valueOf_boolean(ObjectInputStream.readBoolean_v(this_0.nn(0x830bb53)?, vm, mut th)?, Boolean.on(vm, mut th)?).r }
                     }
                     'C' => {
-                        x = Object { r: Character.valueOf(ObjectInputStream.readChar_v(this_0.nn(0x0992151)?, vm, mut th)?, Character.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Character.valueOf(ObjectInputStream.readChar_v(this_0.nn(0x0992151)?, vm, mut th)?, Character.on(vm, mut th)?, mut th)?.r }
                     }
                     'S' => {
-                        x = Object { r: Short.valueOf(ObjectInputStream.readShort_v(this_0.nn(0x8143e34)?, vm, mut th)?, Short.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Short.valueOf(ObjectInputStream.readShort_v(this_0.nn(0x8143e34)?, vm, mut th)?, Short.on(vm, mut th)?, mut th)?.r }
                     }
                     'I' => {
-                        x = Object { r: Integer.valueOf_int(ObjectInputStream.readInt_v(this_0.nn(0x3c15fd0)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Integer.valueOf_int(ObjectInputStream.readInt_v(this_0.nn(0x3c15fd0)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }
                     }
                     'J' => {
-                        x = Object { r: Long.valueOf_long(ObjectInputStream.readLong_v(this_0.nn(0x4fc016e)?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Long.valueOf_long(ObjectInputStream.readLong_v(this_0.nn(0x4fc016e)?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.r }
                     }
                     'F' => {
-                        x = Object { r: Float.valueOf_float(ObjectInputStream.readFloat_v(this_0.nn(0x48fff32)?, vm, mut th)?, Float.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Float.valueOf_float(ObjectInputStream.readFloat_v(this_0.nn(0x48fff32)?, vm, mut th)?, Float.on(vm, mut th)?, mut th)?.r }
                     }
                     'D' => {
-                        x = Object { r: Double.valueOf_double(ObjectInputStream.readDouble_v(this_0.nn(0xf71fff6)?, vm, mut th)?, Double.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm)
+                        x = Object { r: Double.valueOf_double(ObjectInputStream.readDouble_v(this_0.nn(0xf71fff6)?, vm, mut th)?, Double.on(vm, mut th)?, mut th)?.r }
                     }
                     _ => {
-                        x = ObjectInputStream.object(this_0.nn(0x9a34f41)?, false, vm, mut th)?.keep(sf + 2, vm)
+                        x = ObjectInputStream.object(this_0.nn(0x9a34f41)?, false, vm, mut th)?
                     }
                 }
-                let _ = { let t1: Map = this.v_(vm).keep(sf + 4, vm); let t2: Object = Object { r: f.nn(0x12217f3)?.name_(vm).r }.keep(sf + 3, vm); let t3: Object = x; Map.put_v(t1.nn(0xafb1506)?, t2, t3, vm, mut th)? }
+                let _ = { let t1: Map = this.v_(vm).keep(sf, 4, vm); let t2: Object = Object { r: f.nn(0x12217f3)?.name_(vm).r }.keep(sf, 3, vm); let t3: Object = x.keep(sf, 2, vm); Map.put_v(t1.nn(0xafb1506)?, t2, t3, vm, mut th)? }
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn ObjectInputStream_Get.new(a0: ObjectInputStream, a1: ObjectInputStream_Desc, vm: VM, mut th: Th) -> ObjectInputStream_Get needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ObjectInputStream_Get { r: alloc(C_ObjectInputStream_Get, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ObjectInputStream_Get { r: alloc(C_ObjectInputStream_Get, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)

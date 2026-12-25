@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ReentrantReadWriteLock { pub r: u32 }
 pub const ReentrantReadWriteLock.null: ReentrantReadWriteLock = ReentrantReadWriteLock { r: 0 }
 @inline(always) pub fn ReentrantReadWriteLock.nn(this: ReentrantReadWriteLock, site: u64) -> ReentrantReadWriteLock fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantReadWriteLock.keep(this: ReentrantReadWriteLock, at: u32, vm: VM) -> ReentrantReadWriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantReadWriteLock.keep(this: ReentrantReadWriteLock, sf: u32, k: u64, vm: VM) -> ReentrantReadWriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantReadWriteLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ReentrantReadWriteLock || (k >= CLASS_COUNT && vm.isUser(k, C_ReentrantReadWriteLock)) }
 @inline(always) pub fn ReentrantReadWriteLock.cast(o: u32, vm: VM) -> ReentrantReadWriteLock fails { Ex } { if o != 0 && !ReentrantReadWriteLock.is(o, vm) { fail badCast(o, C_ReentrantReadWriteLock, vm) }; ReentrantReadWriteLock { r: o } }
 pub const ReentrantReadWriteLock.WRITER: i32 = 1073741824
@@ -45,8 +45,8 @@ pub const ReentrantReadWriteLock.STOPPED: i32 = 4
     return ()
 }
 pub fn ReentrantReadWriteLock.new(vm: VM, mut th: Th) -> ReentrantReadWriteLock needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ReentrantReadWriteLock { r: alloc(C_ReentrantReadWriteLock, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ReentrantReadWriteLock { r: alloc(C_ReentrantReadWriteLock, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -59,8 +59,8 @@ pub fn ReentrantReadWriteLock.new(vm: VM, mut th: Th) -> ReentrantReadWriteLock 
     return ()
 }
 pub fn ReentrantReadWriteLock.new_boolean(a0: bool, vm: VM, mut th: Th) -> ReentrantReadWriteLock needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ReentrantReadWriteLock { r: alloc(C_ReentrantReadWriteLock, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ReentrantReadWriteLock { r: alloc(C_ReentrantReadWriteLock, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init_boolean(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -91,17 +91,18 @@ pub fn ReentrantReadWriteLock.new_boolean(a0: bool, vm: VM, mut th: Th) -> Reent
 }
 
 pub fn ReentrantReadWriteLock.getReadHoldCount(this: ReentrantReadWriteLock, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Held.times(Held.of(Thread.currentThread(vm, mut th).keep(sf, vm), vm, mut th)?.nn(0x849199c)?, Object { r: this.r }, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Held.times(Held.of(Thread.currentThread(vm, mut th).keep(sf, 0, vm), vm, mut th)?.nn(0x849199c)?, Object { r: this.r }, vm)?, sf, mut th)
 }
 
 /// Takes the lock if that is possible now. Whatever can fail comes before that step, here
 /// and where the lock is given back: a StackOverflowError must not leave the lock taken, or let a thread sleep on.
 @overflow(wrap)
 pub fn ReentrantReadWriteLock.attempt(this: ReentrantReadWriteLock, t: Thread, toWrite: bool, first: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let h: Held = (if toWrite { Held.null } else { Held.room(Held.of(t, vm, mut th)?.keep(sf, vm).nn(0x8798679)?, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let h: Held = (if toWrite { Held.null } else { Held.room(Held.of(t, vm, mut th)?.keep(sf, 0, vm).nn(0x8798679)?, vm, mut th)? }).keep(sf, 0, vm)
     loop {
+        th.poll(vm)
         let x: i32 = AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm)
         if toWrite {
             if this.writer_(vm).r == t.r {
@@ -121,7 +122,8 @@ pub fn ReentrantReadWriteLock.attempt(this: ReentrantReadWriteLock, t: Thread, t
                 return leave(false, sf, mut th)
             }
             if (x & ReentrantReadWriteLock.READS) == ReentrantReadWriteLock.READS {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Str(S_Maximum_lock_count_exceeded, vm, mut th)? }).r)
+                ReentrantReadWriteLock.attempt_x1(vm, mut th)?
+                return leave(false, sf, mut th)
             }
             if AtomicInteger.compareAndSet(this.state_(vm).nn(0xccaf404)?, x, x + 1, vm) {
                 Held.add(h.nn(0x29f7bae)?, Object { r: this.r }, vm)?
@@ -130,6 +132,13 @@ pub fn ReentrantReadWriteLock.attempt(this: ReentrantReadWriteLock, t: Thread, t
         }
     }
     return false
+}
+
+// A part of attempt that ends with an exception.
+@cold fn ReentrantReadWriteLock.attempt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Str(S_Maximum_lock_count_exceeded, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -151,9 +160,9 @@ pub fn ReentrantReadWriteLock.change(this: ReentrantReadWriteLock, off: i32, on:
 }
 
 pub fn ReentrantReadWriteLock.join(this: ReentrantReadWriteLock, n: ReentrantReadWriteLock_Node, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if this.tail_(vm).r == 0 {
             this.head_set(n, vm)
@@ -164,21 +173,21 @@ pub fn ReentrantReadWriteLock.join(this: ReentrantReadWriteLock, n: ReentrantRea
         this.tail_set(n, vm)
         ReentrantReadWriteLock.mark(this, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn ReentrantReadWriteLock.leave_(this: ReentrantReadWriteLock, n: ReentrantReadWriteLock_Node, vm: VM, mut th: Th) -> ReentrantReadWriteLock_Node needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if n.nn(0xe638b63)?.before_(vm).r == 0 {
             this.head_set(n.nn(0xfa826bc)?.next_(vm), vm)
@@ -191,14 +200,15 @@ pub fn ReentrantReadWriteLock.leave_(this: ReentrantReadWriteLock, n: ReentrantR
             let t3: ReentrantReadWriteLock_Node = n.nn(0xfa826bc)?.next_(vm); let t4: ReentrantReadWriteLock_Node = n.nn(0xe638b63)?.before_(vm); t3.nn(0xe87ed53)?.before_set(t4, vm)
         }
         ReentrantReadWriteLock.mark(this, vm, mut th)?
-        let rr3: ReentrantReadWriteLock_Node = this.head_(vm).keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: ReentrantReadWriteLock_Node = this.head_(vm).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -209,17 +219,18 @@ pub fn ReentrantReadWriteLock.leave_(this: ReentrantReadWriteLock, n: ReentrantR
 /// Waits for the lock, until `end` if that is not 0. Answers false if the time was over.
 @overflow(wrap)
 pub fn ReentrantReadWriteLock.await(this: ReentrantReadWriteLock, t: Thread, toWrite: bool, end: i64, stop: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
         while i < ReentrantReadWriteLock.SPINS {
+            th.poll(vm)
             if ReentrantReadWriteLock.attempt(this, t, toWrite, false, vm, mut th)? {
-                return leave(true, sf, mut th)
+                return true
             }
             i = i + 1
         }
     }
-    let n: ReentrantReadWriteLock_Node = ReentrantReadWriteLock_Node.new(toWrite, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let n: ReentrantReadWriteLock_Node = ReentrantReadWriteLock_Node.new(toWrite, vm, mut th)?.keep(sf, 0, vm)
     ReentrantReadWriteLock.join(this, n, vm, mut th)?
     let r: i32 = 0
     try {
@@ -227,16 +238,20 @@ pub fn ReentrantReadWriteLock.await(this: ReentrantReadWriteLock, t: Thread, toW
             r = ReentrantReadWriteLock.queued(this, t, n, end, stop, vm, mut th)?
         }
     } catch { ee2 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee2.ref())
         {
-            ReentrantReadWriteLock.pass(this, ReentrantReadWriteLock.leave_(this, n, vm, mut th)?.keep(sf + 2, vm), (r & ReentrantReadWriteLock.GOT) != 0, toWrite, vm, mut th)?
+            th.more(sf, 2, 3, vm)
+            ReentrantReadWriteLock.pass(this, ReentrantReadWriteLock.leave_(this, n, vm, mut th)?.keep(sf, 2, vm), (r & ReentrantReadWriteLock.GOT) != 0, toWrite, vm, mut th)?
+            th.sp = sf + 2
         }
         fail ee2
     } }
     {
-        ReentrantReadWriteLock.pass(this, ReentrantReadWriteLock.leave_(this, n, vm, mut th)?.keep(sf + 1, vm), (r & ReentrantReadWriteLock.GOT) != 0, toWrite, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        ReentrantReadWriteLock.pass(this, ReentrantReadWriteLock.leave_(this, n, vm, mut th)?.keep(sf, 1, vm), (r & ReentrantReadWriteLock.GOT) != 0, toWrite, vm, mut th)?
+        th.sp = sf + 1
     }
     if (r & ReentrantReadWriteLock.STOPPED) != 0 {
         Thread.interrupt_v(t.nn(0x03edaca)?, vm, mut th)?
@@ -246,25 +261,33 @@ pub fn ReentrantReadWriteLock.await(this: ReentrantReadWriteLock, t: Thread, toW
 
 @overflow(wrap)
 pub fn ReentrantReadWriteLock.queued(this: ReentrantReadWriteLock, t: Thread, n: ReentrantReadWriteLock_Node, end: i64, stop: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let r: i32 = 0
     loop {
+        th.poll(vm)
         // The first one looks again after it stands in the queue: nobody may have seen it there.
         if (n.nn(0xe638b63)?.before_(vm).r == 0) && ReentrantReadWriteLock.attempt(this, t, n.nn(0x88480d6)?.toWrite_(vm), true, vm, mut th)? {
-            return leave(r | ReentrantReadWriteLock.GOT, sf, mut th)
+            return r | ReentrantReadWriteLock.GOT
         }
         let k: i32 = ReentrantReadWriteLock_Node.await(n.nn(0x47d9430)?, end, vm, mut th)?
         if k == ReentrantReadWriteLock.LATE {
-            return leave(r | ReentrantReadWriteLock.LATE, sf, mut th)
+            return r | ReentrantReadWriteLock.LATE
         }
         if k == ReentrantReadWriteLock.STOPPED {
             if stop {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+                ReentrantReadWriteLock.queued_x1(vm, mut th)?
+                return 0
             }
             r = r | ReentrantReadWriteLock.STOPPED
         }
     }
     return 0
+}
+
+// A part of queued that ends with an exception.
+@cold fn ReentrantReadWriteLock.queued_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 /// A reader lets the next one in. One that gives up may have been called, or have kept others back.
@@ -273,8 +296,8 @@ pub fn ReentrantReadWriteLock.pass(this: ReentrantReadWriteLock, first: Reentran
     if first.r == 0 {
         return ()
     }
-    if (if done { !toWrite && !first.nn(0xc683578)?.toWrite_(vm) } else { (AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm) & ReentrantReadWriteLock.WRITER) == 0 }) {
-        ReentrantReadWriteLock_Node.call(first.nn(0x84c3217)?, vm, mut th)?
+    if (if done { !toWrite && !first.toWrite_(vm) } else { (AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm) & ReentrantReadWriteLock.WRITER) == 0 }) {
+        ReentrantReadWriteLock_Node.call(first, vm, mut th)?
     }
     return ()
 }
@@ -282,8 +305,9 @@ pub fn ReentrantReadWriteLock.pass(this: ReentrantReadWriteLock, first: Reentran
 /// Gives back what one call took, and wakes the first who waits if the lock is free then.
 @overflow(wrap)
 pub fn ReentrantReadWriteLock.free(this: ReentrantReadWriteLock, h: Held, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     loop {
+        th.poll(vm)
         let x: i32 = AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm)
         let y: i32 = if h.r == 0 { x & (-1073741825) } else { x - 1 }
         if ((x & ReentrantReadWriteLock.WAITING) != 0) && ((y & 1342177279) == 0) {
@@ -292,11 +316,11 @@ pub fn ReentrantReadWriteLock.free(this: ReentrantReadWriteLock, h: Held, vm: VM
             let ff2: bool = false
             try {
                 {
-                    let first: ReentrantReadWriteLock_Node = this.head_(vm).keep(sf, vm)
+                    let first: ReentrantReadWriteLock_Node = this.head_(vm).keep(sf, 0, vm)
                     if h.r == 0 {
                         this.writer_set(Thread.null, vm)
                     } else {
-                        Held.remove(h.nn(0xec9804b)?, Object { r: this.r }, vm)?
+                        Held.remove(h, Object { r: this.r }, vm)?
                     }
                     loop {
                         th.poll(vm)
@@ -304,7 +328,7 @@ pub fn ReentrantReadWriteLock.free(this: ReentrantReadWriteLock, h: Held, vm: VM
                         if !(!AtomicInteger.compareAndSet(this.state_(vm).nn(0xccaf404)?, x, if h.r == 0 { x & (-1073741825) } else { x - 1 }, vm)) { break }
                     }
                     if first.r != 0 {
-                        ReentrantReadWriteLock_Node.call(first.nn(0x84c3217)?, vm, mut th)?
+                        ReentrantReadWriteLock_Node.call(first, vm, mut th)?
                     }
                     ff2 = true
                     mm1.exit(vm, mut th)
@@ -324,7 +348,7 @@ pub fn ReentrantReadWriteLock.free(this: ReentrantReadWriteLock, h: Held, vm: VM
         }
         if AtomicInteger.compareAndSet(this.state_(vm).nn(0xccaf404)?, x, y, vm) {
             if h.r != 0 {
-                Held.remove(h.nn(0xec9804b)?, Object { r: this.r }, vm)?
+                Held.remove(h, Object { r: this.r }, vm)?
             }
             th.sp = sf; return ()
         }
@@ -332,14 +356,15 @@ pub fn ReentrantReadWriteLock.free(this: ReentrantReadWriteLock, h: Held, vm: VM
             this.writer_set(Thread.currentThread(vm, mut th), vm)
         }
     }
+    th.sp = sf
 }
 
 // Does not care who waits.
 @overflow(wrap)
 pub fn ReentrantReadWriteLock.toString(this: ReentrantReadWriteLock, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let x: i32 = AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm)
-    return leave(cat6(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf + 2, vm), S_Write_locks, Str.valueOf_int(if (x & ReentrantReadWriteLock.WRITER) != 0 { this.holds_(vm) } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_Read_locks__61d6, Str.valueOf_int(x & ReentrantReadWriteLock.READS, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(cat6(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf, 2, vm), S_Write_locks, Str.valueOf_int(if (x & ReentrantReadWriteLock.WRITER) != 0 { this.holds_(vm) } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_Read_locks__61d6, Str.valueOf_int(x & ReentrantReadWriteLock.READS, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn ReentrantReadWriteLock.writeLock_(this: ReentrantReadWriteLock, vm: VM, mut th: Th) -> Lock needs { Os } fails { Ex } {
@@ -355,7 +380,7 @@ pub fn ReentrantReadWriteLock.toString(this: ReentrantReadWriteLock, vm: VM, mut
 @derive(Copy, Eq) pub struct ReentrantReadWriteLock_Node { pub r: u32 }
 pub const ReentrantReadWriteLock_Node.null: ReentrantReadWriteLock_Node = ReentrantReadWriteLock_Node { r: 0 }
 @inline(always) pub fn ReentrantReadWriteLock_Node.nn(this: ReentrantReadWriteLock_Node, site: u64) -> ReentrantReadWriteLock_Node fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantReadWriteLock_Node.keep(this: ReentrantReadWriteLock_Node, at: u32, vm: VM) -> ReentrantReadWriteLock_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantReadWriteLock_Node.keep(this: ReentrantReadWriteLock_Node, sf: u32, k: u64, vm: VM) -> ReentrantReadWriteLock_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantReadWriteLock_Node.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ReentrantReadWriteLock_Node }
 @inline(always) pub fn ReentrantReadWriteLock_Node.cast(o: u32, vm: VM) -> ReentrantReadWriteLock_Node fails { Ex } { if o != 0 && !ReentrantReadWriteLock_Node.is(o, vm) { fail badCast(o, C_ReentrantReadWriteLock_Node, vm) }; ReentrantReadWriteLock_Node { r: o } }
 @inline(always) pub fn ReentrantReadWriteLock_Node.toWrite_(this: ReentrantReadWriteLock_Node, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) != 0 }
@@ -379,29 +404,29 @@ pub fn ReentrantReadWriteLock_Node.new(a0: bool, vm: VM, mut th: Th) -> Reentran
 }
 
 pub fn ReentrantReadWriteLock_Node.call(this: ReentrantReadWriteLock_Node, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.called_set(true, vm)
         Object.notify(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ReentrantReadWriteLock_Node.sit(this: ReentrantReadWriteLock_Node, end: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         while !this.called_(vm) {
             let left: i64 = 0i64
@@ -410,7 +435,7 @@ pub fn ReentrantReadWriteLock_Node.sit(this: ReentrantReadWriteLock_Node, end: i
                 if left <= 0i64 {
                     ff2 = true
                     mm1.exit(vm, mut th)
-                    return leave(false, sf, mut th)
+                    return false
                 }
             }
             Object.wait_long(Object { r: this.r }, if end != 0i64 { (left / 1000000i64) + 1i64 } else { 0i64 }, vm, mut th)?
@@ -418,11 +443,11 @@ pub fn ReentrantReadWriteLock_Node.sit(this: ReentrantReadWriteLock_Node, end: i
         this.called_set(false, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(true, sf, mut th)
+        return true
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -431,17 +456,18 @@ pub fn ReentrantReadWriteLock_Node.sit(this: ReentrantReadWriteLock_Node, end: i
 }
 
 pub fn ReentrantReadWriteLock_Node.await(this: ReentrantReadWriteLock_Node, end: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(if ReentrantReadWriteLock_Node.sit(this, end, vm, mut th)? { 0i32 } else { ReentrantReadWriteLock.LATE }, sf, mut th)
+        return if ReentrantReadWriteLock_Node.sit(this, end, vm, mut th)? { 0i32 } else { ReentrantReadWriteLock.LATE }
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if InterruptedException.is(xx2.r, vm) {
-            let e: InterruptedException = InterruptedException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if InterruptedException.is(xx1.r, vm) {
+            let e: InterruptedException = InterruptedException { r: xx1.r }
             return leave(ReentrantReadWriteLock.STOPPED, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return 0
 }
@@ -450,7 +476,7 @@ pub fn ReentrantReadWriteLock_Node.await(this: ReentrantReadWriteLock_Node, end:
 @derive(Copy, Eq) pub struct ReentrantReadWriteLock_Half { pub r: u32 }
 pub const ReentrantReadWriteLock_Half.null: ReentrantReadWriteLock_Half = ReentrantReadWriteLock_Half { r: 0 }
 @inline(always) pub fn ReentrantReadWriteLock_Half.nn(this: ReentrantReadWriteLock_Half, site: u64) -> ReentrantReadWriteLock_Half fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantReadWriteLock_Half.keep(this: ReentrantReadWriteLock_Half, at: u32, vm: VM) -> ReentrantReadWriteLock_Half { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantReadWriteLock_Half.keep(this: ReentrantReadWriteLock_Half, sf: u32, k: u64, vm: VM) -> ReentrantReadWriteLock_Half { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantReadWriteLock_Half.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ReentrantReadWriteLock_Half && k <= 1109) || (k >= CLASS_COUNT && vm.isUser(k, C_ReentrantReadWriteLock_Half)) }
 @inline(always) pub fn ReentrantReadWriteLock_Half.cast(o: u32, vm: VM) -> ReentrantReadWriteLock_Half fails { Ex } { if o != 0 && !ReentrantReadWriteLock_Half.is(o, vm) { fail badCast(o, C_ReentrantReadWriteLock_Half, vm) }; ReentrantReadWriteLock_Half { r: o } }
 @inline(always) pub fn ReentrantReadWriteLock_Half.l_(this: ReentrantReadWriteLock_Half, vm: VM) -> ReentrantReadWriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ReentrantReadWriteLock { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -464,30 +490,39 @@ pub const ReentrantReadWriteLock_Half.null: ReentrantReadWriteLock_Half = Reentr
 // abstract toWrite()Z
 
 pub fn ReentrantReadWriteLock_Half.lock(this: ReentrantReadWriteLock_Half, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, 0, vm)
     if ({ let t1: ReentrantReadWriteLock = this.l_(vm); let t2: Thread = t; let t3: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.attempt(t1.nn(0x7abab8e)?, t2, t3, false, vm, mut th)? }) {
         th.sp = sf; return ()
     }
     try {
         let _ = { let t4: ReentrantReadWriteLock = this.l_(vm); let t5: Thread = t; let t6: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.await(t4.nn(0xb032ed5)?, t5, t6, 0i64, false, vm, mut th)? }
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if InterruptedException.is(xx2.r, vm) {
-            let e: InterruptedException = InterruptedException { r: xx2.r }.keep(sf + 2, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        ReentrantReadWriteLock_Half.lock_x1(ee1, vm, mut th)?
+        th.sp = sf; return ()
     } }
     th.sp = sf; return ()
 }
 
+// A part of lock that ends with an exception.
+@cold fn ReentrantReadWriteLock_Half.lock_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn ReentrantReadWriteLock_Half.lockInterruptibly(this: ReentrantReadWriteLock_Half, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, 0, vm)
     if Thread.interrupted(vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+        ReentrantReadWriteLock_Half.lockInterruptibly_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
     if (!({ let t1: ReentrantReadWriteLock = this.l_(vm); let t2: Thread = t; let t3: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.attempt(t1.nn(0x7abab8e)?, t2, t3, false, vm, mut th)? })) {
         let _ = { let t4: ReentrantReadWriteLock = this.l_(vm); let t5: Thread = t; let t6: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.await(t4.nn(0xb032ed5)?, t5, t6, 0i64, true, vm, mut th)? }
@@ -495,27 +530,42 @@ pub fn ReentrantReadWriteLock_Half.lockInterruptibly(this: ReentrantReadWriteLoc
     th.sp = sf; return ()
 }
 
+// A part of lockInterruptibly that ends with an exception.
+@cold fn ReentrantReadWriteLock_Half.lockInterruptibly_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+}
+
 pub fn ReentrantReadWriteLock_Half.tryLock(this: ReentrantReadWriteLock_Half, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: ReentrantReadWriteLock = this.l_(vm); let t2: Thread = Thread.currentThread(vm, mut th).keep(sf, vm); let t3: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.attempt(t1.nn(0x7abab8e)?, t2, t3, true, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: ReentrantReadWriteLock = this.l_(vm); let t2: Thread = Thread.currentThread(vm, mut th).keep(sf, 0, vm); let t3: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.attempt(t1.nn(0x7abab8e)?, t2, t3, true, vm, mut th)? }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn ReentrantReadWriteLock_Half.tryLock_long_TimeUnit(this: ReentrantReadWriteLock_Half, n: i64, u: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: Thread = Thread.currentThread(vm, mut th).keep(sf, 0, vm)
     let limit: i64 = TimeUnit.toNanos(u.nn(0x167986c)?, n, vm)?
     if Thread.interrupted(vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+        ReentrantReadWriteLock_Half.tryLock_long_TimeUnit_x1(vm, mut th)?
+        return leave(false, sf, mut th)
     }
     return leave(({ let t1: ReentrantReadWriteLock = this.l_(vm); let t2: Thread = t; let t3: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; ReentrantReadWriteLock.attempt(t1.nn(0x7abab8e)?, t2, t3, false, vm, mut th)? }) || ((limit > 0i64) && ({ let t4: ReentrantReadWriteLock = this.l_(vm); let t5: Thread = t; let t6: bool = ReentrantReadWriteLock_Half.toWrite_v(this, vm)?; let t7: i64 = (System.nanoTime(System.on(vm, mut th)?, mut th) + limit) | 1i64; ReentrantReadWriteLock.await(t4.nn(0xb032ed5)?, t5, t6, t7, true, vm, mut th)? })), sf, mut th)
+}
+
+// A part of tryLock_long_TimeUnit that ends with an exception.
+@cold fn ReentrantReadWriteLock_Half.tryLock_long_TimeUnit_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 // class java.util.concurrent.locks.ReentrantReadWriteLock$ReadLock extends java.util.concurrent.locks.ReentrantReadWriteLock$Half
 @derive(Copy, Eq) pub struct ReentrantReadWriteLock_ReadLock { pub r: u32 }
 pub const ReentrantReadWriteLock_ReadLock.null: ReentrantReadWriteLock_ReadLock = ReentrantReadWriteLock_ReadLock { r: 0 }
 @inline(always) pub fn ReentrantReadWriteLock_ReadLock.nn(this: ReentrantReadWriteLock_ReadLock, site: u64) -> ReentrantReadWriteLock_ReadLock fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantReadWriteLock_ReadLock.keep(this: ReentrantReadWriteLock_ReadLock, at: u32, vm: VM) -> ReentrantReadWriteLock_ReadLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantReadWriteLock_ReadLock.keep(this: ReentrantReadWriteLock_ReadLock, sf: u32, k: u64, vm: VM) -> ReentrantReadWriteLock_ReadLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantReadWriteLock_ReadLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ReentrantReadWriteLock_ReadLock || (k >= CLASS_COUNT && vm.isUser(k, C_ReentrantReadWriteLock_ReadLock)) }
 @inline(always) pub fn ReentrantReadWriteLock_ReadLock.cast(o: u32, vm: VM) -> ReentrantReadWriteLock_ReadLock fails { Ex } { if o != 0 && !ReentrantReadWriteLock_ReadLock.is(o, vm) { fail badCast(o, C_ReentrantReadWriteLock_ReadLock, vm) }; ReentrantReadWriteLock_ReadLock { r: o } }
 
@@ -535,22 +585,30 @@ pub fn ReentrantReadWriteLock_ReadLock.new(a0: ReentrantReadWriteLock, vm: VM, m
 }
 
 pub fn ReentrantReadWriteLock_ReadLock.unlock(this: ReentrantReadWriteLock_ReadLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let h: Held = Held.of(Thread.currentThread(vm, mut th).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let h: Held = Held.of(Thread.currentThread(vm, mut th).keep(sf, 0, vm), vm, mut th)?
     if (Held.times(h.nn(0xacf9de7)?, Object { r: ReentrantReadWriteLock_Half { r: this.r }.l_(vm).r }, vm)? == 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new_Str(S_attempt_to_unlock_read_lock_not_locked, vm, mut th)? }).r)
+        ReentrantReadWriteLock_ReadLock.unlock_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
-    ReentrantReadWriteLock.free(ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x4f97627)?, h, vm, mut th)?
+    ReentrantReadWriteLock.free(ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x4f97627)?, h.keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
-@inline(always) pub fn ReentrantReadWriteLock_ReadLock.newCondition(this: ReentrantReadWriteLock_ReadLock, vm: VM, mut th: Th) -> Condition needs { Os } fails { Ex } {
+// A part of unlock that ends with an exception.
+@cold fn ReentrantReadWriteLock_ReadLock.unlock_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new_Str(S_attempt_to_unlock_read_lock_not_locked, vm, mut th)? }).r)
+}
+
+@cold pub fn ReentrantReadWriteLock_ReadLock.newCondition(this: ReentrantReadWriteLock_ReadLock, vm: VM, mut th: Th) -> Condition needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
 pub fn ReentrantReadWriteLock_ReadLock.toString(this: ReentrantReadWriteLock_ReadLock, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat4(Object.toString(Object { r: ReentrantReadWriteLock_Half { r: this.r }.r }, vm, mut th)?.keep(sf + 1, vm), S_Read_locks__40fe, Str.valueOf_int(ReentrantReadWriteLock.getReadLockCount_v(ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x9ab1cce)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat4(Object.toString(Object { r: ReentrantReadWriteLock_Half { r: this.r }.r }, vm, mut th)?.keep(sf, 1, vm), S_Read_locks__40fe, Str.valueOf_int(ReentrantReadWriteLock.getReadLockCount_v(ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x9ab1cce)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn ReentrantReadWriteLock_ReadLock.tryLock_long_TimeUnit(this: ReentrantReadWriteLock_ReadLock, n: i64, u: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -575,7 +633,7 @@ pub fn ReentrantReadWriteLock_ReadLock.toString(this: ReentrantReadWriteLock_Rea
 @derive(Copy, Eq) pub struct ReentrantReadWriteLock_WriteLock { pub r: u32 }
 pub const ReentrantReadWriteLock_WriteLock.null: ReentrantReadWriteLock_WriteLock = ReentrantReadWriteLock_WriteLock { r: 0 }
 @inline(always) pub fn ReentrantReadWriteLock_WriteLock.nn(this: ReentrantReadWriteLock_WriteLock, site: u64) -> ReentrantReadWriteLock_WriteLock fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantReadWriteLock_WriteLock.keep(this: ReentrantReadWriteLock_WriteLock, at: u32, vm: VM) -> ReentrantReadWriteLock_WriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantReadWriteLock_WriteLock.keep(this: ReentrantReadWriteLock_WriteLock, sf: u32, k: u64, vm: VM) -> ReentrantReadWriteLock_WriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantReadWriteLock_WriteLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ReentrantReadWriteLock_WriteLock || (k >= CLASS_COUNT && vm.isUser(k, C_ReentrantReadWriteLock_WriteLock)) }
 @inline(always) pub fn ReentrantReadWriteLock_WriteLock.cast(o: u32, vm: VM) -> ReentrantReadWriteLock_WriteLock fails { Ex } { if o != 0 && !ReentrantReadWriteLock_WriteLock.is(o, vm) { fail badCast(o, C_ReentrantReadWriteLock_WriteLock, vm) }; ReentrantReadWriteLock_WriteLock { r: o } }
 
@@ -596,19 +654,26 @@ pub fn ReentrantReadWriteLock_WriteLock.new(a0: ReentrantReadWriteLock, vm: VM, 
 
 @overflow(wrap)
 pub fn ReentrantReadWriteLock_WriteLock.unlock(this: ReentrantReadWriteLock_WriteLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x2e4995e)?.writer_(vm).r != Thread.currentThread(vm, mut th).r) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+        ReentrantReadWriteLock_WriteLock.unlock_x1(vm, mut th)?
+        return ()
     }
     if (ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x1ab09b5)?.holds_(vm) == 1) {
         ReentrantReadWriteLock.free(ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x4f97627)?, Held.null, vm, mut th)?
     } else {
         let t1: ReentrantReadWriteLock = ReentrantReadWriteLock_Half { r: this.r }.l_(vm); t1.holds_set(t1.nn(0x1ab09b5)?.holds_(vm) - 1, vm)
     }
-    th.sp = sf; return ()
+    return ()
 }
 
-@inline(always) pub fn ReentrantReadWriteLock_WriteLock.newCondition(this: ReentrantReadWriteLock_WriteLock, vm: VM, mut th: Th) -> Condition needs { Os } fails { Ex } {
+// A part of unlock that ends with an exception.
+@cold fn ReentrantReadWriteLock_WriteLock.unlock_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+}
+
+@cold pub fn ReentrantReadWriteLock_WriteLock.newCondition(this: ReentrantReadWriteLock_WriteLock, vm: VM, mut th: Th) -> Condition needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
@@ -621,9 +686,9 @@ pub fn ReentrantReadWriteLock_WriteLock.unlock(this: ReentrantReadWriteLock_Writ
 }
 
 pub fn ReentrantReadWriteLock_WriteLock.toString(this: ReentrantReadWriteLock_WriteLock, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let o: Thread = ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x2e4995e)?.writer_(vm).keep(sf, vm)
-    return leave(cat2(Object.toString(Object { r: ReentrantReadWriteLock_Half { r: this.r }.r }, vm, mut th)?.keep(sf + 3, vm), (if o.r == 0 { S_Unlocked } else { cat3(S_Locked_by_thread, Thread.getName(o.nn(0x01f762c)?, vm).keep(sf + 1, vm), S__7a27, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    let o: Thread = ReentrantReadWriteLock_Half { r: this.r }.l_(vm).nn(0x2e4995e)?.writer_(vm).keep(sf, 0, vm)
+    return leave(cat2(Object.toString(Object { r: ReentrantReadWriteLock_Half { r: this.r }.r }, vm, mut th)?.keep(sf, 3, vm), (if o.r == 0 { S_Unlocked } else { cat3(S_Locked_by_thread, Thread.getName(o, vm).keep(sf, 1, vm), S__7a27, vm, mut th)? }).keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn ReentrantReadWriteLock_WriteLock.tryLock_long_TimeUnit(this: ReentrantReadWriteLock_WriteLock, n: i64, u: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {

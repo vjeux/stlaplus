@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TBGraphNode { pub r: u32 }
 pub const TBGraphNode.null: TBGraphNode = TBGraphNode { r: 0 }
 @inline(always) pub fn TBGraphNode.nn(this: TBGraphNode, site: u64) -> TBGraphNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TBGraphNode.keep(this: TBGraphNode, at: u32, vm: VM) -> TBGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TBGraphNode.keep(this: TBGraphNode, sf: u32, k: u64, vm: VM) -> TBGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TBGraphNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TBGraphNode || (k >= CLASS_COUNT && vm.isUser(k, C_TBGraphNode)) }
 @inline(always) pub fn TBGraphNode.cast(o: u32, vm: VM) -> TBGraphNode fails { Ex } { if o != 0 && !TBGraphNode.is(o, vm) { fail badCast(o, C_TBGraphNode, vm) }; TBGraphNode { r: o } }
 @inline(always) pub fn TBGraphNode.par_(this: TBGraphNode, vm: VM) -> TBPar { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TBPar { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -33,15 +33,17 @@ pub const TBGraphNode.null: TBGraphNode = TBGraphNode { r: 0 }
 // state predicates in the particle
 @overflow(wrap)
 pub fn TBGraphNode.init(this: TBGraphNode, par: TBPar, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.par_set(par, vm)
     this.index_set(0, vm)
     this.nexts_set(Vect.new(vm, mut th)?, vm)
-    let preds: TBPar = TBPar.new_int(Vect.size(Vect { r: par.r }.nn(0x0943498)?, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let preds: TBPar = TBPar.new_int(Vect.size(Vect { r: par.r }.nn(0x0943498)?, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while (i < Vect.size(Vect { r: par.r }.nn(0x0943498)?, vm)) {
-            let ln: LiveExprNode = TBPar.exprAt(par.nn(0x663f3a4)?, i, vm)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let ln: LiveExprNode = TBPar.exprAt(par.nn(0x663f3a4)?, i, vm)?.keep(sf, 1, vm)
             // MAK 04/15/2021: See MAK 04/15/2021 notes in comment of
             // tlc2.tool.liveness.LiveExprNode.simplify().
             // The conditional below has been changed in two dimension:
@@ -71,6 +73,7 @@ pub fn TBGraphNode.init(this: TBGraphNode, par: TBPar, vm: VM, mut th: Th) needs
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     this.statePreds_set(Arr.new(Vect.size(Vect { r: preds.r }.nn(0x6116462)?, vm), C_LiveExprNode, vm, mut th)?, vm)
     {
@@ -83,8 +86,8 @@ pub fn TBGraphNode.init(this: TBGraphNode, par: TBPar, vm: VM, mut th: Th) needs
     th.sp = sf; return ()
 }
 pub fn TBGraphNode.new(a0: TBPar, vm: VM, mut th: Th) -> TBGraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TBGraphNode { r: alloc(C_TBGraphNode, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TBGraphNode { r: alloc(C_TBGraphNode, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -96,10 +99,18 @@ pub fn TBGraphNode.new(a0: TBPar, vm: VM, mut th: Th) -> TBGraphNode needs { Os 
 
 pub fn TBGraphNode.setIndex(this: TBGraphNode, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if !vm.noAssert && !(i >= 0) && vm.asserts(C_TBGraphNode) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TBGraphNode.setIndex_x1(vm, mut th)?
+        return ()
     }
     this.index_set(i, vm)
     return ()
+}
+
+// A part of setIndex that ends with an exception.
+@cold fn TBGraphNode.setIndex_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn TBGraphNode.getPar(this: TBGraphNode, vm: VM) -> TBPar {
@@ -135,17 +146,19 @@ pub fn TBGraphNode.hasLink(this: TBGraphNode, target: TBGraphNode, vm: VM) -> bo
 /// predicates are deduced from the particles during tableau construction.
 @overflow(wrap)
 pub fn TBGraphNode.isConsistent(this: TBGraphNode, state: TLCState, tool: ITool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let j: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while j < this.statePreds_(vm).len(0xf0c8c68, vm)? {
-            if (!LiveExprNode.eval_v(LiveExprNode { r: this.statePreds_(vm).at(j, 0x910cd9f, vm)? }.keep(sf, vm).nn(0x83ebb47)?, tool, state, TLCState.null, vm, mut th)?) {
+            th.poll(vm)
+            if (!LiveExprNode.eval_v(LiveExprNode { r: this.statePreds_(vm).at(j, 0x910cd9f, vm)? }.keep(sf, 0, vm).nn(0x83ebb47)?, tool, state, TLCState.null, vm, mut th)?) {
                 return leave(false, sf, mut th)
             }
             j = j + 1
         }
+        th.sp = sf
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 @inline(always) pub fn TBGraphNode.isSelfLoop(this: TBGraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -163,56 +176,64 @@ pub fn TBGraphNode.isConsistent(this: TBGraphNode, state: TLCState, tool: ITool,
 }
 
 pub fn TBGraphNode.toString(this: TBGraphNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let visited: SetOfLong = SetOfLong.new_int(16, vm, mut th)?
-    TBGraphNode.toString_StringBuffer_SetOfLong(this, buf_, visited.keep(sf + 1, vm), vm, mut th)?
+    TBGraphNode.toString_StringBuffer_SetOfLong(this, buf_, visited.keep(sf, 1, vm), vm, mut th)?
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn TBGraphNode.toString_StringBuffer_SetOfLong(this: TBGraphNode, buf_: StringBuffer, visited: SetOfLong, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if !SetOfLong.put(visited.nn(0x33edaa8)?, this.index_(vm).to_i64(), vm, mut th)? {
-        let _ = { let t1: StringBuffer = buf_; let t2: Str = TBPar.toString(this.par_(vm).nn(0xc49b6d4)?, vm, mut th)?.keep(sf, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+        let sf = th.enter(1, 2, vm)?
+        let _ = { let t1: StringBuffer = buf_; let t2: Str = TBPar.toString(this.par_(vm).nn(0xc49b6d4)?, vm, mut th)?.keep(sf, 0, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
         {
             let i: i32 = 0
+            th.more(sf, 1, 2, vm)
             while i < Vect.size(this.nexts_(vm).nn(0xbceb280)?, vm) {
-                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.nextAt_v(this, i, vm, mut th)?.nn(0x6f334cc)?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__c6ef, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.nextAt_v(this, i, vm, mut th)?.nn(0x6f334cc)?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__c6ef, vm, mut th)?.keep(sf, 1, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
                 i = i + 1
             }
+            th.sp = sf + 1
         }
         let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
         {
             let i: i32 = 0
             while i < Vect.size(this.nexts_(vm).nn(0xbceb280)?, vm) {
-                TBGraphNode.toString_StringBuffer_SetOfLong(TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf, vm).nn(0x725d59c)?, buf_, visited, vm, mut th)?
+                th.poll(vm)
+                TBGraphNode.toString_StringBuffer_SetOfLong(TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf, 0, vm).nn(0x725d59c)?, buf_, visited, vm, mut th)?
                 i = i + 1
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// @see TBGraph#toDotViz()
 @overflow(wrap)
 pub fn TBGraphNode.toDotViz(this: TBGraphNode, isInitNode: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let label: Str = cat5(S_Id, Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__2e2a, TBPar.toDotViz_v(this.par_(vm).nn(0x06e39c7)?, vm, mut th)?.keep(sf, vm), S__035e, vm, mut th)?.keep(sf, vm)
-    let buf_: StringBuffer = StringBuffer.new_int(TBGraphNode.nextSize_v(this, vm, mut th)?, vm, mut th)?.keep(sf + 1, vm)
-    let _ = { let t1: StringBuffer = buf_; let t2: Str = cat4(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_label__4e70, label, S__f8ea, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+    let sf = th.enter(4, 6, vm)?
+    let label: Str = cat5(S_Id, Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S__2e2a, TBPar.toDotViz_v(this.par_(vm).nn(0x06e39c7)?, vm, mut th)?.keep(sf, 0, vm), S__035e, vm, mut th)?.keep(sf, 0, vm)
+    let buf_: StringBuffer = StringBuffer.new_int(TBGraphNode.nextSize_v(this, vm, mut th)?, vm, mut th)?.keep(sf, 1, vm)
+    let _ = { let t1: StringBuffer = buf_; let t2: Str = cat4(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_label__4e70, label, S__f8ea, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
     // nodes label
     if isInitNode {
         let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_style_filled__03c2, vm, mut th)?
     }
     {
         let i: i32 = 0
+        th.more(sf, 4, 6, vm)
         while i < TBGraphNode.nextSize_v(this, vm, mut th)? {
-            let successor: TBGraphNode = TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf + 2, vm)
-            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__bbf2, Str.valueOf_int(successor.nn(0xa4a8fe6)?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 5, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+            th.poll(vm)
+            let successor: TBGraphNode = TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf, 2, vm)
+            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__bbf2, Str.valueOf_int(successor.nn(0xa4a8fe6)?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 4
     }
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }

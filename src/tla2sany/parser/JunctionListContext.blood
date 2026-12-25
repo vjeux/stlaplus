@@ -11,7 +11,7 @@ namespace stla
 @derive(Copy, Eq) pub struct JunctionListContext { pub r: u32 }
 pub const JunctionListContext.null: JunctionListContext = JunctionListContext { r: 0 }
 @inline(always) pub fn JunctionListContext.nn(this: JunctionListContext, site: u64) -> JunctionListContext fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JunctionListContext.keep(this: JunctionListContext, at: u32, vm: VM) -> JunctionListContext { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JunctionListContext.keep(this: JunctionListContext, sf: u32, k: u64, vm: VM) -> JunctionListContext { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JunctionListContext.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_JunctionListContext || (k >= CLASS_COUNT && vm.isUser(k, C_JunctionListContext)) }
 @inline(always) pub fn JunctionListContext.cast(o: u32, vm: VM) -> JunctionListContext fails { Ex } { if o != 0 && !JunctionListContext.is(o, vm) { fail badCast(o, C_JunctionListContext, vm) }; JunctionListContext { r: o } }
 @inline(always) pub fn JunctionListContext.stack_(this: JunctionListContext, vm: VM) -> Deque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Deque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -61,8 +61,8 @@ pub const JunctionListContext.null: JunctionListContext = JunctionListContext { 
     return ()
 }
 pub fn JunctionListContext.new(vm: VM, mut th: Th) -> JunctionListContext needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = JunctionListContext { r: alloc(C_JunctionListContext, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = JunctionListContext { r: alloc(C_JunctionListContext, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -84,19 +84,26 @@ pub fn JunctionListContext.new(vm: VM, mut th: Th) -> JunctionListContext needs 
 /// @return Either a conjunction or disjunction list.
 /// @throws {@link IllegalArgumentException} if invalid junction list token.
 pub fn JunctionListContext.asJunctionListType(kind: i32, vm: VM, mut th: Th) -> JunctionListContext_JunctionListType needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     match kind {
         TLAplusParserConstants.AND => {
-            return leave(JunctionListContext_JunctionListType.CONJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?), sf, mut th)
+            return JunctionListContext_JunctionListType.CONJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?)
         }
         TLAplusParserConstants.OR => {
-            return leave(JunctionListContext_JunctionListType.DISJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?), sf, mut th)
+            return JunctionListContext_JunctionListType.DISJUNCTION_(JunctionListContext_JunctionListType.on(vm, mut th)?)
         }
         _ => {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Integer.toString_int(kind, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+            JunctionListContext.asJunctionListType_x1(kind, vm, mut th)?
+            return JunctionListContext_JunctionListType.null
         }
     }
     return JunctionListContext_JunctionListType.null
+}
+
+// A part of asJunctionListType that ends with an exception.
+@cold fn JunctionListContext.asJunctionListType_x1(kind: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Integer.toString_int(kind, Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
 }
 
 /// Pushes details of a new junction list onto the stack, indicating the
@@ -106,8 +113,8 @@ pub fn JunctionListContext.asJunctionListType(kind: i32, vm: VM, mut th: Th) -> 
 /// @param kind The token kind, a {@link TLAplusParserConstants} value.
 /// @throws {@link IllegalArgumentException} if invalid junction list token.
 pub fn JunctionListContext.startNewJunctionList(this: JunctionListContext, column: i32, kind: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: Deque = this.stack_(vm); let t2: Object = Object { r: JunctionListContext_JunctionListInfo.new(this, JunctionListContext.asJunctionListType(kind, vm, mut th)?.keep(sf, vm), column, vm, mut th)?.r }.keep(sf + 1, vm); Deque.push_v(t1.nn(0xf24e925)?, t2, vm, mut th)? }
+    let sf = th.enter(1, 1, vm)?
+    { let t1: Deque = this.stack_(vm); let t2: Object = Object { r: JunctionListContext_JunctionListInfo.new(this, JunctionListContext.asJunctionListType(kind, vm, mut th)?, column, vm, mut th)?.r }.keep(sf, 0, vm); Deque.push_v(t1.nn(0xf24e925)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
@@ -130,9 +137,9 @@ pub fn JunctionListContext.startNewJunctionList(this: JunctionListContext, colum
 /// @param kind The token kind, a {@link TLAplusParserConstants} value.
 /// @return True if token is another bullet in the current junction list.
 pub fn JunctionListContext.isNewBullet(this: JunctionListContext, column: i32, kind: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let headOrNull: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm).nn(0xb2b328a)?, vm, mut th)?.r, vm)?
-    return leave((((headOrNull.r != 0) && JunctionListContext.isJunctionListBulletToken(kind)) && (headOrNull.nn(0x2176e1f)?.Column_(vm) == column)) && (headOrNull.nn(0x0bb23b5)?.Type_(vm).keep(sf, vm).r == JunctionListContext.asJunctionListType(kind, vm, mut th)?.r), sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave((((headOrNull.r != 0) && JunctionListContext.isJunctionListBulletToken(kind)) && (headOrNull.Column_(vm) == column)) && (headOrNull.Type_(vm).keep(sf, 0, vm).r == JunctionListContext.asJunctionListType(kind, vm, mut th)?.r), sf, mut th)
 }
 
 /// Returns true if the given token start column is to the right of the
@@ -145,7 +152,7 @@ pub fn JunctionListContext.isNewBullet(this: JunctionListContext, column: i32, k
 /// @return True if strictly greater than current junction list alignment.
 @inline(always) pub fn JunctionListContext.isAboveCurrent(this: JunctionListContext, column: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let headOrNull: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm).nn(0xb2b328a)?, vm, mut th)?.r, vm)?
-    return (headOrNull.r == 0) || (headOrNull.nn(0x2176e1f)?.Column_(vm) < column)
+    return (headOrNull.r == 0) || (headOrNull.Column_(vm) < column)
 }
 
 // Enumeration of junction list types.
@@ -153,7 +160,7 @@ pub fn JunctionListContext.isNewBullet(this: JunctionListContext, column: i32, k
 @derive(Copy, Eq) pub struct JunctionListContext_JunctionListType { pub r: u32 }
 pub const JunctionListContext_JunctionListType.null: JunctionListContext_JunctionListType = JunctionListContext_JunctionListType { r: 0 }
 @inline(always) pub fn JunctionListContext_JunctionListType.nn(this: JunctionListContext_JunctionListType, site: u64) -> JunctionListContext_JunctionListType fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JunctionListContext_JunctionListType.keep(this: JunctionListContext_JunctionListType, at: u32, vm: VM) -> JunctionListContext_JunctionListType { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JunctionListContext_JunctionListType.keep(this: JunctionListContext_JunctionListType, sf: u32, k: u64, vm: VM) -> JunctionListContext_JunctionListType { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JunctionListContext_JunctionListType.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JunctionListContext_JunctionListType }
 @inline(always) pub fn JunctionListContext_JunctionListType.cast(o: u32, vm: VM) -> JunctionListContext_JunctionListType fails { Ex } { if o != 0 && !JunctionListContext_JunctionListType.is(o, vm) { fail badCast(o, C_JunctionListContext_JunctionListType, vm) }; JunctionListContext_JunctionListType { r: o } }
 @inline(always) pub fn JunctionListContext_JunctionListType.CONJUNCTION_(vm: VM) -> JunctionListContext_JunctionListType { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; JunctionListContext_JunctionListType { r: m[2111].load(std.sync.Ordering.Relaxed) } }
@@ -207,7 +214,7 @@ pub fn JunctionListContext_JunctionListType.clinit(vm: VM, mut th: Th) needs { O
 @derive(Copy, Eq) pub struct JunctionListContext_JunctionListInfo { pub r: u32 }
 pub const JunctionListContext_JunctionListInfo.null: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo { r: 0 }
 @inline(always) pub fn JunctionListContext_JunctionListInfo.nn(this: JunctionListContext_JunctionListInfo, site: u64) -> JunctionListContext_JunctionListInfo fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JunctionListContext_JunctionListInfo.keep(this: JunctionListContext_JunctionListInfo, at: u32, vm: VM) -> JunctionListContext_JunctionListInfo { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JunctionListContext_JunctionListInfo.keep(this: JunctionListContext_JunctionListInfo, sf: u32, k: u64, vm: VM) -> JunctionListContext_JunctionListInfo { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JunctionListContext_JunctionListInfo.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JunctionListContext_JunctionListInfo }
 @inline(always) pub fn JunctionListContext_JunctionListInfo.cast(o: u32, vm: VM) -> JunctionListContext_JunctionListInfo fails { Ex } { if o != 0 && !JunctionListContext_JunctionListInfo.is(o, vm) { fail badCast(o, C_JunctionListContext_JunctionListInfo, vm) }; JunctionListContext_JunctionListInfo { r: o } }
 @inline(always) pub fn JunctionListContext_JunctionListInfo.Type_(this: JunctionListContext_JunctionListInfo, vm: VM) -> JunctionListContext_JunctionListType { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; JunctionListContext_JunctionListType { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }

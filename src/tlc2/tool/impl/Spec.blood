@@ -14,7 +14,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Spec { pub r: u32 }
 pub const Spec.null: Spec = Spec { r: 0 }
 @inline(always) pub fn Spec.nn(this: Spec, site: u64) -> Spec fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Spec.keep(this: Spec, at: u32, vm: VM) -> Spec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Spec.keep(this: Spec, sf: u32, k: u64, vm: VM) -> Spec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Spec.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Spec && k <= 2966) || (k >= CLASS_COUNT && vm.isUser(k, C_Spec)) }
 @inline(always) pub fn Spec.cast(o: u32, vm: VM) -> Spec fails { Ex } { if o != 0 && !Spec.is(o, vm) { fail badCast(o, C_Spec, vm) }; Spec { r: o } }
 pub const Spec.serialVersionUID: i64 = 1i64
@@ -57,7 +57,6 @@ pub const Spec.serialVersionUID: i64 = 1i64
 // The model configuration.
 // SZ Feb 20, 2009: added support to name resolver, to be able to run outside of the tool
 pub fn Spec.init_Str_Str_Str_FilenameToStream_Tool_Mode_Map(this: Spec, specDir: Str, specFile: Str, configFile: Str, resolver: FilenameToStream, mode: Tool_Mode, params: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     this.specDir_set(specDir, vm)
     this.rootFile_set(specFile, vm)
     this.defns_set(Defns.new(vm, mut th)?, vm)
@@ -67,20 +66,21 @@ pub fn Spec.init_Str_Str_Str_FilenameToStream_Tool_Mode_Map(this: Spec, specDir:
     // SZ Mar 9, 2009: added initialization of the modelValue class
     ModelValue.init(ModelValue.on(vm, mut th)?, mut th)?
     this.configFile_set(configFile, vm)
-    this.config_set({ let _ = ModelConfig.on(vm, mut th)?; ModelConfig.new(MonolithSpecExtractor.getConfig(configFile, vm, mut th)?.keep(sf, vm), resolver, vm, mut th)? }, vm)
-    ModelConfig.parse(this.config_(vm).keep(sf, vm).nn(0x900c3d6)?, vm, mut th)?
+    let sf = th.enter(5, 5, vm)?
+    this.config_set({ let _ = ModelConfig.on(vm, mut th)?; ModelConfig.new(MonolithSpecExtractor.getConfig(configFile, vm, mut th)?.keep(sf, 0, vm), resolver, vm, mut th)? }, vm)
+    ModelConfig.parse(this.config_(vm).keep(sf, 0, vm).nn(0x900c3d6)?, vm, mut th)?
     ModelValue.setValues(ModelValue.on(vm, mut th)?, mut th)?
     // called after seeing all model values
     // construct new specification object, if the
     // passed one was null
     let specObj: SpecObj = SpecObj.null
     if Map.isEmpty_v(params.nn(0xdb625dc)?, vm, mut th)? {
-        specObj = SpecObj.new_Str_FilenameToStream(this.rootFile_(vm).keep(sf + 1, vm), resolver, vm, mut th)?.keep(sf, vm)
+        specObj = SpecObj.new_Str_FilenameToStream(this.rootFile_(vm).keep(sf, 1, vm), resolver, vm, mut th)?.keep(sf, 0, vm)
     } else {
-        specObj = SpecObj { r: ParameterizedSpecObj.new(this, resolver, params, vm, mut th)?.r }.keep(sf, vm)
+        specObj = SpecObj { r: ParameterizedSpecObj.new(this, resolver, params, vm, mut th)?.r }.keep(sf, 0, vm)
     }
-    this.specProcessor_set({ let _ = SpecProcessor.on(vm, mut th)?; SpecProcessor.new(Spec.getRootName_v(this, vm, mut th)?.keep(sf + 4, vm), resolver, Spec.toolId_(vm), this.defns_(vm).keep(sf + 3, vm), this.config_(vm).keep(sf + 2, vm), SymbolNodeValueLookupProvider { r: this.r }, OpDefEvaluator { r: this.r }, this.tlaClass_(vm).keep(sf + 1, vm), mode, specObj, vm, mut th)? }, vm)
-    this.unprocessedDefns_set(SpecProcessor.getUnprocessedDefns_v(this.specProcessor_(vm).keep(sf + 1, vm).nn(0x0a6369e)?, vm, mut th)?, vm)
+    this.specProcessor_set({ let _ = SpecProcessor.on(vm, mut th)?; SpecProcessor.new(Spec.getRootName_v(this, vm, mut th)?.keep(sf, 4, vm), resolver, Spec.toolId_(vm), this.defns_(vm).keep(sf, 3, vm), this.config_(vm).keep(sf, 2, vm), SymbolNodeValueLookupProvider { r: this.r }, OpDefEvaluator { r: this.r }, this.tlaClass_(vm).keep(sf, 1, vm), mode, specObj, vm, mut th)? }, vm)
+    this.unprocessedDefns_set(SpecProcessor.getUnprocessedDefns_v(this.specProcessor_(vm).keep(sf, 1, vm).nn(0x0a6369e)?, vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 
@@ -109,73 +109,90 @@ pub fn Spec.init_Spec(this: Spec, other: Spec, vm: VM) fails { Ex } {
 // Return the variable if expr is a primed state variable. Otherwise, null.
 @overflow(wrap)
 pub fn Spec.getPrimedVar(this: Spec, expr: SemanticNode, c: Context_util, cutoff: bool, vm: VM, mut th: Th) -> SymbolNode needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if SubstInNode.is(expr.r, vm) {
-        let expr1: SubstInNode = SubstInNode.cast(expr.r, vm)?.keep(sf, vm)
-        let subs: Arr = SubstInNode.getSubsts(expr1.nn(0xdfa2c26)?, vm).keep(sf + 1, vm)
-        let c1: Context_util = c.keep(sf + 2, vm)
+        let expr1: SubstInNode = SubstInNode { r: expr.r }
+        let sf = th.open(3, 5, vm)?
+        let subs: Arr = SubstInNode.getSubsts(expr1.nn(0xdfa2c26)?, vm).keep(sf, 0, vm)
+        let c1: Context_util = c
         {
             let i: i32 = 0
+            th.more(sf, 3, 5, vm)
             while i < subs.len(0x03a0120, vm)? {
+                th.poll(vm)
                 let sub: Subst = Subst { r: subs.at(i, 0xf0260fa, vm)? }
-                c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf + 5, vm); let t3: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf + 3, vm), c, false, Spec.toolId_(vm), vm, mut th)?.keep(sf + 4, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf + 2, vm)
+                c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf, 4, vm); let t3: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf, 2, vm), c, false, Spec.toolId_(vm), vm, mut th)?.keep(sf, 3, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf, 1, vm)
                 i = i + 1
             }
+            th.sp = sf + 3
         }
-        return leave(Spec.getPrimedVar(this, SemanticNode { r: SubstInNode.getBody(expr1.nn(0x2e3aaa7)?, vm).r }.keep(sf + 3, vm), c1, cutoff, vm, mut th)?, sf, mut th)
+        return leave(Spec.getPrimedVar(this, SemanticNode { r: SubstInNode.getBody(expr1.nn(0x2e3aaa7)?, vm).r }.keep(sf, 2, vm), c1, cutoff, vm, mut th)?, sf, mut th)
     }
     if APSubstInNode.is(expr.r, vm) {
-        let expr1: APSubstInNode = APSubstInNode.cast(expr.r, vm)?.keep(sf, vm)
-        let subs: Arr = APSubstInNode.getSubsts(expr1.nn(0x44579b2)?, vm).keep(sf + 1, vm)
-        let c1: Context_util = c.keep(sf + 2, vm)
+        let expr1: APSubstInNode = APSubstInNode { r: expr.r }
+        let sf = th.open(3, 5, vm)?
+        let subs: Arr = APSubstInNode.getSubsts(expr1.nn(0x44579b2)?, vm).keep(sf, 0, vm)
+        let c1: Context_util = c
         {
             let i: i32 = 0
+            th.more(sf, 3, 5, vm)
             while i < subs.len(0x03a0120, vm)? {
+                th.poll(vm)
                 let sub: Subst = Subst { r: subs.at(i, 0xf0260fa, vm)? }
-                c1 = ({ let t4: Context_util = c1; let t5: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf + 5, vm); let t6: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf + 3, vm), c, false, Spec.toolId_(vm), vm, mut th)?.keep(sf + 4, vm); Context_util.cons(t4.nn(0x43ecd7f)?, t5, t6, vm, mut th)? }).keep(sf + 2, vm)
+                c1 = ({ let t4: Context_util = c1; let t5: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf, 4, vm); let t6: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf, 2, vm), c, false, Spec.toolId_(vm), vm, mut th)?.keep(sf, 3, vm); Context_util.cons(t4.nn(0x43ecd7f)?, t5, t6, vm, mut th)? }).keep(sf, 1, vm)
                 i = i + 1
             }
+            th.sp = sf + 3
         }
-        return leave(Spec.getPrimedVar(this, SemanticNode { r: APSubstInNode.getBody(expr1.nn(0xdb7ca6f)?, vm).r }.keep(sf + 3, vm), c1, cutoff, vm, mut th)?, sf, mut th)
+        return leave(Spec.getPrimedVar(this, SemanticNode { r: APSubstInNode.getBody(expr1.nn(0xdb7ca6f)?, vm).r }.keep(sf, 2, vm), c1, cutoff, vm, mut th)?, sf, mut th)
     }
     if LetInNode.is(expr.r, vm) {
-        let expr1: LetInNode = LetInNode.cast(expr.r, vm)?.keep(sf, vm)
-        let letDefs: Arr = LetInNode.getLets(expr1.nn(0x3f0cca2)?, vm, mut th)?.keep(sf + 1, vm)
-        let c1: Context_util = c.keep(sf + 2, vm)
+        let expr1: LetInNode = LetInNode { r: expr.r }
+        let sf = th.open(2, 5, vm)?
+        let letDefs: Arr = LetInNode.getLets(expr1.nn(0x3f0cca2)?, vm, mut th)?.keep(sf, 0, vm)
+        let c1: Context_util = c
         {
             let i: i32 = 0
+            th.more(sf, 2, 5, vm)
             while i < letDefs.len(0x4b68cdf, vm)? {
-                let opDef: OpDefNode = OpDefNode { r: letDefs.at(i, 0xc80ac95, vm)? }.keep(sf + 3, vm)
+                th.poll(vm)
+                let opDef: OpDefNode = OpDefNode { r: letDefs.at(i, 0xc80ac95, vm)? }.keep(sf, 2, vm)
                 if OpDefNode.getArity(opDef.nn(0x001cc0e)?, vm) == 0 {
-                    c1 = ({ let t7: Context_util = c1; let t8: SymbolNode = SymbolNode { r: opDef.r }; let t9: Object = Object { r: ({ let _ = LazyValue.on(vm, mut th)?; LazyValue.new_SemanticNode_Context_util_CostModel(SemanticNode { r: OpDefNode.getBody(opDef.nn(0x1dc72e1)?, vm).r }.keep(sf + 4, vm), c1, CostModel.DO_NOT_RECORD_(CostModel.on(vm, mut th)?), vm, mut th)? }).r }.keep(sf + 5, vm); Context_util.cons(t7.nn(0x43ecd7f)?, t8, t9, vm, mut th)? }).keep(sf + 2, vm)
+                    c1 = ({ let t7: Context_util = c1; let t8: SymbolNode = SymbolNode { r: opDef.r }; let t9: Object = Object { r: ({ let _ = LazyValue.on(vm, mut th)?; LazyValue.new_SemanticNode_Context_util_CostModel(SemanticNode { r: OpDefNode.getBody(opDef.nn(0x1dc72e1)?, vm).r }.keep(sf, 3, vm), c1, CostModel.DO_NOT_RECORD_(CostModel.on(vm, mut th)?), vm, mut th)? }).r }.keep(sf, 4, vm); Context_util.cons(t7.nn(0x43ecd7f)?, t8, t9, vm, mut th)? }).keep(sf, 1, vm)
                 }
                 i = i + 1
             }
+            th.sp = sf + 2
         }
-        return leave(Spec.getPrimedVar(this, SemanticNode { r: LetInNode.getBody(expr1.nn(0x673fb92)?, vm).r }.keep(sf + 3, vm), c1, cutoff, vm, mut th)?, sf, mut th)
+        return leave(Spec.getPrimedVar(this, SemanticNode { r: LetInNode.getBody(expr1.nn(0x673fb92)?, vm).r }, c1, cutoff, vm, mut th)?, sf, mut th)
     }
     if LabelNode.is(expr.r, vm) {
-        return leave(Spec.getPrimedVar(this, SemanticNode { r: LabelNode.getBody_v(LabelNode.cast(expr.r, vm)?.nn(0x195715a)?, vm, mut th)?.r }.keep(sf, vm), c, cutoff, vm, mut th)?, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(Spec.getPrimedVar(this, SemanticNode { r: LabelNode.getBody_v(LabelNode { r: expr.r }, vm, mut th)?.r }.keep(sf, 0, vm), c, cutoff, vm, mut th)?, sf, mut th)
     }
     if OpApplNode.is(expr.r, vm) {
-        let expr1: OpApplNode = OpApplNode.cast(expr.r, vm)?.keep(sf, vm)
-        let opNode: SymbolNode = OpApplNode.getOperator(expr1.nn(0x7f34d64)?, vm).keep(sf + 1, vm)
-        if BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(opNode.nn(0xa74a472)?, vm).keep(sf + 2, vm), BuiltInOPs.on(vm, mut th)?)? == ToolGlobals.OPCODE_prime {
-            return leave(SymbolNodeValueLookupProvider.getVar_v(SymbolNodeValueLookupProvider { r: this.r }, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(expr1.nn(0xf0dba7c)?, vm).at(0, 0xeb5113b, vm)? }.r }.keep(sf + 3, vm), c, cutoff, Spec.toolId_(vm), vm, mut th)?, sf, mut th)
+        let expr1: OpApplNode = OpApplNode { r: expr.r }
+        let sf = th.open(1, 3, vm)?
+        let opNode: SymbolNode = OpApplNode.getOperator(expr1.nn(0x7f34d64)?, vm).keep(sf, 0, vm)
+        if BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(opNode.nn(0xa74a472)?, vm), BuiltInOPs.on(vm, mut th)?)? == ToolGlobals.OPCODE_prime {
+            th.more(sf, 1, 2, vm)
+            return leave(SymbolNodeValueLookupProvider.getVar_v(SymbolNodeValueLookupProvider { r: this.r }, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(expr1.nn(0xf0dba7c)?, vm).at(0, 0xeb5113b, vm)? }.r }.keep(sf, 1, vm), c, cutoff, Spec.toolId_(vm), vm, mut th)?, sf, mut th)
         }
         if SymbolNode.getArity_v(opNode.nn(0xc2e95ca)?, vm, mut th)? == 0 {
             let isVarDecl: bool = SemanticNode.getKind(SemanticNode { r: opNode.r }.nn(0xb91fdfd)?, vm) == ASTConstants.VariableDeclKind
-            let val: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, cutoff && isVarDecl, Spec.toolId_(vm), vm, mut th)?.keep(sf + 2, vm)
+            let val: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, cutoff && isVarDecl, Spec.toolId_(vm), vm, mut th)?
             if LazyValue.is(val.r, vm) {
-                let lval: LazyValue = LazyValue.cast(val.r, vm)?
-                return leave(Spec.getPrimedVar(this, lval.nn(0x7549e06)?.expr_(vm).keep(sf + 4, vm), lval.nn(0x4c4431c)?.con_(vm).keep(sf + 3, vm), cutoff, vm, mut th)?, sf, mut th)
+                let lval: LazyValue = LazyValue { r: val.r }
+                th.more(sf, 1, 3, vm)
+                return leave(Spec.getPrimedVar(this, lval.nn(0x7549e06)?.expr_(vm).keep(sf, 2, vm), lval.nn(0x4c4431c)?.con_(vm).keep(sf, 1, vm), cutoff, vm, mut th)?, sf, mut th)
             }
             if OpDefNode.is(val.r, vm) {
-                return leave(Spec.getPrimedVar(this, SemanticNode { r: OpDefNode.getBody(OpDefNode.cast(val.r, vm)?.nn(0x8375840)?, vm).r }.keep(sf + 3, vm), c, cutoff, vm, mut th)?, sf, mut th)
+                th.more(sf, 1, 2, vm)
+                return leave(Spec.getPrimedVar(this, SemanticNode { r: OpDefNode.getBody(OpDefNode { r: val.r }, vm).r }.keep(sf, 1, vm), c, cutoff, vm, mut th)?, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(SymbolNode.null, sf, mut th)
+    return SymbolNode.null
 }
 
 /// Get model constraints.
@@ -208,104 +225,235 @@ pub fn Spec.getPrimedVar(this: Spec, expr: SemanticNode, c: Context_util, cutoff
 
 /// Get the view mapping for the specification.
 pub fn Spec.getViewSpec(this: Spec, vm: VM, mut th: Th) -> SemanticNode needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let name: Str = ModelConfig.getView(this.config_(vm).nn(0x78cdb7c)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let name: Str = ModelConfig.getView(this.config_(vm).nn(0x78cdb7c)?, vm, mut th)?.keep(sf, 0, vm)
     if Str.length(name.nn(0xe59d2e6)?, vm)? == 0 {
-        let paramView: OpDefNode = SpecObj.getView_v(SpecProcessor.getSpecObj_v(this.specProcessor_(vm).nn(0x26e94c1)?, vm, mut th)?.keep(sf + 1, vm).nn(0x7d5c636)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let paramView: OpDefNode = SpecObj.getView_v(SpecProcessor.getSpecObj_v(this.specProcessor_(vm).nn(0x26e94c1)?, vm, mut th)?.keep(sf, 1, vm).nn(0x7d5c636)?, vm, mut th)?
         if paramView.r == 0 {
             return leave(SemanticNode.null, sf, mut th)
         }
-        if OpDefNode.getArity(paramView.nn(0x1a75211)?, vm) != 0 {
-            Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_view_function.r, UniqueString.toString(SymbolNode.getName(SymbolNode { r: paramView.r }.nn(0x9802e69)?, vm).nn(0x0f55ba4)?, vm).keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        if OpDefNode.getArity(paramView, vm) != 0 {
+            Spec.getViewSpec_x1(paramView, vm, mut th)?
+            return leave(SemanticNode.null, sf, mut th)
         }
-        return leave(SemanticNode { r: OpDefNode.getBody(paramView.nn(0x560bebc)?, vm).r }, sf, mut th)
+        return leave(SemanticNode { r: OpDefNode.getBody(paramView, vm).r }, sf, mut th)
     }
-    let view_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?.keep(sf + 1, vm)
+    let view_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?
     if view_.r == 0 {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        Spec.getViewSpec_x2(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
     if !OpDefNode.is(view_.r, vm) {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        Spec.getViewSpec_x3(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
-    let def: OpDefNode = OpDefNode.cast(view_.r, vm)?.keep(sf + 2, vm)
+    let def: OpDefNode = OpDefNode { r: view_.r }
     if OpDefNode.getArity(def.nn(0xaec7087)?, vm) != 0 {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        Spec.getViewSpec_x4(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
     return leave(SemanticNode { r: OpDefNode.getBody(def.nn(0x6b253ee)?, vm).r }, sf, mut th)
 }
 
+// A part of getViewSpec that ends with an exception.
+@cold fn Spec.getViewSpec_x1(paramView: OpDefNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, paramView.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_view_function.r, UniqueString.toString(SymbolNode.getName(SymbolNode { r: paramView.r }, vm).nn(0x0f55ba4)?, vm).r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getViewSpec that ends with an exception.
+@cold fn Spec.getViewSpec_x2(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getViewSpec that ends with an exception.
+@cold fn Spec.getViewSpec_x3(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getViewSpec that ends with an exception.
+@cold fn Spec.getViewSpec_x4(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_view_function.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
 pub fn Spec.hasAlias(this: Spec, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(!Str.equals(S__0000, Object { r: ModelConfig.getAlias(this.config_(vm).nn(0x5be5560)?, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(!Str.equals(S__0000, Object { r: ModelConfig.getAlias(this.config_(vm).nn(0x5be5560)?, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // Get the alias declaration for the state variables.
 pub fn Spec.getAliasSpec(this: Spec, vm: VM, mut th: Th) -> SemanticNode needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let name: Str = ModelConfig.getAlias(this.config_(vm).nn(0x5be5560)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let name: Str = ModelConfig.getAlias(this.config_(vm).nn(0x5be5560)?, vm, mut th)?.keep(sf, 0, vm)
     if Str.length(name.nn(0xe59d2e6)?, vm)? == 0 {
-        Assert_util.fail__int(EC.TLC_CONFIG_NO_STATE_TYPE, vm, mut th)?
+        Spec.getAliasSpec_x1(vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
     // A true constant-level alias such as such as [ x |-> "foo" ] will be evaluated
     // eagerly and type be an instance of RecordValue.  It would be good to return a
     // proper warning.
-    let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?.keep(sf + 1, vm)
+    let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?
     if type_.r == 0 {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        Spec.getAliasSpec_x2(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
     if !OpDefNode.is(type_.r, vm) {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        Spec.getAliasSpec_x3(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
-    let def: OpDefNode = OpDefNode.cast(type_.r, vm)?.keep(sf + 2, vm)
+    let def: OpDefNode = OpDefNode { r: type_.r }
     if OpDefNode.getArity(def.nn(0xaec7087)?, vm) != 0 {
-        Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        Spec.getAliasSpec_x4(name, vm, mut th)?
+        return leave(SemanticNode.null, sf, mut th)
     }
     return leave(SemanticNode { r: OpDefNode.getBody(def.nn(0x6b253ee)?, vm).r }, sf, mut th)
 }
 
+// A part of getAliasSpec that ends with an exception.
+@cold fn Spec.getAliasSpec_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__int(EC.TLC_CONFIG_NO_STATE_TYPE, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getAliasSpec that ends with an exception.
+@cold fn Spec.getAliasSpec_x2(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getAliasSpec that ends with an exception.
+@cold fn Spec.getAliasSpec_x3(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getAliasSpec that ends with an exception.
+@cold fn Spec.getAliasSpec_x4(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_alias.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
 @overflow(wrap)
 pub fn Spec.getPostConditionSpecs(this: Spec, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let res: List_java = SpecProcessor.getPostConditionSpecs_v(this.specProcessor_(vm).nn(0xb1c6e57)?, vm, mut th)?.keep(sf, vm)
-    let postConditions: Vect = ModelConfig.getPostConditions(this.config_(vm).nn(0x1497b90)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 6, vm)?
+    let res: List_java = SpecProcessor.getPostConditionSpecs_v(this.specProcessor_(vm).nn(0xb1c6e57)?, vm, mut th)?.keep(sf, 0, vm)
+    let postConditions: Vect = ModelConfig.getPostConditions(this.config_(vm).nn(0x1497b90)?, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 3, 6, vm)
         while i < Vect.size(postConditions.nn(0x48b71da)?, vm) {
-            let name: Str = Str.cast(Vect.elementAt(postConditions.nn(0xff1e52a)?, i, vm)?.r, vm)?.keep(sf + 2, vm)
-            let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?.keep(sf + 3, vm)
+            th.poll(vm)
+            let name: Str = Str.cast(Vect.elementAt(postConditions.nn(0xff1e52a)?, i, vm)?.r, vm)?.keep(sf, 2, vm)
+            let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, name, vm, mut th)?
             if type_.r == 0 {
-                Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                Spec.getPostConditionSpecs_x1(name, vm, mut th)?
+                return leave(Arr.null, sf, mut th)
             }
             if !OpDefNode.is(type_.r, vm) {
-                Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                Spec.getPostConditionSpecs_x2(name, vm, mut th)?
+                return leave(Arr.null, sf, mut th)
             }
-            let def: OpDefNode = OpDefNode.cast(type_.r, vm)?.keep(sf + 4, vm)
+            let def: OpDefNode = OpDefNode { r: type_.r }.keep(sf, 3, vm)
             if OpDefNode.getArity(def.nn(0xaec7087)?, vm) != 0 {
-                Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
+                Spec.getPostConditionSpecs_x3(name, vm, mut th)?
+                return leave(Arr.null, sf, mut th)
             }
-            let _ = { let t1: List_java = res; let t2: Object = Object { r: ({ let _ = Action.on(vm, mut th)?; Action.new_SemanticNode_Context_util_Str(SemanticNode { r: OpDefNode.getBody(def.nn(0x6b253ee)?, vm).r }.keep(sf + 5, vm), Context_util.Empty_(Context_util.on(vm, mut th)?), name, vm, mut th)? }).r }.keep(sf + 6, vm); List_java.add_Object_v(t1.nn(0x917f688)?, t2, vm, mut th)? }
+            let _ = { let t1: List_java = res; let t2: Object = Object { r: ({ let _ = Action.on(vm, mut th)?; Action.new_SemanticNode_Context_util_Str(SemanticNode { r: OpDefNode.getBody(def.nn(0x6b253ee)?, vm).r }.keep(sf, 4, vm), Context_util.Empty_(Context_util.on(vm, mut th)?), name, vm, mut th)? }).r }.keep(sf, 5, vm); List_java.add_Object_v(t1.nn(0x917f688)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 3
     }
-    return leave(Arr.cast(({ let t3: Collection = Collection { r: res.r }; let t4: IntFunction = IntFunction { r: Spec_L1.new(vm, mut th)?.r }.keep(sf + 2, vm); Collection.toArray_IntFunction_v(t3.nn(0x9e995ad)?, t4, vm, mut th)? }).r, C_Action, vm)?, sf, mut th)
+    return leave(Arr.cast(({ let t3: Collection = Collection { r: res.r }; let t4: IntFunction = IntFunction { r: Spec_L1.new(vm, mut th)?.r }.keep(sf, 2, vm); Collection.toArray_IntFunction_v(t3.nn(0x9e995ad)?, t4, vm, mut th)? }).r, C_Action, vm)?, sf, mut th)
+}
+
+// A part of getPostConditionSpecs that ends with an exception.
+@cold fn Spec.getPostConditionSpecs_x1(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_SPECIFIED_NOT_DEFINED, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getPostConditionSpecs that ends with an exception.
+@cold fn Spec.getPostConditionSpecs_x2(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_MUST_NOT_BE_CONSTANT, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getPostConditionSpecs that ends with an exception.
+@cold fn Spec.getPostConditionSpecs_x3(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Strs(EC.TLC_CONFIG_ID_REQUIRES_NO_ARG, Arr.from([S_post_condition.r, name.r], C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    th.sp = sf; return ()
 }
 
 pub fn Spec.getCounterExampleDef(this: Spec, vm: VM, mut th: Th) -> OpDefNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // Defined in TLCExt.tla
-    let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, S_CounterExample, vm, mut th)?.keep(sf, vm)
+    let type_: Object = Defns.get_Str_v(this.defns_(vm).nn(0x9387a62)?, S_CounterExample, vm, mut th)?
     if type_.r == 0 {
         // Not used anywhere in the current spec.
-        return leave(OpDefNode.null, sf, mut th)
+        return OpDefNode.null
     }
     if !EvaluatingValue.is(type_.r, vm) {
-        Assert_util.fail__int(EC.GENERAL, vm, mut th)?
+        Spec.getCounterExampleDef_x1(vm, mut th)?
+        return OpDefNode.null
     }
-    let def: OpDefNode = EvaluatingValue.getOpDef_v(EvaluatingValue.cast(type_.r, vm)?.nn(0x6c1c8ed)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(1, 1, vm)?
+    let def: OpDefNode = EvaluatingValue.getOpDef_v(EvaluatingValue { r: type_.r }.keep(sf, 0, vm), vm, mut th)?
     if OpDefNode.getArity(def.nn(0xaec7087)?, vm) != 0 {
-        Assert_util.fail__int(EC.GENERAL, vm, mut th)?
+        Spec.getCounterExampleDef_x2(vm, mut th)?
+        return leave(OpDefNode.null, sf, mut th)
     }
     return leave(def, sf, mut th)
+}
+
+// A part of getCounterExampleDef that ends with an exception.
+@cold fn Spec.getCounterExampleDef_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__int(EC.GENERAL, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of getCounterExampleDef that ends with an exception.
+@cold fn Spec.getCounterExampleDef_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__int(EC.GENERAL, vm, mut th)?
+    th.sp = sf; return ()
 }
 
 @inline(always) pub fn Spec.livenessIsTrue(this: Spec, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -396,21 +544,20 @@ pub fn Spec.getCounterExampleDef(this: Spec, vm: VM, mut th: Th) -> OpDefNode ne
 /// should ever be the case, and if it is, I have no idea what the
 /// lookup method should do.)
 pub fn Spec.lookup_SymbolNode_Context_util_TLCState_boolean(this: Spec, opNode: SymbolNode, c: Context_util, s: TLCState, cutoff: bool, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let result: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, cutoff, Spec.toolId_(vm), vm, mut th)?.keep(sf, vm)
+    let result: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, cutoff, Spec.toolId_(vm), vm, mut th)?
     if result.r != opNode.r {
-        return leave(result, sf, mut th)
+        return result
     }
     // CalvinL/LL/MAK 02/2021: Added conditional as part of Github issue #362 Name
     // clash between variable in refined spec and operator in instantiated spec. See
     // related test in Github362.java.
     if (SemanticNode.getKind(SemanticNode { r: opNode.r }.nn(0xb91fdfd)?, vm) != ASTConstants.UserDefinedOpKind) {
-        result = Object { r: ({ let t1: TLCState = s; let t2: UniqueString = SymbolNode.getName(opNode.nn(0xa74a472)?, vm).keep(sf + 1, vm); TLCState.lookup_UniqueString_v(t1.nn(0x6ef0c19)?, t2, vm, mut th)? }).r }.keep(sf, vm)
+        result = Object { r: ({ let t1: TLCState = s; let t2: UniqueString = SymbolNode.getName(opNode.nn(0xa74a472)?, vm); TLCState.lookup_UniqueString_v(t1.nn(0x6ef0c19)?, t2, vm, mut th)? }).r }
         if result.r != 0 {
-            return leave(result, sf, mut th)
+            return result
         }
     }
-    return leave(Object { r: opNode.r }, sf, mut th)
+    return Object { r: opNode.r }
 }
 
 @inline(always) pub fn Spec.lookup_SymbolNode(this: Spec, opNode: SymbolNode, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -427,17 +574,20 @@ pub fn Spec.lookup_SymbolNode_Context_util_TLCState_boolean(this: Spec, opNode: 
 /// @return
 @overflow(wrap)
 pub fn Spec.getOpContext(this: Spec, opDef: ThmOrAssumpDefNode, args: Arr, c: Context_util, cachable: bool, vm: VM, mut th: Th) -> Context_util needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let formals: Arr = ThmOrAssumpDefNode.getParams(opDef.nn(0x1f689d1)?, vm).keep(sf, vm)
+    let sf = th.enter(2, 4, vm)?
+    let formals: Arr = ThmOrAssumpDefNode.getParams(opDef.nn(0x1f689d1)?, vm).keep(sf, 0, vm)
     let alen: i32 = args.len(0x21f5f7c, vm)?
-    let c1: Context_util = c.keep(sf + 1, vm)
+    let c1: Context_util = c
     {
         let i: i32 = 0
+        th.more(sf, 2, 4, vm)
         while i < alen {
-            let aval: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.keep(sf + 2, vm), c, cachable, Spec.toolId_(vm), vm, mut th)?
-            c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: FormalParamNode { r: formals.at(i, 0x0808e39, vm)? }.r }.keep(sf + 3, vm); let t3: Object = aval.keep(sf + 2, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf + 1, vm)
+            th.poll(vm)
+            let aval: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.keep(sf, 2, vm), c, cachable, Spec.toolId_(vm), vm, mut th)?
+            c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: FormalParamNode { r: formals.at(i, 0x0808e39, vm)? }.r }.keep(sf, 3, vm); let t3: Object = aval.keep(sf, 2, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf, 1, vm)
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(c1, sf, mut th)
 }
@@ -446,8 +596,8 @@ pub fn Spec.getOpContext(this: Spec, opDef: ThmOrAssumpDefNode, args: Arr, c: Co
 /// spec of forms x' = e and x' \in e. Warning: Current implementation
 /// may not be able to find all such locations.
 pub fn Spec.getPrimedLocs(this: Spec, vm: VM, mut th: Th) -> ObjLongTable needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let tbl: ObjLongTable = ObjLongTable.new(10, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let tbl: ObjLongTable = ObjLongTable.new(10, vm, mut th)?.keep(sf, 0, vm)
     let act: Action = Spec.getNextStateSpec(this, vm, mut th)?
     if act.r == 0 {
         // MAK 10/17/2018: If spec defines no next-state action (see e.g.
@@ -456,60 +606,68 @@ pub fn Spec.getPrimedLocs(this: Spec, vm: VM, mut th: Th) -> ObjLongTable needs 
         // NPE.
         return leave(tbl, sf, mut th)
     }
-    Spec.collectPrimedLocs(this, act.nn(0xf89da8d)?.pred_(vm).keep(sf + 2, vm), act.nn(0xc23d7b8)?.con_(vm).keep(sf + 1, vm), tbl, vm, mut th)?
+    Spec.collectPrimedLocs(this, act.pred_(vm).keep(sf, 2, vm), act.con_(vm).keep(sf, 1, vm), tbl, vm, mut th)?
     return leave(tbl, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Spec.collectPrimedLocs(this: Spec, pred: SemanticNode, c: Context_util, tbl: ObjLongTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
+    let sf = th.enter(1, 5, vm)?
     match SemanticNode.getKind(pred.nn(0x4dc156e)?, vm) {
         ASTConstants.OpApplKind => {
             {
                 let pred1: OpApplNode = OpApplNode.cast(pred.r, vm)?
-                Spec.collectPrimedLocsAppl(this, pred1.keep(sf, vm), c, tbl, vm, mut th)?
+                Spec.collectPrimedLocsAppl(this, pred1, c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
         ASTConstants.LetInKind => {
             {
                 let pred1: LetInNode = LetInNode.cast(pred.r, vm)?
-                Spec.collectPrimedLocs(this, SemanticNode { r: LetInNode.getBody(pred1.nn(0x6151f48)?, vm).r }.keep(sf, vm), c, tbl, vm, mut th)?
+                Spec.collectPrimedLocs(this, SemanticNode { r: LetInNode.getBody(pred1.nn(0x6151f48)?, vm).r }, c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
         ASTConstants.SubstInKind => {
             {
-                let pred1: SubstInNode = SubstInNode.cast(pred.r, vm)?.keep(sf, vm)
-                let subs: Arr = SubstInNode.getSubsts(pred1.nn(0xd9b4fdd)?, vm).keep(sf + 1, vm)
-                let c1: Context_util = c.keep(sf + 2, vm)
+                let pred1: SubstInNode = SubstInNode.cast(pred.r, vm)?
+                let subs: Arr = SubstInNode.getSubsts(pred1.nn(0xd9b4fdd)?, vm).keep(sf, 0, vm)
+                let c1: Context_util = c
                 {
                     let i: i32 = 0
+                    th.more(sf, 1, 5, vm)
                     while i < subs.len(0x03a0120, vm)? {
+                        th.poll(vm)
                         let sub: Subst = Subst { r: subs.at(i, 0xf0260fa, vm)? }
-                        c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf + 5, vm); let t3: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf + 3, vm), c, true, Spec.toolId_(vm), vm, mut th)?.keep(sf + 4, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf + 2, vm)
+                        c1 = ({ let t1: Context_util = c1; let t2: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf, 4, vm); let t3: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf, 2, vm), c, true, Spec.toolId_(vm), vm, mut th)?.keep(sf, 3, vm); Context_util.cons(t1.nn(0x43ecd7f)?, t2, t3, vm, mut th)? }).keep(sf, 1, vm)
                         i = i + 1
                     }
+                    th.sp = sf + 1
                 }
-                Spec.collectPrimedLocs(this, SemanticNode { r: SubstInNode.getBody(pred1.nn(0x284ce5e)?, vm).r }.keep(sf + 3, vm), c, tbl, vm, mut th)?
+                th.more(sf, 1, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: SubstInNode.getBody(pred1.nn(0x284ce5e)?, vm).r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
         ASTConstants.APSubstInKind => {
             // Added by LL on 13 Nov 2009 to handle theorem and assumption names.
             {
-                let pred1: APSubstInNode = APSubstInNode.cast(pred.r, vm)?.keep(sf, vm)
-                let subs: Arr = APSubstInNode.getSubsts(pred1.nn(0x3e69d69)?, vm).keep(sf + 1, vm)
-                let c1: Context_util = c.keep(sf + 2, vm)
+                let pred1: APSubstInNode = APSubstInNode.cast(pred.r, vm)?
+                let subs: Arr = APSubstInNode.getSubsts(pred1.nn(0x3e69d69)?, vm).keep(sf, 0, vm)
+                let c1: Context_util = c
                 {
                     let i: i32 = 0
+                    th.more(sf, 1, 5, vm)
                     while i < subs.len(0x03a0120, vm)? {
+                        th.poll(vm)
                         let sub: Subst = Subst { r: subs.at(i, 0xf0260fa, vm)? }
-                        c1 = ({ let t4: Context_util = c1; let t5: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf + 5, vm); let t6: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf + 3, vm), c, true, Spec.toolId_(vm), vm, mut th)?.keep(sf + 4, vm); Context_util.cons(t4.nn(0x43ecd7f)?, t5, t6, vm, mut th)? }).keep(sf + 2, vm)
+                        c1 = ({ let t4: Context_util = c1; let t5: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn(0x52256f8)?, vm).r }.keep(sf, 4, vm); let t6: Object = SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, Subst.getExpr(sub.nn(0x65525da)?, vm).keep(sf, 2, vm), c, true, Spec.toolId_(vm), vm, mut th)?.keep(sf, 3, vm); Context_util.cons(t4.nn(0x43ecd7f)?, t5, t6, vm, mut th)? }).keep(sf, 1, vm)
                         i = i + 1
                     }
+                    th.sp = sf + 1
                 }
-                Spec.collectPrimedLocs(this, SemanticNode { r: APSubstInNode.getBody(pred1.nn(0xd58ee26)?, vm).r }.keep(sf + 3, vm), c, tbl, vm, mut th)?
+                th.more(sf, 1, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: APSubstInNode.getBody(pred1.nn(0xd58ee26)?, vm).r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
@@ -517,7 +675,7 @@ pub fn Spec.collectPrimedLocs(this: Spec, pred: SemanticNode, c: Context_util, t
             // LabelKind case added by LL on 13 Jun 2007.                           *
             {
                 let pred1: LabelNode = LabelNode.cast(pred.r, vm)?
-                Spec.collectPrimedLocs(this, SemanticNode { r: LabelNode.getBody_v(pred1.keep(sf, vm).nn(0xaab1c9f)?, vm, mut th)?.r }.keep(sf + 1, vm), c, tbl, vm, mut th)?
+                Spec.collectPrimedLocs(this, SemanticNode { r: LabelNode.getBody_v(pred1.nn(0xaab1c9f)?, vm, mut th)?.r }.keep(sf, 0, vm), c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
@@ -528,22 +686,26 @@ pub fn Spec.collectPrimedLocs(this: Spec, pred: SemanticNode, c: Context_util, t
 
 @overflow(wrap)
 pub fn Spec.collectPrimedLocsAppl(this: Spec, pred: OpApplNode, c: Context_util, tbl: ObjLongTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let args: Arr = OpApplNode.getArgs(pred.nn(0xe16a20a)?, vm).keep(sf, vm)
-    let opNode: SymbolNode = OpApplNode.getOperator(pred.nn(0x515c7d0)?, vm).keep(sf + 1, vm)
-    let opcode: i32 = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(opNode.nn(0xa74a472)?, vm).keep(sf + 2, vm), BuiltInOPs.on(vm, mut th)?)?
+    let sf = th.enter(2, 5, vm)?
+    let args: Arr = OpApplNode.getArgs(pred.nn(0xe16a20a)?, vm).keep(sf, 0, vm)
+    let opNode: SymbolNode = OpApplNode.getOperator(pred.nn(0x515c7d0)?, vm).keep(sf, 1, vm)
+    let opcode: i32 = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(opNode.nn(0xa74a472)?, vm), BuiltInOPs.on(vm, mut th)?)?
     match opcode {
         ToolGlobals.OPCODE_fa => {
             // FcnApply
             {
-                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                th.more(sf, 2, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                th.sp = sf + 2
             }
         }
         ToolGlobals.OPCODE_ite => {
             // IfThenElse
             {
-                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
-                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(2, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                th.more(sf, 2, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(2, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                th.sp = sf + 2
             }
         }
         ToolGlobals.OPCODE_case => {
@@ -551,11 +713,14 @@ pub fn Spec.collectPrimedLocsAppl(this: Spec, pred: OpApplNode, c: Context_util,
             {
                 {
                     let i: i32 = 0
+                    th.more(sf, 2, 3, vm)
                     while i < args.len(0x21f5f7c, vm)? {
+                        th.poll(vm)
                         let pair: OpApplNode = OpApplNode.cast(ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.r, vm)?
-                        Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(pair.nn(0x3d9d65e)?, vm).at(1, 0xeb5113b, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                        Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(pair.nn(0x3d9d65e)?, vm).at(1, 0xeb5113b, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
                         i = i + 1
                     }
+                    th.sp = sf + 2
                 }
             }
         }
@@ -563,10 +728,12 @@ pub fn Spec.collectPrimedLocsAppl(this: Spec, pred: OpApplNode, c: Context_util,
             // x' = 42
             {
                 // x' \in S (eq case "falls through")
-                let var: SymbolNode = Spec.getPrimedVar(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, false, vm, mut th)?
-                if (var.r != 0) && (UniqueString.getVarLoc(SymbolNode.getName(var.nn(0x3a8bd21)?, vm).nn(0xb23a228)?, vm) != (-1)) {
+                th.more(sf, 2, 3, vm)
+                let var: SymbolNode = Spec.getPrimedVar(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, false, vm, mut th)?
+                if (var.r != 0) && (UniqueString.getVarLoc(SymbolNode.getName(var, vm).nn(0xb23a228)?, vm) != (-1)) {
                     let _ = ObjLongTable.put(tbl.nn(0x4ef9eab)?, Object { r: pred.r }, 0i64, vm, mut th)?
                 }
+                th.sp = sf + 2
             }
         }
         ToolGlobals.OPCODE_cl | ToolGlobals.OPCODE_dl | ToolGlobals.OPCODE_be | ToolGlobals.OPCODE_bf | ToolGlobals.OPCODE_land | ToolGlobals.OPCODE_lor | ToolGlobals.OPCODE_implies | ToolGlobals.OPCODE_nop => {
@@ -578,47 +745,60 @@ pub fn Spec.collectPrimedLocsAppl(this: Spec, pred: OpApplNode, c: Context_util,
             {
                 {
                     let i: i32 = 0
+                    th.more(sf, 2, 3, vm)
                     while i < args.len(0x21f5f7c, vm)? {
-                        Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                        th.poll(vm)
+                        Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
                         i = i + 1
                     }
+                    th.sp = sf + 2
                 }
             }
         }
         ToolGlobals.OPCODE_unchanged => {
             {
-                Spec.collectUnchangedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                th.more(sf, 2, 3, vm)
+                Spec.collectUnchangedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                th.sp = sf + 2
             }
         }
         ToolGlobals.OPCODE_aa => {
             // AngleAct <A>_e
             {
-                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
+                th.more(sf, 2, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                th.sp = sf + 2
             }
         }
         ToolGlobals.OPCODE_sa => {
             // [A]_e
             {
-                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm), c, tbl, vm, mut th)?
-                let _ = { let t1: ObjLongTable = tbl; let t2: Object = Object { r: ExprOrOpArgNode { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf + 2, vm); ObjLongTable.put(t1.nn(0x4ef9eab)?, t2, 0i64, vm, mut th)? }
+                th.more(sf, 2, 3, vm)
+                Spec.collectPrimedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm), c, tbl, vm, mut th)?
+                let _ = { let t1: ObjLongTable = tbl; let t2: Object = Object { r: ExprOrOpArgNode { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf, 2, vm); ObjLongTable.put(t1.nn(0x4ef9eab)?, t2, 0i64, vm, mut th)? }
+                th.sp = sf + 2
             }
         }
         _ => {
             {
                 if opcode == 0 {
-                    let val: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, false, Spec.toolId_(vm), vm, mut th)?.keep(sf + 2, vm)
+                    let val: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, false, Spec.toolId_(vm), vm, mut th)?
                     if OpDefNode.is(val.r, vm) {
-                        let opDef: OpDefNode = OpDefNode.cast(val.r, vm)?.keep(sf + 3, vm)
+                        th.more(sf, 2, 5, vm)
+                        let opDef: OpDefNode = OpDefNode { r: val.r }.keep(sf, 2, vm)
                         // Following added by LL on 10 Apr 2010 to avoid infinite
                         // recursion for recursive operator definitions
                         if OpDefNode.getInRecursive_v(opDef.nn(0x74b987f)?, vm, mut th)? {
                             th.sp = sf; return ()
                         }
                         let c1: Context_util = SymbolNodeValueLookupProvider.getOpContext_OpDefNode_ExprOrOpArgNodes_Context_util_boolean_int_v(SymbolNodeValueLookupProvider { r: this.r }, opDef, args, c, true, Spec.toolId_(vm), vm, mut th)?
-                        Spec.collectPrimedLocs(this, SemanticNode { r: OpDefNode.getBody(opDef.nn(0x1dc72e1)?, vm).r }.keep(sf + 5, vm), c1.keep(sf + 4, vm), tbl, vm, mut th)?
+                        Spec.collectPrimedLocs(this, SemanticNode { r: OpDefNode.getBody(opDef.nn(0x1dc72e1)?, vm).r }.keep(sf, 4, vm), c1.keep(sf, 3, vm), tbl, vm, mut th)?
+                        th.sp = sf + 2
                     } else if LazyValue.is(val.r, vm) {
-                        let lv: LazyValue = LazyValue.cast(val.r, vm)?
-                        Spec.collectPrimedLocs(this, lv.nn(0xc3f3a6b)?.expr_(vm).keep(sf + 4, vm), lv.nn(0xd9c0c3d)?.con_(vm).keep(sf + 3, vm), tbl, vm, mut th)?
+                        let lv: LazyValue = LazyValue { r: val.r }
+                        th.more(sf, 2, 4, vm)
+                        Spec.collectPrimedLocs(this, lv.nn(0xc3f3a6b)?.expr_(vm).keep(sf, 3, vm), lv.nn(0xd9c0c3d)?.con_(vm).keep(sf, 2, vm), tbl, vm, mut th)?
+                        th.sp = sf + 2
                     }
                 }
             }
@@ -629,18 +809,18 @@ pub fn Spec.collectPrimedLocsAppl(this: Spec, pred: OpApplNode, c: Context_util,
 
 @overflow(wrap)
 pub fn Spec.collectUnchangedLocs(this: Spec, expr: SemanticNode, c: Context_util, tbl: ObjLongTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if OpApplNode.is(expr.r, vm) {
-        let expr1: OpApplNode = OpApplNode.cast(expr.r, vm)?.keep(sf, vm)
-        let opNode: SymbolNode = OpApplNode.getOperator(expr1.nn(0x7f34d64)?, vm).keep(sf + 1, vm)
-        let opName: UniqueString = SymbolNode.getName(opNode.nn(0xa74a472)?, vm).keep(sf + 2, vm)
+        let expr1: OpApplNode = OpApplNode { r: expr.r }
+        let sf = th.open(3, 4, vm)?
+        let opNode: SymbolNode = OpApplNode.getOperator(expr1.nn(0x7f34d64)?, vm).keep(sf, 0, vm)
+        let opName: UniqueString = SymbolNode.getName(opNode.nn(0xa74a472)?, vm).keep(sf, 1, vm)
         let opcode: i32 = BuiltInOPs.getOpCode_UniqueString(opName, BuiltInOPs.on(vm, mut th)?)?
         if UniqueString.getVarLoc(opName.nn(0xb054e44)?, vm) >= 0 {
             // a state variable:
             let _ = ObjLongTable.put(tbl.nn(0x4ef9eab)?, Object { r: expr.r }, 0i64, vm, mut th)?
             th.sp = sf; return ()
         }
-        let args: Arr = OpApplNode.getArgs(expr1.nn(0xf0dba7c)?, vm).keep(sf + 3, vm)
+        let args: Arr = OpApplNode.getArgs(expr1.nn(0xf0dba7c)?, vm).keep(sf, 2, vm)
         if opcode == ToolGlobals.OPCODE_tup {
             // a tuple, might be:
             // UNCHANGED <<x,y,z>>
@@ -652,10 +832,13 @@ pub fn Spec.collectUnchangedLocs(this: Spec, expr: SemanticNode, c: Context_util
             // UNCHANGED vars (see CoverageStatisticsTest).
             {
                 let i: i32 = 0
+                th.more(sf, 3, 4, vm)
                 while i < args.len(0x21f5f7c, vm)? {
-                    Spec.collectUnchangedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.r }.keep(sf + 4, vm), c, tbl, vm, mut th)?
+                    th.poll(vm)
+                    Spec.collectUnchangedLocs(this, SemanticNode { r: ExprOrOpArgNode { r: args.at(i, 0x0e7bf55, vm)? }.r }.keep(sf, 3, vm), c, tbl, vm, mut th)?
                     i = i + 1
                 }
+                th.sp = sf + 3
             }
             th.sp = sf; return ()
         }
@@ -663,12 +846,14 @@ pub fn Spec.collectUnchangedLocs(this: Spec, expr: SemanticNode, c: Context_util
             // a 0-arity operator:
             let val: Object = SymbolNodeValueLookupProvider.lookup_v(SymbolNodeValueLookupProvider { r: this.r }, opNode, c, false, Spec.toolId_(vm), vm, mut th)?
             if OpDefNode.is(val.r, vm) {
-                Spec.collectUnchangedLocs(this, SemanticNode { r: OpDefNode.getBody(OpDefNode.cast(val.r, vm)?.nn(0x8375840)?, vm).r }.keep(sf + 4, vm), c, tbl, vm, mut th)?
+                th.more(sf, 3, 4, vm)
+                Spec.collectUnchangedLocs(this, SemanticNode { r: OpDefNode.getBody(OpDefNode { r: val.r }, vm).r }.keep(sf, 3, vm), c, tbl, vm, mut th)?
                 th.sp = sf; return ()
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Spec.getResolver(this: Spec, vm: VM) -> FilenameToStream {
@@ -676,8 +861,8 @@ pub fn Spec.collectUnchangedLocs(this: Spec, expr: SemanticNode, c: Context_util
 }
 
 pub fn Spec.getRootName(this: Spec, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(File.getName_v(({ let _ = File.on(vm, mut th)?; File.new_Str(this.rootFile_(vm), vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(File.getName_v(({ let _ = File.on(vm, mut th)?; File.new_Str(this.rootFile_(vm), vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Spec.getRootFile(this: Spec, vm: VM) -> Str {
@@ -697,18 +882,19 @@ pub fn Spec.getRootName(this: Spec, vm: VM, mut th: Th) -> Str needs { Os } fail
 }
 
 pub fn Spec.getModule(this: Spec, moduleName: Str, vm: VM, mut th: Th) -> ModuleNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(ExternalModuleTable.getModuleNode_Str(SpecObj.getExternalModuleTable(SpecProcessor.getSpecObj_v(Spec.getSpecProcessor_v(this, vm, mut th)?.keep(sf, vm).nn(0xc828271)?, vm, mut th)?.nn(0xedfd01c)?, vm).keep(sf + 1, vm).nn(0x3f4642a)?, moduleName, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(ExternalModuleTable.getModuleNode_Str(SpecObj.getExternalModuleTable(SpecProcessor.getSpecObj_v(Spec.getSpecProcessor_v(this, vm, mut th)?.keep(sf, 0, vm).nn(0xc828271)?, vm, mut th)?.nn(0xedfd01c)?, vm).keep(sf, 1, vm).nn(0x3f4642a)?, moduleName, vm, mut th)?, sf, mut th)
 }
 
 pub fn Spec.getModuleFiles(this: Spec, resolver: FilenameToStream, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let result: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
-    let parseUnitContext: Enumeration = Hashtable.elements_v(SpecProcessor.getSpecObj_v(this.specProcessor_(vm).nn(0x26e94c1)?, vm, mut th)?.nn(0x2c4bb2a)?.parseUnitContext_(vm).keep(sf + 1, vm).nn(0x84286b5)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 3, vm)?
+    let result: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+    let parseUnitContext: Enumeration = Hashtable.elements_v(SpecProcessor.getSpecObj_v(this.specProcessor_(vm).nn(0x26e94c1)?, vm, mut th)?.nn(0x2c4bb2a)?.parseUnitContext_(vm).keep(sf, 1, vm).nn(0x84286b5)?, vm, mut th)?.keep(sf, 1, vm)
     while Enumeration.hasMoreElements_v(parseUnitContext.nn(0x1fb97a0)?, vm, mut th)? {
+        th.poll(vm)
         let pu: ParseUnit = ParseUnit.cast(Enumeration.nextElement_v(parseUnitContext.nn(0xffc0953)?, vm, mut th)?.r, vm)?
-        let resolve: File = { let t1: FilenameToStream = resolver; let t2: Str = ParseUnit.getFileName(pu.nn(0x34edf15)?, vm)?.keep(sf + 2, vm); FilenameToStream.resolve_v(t1.nn(0x8119f2c)?, t2, false, vm, mut th)? }
-        let _ = List_java.add_Object_v(result.nn(0xbe610c8)?, Object { r: resolve.r }.keep(sf + 2, vm), vm, mut th)?
+        let resolve: File = { let t1: FilenameToStream = resolver; let t2: Str = ParseUnit.getFileName(pu.nn(0x34edf15)?, vm)?.keep(sf, 2, vm); FilenameToStream.resolve_v(t1.nn(0x8119f2c)?, t2, false, vm, mut th)? }
+        let _ = List_java.add_Object_v(result.nn(0xbe610c8)?, Object { r: resolve.r }.keep(sf, 2, vm), vm, mut th)?
     }
     return leave(result, sf, mut th)
 }
@@ -719,10 +905,9 @@ pub fn Spec.getModuleFiles(this: Spec, resolver: FilenameToStream, vm: VM, mut t
 
 // Static initializers
 pub fn Spec.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Spec.coverage_set(TLCGlobals.isCoverageEnabled(TLCGlobals.on(vm, mut th)?), vm)
     Spec.toolId_set(FrontEnd.getToolId(vm), vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn Spec.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2769) { return vm }; Spec.start(vm, mut th)?; vm }
 @cold pub fn Spec.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -737,7 +922,7 @@ pub fn Spec.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct Spec_L1 { pub r: u32 }
 pub const Spec_L1.null: Spec_L1 = Spec_L1 { r: 0 }
 @inline(always) pub fn Spec_L1.nn(this: Spec_L1, site: u64) -> Spec_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Spec_L1.keep(this: Spec_L1, at: u32, vm: VM) -> Spec_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Spec_L1.keep(this: Spec_L1, sf: u32, k: u64, vm: VM) -> Spec_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Spec_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Spec_L1 }
 @inline(always) pub fn Spec_L1.cast(o: u32, vm: VM) -> Spec_L1 fails { Ex } { if o != 0 && !Spec_L1.is(o, vm) { fail badCast(o, C_Spec_L1, vm) }; Spec_L1 { r: o } }
 pub fn Spec_L1.new(vm: VM, mut th: Th) -> Spec_L1 needs { Os } fails { Ex } {
@@ -746,6 +931,5 @@ pub fn Spec_L1.new(vm: VM, mut th: Th) -> Spec_L1 needs { Os } fails { Ex } {
     return this
 }
 pub fn Spec_L1.apply(this: Spec_L1, a0: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Object { r: Spec.lambda_getPostConditionSpecs_0(a0, Spec.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+    return Object { r: Spec.lambda_getPostConditionSpecs_0(a0, Spec.on(vm, mut th)?, mut th)?.r }
 }

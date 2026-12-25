@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct GraphNode { pub r: u32 }
 pub const GraphNode.null: GraphNode = GraphNode { r: 0 }
 @inline(always) pub fn GraphNode.nn(this: GraphNode, site: u64) -> GraphNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn GraphNode.keep(this: GraphNode, at: u32, vm: VM) -> GraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn GraphNode.keep(this: GraphNode, sf: u32, k: u64, vm: VM) -> GraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn GraphNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_GraphNode || (k >= CLASS_COUNT && vm.isUser(k, C_GraphNode)) }
 @inline(always) pub fn GraphNode.cast(o: u32, vm: VM) -> GraphNode fails { Ex } { if o != 0 && !GraphNode.is(o, vm) { fail badCast(o, C_GraphNode, vm) }; GraphNode { r: o } }
 pub const GraphNode.NNODE_RECORD_SIZE: i32 = 3
@@ -46,8 +46,8 @@ pub const GraphNode.NO_FREE_SLOTS: i32 = -1
     return ()
 }
 pub fn GraphNode.new_long_int(a0: i64, a1: i32, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = GraphNode { r: alloc(C_GraphNode, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = GraphNode { r: alloc(C_GraphNode, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_long_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -82,14 +82,14 @@ pub fn GraphNode.hashCode(this: GraphNode, vm: VM) -> i32 {
 // (non-Javadoc)
 // @see java.lang.Object#equals(java.lang.Object)
 pub fn GraphNode.equals(this: GraphNode, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.r == obj.r {
-        return leave(true, sf, mut th)
+        return true
     }
     if obj.r == 0 {
-        return leave(false, sf, mut th)
+        return false
     }
-    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r != Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.r) {
+    let sf = th.enter(1, 1, vm)?
+    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r != Object.getClass(obj, vm, mut th)?.r) {
         return leave(false, sf, mut th)
     }
     let other: GraphNode = GraphNode.cast(obj.r, vm)?
@@ -155,10 +155,10 @@ pub fn GraphNode.equals(this: GraphNode, obj: Object, vm: VM, mut th: Th) -> boo
 /// @see GraphNode#realign()
 @overflow(wrap)
 pub fn GraphNode.allocate(this: GraphNode, transitions: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let len: i32 = this.nnodes_(vm).len(0x38a7614, vm)?
-    let newNodes: IntArr = IntArr.new(len + (GraphNode.NNODE_RECORD_SIZE * transitions), vm, mut th)?.keep(sf, vm)
-    System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf + 1, vm), 0, Object { r: newNodes.r }, 0, len, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let newNodes: IntArr = IntArr.new(len + (GraphNode.NNODE_RECORD_SIZE * transitions), vm, mut th)?.keep(sf, 0, vm)
+    System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf, 1, vm), 0, Object { r: newNodes.r }, 0, len, System.on(vm, mut th)?, mut th)?
     this.nnodes_set(newNodes, vm)
     this.offset_set(len, vm)
     th.sp = sf; return ()
@@ -198,19 +198,21 @@ pub fn GraphNode.allocate(this: GraphNode, transitions: i32, vm: VM, mut th: Th)
 /// @see GraphNode#allocate(int)
 @overflow(wrap)
 pub fn GraphNode.addTransition(this: GraphNode, fp: i64, tidx: i32, slen: i32, alen: i32, acts: BitVector, actsOffset: i32, allocationHint: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Grows BitVector "checks" and sets the corresponding field to true if
     // acts is true (false is default and thus can be ignored).
     if acts.r != 0 {
         let pos: i32 = slen + (alen * GraphNode.succSize(this, vm)?)
         {
             let i: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while i < alen {
-                if BitVector.get_v(acts.nn(0xa8889f9)?, actsOffset + i, vm, mut th)? {
-                    BitVector.set_int_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, vm).nn(0xec71cab)?, pos + i, vm, mut th)?
+                th.poll(vm)
+                if BitVector.get_v(acts, actsOffset + i, vm, mut th)? {
+                    BitVector.set_int_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, 0, vm).nn(0xec71cab)?, pos + i, vm, mut th)?
                 }
                 i = i + 1
             }
+            th.sp = sf
         }
     }
     if this.offset_(vm) == GraphNode.NO_FREE_SLOTS {
@@ -225,7 +227,7 @@ pub fn GraphNode.addTransition(this: GraphNode, fp: i64, tidx: i32, slen: i32, a
     if this.offset_(vm) == this.nnodes_(vm).len(0x38a7614, vm)? {
         this.offset_set(GraphNode.NO_FREE_SLOTS, vm)
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Trims {@link GraphNode}'s internal data structure to its current real
@@ -237,18 +239,19 @@ pub fn GraphNode.addTransition(this: GraphNode, fp: i64, tidx: i32, slen: i32, a
 /// @see GraphNode#allocate(int)
 @overflow(wrap)
 pub fn GraphNode.realign(this: GraphNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let result: i32 = 0
     // It is a noop iff offset == NO_FREE_SLOTS
     if this.offset_(vm) != GraphNode.NO_FREE_SLOTS {
         result = (this.nnodes_(vm).len(0x38a7614, vm)? - this.offset_(vm)) / GraphNode.NNODE_RECORD_SIZE
         // shrink newNodes to correct size
-        let newNodes: IntArr = IntArr.new(this.offset_(vm), vm, mut th)?.keep(sf, vm)
-        System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf + 1, vm), 0, Object { r: newNodes.r }, 0, newNodes.len(0x5f5cd0e, vm)?, System.on(vm, mut th)?, mut th)?
+        let sf = th.enter(2, 2, vm)?
+        let newNodes: IntArr = IntArr.new(this.offset_(vm), vm, mut th)?.keep(sf, 0, vm)
+        System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf, 1, vm), 0, Object { r: newNodes.r }, 0, newNodes.len(0x5f5cd0e, vm)?, System.on(vm, mut th)?, mut th)?
         this.nnodes_set(newNodes, vm)
         this.offset_set(GraphNode.NO_FREE_SLOTS, vm)
+        th.sp = sf
     }
-    return leave(result, sf, mut th)
+    return result
 }
 
 // Return true iff there is an outgoing edge to target.
@@ -288,15 +291,18 @@ pub fn GraphNode.transExists(this: GraphNode, fp: i64, tidx: i32, vm: VM) -> boo
 
 @overflow(wrap)
 pub fn GraphNode.checkInvariants(this: GraphNode, slen: i32, alen: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let transitions: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let transitions: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < GraphNode.succSize(this, vm)? {
-            let t: GraphNode_Transition = GraphNode_Transition.new(GraphNode.getStateFP(this, i, vm)?, GraphNode.getTidx(this, i, vm)?, AbstractGraphNode.getCheckAction_int_int_int_v(AbstractGraphNode { r: this.r }, slen, alen, i, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
-            let _ = Collection.add_v(Collection { r: transitions.r }.nn(0x4d64217)?, Object { r: t.r }.keep(sf + 1, vm), vm, mut th)?
+            th.poll(vm)
+            let t: GraphNode_Transition = GraphNode_Transition.new(GraphNode.getStateFP(this, i, vm)?, GraphNode.getTidx(this, i, vm)?, AbstractGraphNode.getCheckAction_int_int_int_v(AbstractGraphNode { r: this.r }, slen, alen, i, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            let _ = Collection.add_v(Collection { r: transitions.r }.nn(0x4d64217)?, Object { r: t.r }.keep(sf, 1, vm), vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(Collection.size_v(Collection { r: transitions.r }.nn(0xb559566)?, vm, mut th)? == GraphNode.succSize(this, vm)?, sf, mut th)
 }
@@ -307,24 +313,28 @@ pub fn GraphNode.checkInvariants(this: GraphNode, slen: i32, alen: i32, vm: VM, 
 
 @overflow(wrap)
 pub fn GraphNode.getTransition_int_int(this: GraphNode, slen: i32, alen: i32, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let transitions: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let transitions: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < GraphNode.succSize(this, vm)? {
-            let bv: BitVector = BitVector.new_int(alen, vm, mut th)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let bv: BitVector = BitVector.new_int(alen, vm, mut th)?.keep(sf, 1, vm)
             {
                 let j: i32 = 0
                 while j < alen {
+                    th.poll(vm)
                     if (AbstractGraphNode.getCheckAction_int_int_int_int_v(AbstractGraphNode { r: this.r }, slen, alen, i, j, vm, mut th)?) {
                         BitVector.set_int_v(bv.nn(0xafcd88e)?, j, vm, mut th)?
                     }
                     j = j + 1
                 }
             }
-            let _ = { let t1: Collection = Collection { r: transitions.r }; let t2: Object = Object { r: GraphNode_Transition.new(GraphNode.getStateFP(this, i, vm)?, GraphNode.getTidx(this, i, vm)?, bv, vm, mut th)?.r }.keep(sf + 2, vm); Collection.add_v(t1.nn(0x4d64217)?, t2, vm, mut th)? }
+            let _ = { let t1: Collection = Collection { r: transitions.r }; let t2: Object = Object { r: GraphNode_Transition.new(GraphNode.getStateFP(this, i, vm)?, GraphNode.getTidx(this, i, vm)?, bv, vm, mut th)?.r }.keep(sf, 2, vm); Collection.add_v(t1.nn(0x4d64217)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(transitions, sf, mut th)
 }
@@ -345,9 +355,9 @@ pub fn GraphNode.getTransition_int_int(this: GraphNode, slen: i32, alen: i32, vm
 /// @throws IOException
 @overflow(wrap)
 pub fn GraphNode.write(this: GraphNode, nodeRAF: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(this.offset_(vm) == GraphNode.NO_FREE_SLOTS) && vm.asserts(C_GraphNode) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        GraphNode.write_x1(vm, mut th)?
+        return ()
     }
     // assert that nnodes hasn't been overallocated.
     // Write nnodes
@@ -356,56 +366,78 @@ pub fn GraphNode.write(this: GraphNode, nodeRAF: BufferedRandomAccessFile, vm: V
     {
         let i: i32 = 0
         while i < cnt {
+            th.poll(vm)
             { let t1: RandomAccessFile_java = RandomAccessFile_java { r: nodeRAF.r }; let t2: i32 = this.nnodes_(vm).at(i, 0x5e0002f, vm)?; RandomAccessFile_java.writeInt(t1.nn(0x0db9165)?, t2, vm, mut th)? }
             i = i + 1
         }
     }
     // Write checks
-    BitVector.write_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, vm).nn(0x2609f01)?, nodeRAF, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    BitVector.write_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, 0, vm).nn(0x2609f01)?, nodeRAF, vm, mut th)?
     th.sp = sf; return ()
+}
+
+// A part of write that ends with an exception.
+@cold fn GraphNode.write_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn GraphNode.read(this: GraphNode, nodeRAF: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Read nnodes
     let cnt: i32 = BufferedRandomAccessFile.readNat(nodeRAF.nn(0x7df9a2f)?, vm, mut th)?
     this.nnodes_set(IntArr.new(cnt, vm, mut th)?, vm)
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < cnt {
-            this.nnodes_(vm).keep(sf, vm).set(i, RandomAccessFile_java.readInt(RandomAccessFile_java { r: nodeRAF.r }.nn(0xfc00274)?, vm, mut th)?, 0x97a8728, vm)?
+            th.poll(vm)
+            this.nnodes_(vm).keep(sf, 0, vm).set(i, RandomAccessFile_java.readInt(RandomAccessFile_java { r: nodeRAF.r }.nn(0xfc00274)?, vm, mut th)?, 0x97a8728, vm)?
             i = i + 1
         }
+        th.sp = sf
     }
     // Read checks
     AbstractGraphNode { r: this.r }.checks_set(BitVector.new(vm, mut th)?, vm)
-    BitVector.read_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, vm).nn(0xa0345f0)?, nodeRAF, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    BitVector.read_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, 0, vm).nn(0xa0345f0)?, nodeRAF, vm, mut th)?
     if !vm.noAssert && !(this.offset_(vm) == GraphNode.NO_FREE_SLOTS) && vm.asserts(C_GraphNode) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        GraphNode.read_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
 }
 
+// A part of read that ends with an exception.
+@cold fn GraphNode.read_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
 pub fn GraphNode.toString(this: GraphNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // A GraphNode does not know the action length. This is kept elsewhere in the code.
-    return leave(Str.replace_CharSequence_CharSequence(GraphNode.toString_int(this, 0, vm, mut th)?.keep(sf, vm).nn(0x660c100)?, CharSequence { r: S__425e.r }, CharSequence { r: S__0000.r }, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.replace_CharSequence_CharSequence(GraphNode.toString_int(this, 0, vm, mut th)?.keep(sf, 0, vm).nn(0x660c100)?, CharSequence { r: S__425e.r }, CharSequence { r: S__0000.r }, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn GraphNode.toString_int(this: GraphNode, alen: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
-    let _ = { let t1: StringBuffer = buf_; let t2: Str = cat5(S__1500, Str.valueOf_long(this.stateFP_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__3188, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__f8df, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+    let sf = th.enter(4, 4, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
+    let _ = { let t1: StringBuffer = buf_; let t2: Str = cat5(S__1500, Str.valueOf_long(this.stateFP_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__3188, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S__f8df, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
     {
         let i: i32 = 0
         while i < GraphNode.succSize(this, vm)? {
+            th.poll(vm)
             // action checks
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__3db8, vm, mut th)?
             {
                 let j: i32 = 0
                 while j < alen {
+                    th.poll(vm)
                     if (AbstractGraphNode.getCheckAction_int_int_int_int_v(AbstractGraphNode { r: this.r }, 0, 2, i, j, vm, mut th)?) {
                         let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_t, vm, mut th)?
                     } else {
@@ -416,7 +448,7 @@ pub fn GraphNode.toString_int(this: GraphNode, alen: i32, vm: VM, mut th: Th) ->
             }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__91ae, vm, mut th)?
             // fingerprint/tableau id
-            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat5(S__1500, Str.valueOf_long(GraphNode.getStateFP(this, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__3188, Str.valueOf_int(GraphNode.getTidx(this, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__516f, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat5(S__1500, Str.valueOf_long(GraphNode.getStateFP(this, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__3188, Str.valueOf_int(GraphNode.getTidx(this, i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S__516f, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__c683, vm, mut th)?
             i = i + 1
         }
@@ -430,18 +462,18 @@ pub fn GraphNode.toString_int(this: GraphNode, alen: i32, vm: VM, mut th: Th) ->
 }
 
 pub fn GraphNode.toDotViz_boolean_boolean_int_int_TableauNodePtrTable_OrderOfSolution(this: GraphNode, isInitState: bool, hasTableau: bool, slen: i32, alen: i32, filter: TableauNodePtrTable, oos: OrderOfSolution, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(GraphNode.toDotViz_boolean_boolean_int_int_OrderOfSolution_Map_v(this, isInitState, hasTableau, slen, alen, oos, Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(GraphNode.toDotViz_boolean_boolean_int_int_OrderOfSolution_Map_v(this, isInitState, hasTableau, slen, alen, oos, Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn GraphNode.toDotViz_boolean_boolean_int_int_TableauNodePtrTable_OrderOfSolution_Map(this: GraphNode, isInitState: bool, hasTableau: bool, slen: i32, alen: i32, filter: TableauNodePtrTable, oos: OrderOfSolution, labels: Map, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     // The node's id including its tidx if any. It uses the complete
     // fingerprint.
-    let id: Str = Long.toString_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(7, 7, vm)?
+    let id: Str = Long.toString_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if hasTableau {
-        id = cat2(id, cat2(S__6df7, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        id = cat2(id, cat2(S__6df7, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
     }
     // Nodes label and a marker if it is an init state. The label is
     // shortened to 8 chars max to avoid screen clutter. It's possible
@@ -449,16 +481,16 @@ pub fn GraphNode.toDotViz_boolean_boolean_int_int_TableauNodePtrTable_OrderOfSol
     // label iff the first 6 (+2) chars of their fingerprint match. However
     // the graph will still contain all nodes regardless of the label
     // collision due to id.
-    let label: Str = cat3(Str.cast(({ let t1: Map = labels; let t2: Object = Object { r: Long.valueOf_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); Map.getOrDefault_v(t1.nn(0x88eeabd)?, t2, Object { r: S__0000.r }, vm, mut th)? }).r, vm)?.keep(sf + 6, vm), Str.substring_int_int(Long.toString_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.keep(sf + 5, vm), (if hasTableau { cat2(S__6df7, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)? } else { S__0000 }).keep(sf + 4, vm), vm, mut th)?.keep(sf + 1, vm)
+    let label: Str = cat3(Str.cast(({ let t1: Map = labels; let t2: Object = Object { r: Long.valueOf_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Map.getOrDefault_v(t1.nn(0x88eeabd)?, t2, Object { r: S__0000.r }, vm, mut th)? }).r, vm)?.keep(sf, 6, vm), Str.substring_int_int(Long.toString_long(this.stateFP_(vm), Long.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.keep(sf, 5, vm), (if hasTableau { cat2(S__6df7, Str.valueOf_int(this.tindex_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)? } else { S__0000 }).keep(sf, 4, vm), vm, mut th)?.keep(sf, 1, vm)
     if slen > 0 {
-        label = cat2(label, S__2e2a, vm, mut th)?.keep(sf + 1, vm)
+        label = cat2(label, S__2e2a, vm, mut th)?.keep(sf, 1, vm)
         {
             let i: i32 = 0
             while i < slen {
                 if (AbstractGraphNode.getCheckState_v(AbstractGraphNode { r: this.r }, i, vm, mut th)?) {
-                    label = cat2(label, S_t, vm, mut th)?.keep(sf + 1, vm)
+                    label = cat2(label, S_t, vm, mut th)?.keep(sf, 1, vm)
                 } else {
-                    label = cat2(label, S_f, vm, mut th)?.keep(sf + 1, vm)
+                    label = cat2(label, S_f, vm, mut th)?.keep(sf, 1, vm)
                 }
                 i = i + 1
             }
@@ -467,56 +499,58 @@ pub fn GraphNode.toDotViz_boolean_boolean_int_int_TableauNodePtrTable_OrderOfSol
     // Annotate the GraphNode if it fulfills the promises.
     let plen: i32 = OrderOfSolution.getPromises_v(oos.nn(0x0d5328d)?, vm, mut th)?.len(0x37f1cf2, vm)?
     if plen > 0 {
-        label = cat2(label, S__2e2a, vm, mut th)?.keep(sf + 1, vm)
+        label = cat2(label, S__2e2a, vm, mut th)?.keep(sf, 1, vm)
         {
             let i: i32 = 0
             while i < plen {
-                let promise: LNEven = LNEven { r: OrderOfSolution.getPromises_v(oos.nn(0x0d5328d)?, vm, mut th)?.at(i, 0xdfbf0cb, vm)? }.keep(sf + 2, vm)
-                let par: TBPar = TBGraphNode.getPar(GraphNode.getTNode(this, OrderOfSolution.getTableau_v(oos.nn(0x41c1513)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.nn(0x4e402db)?, vm)
-                let fulfilling: bool = TBPar.isFulfilling(par.keep(sf + 3, vm).nn(0x6fb756c)?, promise, vm, mut th)?
+                let promise: LNEven = LNEven { r: OrderOfSolution.getPromises_v(oos.nn(0x0d5328d)?, vm, mut th)?.at(i, 0xdfbf0cb, vm)? }.keep(sf, 2, vm)
+                let par: TBPar = TBGraphNode.getPar(GraphNode.getTNode(this, OrderOfSolution.getTableau_v(oos.nn(0x41c1513)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.nn(0x4e402db)?, vm)
+                let fulfilling: bool = TBPar.isFulfilling(par.keep(sf, 3, vm).nn(0x6fb756c)?, promise, vm, mut th)?
                 if fulfilling {
-                    label = cat2(label, S_t, vm, mut th)?.keep(sf + 1, vm)
+                    label = cat2(label, S_t, vm, mut th)?.keep(sf, 1, vm)
                 } else {
-                    label = cat2(label, S_f, vm, mut th)?.keep(sf + 1, vm)
+                    label = cat2(label, S_f, vm, mut th)?.keep(sf, 1, vm)
                 }
                 i = i + 1
             }
         }
     }
-    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf + 2, vm)
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 2, vm)
     if isInitState {
-        let _ = { let t3: StringBuffer = buf_; let t4: Str = cat5(S__035e, id, S_style_filled_label, label, S__9d64, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+        let _ = { let t3: StringBuffer = buf_; let t4: Str = cat5(S__035e, id, S_style_filled_label, label, S__9d64, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
         // node's label
     } else {
-        let _ = { let t5: StringBuffer = buf_; let t6: Str = cat5(S__035e, id, S_label__9ccf, label, S__9d64, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t5.nn(0x125d557)?, t6, vm, mut th)? }
+        let _ = { let t5: StringBuffer = buf_; let t6: Str = cat5(S__035e, id, S_label__9ccf, label, S__9d64, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t5.nn(0x125d557)?, t6, vm, mut th)? }
     }
     // Each outgoing transition
     {
         let i: i32 = 0
         while i < GraphNode.succSize(this, vm)? {
+            th.poll(vm)
             let stateFP: i64 = GraphNode.getStateFP(this, i, vm)?
             let tidx: i32 = GraphNode.getTidx(this, i, vm)?
             // If a filter is given, check if this node is in filter
-            if (filter.r != 0) && (TableauNodePtrTable.get(filter.nn(0x579dda0)?, stateFP, tidx, vm, mut th)? == (-1i64)) {
+            if (filter.r != 0) && (TableauNodePtrTable.get(filter, stateFP, tidx, vm, mut th)? == (-1i64)) {
                 i = i + 1
                 continue
             }
-            let fp: Str = Long.toString_long(stateFP, Long.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+            let fp: Str = Long.toString_long(stateFP, Long.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
             //            if (fp == this.stateFP) {
             //                // skip self loops if edge count to large for dotViz to handle.
             //                continue;
             //            }
-            let _ = { let t7: StringBuffer = buf_; let t8: Str = cat3(S__035e, id, S__293b, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t7.nn(0x125d557)?, t8, vm, mut th)? }
+            let _ = { let t7: StringBuffer = buf_; let t8: Str = cat3(S__035e, id, S__293b, vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t7.nn(0x125d557)?, t8, vm, mut th)? }
             if hasTableau {
-                let _ = { let t9: StringBuffer = buf_; let t10: Str = cat5(S__035e, fp, S__6df7, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__035e, vm, mut th)?.keep(sf + 5, vm); StringBuffer.append_Str(t9.nn(0x125d557)?, t10, vm, mut th)? }
+                let _ = { let t9: StringBuffer = buf_; let t10: Str = cat5(S__035e, fp, S__6df7, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__035e, vm, mut th)?.keep(sf, 5, vm); StringBuffer.append_Str(t9.nn(0x125d557)?, t10, vm, mut th)? }
             } else {
                 // Omit tableau index when it's -1 (indicating no tableau)
-                let _ = { let t11: StringBuffer = buf_; let t12: Str = cat3(S__035e, fp, S__035e, vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t11.nn(0x125d557)?, t12, vm, mut th)? }
+                let _ = { let t11: StringBuffer = buf_; let t12: Str = cat3(S__035e, fp, S__035e, vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t11.nn(0x125d557)?, t12, vm, mut th)? }
             }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_label__8306, vm, mut th)?
             {
                 let j: i32 = 0
                 while j < alen {
+                    th.poll(vm)
                     if (AbstractGraphNode.getCheckAction_int_int_int_int_v(AbstractGraphNode { r: this.r }, slen, alen, i, j, vm, mut th)?) {
                         let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_t, vm, mut th)?
                     } else {
@@ -551,7 +585,7 @@ pub fn GraphNode.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct GraphNode_Transition { pub r: u32 }
 pub const GraphNode_Transition.null: GraphNode_Transition = GraphNode_Transition { r: 0 }
 @inline(always) pub fn GraphNode_Transition.nn(this: GraphNode_Transition, site: u64) -> GraphNode_Transition fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn GraphNode_Transition.keep(this: GraphNode_Transition, at: u32, vm: VM) -> GraphNode_Transition { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn GraphNode_Transition.keep(this: GraphNode_Transition, sf: u32, k: u64, vm: VM) -> GraphNode_Transition { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn GraphNode_Transition.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_GraphNode_Transition || (k >= CLASS_COUNT && vm.isUser(k, C_GraphNode_Transition)) }
 @inline(always) pub fn GraphNode_Transition.cast(o: u32, vm: VM) -> GraphNode_Transition fails { Ex } { if o != 0 && !GraphNode_Transition.is(o, vm) { fail badCast(o, C_GraphNode_Transition, vm) }; GraphNode_Transition { r: o } }
 @inline(always) @overflow(wrap) pub fn GraphNode_Transition.fp_(this: GraphNode_Transition, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -585,17 +619,17 @@ pub fn GraphNode_Transition.hashCode(this: GraphNode_Transition, vm: VM, mut th:
 }
 
 pub fn GraphNode_Transition.equals(this: GraphNode_Transition, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.r == obj.r {
-        return leave(true, sf, mut th)
+        return true
     }
     if obj.r == 0 {
+        return false
+    }
+    let sf = th.enter(1, 1, vm)?
+    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r != Object.getClass(obj, vm, mut th)?.r) {
         return leave(false, sf, mut th)
     }
-    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r != Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.r) {
-        return leave(false, sf, mut th)
-    }
-    let other: GraphNode_Transition = GraphNode_Transition.cast(obj.r, vm)?.keep(sf, vm)
+    let other: GraphNode_Transition = GraphNode_Transition.cast(obj.r, vm)?
     if this.bv_(vm).r == 0 {
         if other.nn(0x91479e5)?.bv_(vm).r != 0 {
             return leave(false, sf, mut th)

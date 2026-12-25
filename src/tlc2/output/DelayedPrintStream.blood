@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DelayedPrintStream { pub r: u32 }
 pub const DelayedPrintStream.null: DelayedPrintStream = DelayedPrintStream { r: 0 }
 @inline(always) pub fn DelayedPrintStream.nn(this: DelayedPrintStream, site: u64) -> DelayedPrintStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DelayedPrintStream.keep(this: DelayedPrintStream, at: u32, vm: VM) -> DelayedPrintStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DelayedPrintStream.keep(this: DelayedPrintStream, sf: u32, k: u64, vm: VM) -> DelayedPrintStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DelayedPrintStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DelayedPrintStream || (k >= CLASS_COUNT && vm.isUser(k, C_DelayedPrintStream)) }
 @inline(always) pub fn DelayedPrintStream.cast(o: u32, vm: VM) -> DelayedPrintStream fails { Ex } { if o != 0 && !DelayedPrintStream.is(o, vm) { fail badCast(o, C_DelayedPrintStream, vm) }; DelayedPrintStream { r: o } }
 @inline(always) pub fn DelayedPrintStream.buffer_(this: DelayedPrintStream, vm: VM) -> ByteArrayOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArrayOutputStream { r: m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed) } }
@@ -44,8 +44,8 @@ pub const DelayedPrintStream.null: DelayedPrintStream = DelayedPrintStream { r: 
     return ()
 }
 pub fn DelayedPrintStream.new(a0: PrintStream, vm: VM, mut th: Th) -> DelayedPrintStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DelayedPrintStream { r: alloc(C_DelayedPrintStream, 11, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DelayedPrintStream { r: alloc(C_DelayedPrintStream, 11, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -63,19 +63,22 @@ pub fn DelayedPrintStream.new(a0: PrintStream, vm: VM, mut th: Th) -> DelayedPri
 
 // Method to release the buffered output
 pub fn DelayedPrintStream.release(this: DelayedPrintStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        { let t1: PrintStream = this.original_(vm); let t2: ByteArr = ByteArrayOutputStream.toByteArray_v(this.buffer_(vm).nn(0x72ec558)?, vm, mut th)?.keep(sf, vm); PrintStream.write_bytes_v(t1.nn(0x682a6d2)?, t2, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        { let t1: PrintStream = this.original_(vm); let t2: ByteArr = ByteArrayOutputStream.toByteArray_v(this.buffer_(vm).nn(0x72ec558)?, vm, mut th)?.keep(sf, 0, vm); PrintStream.write_bytes_v(t1.nn(0x682a6d2)?, t2, vm, mut th)? }
         PrintStream.flush_v(this.original_(vm).nn(0xda48f66)?, vm, mut th)?
         ByteArrayOutputStream.reset_v(this.buffer_(vm).nn(0x45cb7c5)?, vm, mut th)?
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if Exception.is(xx2.r, vm) {
-            let e: Exception = Exception { r: xx2.r }
-            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 1, vm).nn(0x4b5b74b)?, vm, mut th)?
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if Exception.is(xx1.r, vm) {
+            let e: Exception = Exception { r: xx1.r }
+            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 1, vm).nn(0x4b5b74b)?, vm, mut th)?
         } else { fail ee1 }
+        th.sp = sf
     } }
-    th.sp = sf; return ()
+    return ()
 }

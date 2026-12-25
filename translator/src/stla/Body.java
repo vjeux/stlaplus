@@ -32,11 +32,91 @@ final class Body extends Emit {
   static final class Jump { JCTree target; boolean cont; int code; }
   final List<Jump> jumps = new ArrayList<>();
   final List<Level> levels = new ArrayList<>();
+  /** What can be from before a collection where the code leaves a statement by `break`, goes to its next round by `continue`, or finds its condition false. */
+  final Map<JCTree, Set<Object>> broken = new IdentityHashMap<>(), continued = new IdentityHashMap<>(), ended = new IdentityHashMap<>();
 
-  // Marks replaced when the size of the frame is known.
-  static final char SIZE = '\u0001', LEAVE = '\u0002', LEFT = '\u0003', POP = '\u0004';
+  // Marks replaced when it is clear which frame the code is in: see Frames.
+  static final char LEAVE = '\u0002', LEFT = '\u0003', POP = '\u0004', UNWIND = '\u0005', ONCE = '\u0006', LATER = '\u0007';
 
   Body(Build b, Cls c, Meth m) { super(b, c, m); }
+
+  // ---------------------------------------------------------------- parts that end with an exception
+
+  /** The method that this is a part of, or null. */
+  Body whole;
+  /** The functions made of such parts, and how many there are. */
+  final StringBuilder tail = new StringBuilder();
+  int tails;
+  final Set<Meth> bare = new HashSet<>();
+
+  /** The locals and the object of the rest that some trees use. Null if they change one of these locals. */
+  private Set<Symbol> captured(List<? extends JCTree> l, boolean[] self) {
+    Set<Symbol> r = new LinkedHashSet<>();
+    boolean[] bad = {false};
+    TreeScanner s = new TreeScanner() {
+      void set(JCExpression e) { Symbol x = TreeInfo.symbol(TreeInfo.skipParens(e)); if (x != null && !(TreeInfo.skipParens(e) instanceof JCArrayAccess) && names.containsKey(x)) bad[0] = true; }
+      @Override public void visitAssign(JCAssign t) { set(t.lhs); super.visitAssign(t); }
+      @Override public void visitAssignop(JCAssignOp t) { set(t.lhs); super.visitAssignop(t); }
+      @Override public void visitUnary(JCUnary t) { if (t.getTag().isIncOrDecUnaryOp()) set(t.arg); super.visitUnary(t); }
+      @Override public void visitIdent(JCIdent t) {
+        if (names.containsKey(t.sym)) r.add(t.sym);
+        else if (t.name == f.names._this || t.name == f.names._super || t.sym != null && t.sym.owner != null && t.sym.owner.kind == Kinds.Kind.TYP && (t.sym.kind == Kinds.Kind.VAR || t.sym.kind == Kinds.Kind.MTH) && !t.sym.isStatic()) self[0] = true;
+      }
+    };
+    for (JCTree t : l) s.scan(t);
+    return bad[0] ? null : r;
+  }
+
+  /**
+   * Puts code that always ends with an exception into a function of its own. Then the rest needs no places for what this code keeps, and its own frame is made only when it
+   * runs. The function keeps its arguments itself. `error`: the name of an exception that it handles. False if it is better where it is.
+   */
+  boolean apart(JCTree key, List<? extends JCTree> l, String error, java.util.function.Consumer<Body> code) {
+    if (whole != null || m.never || m.ctor || m == c.clinit || m.decl == null) return false;
+    boolean[] self = {false};
+    Set<Symbol> used = captured(l, self);
+    if (used == null) return false;
+    Meth p = m.parts.get(key);
+    if (p == null) { p = new Meth(); p.cls = c; p.jname = m.jname; p.desc = m.desc; p.ret = "V"; p.params = List.of(); p.flags = m.flags; p.isStatic = !self[0]; p.framed = true; m.parts.put(key, p); }
+    p.nulls.clear();
+    Body k = new Body(b, c, p);
+    k.whole = this; k.nulls = nulls; k.assigned = assigned; k.facts = facts;
+    if (cpos >= 0) { comments(TreeInfo.getStartPos(l.get(0))); k.cpos = cpos; }
+    String n = m.name + "_x" + (tails + 1);
+    while (c.used.contains(n)) n += "_";
+    StringBuilder ps = new StringBuilder(self[0] ? "this: " + c.name + ", " : ""), as = new StringBuilder(self[0] ? "this, " : ""), head = new StringBuilder();
+    if (self[0]) head.append("    vm.st(").append(k.at(k.slot())).append(", this.r)\n");
+    boolean refs = self[0];
+    for (Symbol s : used) {
+      X x = local(s);
+      k.names.put(s, x.s); k.taken.add(s);
+      ps.append(x.s).append(": ").append(bty(x.ty)).append(", ");
+      as.append(x.s).append(", ");
+      if (Model.isRef(x.ty)) { refs = true; head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(x.s).append(".r)\n"); }
+    }
+    if (error != null) { ps.append(error).append(": Ex, "); as.append(error).append(", "); head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(error).append(".ref())\n"); }
+    code.accept(k);
+    k.arrived(k.out.toString());
+    p.fx |= k.fx;
+    m.nulls.addAll(p.nulls);
+    if ((p.fx & Model.GC) == 0) return false;
+    tails++;
+    visited.addAll(k.visited);
+    callees.addAll(k.callees);
+    cpos = k.cpos;
+    Frames g = new Frames(k, k.out.toString(), "th.begin", head + "    th.begun(sf, vm)?\n");
+    tail.append("\n// A part of ").append(m.name).append(" that ends with an exception.\n@cold ").append(k.arith ? "@overflow(wrap) " : "").append("fn ").append(c.name).append('.').append(n).append('(').append(ps).append("vm: VM, mut th: Th) needs { Os } fails { Ex } {\n").append(g.text).append("}\n");
+    fx |= p.fx & ~(Model.GC | Model.SPIN);
+    lastPoint();
+    // Where the exception came out of a method that let the collector run, what this one got from its caller has to be there still.
+    if (error != null && refs) fx |= Model.GC;
+    line(c.name + "." + n + "(" + as + "vm, mut th)?");
+    gone();
+    return true;
+  }
+  /** Blood does not see that the code before never comes back. */
+  void gone() { line(m.ret.equals("V") ? POP + "return ()" : "return " + LEAVE + zero(m.ret) + LEFT); }
+  boolean dead(JCStatement s) { return b.dead(f, s); }
 
   // ---------------------------------------------------------------- output
 
@@ -61,7 +141,6 @@ final class Body extends Emit {
     // The compiler has a variable for `i` in `i++` if that is an object, and gives it another name each time.
     if (s.name.toString().matches("\\$-?[0-9]+")) n = "old" + (++ids);
     names.put(s, n);
-    defSeq.put(s, gcSeq);
     if (frame && m.slotted.contains(s)) slotOf.put(s, slot());
   }
 
@@ -69,7 +148,10 @@ final class Body extends Emit {
     String n = names.get(s), t = Model.desc(f, s.type);
     Integer k = slotOf.get(s);
     String v = init == null ? zero(t) : init.s;
-    if (k != null && init != null) { fx |= Model.VM; v = init.p() + ".keep(" + at(k) + ", vm)"; }
+    // What the caller keeps, and null, need no place. A value that comes later does.
+    if (k != null && (init == null || init.fixed)) v += LATER + "" + k;
+    else if (k != null) { fx |= Model.VM; v = keep(init.p(), k); }
+    if (Model.isRef(t)) given(s, init == null ? new X("", t).fixed() : init);
     // The slot can hold a value from an earlier round of a loop. It only keeps an object alive for longer.
     return "let " + n + ": " + bty(t) + " = " + v;
   }
@@ -78,18 +160,37 @@ final class Body extends Emit {
 
   void stmts(List<? extends JCStatement> l) {
     boolean go = true;
-    for (JCStatement s : l) {
+    Facts before = facts;
+    int changed = changes.size();
+    for (int i = 0; i < l.size(); i++) {
+      JCStatement s = l.get(i);
       // javac takes `if (true) break;` for a `break`, and makes no code for what follows.
       if (!go) { unreachable(s, "the statement before it never ends"); continue; }
+      int end = b.end(f, l, i);
+      if (end > i) {
+        List<? extends JCStatement> part = l.subList(i, end);
+        if (apart(s, part, null, k -> k.stmts(part))) { i = end - 1; go = false; continue; }
+      }
+      int here = changes.size();
       stmt(s);
-      go = completes(s);
+      go = completes(s) && !dead(s);
+      if (dead(s) && !(s instanceof JCThrow)) gone();
+      // Where one way does not come here, its condition was the other way.
+      if (s instanceof JCIf && go) {
+        JCIf k = (JCIf) s;
+        if (!goesOn(k.thenpart)) learn(k.cond, false);
+        else if (k.elsepart != null && !goesOn(k.elsepart)) learn(k.cond, true);
+        forget(changes.subList(here, changes.size()));
+      }
     }
+    restore(before, changed);
   }
+  boolean goesOn(JCStatement s) { return completes(s) && !dead(s); }
 
   void scoped(JCStatement s) {
     int keep = slots;
     ind++;
-    if (s instanceof JCBlock) { stmts(((JCBlock) s).stats); comments(((JCBlock) s).endpos); } else stmt(s);
+    if (s instanceof JCBlock) { stmts(((JCBlock) s).stats); comments(((JCBlock) s).endpos); } else stmts(List.of(s));
     ind--;
     slots = keep;
   }
@@ -103,7 +204,7 @@ final class Body extends Emit {
       int keep = slots;
       X i = d.init == null ? null : ex(d.init, Model.desc(f, d.sym.type));
       if (hoisted.contains(d.sym)) {
-        if (i != null) { Integer k = slotOf.get(d.sym); line(names.get(d.sym) + " = " + (k == null ? i.s : i.p() + ".keep(" + at(k) + ", vm)")); }
+        if (i != null) { Integer k = slotOf.get(d.sym); line(names.get(d.sym) + " = " + (k == null || i.fixed ? i.s : keep(i.p(), k))); if (Model.isRef(i.ty)) { given(d.sym, i); changes.add(d.sym); forget(Set.of(d.sym)); } }
         slots = keep;
         return;
       }
@@ -127,8 +228,8 @@ final class Body extends Emit {
     else if (s instanceof JCLabeledStatement) labeled((JCLabeledStatement) s);
     else if (s instanceof JCSwitch) switchStmt((JCSwitch) s, s);
     else if (s instanceof JCReturn) ret((JCReturn) s);
-    else if (s instanceof JCBreak) { if (!tailBreaks.contains(s)) jump(((JCBreak) s).target, false, s); }
-    else if (s instanceof JCContinue) jump(((JCContinue) s).target, true, s);
+    else if (s instanceof JCBreak) { if (!tailBreaks.contains(s)) jump(((JCBreak) s).target, false, s); broken.computeIfAbsent(((JCBreak) s).target, k -> new HashSet<>()).addAll(old); }
+    else if (s instanceof JCContinue) { jump(((JCContinue) s).target, true, s); continued.computeIfAbsent(((JCContinue) s).target, k -> new HashSet<>()).addAll(old); }
     else if (s instanceof JCThrow) {
       X x = checked(ex(((JCThrow) s).expr), nulls.thrown(((JCThrow) s).expr));
       thrPoint();
@@ -163,14 +264,37 @@ final class Body extends Emit {
 
   void ifStmt(JCIf s, String prefix) {
     visited.add(s);
-    if (prefix.isEmpty() && nested(s) > 24) { once(new Loop(), () -> { flatIf(s); return true; }); return; }
+    if (prefix.isEmpty() && nested(s) > 24) { careful(() -> once(new Loop(), () -> { flatIf(s); return true; })); return; }
     line(prefix + "if " + cond(s.cond) + (assertion(s.cond) ? " && vm.asserts(C_" + c.name + ")" : "") + " {");
+    Facts before = facts;
+    int changed = changes.size();
+    Set<Object> o = new HashSet<>(old);
+    learn(s.cond, true);
     scoped(s.thenpart);
+    Set<Object> o1 = goesOn(s.thenpart) ? old : Set.of();
+    old = o; restore(before, changed);
+    learn(s.cond, false);
     JCStatement e = s.elsepart;
     while (e instanceof JCBlock && ((JCBlock) e).stats.size() == 1 && ((JCBlock) e).stats.head instanceof JCIf && ((JCIf) ((JCBlock) e).stats.head).elsepart != null) e = ((JCBlock) e).stats.head;
-    if (e instanceof JCIf) { ifStmt((JCIf) e, "} else "); return; }
-    if (e != null && !(e instanceof JCSkip)) { line("} else {"); scoped(e); }
-    line("}");
+    if (e instanceof JCIf) ifStmt((JCIf) e, "} else ");
+    else {
+      if (e != null && !(e instanceof JCSkip)) { line("} else {"); scoped(e); }
+      line("}");
+    }
+    if (e != null && !goesOn(e)) old.clear();
+    old.addAll(o1); restore(before, changed);
+  }
+
+  /** Code with ways through it that nobody follows here: after it, everything can be from before a collection if there was one. */
+  void careful(Runnable r) {
+    int gc = gcSeq, last = lastSeq, changed = changes.size();
+    Facts before = facts;
+    Set<Object> o = new HashSet<>(old), all = new HashSet<>(alive);
+    int lost = losses.size();
+    r.run();
+    old.addAll(o); old.addAll(losses.subList(lost, losses.size()));
+    if (gcSeq != gc || lastSeq != last) old.addAll(all);
+    restore(before, changed);
   }
 
   /** `!$assertionsDisabled && !condition`, which javac makes of `assert`. */
@@ -193,17 +317,23 @@ final class Body extends Emit {
     return l;
   }
 
-  /** Emits a loop. Locals that live from one round to the next need slots if a round can collect. */
+  /** Emits a loop. What can be from before a collection when a round ends, can be so when the next one begins: the next time that the whole program is emitted, this is known. */
   void looping(JCStatement s, Runnable r) {
-    int gc0 = gcSeq, spin0 = spinSeq;
-    Set<Symbol> before = new HashSet<>(names.keySet()), outer = new HashSet<>(loopReads);
-    loopReads.clear();
+    int spin0 = spinSeq, changed = changes.size();
+    Facts before = facts;
+    forget(changedIn(s));
+    Set<Object> head = m.old.computeIfAbsent(s, k -> new HashSet<>());
+    old.addAll(head);
     r.run();
-    // A loop that may wait for another thread must not keep that one from collecting.
-    if (gcSeq == gc0 && spinSeq > spin0) m.polls.add(s);
-    if (gcSeq > gc0) for (Symbol v : loopReads) if (before.contains(v)) m.slotted.add(v);
-    loopReads.addAll(outer);
+    restore(before, changed);
+    // A loop that may wait for another thread must not keep that one from collecting. A function that can collect need not come to a place where it stops for others.
+    if (spinSeq > spin0) m.polls.add(s);
+    head.addAll(old);
+    head.addAll(continued.getOrDefault(s, Set.of()));
+    old = new HashSet<>(ended.getOrDefault(s, Set.of()));
   }
+  /** The condition of a loop was evaluated: this is what holds after the loop. */
+  String cond(JCStatement loop, String c) { ended.computeIfAbsent(loop, k -> new HashSet<>()).addAll(old); return c; }
 
   void poll(JCStatement s) { if (!m.polls.contains(s)) return; ind++; line("th.poll(vm)"); ind--; gcPoint(); }
 
@@ -230,7 +360,8 @@ final class Body extends Emit {
     visited.add(s);
     Loop l = loop(s, outer);
     looping(s, () -> {
-      line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
+      line(isTrue(s.cond) ? head(s) : "while " + cond(s, cond(s.cond)) + " {");
+      learn(s.cond, true);
       poll(s);
       body(l, s.body);
       line("}");
@@ -248,7 +379,8 @@ final class Body extends Emit {
         String go = fresh("go");
         line("let " + go + ": bool = true");
         String head = capture(() -> body(l, s.body));
-        line("while " + go + " || " + cond(s.cond) + " {");
+        old.addAll(continued.getOrDefault(s, Set.of()));
+        line("while " + go + " || " + cond(s, cond(s.cond)) + " {");
         ind++; line(go + " = false"); ind--;
         poll(s);
         out.append(head);
@@ -257,7 +389,7 @@ final class Body extends Emit {
         line(isTrue(s.cond) || !completes(s.body) ? head(s) : "loop {");
         poll(s);
         body(l, s.body);
-        if (!isTrue(s.cond)) { if (completes(s.body)) { ind++; line("if !(" + ex(s.cond, "Z").s + ") { break }"); ind--; } else unreachable(s.cond, "the body of the loop never ends"); }
+        if (!isTrue(s.cond)) { if (completes(s.body)) { ind++; line("if !(" + cond(s, ex(s.cond, "Z").s) + ") { break }"); ind--; } else unreachable(s.cond, "the body of the loop never ends"); }
         line("}");
       }
     });
@@ -273,7 +405,8 @@ final class Body extends Emit {
     Loop l = loop(s, outer);
     l.update = () -> { for (JCExpressionStatement u : s.step) { int k = slots; line(discard(u.expr).s); slots = k; } };
     looping(s, () -> {
-      line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
+      line(isTrue(s.cond) ? head(s) : "while " + cond(s, cond(s.cond)) + " {");
+      if (s.cond != null) learn(s.cond, true);
       poll(s);
       body(l, s.body);
       if (completes(s.body)) { ind++; l.update.run(); ind--; }
@@ -302,7 +435,8 @@ final class Body extends Emit {
 
   /** A loop that runs once, so that `break` can leave the code in it. Without a way out, which Blood does not take, it is a `while`. */
   void once(Loop l, java.util.function.BooleanSupplier code) {
-    int keep = slots;
+    int keep = slots, changed = changes.size();
+    Facts before = facts;
     String body = capture(() -> {
       levels.add(l);
       ind++;
@@ -311,9 +445,10 @@ final class Body extends Emit {
       levels.remove(levels.size() - 1);
     });
     slots = keep;
-    line(l.left ? "loop {" : "while true {");
+    line(ONCE + (l.left ? "loop {" : "while true {"));
     out.append(body);
     line("}");
+    restore(before, changed);
     after(l);
   }
 
@@ -370,14 +505,20 @@ final class Body extends Emit {
 
   /** After a loop: goes on with the jumps that only passed through it. */
   void after(Loop l) {
+    for (JCTree t : l.breaks) old.addAll(broken.getOrDefault(t, Set.of()));
     for (Jump j : l.pending) {
       int i = levels.size() - 1;
       while (!(levels.get(i) instanceof Loop)) i--;
       Loop o = (Loop) levels.get(i);
       line("if jmp == " + j.code + " {");
       ind++;
+      // Here the code goes on that jumped.
+      Set<Object> here = new HashSet<>(old), from = (j.cont ? continued : broken).computeIfAbsent(j.target, k -> new HashSet<>());
+      old.addAll(from);
       if ((j.cont ? o.continues : o.breaks).contains(j.target)) { line("jmp = 0"); leaveLoop(o, i, j.cont); }
       else { line("break"); o.left = true; }
+      from.addAll(old);
+      old = here;
       ind--;
       line("}");
     }
@@ -387,8 +528,11 @@ final class Body extends Emit {
     boolean fin = false;
     for (Level v : levels) { fin |= v instanceof Fin; if (v instanceof Loop) ((Loop) v).left = true; }
     X x = s.expr == null ? null : ex(s.expr, m.ret);
+    if (x != null && Model.isRef(m.ret) && !x.fixed) m.loose = true;
     if (fin && x != null && !(x.pure && x.reads.isEmpty() && x.k != null)) {
       String r = fresh("r");
+      // The finalizer can give the local another value.
+      if (!x.fixed) x.root = false;
       X y = keep(x);
       line("let " + r + ": " + bty(m.ret) + " = " + y.s);
       x = new X(r, m.ret);
@@ -449,10 +593,14 @@ final class Body extends Emit {
         if (!gs.get(i).labels.isEmpty()) b.append(pattern(gs.get(i), t)).append(" => ").append(i).append(", ");
       }
       line(b.append("_ => ").append(dflt).append(" }").toString());
+      Set<Object> first = new HashSet<>(old);
+      Facts before = facts;
+      int changed = changes.size();
       once(l, () -> {
         boolean ends = false;
         for (int i = 0; i < gs.size(); i++) {
           int k = i;
+          old.addAll(first); restore(before, changed);
           boolean done = !completesAll(gs.get(i).stats);
           int keep = slots;
           if (ends) line("if " + at + " == " + k + " {"); else line("if " + at + " <= " + k + " {");
@@ -463,6 +611,7 @@ final class Body extends Emit {
           slots = keep;
           ends = done;
         }
+        old.addAll(first);
         return true;
       });
       return;
@@ -471,15 +620,20 @@ final class Body extends Emit {
       line("match " + paren(typed(sel)) + " {");
       boolean dflt = false;
       ind++;
+      Set<Object> first = new HashSet<>(old), all = new HashSet<>();
+      Facts before = facts;
+      int changed = changes.size();
       for (Group x : gs) {
         if (x.dflt) dflt = true;
         // The default group matches whatever is left, so it goes last.
-        if (!x.dflt) arm(pattern(x, t), x);
+        if (!x.dflt) { old = new HashSet<>(first); arm(pattern(x, t), x); restore(before, changed); if (completesAll(x.stats)) all.addAll(old); }
       }
-      for (Group x : gs) if (x.dflt) arm("_", x);
-      if (!dflt) line("_ => {}");
+      for (Group x : gs) if (x.dflt) { old = new HashSet<>(first); arm("_", x); restore(before, changed); if (completesAll(x.stats)) all.addAll(old); }
+      if (!dflt) { line("_ => {}"); all.addAll(first); }
       ind--;
       line("}");
+      old = all;
+      old.addAll(broken.getOrDefault(s, Set.of()));
     };
     if (inner) once(l, () -> { match.run(); return true; });
     else match.run(); // every `break` was the last thing in its group
@@ -606,6 +760,8 @@ final class Body extends Emit {
 
   void sync(X lock, Runnable body, boolean completes) {
     String n = fresh("m");
+    // The local that names the object can get another value.
+    if (!lock.fixed) lock.root = false;
     X k = keep(lock);
     line("let " + n + ": Object = " + k.s);
     gcPoint();
@@ -617,7 +773,10 @@ final class Body extends Emit {
     Fin v = new Fin();
     v.flag = fresh("f");
     v.code = finalizer;
-    int thr = thrSeq;
+    int thr = thrSeq, gc = gcSeq, last = lastSeq, changed = changes.size();
+    Facts before = facts;
+    Set<Object> o = new HashSet<>(old), all = new HashSet<>(alive);
+    int lost = losses.size();
     ind++;
     String code = capture(() -> { levels.add(v); body.run(); levels.remove(levels.size() - 1); });
     ind--;
@@ -630,11 +789,16 @@ final class Body extends Emit {
       line("} catch { " + e + " => {");
       int keep = slots;
       ind++;
+      Set<Object> now = old;
+      old = new HashSet<>(o);
+      old.addAll(losses.subList(lost, losses.size())); restore(before, changed);
+      if (gcSeq != gc || lastSeq != last) { old.addAll(all); fx |= Model.GC; }
       passThrough(v, e);
       unwind();
       if (frame) { fx |= Model.VM; line("vm.st(" + at(slot()) + ", " + e + ".ref())"); }
       finalizer.run();
       if (finalizerCompletes) line("fail " + e);
+      old = now;
       ind--;
       slots = keep;
       line("} }");
@@ -653,23 +817,46 @@ final class Body extends Emit {
 
   /** Drops the frames of the functions the exception came through, and what this one kept for the code that did not end. After an
    *  OutOfMemoryError that may be what filled the memory. */
-  void unwind() { if (frame) { needsBase = true; fx |= Model.TH | Model.VM; line("th.sp = sf + " + SIZE); line("vm.drop(" + at(slots) + ", sf + " + SIZE + ")"); } }
+  void unwind() { if ((m.fx & (Model.GC | Model.LAST)) != 0) { fx |= Model.TH | Model.VM; line(UNWIND + "" + slots); } }
 
   void tryCatch(JCTry t, Fin fin) {
     if (t.catchers.isEmpty()) { line("{"); scoped(t.body); line("}"); return; }
     Catch v = new Catch();
-    int thr = thrSeq;
+    int thr = thrSeq, gc = gcSeq, last = lastSeq, changed = changes.size();
+    Facts before = facts;
+    Set<Object> o = new HashSet<>(old), all = new HashSet<>(alive);
+    int lost = losses.size();
     String code = capture(() -> { levels.add(v); if (fin != null) levels.add(fin); scoped(t.body); if (fin != null) levels.remove(levels.size() - 1); levels.remove(levels.size() - 1); });
     if (fin != null && code.contains(fin.flag + " = true")) { v.flags.add(fin.flag); line("let " + fin.flag + ": bool = false"); }
     if (thrSeq == thr) { line("{"); out.append(code); line("}"); for (JCCatch k : t.catchers) unreachable(k, "nothing in the try block can throw"); return; }
-    String e = fresh("e"), x = fresh("x");
+    String e = fresh("e");
     line("try {");
     out.append(code);
     line("} catch { " + e + " => {");
     int keep = slots;
     ind++;
     passThrough(v, e);
+    Set<Object> after = goesOn(t.body) ? old : new HashSet<>();
+    old = new HashSet<>(o);
+    old.addAll(losses.subList(lost, losses.size())); restore(before, changed);
+    if (gcSeq != gc || lastSeq != last) old.addAll(all);
     unwind();
+    boolean gone = true;
+    List<JCTree> bodies = new ArrayList<>();
+    for (JCCatch k : t.catchers) { gone &= dead(k.body); bodies.add(k.body); }
+    if (gone && apart(t, bodies, e, k -> k.handlers(t, e, after))) { ind--; slots = keep; line("} }"); old = after; return; }
+    handlers(t, e, after);
+    ind--;
+    slots = keep;
+    line("} }");
+    old = after; restore(before, changed);
+  }
+
+  /** The catch clauses of a statement for the exception `e`. `after` gets what can be from before a collection where one of them ends. */
+  void handlers(JCTry t, String e, Set<Object> after) {
+    String x = "xx" + e.substring(2);
+    Facts before = facts;
+    int changed = changes.size();
     gcPoint();
     fx |= Model.IO;
     int k = frame ? slot() : 0;
@@ -685,18 +872,18 @@ final class Body extends Emit {
       first = false;
       int keep2 = slots;
       ind++;
+      Set<Object> o = new HashSet<>(old);
       declareLocal(h.param.sym);
       X i = as(new X(x, "Ljava.lang.Throwable;"), Model.desc(f, h.param.sym.type));
       line(letLine(h.param.sym, i));
       stmts(h.body.stats);
       comments(h.body.endpos);
+      if (goesOn(h.body)) after.addAll(old);
+      old = o; restore(before, changed);
       ind--;
       slots = keep2;
     }
     line("} else { fail " + e + " }");
-    ind--;
-    slots = keep;
-    line("} }");
   }
 
   // ---------------------------------------------------------------- comments
@@ -736,20 +923,15 @@ final class Body extends Emit {
     String o = out.toString(), code_ = o.lines().filter(l -> !l.trim().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
     // Getters and the like: a call would cost more than the body, so it goes into the caller, and needs no frame there.
     boolean small = m.decl != null && code_.length() < 260 && code_.lines().count() <= 4 && !code_.contains("loop ") && !code_.contains("while ") && !code_.contains("try ");
-    m.thin = small && !needsBase;
-    boolean pop = needsBase || frame && m.recursive && (!m.thin || m.framed);
-    if (pop) fx |= Model.VM | Model.TH | Model.THR | Model.GC;
-    int size = Math.max(maxSlots, pop ? 1 : 0);
+    Frames g = new Frames(this, o, m.framed ? "th.enter" : null, "");
+    if (g.some) fx |= Model.VM | Model.TH | Model.THR | Model.GC;
     StringBuilder s = new StringBuilder();
-    if (small && !pop) s.append("@inline(always) ").append(arith ? "@overflow(wrap) " : "");
+    if (m.never) s.append("@cold ").append(arith ? "@overflow(wrap) " : "");
+    else if (small && !g.some) s.append("@inline(always) ").append(arith ? "@overflow(wrap) " : "");
     else if (arith) s.append("@overflow(wrap)\n");
     s.append(signature(m.name, m.ret)).append(" {\n");
-    if (pop) s.append("    let sf = th.enter(").append(size).append(", vm)?\n");
     if (usesJump) s.append("    let jmp: i32 = 0\n");
-    o = o.replace(String.valueOf(SIZE), String.valueOf(size));
-    o = pop ? o.replace(String.valueOf(LEAVE), "leave(").replace(String.valueOf(LEFT), ", sf, mut th)").replace(String.valueOf(POP), "th.sp = sf; ")
-            : o.replace(String.valueOf(LEAVE), "").replace(String.valueOf(LEFT), "").replace(String.valueOf(POP), "");
-    return s.append(o).append("}\n").toString();
+    return s.append(g.text).append("}\n").append(tail).toString();
   }
 
   /** Notes everything that did not get into the function: parts of the method that nobody looked at, and code that is not there as often as it was made. */
@@ -796,15 +978,13 @@ final class Body extends Emit {
       String n = Build.local(p.name.toString());
       while (names.containsValue(n)) n += "_";
       names.put(p.sym, n);
-      defSeq.put(p.sym, 0);
     }
     for (JCVariableDecl p : m.decl.params) {
       if (!assigned.contains(p.sym)) continue;
       String n = names.get(p.sym);
       declareLocal(p.sym);
       names.put(p.sym, n);
-      X x = new X(n, Model.desc(f, p.sym.type));
-      line(letLine(p.sym, x));
+      line(letLine(p.sym, new X(n, Model.desc(f, p.sym.type)).fixed()));
     }
   }
 
@@ -876,7 +1056,7 @@ final class Body extends Emit {
     thrPoint();
     String extra = bty(t).equals("Arr") ? elemCode(t.substring(1)) + ", " : "";
     X r = new X(bty(t) + ".cast(" + x.p() + ".r, " + extra + "vm)?", t).with(x).impure();
-    r.root = x.root; r.nn = x.nn;
+    r.root = x.root; r.fixed = x.fixed; r.nn = x.nn;
     return r;
   }
 
@@ -901,6 +1081,7 @@ final class Body extends Emit {
 
   void lambdaBody() {
     Lambda l = c.lambda;
+    m.loose = true;
     if (l.impl == null) { line("return " + zero(m.ret)); return; }
     List<X> all = new ArrayList<>();
     fx |= Model.VM;

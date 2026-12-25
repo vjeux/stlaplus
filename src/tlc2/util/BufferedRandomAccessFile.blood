@@ -27,7 +27,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BufferedRandomAccessFile { pub r: u32 }
 pub const BufferedRandomAccessFile.null: BufferedRandomAccessFile = BufferedRandomAccessFile { r: 0 }
 @inline(always) pub fn BufferedRandomAccessFile.nn(this: BufferedRandomAccessFile, site: u64) -> BufferedRandomAccessFile fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BufferedRandomAccessFile.keep(this: BufferedRandomAccessFile, at: u32, vm: VM) -> BufferedRandomAccessFile { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BufferedRandomAccessFile.keep(this: BufferedRandomAccessFile, sf: u32, k: u64, vm: VM) -> BufferedRandomAccessFile { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BufferedRandomAccessFile.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BufferedRandomAccessFile }
 @inline(always) pub fn BufferedRandomAccessFile.cast(o: u32, vm: VM) -> BufferedRandomAccessFile fails { Ex } { if o != 0 && !BufferedRandomAccessFile.is(o, vm) { fail badCast(o, C_BufferedRandomAccessFile, vm) }; BufferedRandomAccessFile { r: o } }
 pub const BufferedRandomAccessFile.LogBuffSz: i32 = 13
@@ -160,17 +160,17 @@ pub const BufferedRandomAccessFile.BuffMask: i32 = -8192
 /// and writing.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.init_File_Str(this: BufferedRandomAccessFile, file: File, mode: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     RandomAccessFile_java.init_File_Str(RandomAccessFile_java { r: this.r }, file, mode, vm, mut th)?
     let mm1: Object = BufferedRandomAccessFile.mu_(vm).nn(0x982ecb7)?
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             this.buff_set(if BufferedRandomAccessFile.numAvailBuffs_(vm) > 0 { ByteArr { r: BufferedRandomAccessFile.availBuffs_(vm).at({ let t1: i32 = BufferedRandomAccessFile.numAvailBuffs_(vm) - 1; BufferedRandomAccessFile.numAvailBuffs_set(t1, vm); t1 }, 0xbf7a1f8, vm)? } } else { ByteArr.new(BufferedRandomAccessFile.BuffSz, vm, mut th)? }, vm)
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -178,11 +178,11 @@ pub fn BufferedRandomAccessFile.init_File_Str(this: BufferedRandomAccessFile, fi
     mm1.exit(vm, mut th)
     this.closed_set(false, vm)
     BufferedRandomAccessFile.init(this, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 pub fn BufferedRandomAccessFile.new_File_Str(a0: File, a1: Str, vm: VM, mut th: Th) -> BufferedRandomAccessFile needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedRandomAccessFile { r: alloc(C_BufferedRandomAccessFile, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedRandomAccessFile { r: alloc(C_BufferedRandomAccessFile, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init_File_Str(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -195,17 +195,17 @@ pub fn BufferedRandomAccessFile.new_File_Str(a0: File, a1: Str, vm: VM, mut th: 
 ///
 /// @deprecated Avoid stringly-typed code; use {@link #BufferedRandomAccessFile(File, String)} instead.
 pub fn BufferedRandomAccessFile.init_Str_Str(this: BufferedRandomAccessFile, name: Str, mode: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Simon Z. replaced the original:
     //    super(name, mode);
     //    this.init();
     // with this.
-    BufferedRandomAccessFile.init_File_Str(this, ({ let _ = File.on(vm, mut th)?; File.new_Str(name, vm, mut th)? }).keep(sf, vm), mode, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    BufferedRandomAccessFile.init_File_Str(this, ({ let _ = File.on(vm, mut th)?; File.new_Str(name, vm, mut th)? }).keep(sf, 0, vm), mode, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn BufferedRandomAccessFile.new_Str_Str(a0: Str, a1: Str, vm: VM, mut th: Th) -> BufferedRandomAccessFile needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedRandomAccessFile { r: alloc(C_BufferedRandomAccessFile, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedRandomAccessFile { r: alloc(C_BufferedRandomAccessFile, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_Str(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -213,24 +213,31 @@ pub fn BufferedRandomAccessFile.new_Str_Str(a0: Str, a1: Str, vm: VM, mut th: Th
 
 /// Initialize the private fields of the file so as to make it valid.
 pub fn BufferedRandomAccessFile.init(this: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.dirty_set(false, vm)
     this.lo_set(0i64, vm)
     this.curr_set(0i64, vm)
     this.diskPos_set(0i64, vm)
     this.length_set(RandomAccessFile_java.length(RandomAccessFile_java { r: this.r }, vm, mut th)?, vm)
     BufferedRandomAccessFile.fillBuffer(this, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Require that the file is open for use.
 ///
 /// @throws IOException if {@link #closed} is true
-@inline(always) pub fn BufferedRandomAccessFile.requireOpenFile(this: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn BufferedRandomAccessFile.requireOpenFile(this: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.closed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_File_handle_closed, vm, mut th)? }).r)
+        BufferedRandomAccessFile.requireOpenFile_x1(vm, mut th)?
+        return ()
     }
     return ()
+}
+
+// A part of requireOpenFile that ends with an exception.
+@cold fn BufferedRandomAccessFile.requireOpenFile_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_File_handle_closed, vm, mut th)? }).r)
 }
 
 /// Invalidate any buffered data so that subsequent reads will go to disk.  Clients will typically call this when
@@ -250,26 +257,29 @@ pub fn BufferedRandomAccessFile.init(this: BufferedRandomAccessFile, vm: VM, mut
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.close(this: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         {
             if !this.closed_(vm) {
                 BufferedRandomAccessFile.flush(this, vm, mut th)?
                 let mm2: Object = BufferedRandomAccessFile.mu_(vm).nn(0x982ecb7)?
                 mm2.enter(vm, mut th)?
+                let base2: u32 = th.sp
                 try {
                     {
                         // grow "availBuffs" array if necessary
                         if BufferedRandomAccessFile.numAvailBuffs_(vm) >= BufferedRandomAccessFile.availBuffs_(vm).len(0x28c7f21, vm)? {
-                            let newBuffs: Arr = Arr.new(BufferedRandomAccessFile.numAvailBuffs_(vm) + 10, 3, vm, mut th)?.keep(sf, vm)
-                            System.arraycopy(Object { r: BufferedRandomAccessFile.availBuffs_(vm).r }.keep(sf + 1, vm), 0, Object { r: newBuffs.r }, 0, BufferedRandomAccessFile.numAvailBuffs_(vm), System.on(vm, mut th)?, mut th)?
+                            let sf = th.open(2, 2, vm)?
+                            let newBuffs: Arr = Arr.new(BufferedRandomAccessFile.numAvailBuffs_(vm) + 10, 3, vm, mut th)?.keep(sf, 0, vm)
+                            System.arraycopy(Object { r: BufferedRandomAccessFile.availBuffs_(vm).r }.keep(sf, 1, vm), 0, Object { r: newBuffs.r }, 0, BufferedRandomAccessFile.numAvailBuffs_(vm), System.on(vm, mut th)?, mut th)?
                             BufferedRandomAccessFile.availBuffs_set(newBuffs, vm)
+                            th.sp = sf
                         }
                         BufferedRandomAccessFile.availBuffs_(vm).set({ let t1: i32 = BufferedRandomAccessFile.numAvailBuffs_(vm); BufferedRandomAccessFile.numAvailBuffs_set(t1 + 1, vm); t1 }, this.buff_(vm).r, 3, 0x7f3329f, vm)?
                     }
                 } catch { ee4 => {
-                    th.sp = sf + 2
-                    vm.drop(sf, sf + 2)
+                    th.sp = base2
+                    let sf = th.begin(1, vm)
                     vm.st(sf, ee4.ref())
                     mm2.exit(vm, mut th)
                     fail ee4
@@ -278,8 +288,8 @@ pub fn BufferedRandomAccessFile.close(this: BufferedRandomAccessFile, vm: VM, mu
             }
         }
     } catch { ee5 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         {
             this.closed_set(true, vm)
@@ -291,7 +301,7 @@ pub fn BufferedRandomAccessFile.close(this: BufferedRandomAccessFile, vm: VM, mu
         this.closed_set(true, vm)
         RandomAccessFile_java.close(RandomAccessFile_java { r: this.r }, vm)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Flush any bytes in the file's buffer that have not
@@ -308,13 +318,13 @@ pub fn BufferedRandomAccessFile.close(this: BufferedRandomAccessFile, vm: VM, mu
 /// @return true iff any disk writes were performed
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.flushBuffer(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.dirty_(vm) {
         // Assert.check(this.curr > this.lo);
         let len: i32 = Math.min_long_long(this.length_(vm) - this.lo_(vm), BufferedRandomAccessFile.BuffSz.to_i64()).to_i32()
         if len > 0 {
             if (!vm.noAssert && !(RandomAccessFile_java.getFilePointer(RandomAccessFile_java { r: this.r }, vm, mut th)? == this.diskPos_(vm))) && vm.asserts(C_BufferedRandomAccessFile) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+                BufferedRandomAccessFile.flushBuffer_x1(vm, mut th)?
+                return false
             }
             if this.diskPos_(vm) != this.lo_(vm) {
                 RandomAccessFile_java.seek(RandomAccessFile_java { r: this.r }, this.lo_(vm), vm, mut th)?
@@ -323,9 +333,16 @@ pub fn BufferedRandomAccessFile.flushBuffer(this: BufferedRandomAccessFile, vm: 
             this.diskPos_set(this.lo_(vm) + len.to_i64(), vm)
         }
         this.dirty_set(false, vm)
-        return leave(true, sf, mut th)
+        return true
     }
-    return leave(false, sf, mut th)
+    return false
+}
+
+// A part of flushBuffer that ends with an exception.
+@cold fn BufferedRandomAccessFile.flushBuffer_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 /// Restore invariant V3 by reading bytes into {@link #buff} starting from
@@ -337,9 +354,9 @@ pub fn BufferedRandomAccessFile.flushBuffer(this: BufferedRandomAccessFile, vm: 
 /// {@link #dirty} is <code>false</code>). See {@link #flushBuffer()}.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.fillBuffer(this: BufferedRandomAccessFile, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (!vm.noAssert && !(!this.dirty_(vm) && (this.diskPos_(vm) == RandomAccessFile_java.getFilePointer(RandomAccessFile_java { r: this.r }, vm, mut th)?))) && vm.asserts(C_BufferedRandomAccessFile) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        BufferedRandomAccessFile.fillBuffer_x1(vm, mut th)?
+        return ()
     }
     // Ensure that we are reading from the correct point in the underlying file.
     if this.diskPos_(vm) != this.lo_(vm) {
@@ -385,7 +402,14 @@ pub fn BufferedRandomAccessFile.fillBuffer(this: BufferedRandomAccessFile, vm: V
     // are still cases where we rely on "super" to extend the file---meaning we inherit the weakest possible
     // contract from RandomAccessFile.  In particular, this happens when extending the file using setLength() or
     // when the client makes a giant forward seek followed by a write.
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of fillBuffer that ends with an exception.
+@cold fn BufferedRandomAccessFile.fillBuffer_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn BufferedRandomAccessFile.seek(this: BufferedRandomAccessFile, pos: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -402,7 +426,6 @@ pub fn BufferedRandomAccessFile.fillBuffer(this: BufferedRandomAccessFile, vm: V
 // TODO come up with better name for seeek %)
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.seeek(this: BufferedRandomAccessFile, pos: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Assert.check(!this.closed);
     this.curr_set(pos, vm)
     if (pos < this.lo_(vm)) || (pos >= (this.lo_(vm) + BufferedRandomAccessFile.BuffSz.to_i64())) {
@@ -411,9 +434,9 @@ pub fn BufferedRandomAccessFile.seeek(this: BufferedRandomAccessFile, pos: i64, 
         this.lo_set(pos & BufferedRandomAccessFile.BuffMask.to_i64(), vm)
         // start at BuffSz boundary
         BufferedRandomAccessFile.fillBuffer(this, vm, mut th)?
-        return leave(true, sf, mut th)
+        return true
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @inline(always) pub fn BufferedRandomAccessFile.getFilePointer(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
@@ -435,7 +458,6 @@ pub fn BufferedRandomAccessFile.seeek(this: BufferedRandomAccessFile, pos: i64, 
 /// @param newLength    The desired length of the file
 /// @throws IOException If an I/O error occurs
 pub fn BufferedRandomAccessFile.setLength(this: BufferedRandomAccessFile, newLength: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     BufferedRandomAccessFile.requireOpenFile(this, vm, mut th)?
     // Per docs:
     //  > If the present length of the file as returned by the length method is greater than the newLength argument
@@ -470,7 +492,7 @@ pub fn BufferedRandomAccessFile.setLength(this: BufferedRandomAccessFile, newLen
     if this.curr_(vm) > newLength {
         BufferedRandomAccessFile.seek(this, newLength, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Restore relevant invariants (in particular V2) after increasing {@link #curr}.
@@ -487,18 +509,17 @@ pub fn BufferedRandomAccessFile.setLength(this: BufferedRandomAccessFile, newLen
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.read(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // NOTE: single-byte reads are common enough to justify having an optimized procedure for them.
     BufferedRandomAccessFile.requireOpenFile(this, vm, mut th)?
     // Check for EOF
     if this.curr_(vm) >= this.length_(vm) {
-        return leave(-1, sf, mut th)
+        return -1
     }
     // Read the next byte out of the cache.  Invariant V2 guarantees that this read is in-bounds.
     let result: i32 = { let t1: i8 = this.buff_(vm).at((this.curr_(vm) - this.lo_(vm)).to_i32(), 0x0c4c65a, vm)?; let _ = Byte.on(vm, mut th)?; Byte.toUnsignedInt(t1) }
     this.curr_set(this.curr_(vm) + 1i64, vm)
     BufferedRandomAccessFile.restoreInvariantsAfterIncreasingCurr(this, vm, mut th)?
-    return leave(result, sf, mut th)
+    return result
 }
 
 @inline(always) pub fn BufferedRandomAccessFile.read_bytes(this: BufferedRandomAccessFile, b: ByteArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -507,61 +528,56 @@ pub fn BufferedRandomAccessFile.read(this: BufferedRandomAccessFile, vm: VM, mut
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.read_bytes_int_int(this: BufferedRandomAccessFile, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     BufferedRandomAccessFile.requireOpenFile(this, vm, mut th)?
     if len == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     // Read what we can into "b"
     let numReadableWithoutSeeking: i64 = Math.min_long_long(this.lo_(vm) + BufferedRandomAccessFile.BuffSz.to_i64(), this.length_(vm)) - this.curr_(vm)
     // Check for EOF
     if numReadableWithoutSeeking <= 0i64 {
-        return leave(-1, sf, mut th)
+        return -1
     }
     let numToRead: i32 = Math.min_int_int(len, numReadableWithoutSeeking.to_i32())
     let buffOff: i32 = (this.curr_(vm) - this.lo_(vm)).to_i32()
     System.arraycopy(Object { r: this.buff_(vm).r }, buffOff, Object { r: b.r }, off, numToRead, System.on(vm, mut th)?, mut th)?
     this.curr_set(this.curr_(vm) + numToRead.to_i64(), vm)
     BufferedRandomAccessFile.restoreInvariantsAfterIncreasingCurr(this, vm, mut th)?
-    return leave(numToRead, sf, mut th)
+    return numToRead
 }
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.readShortNat(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let res: i32 = RandomAccessFile_java.readByte(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i32()
     if res >= 0 {
-        return leave(res, sf, mut th)
+        return res
     }
     res = (res << 8) | (RandomAccessFile_java.readByte(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i32() & 255)
-    return leave(-res, sf, mut th)
+    return -res
 }
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.readNat(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let res: i32 = RandomAccessFile_java.readShort(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i32()
     if res >= 0 {
-        return leave(res, sf, mut th)
+        return res
     }
     res = (res << 16) | (RandomAccessFile_java.readShort(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i32() & 65535)
-    return leave(-res, sf, mut th)
+    return -res
 }
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.readLongNat(this: BufferedRandomAccessFile, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let res: i64 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i64()
     if res >= 0i64 {
-        return leave(res, sf, mut th)
+        return res
     }
     res = (res << 32i64) | (RandomAccessFile_java.readInt(RandomAccessFile_java { r: this.r }, vm, mut th)?.to_i64() & 4294967295i64)
-    return leave(-res, sf, mut th)
+    return -res
 }
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.write_int(this: BufferedRandomAccessFile, b: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // NOTE: single-byte writes are common enough to justify having an optimized procedure for them.
     BufferedRandomAccessFile.requireOpenFile(this, vm, mut th)?
     // Write the byte into the buffer.  Invariant V2 guarantees that this write is in-bounds.
@@ -571,7 +587,7 @@ pub fn BufferedRandomAccessFile.write_int(this: BufferedRandomAccessFile, b: i32
     // Compute the new length
     this.length_set(Math.max_long_long(this.length_(vm), this.curr_(vm)), vm)
     BufferedRandomAccessFile.restoreInvariantsAfterIncreasingCurr(this, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn BufferedRandomAccessFile.write_bytes(this: BufferedRandomAccessFile, b: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -581,14 +597,15 @@ pub fn BufferedRandomAccessFile.write_int(this: BufferedRandomAccessFile, b: i32
 
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.write_bytes_int_int(this: BufferedRandomAccessFile, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let len: i32 = len
     BufferedRandomAccessFile.requireOpenFile(this, vm, mut th)?
     if (!vm.noAssert && !(RandomAccessFile_java.getFilePointer(RandomAccessFile_java { r: this.r }, vm, mut th)? == this.diskPos_(vm))) && vm.asserts(C_BufferedRandomAccessFile) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        BufferedRandomAccessFile.write_bytes_int_int_x1(vm, mut th)?
+        return ()
     }
     while len > 0 {
+        th.poll(vm)
         // NOTE: this implementation might be a little wasteful!  Because `writeAtMost` has to maintain
         // invariant V2, it will actually do reads from disk when the write crosses outside the current
         // buffer.  This could be improved by relaxing V2 during this loop (or potentially removing that
@@ -597,55 +614,67 @@ pub fn BufferedRandomAccessFile.write_bytes_int_int(this: BufferedRandomAccessFi
         off = off + n
         len = len - n
         if (!vm.noAssert && !(RandomAccessFile_java.getFilePointer(RandomAccessFile_java { r: this.r }, vm, mut th)? == this.diskPos_(vm))) && vm.asserts(C_BufferedRandomAccessFile) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            BufferedRandomAccessFile.write_bytes_int_int_x2(vm, mut th)?
+            return ()
         }
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of write_bytes_int_int that ends with an exception.
+@cold fn BufferedRandomAccessFile.write_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
+// A part of write_bytes_int_int that ends with an exception.
+@cold fn BufferedRandomAccessFile.write_bytes_int_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 // Precondition: x is a non-negative short.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.writeShortNat(this: BufferedRandomAccessFile, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if x <= 127 {
         RandomAccessFile_java.writeByte(RandomAccessFile_java { r: this.r }, x.to_i16().to_i32(), vm, mut th)?
     } else {
         RandomAccessFile_java.writeShort(RandomAccessFile_java { r: this.r }, -x, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // Precondition: x is a non-negative int.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.writeNat(this: BufferedRandomAccessFile, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if x <= 32767 {
         RandomAccessFile_java.writeShort(RandomAccessFile_java { r: this.r }, x.to_i16().to_i32(), vm, mut th)?
     } else {
         RandomAccessFile_java.writeInt(RandomAccessFile_java { r: this.r }, -x, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // Precondition: x is a non-negative long.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.writeLongNat(this: BufferedRandomAccessFile, x: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if x <= 2147483647i64 {
         RandomAccessFile_java.writeInt(RandomAccessFile_java { r: this.r }, x.to_i32(), vm, mut th)?
     } else {
         RandomAccessFile_java.writeLong(RandomAccessFile_java { r: this.r }, -x, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Write at most "len" bytes from "b" starting at position "off", and return the number of bytes written.
 @overflow(wrap)
 pub fn BufferedRandomAccessFile.writeAtMost(this: BufferedRandomAccessFile, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let numWriteableWithoutSeeking: i32 = Math.min_int_int(len, ((this.lo_(vm) + BufferedRandomAccessFile.BuffSz.to_i64()) - this.curr_(vm)).to_i32())
     if !vm.noAssert && !(numWriteableWithoutSeeking > 0) && vm.asserts(C_BufferedRandomAccessFile) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        BufferedRandomAccessFile.writeAtMost_x1(vm, mut th)?
+        return 0
     }
     let buffOff: i32 = (this.curr_(vm) - this.lo_(vm)).to_i32()
     System.arraycopy(Object { r: b.r }, off, Object { r: this.buff_(vm).r }, buffOff, numWriteableWithoutSeeking, System.on(vm, mut th)?, mut th)?
@@ -653,7 +682,14 @@ pub fn BufferedRandomAccessFile.writeAtMost(this: BufferedRandomAccessFile, b: B
     this.curr_set(this.curr_(vm) + numWriteableWithoutSeeking.to_i64(), vm)
     this.length_set(Math.max_long_long(this.length_(vm), this.curr_(vm)), vm)
     BufferedRandomAccessFile.restoreInvariantsAfterIncreasingCurr(this, vm, mut th)?
-    return leave(numWriteableWithoutSeeking, sf, mut th)
+    return numWriteableWithoutSeeking
+}
+
+// A part of writeAtMost that ends with an exception.
+@cold fn BufferedRandomAccessFile.writeAtMost_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 /// Resets the BufferedRandomAccessFile so it appears to be a pristine, empty file.

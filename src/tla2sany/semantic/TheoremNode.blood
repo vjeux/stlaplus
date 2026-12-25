@@ -16,7 +16,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TheoremNode { pub r: u32 }
 pub const TheoremNode.null: TheoremNode = TheoremNode { r: 0 }
 @inline(always) pub fn TheoremNode.nn(this: TheoremNode, site: u64) -> TheoremNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TheoremNode.keep(this: TheoremNode, at: u32, vm: VM) -> TheoremNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TheoremNode.keep(this: TheoremNode, sf: u32, k: u64, vm: VM) -> TheoremNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TheoremNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TheoremNode || (k >= CLASS_COUNT && vm.isUser(k, C_TheoremNode)) }
 @inline(always) pub fn TheoremNode.cast(o: u32, vm: VM) -> TheoremNode fails { Ex } { if o != 0 && !TheoremNode.is(o, vm) { fail badCast(o, C_TheoremNode, vm) }; TheoremNode { r: o } }
 @inline(always) pub fn TheoremNode.module_(this: TheoremNode, vm: VM) -> ModuleNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ModuleNode { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
@@ -44,7 +44,6 @@ pub const TheoremNode.null: TheoremNode = TheoremNode { r: 0 }
 /// Constructor -- expr is the statement (i.e. expression or assume/prove)
 ///     of the theorem.
 pub fn TheoremNode.init(this: TheoremNode, stn: TreeNode, theorem: LevelNode, mn: ModuleNode, pf: ProofNode, opd: ThmOrAssumpDefNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     LevelNode.init(LevelNode { r: this.r }, ASTConstants.TheoremKind, stn, vm, mut th)?
     this.suffices_set(false, vm)
     this.levelChecked_set(0, vm)
@@ -53,19 +52,21 @@ pub fn TheoremNode.init(this: TheoremNode, stn: TreeNode, theorem: LevelNode, mn
     this.def_set(opd, vm)
     this.proof_set(pf, vm)
     if opd.r != 0 {
-        opd.nn(0x5e1c538)?.thmOrAssump_set(LevelNode { r: this.r }, vm)
+        opd.thmOrAssump_set(LevelNode { r: this.r }, vm)
     }
     // make sure that definition and statemtent agree
     if this.def_(vm).r != 0 {
-        if !vm.noAssert && !(ThmOrAssumpDefNode.getBody_v(this.def_(vm).keep(sf, vm).nn(0x3a60737)?, vm, mut th)?.r == this.theoremExprOrAssumeProve_(vm).r) && vm.asserts(C_TheoremNode) {
+        let sf = th.enter(1, 1, vm)?
+        if !vm.noAssert && !(ThmOrAssumpDefNode.getBody_v(this.def_(vm).keep(sf, 0, vm).nn(0x3a60737)?, vm, mut th)?.r == this.theoremExprOrAssumeProve_(vm).r) && vm.asserts(C_TheoremNode) {
             fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn TheoremNode.new(a0: TreeNode, a1: LevelNode, a2: ModuleNode, a3: ProofNode, a4: ThmOrAssumpDefNode, vm: VM, mut th: Th) -> TheoremNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TheoremNode { r: alloc(C_TheoremNode, 20, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TheoremNode { r: alloc(C_TheoremNode, 20, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -107,24 +108,24 @@ pub fn TheoremNode.new(a0: TreeNode, a1: LevelNode, a2: ModuleNode, a3: ProofNod
 // @see tla2sany.semantic.LevelNode#levelCheck(int)
 @overflow(wrap)
 pub fn TheoremNode.levelCheck(this: TheoremNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     if this.levelChecked_(vm) >= iter {
-        return leave(true, sf, mut th)
+        return true
     }
     this.levelChecked_set(iter, vm)
     let sub: Arr = Arr.null
     if this.proof_(vm).r != 0 {
-        sub = Arr.new(2, C_LevelNode, vm, mut th)?.keep(sf, vm)
+        sub = Arr.new(2, C_LevelNode, vm, mut th)?
         sub.set(1, LevelNode { r: this.proof_(vm).r }.r, C_LevelNode, 0xbbf99ae, vm)?
     } else {
-        sub = Arr.new(1, C_LevelNode, vm, mut th)?.keep(sf, vm)
+        sub = Arr.new(1, C_LevelNode, vm, mut th)?
     }
     if this.def_(vm).r != 0 {
         sub.set(0, LevelNode { r: this.def_(vm).r }.r, C_LevelNode, 0xbbf99ae, vm)?
     } else {
         sub.set(0, this.theoremExprOrAssumeProve_(vm).r, C_LevelNode, 0xbbf99ae, vm)?
     }
-    let retVal: bool = LevelNode.levelCheckSubnodes_v(LevelNode { r: this.r }, iter, sub, errors, vm, mut th)?
+    let sf = th.open(1, 5, vm)?
+    let retVal: bool = LevelNode.levelCheckSubnodes_v(LevelNode { r: this.r }, iter, sub.keep(sf, 0, vm), errors, vm, mut th)?
     if this.theoremExprOrAssumeProve_(vm).r == 0 {
         return leave(retVal, sf, mut th)
     }
@@ -132,10 +133,10 @@ pub fn TheoremNode.levelCheck(this: TheoremNode, iter: i32, errors: Errors, vm: 
     // but if it is, there's no more level checking to do.                *
     // If the assertion of this theorem node is an OpApplNode,              *
     // then set oan to the node and oanOp to it's operator.                 *
-    let oan: OpApplNode = OpApplNode.null.keep(sf + 1, vm)
+    let oan: OpApplNode = OpApplNode.null
     let oanOp: SymbolNode = SymbolNode.null
     if OpApplNode.is(this.theoremExprOrAssumeProve_(vm).r, vm) {
-        oan = OpApplNode.cast(this.theoremExprOrAssumeProve_(vm).r, vm)?.keep(sf + 1, vm)
+        oan = OpApplNode.cast(this.theoremExprOrAssumeProve_(vm).r, vm)?
         oanOp = oan.nn(0x114f4d7)?.operator_(vm)
     }
     // Check that only a non-temporal theorem cannot have a temporal-level  *
@@ -181,15 +182,18 @@ pub fn TheoremNode.levelCheck(this: TheoremNode, iter: i32, errors: Errors, vm: 
     //                                                                       *
     // the expression S must have constant level.                            *
     // Added 3 Mar 2009.                                                     *
-    if (((oanOp.r != 0) && (SymbolNode.getName(oanOp.nn(0xd28774b)?, vm).keep(sf + 2, vm).r == ASTConstants.OP_pick_(ASTConstants.on(vm, mut th)?).r)) && (oan.nn(0xbc542ae)?.ranges_(vm).r != 0)) && (this.theoremExprOrAssumeProve_(vm).nn(0x5fa2b1e)?.level_(vm) == LevelConstants.TemporalLevel) {
+    if (((oanOp.r != 0) && (SymbolNode.getName(oanOp, vm).keep(sf, 0, vm).r == ASTConstants.OP_pick_(ASTConstants.on(vm, mut th)?).r)) && (oan.nn(0xbc542ae)?.ranges_(vm).r != 0)) && (this.theoremExprOrAssumeProve_(vm).nn(0x5fa2b1e)?.level_(vm) == LevelConstants.TemporalLevel) {
         {
             let i: i32 = 0
+            th.more(sf, 1, 5, vm)
             while i < oan.nn(0xbc542ae)?.ranges_(vm).len(0x63e91d0, vm)? {
-                if (LevelNode.getLevel_v(LevelNode { r: ExprNode { r: oan.nn(0xbc542ae)?.ranges_(vm).at(i, 0x09f0889, vm)? }.r }.keep(sf + 3, vm).nn(0xd0206a1)?, vm, mut th)? != LevelConstants.ConstantLevel) {
-                    let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.QUANTIFIED_TEMPORAL_PICK_FORMULA_WITH_NON_CONSTANT_BOUND_(ErrorCode.on(vm, mut th)?); let t3: Location = TreeNode.getLocation_v(SemanticNode { r: ExprNode { r: oan.nn(0xbc542ae)?.ranges_(vm).at(i, 0x09f0889, vm)? }.r }.nn(0x488ad02)?.stn_(vm).keep(sf + 4, vm).nn(0x0b1fa7b)?, vm, mut th)?.keep(sf + 6, vm); let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t1.nn(0x10d4764)?, t2, t3, S_Non_constant_bound_of_temporal_PICK, t4, vm, mut th)? }
+                th.poll(vm)
+                if (LevelNode.getLevel_v(LevelNode { r: ExprNode { r: oan.nn(0xbc542ae)?.ranges_(vm).at(i, 0x09f0889, vm)? }.r }.keep(sf, 1, vm).nn(0xd0206a1)?, vm, mut th)? != LevelConstants.ConstantLevel) {
+                    let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.QUANTIFIED_TEMPORAL_PICK_FORMULA_WITH_NON_CONSTANT_BOUND_(ErrorCode.on(vm, mut th)?); let t3: Location = TreeNode.getLocation_v(SemanticNode { r: ExprNode { r: oan.nn(0xbc542ae)?.ranges_(vm).at(i, 0x09f0889, vm)? }.r }.nn(0x488ad02)?.stn_(vm).keep(sf, 2, vm).nn(0x0b1fa7b)?, vm, mut th)?.keep(sf, 4, vm); let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 3, vm); Errors.addMessage(t1.nn(0x10d4764)?, t2, t3, S_Non_constant_bound_of_temporal_PICK, t4, vm, mut th)? }
                 }
                 i = i + 1
             }
+            th.sp = sf + 1
         }
     }
     // Finish the level checking for a temporal-level node.                  *
@@ -215,50 +219,52 @@ pub fn TheoremNode.levelCheck(this: TheoremNode, iter: i32, errors: Errors, vm: 
 /// Added 4 Mar 2009.                                                      *
 @overflow(wrap)
 pub fn TheoremNode.LevelCheckTemporal(pn: ProofNode, errors: Errors, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     // Return if this is not a NonLeafProof.                               *
-    if ((pn.r == 0) || (SemanticNode.getKind(SemanticNode { r: pn.r }.nn(0x76cc413)?, vm) != ASTConstants.NonLeafProofKind)) {
-        th.sp = sf; return ()
+    if ((pn.r == 0) || (SemanticNode.getKind(SemanticNode { r: pn.r }, vm) != ASTConstants.NonLeafProofKind)) {
+        return ()
     }
-    let pnode: NonLeafProofNode = NonLeafProofNode.cast(pn.r, vm)?.keep(sf, vm)
+    let pnode: NonLeafProofNode = NonLeafProofNode.cast(pn.r, vm)?
     {
         let i: i32 = 0
+        let sf = th.open(6, 6, vm)?
         while i < NonLeafProofNode.getSteps_v(pnode.nn(0xc371117)?, vm, mut th)?.len(0xc4a0348, vm)? {
+            th.poll(vm)
             // Process the i-th proof step.                                      *
             //                                                                   *
             // If this step is a TheoremNode whose theorem is an OpApplNode      *
             // then set tnode and oanode to those nodes, otherwise set them to   *
             // null.                                                             *
             let node: LevelNode = LevelNode { r: NonLeafProofNode.getSteps_v(pnode.nn(0xc371117)?, vm, mut th)?.at(i, 0x0f9d9df, vm)? }
-            let oanode: OpApplNode = OpApplNode.null.keep(sf + 1, vm)
-            let tnode: TheoremNode = TheoremNode.null.keep(sf + 2, vm)
+            let oanode: OpApplNode = OpApplNode.null
+            let tnode: TheoremNode = TheoremNode.null
             if (SemanticNode.getKind(SemanticNode { r: node.r }.nn(0xf4675bb)?, vm) == ASTConstants.TheoremKind) {
-                tnode = TheoremNode.cast(node.r, vm)?.keep(sf + 2, vm)
+                tnode = TheoremNode.cast(node.r, vm)?.keep(sf, 1, vm)
                 if OpApplNode.is(tnode.nn(0xfee9ee0)?.theoremExprOrAssumeProve_(vm).r, vm) {
-                    oanode = OpApplNode.cast(tnode.nn(0xfee9ee0)?.theoremExprOrAssumeProve_(vm).r, vm)?.keep(sf + 1, vm)
+                    oanode = OpApplNode.cast(tnode.nn(0xfee9ee0)?.theoremExprOrAssumeProve_(vm).r, vm)?.keep(sf, 0, vm)
                 }
             }
             if oanode.r != 0 {
-                let name: UniqueString = SymbolNode.getName(oanode.nn(0x6fa78c9)?.operator_(vm).nn(0x68f5864)?, vm).keep(sf + 3, vm)
-                if ((((name.r == ASTConstants.OP_take_(ASTConstants.on(vm, mut th)?).r) || (name.r == ASTConstants.OP_witness_(ASTConstants.on(vm, mut th)?).r)) || (name.r == ASTConstants.OP_have_(ASTConstants.on(vm, mut th)?).r)) && (LevelNode.getLevel_v(LevelNode { r: oanode.r }.nn(0xaa178e2)?, vm, mut th)? != LevelConstants.ConstantLevel)) {
-                    let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE_(ErrorCode.on(vm, mut th)?); let t3: Location = TreeNode.getLocation_v(SemanticNode { r: oanode.r }.nn(0x16e43de)?.stn_(vm).keep(sf + 4, vm).nn(0x5304437)?, vm, mut th)?.keep(sf + 6, vm); let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t1.nn(0x10d4764)?, t2, t3, S_Non_constant_TAKE_WITNESS_or_HAVE_for_t, t4, vm, mut th)? }
+                let name: UniqueString = SymbolNode.getName(oanode.operator_(vm).nn(0x68f5864)?, vm).keep(sf, 2, vm)
+                if ((((name.r == ASTConstants.OP_take_(ASTConstants.on(vm, mut th)?).r) || (name.r == ASTConstants.OP_witness_(ASTConstants.on(vm, mut th)?).r)) || (name.r == ASTConstants.OP_have_(ASTConstants.on(vm, mut th)?).r)) && (LevelNode.getLevel_v(LevelNode { r: oanode.r }, vm, mut th)? != LevelConstants.ConstantLevel)) {
+                    let _ = { let t1: Errors = errors; let t2: ErrorCode = ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_TAKE_WITNESS_HAVE_(ErrorCode.on(vm, mut th)?); let t3: Location = TreeNode.getLocation_v(SemanticNode { r: oanode.r }.stn_(vm).keep(sf, 3, vm).nn(0x5304437)?, vm, mut th)?.keep(sf, 5, vm); let t4: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 4, vm); Errors.addMessage(t1.nn(0x10d4764)?, t2, t3, S_Non_constant_TAKE_WITNESS_or_HAVE_for_t, t4, vm, mut th)? }
                 } else if name.r == ASTConstants.OP_pfcase_(ASTConstants.on(vm, mut th)?).r {
                     // This is a CASE, check that its argument is constant and then  *
                     // recursively call LevelCheckTemporal on its proof.             *
-                    if (LevelNode.getLevel_v(LevelNode { r: oanode.r }.nn(0xaa178e2)?, vm, mut th)? != LevelConstants.ConstantLevel) {
-                        let _ = { let t5: Errors = errors; let t6: ErrorCode = ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE_(ErrorCode.on(vm, mut th)?); let t7: Location = TreeNode.getLocation_v(SemanticNode { r: oanode.r }.nn(0x16e43de)?.stn_(vm).keep(sf + 4, vm).nn(0x5304437)?, vm, mut th)?.keep(sf + 6, vm); let t8: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 5, vm); Errors.addMessage(t5.nn(0x10d4764)?, t6, t7, S_Non_constant_CASE_for_temporal_goal, t8, vm, mut th)? }
+                    if (LevelNode.getLevel_v(LevelNode { r: oanode.r }, vm, mut th)? != LevelConstants.ConstantLevel) {
+                        let _ = { let t5: Errors = errors; let t6: ErrorCode = ErrorCode.TEMPORAL_PROOF_GOAL_WITH_NON_CONSTANT_CASE_(ErrorCode.on(vm, mut th)?); let t7: Location = TreeNode.getLocation_v(SemanticNode { r: oanode.r }.stn_(vm).keep(sf, 3, vm).nn(0x5304437)?, vm, mut th)?.keep(sf, 5, vm); let t8: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 4, vm); Errors.addMessage(t5.nn(0x10d4764)?, t6, t7, S_Non_constant_CASE_for_temporal_goal, t8, vm, mut th)? }
                     }
-                    TheoremNode.LevelCheckTemporal(TheoremNode.getProof(tnode.nn(0xb91f1eb)?, vm).keep(sf + 4, vm), errors, vm, mut th)?
+                    TheoremNode.LevelCheckTemporal(TheoremNode.getProof(tnode.nn(0xb91f1eb)?, vm), errors, vm, mut th)?
                 } else if name.r == ASTConstants.OP_qed_(ASTConstants.on(vm, mut th)?).r {
-                    TheoremNode.LevelCheckTemporal(TheoremNode.getProof(tnode.nn(0xb91f1eb)?, vm).keep(sf + 4, vm), errors, vm, mut th)?
+                    TheoremNode.LevelCheckTemporal(TheoremNode.getProof(tnode.nn(0xb91f1eb)?, vm), errors, vm, mut th)?
                 }
             }
             // if (oanode != null)
             i = i + 1
         }
+        th.sp = sf
     }
     // for i
-    th.sp = sf; return ()
+    return ()
 }
 
 // LevelCheckTemporal
@@ -295,25 +301,29 @@ pub fn TheoremNode.LevelCheckTemporal(pn: ProofNode, errors: Errors, vm: VM, mut
 /// toString, levelDataToString, and walkGraph methods to implement
 /// ExploreNode interface
 pub fn TheoremNode.levelDataToString(this: TheoremNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
-    return leave(cat4(cat8(S_Level__5de2, Str.valueOf_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), S_LevelParameters, Str.valueOf_Object(Object { r: LevelNode.getLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S_LevelConstraints__5745, Str.valueOf_Object(Object { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S_ArgLevelConstraints, Str.valueOf_Object(Object { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 9, vm), S_ArgLevelParams, Str.valueOf_Object(Object { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), S__2e2a, vm, mut th)?, sf, mut th)
+    let sf = th.enter(10, 10, vm)?
+    return leave(cat4(cat8(S_Level__5de2, Str.valueOf_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 7, vm), S_LevelParameters, Str.valueOf_Object(Object { r: LevelNode.getLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 6, vm), S_LevelConstraints__5745, Str.valueOf_Object(Object { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_ArgLevelConstraints, Str.valueOf_Object(Object { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 9, vm), S_ArgLevelParams, Str.valueOf_Object(Object { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.r }, vm, mut th)?.r }.keep(sf, 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 8, vm), S__2e2a, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn TheoremNode.toString(this: TheoremNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    let res: Str = cat3(S_TheoremNode__cf95, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 2, vm), (if this.theoremExprOrAssumeProve_(vm).r != 0 { Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.theoremExprOrAssumeProve_(vm).r }.nn(0xf81da3e)?, depth - 1, errors, vm, mut th)?.keep(sf, vm), Strings_utilities.on(vm, mut th)?, mut th)? } else { S__0000 }).keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 5, vm)?
+    let res: Str = cat3(S_TheoremNode__cf95, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 2, vm), (if this.theoremExprOrAssumeProve_(vm).r != 0 { Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.theoremExprOrAssumeProve_(vm).r }.nn(0xf81da3e)?, depth - 1, errors, vm, mut th)?.keep(sf, 0, vm), Strings_utilities.on(vm, mut th)?, mut th)? } else { S__0000 }).keep(sf, 1, vm), vm, mut th)?
     if this.def_(vm).r != 0 {
-        res = cat2(res, Strings_utilities.indent(2, cat2(S_def, Strings_utilities.indent(2, ThmOrAssumpDefNode.toString(this.def_(vm).nn(0x9ebd56b)?, depth - 1, errors, vm, mut th)?.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf, vm)
+        th.more(sf, 3, 5, vm)
+        res = cat2(res.keep(sf, 4, vm), Strings_utilities.indent(2, cat2(S_def, Strings_utilities.indent(2, ThmOrAssumpDefNode.toString(this.def_(vm).nn(0x9ebd56b)?, depth - 1, errors, vm, mut th)?.keep(sf, 0, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        th.sp = sf + 3
     }
     if this.suffices_(vm) {
-        res = cat2(res, Strings_utilities.indent(2, S_SUFFICES_step, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+        res = cat2(res.keep(sf, 1, vm), Strings_utilities.indent(2, S_SUFFICES_step, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?
     }
     if this.proof_(vm).r != 0 {
-        res = cat2(res, Strings_utilities.indent(2, cat2(S_proof, Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.proof_(vm).r }.nn(0x3070285)?, depth - 1, errors, vm, mut th)?.keep(sf + 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf, vm)
+        th.more(sf, 3, 5, vm)
+        res = cat2(res.keep(sf, 4, vm), Strings_utilities.indent(2, cat2(S_proof, Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.proof_(vm).r }.nn(0x3070285)?, depth - 1, errors, vm, mut th)?.keep(sf, 0, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        th.sp = sf + 3
     }
     return leave(res, sf, mut th)
 }
@@ -327,8 +337,8 @@ pub fn TheoremNode.getChildren(this: TheoremNode, vm: VM, mut th: Th) -> Arr nee
 }
 
 pub fn TheoremNode.walkGraph(this: TheoremNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -351,53 +361,78 @@ pub fn TheoremNode.walkGraph(this: TheoremNode, semNodesTable: Hashtable, visito
 //  }
 // MR: This is the same as SymbolNode.exportDefinition. Exports the actual theorem content, not only a reference.
 pub fn TheoremNode.exportDefinition(this: TheoremNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     // makes sure that the we are creating an entry in the database
     if !SymbolContext.isTop_level_entry_v(context.nn(0xc26c694)?, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_Exporting_theorem_ref, TheoremNode.getNodeRef_v(this, vm, mut th)?.keep(sf, vm), S_twice, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        TheoremNode.exportDefinition_x1(this, vm, mut th)?
+        return Element.null
     }
     SymbolContext.resetTop_level_entry_v(context.nn(0xdcab8a9)?, vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let e: Element = TheoremNode.getLevelElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 3, vm)?
+        let e: Element = TheoremNode.getLevelElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, 0, vm)
         // level
         try {
-            let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
-            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf + 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf + 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+            th.more(sf, 1, 3, vm)
+            let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?
+            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf, 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf, 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+            th.sp = sf + 1
         } catch { ee1 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-            if RuntimeException.is(xx2.r, vm) {
-                let ee_: RuntimeException = RuntimeException { r: xx2.r }
+            th.sp = sf + 1
+            th.more(sf, 1, 2, vm)
+            let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+            if RuntimeException.is(xx1.r, vm) {
+                let ee_: RuntimeException = RuntimeException { r: xx1.r }
                 // not sure it is legal for a LevelNode not to have level, debug it!
             } else { fail ee1 }
+            th.sp = sf + 1
         } }
         // location
         try {
             let loc: Element = SemanticNode.getLocationElement_v(SemanticNode { r: this.r }, doc, vm, mut th)?
-            let _ = { let t4: Node_java = Node_java { r: e.r }; let t5: Node_java = Node_java { r: loc.r }.keep(sf + 2, vm); let t6: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf + 1, vm); Node_java.insertBefore_v(t4.nn(0x44edcea)?, t5, t6, vm, mut th)? }
-        } catch { ee3 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if RuntimeException.is(xx4.r, vm) {
-                let ee_: RuntimeException = RuntimeException { r: xx4.r }
+            th.more(sf, 1, 3, vm)
+            let _ = { let t4: Node_java = Node_java { r: e.r }; let t5: Node_java = Node_java { r: loc.r }.keep(sf, 2, vm); let t6: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf, 1, vm); Node_java.insertBefore_v(t4.nn(0x44edcea)?, t5, t6, vm, mut th)? }
+            th.sp = sf + 1
+        } catch { ee2 => {
+            th.sp = sf + 1
+            th.more(sf, 1, 2, vm)
+            let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if RuntimeException.is(xx2.r, vm) {
+                let ee_: RuntimeException = RuntimeException { r: xx2.r }
                 // do nothing if no location
-            } else { fail ee3 }
+            } else { fail ee2 }
+            th.sp = sf + 1
         } }
         return leave(e, sf, mut th)
-    } catch { ee5 => {
-        th.sp = sf + 5
-        vm.drop(sf, sf + 5)
-        let xx6: Throwable = caught(ee5, sf, vm, mut th)
-        if RuntimeException.is(xx6.r, vm) {
-            let ee_: RuntimeException = RuntimeException { r: xx6.r }.keep(sf + 1, vm)
-            { let t7: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 4, vm); let t8: Str = cat3(S_failed_for_node_toString, SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf + 2, vm), S_with_error, vm, mut th)?.keep(sf + 3, vm); PrintStream.println_Str_v(t7.nn(0x81c6378)?, t8, vm, mut th)? }
-            Throwable.printStackTrace_v(Throwable { r: ee_.r }.nn(0xfff1d0d)?, vm, mut th)?
-            fail thrown(ee_.nn(0x6438f76)?.r)
-        } else { fail ee5 }
+    } catch { ee3 => {
+        th.sp = base1
+        TheoremNode.exportDefinition_x2(this, ee3, vm, mut th)?
+        return Element.null
     } }
     return Element.null
+}
+
+// A part of exportDefinition that ends with an exception.
+@cold fn TheoremNode.exportDefinition_x1(this: TheoremNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_Exporting_theorem_ref, TheoremNode.getNodeRef_v(this, vm, mut th)?.keep(sf, 1, vm), S_twice, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of exportDefinition that ends with an exception.
+@cold fn TheoremNode.exportDefinition_x2(this: TheoremNode, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if RuntimeException.is(xx3.r, vm) {
+        let ee_: RuntimeException = RuntimeException { r: xx3.r }.keep(sf, 3, vm)
+        { let t1: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf, 6, vm); let t2: Str = cat3(S_failed_for_node_toString, SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf, 4, vm), S_with_error, vm, mut th)?.keep(sf, 5, vm); PrintStream.println_Str_v(t1.nn(0x81c6378)?, t2, vm, mut th)? }
+        Throwable.printStackTrace_v(Throwable { r: ee_.r }.nn(0xfff1d0d)?, vm, mut th)?
+        fail thrown(ee_.nn(0x6438f76)?.r)
+    } else { fail ee3 }
 }
 
 @inline(always) pub fn TheoremNode.getNodeRef(this: TheoremNode) -> Str {
@@ -405,37 +440,47 @@ pub fn TheoremNode.exportDefinition(this: TheoremNode, doc: Document, context: S
 }
 
 pub fn TheoremNode.getLevelElement(this: TheoremNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_TheoremNode, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 4, vm)?
+    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_TheoremNode, vm, mut th)?.keep(sf, 0, vm)
     // the theorem name is now contained in the definition, if it exists
-    let n: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_body, vm, mut th)?.r }.keep(sf + 1, vm)
+    let n: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_body, vm, mut th)?.r }.keep(sf, 1, vm)
     if this.def_(vm).r != 0 {
         // if there is a definition, export it too
-        let d: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_definition, vm, mut th)?.r }.keep(sf + 2, vm)
-        let _ = { let t1: Node_java = d; let t2: Node_java = Node_java { r: ThmOrAssumpDefNode.export_v(this.def_(vm).nn(0x749908e)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 3, vm); Node_java.appendChild_v(t1.nn(0x85fda8a)?, t2, vm, mut th)? }
+        let d: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_definition, vm, mut th)?.r }.keep(sf, 2, vm)
+        th.more(sf, 3, 4, vm)
+        let _ = { let t1: Node_java = d; let t2: Node_java = Node_java { r: ThmOrAssumpDefNode.export_v(this.def_(vm).nn(0x749908e)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t1.nn(0x85fda8a)?, t2, vm, mut th)? }
         let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, d, vm, mut th)?
         if !vm.noAssert && !(ThmOrAssumpDefNode.getBody_v(this.def_(vm).nn(0x3a60737)?, vm, mut th)?.r == TheoremNode.getTheorem(this, vm).r) && vm.asserts(C_TheoremNode) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+            TheoremNode.getLevelElement_x1(vm, mut th)?
+            return leave(Element.null, sf, mut th)
         }
         // make sure theorem and definition body agree before export
+        th.sp = sf + 3
     }
-    let _ = { let t3: Node_java = n; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: TheoremNode.getTheorem(this, vm).r }.keep(sf + 2, vm).nn(0x9b1fcfc)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 3, vm); Node_java.appendChild_v(t3.nn(0x070c4ef)?, t4, vm, mut th)? }
+    let _ = { let t3: Node_java = n; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: TheoremNode.getTheorem(this, vm).r }.nn(0x9b1fcfc)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t3.nn(0x070c4ef)?, t4, vm, mut th)? }
     let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, n, vm, mut th)?
     if TheoremNode.getProof(this, vm).r != 0 {
-        let _ = { let t5: Node_java = Node_java { r: e.r }; let t6: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: TheoremNode.getProof(this, vm).r }.keep(sf + 2, vm).nn(0x6d3cd6c)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 3, vm); Node_java.appendChild_v(t5.nn(0x9423196)?, t6, vm, mut th)? }
+        let _ = { let t5: Node_java = Node_java { r: e.r }; let t6: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: TheoremNode.getProof(this, vm).r }.nn(0x6d3cd6c)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t5.nn(0x9423196)?, t6, vm, mut th)? }
     }
     if TheoremNode.isSuffices(this, vm) {
-        let _ = { let t7: Node_java = Node_java { r: e.r }; let t8: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_suffices, vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t7.nn(0x9423196)?, t8, vm, mut th)? }
+        let _ = { let t7: Node_java = Node_java { r: e.r }; let t8: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_suffices, vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t7.nn(0x9423196)?, t8, vm, mut th)? }
     }
     return leave(e, sf, mut th)
 }
 
+// A part of getLevelElement that ends with an exception.
+@cold fn TheoremNode.getLevelElement_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
 // overrides LevelNode.export and exports a UID reference instad of the full version
 pub fn TheoremNode.export(this: TheoremNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // first add symbol to context
     SymbolContext.put_TheoremNode_Document_BiPredicate_v(context.nn(0x629bb04)?, this, doc, filter, vm, mut th)?
-    let e: Element = ({ let t1: Document = doc; let t2: Str = TheoremNode.getNodeRef_v(this, vm, mut th)?.keep(sf, vm); Document.createElement_v(t1.nn(0x7da6c90)?, t2, vm, mut th)? }).keep(sf, vm)
-    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let e: Element = ({ let t1: Document = doc; let t2: Str = TheoremNode.getNodeRef_v(this, vm, mut th)?.keep(sf, 0, vm); Document.createElement_v(t1.nn(0x7da6c90)?, t2, vm, mut th)? }).keep(sf, 0, vm)
+    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
     return leave(e, sf, mut th)
 }

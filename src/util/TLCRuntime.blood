@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TLCRuntime { pub r: u32 }
 pub const TLCRuntime.null: TLCRuntime = TLCRuntime { r: 0 }
 @inline(always) pub fn TLCRuntime.nn(this: TLCRuntime, site: u64) -> TLCRuntime fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLCRuntime.keep(this: TLCRuntime, at: u32, vm: VM) -> TLCRuntime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCRuntime.keep(this: TLCRuntime, sf: u32, k: u64, vm: VM) -> TLCRuntime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCRuntime.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCRuntime || (k >= CLASS_COUNT && vm.isUser(k, C_TLCRuntime)) }
 @inline(always) pub fn TLCRuntime.cast(o: u32, vm: VM) -> TLCRuntime fails { Ex } { if o != 0 && !TLCRuntime.is(o, vm) { fail badCast(o, C_TLCRuntime, vm) }; TLCRuntime { r: o } }
 pub const TLCRuntime.MinFpMemSize: i64 = 10485760i64
@@ -31,22 +31,23 @@ pub fn TLCRuntime.new(vm: VM, mut th: Th) -> TLCRuntime needs { Os } fails { Ex 
 // Absolute lower hard limit for {@link FPSet} memory
 /// @return a {@link TLCRuntime} instance
 pub fn TLCRuntime.getInstance(vm: VM, mut th: Th) -> TLCRuntime needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: classOf(C_TLCRuntime).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if TLCRuntime.runtime_(vm).r == 0 {
             TLCRuntime.runtime_set(TLCRuntime.new(vm, mut th)?, vm)
         }
-        let rr3: TLCRuntime = TLCRuntime.runtime_(vm).keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: TLCRuntime = TLCRuntime.runtime_(vm).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -56,19 +57,21 @@ pub fn TLCRuntime.getInstance(vm: VM, mut th: Th) -> TLCRuntime needs { Os } fai
 
 /// @return the total amount of memory, measured in bytes.
 pub fn TLCRuntime.getPhysicalSystemMemory(this: TLCRuntime, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mBeanServer: MBeanServer = ManagementFactory.getPlatformMBeanServer(ManagementFactory.on(vm, mut th)?)
+    let base1: u32 = th.sp
     try {
-        return leave(Long.longValue(Long.cast(({ let t1: MBeanServer = mBeanServer.keep(sf + 1, vm); let t2: ObjectName = ObjectName.new_Str_Str_Str(S_java_lang, S_type, S_OperatingSystem, vm, mut th)?.keep(sf, vm); MBeanServer.getAttribute_v(t1.nn(0x9d16f10)?, t2, S_TotalPhysicalMemorySize, vm, mut th)? }).r, vm)?.nn(0x122709c)?, vm), sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(Long.longValue(Long.cast(({ let t1: MBeanServer = mBeanServer; let t2: ObjectName = ObjectName.new_Str_Str_Str(S_java_lang, S_type, S_OperatingSystem, vm, mut th)?.keep(sf, 0, vm); MBeanServer.getAttribute_v(t1.nn(0x9d16f10)?, t2, S_TotalPhysicalMemorySize, vm, mut th)? }).r, vm)?.nn(0x122709c)?, vm), sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if InstanceNotFoundException.is(xx2.r, vm) || AttributeNotFoundException.is(xx2.r, vm) || MalformedObjectNameException.is(xx2.r, vm) || ReflectionException.is(xx2.r, vm) || MBeanException.is(xx2.r, vm) || ClassCastException.is(xx2.r, vm) {
-            let e: Exception = Exception { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if InstanceNotFoundException.is(xx1.r, vm) || AttributeNotFoundException.is(xx1.r, vm) || MalformedObjectNameException.is(xx1.r, vm) || ReflectionException.is(xx1.r, vm) || MBeanException.is(xx1.r, vm) || ClassCastException.is(xx1.r, vm) {
+            let e: Exception = Exception { r: xx1.r }
             // as a safeguard default to the total memory available to this JVM
-            return leave(Runtime.totalMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf + 1, vm).nn(0x59d02b8)?, vm, mut th)?, sf, mut th)
+            return leave(Runtime.totalMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x59d02b8)?, vm, mut th)?, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return 0
 }
@@ -88,39 +91,42 @@ pub fn TLCRuntime.getAbsolutePhysicalSystemMemory(this: TLCRuntime, fraction: f6
 /// @return The non-heap memory JVM memory set with -XX:MaxDirectMemorySize in Bytes
 @overflow(wrap)
 pub fn TLCRuntime.getNonHeapPhysicalMemory(this: TLCRuntime, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // 64MB by default. This happens to be the JVM default for
     // XX:MaxDirectMemorySize if no other value is given.
     let l: i64 = 67108864i64
     let v_RuntimemxBean: RuntimeMXBean = ManagementFactory.getRuntimeMXBean(ManagementFactory.on(vm, mut th)?, mut th)?
-    let arguments: List_java = RuntimeMXBean.getInputArguments_v(v_RuntimemxBean.keep(sf, vm).nn(0xa5cd4e4)?, vm, mut th)?
+    let sf = th.open(1, 4, vm)?
+    let arguments: List_java = RuntimeMXBean.getInputArguments_v(v_RuntimemxBean.keep(sf, 0, vm).nn(0xa5cd4e4)?, vm, mut th)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: arguments.r }.keep(sf, vm).nn(0x7a593eb)?, vm, mut th)?.keep(sf, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: arguments.r }.keep(sf, 0, vm).nn(0x7a593eb)?, vm, mut th)?.keep(sf, 0, vm)
+        th.more(sf, 1, 4, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
-            let arg: Str = Str.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let arg: Str = Str.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             {
                 if Str.startsWith_Str(Str.toLowerCase(arg.nn(0x3e260f0)?, vm, mut th)?.nn(0x5cc015f)?, S_xx_maxdirectmemorysize, vm)? {
                     let strings: Arr = Str.split_Str(arg.nn(0x29dd909)?, S__b337, vm, mut th)?
-                    let mem: Str = Str.toLowerCase(Str { r: strings.at(1, 0x30fd7a9, vm)? }.keep(sf + 2, vm).nn(0x341ad75)?, vm, mut th)?.keep(sf + 2, vm)
+                    let mem: Str = Str.toLowerCase(Str { r: strings.at(1, 0x30fd7a9, vm)? }.keep(sf, 2, vm).nn(0x341ad75)?, vm, mut th)?
                     if Str.endsWith(mem.nn(0x1af4a0e)?, S_g, vm)? {
-                        l = Long.parseLong_Str(({ let t1: Str = mem; let t2: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t1.nn(0x2d27165)?, 0, t2, vm, mut th)? }).keep(sf + 3, vm), Long.on(vm, mut th)?, mut th)?
+                        l = Long.parseLong_Str(({ let t1: Str = mem.keep(sf, 2, vm); let t2: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t1.nn(0x2d27165)?, 0, t2, vm, mut th)? }).keep(sf, 3, vm), Long.on(vm, mut th)?, mut th)?
                         l = l << 30i64
                         break
                     } else if Str.endsWith(mem.nn(0x1af4a0e)?, S_m, vm)? {
-                        l = Long.parseLong_Str(({ let t3: Str = mem; let t4: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t3.nn(0x2d27165)?, 0, t4, vm, mut th)? }).keep(sf + 3, vm), Long.on(vm, mut th)?, mut th)?
+                        l = Long.parseLong_Str(({ let t3: Str = mem.keep(sf, 2, vm); let t4: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t3.nn(0x2d27165)?, 0, t4, vm, mut th)? }).keep(sf, 3, vm), Long.on(vm, mut th)?, mut th)?
                         l = l << 20i64
                         break
                     } else if Str.endsWith(mem.nn(0x1af4a0e)?, S_k, vm)? {
-                        l = Long.parseLong_Str(({ let t5: Str = mem; let t6: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t5.nn(0x2d27165)?, 0, t6, vm, mut th)? }).keep(sf + 3, vm), Long.on(vm, mut th)?, mut th)?
+                        l = Long.parseLong_Str(({ let t5: Str = mem.keep(sf, 2, vm); let t6: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)? - 1; Str.substring_int_int(t5.nn(0x2d27165)?, 0, t6, vm, mut th)? }).keep(sf, 3, vm), Long.on(vm, mut th)?, mut th)?
                         l = l << 10i64
                         break
                     } else {
-                        l = Long.parseLong_Str(({ let t7: Str = mem; let t8: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)?; Str.substring_int_int(t7.nn(0x2d27165)?, 0, t8, vm, mut th)? }).keep(sf + 3, vm), Long.on(vm, mut th)?, mut th)?
+                        l = Long.parseLong_Str(({ let t7: Str = mem.keep(sf, 2, vm); let t8: i32 = Str.length(mem.nn(0xc2cb9af)?, vm)?; Str.substring_int_int(t7.nn(0x2d27165)?, 0, t8, vm, mut th)? }).keep(sf, 3, vm), Long.on(vm, mut th)?, mut th)?
                         break
                     }
                 }
             }
         }
+        th.sp = sf + 1
     }
     return leave(l, sf, mut th)
 }
@@ -145,10 +151,9 @@ pub fn TLCRuntime.getNonHeapPhysicalMemory(this: TLCRuntime, vm: VM, mut th: Th)
 // TODO rename to non-fp specific
 @overflow(wrap)
 pub fn TLCRuntime.getFPMemSize(this: TLCRuntime, fpMemSize: f64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let fpMemSize: f64 = fpMemSize
     // determine amount of memory to be used for fingerprints
-    let maxMemory: i64 = Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x7c6ec36)?, vm, mut th)?
+    let maxMemory: i64 = Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x7c6ec36)?, vm, mut th)?
     // -fpmem is given
     if fpMemSize == (-1.0f64) {
         // .25 * maxMemory
@@ -165,18 +170,18 @@ pub fn TLCRuntime.getFPMemSize(this: TLCRuntime, fpMemSize: f64, vm: VM, mut th:
         // .75*maxMemory
         fpMemSize = (maxMemory - (maxMemory >> 2i64)).to_f64()
     }
-    return leave(fpMemSize.to_i64(), sf, mut th)
+    return fpMemSize.to_i64()
 }
 
 pub fn TLCRuntime.getArchitecture(this: TLCRuntime, vm: VM, mut th: Th) -> TLCRuntime_ARCH needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if ((System.getProperty_Str(S_sun_arch_data_model, System.on(vm, mut th)?, mut th)?.r != 0) && Str.equals(System.getProperty_Str(S_sun_arch_data_model, System.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0x65a787d)?, Object { r: S_64.r }, vm, mut th)?) {
+    let sf = th.enter(1, 1, vm)?
+    if ((System.getProperty_Str(S_sun_arch_data_model, System.on(vm, mut th)?, mut th)?.r != 0) && Str.equals(System.getProperty_Str(S_sun_arch_data_model, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0x65a787d)?, Object { r: S_64.r }, vm, mut th)?) {
         return leave(TLCRuntime_ARCH.BIT_64_(TLCRuntime_ARCH.on(vm, mut th)?), sf, mut th)
     }
-    if ((System.getProperty_Str(S_com_ibm_vm_bitmode, System.on(vm, mut th)?, mut th)?.r != 0) && Str.equals(System.getProperty_Str(S_com_ibm_vm_bitmode, System.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0x65a787d)?, Object { r: S_64.r }, vm, mut th)?) {
+    if ((System.getProperty_Str(S_com_ibm_vm_bitmode, System.on(vm, mut th)?, mut th)?.r != 0) && Str.equals(System.getProperty_Str(S_com_ibm_vm_bitmode, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0x65a787d)?, Object { r: S_64.r }, vm, mut th)?) {
         return leave(TLCRuntime_ARCH.BIT_64_(TLCRuntime_ARCH.on(vm, mut th)?), sf, mut th)
     }
-    if ((System.getProperty_Str(S_java_vm_version, System.on(vm, mut th)?, mut th)?.r != 0) && Str.contains(System.getProperty_Str(S_java_vm_version, System.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0x8d0070c)?, CharSequence { r: S_64__23b5.r }, vm, mut th)?) {
+    if ((System.getProperty_Str(S_java_vm_version, System.on(vm, mut th)?, mut th)?.r != 0) && Str.contains(System.getProperty_Str(S_java_vm_version, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0x8d0070c)?, CharSequence { r: S_64__23b5.r }, vm, mut th)?) {
         return leave(TLCRuntime_ARCH.BIT_64_(TLCRuntime_ARCH.on(vm, mut th)?), sf, mut th)
     }
     return leave(TLCRuntime_ARCH.BIT_32_(TLCRuntime_ARCH.on(vm, mut th)?), sf, mut th)
@@ -184,52 +189,56 @@ pub fn TLCRuntime.getArchitecture(this: TLCRuntime, vm: VM, mut th: Th) -> TLCRu
 
 // See java.lang.ProcessHandle.current().pid() or -1 when Java version -lt 9.
 pub fn TLCRuntime.pid(this: TLCRuntime, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // Once Java9 is minimum BREE, change to:
     // return java.lang.ProcessHandle.current().pid();
+    let base1: u32 = th.sp
     try {
         // Get class.
-        let classLoader: ClassLoader = Class.getClassLoader(Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).nn(0xa2bae47)?, vm, mut th)?
-        let aClass: Class = ClassLoader.loadClass_v(classLoader.keep(sf, vm).nn(0x91a8d4c)?, S_java_lang_ProcessHandle, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(4, 4, vm)?
+        let classLoader: ClassLoader = Class.getClassLoader(Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).nn(0xa2bae47)?, vm, mut th)?
+        let aClass: Class = ClassLoader.loadClass_v(classLoader.keep(sf, 0, vm).nn(0x91a8d4c)?, S_java_lang_ProcessHandle, vm, mut th)?.keep(sf, 0, vm)
         // Execute static current()
-        let o: Object = Method.invoke_(({ let t1: Class = aClass; let t2: Arr = Arr.new(0, C_Class, vm, mut th)?.keep(sf + 1, vm); Class.getMethod(t1.nn(0xee1abc1)?, S_current, t2, vm, mut th)? }).keep(sf + 2, vm).nn(0xac616f7)?, Object.null, Arr.null, vm, mut th)?.keep(sf + 1, vm)
+        let o: Object = Method.invoke_(({ let t1: Class = aClass; let t2: Arr = Arr.new(0, C_Class, vm, mut th)?.keep(sf, 1, vm); Class.getMethod(t1.nn(0xee1abc1)?, S_current, t2, vm, mut th)? }).keep(sf, 2, vm).nn(0xac616f7)?, Object.null, Arr.null, vm, mut th)?.keep(sf, 1, vm)
         // Execute instance method pid()
-        return leave(Long.longValue(Long.cast(Method.invoke_(({ let t3: Class = aClass; let t4: Arr = Arr.new(0, C_Class, vm, mut th)?.keep(sf + 2, vm); Class.getMethod(t3.nn(0xee1abc1)?, S_pid, t4, vm, mut th)? }).keep(sf + 3, vm).nn(0xac616f7)?, o, Arr.null, vm, mut th)?.r, vm)?.nn(0x3e7f23b)?, vm), sf, mut th)
+        return leave(Long.longValue(Long.cast(Method.invoke_(({ let t3: Class = aClass; let t4: Arr = Arr.new(0, C_Class, vm, mut th)?.keep(sf, 2, vm); Class.getMethod(t3.nn(0xee1abc1)?, S_pid, t4, vm, mut th)? }).keep(sf, 3, vm).nn(0xac616f7)?, o, Arr.null, vm, mut th)?.r, vm)?.nn(0x3e7f23b)?, vm), sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if Exception.is(xx2.r, vm) {
-            let e: Exception = Exception { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if Exception.is(xx1.r, vm) {
+            let e: Exception = Exception { r: xx1.r }
             return leave(-1i64, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return 0
 }
 
 pub fn TLCRuntime.isThroughputOptimizedGC(this: TLCRuntime, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let gcs: List_java = ManagementFactory.getGarbageCollectorMXBeans(ManagementFactory.on(vm, mut th)?, mut th)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: gcs.r }.keep(sf, vm).nn(0x908a7be)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(3, 3, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: gcs.r }.keep(sf, 0, vm).nn(0x908a7be)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let gc: GarbageCollectorMXBean = GarbageCollectorMXBean.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             {
                 // This might not be a reliable way to identify the currently active GC.
-                if (Str.equals(S_PS_Scavenge, Object { r: MemoryManagerMXBean.getName_v(MemoryManagerMXBean { r: gc.r }.keep(sf + 1, vm).nn(0x5759478)?, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?) {
+                if (Str.equals(S_PS_Scavenge, Object { r: MemoryManagerMXBean.getName_v(MemoryManagerMXBean { r: gc.r }.keep(sf, 1, vm).nn(0x5759478)?, vm, mut th)?.r }.keep(sf, 2, vm), vm, mut th)?) {
                     return leave(true, sf, mut th)
                 }
             }
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 // enum util.TLCRuntime$ARCH extends java.lang.Enum
 @derive(Copy, Eq) pub struct TLCRuntime_ARCH { pub r: u32 }
 pub const TLCRuntime_ARCH.null: TLCRuntime_ARCH = TLCRuntime_ARCH { r: 0 }
 @inline(always) pub fn TLCRuntime_ARCH.nn(this: TLCRuntime_ARCH, site: u64) -> TLCRuntime_ARCH fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLCRuntime_ARCH.keep(this: TLCRuntime_ARCH, at: u32, vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCRuntime_ARCH.keep(this: TLCRuntime_ARCH, sf: u32, k: u64, vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCRuntime_ARCH.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCRuntime_ARCH }
 @inline(always) pub fn TLCRuntime_ARCH.cast(o: u32, vm: VM) -> TLCRuntime_ARCH fails { Ex } { if o != 0 && !TLCRuntime_ARCH.is(o, vm) { fail badCast(o, C_TLCRuntime_ARCH, vm) }; TLCRuntime_ARCH { r: o } }
 @inline(always) pub fn TLCRuntime_ARCH.BIT_32_(vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TLCRuntime_ARCH { r: m[3059].load(std.sync.Ordering.Relaxed) } }

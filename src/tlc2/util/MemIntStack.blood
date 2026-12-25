@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MemIntStack { pub r: u32 }
 pub const MemIntStack.null: MemIntStack = MemIntStack { r: 0 }
 @inline(always) pub fn MemIntStack.nn(this: MemIntStack, site: u64) -> MemIntStack fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MemIntStack.keep(this: MemIntStack, at: u32, vm: VM) -> MemIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MemIntStack.keep(this: MemIntStack, sf: u32, k: u64, vm: VM) -> MemIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemIntStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemIntStack }
 @inline(always) pub fn MemIntStack.cast(o: u32, vm: VM) -> MemIntStack fails { Ex } { if o != 0 && !MemIntStack.is(o, vm) { fail badCast(o, C_MemIntStack, vm) }; MemIntStack { r: o } }
 pub const MemIntStack.MIN_CAPACITY: i32 = 1024
@@ -20,8 +20,8 @@ pub const MemIntStack.MIN_CAPACITY: i32 = 1024
     return ()
 }
 pub fn MemIntStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> MemIntStack needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MemIntStack { r: alloc(C_MemIntStack, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MemIntStack { r: alloc(C_MemIntStack, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -31,66 +31,68 @@ pub fn MemIntStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> MemIntStack need
 // @see tlc2.util.IntStack#pushInt(int)
 @overflow(wrap)
 pub fn MemIntStack.pushInt(this: MemIntStack, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if (MemBasedSet { r: this.r }.size_(vm) == MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)?) {
-            let newElems: IntArr = MemBasedSet.ensureCapacity_v(MemBasedSet { r: this.r }, MemIntStack.MIN_CAPACITY, vm, mut th)?.keep(sf, vm)
-            System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf + 1, vm), 0, Object { r: newElems.r }, 0, MemBasedSet { r: this.r }.size_(vm), System.on(vm, mut th)?, mut th)?
+            let sf = th.open(2, 2, vm)?
+            let newElems: IntArr = MemBasedSet.ensureCapacity_v(MemBasedSet { r: this.r }, MemIntStack.MIN_CAPACITY, vm, mut th)?.keep(sf, 0, vm)
+            System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf, 1, vm), 0, Object { r: newElems.r }, 0, MemBasedSet { r: this.r }.size_(vm), System.on(vm, mut th)?, mut th)?
             MemBasedSet { r: this.r }.elems_set(newElems, vm)
+            th.sp = sf
         }
         MemBasedSet { r: this.r }.elems_(vm).set(MemBasedSet { r: this.r }.size_(vm), x, 0xc7005f0, vm)?
         let t1: MemBasedSet = MemBasedSet { r: this.r }; t1.size_set(t1.size_(vm) + 1, vm)
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.util.IntStack#pushLong(long)
 @overflow(wrap)
 pub fn MemIntStack.pushLong(this: MemIntStack, x: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         MemIntStack.pushInt(this, (x & 4294967295i64).to_i32(), vm, mut th)?
         MemIntStack.pushInt(this, (x.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.util.IntStack#popInt()
 @overflow(wrap)
 pub fn MemIntStack.popInt(this: MemIntStack, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: i32 = MemBasedSet { r: this.r }.elems_(vm).at({ let t1: MemBasedSet = MemBasedSet { r: this.r }; let t2: i32 = t1.size_(vm) - 1; t1.size_set(t2, vm); t2 }, 0x283d009, vm)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -100,19 +102,19 @@ pub fn MemIntStack.popInt(this: MemIntStack, vm: VM, mut th: Th) -> i32 needs { 
 
 @overflow(wrap)
 pub fn MemIntStack.peakInt(this: MemIntStack, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: i32 = MemIntStack.peakInt_int(this, MemBasedSet { r: this.r }.size_(vm) - 1, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -121,19 +123,19 @@ pub fn MemIntStack.peakInt(this: MemIntStack, vm: VM, mut th: Th) -> i32 needs {
 }
 
 pub fn MemIntStack.peakInt_int(this: MemIntStack, pos: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: i32 = MemBasedSet { r: this.r }.elems_(vm).at(pos, 0x283d009, vm)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -145,21 +147,21 @@ pub fn MemIntStack.peakInt_int(this: MemIntStack, pos: i32, vm: VM, mut th: Th) 
 // @see tlc2.util.IntStack#popLong()
 @overflow(wrap)
 pub fn MemIntStack.popLong(this: MemIntStack, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let high: i64 = MemIntStack.popInt(this, vm, mut th)?.to_i64()
         let low: i64 = MemIntStack.popInt(this, vm, mut th)?.to_i64()
         let rr3: i64 = (high << 32i64) | (low & 4294967295i64)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -169,21 +171,21 @@ pub fn MemIntStack.popLong(this: MemIntStack, vm: VM, mut th: Th) -> i64 needs {
 
 @overflow(wrap)
 pub fn MemIntStack.peakLong(this: MemIntStack, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let high: i64 = MemIntStack.peakInt(this, vm, mut th)?.to_i64()
         let low: i64 = MemIntStack.peakInt(this, vm, mut th)?.to_i64()
         let rr3: i64 = (high << 32i64) | (low & 4294967295i64)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -193,21 +195,21 @@ pub fn MemIntStack.peakLong(this: MemIntStack, vm: VM, mut th: Th) -> i64 needs 
 
 @overflow(wrap)
 pub fn MemIntStack.peakLong_int(this: MemIntStack, pos: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let high: i64 = MemIntStack.peakInt_int(this, pos + 1, vm, mut th)?.to_i64()
         let low: i64 = MemIntStack.peakInt_int(this, pos, vm, mut th)?.to_i64()
         let rr3: i64 = (high << 32i64) | (low & 4294967295i64)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4

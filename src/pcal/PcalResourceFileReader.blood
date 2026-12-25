@@ -17,7 +17,7 @@ namespace stla
 @derive(Copy, Eq) pub struct PcalResourceFileReader { pub r: u32 }
 pub const PcalResourceFileReader.null: PcalResourceFileReader = PcalResourceFileReader { r: 0 }
 @inline(always) pub fn PcalResourceFileReader.nn(this: PcalResourceFileReader, site: u64) -> PcalResourceFileReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PcalResourceFileReader.keep(this: PcalResourceFileReader, at: u32, vm: VM) -> PcalResourceFileReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PcalResourceFileReader.keep(this: PcalResourceFileReader, sf: u32, k: u64, vm: VM) -> PcalResourceFileReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PcalResourceFileReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PcalResourceFileReader || (k >= CLASS_COUNT && vm.isUser(k, C_PcalResourceFileReader)) }
 @inline(always) pub fn PcalResourceFileReader.cast(o: u32, vm: VM) -> PcalResourceFileReader fails { Ex } { if o != 0 && !PcalResourceFileReader.is(o, vm) { fail badCast(o, C_PcalResourceFileReader, vm) }; PcalResourceFileReader { r: o } }
 @inline(always) pub fn PcalResourceFileReader.done_(this: PcalResourceFileReader, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) != 0 }
@@ -28,32 +28,34 @@ pub const PcalResourceFileReader.null: PcalResourceFileReader = PcalResourceFile
 @inline(always) pub fn PcalResourceFileReader.name_set(this: PcalResourceFileReader, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn PcalResourceFileReader.init(this: PcalResourceFileReader, fileName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     this.done_set(false, vm)
     this.name_set(fileName, vm)
-    let cl: Class = Class.null.keep(sf, vm)
+    let cl: Class = Class.null
     // TODO fix this!
+    let base1: u32 = th.sp
     try {
-        cl = Class.forName_Str(S_pcal_AST, vm, mut th)?.keep(sf, vm)
+        cl = Class.forName_Str(S_pcal_AST, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if ClassNotFoundException.is(xx1.r, vm) {
+            let e: ClassNotFoundException = ClassNotFoundException { r: xx1.r }
             fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(S_Java_could_not_find_class_pcal_AST_The, vm, mut th)? }).r)
         } else { fail ee1 }
+        th.sp = sf
     } }
-    let input: InputStream = Class.getResourceAsStream(cl.nn(0xa681988)?, fileName, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(2, 2, vm)?
+    let input: InputStream = Class.getResourceAsStream(cl.keep(sf, 0, vm).nn(0xa681988)?, fileName, vm, mut th)?
     if input.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Could_not_find_resource_file, fileName, S_There_is_probably_something_wrong_with__38ff, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Could_not_find_resource_file, fileName, S_There_is_probably_something_wrong_with__38ff, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
     }
-    this.inputReader_set(BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream(input, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?, vm)
+    this.inputReader_set(BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream(input.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 pub fn PcalResourceFileReader.new(a0: Str, vm: VM, mut th: Th) -> PcalResourceFileReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PcalResourceFileReader { r: alloc(C_PcalResourceFileReader, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PcalResourceFileReader { r: alloc(C_PcalResourceFileReader, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -62,13 +64,14 @@ pub fn PcalResourceFileReader.new(a0: Str, vm: VM, mut th: Th) -> PcalResourceFi
 // The constructor, where fileName is the name of a file that's       *
 // in the same directory as pcal.AST.                             *
 pub fn PcalResourceFileReader.ResourceFileToStringVector(fileName: Str, vm: VM, mut th: Th) -> Vector_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let inputVec: Vector_java = Vector_java.new_int(100, vm, mut th)?.keep(sf, vm)
-    let wordFileReader: PcalResourceFileReader = PcalResourceFileReader.new(fileName, vm, mut th)?.keep(sf + 1, vm)
-    let word: Str = PcalResourceFileReader.getLine_v(wordFileReader.nn(0xaff6d23)?, vm, mut th)?.keep(sf + 2, vm)
+    let sf = th.enter(3, 3, vm)?
+    let inputVec: Vector_java = Vector_java.new_int(100, vm, mut th)?.keep(sf, 0, vm)
+    let wordFileReader: PcalResourceFileReader = PcalResourceFileReader.new(fileName, vm, mut th)?.keep(sf, 1, vm)
+    let word: Str = PcalResourceFileReader.getLine_v(wordFileReader.nn(0xaff6d23)?, vm, mut th)?.keep(sf, 2, vm)
     while word.r != 0 {
+        th.poll(vm)
         Vector_java.addElement_v(inputVec.nn(0x2f2ca5b)?, Object { r: word.r }, vm, mut th)?
-        word = PcalResourceFileReader.getLine_v(wordFileReader.nn(0xaff6d23)?, vm, mut th)?.keep(sf + 2, vm)
+        word = PcalResourceFileReader.getLine_v(wordFileReader.nn(0xaff6d23)?, vm, mut th)?.keep(sf, 2, vm)
     }
     PcalResourceFileReader.close_v(wordFileReader.nn(0x56657de)?, vm, mut th)?
     return leave(inputVec, sf, mut th)
@@ -77,19 +80,28 @@ pub fn PcalResourceFileReader.ResourceFileToStringVector(fileName: Str, vm: VM, 
 // Reads file fileName into a StringVector, a vector in which each      *
 // element is a line of the file.                                       *
 pub fn PcalResourceFileReader.getLine(this: PcalResourceFileReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(BufferedReader.readLine_v(this.inputReader_(vm).nn(0xa3bd1b7)?, vm, mut th)?, sf, mut th)
+        return BufferedReader.readLine_v(this.inputReader_(vm).nn(0xa3bd1b7)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Error_reading_the_cal_translator_resou, this.name_(vm), S_You_may_be_having_file_system_problems, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        PcalResourceFileReader.getLine_x1(this, ee1, vm, mut th)?
+        return Str.null
     } }
     return Str.null
+}
+
+// A part of getLine that ends with an exception.
+@cold fn PcalResourceFileReader.getLine_x1(this: PcalResourceFileReader, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Error_reading_the_cal_translator_resou, this.name_(vm), S_You_may_be_having_file_system_problems, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // Returns the next line of input.  After it returns the last line    *
@@ -99,17 +111,26 @@ pub fn PcalResourceFileReader.getLine(this: PcalResourceFileReader, vm: VM, mut 
 // The actual reader for the resource file.                           *
 /// A copy of the resource file name, kept for error messages.         *
 pub fn PcalResourceFileReader.close(this: PcalResourceFileReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         BufferedReader.close_v(this.inputReader_(vm).nn(0xee64cc7)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Error_trying_to_close_the_cal_translat, this.name_(vm), S_You_may_be_having_file_system_problems, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        PcalResourceFileReader.close_x1(this, ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of close that ends with an exception.
+@cold fn PcalResourceFileReader.close_x1(this: PcalResourceFileReader, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalResourceFileReaderException.new(cat3(S_Error_trying_to_close_the_cal_translat, this.name_(vm), S_You_may_be_having_file_system_problems, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
 }

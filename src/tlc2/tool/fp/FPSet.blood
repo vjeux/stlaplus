@@ -14,7 +14,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FPSet { pub r: u32 }
 pub const FPSet.null: FPSet = FPSet { r: 0 }
 @inline(always) pub fn FPSet.nn(this: FPSet, site: u64) -> FPSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FPSet.keep(this: FPSet, at: u32, vm: VM) -> FPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FPSet.keep(this: FPSet, sf: u32, k: u64, vm: VM) -> FPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_FPSet && k <= 2909) || (k >= CLASS_COUNT && vm.isUser(k, C_FPSet)) }
 @inline(always) pub fn FPSet.cast(o: u32, vm: VM) -> FPSet fails { Ex } { if o != 0 && !FPSet.is(o, vm) { fail badCast(o, C_FPSet, vm) }; FPSet { r: o } }
 pub const FPSet.LongSize: i64 = 8i64
@@ -73,7 +73,6 @@ pub const FPSet.LongSize: i64 = 8i64
 // (non-Javadoc)
 // @see tlc2.tool.distributed.fp.FPSetRMI#exit(boolean)
 pub fn FPSet.exit_(this: FPSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // If DistributedFPSet is running, signal termination and wake it up.
     // This is necessary when a SecurityManager intercepts System.exit(int)
     // calls which has the side effect that DistributedFPSet's reporting
@@ -81,19 +80,20 @@ pub fn FPSet.exit_(this: FPSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } 
     DistributedFPSet.shutdown(vm)
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             Object.notify(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
@@ -147,12 +147,13 @@ pub fn FPSet.exit_(this: FPSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } 
 // @see tlc2.tool.distributed.fp.FPSetRMI#putBlock(tlc2.util.LongVec)
 @overflow(wrap)
 pub fn FPSet.putBlock(this: FPSet, fpv: LongVec, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let size: i32 = LongVec.size(fpv.nn(0x32b45d7)?, vm)
-    let bv: BitVector = BitVector.new_int(size, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let bv: BitVector = BitVector.new_int(size, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < LongVec.size(fpv.nn(0x32b45d7)?, vm) {
+            th.poll(vm)
             // TODO Figure out why corresponding value in BitVector is inverted
             // compared to put(long)
             if !FPSet.put_v(this, LongVec.elementAt(fpv.nn(0xe4aadf1)?, i, vm, mut th)?, vm, mut th)? {
@@ -168,12 +169,13 @@ pub fn FPSet.putBlock(this: FPSet, fpv: LongVec, vm: VM, mut th: Th) -> BitVecto
 // @see tlc2.tool.distributed.fp.FPSetRMI#containsBlock(tlc2.util.LongVec)
 @overflow(wrap)
 pub fn FPSet.containsBlock(this: FPSet, fpv: LongVec, vm: VM, mut th: Th) -> BitVector needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.statesSeen_set(this.statesSeen_(vm) + LongVec.size(fpv.nn(0x32b45d7)?, vm).to_i64(), vm)
-    let bv: BitVector = BitVector.new_int(LongVec.size(fpv.nn(0x32b45d7)?, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let bv: BitVector = BitVector.new_int(LongVec.size(fpv.nn(0x32b45d7)?, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < LongVec.size(fpv.nn(0x32b45d7)?, vm) {
+            th.poll(vm)
             // TODO Figure out why corresponding value in BitVector is inverted
             // compared to contains(long)
             if !FPSet.contains_v(this, LongVec.elementAt(fpv.nn(0xe4aadf1)?, i, vm, mut th)?, vm, mut th)? {

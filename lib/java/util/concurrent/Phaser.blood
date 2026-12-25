@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Phaser { pub r: u32 }
 pub const Phaser.null: Phaser = Phaser { r: 0 }
 @inline(always) pub fn Phaser.nn(this: Phaser, site: u64) -> Phaser fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Phaser.keep(this: Phaser, at: u32, vm: VM) -> Phaser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Phaser.keep(this: Phaser, sf: u32, k: u64, vm: VM) -> Phaser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Phaser.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Phaser && k <= 1094) || (k >= CLASS_COUNT && vm.isUser(k, C_Phaser)) }
 @inline(always) pub fn Phaser.cast(o: u32, vm: VM) -> Phaser fails { Ex } { if o != 0 && !Phaser.is(o, vm) { fail badCast(o, C_Phaser, vm) }; Phaser { r: o } }
 @inline(always) @overflow(wrap) pub fn Phaser.parties_(this: Phaser, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -23,24 +23,23 @@ pub const Phaser.null: Phaser = Phaser { r: 0 }
     return ()
 }
 pub fn Phaser.new(vm: VM, mut th: Th) -> Phaser needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Phaser { r: alloc(C_Phaser, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Phaser { r: alloc(C_Phaser, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Phaser.init_int(this: Phaser, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (n < 0) || (n > 65535) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Illegal_number_of_parties, vm, mut th)? }).r)
     }
     this.parties_set(n, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Phaser.new_int(a0: i32, vm: VM, mut th: Th) -> Phaser needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Phaser { r: alloc(C_Phaser, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Phaser { r: alloc(C_Phaser, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -60,13 +59,14 @@ pub fn Phaser.new_int(a0: i32, vm: VM, mut th: Th) -> Phaser needs { Os } fails 
 
 @overflow(wrap)
 pub fn Phaser.bulkRegister(this: Phaser, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if n < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+            Phaser.bulkRegister_x1(vm, mut th)?
+            return 0
         }
         if !this.over_(vm) {
             this.parties_set(this.parties_(vm) + n, vm)
@@ -74,11 +74,11 @@ pub fn Phaser.bulkRegister(this: Phaser, n: i32, vm: VM, mut th: Th) -> i32 need
         let rr3: i32 = Phaser.now(this, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -86,16 +86,22 @@ pub fn Phaser.bulkRegister(this: Phaser, n: i32, vm: VM, mut th: Th) -> i32 need
     return 0
 }
 
+// A part of bulkRegister that ends with an exception.
+@cold fn Phaser.bulkRegister_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Phaser.arrive_boolean(this: Phaser, leave_: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.over_(vm) {
-        return leave(Phaser.now(this, vm), sf, mut th)
+        return Phaser.now(this, vm)
     }
     let p: i32 = this.phase_(vm)
     if (({ let t1: i32 = this.arrived_(vm) + 1; this.arrived_set(t1, vm); t1 }) > this.parties_(vm)) {
-        this.arrived_set(this.arrived_(vm) - 1, vm)
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat2(S_Attempted_arrival_of_unregistered_part, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        Phaser.arrive_boolean_x1(this, vm, mut th)?
+        return 0
     }
     if leave_ {
         this.parties_set(this.parties_(vm) - 1, vm)
@@ -109,23 +115,32 @@ pub fn Phaser.arrive_boolean(this: Phaser, leave_: bool, vm: VM, mut th: Th) -> 
         this.arrived_set(0, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     }
-    return leave(p, sf, mut th)
+    return p
+}
+
+// A part of arrive_boolean that ends with an exception.
+@cold @overflow(wrap) fn Phaser.arrive_boolean_x1(this: Phaser, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    this.arrived_set(this.arrived_(vm) - 1, vm)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat2(S_Attempted_arrival_of_unregistered_part, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 pub fn Phaser.arrive(this: Phaser, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: i32 = Phaser.arrive_boolean(this, false, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -134,19 +149,19 @@ pub fn Phaser.arrive(this: Phaser, vm: VM, mut th: Th) -> i32 needs { Os } fails
 }
 
 pub fn Phaser.arriveAndDeregister(this: Phaser, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: i32 = Phaser.arrive_boolean(this, true, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -155,20 +170,20 @@ pub fn Phaser.arriveAndDeregister(this: Phaser, vm: VM, mut th: Th) -> i32 needs
 }
 
 pub fn Phaser.arriveAndAwaitAdvance(this: Phaser, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let p: i32 = Phaser.arrive_boolean(this, false, vm, mut th)?
         let rr3: i32 = if p < 0 { p } else { Phaser.awaitAdvance_v(this, p, vm, mut th)? }
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -177,65 +192,66 @@ pub fn Phaser.arriveAndAwaitAdvance(this: Phaser, vm: VM, mut th: Th) -> i32 nee
 }
 
 pub fn Phaser.awaitAdvance(this: Phaser, p: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if p < 0 {
             let rr3: i32 = p
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(rr3, sf, mut th)
+            return rr3
         }
         let stopped: bool = false
+        let sf = th.open(1, 1, vm)?
         while (this.phase_(vm) == p) && !this.over_(vm) {
             try {
                 Object.wait(Object { r: this.r }, vm, mut th)?
             } catch { ee4 => {
                 th.sp = sf + 1
                 vm.drop(sf, sf + 1)
-                let xx5: Throwable = caught(ee4, sf, vm, mut th)
-                if InterruptedException.is(xx5.r, vm) {
-                    let e: InterruptedException = InterruptedException { r: xx5.r }
+                let xx4: Throwable = caught(ee4, sf, vm, mut th)
+                if InterruptedException.is(xx4.r, vm) {
+                    let e: InterruptedException = InterruptedException { r: xx4.r }
                     stopped = true
                 } else { fail ee4 }
             } }
         }
         if stopped {
-            Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf, vm).nn(0xecaa2d5)?, vm, mut th)?
+            Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf, 0, vm).nn(0xecaa2d5)?, vm, mut th)?
         }
-        let rr6: i32 = Phaser.now(this, vm)
+        let rr5: i32 = Phaser.now(this, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr6, sf, mut th)
-    } catch { ee7 => {
-        if ff2 { fail ee7 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        vm.st(sf, ee7.ref())
+        return leave(rr5, sf, mut th)
+    } catch { ee6 => {
+        if ff2 { fail ee6 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
-        fail ee7
+        fail ee6
     } }
     return 0
 }
 
 pub fn Phaser.forceTermination(this: Phaser, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.over_set(true, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Phaser.isTerminated(this: Phaser, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {

@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BufferedInputStream { pub r: u32 }
 pub const BufferedInputStream.null: BufferedInputStream = BufferedInputStream { r: 0 }
 @inline(always) pub fn BufferedInputStream.nn(this: BufferedInputStream, site: u64) -> BufferedInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BufferedInputStream.keep(this: BufferedInputStream, at: u32, vm: VM) -> BufferedInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BufferedInputStream.keep(this: BufferedInputStream, sf: u32, k: u64, vm: VM) -> BufferedInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BufferedInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BufferedInputStream || (k >= CLASS_COUNT && vm.isUser(k, C_BufferedInputStream)) }
 @inline(always) pub fn BufferedInputStream.cast(o: u32, vm: VM) -> BufferedInputStream fails { Ex } { if o != 0 && !BufferedInputStream.is(o, vm) { fail badCast(o, C_BufferedInputStream, vm) }; BufferedInputStream { r: o } }
 @inline(always) pub fn BufferedInputStream.buf__(this: BufferedInputStream, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.SeqCst) } }
@@ -27,59 +27,70 @@ pub const BufferedInputStream.null: BufferedInputStream = BufferedInputStream { 
     return ()
 }
 pub fn BufferedInputStream.new_InputStream(a0: InputStream, vm: VM, mut th: Th) -> BufferedInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedInputStream { r: alloc(C_BufferedInputStream, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedInputStream { r: alloc(C_BufferedInputStream, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_InputStream(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn BufferedInputStream.init_InputStream_int(this: BufferedInputStream, in_: InputStream, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     FilterInputStream.init(FilterInputStream { r: this.r }, in_, vm)
     this.markpos_set(-1, vm)
     if size <= 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Buffer_size_0, vm, mut th)? }).r)
     }
     this.buf__init(ByteArr.new(size, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn BufferedInputStream.new_InputStream_int(a0: InputStream, a1: i32, vm: VM, mut th: Th) -> BufferedInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedInputStream { r: alloc(C_BufferedInputStream, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedInputStream { r: alloc(C_BufferedInputStream, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_InputStream_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 /// In Java the buffer is made when it is first used, so a size that is too large only fails then.
-@inline(always) pub fn BufferedInputStream.open(this: BufferedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn BufferedInputStream.open(this: BufferedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.buf__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+        BufferedInputStream.open_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of open that ends with an exception.
+@cold fn BufferedInputStream.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn BufferedInputStream.fill(this: BufferedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.markpos_(vm) < 0 {
         this.pos_set(0, vm)
     } else if this.pos_(vm) >= this.buf__(vm).len(0xc0f7b69, vm)? {
         if this.markpos_(vm) > 0 {
             let n: i32 = this.pos_(vm) - this.markpos_(vm)
-            System.arraycopy(Object { r: this.buf__(vm).r }.keep(sf + 1, vm), this.markpos_(vm), Object { r: this.buf__(vm).r }.keep(sf, vm), 0, n, System.on(vm, mut th)?, mut th)?
+            let sf = th.enter(2, 2, vm)?
+            System.arraycopy(Object { r: this.buf__(vm).r }.keep(sf, 1, vm), this.markpos_(vm), Object { r: this.buf__(vm).r }.keep(sf, 0, vm), 0, n, System.on(vm, mut th)?, mut th)?
             this.pos_set(n, vm)
             this.markpos_set(0, vm)
+            th.sp = sf
         } else if this.buf__(vm).len(0xc0f7b69, vm)? >= this.marklimit_(vm) {
             this.markpos_set(-1, vm)
             this.pos_set(0, vm)
         } else {
-            this.buf__set(Arrays.copyOf_bytes_int(this.buf__(vm).keep(sf, vm), Math.min_int_int(this.pos_(vm) * 2, this.marklimit_(vm)), vm, mut th)?, vm)
+            let sf = th.enter(1, 1, vm)?
+            this.buf__set(Arrays.copyOf_bytes_int(this.buf__(vm).keep(sf, 0, vm), Math.min_int_int(this.pos_(vm) * 2, this.marklimit_(vm)), vm, mut th)?, vm)
+            th.sp = sf
         }
     }
     this.count_set(this.pos_(vm), vm)
-    let n: i32 = { let t1: InputStream = FilterInputStream { r: this.r }.in__(vm).keep(sf + 1, vm); let t2: ByteArr = this.buf__(vm).keep(sf, vm); let t3: i32 = this.pos_(vm); let t4: i32 = this.buf__(vm).len(0xc0f7b69, vm)? - this.pos_(vm); InputStream.read_bytes_int_int_v(t1.nn(0xce14193)?, t2, t3, t4, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    let n: i32 = { let t1: InputStream = FilterInputStream { r: this.r }.in__(vm).keep(sf, 1, vm); let t2: ByteArr = this.buf__(vm).keep(sf, 0, vm); let t3: i32 = this.pos_(vm); let t4: i32 = this.buf__(vm).len(0xc0f7b69, vm)? - this.pos_(vm); InputStream.read_bytes_int_int_v(t1.nn(0xce14193)?, t2, t3, t4, vm, mut th)? }
     if n > 0 {
         this.count_set(n + this.pos_(vm), vm)
     }
@@ -88,10 +99,10 @@ pub fn BufferedInputStream.fill(this: BufferedInputStream, vm: VM, mut th: Th) n
 
 @overflow(wrap)
 pub fn BufferedInputStream.read(this: BufferedInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         BufferedInputStream.open(this, vm, mut th)?
         if this.pos_(vm) >= this.count_(vm) {
@@ -99,17 +110,17 @@ pub fn BufferedInputStream.read(this: BufferedInputStream, vm: VM, mut th: Th) -
             if this.pos_(vm) >= this.count_(vm) {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(-1, sf, mut th)
+                return -1
             }
         }
         let rr3: i32 = this.buf__(vm).at({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, 0x58d03ef, vm)?.to_i32() & 255
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -119,42 +130,46 @@ pub fn BufferedInputStream.read(this: BufferedInputStream, vm: VM, mut th: Th) -
 
 @overflow(wrap)
 pub fn BufferedInputStream.part(this: BufferedInputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let k: i32 = this.count_(vm) - this.pos_(vm)
     if k <= 0 {
         if (n >= this.buf__(vm).len(0xc0f7b69, vm)?) && (this.markpos_(vm) < 0) {
-            return leave(InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0xce14193)?, b, off, n, vm, mut th)?, sf, mut th)
+            let sf = th.enter(1, 1, vm)?
+            return leave(InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0xce14193)?, b, off, n, vm, mut th)?, sf, mut th)
         }
         BufferedInputStream.fill(this, vm, mut th)?
         k = this.count_(vm) - this.pos_(vm)
         if k <= 0 {
-            return leave(-1, sf, mut th)
+            return -1
         }
     }
     k = Math.min_int_int(k, n)
-    System.arraycopy(Object { r: this.buf__(vm).r }.keep(sf, vm), this.pos_(vm), Object { r: b.r }, off, k, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    System.arraycopy(Object { r: this.buf__(vm).r }.keep(sf, 0, vm), this.pos_(vm), Object { r: b.r }, off, k, System.on(vm, mut th)?, mut th)?
     this.pos_set(this.pos_(vm) + k, vm)
     return leave(k, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BufferedInputStream.read_bytes_int_int(this: BufferedInputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         BufferedInputStream.open(this, vm, mut th)?
         if ((off < 0) || (n < 0)) || (n > (b.len(0x4cceb80, vm)? - off)) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+            BufferedInputStream.read_bytes_int_int_x1(vm, mut th)?
+            return 0
         }
         if n == 0 {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         }
         let r: i32 = 0
+        let sf = th.open(1, 1, vm)?
         loop {
+            th.poll(vm)
             let k: i32 = BufferedInputStream.part(this, b, off + r, n - r, vm, mut th)?
             if k <= 0 {
                 let rr3: i32 = if r == 0 { k } else { r }
@@ -163,17 +178,18 @@ pub fn BufferedInputStream.read_bytes_int_int(this: BufferedInputStream, b: Byte
                 return leave(rr3, sf, mut th)
             }
             r = r + k
-            if ((r >= n) || (InputStream.available_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0x70b9a79)?, vm, mut th)? <= 0)) {
+            if ((r >= n) || (InputStream.available_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0x70b9a79)?, vm, mut th)? <= 0)) {
                 let rr4: i32 = r
                 ff2 = true
                 mm1.exit(vm, mut th)
                 return leave(rr4, sf, mut th)
             }
         }
+        th.sp = sf
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -181,23 +197,31 @@ pub fn BufferedInputStream.read_bytes_int_int(this: BufferedInputStream, b: Byte
     return 0
 }
 
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn BufferedInputStream.read_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn BufferedInputStream.skip(this: BufferedInputStream, n: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         BufferedInputStream.open(this, vm, mut th)?
         if n <= 0i64 {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0i64, sf, mut th)
+            return 0i64
         }
         let k: i64 = (this.count_(vm) - this.pos_(vm)).to_i64()
         if k <= 0i64 {
             if this.markpos_(vm) < 0 {
-                let rr3: i64 = InputStream.skip_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0xfe224cc)?, n, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                let rr3: i64 = InputStream.skip_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0xfe224cc)?, n, vm, mut th)?
                 ff2 = true
                 mm1.exit(vm, mut th)
                 return leave(rr3, sf, mut th)
@@ -207,7 +231,7 @@ pub fn BufferedInputStream.skip(this: BufferedInputStream, n: i64, vm: VM, mut t
             if k <= 0i64 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(0i64, sf, mut th)
+                return 0i64
             }
         }
         k = Math.min_long_long(k, n)
@@ -215,11 +239,11 @@ pub fn BufferedInputStream.skip(this: BufferedInputStream, n: i64, vm: VM, mut t
         let rr4: i64 = k
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr4, sf, mut th)
+        return rr4
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -229,20 +253,21 @@ pub fn BufferedInputStream.skip(this: BufferedInputStream, n: i64, vm: VM, mut t
 
 @overflow(wrap)
 pub fn BufferedInputStream.available(this: BufferedInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         BufferedInputStream.open(this, vm, mut th)?
-        let rr3: i32 = (this.count_(vm) - this.pos_(vm)) + InputStream.available_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0x70b9a79)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let rr3: i32 = (this.count_(vm) - this.pos_(vm)) + InputStream.available_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0x70b9a79)?, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -262,24 +287,32 @@ pub fn BufferedInputStream.mark(this: BufferedInputStream, n: i32, vm: VM, mut t
 }
 
 pub fn BufferedInputStream.reset(this: BufferedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         BufferedInputStream.open(this, vm, mut th)?
         if this.markpos_(vm) < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Resetting_to_invalid_mark, vm, mut th)? }).r)
+            BufferedInputStream.reset_x1(vm, mut th)?
+            return ()
         }
         this.pos_set(this.markpos_(vm), vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of reset that ends with an exception.
+@cold fn BufferedInputStream.reset_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Resetting_to_invalid_mark, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn BufferedInputStream.markSupported(this: BufferedInputStream) -> bool {
@@ -287,15 +320,16 @@ pub fn BufferedInputStream.reset(this: BufferedInputStream, vm: VM, mut th: Th) 
 }
 
 pub fn BufferedInputStream.close(this: BufferedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.buf__(vm).r == 0 {
-        th.sp = sf; return ()
+        return ()
     }
     this.buf__set(ByteArr.null, vm)
     let s: InputStream = FilterInputStream { r: this.r }.in__(vm)
     FilterInputStream { r: this.r }.in__set(InputStream.null, vm)
     if s.r != 0 {
-        InputStream.close_v(s.keep(sf, vm).nn(0x9c828e1)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        InputStream.close_v(s.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }

@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct InetAddress { pub r: u32 }
 pub const InetAddress.null: InetAddress = InetAddress { r: 0 }
 @inline(always) pub fn InetAddress.nn(this: InetAddress, site: u64) -> InetAddress fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn InetAddress.keep(this: InetAddress, at: u32, vm: VM) -> InetAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn InetAddress.keep(this: InetAddress, sf: u32, k: u64, vm: VM) -> InetAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn InetAddress.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_InetAddress && k <= 747 }
 @inline(always) pub fn InetAddress.cast(o: u32, vm: VM) -> InetAddress fails { Ex } { if o != 0 && !InetAddress.is(o, vm) { fail badCast(o, C_InetAddress, vm) }; InetAddress { r: o } }
 @inline(always) pub fn InetAddress.host_(this: InetAddress, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -28,12 +28,12 @@ pub fn InetAddress.new(a0: Str, a1: ByteArr, vm: VM, mut th: Th) -> InetAddress 
 }
 
 pub fn InetAddress.make(h: Str, b: ByteArr, vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = b.keep(sf, vm)
+    let b: ByteArr = b
     if InetAddress.mapped(b, vm)? {
-        b = Arrays.copyOfRange_bytes_int_int(b, 12, 16, vm, mut th)?.keep(sf, vm)
+        b = Arrays.copyOfRange_bytes_int_int(b, 12, 16, vm, mut th)?
     }
-    return leave(if b.len(0x4cceb80, vm)? == 4 { InetAddress { r: Inet4Address.new(h, b, vm, mut th)?.r } } else { InetAddress { r: Inet6Address.new(h, b, vm, mut th)?.r } }, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(if b.len(0x4cceb80, vm)? == 4 { InetAddress { r: Inet4Address.new(h, b.keep(sf, 0, vm), vm, mut th)?.r } } else { InetAddress { r: Inet6Address.new(h, b.keep(sf, 1, vm), vm, mut th)?.r } }, sf, mut th)
 }
 
 /// IPv4 addresses come as `::ffff:a.b.c.d` from sockets for both kinds.
@@ -60,16 +60,16 @@ pub fn InetAddress.mapped(b: ByteArr, vm: VM) -> bool fails { Ex } {
 
 @overflow(wrap)
 pub fn InetAddress.getCanonicalHostName(this: InetAddress, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let b: ByteArr = ByteArr.new(1025, vm, mut th)?.keep(sf, vm)
-    if Sys.nameOf(this.bytes_(vm).keep(sf + 1, vm), b, vm, mut th)? != 0 {
+    let sf = th.enter(2, 3, vm)?
+    let b: ByteArr = ByteArr.new(1025, vm, mut th)?.keep(sf, 0, vm)
+    if Sys.nameOf(this.bytes_(vm).keep(sf, 1, vm), b, vm, mut th)? != 0 {
         return leave(InetAddress.getHostAddress(this, vm, mut th)?, sf, mut th)
     }
     let n: i32 = 0
     while b.at(n, 0xecfd447, vm)? != 0 {
         n = n + 1
     }
-    let h: Str = Host.text(b, 0, n, vm, mut th)?.keep(sf + 1, vm)
+    let h: Str = Host.text(b, 0, n, vm, mut th)?.keep(sf, 1, vm)
     // Only a name that leads back here counts.
     try {
         {
@@ -85,43 +85,48 @@ pub fn InetAddress.getCanonicalHostName(this: InetAddress, vm: VM, mut th: Th) -
             }
         }
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 2, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-        if UnknownHostException_java.is(xx2.r, vm) {
-            let e: UnknownHostException_java = UnknownHostException_java { r: xx2.r }
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
+        let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if UnknownHostException_java.is(xx1.r, vm) {
+            let e: UnknownHostException_java = UnknownHostException_java { r: xx1.r }
         } else { fail ee1 }
+        th.sp = sf + 2
     } }
     return leave(InetAddress.getHostAddress(this, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn InetAddress.getHostAddress(this: InetAddress, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     if this.bytes_(vm).len(0x874cf96, vm)? == 4 {
         {
             let i: i32 = 0
             while i < 4 {
-                let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__6df7 } else { S__0000 }, vm, mut th)?.keep(sf + 1, vm); let t2: i32 = this.bytes_(vm).at(i, 0x8b24c43, vm)?.to_i32() & 255; StringBuilder.append_int(t1.nn(0xdb461a7)?, t2, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__6df7 } else { S__0000 }, vm, mut th)?; let t2: i32 = this.bytes_(vm).at(i, 0x8b24c43, vm)?.to_i32() & 255; StringBuilder.append_int(t1.nn(0xdb461a7)?, t2, vm, mut th)? }
                 i = i + 1
             }
         }
     } else {
         {
             let i: i32 = 0
+            th.more(sf, 1, 2, vm)
             while i < 16 {
-                let _ = { let t3: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__d891 } else { S__0000 }, vm, mut th)?.keep(sf + 2, vm); let t4: Str = Integer.toHexString(((this.bytes_(vm).at(i, 0x8b24c43, vm)?.to_i32() & 255) << 8) | (this.bytes_(vm).at(i + 1, 0x8b24c43, vm)?.to_i32() & 255), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); StringBuilder.append_Str(t3.nn(0xc1d9e6d)?, t4, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t3: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__d891 } else { S__0000 }, vm, mut th)?; let t4: Str = Integer.toHexString(((this.bytes_(vm).at(i, 0x8b24c43, vm)?.to_i32() & 255) << 8) | (this.bytes_(vm).at(i + 1, 0x8b24c43, vm)?.to_i32() & 255), Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm); StringBuilder.append_Str(t3.nn(0xc1d9e6d)?, t4, vm, mut th)? }
                 i = i + 2
             }
+            th.sp = sf + 1
         }
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn InetAddress.getAddress(this: InetAddress, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ByteArr.cast(Object { r: this.bytes_(vm).nn(0x41a2bc4)?.keep(sf, vm).clone_(vm, mut th)?.r }.r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ByteArr.cast(Object { r: this.bytes_(vm).nn(0x41a2bc4)?.keep(sf, 0, vm).clone_(vm, mut th)?.r }.r, vm)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -159,7 +164,7 @@ pub fn InetAddress.isAnyLocalAddress(this: InetAddress, vm: VM) -> bool fails { 
 }
 
 @inline(always) pub fn InetAddress.equals(this: InetAddress, obj: Object, vm: VM) -> bool fails { Ex } {
-    return InetAddress.is(obj.r, vm) && Arrays.equals_bytes_bytes(this.bytes_(vm), InetAddress.cast(obj.r, vm)?.nn(0xcf929c5)?.bytes_(vm), vm)?
+    return InetAddress.is(obj.r, vm) && Arrays.equals_bytes_bytes(this.bytes_(vm), InetAddress { r: obj.r }.bytes_(vm), vm)?
 }
 
 @overflow(wrap)
@@ -176,13 +181,13 @@ pub fn InetAddress.hashCode(this: InetAddress, vm: VM) -> i32 fails { Ex } {
 }
 
 pub fn InetAddress.toString(this: InetAddress, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat3((if this.host_(vm).r == 0 { S__0000 } else { this.host_(vm) }).keep(sf + 1, vm), S__0c2f, InetAddress.getHostAddress(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat3((if this.host_(vm).r == 0 { S__0000 } else { this.host_(vm) }).keep(sf, 1, vm), S__0c2f, InetAddress.getHostAddress(this, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn InetAddress.getLoopbackAddress(vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(InetAddress.make(S_localhost, ByteArr.from([127, 0, 0, 1], vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(InetAddress.make(S_localhost, ByteArr.from([127, 0, 0, 1], vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn InetAddress.getByAddress_bytes(addr: ByteArr, vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
@@ -190,67 +195,98 @@ pub fn InetAddress.getLoopbackAddress(vm: VM, mut th: Th) -> InetAddress needs {
 }
 
 pub fn InetAddress.getByAddress_Str_bytes(host: Str, addr: ByteArr, vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (addr.len(0x233b496, vm)? != 4) && (addr.len(0x233b496, vm)? != 16) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(S_addr_is_of_illegal_length, vm, mut th)? }).r)
+        InetAddress.getByAddress_Str_bytes_x1(vm, mut th)?
+        return InetAddress.null
     }
-    return leave(InetAddress.make(host, ByteArr.cast(Object { r: addr.nn(0x36425c1)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(InetAddress.make(host, ByteArr.cast(Object { r: addr.nn(0x36425c1)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of getByAddress_Str_bytes that ends with an exception.
+@cold fn InetAddress.getByAddress_Str_bytes_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(S_addr_is_of_illegal_length, vm, mut th)? }).r)
 }
 
 pub fn InetAddress.getLocalHost(vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     let h: Str = Str.null
+    let sf = th.enter(1, 4, vm)?
     try {
-        let in_: InputStream = InputStream { r: FileInputStream.new_Str(S_proc_sys_kernel_hostname, vm, mut th)?.r }.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let in_: InputStream = InputStream { r: FileInputStream.new_Str(S_proc_sys_kernel_hostname, vm, mut th)?.r }.keep(sf, 1, vm)
         try {
-            h = Str.trim(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_Charset(InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf + 2, vm), StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            th.more(sf, 2, 4, vm)
+            h = Str.trim(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_Charset(InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf, 2, vm), StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+            th.sp = sf + 2
         } catch { ee2 => {
-            th.sp = sf + 6
-            vm.drop(sf + 2, sf + 6)
-            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 3, vm)
-                try {
-                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                } catch { ee4 => {
-                    th.sp = sf + 6
-                    vm.drop(sf + 4, sf + 6)
-                    let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
-                    if Throwable.is(xx5.r, vm) {
-                        let x2: Throwable = xx5
-                        Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf + 5, vm), vm, mut th)?
-                    } else { fail ee4 }
-                } }
-                fail thrown(t_.nn(0x9ffabba)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 2
+            InetAddress.getLocalHost_x1(in_, ee2, vm, mut th)?
+            return leave(InetAddress.null, sf, mut th)
         } }
         {
             InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
         }
-    } catch { ee6 => {
-        th.sp = sf + 6
-        vm.drop(sf + 1, sf + 6)
-        let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
-        if IOException.is(xx7.r, vm) {
-            let e: IOException = IOException { r: xx7.r }
-            h = S_localhost.keep(sf, vm)
-        } else { fail ee6 }
+        th.sp = sf + 1
+    } catch { ee3 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        let xx3: Throwable = caught(ee3, sf + 1, vm, mut th)
+        if IOException.is(xx3.r, vm) {
+            let e: IOException = IOException { r: xx3.r }
+            h = S_localhost
+        } else { fail ee3 }
+        th.sp = sf + 1
     } }
     if (Str.equals(h.nn(0x676809f)?, Object { r: S_localhost.r }, vm, mut th)?) {
         return leave(InetAddress.getLoopbackAddress(vm, mut th)?, sf, mut th)
     }
     try {
         return leave(InetAddress { r: InetAddress.getAllByName(h, vm, mut th)?.at(0, 0x2338b98, vm)? }, sf, mut th)
-    } catch { ee8 => {
-        th.sp = sf + 6
-        vm.drop(sf + 1, sf + 6)
-        let xx9: Throwable = caught(ee8, sf + 1, vm, mut th)
-        if UnknownHostException_java.is(xx9.r, vm) {
-            let e: UnknownHostException_java = UnknownHostException_java { r: xx9.r }.keep(sf + 2, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(cat3(h, S__008f, Throwable.getMessage_v(Throwable { r: e.r }.nn(0x14bf1ad)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
-        } else { fail ee8 }
+    } catch { ee4 => {
+        th.sp = sf + 1
+        InetAddress.getLocalHost_x2(h, ee4, vm, mut th)?
+        return leave(InetAddress.null, sf, mut th)
     } }
     return InetAddress.null
+}
+
+// A part of getLocalHost that ends with an exception.
+@cold fn InetAddress.getLocalHost_x1(in_: InputStream, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        try {
+            InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 6
+            vm.drop(sf + 4, sf + 6)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let x2: Throwable = xx1
+                Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf, 5, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+        fail thrown(t_.nn(0x9ffabba)?.r)
+    } else { fail ee2 }
+}
+
+// A part of getLocalHost that ends with an exception.
+@cold fn InetAddress.getLocalHost_x2(h: Str, ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, h.r)
+    vm.st(sf + 1, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 2, vm, mut th)
+    if UnknownHostException_java.is(xx4.r, vm) {
+        let e: UnknownHostException_java = UnknownHostException_java { r: xx4.r }.keep(sf, 3, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(cat3(h, S__008f, Throwable.getMessage_v(Throwable { r: e.r }.nn(0x14bf1ad)?, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+    } else { fail ee4 }
 }
 
 @inline(always) pub fn InetAddress.getByName(host: Str, vm: VM, mut th: Th) -> InetAddress needs { Os } fails { Ex } {
@@ -260,32 +296,37 @@ pub fn InetAddress.getLocalHost(vm: VM, mut th: Th) -> InetAddress needs { Os } 
 /// All addresses of a name, IPv4 first.
 @overflow(wrap)
 pub fn InetAddress.getAllByName(host: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let host: Str = host.keep(sf, vm)
-    if (host.r == 0) || Str.isEmpty(host.nn(0x9d89ccb)?, vm)? {
-        return leave(Arr.from([InetAddress.getLoopbackAddress(vm, mut th)?.keep(sf + 1, vm).r], C_InetAddress, vm, mut th)?, sf, mut th)
+    let host: Str = host
+    if (host.r == 0) || Str.isEmpty(host, vm)? {
+        let sf = th.enter(2, 2, vm)?
+        return leave(Arr.from([InetAddress.getLoopbackAddress(vm, mut th)?.keep(sf, 1, vm).r], C_InetAddress, vm, mut th)?, sf, mut th)
     }
-    if Str.startsWith_Str(host.nn(0xae0329b)?, S__3db8, vm)? && Str.endsWith(host.nn(0xd7f0503)?, S__7a27, vm)? {
-        host = ({ let t1: Str = host; let t2: i32 = Str.length(host.nn(0x2af898f)?, vm)? - 1; Str.substring_int_int(t1.nn(0x0c0c893)?, 1, t2, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(4, 5, vm)?
+    if Str.startsWith_Str(host, S__3db8, vm)? && Str.endsWith(host, S__7a27, vm)? {
+        host = Str.substring_int_int(host, 1, Str.length(host, vm)? - 1, vm, mut th)?.keep(sf, 0, vm)
     }
-    let out: ByteArr = ByteArr.new(1088, vm, mut th)?.keep(sf + 1, vm)
-    let n: i32 = Sys.lookup(Host.zero(Host.bytes(host, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), out, vm, mut th)?
+    let out: ByteArr = ByteArr.new(1088, vm, mut th)?.keep(sf, 1, vm)
+    let n: i32 = Sys.lookup(Host.zero(Host.bytes(host, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), out, vm, mut th)?
     if n <= 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(cat3(host, S__008f, Sys.unknown(n, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        InetAddress.getAllByName_x1(host, n, vm, mut th)?
+        return leave(Arr.null, sf, mut th)
     }
     let literal: bool = (Str.indexOf_int(host.nn(0xc7ee578)?, 58, vm, mut th)? >= 0) || Str.matches(host.nn(0xee63a12)?, S_0_9__0ec6, vm, mut th)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 2, vm)
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 2, vm)
     {
-        let arr_: IntArr = IntArr.from([4, 16], vm, mut th)?.keep(sf + 3, vm)
+        let arr_: IntArr = IntArr.from([4, 16], vm, mut th)?.keep(sf, 3, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
+        th.more(sf, 4, 5, vm)
         while i_ < len_ {
+            th.poll(vm)
             let size: i32 = arr_.at(i_, 0xc760d67, vm)?
             {
                 let i: i32 = 0
                 while i < n {
+                    th.poll(vm)
                     if out.at(17 * i, 0xfa5f4a0, vm)?.to_i32() == size {
-                        let a: InetAddress = InetAddress.make(if literal { Str.null } else { host }, Arrays.copyOfRange_bytes_int_int(out, (17 * i) + 1, ((17 * i) + 1) + size, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 4, vm)
+                        let a: InetAddress = InetAddress.make(if literal { Str.null } else { host }, Arrays.copyOfRange_bytes_int_int(out, (17 * i) + 1, ((17 * i) + 1) + size, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 4, vm)
                         if (!Collection.contains_v(Collection { r: l.r }.nn(0x89d65a3)?, Object { r: a.r }, vm, mut th)?) {
                             let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: a.r }, vm, mut th)?
                         }
@@ -295,14 +336,23 @@ pub fn InetAddress.getAllByName(host: Str, vm: VM, mut th: Th) -> Arr needs { Os
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 4
     }
-    return leave(Arr.cast(({ let t3: Collection = Collection { r: l.r }; let t4: Arr = Arr.new(0, C_InetAddress, vm, mut th)?.keep(sf + 3, vm); Collection.toArray_Objects_v(t3.nn(0x77d0547)?, t4, vm, mut th)? }).r, C_InetAddress, vm)?, sf, mut th)
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: l.r }; let t2: Arr = Arr.new(0, C_InetAddress, vm, mut th)?.keep(sf, 3, vm); Collection.toArray_Objects_v(t1.nn(0x77d0547)?, t2, vm, mut th)? }).r, C_InetAddress, vm)?, sf, mut th)
+}
+
+// A part of getAllByName that ends with an exception.
+@cold fn InetAddress.getAllByName_x1(host: Str, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, host.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(cat3(host, S__008f, Sys.unknown(n, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn InetAddress.writeObject(this: InetAddress, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?.keep(sf, 0, vm)
     let a: i32 = 0
     if this.bytes_(vm).len(0x874cf96, vm)? == 4 {
         {
@@ -318,15 +368,15 @@ pub fn InetAddress.writeObject(this: InetAddress, s: ObjectOutputStream, vm: VM,
     }
     ObjectOutputStream_PutField.put_Str_int_v(f.nn(0xf8d261c)?, S_address, a, vm, mut th)?
     ObjectOutputStream_PutField.put_Str_int_v(f.nn(0xf8d261c)?, S_family, 2, vm, mut th)?
-    ObjectOutputStream_PutField.put_Str_Object_v(f.nn(0xadaf709)?, S_hostName, Object { r: this.host_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f.nn(0xadaf709)?, S_hostName, Object { r: this.host_(vm).r }.keep(sf, 1, vm), vm, mut th)?
     ObjectOutputStream.writeFields_v(s.nn(0x42dda6b)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn InetAddress.readObject(this: InetAddress, s: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, 0, vm)
     let a: i32 = ObjectInputStream_GetField.get_Str_int_v(f.nn(0x66a47ef)?, S_address, 0, vm, mut th)?
     this.host_set(Str.cast(ObjectInputStream_GetField.get_Str_Object_v(f.nn(0xa3dfbf8)?, S_hostName, Object.null, vm, mut th)?.r, vm)?, vm)
     this.bytes_set(ByteArr.from([(a >> 24).to_i8(), (a >> 16).to_i8(), (a >> 8).to_i8(), a.to_i8()], vm, mut th)?, vm)
@@ -335,6 +385,6 @@ pub fn InetAddress.readObject(this: InetAddress, s: ObjectInputStream, vm: VM, m
 
 /// An address is an object of one of the two classes below.
 pub fn InetAddress.readResolve(this: InetAddress, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if (Object.getClass(Object { r: this.r }, vm, mut th)?.r == classOf(C_InetAddress).r) { Object { r: Inet4Address.new(this.host_(vm).keep(sf + 1, vm), this.bytes_(vm).keep(sf, vm), vm, mut th)?.r } } else { Object { r: this.r } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if (Object.getClass(Object { r: this.r }, vm, mut th)?.r == classOf(C_InetAddress).r) { Object { r: Inet4Address.new(this.host_(vm).keep(sf, 1, vm), this.bytes_(vm).keep(sf, 0, vm), vm, mut th)?.r } } else { Object { r: this.r } }, sf, mut th)
 }

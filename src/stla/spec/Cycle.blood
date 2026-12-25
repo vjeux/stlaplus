@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Cycle { pub r: u32 }
 pub const Cycle.null: Cycle = Cycle { r: 0 }
 @inline(always) pub fn Cycle.nn(this: Cycle, site: u64) -> Cycle fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Cycle.keep(this: Cycle, at: u32, vm: VM) -> Cycle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Cycle.keep(this: Cycle, sf: u32, k: u64, vm: VM) -> Cycle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Cycle.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Cycle }
 @inline(always) pub fn Cycle.cast(o: u32, vm: VM) -> Cycle fails { Ex } { if o != 0 && !Cycle.is(o, vm) { fail badCast(o, C_Cycle, vm) }; Cycle { r: o } }
 @inline(always) pub fn Cycle.live_(this: Cycle, vm: VM) -> Live { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Live { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -59,8 +59,8 @@ pub fn Cycle.init(this: Cycle, l: Live, s: Live_Side, vm: VM, mut th: Th) needs 
     return ()
 }
 pub fn Cycle.new(a0: Live, a1: Live_Side, vm: VM, mut th: Th) -> Cycle needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Cycle { r: alloc(C_Cycle, 14, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Cycle { r: alloc(C_Cycle, 14, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -69,23 +69,25 @@ pub fn Cycle.new(a0: Live, a1: Live_Side, vm: VM, mut th: Th) -> Cycle needs { O
 /// Whether there is one in the graph of the states that are done.
 @overflow(wrap)
 pub fn Cycle.bad(this: Cycle, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.s_(vm).nn(0xdc88c23)?.tableau_(vm) && (this.s_(vm).nn(0x6f2c0b3)?.nodes_(vm) == 0) {
-        return leave(false, sf, mut th)
+        return false
     }
     if (this.done_(vm).to_i64() * this.nodes_(vm).to_i64()) > 2147483631i64 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new(vm, mut th)? }).r)
+        Cycle.bad_x1(vm, mut th)?
+        return false
     }
     this.num_set(IntArr.new(this.done_(vm) * this.nodes_(vm), vm, mut th)?, vm)
     {
         let r: i32 = 0
         while (r < this.done_(vm)) && (r < this.live_(vm).nn(0x05c5f34)?.inits_(vm)) {
+            th.poll(vm)
             {
                 let m: i64 = if this.s_(vm).nn(0x6f2c0b3)?.nodes_(vm) == 0 { 1i64 } else { Live.begins(this.live_(vm).nn(0xb21b092)?, this.s_(vm), r, vm)? }
                 while m != 0i64 {
+                    th.poll(vm)
                     let k: i32 = (r * this.nodes_(vm)) + Long.numberOfTrailingZeros(m, Long.on(vm, mut th)?, mut th)?
                     if (this.num_(vm).at(k, 0x127ed8f, vm)? == 0) && Cycle_Search.from_(this.outer_(vm).nn(0x4144ae1)?, k, 0, 0, Live_Group.null, vm, mut th)? {
-                        return leave(true, sf, mut th)
+                        return true
                     }
                     m = m & (m - 1i64)
                 }
@@ -93,7 +95,14 @@ pub fn Cycle.bad(this: Cycle, vm: VM, mut th: Th) -> bool needs { Os } fails { E
             r = r + 1
         }
     }
-    return leave(false, sf, mut th)
+    return false
+}
+
+// A part of bad that ends with an exception.
+@cold fn Cycle.bad_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new(vm, mut th)? }).r)
 }
 
 /// Where the steps of a state end. They begin behind `start`.
@@ -118,24 +127,24 @@ pub fn Cycle.bad(this: Cycle, vm: VM, mut th: Th) -> bool needs { Os } fails { E
 /// Whether a component has a part without the edges that the group does not allow, and that part is a counterexample.
 @overflow(wrap)
 pub fn Cycle.divided(this: Cycle, lo: i32, hi: i32, g: Live_Group, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.part_(vm).len(0x2007859, vm)? < (hi - lo) {
         this.part_set(IntArr.new(Math.min_long_long(2147483631i64, Math.max_long_long(64i64, ((hi - lo).to_i64() * 3i64) / 2i64)).to_i32(), vm, mut th)?, vm)
     } else {
-        Arrays.fill_ints_int_int_int(this.part_(vm).keep(sf, vm), 0, hi - lo, 0, vm, mut th)?
+        Arrays.fill_ints_int_int_int(this.part_(vm), 0, hi - lo, 0, vm, mut th)?
     }
     Cycle_Search.begin(this.inner_(vm).nn(0x030e79b)?, vm)
     this.parts_set(0, vm)
     {
         let i: i32 = lo
         while i < hi {
+            th.poll(vm)
             if ((this.part_(vm).at(i - lo, 0xd24858c, vm)? == 0) && ({ let t1: Cycle_Search = this.inner_(vm); let t2: i32 = this.all__(vm).at(i, 0x25b385a, vm)?; let t3: i32 = lo; let t4: i32 = hi; let t5: Live_Group = g; Cycle_Search.from_(t1.nn(0xef639f0)?, t2, t3, t4, t5, vm, mut th)? })) {
-                return leave(true, sf, mut th)
+                return true
             }
             i = i + 1
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 // Tarjan's search: in the whole graph, or with a group of models among the nodes from `lo` to `hi` of `all`, which are one component, and only along edges that satisfy the <>[] of the group.
@@ -143,7 +152,7 @@ pub fn Cycle.divided(this: Cycle, lo: i32, hi: i32, g: Live_Group, vm: VM, mut t
 @derive(Copy, Eq) pub struct Cycle_Search { pub r: u32 }
 pub const Cycle_Search.null: Cycle_Search = Cycle_Search { r: 0 }
 @inline(always) pub fn Cycle_Search.nn(this: Cycle_Search, site: u64) -> Cycle_Search fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Cycle_Search.keep(this: Cycle_Search, at: u32, vm: VM) -> Cycle_Search { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Cycle_Search.keep(this: Cycle_Search, sf: u32, k: u64, vm: VM) -> Cycle_Search { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Cycle_Search.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Cycle_Search }
 @inline(always) pub fn Cycle_Search.cast(o: u32, vm: VM) -> Cycle_Search fails { Ex } { if o != 0 && !Cycle_Search.is(o, vm) { fail badCast(o, C_Cycle_Search, vm) }; Cycle_Search { r: o } }
 @inline(always) pub fn Cycle_Search.this_0_(this: Cycle_Search, vm: VM) -> Cycle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Cycle { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -181,8 +190,8 @@ pub fn Cycle_Search.init(this: Cycle_Search, this_0: Cycle, vm: VM, mut th: Th) 
     return ()
 }
 pub fn Cycle_Search.new(a0: Cycle, vm: VM, mut th: Th) -> Cycle_Search needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Cycle_Search { r: alloc(C_Cycle_Search, 12, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Cycle_Search { r: alloc(C_Cycle_Search, 12, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -195,11 +204,12 @@ pub fn Cycle_Search.new(a0: Cycle, vm: VM, mut th: Th) -> Cycle_Search needs { O
 
 @overflow(wrap)
 pub fn Cycle_Search.from_(this: Cycle_Search, root: i32, lo: i32, hi: i32, g: Live_Group, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let n: IntArr = (if g.r == 0 { this.this_0_(vm).num_(vm) } else { this.this_0_(vm).part_(vm) }).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let n: IntArr = (if g.r == 0 { this.this_0_(vm).num_(vm) } else { this.this_0_(vm).part_(vm) }).keep(sf, 0, vm)
     this.opened_set({ this.deep_set(0, vm); 0i32 }, vm)
     Cycle_Search.push(this, root, n, if g.r == 0 { root } else { ((-1) - this.this_0_(vm).num_(vm).at(root, 0x95c2f1c, vm)?) - lo }, vm, mut th)?
     while this.deep_(vm) > 0 {
+        th.poll(vm)
         let d: i32 = this.deep_(vm) - 1
         let k: i32 = this.key_(vm).at(d, 0x54ed7a0, vm)?
         let e: i32 = this.edge_(vm).at(d, 0xd4daf95, vm)?
@@ -210,12 +220,13 @@ pub fn Cycle_Search.from_(this: Cycle_Search, root: i32, lo: i32, hi: i32, g: Li
         let m: i64 = this.left_(vm).at(d, 0x687afcd, vm)?
         let after: i64 = Cycle.after(this.this_0_(vm), k, vm)?
         loop {
+            th.poll(vm)
             if m == 0i64 {
                 if (({ let t1: i32 = e + 1; e = t1; t1 }) > stop) {
                     break
                 }
                 let to: i32 = Ints.get(this.this_0_(vm).succ_(vm).nn(0x79b11d9)?, e, vm)?
-                if (to < this.this_0_(vm).done_(vm)) && ((g.r == 0) || Live_Group.allows(g.nn(0x028b246)?, this.this_0_(vm).live_(vm), e, vm, mut th)?) {
+                if (to < this.this_0_(vm).done_(vm)) && ((g.r == 0) || Live_Group.allows(g, this.this_0_(vm).live_(vm), e, vm, mut th)?) {
                     m = Cycle.ways(this.this_0_(vm), to, after, vm)?
                 }
                 continue
@@ -259,15 +270,18 @@ pub fn Cycle_Search.from_(this: Cycle_Search, root: i32, lo: i32, hi: i32, g: Li
 
 @overflow(wrap)
 pub fn Cycle_Search.push(this: Cycle_Search, k: i32, n: IntArr, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.deep_(vm) == this.key_(vm).len(0xba8849e, vm)? {
-        this.key_set(Arrays.copyOf_ints_int(this.key_(vm).keep(sf, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
-        this.edge_set(Arrays.copyOf_ints_int(this.edge_(vm).keep(sf, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
-        this.low_set(Arrays.copyOf_ints_int(this.low_(vm).keep(sf, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
-        this.left_set(Arrays.copyOf_longs_int(this.left_(vm).keep(sf, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.key_set(Arrays.copyOf_ints_int(this.key_(vm).keep(sf, 0, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
+        this.edge_set(Arrays.copyOf_ints_int(this.edge_(vm).keep(sf, 0, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
+        this.low_set(Arrays.copyOf_ints_int(this.low_(vm).keep(sf, 0, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
+        this.left_set(Arrays.copyOf_longs_int(this.left_(vm).keep(sf, 0, vm), this.deep_(vm) * 2, vm, mut th)?, vm)
+        th.sp = sf
     }
     if this.opened_(vm) == this.open_(vm).len(0x5b32e45, vm)? {
-        this.open_set(Arrays.copyOf_ints_int(this.open_(vm).keep(sf, vm), this.opened_(vm) * 2, vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.open_set(Arrays.copyOf_ints_int(this.open_(vm).keep(sf, 0, vm), this.opened_(vm) * 2, vm, mut th)?, vm)
+        th.sp = sf
     }
     n.set(at, { let t1: i32 = this.count_(vm) + 1; this.count_set(t1, vm); t1 }, 0x8d2215f, vm)?
     this.open_(vm).set({ let t2: i32 = this.opened_(vm); this.opened_set(t2 + 1, vm); t2 }, k, 0x1292cb0, vm)?
@@ -275,12 +289,11 @@ pub fn Cycle_Search.push(this: Cycle_Search, k: i32, n: IntArr, at: i32, vm: VM,
     this.edge_(vm).set(this.deep_(vm), { let t3: Ints = this.this_0_(vm).start_(vm); let t4: i32 = idiv(k, this.this_0_(vm).nodes_(vm))?; Ints.get(t3.nn(0x6e30ba6)?, t4, vm)? }, 0xd9fa0ce, vm)?
     this.low_(vm).set(this.deep_(vm), this.count_(vm), 0x46325bb, vm)?
     this.left_(vm).set({ let t5: i32 = this.deep_(vm); this.deep_set(t5 + 1, vm); t5 }, 0i64, 0x073e5b4, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Cycle_Search.component(this: Cycle_Search, k: i32, lo: i32, hi: i32, g: Live_Group, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let a: i32 = this.opened_(vm) - 1
     while this.open_(vm).at(a, 0x0d73b77, vm)? != k {
         a = a - 1
@@ -296,11 +309,14 @@ pub fn Cycle_Search.component(this: Cycle_Search, k: i32, lo: i32, hi: i32, g: L
                 i = i + 1
             }
         }
-        return leave(Cycle_Search.gather(this, this.open_(vm).keep(sf, vm), a, z, lo, hi, mark, g, vm, mut th)? && Live_Group.may(g.nn(0x5153077)?, this.state_(vm), this.step_(vm), vm)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Cycle_Search.gather(this, this.open_(vm).keep(sf, 0, vm), a, z, lo, hi, mark, g, vm, mut th)? && Live_Group.may(g, this.state_(vm), this.step_(vm), vm)?, sf, mut th)
     }
     let from_: i32 = this.this_0_(vm).end_(vm)
     if ((this.this_0_(vm).end_(vm) + z) - a) > this.this_0_(vm).all__(vm).len(0x09b43fd, vm)? {
-        this.this_0_(vm).all__set(Arrays.copyOf_ints_int(this.this_0_(vm).all__(vm).keep(sf, vm), Math.min_long_long(2147483631i64, Math.max_long_long(this.this_0_(vm).all__(vm).len(0x09b43fd, vm)?.to_i64() * 2i64, ((this.this_0_(vm).end_(vm) + z) - a).to_i64())).to_i32(), vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.this_0_(vm).all__set(Arrays.copyOf_ints_int(this.this_0_(vm).all__(vm).keep(sf, 0, vm), Math.min_long_long(2147483631i64, Math.max_long_long(this.this_0_(vm).all__(vm).len(0x09b43fd, vm)?.to_i64() * 2i64, ((this.this_0_(vm).end_(vm) + z) - a).to_i64())).to_i32(), vm, mut th)?, vm)
+        th.sp = sf
     }
     {
         let i: i32 = a
@@ -310,27 +326,30 @@ pub fn Cycle_Search.component(this: Cycle_Search, k: i32, lo: i32, hi: i32, g: L
             i = i + 1
         }
     }
-    if !Cycle_Search.gather(this, this.this_0_(vm).all__(vm).keep(sf, vm), from_, this.this_0_(vm).end_(vm), from_, this.this_0_(vm).end_(vm), 0, Live_Group.null, vm, mut th)? {
+    let sf = th.enter(1, 2, vm)?
+    if !Cycle_Search.gather(this, this.this_0_(vm).all__(vm).keep(sf, 0, vm), from_, this.this_0_(vm).end_(vm), from_, this.this_0_(vm).end_(vm), 0, Live_Group.null, vm, mut th)? {
         return leave(false, sf, mut th)
     }
     {
-        let arr_: Arr = this.this_0_(vm).s_(vm).nn(0x85eb5f7)?.groups_(vm).keep(sf, vm)
+        let arr_: Arr = this.this_0_(vm).s_(vm).nn(0x85eb5f7)?.groups_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0xdd3717a, vm)?
         let i_: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i_ < len_ {
+            th.poll(vm)
             let x: Live_Group = Live_Group { r: arr_.at(i_, 0xf4d4894, vm)? }
-            if Live_Group.may(x.nn(0x2cb8bbd)?, this.state_(vm), this.step_(vm), vm)? && (x.nn(0xc29b061)?.free_(vm) || Cycle.divided(this.this_0_(vm), from_, this.this_0_(vm).end_(vm), x.keep(sf + 1, vm), vm, mut th)?) {
+            if Live_Group.may(x.nn(0x2cb8bbd)?, this.state_(vm), this.step_(vm), vm)? && (x.nn(0xc29b061)?.free_(vm) || Cycle.divided(this.this_0_(vm), from_, this.this_0_(vm).end_(vm), x.keep(sf, 1, vm), vm, mut th)?) {
                 return leave(true, sf, mut th)
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(false, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo: i32, hi: i32, mark: i32, g: Live_Group, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.this_0_(vm).s_(vm).nn(0x19276f9)?.promised_(vm) != 0i64 {
         let p: i64 = 0i64
         {
@@ -341,7 +360,7 @@ pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo:
             }
         }
         if p != this.this_0_(vm).s_(vm).nn(0x19276f9)?.promised_(vm) {
-            return leave(false, sf, mut th)
+            return false
         }
     }
     Arrays.fill_longs_long(this.state_(vm), 0i64, vm)?
@@ -349,12 +368,15 @@ pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo:
     let loop_: bool = (z - a) > 1
     {
         let i: i32 = a
+        let sf = th.enter(1, 1, vm)?
         while i < z {
+            th.poll(vm)
             let row: i32 = idiv(list.at(i, 0x62c8e68, vm)?, this.this_0_(vm).nodes_(vm))?
             let after: i64 = Cycle.after(this.this_0_(vm), list.at(i, 0x62c8e68, vm)?, vm)?
             {
                 let w: i32 = 0
                 while w < this.state_(vm).len(0x10f093d, vm)? {
+                    th.poll(vm)
                     let t1: LongArr = this.state_(vm); t1.set(w, t1.at(w, 0x91673fe, vm)? | Live.state(this.this_0_(vm).live_(vm).nn(0x471c1e3)?, row, w, vm, mut th)?, 0xcb0faf7, vm)?
                     w = w + 1
                 }
@@ -363,15 +385,17 @@ pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo:
                 let e: i32 = Ints.get(this.this_0_(vm).start_(vm).nn(0x6e30ba6)?, row, vm)? + 1
                 let stop: i32 = Cycle.last(this.this_0_(vm), row, vm)?
                 while e <= stop {
+                    th.poll(vm)
                     let to: i32 = Ints.get(this.this_0_(vm).succ_(vm).nn(0x79b11d9)?, e, vm)?
-                    if (to >= this.this_0_(vm).done_(vm)) || ((g.r != 0) && !Live_Group.allows(g.nn(0x028b246)?, this.this_0_(vm).live_(vm), e, vm, mut th)?) {
+                    if (to >= this.this_0_(vm).done_(vm)) || ((g.r != 0) && !Live_Group.allows(g, this.this_0_(vm).live_(vm), e, vm, mut th)?) {
                         e = e + 1
                         continue
                     }
                     {
                         let m: i64 = Cycle.ways(this.this_0_(vm), to, after, vm)?
                         while m != 0i64 {
-                            let x: i32 = (-1) - this.this_0_(vm).num_(vm).keep(sf, vm).at((to * this.this_0_(vm).nodes_(vm)) + Long.numberOfTrailingZeros(m, Long.on(vm, mut th)?, mut th)?, 0x95c2f1c, vm)?
+                            th.poll(vm)
+                            let x: i32 = (-1) - this.this_0_(vm).num_(vm).keep(sf, 0, vm).at((to * this.this_0_(vm).nodes_(vm)) + Long.numberOfTrailingZeros(m, Long.on(vm, mut th)?, mut th)?, 0x95c2f1c, vm)?
                             if ((x < lo) || (x >= hi)) || ((g.r != 0) && (this.this_0_(vm).part_(vm).at(x - lo, 0xb7875a3, vm)? != mark)) {
                                 m = m & (m - 1i64)
                                 continue
@@ -380,6 +404,7 @@ pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo:
                             {
                                 let w: i32 = 0
                                 while w < this.step_(vm).len(0xa82176b, vm)? {
+                                    th.poll(vm)
                                     let t2: LongArr = this.step_(vm); t2.set(w, t2.at(w, 0x516f9d4, vm)? | Live.step(this.this_0_(vm).live_(vm).nn(0x89c25d6)?, e, w, vm, mut th)?, 0xf032fbb, vm)?
                                     w = w + 1
                                 }
@@ -392,6 +417,7 @@ pub fn Cycle_Search.gather(this: Cycle_Search, list: IntArr, a: i32, z: i32, lo:
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(loop_, sf, mut th)
+    return loop_
 }

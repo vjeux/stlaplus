@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ArrayDeque { pub r: u32 }
 pub const ArrayDeque.null: ArrayDeque = ArrayDeque { r: 0 }
 @inline(always) pub fn ArrayDeque.nn(this: ArrayDeque, site: u64) -> ArrayDeque fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ArrayDeque.keep(this: ArrayDeque, at: u32, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ArrayDeque.keep(this: ArrayDeque, sf: u32, k: u64, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ArrayDeque.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ArrayDeque || (k >= CLASS_COUNT && vm.isUser(k, C_ArrayDeque)) }
 @inline(always) pub fn ArrayDeque.cast(o: u32, vm: VM) -> ArrayDeque fails { Ex } { if o != 0 && !ArrayDeque.is(o, vm) { fail badCast(o, C_ArrayDeque, vm) }; ArrayDeque { r: o } }
 @inline(always) pub fn ArrayDeque.a_(this: ArrayDeque, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -21,8 +21,8 @@ pub const ArrayDeque.null: ArrayDeque = ArrayDeque { r: 0 }
     return ()
 }
 pub fn ArrayDeque.new(vm: VM, mut th: Th) -> ArrayDeque needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -34,8 +34,8 @@ pub fn ArrayDeque.new(vm: VM, mut th: Th) -> ArrayDeque needs { Os } fails { Ex 
     return ()
 }
 pub fn ArrayDeque.new_int(a0: i32, vm: VM, mut th: Th) -> ArrayDeque needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -47,8 +47,8 @@ pub fn ArrayDeque.new_int(a0: i32, vm: VM, mut th: Th) -> ArrayDeque needs { Os 
     return ()
 }
 pub fn ArrayDeque.new_Collection(a0: Collection, vm: VM, mut th: Th) -> ArrayDeque needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ArrayDeque { r: alloc(C_ArrayDeque, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Collection(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -91,23 +91,21 @@ pub fn ArrayDeque.room(this: ArrayDeque, vm: VM, mut th: Th) needs { Os } fails 
 
 @overflow(wrap)
 pub fn ArrayDeque.addFirst(this: ArrayDeque, e: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object(e, vm, mut th)?
     ArrayDeque.room(this, vm, mut th)?
     this.head_set(if this.head_(vm) == 0 { this.a_(vm).len(0x32bde28, vm)? - 1 } else { this.head_(vm) - 1 }, vm)
     this.a_(vm).set(this.head_(vm), e.r, C_Object, 0x1ad9edb, vm)?
     this.n_set(this.n_(vm) + 1, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ArrayDeque.addLast(this: ArrayDeque, e: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object(e, vm, mut th)?
     ArrayDeque.room(this, vm, mut th)?
     this.a_(vm).set(ArrayDeque.slot(this, this.n_(vm), vm)?, e.r, C_Object, 0x1ad9edb, vm)?
     this.n_set(this.n_(vm) + 1, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn ArrayDeque.offerFirst(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -144,21 +142,35 @@ pub fn ArrayDeque.pollLast(this: ArrayDeque, vm: VM) -> Object fails { Ex } {
 }
 
 pub fn ArrayDeque.removeFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.pollFirst_v(this, vm, mut th)?.keep(sf, vm)
+    let e: Object = ArrayDeque.pollFirst_v(this, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque.removeFirst_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of removeFirst that ends with an exception.
+@cold fn ArrayDeque.removeFirst_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 pub fn ArrayDeque.removeLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.pollLast_v(this, vm, mut th)?.keep(sf, vm)
+    let e: Object = ArrayDeque.pollLast_v(this, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque.removeLast_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of removeLast that ends with an exception.
+@cold fn ArrayDeque.removeLast_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ArrayDeque.peekFirst(this: ArrayDeque, vm: VM) -> Object fails { Ex } {
@@ -170,21 +182,35 @@ pub fn ArrayDeque.removeLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object nee
 }
 
 pub fn ArrayDeque.getFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.peekFirst_v(this, vm, mut th)?.keep(sf, vm)
+    let e: Object = ArrayDeque.peekFirst_v(this, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque.getFirst_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of getFirst that ends with an exception.
+@cold fn ArrayDeque.getFirst_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 pub fn ArrayDeque.getLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.peekLast_v(this, vm, mut th)?.keep(sf, vm)
+    let e: Object = ArrayDeque.peekLast_v(this, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque.getLast_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of getLast that ends with an exception.
+@cold fn ArrayDeque.getLast_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ArrayDeque.add(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -236,34 +262,38 @@ pub fn ArrayDeque.drop(this: ArrayDeque, i: i32, vm: VM) fails { Ex } {
 
 @overflow(wrap)
 pub fn ArrayDeque.removeFirstOccurrence(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.n_(vm) {
-            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
+            th.poll(vm)
+            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, 0, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
                 ArrayDeque.drop(this, i, vm)?
                 return leave(true, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
 pub fn ArrayDeque.removeLastOccurrence(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = this.n_(vm) - 1
+        let sf = th.enter(1, 1, vm)?
         while i >= 0 {
-            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
+            th.poll(vm)
+            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, 0, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
                 ArrayDeque.drop(this, i, vm)?
                 return leave(true, sf, mut th)
             }
             i = i - 1
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @inline(always) pub fn ArrayDeque.remove_Object(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -272,17 +302,19 @@ pub fn ArrayDeque.removeLastOccurrence(this: ArrayDeque, o: Object, vm: VM, mut 
 
 @overflow(wrap)
 pub fn ArrayDeque.contains(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.n_(vm) {
-            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
+            th.poll(vm)
+            if (Object.equals_v(Object { r: this.a_(vm).at(ArrayDeque.slot(this, i, vm)?, 0x15bada2, vm)? }.keep(sf, 0, vm).nn(0x29bcf3b)?, o, vm, mut th)?) {
                 return leave(true, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 pub fn ArrayDeque.clear(this: ArrayDeque, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -294,21 +326,30 @@ pub fn ArrayDeque.clear(this: ArrayDeque, vm: VM, mut th: Th) needs { Os } fails
 }
 
 pub fn ArrayDeque.clone_(this: ArrayDeque, vm: VM, mut th: Th) -> ArrayDeque needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        let d: ArrayDeque = ArrayDeque.cast(Object.clone_(Object { r: AbstractCollection { r: this.r }.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
-        let t1: ArrayDeque = d; let t2: Arr = Arr.cast(Object { r: this.a_(vm).nn(0x519b401)?.keep(sf + 1, vm).clone_(vm, mut th)?.r }.r, C_Object, vm)?; t1.nn(0x383867c)?.a_set(t2, vm)
+        let sf = th.enter(2, 2, vm)?
+        let d: ArrayDeque = ArrayDeque.cast(Object.clone_(Object { r: AbstractCollection { r: this.r }.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+        let t1: ArrayDeque = d; let t2: Arr = Arr.cast(Object { r: this.a_(vm).nn(0x519b401)?.keep(sf, 1, vm).clone_(vm, mut th)?.r }.r, C_Object, vm)?; t1.nn(0x383867c)?.a_set(t2, vm)
         return leave(d, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CloneNotSupportedException.is(xx2.r, vm) {
-            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ArrayDeque.clone__x1(ee1, vm, mut th)?
+        return ArrayDeque.null
     } }
     return ArrayDeque.null
+}
+
+// A part of clone_ that ends with an exception.
+@cold fn ArrayDeque.clone__x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if CloneNotSupportedException.is(xx1.r, vm) {
+        let e: CloneNotSupportedException = CloneNotSupportedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn ArrayDeque.iterator(this: ArrayDeque, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
@@ -320,27 +361,30 @@ pub fn ArrayDeque.clone_(this: ArrayDeque, vm: VM, mut th: Th) -> ArrayDeque nee
 }
 
 pub fn ArrayDeque.writeObject(this: ArrayDeque, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     ObjectOutputStream.defaultWriteObject_v(s.nn(0xe37201e)?, vm, mut th)?
     ObjectOutputStream.writeInt_v(s.nn(0x9f68dbe)?, this.n_(vm), vm, mut th)?
     {
-        let i_: Iterator = ArrayDeque.iterator_v(this, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = ArrayDeque.iterator_v(this, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let e: Object = Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?
-            ObjectOutputStream.writeObject(s.nn(0xe786e40)?, e.keep(sf + 1, vm), vm, mut th)?
+            ObjectOutputStream.writeObject(s.nn(0xe786e40)?, e.keep(sf, 1, vm), vm, mut th)?
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ArrayDeque.readObject(this: ArrayDeque, s: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     ObjectInputStream.defaultReadObject_v(s.nn(0x4bf97b8)?, vm, mut th)?
     let k: i32 = ObjectInputStream.readInt_v(s.nn(0x0e3f3db)?, vm, mut th)?
     this.a_set(Arr.new(Math.max_int_int(k, 1), C_Object, vm, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
     while k > 0 {
-        let _ = ArrayDeque.add_v(this, ObjectInputStream.readObject(s.nn(0x50c29ec)?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+        th.poll(vm)
+        let _ = ArrayDeque.add_v(this, ObjectInputStream.readObject(s.nn(0x50c29ec)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
         k = k - 1
     }
     th.sp = sf; return ()
@@ -354,7 +398,7 @@ pub fn ArrayDeque.readObject(this: ArrayDeque, s: ObjectInputStream, vm: VM, mut
 @derive(Copy, Eq) pub struct ArrayDeque_1 { pub r: u32 }
 pub const ArrayDeque_1.null: ArrayDeque_1 = ArrayDeque_1 { r: 0 }
 @inline(always) pub fn ArrayDeque_1.nn(this: ArrayDeque_1, site: u64) -> ArrayDeque_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ArrayDeque_1.keep(this: ArrayDeque_1, at: u32, vm: VM) -> ArrayDeque_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ArrayDeque_1.keep(this: ArrayDeque_1, sf: u32, k: u64, vm: VM) -> ArrayDeque_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ArrayDeque_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ArrayDeque_1 }
 @inline(always) pub fn ArrayDeque_1.cast(o: u32, vm: VM) -> ArrayDeque_1 fails { Ex } { if o != 0 && !ArrayDeque_1.is(o, vm) { fail badCast(o, C_ArrayDeque_1, vm) }; ArrayDeque_1 { r: o } }
 @inline(always) pub fn ArrayDeque_1.this_0_(this: ArrayDeque_1, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ArrayDeque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -379,11 +423,18 @@ pub fn ArrayDeque_1.new(a0: ArrayDeque, vm: VM, mut th: Th) -> ArrayDeque_1 need
 
 @overflow(wrap)
 pub fn ArrayDeque_1.next(this: ArrayDeque_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.i_(vm) >= this.this_0_(vm).n_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque_1.next_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(ArrayDeque.at(this.this_0_(vm), { let t1: i32 = this.i_(vm); this.i_set(t1 + 1, vm); t1 }, vm)?, sf, mut th)
+    return ArrayDeque.at(this.this_0_(vm), { let t1: i32 = this.i_(vm); this.i_set(t1 + 1, vm); t1 }, vm)?
+}
+
+// A part of next that ends with an exception.
+@cold fn ArrayDeque_1.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn ArrayDeque_1.remove(this: ArrayDeque_1, vm: VM) fails { Ex } {
@@ -395,7 +446,7 @@ pub fn ArrayDeque_1.next(this: ArrayDeque_1, vm: VM, mut th: Th) -> Object needs
 @derive(Copy, Eq) pub struct ArrayDeque_2 { pub r: u32 }
 pub const ArrayDeque_2.null: ArrayDeque_2 = ArrayDeque_2 { r: 0 }
 @inline(always) pub fn ArrayDeque_2.nn(this: ArrayDeque_2, site: u64) -> ArrayDeque_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ArrayDeque_2.keep(this: ArrayDeque_2, at: u32, vm: VM) -> ArrayDeque_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ArrayDeque_2.keep(this: ArrayDeque_2, sf: u32, k: u64, vm: VM) -> ArrayDeque_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ArrayDeque_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ArrayDeque_2 }
 @inline(always) pub fn ArrayDeque_2.cast(o: u32, vm: VM) -> ArrayDeque_2 fails { Ex } { if o != 0 && !ArrayDeque_2.is(o, vm) { fail badCast(o, C_ArrayDeque_2, vm) }; ArrayDeque_2 { r: o } }
 @inline(always) pub fn ArrayDeque_2.this_0_(this: ArrayDeque_2, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ArrayDeque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -419,11 +470,20 @@ pub fn ArrayDeque_2.new(a0: ArrayDeque, vm: VM, mut th: Th) -> ArrayDeque_2 need
     return this.i_(vm) >= 0
 }
 
-@inline(always) @overflow(wrap) pub fn ArrayDeque_2.next(this: ArrayDeque_2, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+@overflow(wrap)
+pub fn ArrayDeque_2.next(this: ArrayDeque_2, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if this.i_(vm) < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        ArrayDeque_2.next_x1(vm, mut th)?
+        return Object.null
     }
     return ArrayDeque.at(this.this_0_(vm), { let t1: i32 = this.i_(vm); this.i_set(t1 - 1, vm); t1 }, vm)?
+}
+
+// A part of next that ends with an exception.
+@cold fn ArrayDeque_2.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn ArrayDeque_2.remove(this: ArrayDeque_2, vm: VM) fails { Ex } {

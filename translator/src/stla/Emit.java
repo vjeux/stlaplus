@@ -17,20 +17,93 @@ abstract class Emit {
   final Front f;
   final boolean frame; // the method can reach the collector, so references go to the shadow stack
   int fx;
-  int slots, maxSlots, temps;
-  boolean needsBase; // uses `sf`
+  int slots, temps;
   final Set<Meth> callees = new HashSet<>();
   final Map<Symbol, String> names = new HashMap<>();
   final Map<Symbol, Integer> slotOf = new HashMap<>();
-  final Set<Symbol> assigned = new HashSet<>();
-  final Set<Symbol> nonNull = new HashSet<>();
+  Set<Symbol> assigned = new HashSet<>();
   final Set<Symbol> params = new HashSet<>();
+  /** What a part of a method gets from the rest and keeps itself. */
+  final Set<Symbol> taken = new HashSet<>();
   /** Counts places where the collector can run and places that can throw, in evaluation order. */
   int gcSeq, thrSeq, spinSeq;
-  final Map<Symbol, Integer> defSeq = new HashMap<>();
-  final Set<Symbol> loopReads = new HashSet<>();
+  /** Counts calls that let the collector run only before they end with an exception. */
+  int lastSeq;
   boolean arith;
-  final Nulls nulls;
+  Nulls nulls;
+
+  // ---------------------------------------------------------------- what is known where the code is just now
+
+  /** Locals with references that exist here. */
+  final Set<Symbol> alive = new LinkedHashSet<>();
+  /** Those of them whose value can be from before a collection, on one of the ways that lead here. What `loose` gives for a local stands for: its
+   *  value need not stay as long as the arguments of the method, on one of these ways. */
+  Set<Object> old = new HashSet<>();
+  /** All that ever became loose, and all that got another value. */
+  final List<Object> losses = new ArrayList<>();
+  final List<Symbol> changes = new ArrayList<>();
+  Object loose(Symbol s) { return m.loosened.computeIfAbsent(s, k -> new Object[] {k}); }
+  void aged() { old.addAll(alive); }
+  /** A local gets a value. */
+  void given(Symbol s, X v) {
+    alive.add(s);
+    old.remove(s);
+    if (v.fixed) old.remove(loose(s)); else { old.add(loose(s)); losses.add(loose(s)); }
+  }
+  /** What the code between knew of locals that changed there does not count any more. */
+  void restore(Facts before, int changed) { facts = before; forget(changes.subList(changed, changes.size())); }
+  void forget(Collection<Symbol> l) {
+    if (l.stream().noneMatch(s -> facts.some.contains(s))) return;
+    Map<Symbol, Set<Cls>> of = new HashMap<>(facts.of);
+    Set<Symbol> some = new HashSet<>(facts.some);
+    of.keySet().removeAll(l); some.removeAll(l);
+    facts = new Facts(of, some);
+  }
+  /** Locals that some code gives another value. */
+  Set<Symbol> changedIn(JCTree... in) {
+    Set<Symbol> r = new HashSet<>();
+    TreeScanner s = new TreeScanner() {
+      void set(JCExpression e) { Symbol x = TreeInfo.symbol(TreeInfo.skipParens(e)); if (x != null && !(TreeInfo.skipParens(e) instanceof JCArrayAccess) && x.owner.kind == Kinds.Kind.MTH) r.add(x); }
+      @Override public void visitAssign(JCAssign t) { set(t.lhs); super.visitAssign(t); }
+      @Override public void visitAssignop(JCAssignOp t) { set(t.lhs); super.visitAssignop(t); }
+      @Override public void visitUnary(JCUnary t) { if (t.getTag().isIncOrDecUnaryOp()) set(t.arg); super.visitUnary(t); }
+    };
+    for (JCTree t : in) if (t != null) s.scan(t);
+    return r;
+  }
+  /** Classes that a local is known to be of, because a condition on the way here says so, and those that are not null. */
+  static final class Facts { final Map<Symbol, Set<Cls>> of; final Set<Symbol> some; Facts(Map<Symbol, Set<Cls>> of, Set<Symbol> some) { this.of = of; this.some = some; } }
+  Facts facts = new Facts(Map.of(), Set.of());
+  private Symbol variable(JCExpression e) { e = TreeInfo.skipParens(e); return e instanceof JCIdent && names.containsKey(((JCIdent) e).sym) ? ((JCIdent) e).sym : null; }
+  private static boolean isNull(JCExpression e) { e = TreeInfo.skipParens(e); return e instanceof JCLiteral && ((JCLiteral) e).typetag == TypeTag.BOT; }
+  /** What follows from the value of a condition, once it was evaluated. */
+  void learn(JCExpression e, boolean value) { follow(e, value); Set<Symbol> s = changedIn(e); if (!s.isEmpty()) forget(s); }
+  private void follow(JCExpression e, boolean value) {
+    e = TreeInfo.skipParens(e);
+    if (e instanceof JCUnary && e.hasTag(JCTree.Tag.NOT)) follow(((JCUnary) e).arg, !value);
+    else if (e instanceof JCBinary && e.hasTag(value ? JCTree.Tag.AND : JCTree.Tag.OR)) { follow(((JCBinary) e).lhs, value); follow(((JCBinary) e).rhs, value); }
+    else if (e instanceof JCBinary && e.hasTag(value ? JCTree.Tag.NE : JCTree.Tag.EQ)) {
+      JCBinary b = (JCBinary) e;
+      Symbol s = isNull(b.rhs) ? variable(b.lhs) : isNull(b.lhs) ? variable(b.rhs) : null;
+      if (s != null) facts = new Facts(facts.of, plus(facts.some, s));
+    } else if (e instanceof JCInstanceOf && value) {
+      JCInstanceOf i = (JCInstanceOf) e;
+      Symbol s = variable(i.expr);
+      if (s == null) return;
+      String t = Model.desc(f, i.pattern.type);
+      Map<Symbol, Set<Cls>> of = facts.of;
+      if (t.charAt(0) == 'L') { of = new HashMap<>(of); of.put(s, plus(of.getOrDefault(s, Set.of()), clsOf(t))); }
+      facts = new Facts(of, plus(facts.some, s));
+    }
+  }
+  private static <T> Set<T> plus(Set<T> s, T x) { Set<T> r = new HashSet<>(s); r.add(x); return r; }
+  /** Whether a cast has nothing to look at. */
+  private boolean is(JCExpression e, String t) {
+    Symbol s = variable(e);
+    if (s == null || t.charAt(0) != 'L') return false;
+    for (Cls k : facts.of.getOrDefault(s, Set.of())) if (k.isSubOf(clsOf(t))) return true;
+    return false;
+  }
 
   Emit(Build b, Cls c, Meth m) {
     this.b = b; this.w = b.w; this.c = c; this.m = m; this.f = c.unit.front;
@@ -44,6 +117,7 @@ abstract class Emit {
     boolean atom = true;  // needs no parentheses
     boolean gc;           // the collector can run while it is evaluated
     boolean root;         // the value stays reachable without our help
+    boolean fixed;        // it does so as long as the arguments of the method are reachable
     boolean nn;           // never null
     boolean pure;         // no side effects, cannot fail
     boolean mem;          // the value comes from a field, so it can be another one later
@@ -67,6 +141,7 @@ abstract class Emit {
     /** Whether it does not matter when it is evaluated. */
     boolean always() { return pure && !mem && reads.isEmpty(); }
     X rooted(boolean r) { root = r; return this; }
+    X fixed() { root = fixed = true; return this; }
     X nonNull(boolean n) { nn = n; return this; }
     X collects(boolean g) { gc |= g; return this; }
     String p() { return atom ? s : "(" + s + ")"; }
@@ -127,7 +202,7 @@ abstract class Emit {
     String from = bty(x.ty), t = bty(to);
     X r = new X(from.equals(t) && !x.ty.equals("N") ? x.s : x.s.endsWith(".null") && x.ty.equals("N") ? t + ".null" : t + " { r: " + x.p() + ".r }", to);
     r.atom = from.equals(t) ? x.atom : true;
-    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.mem = x.mem; r.reads = x.reads; r.writes = x.writes; r.isThis = x.isThis;
+    r.gc = x.gc; r.root = x.root; r.fixed = x.fixed; r.nn = x.nn; r.pure = x.pure; r.mem = x.mem; r.reads = x.reads; r.writes = x.writes; r.isThis = x.isThis;
     return r;
   }
 
@@ -155,14 +230,15 @@ abstract class Emit {
 
   // ---------------------------------------------------------------- slots and temporaries
 
-  int slot() { int s = slots++; if (slots > maxSlots) maxSlots = slots; needsBase = true; return s; }
+  int slot() { return slots++; }
   String at(int slot) { return slot == 0 ? "sf" : "sf + " + slot; }
+  static String keep(String x, int slot) { return x + ".keep(sf, " + slot + ", vm)"; }
   String temp() { return "t" + (++temps); }
 
   X keep(X x) {
     if (!frame || !Model.isRef(x.ty) || x.root) return x;
     fx |= Model.VM;
-    X r = new X(x.p() + ".keep(" + at(slot()) + ", vm)", x.ty).with(x);
+    X r = new X(keep(x.p(), slot()), x.ty).with(x);
     r.root = true; r.nn = x.nn; r.pure = x.pure;
     return r;
   }
@@ -184,7 +260,7 @@ abstract class Emit {
       X x = in.get(i);
       boolean overwritten = false;
       for (Symbol s : x.reads) overwritten |= writes.contains(s);
-      if (overwritten) { clash = true; x.root = false; }
+      if (overwritten) { clash = true; x.root = x.fixed; }
       writes.addAll(x.writes);
     }
     boolean later = calleeGc;
@@ -203,7 +279,7 @@ abstract class Emit {
       if (x.always()) continue;
       String t = temp();
       p.append("let ").append(t).append(": ").append(bty(x.ty)).append(" = ").append(x.s).append("; ");
-      X y = new X(t, x.ty); y.root = x.root; y.nn = x.nn; y.pure = true;
+      X y = new X(t, x.ty); y.root = x.root; y.fixed = x.fixed; y.nn = x.nn; y.pure = true;
       q.xs.set(i, y);
     }
     q.pre += p;
@@ -233,7 +309,7 @@ abstract class Emit {
 
   X constant(Object k, String ty) {
     X r;
-    if (k instanceof String) { r = new X(b.litName((String) k), "Ljava.lang.String;"); r.root = r.nn = r.pure = true; r.k = k; return r; }
+    if (k instanceof String) { r = new X(b.litName((String) k), "Ljava.lang.String;").fixed(); r.nn = r.pure = true; r.k = k; return r; }
     r = new X(constText(k, ty), ty);
     r.pure = true;
     r.k = k;
@@ -298,7 +374,7 @@ abstract class Emit {
     if (k != null && !(e instanceof JCIdent) && !(e instanceof JCFieldAccess) && !(e instanceof JCLiteral)) return constant(k, ty(e));
     if (e instanceof JCLiteral) {
       JCLiteral l = (JCLiteral) e;
-      if (l.typetag == TypeTag.BOT) { X r = new X("Object.null", "N"); r.root = r.pure = true; return r; }
+      if (l.typetag == TypeTag.BOT) { X r = new X("Object.null", "N").fixed(); r.pure = true; return r; }
       X r = constant(l.getValue(), ty(e));
       VarSymbol n = c.unit.constants.get(e.pos);
       if (n != null && Model.desc(f, n.type).equals(r.ty) && sameConst(n.getConstValue(), r.k)) {
@@ -329,16 +405,18 @@ abstract class Emit {
     return Build.coerceConst(a, "D") instanceof Boolean ? a.equals(b) : Build.coerceConst(a, "D").equals(b instanceof Boolean ? ((Boolean) b ? 1.0 : 0.0) : Build.coerceConst(b, "D"));
   }
 
-  X thisX() { X r = new X("this", "L" + c.flat + ";"); r.root = r.nn = r.pure = r.isThis = true; return r; }
+  X thisX() { X r = new X("this", "L" + c.flat + ";").fixed(); r.nn = r.pure = r.isThis = true; return r; }
 
-  X local(Symbol s) {
+  X local(Symbol s) { return local(s, true); }
+  X local(Symbol s, boolean read) {
     String n = names.get(s);
     if (n == null) throw bug(null, "local " + s);
     X r = new X(n, Model.desc(f, s.type));
-    boolean arg = params.contains(s) && !assigned.contains(s);
-    r.root = slotOf.containsKey(s) || arg;
-    if (!arg && Model.isRef(r.ty)) { loopReads.add(s); if (gcSeq > defSeq.getOrDefault(s, 0)) m.slotted.add(s); }
-    r.nn = nonNull.contains(s);
+    boolean ref = Model.isRef(r.ty);
+    r.fixed = params.contains(s) && !assigned.contains(s) || taken.contains(s) || ref && !old.contains(loose(s));
+    r.root = slotOf.containsKey(s) || r.fixed;
+    if (read && ref && !r.fixed && old.contains(s)) m.slotted.add(s);
+    r.nn = facts.some.contains(s);
     r.pure = true;
     r.reads = Set.of(s);
     return r;
@@ -381,7 +459,7 @@ abstract class Emit {
   X classLiteral(String ty) {
     boolean arr = ty.charAt(0) == '[';
     X r = new X(arr ? "classOfArray(" + elemCode(ty.substring(1)) + ", vm, mut th)?" : "classOf(" + (ty.length() == 1 ? String.valueOf(PRIMITIVES + "IJBCSZDFV".indexOf(ty.charAt(0))) : "C_" + clsOf(ty).name) + ")", "Ljava.lang.Class;");
-    if (arr) { gcPoint(); r.gc = true; } else r.root = r.pure = true;
+    if (arr) { gcPoint(); r.gc = true; } else r.fixed().pure = true;
     r.nn = true;
     return r;
   }
@@ -420,7 +498,8 @@ abstract class Emit {
   boolean due(Cls o) { Cls s = o.starter; return s != null && !s.eager && !(c.isSubOf(s) && !s.iface) && s != c; }
 
   /** Here the collector can run, and an exception can come out. */
-  void gcPoint() { gcSeq++; thrPoint(); fx |= Model.VM | Model.TH | Model.THR | Model.GC; }
+  void gcPoint() { gcSeq++; aged(); thrPoint(); fx |= Model.VM | Model.TH | Model.THR | Model.GC; }
+  void lastPoint() { lastSeq++; thrPoint(); fx |= Model.VM | Model.TH | Model.THR | Model.LAST; }
   void spin() { spinSeq++; fx |= Model.SPIN; }
   void thrPoint() { thrSeq++; fx |= Model.THR; }
 
@@ -437,14 +516,14 @@ abstract class Emit {
     if (Build.isAssertFlag(v)) { fx |= Model.VM; X r = new X("vm.noAssert", "Z"); r.pure = true; return r; }
     if (v.constant != null) {
       X r = new X(v.cls.name + "." + v.name, v.ty);
-      r.root = r.pure = true; r.nn = v.constant instanceof String;
+      r.fixed().pure = true; r.nn = v.constant instanceof String;
       r.k = v.constant; r.named = true;
       return r;
     }
     X r = new X("", v.ty);
     r.pure = true;
     if (v.vol) spin();
-    r.root = v.fin || v.neverReassigned;
+    r.root = r.fixed = v.fin || v.neverReassigned;
     r.mem = true;
     r.s = v.cls.name + "." + v.name + "(" + init(v.cls, r) + ")";
     return r;
@@ -456,7 +535,7 @@ abstract class Emit {
     if (r.nn) return r;
     thrPoint();
     X y = new X(r.p() + ".nn(" + site + ")?", r.ty).with(r).impure();
-    y.root = r.root; y.nn = true;
+    y.root = r.root; y.fixed = r.fixed; y.nn = true;
     return y;
   }
 
@@ -468,6 +547,7 @@ abstract class Emit {
     X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
     r.pure = o.pure;
     r.root = o.root && (v.fin || v.neverReassigned) && !m.ctor;
+    r.fixed = o.fixed && r.root;
     r.mem = true;
     r.nn = v.jname.startsWith("this$");
     return r;
@@ -489,10 +569,21 @@ abstract class Emit {
 
   X conditional(JCConditional e) {
     String t = ty(e);
-    X c0 = ex(e.cond, "Z"), a = ex(e.truepart, t), z = ex(e.falsepart, t);
+    X c0 = ex(e.cond, "Z");
+    Facts before = facts;
+    int changed = changes.size();
+    Set<Object> o = new HashSet<>(old);
+    learn(e.cond, true);
+    X a = ex(e.truepart, t);
+    Set<Object> o1 = old;
+    old = o; facts = before;
+    learn(e.cond, false);
+    X z = ex(e.falsepart, t);
+    old.addAll(o1); restore(before, changed);
     if (a.k != null && z.k != null) a.s = typed(a);
     X r = new X("if " + (c0.s.indexOf('{') >= 0 ? "(" + c0.s + ")" : c0.s) + " { " + a.s + " } else { " + z.s + " }", t).with(c0, a, z).loose();
     r.root = a.root && z.root;
+    r.fixed = a.fixed && z.fixed;
     r.nn = a.nn && z.nn;
     return r;
   }
@@ -504,11 +595,12 @@ abstract class Emit {
     if (x.ty.equals("N") || x.ty.equals(t)) return as(x, t);
     if (x.ty.charAt(0) == 'L' && t.charAt(0) == 'L' && clsOf(x.ty).isSubOf(clsOf(t))) return as(x, t);
     if (x.ty.charAt(0) == '[' && t.equals("Ljava.lang.Object;")) return as(x, t);
+    if (is(e.expr, t)) { X r = as(x, t); r.nn = true; return r; }
     fx |= Model.VM;
     thrPoint();
     String code = t.charAt(0) == '[' ? bty(t) + ".cast(" + x.p() + ".r, " + (bty(t).equals("Arr") ? elemCode(t.substring(1)) + ", " : "") + "vm)?" : bty(t) + ".cast(" + x.p() + ".r, vm)?";
     X r = new X(code, t).with(x).impure();
-    r.root = x.root; r.nn = x.nn;
+    r.root = x.root; r.fixed = x.fixed; r.nn = x.nn;
     return r;
   }
 
@@ -539,7 +631,13 @@ abstract class Emit {
     String op = OPS.get(e.getTag());
     if (ty(e).equals("Ljava.lang.String;")) return concat(e);
     if (op.equals("&&") || op.equals("||")) {
-      X a = ex(e.lhs, "Z"), z = ex(e.rhs, "Z");
+      X a = ex(e.lhs, "Z");
+      Facts before = facts;
+      int changed = changes.size();
+      Set<Object> o = new HashSet<>(old);
+      learn(e.lhs, op.equals("&&"));
+      X z = ex(e.rhs, "Z");
+      old.addAll(o); restore(before, changed);
       return new X(a.p() + " " + op + " " + z.p(), "Z").with(a, z).loose();
     }
     return operate(op, ex(e.lhs), ex(e.rhs), ty(e), e.rhs.type.constValue());
@@ -685,6 +783,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
   final class Place {
     String pre = "";
     X load;
+    Symbol local;
     Function<X, String> store;
     String ty;
     Set<Symbol> writes = Set.of();
@@ -713,12 +812,13 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
       p.gc = arr.gc || idx.gc;
       p.reads = X.union(arr.reads, idx.reads);
       p.writes = X.union(arr.writes, idx.writes);
+      if (value != null && !Collections.disjoint(arr.reads, value.writes) || !Collections.disjoint(arr.reads, idx.writes)) arr.root = arr.fixed;
       if (idx.gc || valueGc) arr = keep(arr);
       boolean clash = false;
       for (Symbol s : idx.writes) clash |= arr.reads.contains(s);
       if (value != null) for (Symbol s : value.writes) clash |= p.reads.contains(s);
       if (held && !value.always() && (first(arr, value) || first(idx, value))) clash = true;
-      if (clash || twice && !(arr.s.matches("\\w+"))) { X y = new X(holdIn(p, arr), arr.ty); y.root = arr.root; y.pure = true; arr = y; }
+      if (clash || twice && !(arr.s.matches("\\w+"))) { X y = new X(holdIn(p, arr), arr.ty); y.root = arr.root; y.fixed = arr.fixed; y.pure = true; arr = y; }
       if (clash || twice && !(idx.s.matches("\\w+"))) { X y = new X(holdIn(p, idx), "I"); y.pure = true; idx = y; }
       X fa = arr, fi = idx;
       p.ty = arr.ty.substring(1);
@@ -732,13 +832,14 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     }
     Symbol s = TreeInfo.symbol(e);
     if (!isField(s)) {
-      p.load = local(s);
+      p.load = local(s, twice);
+      p.local = s;
       p.ty = p.load.ty;
       p.writes = Set.of(s);
       Integer k = slotOf.get(s);
       String n = names.get(s);
-      p.store = v -> n + " = " + (k == null ? v.s : v.p() + ".keep(" + at(k) + ", vm)");
-      if (k != null) { fx |= Model.VM; needsBase = true; }
+      p.store = v -> n + " = " + (k == null || v.fixed ? v.s : keep(v.p(), k));
+      if (k != null) fx |= Model.VM;
       return p;
     }
     Fld v = fld(s);
@@ -762,11 +863,12 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     p.reads = o.reads;
     p.writes = o.writes;
     o = as(o, "L" + v.cls.flat + ";");
+    if (value != null && !Collections.disjoint(o.reads, value.writes)) o.root = o.fixed;
     if (valueGc) o = keep(o);
     boolean clash = false;
     if (value != null) for (Symbol x : value.writes) clash |= o.reads.contains(x);
     if (held && !value.always() && first(o, value)) clash = true;
-    if (clash || !o.nn && !valuePure || twice && !o.s.matches("\\w+")) { X y = new X(holdIn(p, o), o.ty); y.root = o.root; y.nn = o.nn; y.pure = true; o = y; }
+    if (clash || !o.nn && !valuePure || twice && !o.s.matches("\\w+")) { X y = new X(holdIn(p, o), o.ty); y.root = o.root; y.fixed = o.fixed; y.nn = o.nn; y.pure = true; o = y; }
     X fo = o;
     JCExpression of = e instanceof JCFieldAccess ? ((JCFieldAccess) e).selected : null;
     p.load = fieldGet(fo, s, nulls.read(s, of));
@@ -781,9 +883,13 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
 
   X assign(JCAssign e, boolean value) {
     String t = ty(e.lhs);
+    before(e.lhs);
+    Set<Object> o = new HashSet<>(old);
     X v = ex(e.rhs, t);
+    if (!v.writes.isEmpty()) old.addAll(o);
     Place p = place(e.lhs, false, v, value);
     if (p.starts) v = keep(v); else if (p.gc) behindGc(v);
+    given(p, v);
     X r = new X("", t);
     r.gc = p.gc || v.gc;
     r.reads = X.union(p.reads, v.reads);
@@ -797,12 +903,13 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     boolean local = !isField(symbolOr(e.lhs)) && !(TreeInfo.skipParens(e.lhs) instanceof JCArrayAccess);
     if (local) {
       r.s = "{ " + p.pre + p.store.apply(v) + "; " + p.load.s + " }";
-      r.root = p.load.root;
+      r.reads = X.union(r.reads, p.writes);
+      r.root = slotOf.containsKey(p.local) || v.root; r.fixed = v.fixed;
     } else {
       boolean again = v.always();
       String tmp = again ? v.s : holdIn(p, v);
       r.s = "{ " + p.pre + p.store.apply(new X(tmp, t)) + "; " + (again ? typed(v) : tmp) + " }";
-      r.root = v.root;
+      r.root = v.root; r.fixed = v.fixed;
     }
     r.nn = v.nn;
     r.atom = false;
@@ -818,9 +925,12 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
   X assignOp(JCAssignOp e, boolean value) {
     String op = OPS.get(e.getTag().noAssignOp());
     String t = ty(e.lhs);
+    before(e.lhs);
+    Set<Object> o = new HashSet<>(old);
     X rhs = ex(e.rhs);
     boolean str = t.equals("Ljava.lang.String;");
     if (str) rhs = toStr(rhs);
+    if (!rhs.writes.isEmpty()) old.addAll(o);
     Place p = place(e.lhs, true, rhs, false);
     if (p.gc) behindGc(rhs);
     X now;
@@ -853,7 +963,24 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     return finish(p, now, old, t, one, value);
   }
 
+  /** A local gets another value. */
+  void given(Place p, X v) {
+    if (p.local == null || !Model.isRef(p.ty)) return;
+    given(p.local, v);
+    changes.add(p.local);
+    forget(Set.of(p.local));
+  }
+  /** The code of the right side is made first, but the left side runs first: locals that it changes can have any value. */
+  private void before(JCExpression lhs) {
+    if (TreeInfo.skipParens(lhs) instanceof JCIdent) return;
+    Set<Symbol> s = changedIn(lhs);
+    if (s.isEmpty()) return;
+    changes.addAll(s); forget(s);
+    for (Symbol x : s) if (Model.isRef(Model.desc(f, x.type))) { old.add(x); old.add(loose(x)); losses.add(loose(x)); }
+  }
+
   X finish(Place p, X now, String old, String t, X rhs, boolean value) {
+    given(p, now);
     X r = new X("", t);
     r.gc = p.gc || rhs.gc || now.gc;
     r.reads = X.union(p.reads, X.union(rhs.reads, p.load.reads));
@@ -881,7 +1008,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     }
     X v = ex((JCExpression) e.expr);
     X r = new X("{ " + pre + v.s + " }", v.ty).with(v, all).impure().loose();
-    r.root = v.root;
+    r.root = v.root; r.fixed = v.fixed;
     return r;
   }
 
@@ -998,7 +1125,9 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     Dispatch d = b.dispatch(k);
     if (d == null) return call(k, recv, args, text);
     if (d.targets.size() == 1 && !d.open) return call(d.targets.keySet().iterator().next(), recv, args, text);
-    return callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, text, d.targets.keySet());
+    X r = callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, text, d.targets.keySet());
+    if (d.open || d.outside) r.root = r.fixed = false;
+    return r;
   }
 
   X call(Meth k, X recv, List<X> args, String text) {
@@ -1024,6 +1153,8 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
         boolean pure = true;
         for (X a : args) pure &= a.pure && !a.mem;
         if (!pure && q.pre.isEmpty()) hoist(q);
+        // Now the locals among the arguments are read after that.
+        if (q.pre.isEmpty()) for (X x : args) behindGc(x);
         q.pre += "let _ = " + on + "; ";
       }
     }
@@ -1042,7 +1173,16 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     if ((kfx & Model.THR) != 0) s.append('?');
     X r = new X(s.toString(), k.ret).with(q).impure();
     r.gc |= (kfx & Model.GC) != 0 || start;
-    if ((kfx & Model.GC) != 0) gcPoint();
+    if (Model.isRef(k.ret)) {
+      // What comes back can be reached from the arguments, if that is so for every method that this one can be.
+      boolean tight = true, fix = true, root = true;
+      for (Meth t : to) tight &= !t.loose && !t.nat && !t.absent && (t.decl != null && t.decl.body != null);
+      for (X x : all) fix &= x.fixed || !Model.isRef(x.ty);
+      for (X x : q.xs) root &= x.root || !Model.isRef(x.ty);
+      // While an object is being made, its fields can still get other values.
+      r.fixed = tight && fix && !m.ctor; r.root = tight && root && !m.ctor;
+    }
+    if ((kfx & Model.GC) != 0) gcPoint(); else if ((kfx & Model.LAST) != 0) lastPoint();
     if ((kfx & Model.THR) != 0) thrPoint();
     if ((kfx & Model.SPIN) != 0) spinSeq++;
     return block(q.pre, r);

@@ -9,7 +9,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StringHelper { pub r: u32 }
 pub const StringHelper.null: StringHelper = StringHelper { r: 0 }
 @inline(always) pub fn StringHelper.nn(this: StringHelper, site: u64) -> StringHelper fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StringHelper.keep(this: StringHelper, at: u32, vm: VM) -> StringHelper { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StringHelper.keep(this: StringHelper, sf: u32, k: u64, vm: VM) -> StringHelper { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StringHelper.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StringHelper || (k >= CLASS_COUNT && vm.isUser(k, C_StringHelper)) }
 @inline(always) pub fn StringHelper.cast(o: u32, vm: VM) -> StringHelper fails { Ex } { if o != 0 && !StringHelper.is(o, vm) { fail badCast(o, C_StringHelper, vm) }; StringHelper { r: o } }
 @inline(always) pub fn StringHelper.PLATFORM_NEWLINE_(vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[3056].load(std.sync.Ordering.Relaxed) } }
@@ -48,17 +48,17 @@ pub fn StringHelper.new(vm: VM, mut th: Th) -> StringHelper needs { Os } fails {
 // }
 @overflow(wrap)
 pub fn StringHelper.copyString(str: Str, copies: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let result: Str = S__0000.keep(sf, vm)
-    let powerOf2Copies: Str = str.keep(sf + 1, vm)
+    let result: Str = S__0000
+    let powerOf2Copies: Str = str
     let remaining: i32 = copies
+    let sf = th.open(2, 2, vm)?
     while remaining > 0 {
         if (remaining % 2) != 0 {
-            result = cat2(result, powerOf2Copies, vm, mut th)?.keep(sf, vm)
+            result = cat2(result, powerOf2Copies, vm, mut th)?.keep(sf, 0, vm)
         }
         remaining = remaining / 2
         if remaining != 0 {
-            powerOf2Copies = cat2(powerOf2Copies, powerOf2Copies, vm, mut th)?.keep(sf + 1, vm)
+            powerOf2Copies = cat2(powerOf2Copies, powerOf2Copies, vm, mut th)?.keep(sf, 1, vm)
         }
     }
     return leave(result, sf, mut th)
@@ -66,8 +66,8 @@ pub fn StringHelper.copyString(str: Str, copies: i32, vm: VM, mut th: Th) -> Str
 
 ///  Returns true if the string str contains only whitespace
 pub fn StringHelper.onlySpaces(str: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.equals(Str.trim(str.nn(0xaf12d25)?, vm, mut th)?.keep(sf, vm).nn(0xda4125b)?, Object { r: S__0000.r }, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.equals(Str.trim(str.nn(0xaf12d25)?, vm, mut th)?.keep(sf, 0, vm).nn(0xda4125b)?, Object { r: S__0000.r }, vm, mut th)?, sf, mut th)
 }
 
 /// Returns str with any leading whitespace removed.
@@ -75,6 +75,7 @@ pub fn StringHelper.onlySpaces(str: Str, vm: VM, mut th: Th) -> bool needs { Os 
 pub fn StringHelper.trimFront(str: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let position: i32 = 0
     while (position < Str.length(str.nn(0x22e196d)?, vm)?) && Character.isWhitespace_char(Str.charAt(str.nn(0xf59cbf3)?, position, vm, mut th)?, Character.on(vm, mut th)?, mut th)? {
+        th.poll(vm)
         position = position + 1
     }
     return { let t1: Str = str; let t2: i32 = position; let t3: i32 = Str.length(str.nn(0x22e196d)?, vm)?; Str.substring_int_int(t1.nn(0x8d3d123)?, t2, t3, vm, mut th)? }
@@ -87,6 +88,7 @@ pub fn StringHelper.trimFront(str: Str, vm: VM, mut th: Th) -> Str needs { Os } 
 pub fn StringHelper.trimEnd(str: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let position: i32 = Str.length(str.nn(0x22e196d)?, vm)?
     while (position > 0) && Character.isWhitespace_char(Str.charAt(str.nn(0xf59cbf3)?, position - 1, vm, mut th)?, Character.on(vm, mut th)?, mut th)? {
+        th.poll(vm)
         position = position - 1
     }
     return Str.substring_int_int(str.nn(0x8d3d123)?, 0, position, vm, mut th)?
@@ -105,20 +107,23 @@ pub fn StringHelper.trimEnd(str: Str, vm: VM, mut th: Th) -> Str needs { Os } fa
 /// *- and -*, except with the first line enclosed with 0- and -0.
 @overflow(wrap)
 pub fn StringHelper.printArray(array: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if array.r == 0 {
-        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, vm).nn(0xc3cfcc8)?, S_null_array, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, 0, vm).nn(0xc3cfcc8)?, S_null_array, vm, mut th)?
         th.sp = sf; return ()
     }
     if array.len(0x261334a, vm)? == 0 {
-        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, vm).nn(0xc3cfcc8)?, S_zero_length_array__bc13, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        PrintStream.println_Str_v(System.out_(System.on(vm, mut th)?).keep(sf, 0, vm).nn(0xc3cfcc8)?, S_zero_length_array__bc13, vm, mut th)?
         th.sp = sf; return ()
     }
-    { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf + 3, vm); let t2: Str = cat3(S_0__7233, Object.toString_v(Object { r: array.at(0, 0xca4cea0, vm)? }.keep(sf, vm).nn(0x2740a77)?, vm, mut th)?.keep(sf + 1, vm), S_0__d2b2, vm, mut th)?.keep(sf + 2, vm); PrintStream.println_Str_v(t1.nn(0xc3cfcc8)?, t2, vm, mut th)? }
+    let sf = th.enter(4, 4, vm)?
+    { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf, 3, vm); let t2: Str = cat3(S_0__7233, Object.toString_v(Object { r: array.at(0, 0xca4cea0, vm)? }.keep(sf, 0, vm).nn(0x2740a77)?, vm, mut th)?.keep(sf, 1, vm), S_0__d2b2, vm, mut th)?.keep(sf, 2, vm); PrintStream.println_Str_v(t1.nn(0xc3cfcc8)?, t2, vm, mut th)? }
     {
         let i: i32 = 1
         while i < array.len(0x261334a, vm)? {
-            { let t3: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf + 3, vm); let t4: Str = cat3(S__7de5, Object.toString_v(Object { r: array.at(i, 0xca4cea0, vm)? }.keep(sf, vm).nn(0x3baa10a)?, vm, mut th)?.keep(sf + 1, vm), S__1d66, vm, mut th)?.keep(sf + 2, vm); PrintStream.println_Str_v(t3.nn(0xc3cfcc8)?, t4, vm, mut th)? }
+            th.poll(vm)
+            { let t3: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf, 3, vm); let t4: Str = cat3(S__7de5, Object.toString_v(Object { r: array.at(i, 0xca4cea0, vm)? }.keep(sf, 0, vm).nn(0x3baa10a)?, vm, mut th)?.keep(sf, 1, vm), S__1d66, vm, mut th)?.keep(sf, 2, vm); PrintStream.println_Str_v(t3.nn(0xc3cfcc8)?, t4, vm, mut th)? }
             i = i + 1
         }
     }
@@ -130,8 +135,8 @@ pub fn StringHelper.printArray(array: Arr, vm: VM, mut th: Th) needs { Os } fail
 /// @param str
 /// @return
 pub fn StringHelper.getWords(str: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let result: Arr = Str.split_Str(StringHelper.trimFront(str, vm, mut th)?.keep(sf, vm).nn(0x7277f01)?, S_s__7cca, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let result: Arr = Str.split_Str(StringHelper.trimFront(str, vm, mut th)?.keep(sf, 0, vm).nn(0x7277f01)?, S_s__7cca, vm, mut th)?
     return leave(result, sf, mut th)
 }
 
@@ -146,6 +151,7 @@ pub fn StringHelper.isIdentifier(str: Str, vm: VM, mut th: Th) -> bool needs { O
     let allChars: bool = true
     let i: i32 = 0
     while result && (i < Str.length(str.nn(0x22e196d)?, vm)?) {
+        th.poll(vm)
         let ch: u16 = Str.charAt(str.nn(0xf59cbf3)?, i, vm, mut th)?
         result = Character.isLetterOrDigit_char(ch, Character.on(vm, mut th)?, mut th)? || (ch == '_')
         allChars = allChars && Character.isDigit_char(ch, Character.on(vm, mut th)?, mut th)?

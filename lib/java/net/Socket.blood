@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Socket { pub r: u32 }
 pub const Socket.null: Socket = Socket { r: 0 }
 @inline(always) pub fn Socket.nn(this: Socket, site: u64) -> Socket fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Socket.keep(this: Socket, at: u32, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Socket.keep(this: Socket, sf: u32, k: u64, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Socket.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Socket || (k >= CLASS_COUNT && vm.isUser(k, C_Socket)) }
 @inline(always) pub fn Socket.cast(o: u32, vm: VM) -> Socket fails { Ex } { if o != 0 && !Socket.is(o, vm) { fail badCast(o, C_Socket, vm) }; Socket { r: o } }
 @inline(always) @overflow(wrap) pub fn Socket.fd_(this: Socket, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst).to_i32() }
@@ -47,28 +47,28 @@ pub fn Socket.new_int_InetSocketAddress(a0: i32, a1: InetSocketAddress, vm: VM, 
 }
 
 pub fn Socket.init_Str_int(this: Socket, host: Str, port: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.fd_set(-1, vm)
-    Socket.connect_SocketAddress_int_v(this, (if host.r == 0 { SocketAddress { r: InetSocketAddress.new_InetAddress_int(InetAddress.getLoopbackAddress(vm, mut th)?.keep(sf, vm), port, vm, mut th)?.r } } else { SocketAddress { r: InetSocketAddress.new_Str_int(host, port, vm, mut th)?.r } }).keep(sf + 1, vm), 0, vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    Socket.connect_SocketAddress_int_v(this, (if host.r == 0 { SocketAddress { r: InetSocketAddress.new_InetAddress_int(InetAddress.getLoopbackAddress(vm, mut th)?.keep(sf, 0, vm), port, vm, mut th)?.r } } else { SocketAddress { r: InetSocketAddress.new_Str_int(host, port, vm, mut th)?.r } }).keep(sf, 1, vm), 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn Socket.new_Str_int(a0: Str, a1: i32, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Socket.init_InetAddress_int(this: Socket, address: InetAddress, port: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.fd_set(-1, vm)
-    Socket.connect_SocketAddress_int_v(this, SocketAddress { r: InetSocketAddress.new_InetAddress_int(address, port, vm, mut th)?.r }.keep(sf, vm), 0, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Socket.connect_SocketAddress_int_v(this, SocketAddress { r: InetSocketAddress.new_InetAddress_int(address, port, vm, mut th)?.r }.keep(sf, 0, vm), 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn Socket.new_InetAddress_int(a0: InetAddress, a1: i32, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Socket { r: alloc(C_Socket, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_InetAddress_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -81,37 +81,95 @@ pub fn Socket.new_InetAddress_int(a0: InetAddress, a1: i32, vm: VM, mut th: Th) 
 
 /// The time limit is not kept.
 pub fn Socket.connect_SocketAddress_int(this: Socket, endpoint: SocketAddress, ms: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if endpoint.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_connect_The_address_can_t_be_null, vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x1(vm, mut th)?
+        return ()
     }
     if ms < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_connect_timeout_can_t_be_negative, vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x2(vm, mut th)?
+        return ()
     }
     if this.closed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_is_closed, vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x3(vm, mut th)?
+        return ()
     }
     if this.fd_(vm) >= 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_already_connected, vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x4(vm, mut th)?
+        return ()
     }
-    let to: InetSocketAddress = InetSocketAddress.cast(endpoint.r, vm)?.keep(sf, vm)
+    let to: InetSocketAddress = InetSocketAddress.cast(endpoint.r, vm)?
     if InetSocketAddress.isUnresolved(to.nn(0x96df488)?, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(InetSocketAddress.getHostName(to.nn(0x23efd1c)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x5(to, vm, mut th)?
+        return ()
     }
-    let b: ByteArr = InetSocketAddress.getAddress(to.nn(0x803cc9c)?, vm).nn(0x5f06166)?.bytes_(vm).keep(sf + 1, vm)
+    let b: ByteArr = InetSocketAddress.getAddress(to.nn(0x803cc9c)?, vm).nn(0x5f06166)?.bytes_(vm)
     let f: i32 = Sys.socket(if b.len(0x4cceb80, vm)? == 4 { 2i32 } else { 10 }, 524289, vm)
     if f < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(Sys.error(f, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x6(f, vm, mut th)?
+        return ()
     }
     this.fd_set(f, vm)
     this.peer_set(to, vm)
-    let e: i32 = Sys.connect(f, b, InetSocketAddress.getPort(to.nn(0xd08ae51)?, vm), vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    let e: i32 = Sys.connect(f, b.keep(sf, 0, vm), InetSocketAddress.getPort(to.nn(0xd08ae51)?, vm), vm, mut th)?
     if e < 0 {
-        Socket.close_v(this, vm, mut th)?
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConnectException_java.new_Str(Sys.error(e, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Socket.connect_SocketAddress_int_x7(this, e, vm, mut th)?
+        th.sp = sf; return ()
     }
     let _ = Sys.setsockopt(this.fd_(vm), 6, 1, 1, vm)
     th.sp = sf; return ()
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_connect_The_address_can_t_be_null, vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_connect_timeout_can_t_be_negative, vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_is_closed, vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_already_connected, vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x5(to: InetSocketAddress, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, to.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownHostException_java.new_Str(InetSocketAddress.getHostName(to.nn(0x23efd1c)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x6(f: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(Sys.error(f, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
+}
+
+// A part of connect_SocketAddress_int that ends with an exception.
+@cold fn Socket.connect_SocketAddress_int_x7(this: Socket, e: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Socket.close_v(this, vm, mut th)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConnectException_java.new_Str(Sys.error(e, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Socket.getInetAddress(this: Socket, vm: VM) -> InetAddress fails { Ex } {
@@ -127,8 +185,8 @@ pub fn Socket.connect_SocketAddress_int(this: Socket, endpoint: SocketAddress, m
 }
 
 pub fn Socket.getLocalPort(this: Socket, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let a: IntArr = IntArr.new(2, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let a: IntArr = IntArr.new(2, vm, mut th)?.keep(sf, 0, vm)
     let _ = Sys.sockname(this.fd_(vm), ByteArr.new(16, vm, mut th)?, a, vm)
     return leave(a.at(0, 0x366833c, vm)?, sf, mut th)
 }
@@ -143,10 +201,18 @@ pub fn Socket.getLocalPort(this: Socket, vm: VM, mut th: Th) -> i32 needs { Os }
 
 pub fn Socket.setSoTimeout(this: Socket, ms: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if ms < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_timeout_can_t_be_negative, vm, mut th)? }).r)
+        Socket.setSoTimeout_x1(vm, mut th)?
+        return ()
     }
     this.timeout_set(ms, vm)
     return ()
+}
+
+// A part of setSoTimeout that ends with an exception.
+@cold fn Socket.setSoTimeout_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_timeout_can_t_be_negative, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Socket.getSoTimeout(this: Socket, vm: VM) -> i32 {
@@ -162,12 +228,20 @@ pub fn Socket.setSoTimeout(this: Socket, ms: i32, vm: VM, mut th: Th) needs { Os
 }
 
 pub fn Socket.fd(this: Socket, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let f: i32 = this.fd_(vm)
     if f < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(if this.closed_(vm) { S_Socket_is_closed } else { S_Socket_is_not_connected }, vm, mut th)? }).r)
+        Socket.fd_x1(this, vm, mut th)?
+        return 0
     }
-    return leave(f, sf, mut th)
+    return f
+}
+
+// A part of fd that ends with an exception.
+@cold fn Socket.fd_x1(this: Socket, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(if this.closed_(vm) { S_Socket_is_closed } else { S_Socket_is_not_connected }, vm, mut th)? }).r)
 }
 
 // Whether a read has found out that the other side broke the connection off.
@@ -203,15 +277,15 @@ pub fn Socket.close(this: Socket, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 }
 
 pub fn Socket.toString(this: Socket, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    return leave(if this.peer_(vm).r == 0 { S_Socket_unconnected } else { cat7(S_Socket_addr, Str.valueOf_Object(Object { r: Socket.getInetAddress_v(this, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_port__2000, Str.valueOf_int(Socket.getPort_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_localport, Str.valueOf_int(Socket.getLocalPort_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__7a27, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    return leave(if this.peer_(vm).r == 0 { S_Socket_unconnected } else { cat7(S_Socket_addr, Str.valueOf_Object(Object { r: Socket.getInetAddress_v(this, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S_port__2000, Str.valueOf_int(Socket.getPort_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_localport, Str.valueOf_int(Socket.getLocalPort_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S__7a27, vm, mut th)? }, sf, mut th)
 }
 
 // class java.net.Socket$1 extends java.io.InputStream
 @derive(Copy, Eq) pub struct Socket_1 { pub r: u32 }
 pub const Socket_1.null: Socket_1 = Socket_1 { r: 0 }
 @inline(always) pub fn Socket_1.nn(this: Socket_1, site: u64) -> Socket_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Socket_1.keep(this: Socket_1, at: u32, vm: VM) -> Socket_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Socket_1.keep(this: Socket_1, sf: u32, k: u64, vm: VM) -> Socket_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Socket_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Socket_1 }
 @inline(always) pub fn Socket_1.cast(o: u32, vm: VM) -> Socket_1 fails { Ex } { if o != 0 && !Socket_1.is(o, vm) { fail badCast(o, C_Socket_1, vm) }; Socket_1 { r: o } }
 @inline(always) pub fn Socket_1.this_0_(this: Socket_1, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Socket { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -231,35 +305,67 @@ pub fn Socket_1.new(a0: Socket, vm: VM, mut th: Th) -> Socket_1 needs { Os } fai
 
 @overflow(wrap)
 pub fn Socket_1.read(this: Socket_1, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(1, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(1, vm, mut th)?.keep(sf, 0, vm)
     return leave(if Socket_1.read_bytes_int_int(this, b, 0, 1, vm, mut th)? < 0 { -1 } else { b.at(0, 0xecfd447, vm)?.to_i32() & 255 }, sf, mut th)
 }
 
 pub fn Socket_1.read_bytes_int_int(this: Socket_1, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.checkFromIndexSize(off, n, b.len(0x4cceb80, vm)?, vm, mut th)?
     if n == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     let f: i32 = this.this_0_(vm).fd_(vm)
     if f < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_closed, vm, mut th)? }).r)
+        Socket_1.read_bytes_int_int_x1(vm, mut th)?
+        return 0
     }
     if (this.this_0_(vm).timeout_(vm) > 0) && (Sys.poll(f, 1, this.this_0_(vm).timeout_(vm), vm, mut th)? == 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketTimeoutException.new_Str(S_Read_timed_out, vm, mut th)? }).r)
+        Socket_1.read_bytes_int_int_x2(vm, mut th)?
+        return 0
     }
     if this.this_0_(vm).reset_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Connection_reset, vm, mut th)? }).r)
+        Socket_1.read_bytes_int_int_x3(vm, mut th)?
+        return 0
     }
     let r: i32 = Sys.read(f, b, off, n, vm, mut th)?
     if r == (-104) {
         this.this_0_(vm).reset_set(true, vm)
     }
     if r < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { if this.this_0_(vm).reset_(vm) { S_Connection_reset } else { Sys.error(r, vm, mut th)? } }).keep(sf, vm), vm, mut th)? }).r)
+        Socket_1.read_bytes_int_int_x4(this, r, vm, mut th)?
+        return 0
     }
-    return leave(if r == 0 { -1 } else { r }, sf, mut th)
+    return if r == 0 { -1 } else { r }
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn Socket_1.read_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_closed, vm, mut th)? }).r)
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn Socket_1.read_bytes_int_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketTimeoutException.new_Str(S_Read_timed_out, vm, mut th)? }).r)
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn Socket_1.read_bytes_int_int_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Connection_reset, vm, mut th)? }).r)
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn Socket_1.read_bytes_int_int_x4(this: Socket_1, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { if this.this_0_(vm).reset_(vm) { S_Connection_reset } else { Sys.error(r, vm, mut th)? } }).keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Socket_1.available(this: Socket_1, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -275,7 +381,7 @@ pub fn Socket_1.read_bytes_int_int(this: Socket_1, b: ByteArr, off: i32, n: i32,
 @derive(Copy, Eq) pub struct Socket_2 { pub r: u32 }
 pub const Socket_2.null: Socket_2 = Socket_2 { r: 0 }
 @inline(always) pub fn Socket_2.nn(this: Socket_2, site: u64) -> Socket_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Socket_2.keep(this: Socket_2, at: u32, vm: VM) -> Socket_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Socket_2.keep(this: Socket_2, sf: u32, k: u64, vm: VM) -> Socket_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Socket_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Socket_2 }
 @inline(always) pub fn Socket_2.cast(o: u32, vm: VM) -> Socket_2 fails { Ex } { if o != 0 && !Socket_2.is(o, vm) { fail badCast(o, C_Socket_2, vm) }; Socket_2 { r: o } }
 @inline(always) pub fn Socket_2.this_0_(this: Socket_2, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Socket { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -294,30 +400,47 @@ pub fn Socket_2.new(a0: Socket, vm: VM, mut th: Th) -> Socket_2 needs { Os } fai
 }
 
 pub fn Socket_2.write_int(this: Socket_2, c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Socket_2.write_bytes_int_int(this, ByteArr.from([c.to_i8()], vm, mut th)?.keep(sf, vm), 0, 1, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Socket_2.write_bytes_int_int(this, ByteArr.from([c.to_i8()], vm, mut th)?.keep(sf, 0, vm), 0, 1, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn Socket_2.write_bytes_int_int(this: Socket_2, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let n: i32 = n
     let _ = Objects.checkFromIndexSize(off, n, b.len(0x4cceb80, vm)?, vm, mut th)?
     while n > 0 {
+        th.poll(vm)
         let f: i32 = this.this_0_(vm).fd_(vm)
         if f < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_closed, vm, mut th)? }).r)
+            Socket_2.write_bytes_int_int_x1(vm, mut th)?
+            return ()
         }
         let r: i32 = Sys.write(f, b, off, n, vm, mut th)?
         if r < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { Sys.error(r, vm, mut th)? }).keep(sf, vm), vm, mut th)? }).r)
+            Socket_2.write_bytes_int_int_x2(this, r, vm, mut th)?
+            return ()
         }
         off = off + r
         n = n - r
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of write_bytes_int_int that ends with an exception.
+@cold fn Socket_2.write_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_closed, vm, mut th)? }).r)
+}
+
+// A part of write_bytes_int_int that ends with an exception.
+@cold fn Socket_2.write_bytes_int_int_x2(this: Socket_2, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.this_0_(vm).fd_(vm) < 0 { S_Socket_closed } else { Sys.error(r, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Socket_2.close(this: Socket_2, vm: VM, mut th: Th) needs { Os } fails { Ex } {

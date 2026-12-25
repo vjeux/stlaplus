@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BitSet { pub r: u32 }
 pub const BitSet.null: BitSet = BitSet { r: 0 }
 @inline(always) pub fn BitSet.nn(this: BitSet, site: u64) -> BitSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BitSet.keep(this: BitSet, at: u32, vm: VM) -> BitSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BitSet.keep(this: BitSet, sf: u32, k: u64, vm: VM) -> BitSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BitSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BitSet || (k >= CLASS_COUNT && vm.isUser(k, C_BitSet)) }
 @inline(always) pub fn BitSet.cast(o: u32, vm: VM) -> BitSet fails { Ex } { if o != 0 && !BitSet.is(o, vm) { fail badCast(o, C_BitSet, vm) }; BitSet { r: o } }
 @inline(always) pub fn BitSet.w_(this: BitSet, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -23,8 +23,8 @@ pub const BitSet.null: BitSet = BitSet { r: 0 }
     return ()
 }
 pub fn BitSet.new(vm: VM, mut th: Th) -> BitSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -32,49 +32,58 @@ pub fn BitSet.new(vm: VM, mut th: Th) -> BitSet needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn BitSet.init_int(this: BitSet, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if n < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NegativeArraySizeException.new_Str(cat2(S_nbits_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        let sf = th.enter(2, 2, vm)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NegativeArraySizeException.new_Str(cat2(S_nbits_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
     }
     this.w_set(LongArr.new(((n - 1) >> 6) + 1, vm, mut th)?, vm)
     this.asked_set(true, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn BitSet.new_int(a0: i32, vm: VM, mut th: Th) -> BitSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BitSet { r: alloc(C_BitSet, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn BitSet.check(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if i < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_bitIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        BitSet.check_x1(i, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of check that ends with an exception.
+@cold fn BitSet.check_x1(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_bitIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn BitSet.room(this: BitSet, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if k >= this.w_(vm).len(0x4eaaea1, vm)? {
-        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), Math.max_int_int(2 * this.w_(vm).len(0x4eaaea1, vm)?, k + 1), vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 0, vm), Math.max_int_int(2 * this.w_(vm).len(0x4eaaea1, vm)?, k + 1), vm, mut th)?, vm)
         this.asked_set(false, vm)
+        th.sp = sf
     }
     if k >= this.used_(vm) {
         this.used_set(k + 1, vm)
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn BitSet.shrink(this: BitSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !this.asked_(vm) && (this.used_(vm) != this.w_(vm).len(0x4eaaea1, vm)?) {
-        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), this.used_(vm), vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 0, vm), this.used_(vm), vm, mut th)?, vm)
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
@@ -108,27 +117,26 @@ pub fn BitSet.set_int_boolean(this: BitSet, i: i32, v: bool, vm: VM, mut th: Th)
 
 @overflow(wrap)
 pub fn BitSet.set_int_int(this: BitSet, a: i32, b: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = a
         while i < b {
+            th.poll(vm)
             BitSet.set_int_v(this, i, vm, mut th)?
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn BitSet.clear_int(this: BitSet, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     BitSet.check(i, vm, mut th)?
     if (i >> 6) >= this.used_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
     let t1: LongArr = this.w_(vm); let t2: i32 = i >> 6; t1.set(t2, t1.at(t2, 0x75d753a, vm)? & (~(1i64 << i.to_i64())), 0x3bc60b3, vm)?
     BitSet.trim(this, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
@@ -163,35 +171,49 @@ pub fn BitSet.flip(this: BitSet, i: i32, vm: VM, mut th: Th) needs { Os } fails 
 
 @overflow(wrap)
 pub fn BitSet.nextSetBit(this: BitSet, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if i < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_fromIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        BitSet.nextSetBit_x1(i, vm, mut th)?
+        return 0
     }
     let k: i32 = i >> 6
     if k >= this.used_(vm) {
-        return leave(-1, sf, mut th)
+        return -1
     }
     let x: i64 = this.w_(vm).at(k, 0x75d753a, vm)? & ((-1i64) << i.to_i64())
     while x == 0i64 {
         if (({ let t1: i32 = k + 1; k = t1; t1 }) == this.used_(vm)) {
-            return leave(-1, sf, mut th)
+            return -1
         }
         x = this.w_(vm).at(k, 0x75d753a, vm)?
     }
-    return leave((k * 64) + Long.numberOfTrailingZeros(x, Long.on(vm, mut th)?, mut th)?, sf, mut th)
+    return (k * 64) + Long.numberOfTrailingZeros(x, Long.on(vm, mut th)?, mut th)?
+}
+
+// A part of nextSetBit that ends with an exception.
+@cold fn BitSet.nextSetBit_x1(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_fromIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn BitSet.nextClearBit(this: BitSet, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = i
     if i < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_fromIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        BitSet.nextClearBit_x1(i, vm, mut th)?
+        return 0
     }
     while BitSet.get_v(this, i, vm, mut th)? {
         i = i + 1
     }
-    return leave(i, sf, mut th)
+    return i
+}
+
+// A part of nextClearBit that ends with an exception.
+@cold fn BitSet.nextClearBit_x1(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat2(S_fromIndex_0, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -246,7 +268,6 @@ pub fn BitSet.and(this: BitSet, set: BitSet, vm: VM) fails { Ex } {
 
 @overflow(wrap)
 pub fn BitSet.or(this: BitSet, set: BitSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if set.nn(0x7054c7a)?.used_(vm) > 0 {
         BitSet.room(this, set.nn(0x7054c7a)?.used_(vm) - 1, vm, mut th)?
     }
@@ -257,7 +278,7 @@ pub fn BitSet.or(this: BitSet, set: BitSet, vm: VM, mut th: Th) needs { Os } fai
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
@@ -320,7 +341,7 @@ pub fn BitSet.equals(this: BitSet, obj: Object, vm: VM) -> bool fails { Ex } {
     if !BitSet.is(obj.r, vm) {
         return false
     }
-    let o: BitSet = BitSet.cast(obj.r, vm)?
+    let o: BitSet = BitSet { r: obj.r }
     if this.used_(vm) != o.nn(0xf73df1c)?.used_(vm) {
         return false
     }
@@ -337,53 +358,63 @@ pub fn BitSet.equals(this: BitSet, obj: Object, vm: VM) -> bool fails { Ex } {
 }
 
 pub fn BitSet.clone_(this: BitSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     BitSet.shrink(this, vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let b: BitSet = BitSet.cast(Object.clone_(Object { r: this.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
-        let t1: BitSet = b; let t2: LongArr = LongArr.cast(Object { r: this.w_(vm).nn(0xb3e6530)?.keep(sf + 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0xe6a4b57)?.w_set(t2, vm)
+        let sf = th.enter(2, 2, vm)?
+        let b: BitSet = BitSet.cast(Object.clone_(Object { r: this.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+        let t1: BitSet = b; let t2: LongArr = LongArr.cast(Object { r: this.w_(vm).nn(0xb3e6530)?.keep(sf, 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0xe6a4b57)?.w_set(t2, vm)
         return leave(Object { r: b.r }, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CloneNotSupportedException.is(xx2.r, vm) {
-            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        BitSet.clone__x1(ee1, vm, mut th)?
+        return Object.null
     } }
     return Object.null
 }
 
+// A part of clone_ that ends with an exception.
+@cold fn BitSet.clone__x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if CloneNotSupportedException.is(xx1.r, vm) {
+        let e: CloneNotSupportedException = CloneNotSupportedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 @overflow(wrap)
 pub fn BitSet.toString(this: BitSet, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let b: StringBuilder = StringBuilder.new_Str(S__04a7, vm, mut th)?.keep(sf, vm)
-    let sep: Str = S__0000.keep(sf + 1, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: StringBuilder = StringBuilder.new_Str(S__04a7, vm, mut th)?.keep(sf, 0, vm)
+    let sep: Str = S__0000
     {
         let i: i32 = BitSet.nextSetBit_v(this, 0, vm, mut th)?
         while i >= 0 {
-            let _ = StringBuilder.append_int(StringBuilder.append_Str(b.nn(0xbd466e4)?, sep, vm, mut th)?.keep(sf + 2, vm).nn(0xdb461a7)?, i, vm, mut th)?
-            sep = S__c683.keep(sf + 1, vm)
+            th.poll(vm)
+            let _ = StringBuilder.append_int(StringBuilder.append_Str(b.nn(0xbd466e4)?, sep, vm, mut th)?.nn(0xdb461a7)?, i, vm, mut th)?
+            sep = S__c683
             i = BitSet.nextSetBit_v(this, i + 1, vm, mut th)?
         }
     }
-    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, '}', vm, mut th)?.keep(sf + 2, vm).nn(0x6869c21)?, vm, mut th)?, sf, mut th)
+    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, '}', vm, mut th)?.nn(0x6869c21)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn BitSet.writeObject(this: BitSet, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     BitSet.shrink(this, vm, mut th)?
     let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?
-    { let t1: ObjectOutputStream_PutField = f.keep(sf + 2, vm); let t2: Object = Object { r: Arrays.copyOf_longs_int(this.w_(vm).keep(sf, vm), this.used_(vm), vm, mut th)?.r }.keep(sf + 1, vm); ObjectOutputStream_PutField.put_Str_Object_v(t1.nn(0xadaf709)?, S_bits, t2, vm, mut th)? }
+    let sf = th.open(3, 3, vm)?
+    { let t1: ObjectOutputStream_PutField = f.keep(sf, 2, vm); let t2: Object = Object { r: Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 0, vm), this.used_(vm), vm, mut th)?.r }.keep(sf, 1, vm); ObjectOutputStream_PutField.put_Str_Object_v(t1.nn(0xadaf709)?, S_bits, t2, vm, mut th)? }
     ObjectOutputStream.writeFields_v(s.nn(0x42dda6b)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn BitSet.readObject(this: BitSet, s: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    this.w_set(LongArr.cast(ObjectInputStream_GetField.get_Str_Object_v(ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, vm).nn(0x830471d)?, S_bits, Object.null, vm, mut th)?.r, vm)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.w_set(LongArr.cast(ObjectInputStream_GetField.get_Str_Object_v(ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, 0, vm).nn(0x830471d)?, S_bits, Object.null, vm, mut th)?.r, vm)?, vm)
     this.used_set(this.w_(vm).len(0x4eaaea1, vm)?, vm)
     while (this.used_(vm) > 0) && (this.w_(vm).at(this.used_(vm) - 1, 0x75d753a, vm)? == 0i64) {
         this.used_set(this.used_(vm) - 1, vm)

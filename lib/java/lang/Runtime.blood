@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Runtime { pub r: u32 }
 pub const Runtime.null: Runtime = Runtime { r: 0 }
 @inline(always) pub fn Runtime.nn(this: Runtime, site: u64) -> Runtime fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Runtime.keep(this: Runtime, at: u32, vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Runtime.keep(this: Runtime, sf: u32, k: u64, vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Runtime.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Runtime || (k >= CLASS_COUNT && vm.isUser(k, C_Runtime)) }
 @inline(always) pub fn Runtime.cast(o: u32, vm: VM) -> Runtime fails { Ex } { if o != 0 && !Runtime.is(o, vm) { fail badCast(o, C_Runtime, vm) }; Runtime { r: o } }
 @inline(always) pub fn Runtime.ONE_(vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Runtime { r: m[85].load(std.sync.Ordering.Relaxed) } }
@@ -21,8 +21,8 @@ pub const Runtime.null: Runtime = Runtime { r: 0 }
     return ()
 }
 pub fn Runtime.new(vm: VM, mut th: Th) -> Runtime needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Runtime { r: alloc(C_Runtime, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Runtime { r: alloc(C_Runtime, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -51,53 +51,69 @@ pub fn Runtime.new(vm: VM, mut th: Th) -> Runtime needs { Os } fails { Ex } {
 
 // native gc()V
 
-@inline(always) pub fn Runtime.check(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Runtime.check(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.down_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Shutdown_in_progress, vm, mut th)? }).r)
+        Runtime.check_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of check that ends with an exception.
+@cold fn Runtime.check_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Shutdown_in_progress, vm, mut th)? }).r)
+}
+
 pub fn Runtime.addShutdownHook(this: Runtime, hook: Thread, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.hooks_(vm).r }.nn(0x1029884)?
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             Runtime.check(this, vm, mut th)?
             if (Collection.contains_v(Collection { r: this.hooks_(vm).r }.nn(0x931b265)?, Object { r: hook.r }, vm, mut th)?) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Hook_previously_registered, vm, mut th)? }).r)
+                Runtime.addShutdownHook_x1(vm, mut th)?
+                return ()
             }
             let _ = List_java.add_Object_v(this.hooks_(vm).nn(0x8c989c8)?, Object { r: hook.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of addShutdownHook that ends with an exception.
+@cold fn Runtime.addShutdownHook_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Hook_previously_registered, vm, mut th)? }).r)
 }
 
 pub fn Runtime.removeShutdownHook(this: Runtime, hook: Thread, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.hooks_(vm).r }.nn(0x1029884)?
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
             Runtime.check(this, vm, mut th)?
             let rr3: bool = List_java.remove_Object_v(this.hooks_(vm).nn(0x461dc1b)?, Object { r: hook.r }, vm, mut th)?
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(rr3, sf, mut th)
+            return rr3
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -106,12 +122,13 @@ pub fn Runtime.removeShutdownHook(this: Runtime, hook: Thread, vm: VM, mut th: T
 }
 
 pub fn Runtime.allowed(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: SecurityManager = System.getSecurityManager(System.on(vm, mut th)?)
     if s.r != 0 {
-        SecurityManager.checkExit_v(s.keep(sf, vm).nn(0x10ac682)?, code, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        SecurityManager.checkExit_v(s.keep(sf, 0, vm), code, vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Runtime.exit_(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -121,20 +138,20 @@ pub fn Runtime.allowed(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 }
 
 pub fn Runtime.end(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let l: List_java = List_java.null.keep(sf, vm)
+    let l: List_java = List_java.null
     let mm1: Object = Object { r: this.hooks_(vm).r }.nn(0x1029884)?
     mm1.enter(vm, mut th)?
+    let sf = th.open(1, 4, vm)?
     try {
         {
             if !this.down_(vm) {
                 this.down_set(true, vm)
-                l = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.hooks_(vm).r }, vm, mut th)? }).r }.keep(sf, vm)
+                l = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.hooks_(vm).r }, vm, mut th)? }).r }.keep(sf, 0, vm)
             }
         }
     } catch { ee3 => {
-        th.sp = sf + 4
-        vm.drop(sf + 1, sf + 4)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -142,57 +159,68 @@ pub fn Runtime.end(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fa
     mm1.exit(vm, mut th)
     // As in Java, who comes second waits for ever.
     if l.r == 0 {
-        let o: Object = Object.new(vm, mut th)?.keep(sf + 1, vm)
-        let mm4: Object = o.nn(0xbf498a5)?
+        th.more(sf, 1, 3, vm)
+        let o: Object = Object.new(vm, mut th)?.keep(sf, 1, vm)
+        let mm4: Object = o.nn(0xbf498a5)?.keep(sf, 2, vm)
         mm4.enter(vm, mut th)?
         try {
             {
+                th.more(sf, 3, 4, vm)
                 while true {
                     try {
                         Object.wait(o.nn(0xb160508)?, vm, mut th)?
                     } catch { ee6 => {
                         th.sp = sf + 4
-                        vm.drop(sf + 2, sf + 4)
-                        let xx7: Throwable = caught(ee6, sf + 2, vm, mut th)
-                        if InterruptedException.is(xx7.r, vm) {
-                            let e: InterruptedException = InterruptedException { r: xx7.r }
+                        vm.drop(sf + 3, sf + 4)
+                        let xx6: Throwable = caught(ee6, sf + 3, vm, mut th)
+                        if InterruptedException.is(xx6.r, vm) {
+                            let e: InterruptedException = InterruptedException { r: xx6.r }
                         } else { fail ee6 }
                     } }
                 }
+                th.sp = sf + 3
             }
-        } catch { ee8 => {
-            th.sp = sf + 4
-            vm.drop(sf + 2, sf + 4)
-            vm.st(sf + 2, ee8.ref())
+        } catch { ee7 => {
+            th.sp = sf + 3
+            th.more(sf, 3, 4, vm)
+            vm.st(sf + 3, ee7.ref())
             mm4.exit(vm, mut th)
-            fail ee8
+            fail ee7
         } }
+        th.sp = sf + 1
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+            th.poll(vm)
             let t: Thread = Thread.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-            Thread.start__v(t.keep(sf + 2, vm).nn(0xd7be53f)?, vm, mut th)?
+            Thread.start__v(t.keep(sf, 2, vm).nn(0xd7be53f)?, vm, mut th)?
         }
+        th.sp = sf + 1
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
-            let t: Thread = Thread.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let t: Thread = Thread.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             loop {
+                th.poll(vm)
                 try {
                     Thread.join(t.nn(0xb8fe1f0)?, vm, mut th)?
                     break
-                } catch { ee9 => {
+                } catch { ee8 => {
                     th.sp = sf + 4
                     vm.drop(sf + 3, sf + 4)
-                    let xx10: Throwable = caught(ee9, sf + 3, vm, mut th)
-                    if InterruptedException.is(xx10.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx10.r }
-                    } else { fail ee9 }
+                    let xx8: Throwable = caught(ee8, sf + 3, vm, mut th)
+                    if InterruptedException.is(xx8.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx8.r }
+                    } else { fail ee8 }
                 } }
             }
         }
+        th.sp = sf + 1
     }
     File.deleteAtExit(File.on(vm, mut th)?, mut th)?
     Sys.exit_(code, vm)
@@ -210,18 +238,27 @@ pub fn Runtime.end(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fa
 }
 
 pub fn Runtime.exec_Str_Strs_File(this: Runtime, command: Str, envp: Arr, dir: File, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if Str.isEmpty(command.nn(0xa2a87d4)?, vm)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Empty_command, vm, mut th)? }).r)
+        Runtime.exec_Str_Strs_File_x1(vm, mut th)?
+        return Process.null
     }
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let t: StringTokenizer = StringTokenizer.new_Str(command, vm, mut th)?.keep(sf + 1, vm)
+        let t: StringTokenizer = StringTokenizer.new_Str(command, vm, mut th)?.keep(sf, 1, vm)
         while StringTokenizer.hasMoreTokens_v(t.nn(0xccc5406)?, vm, mut th)? {
-            let _ = { let t1: List_java = l; let t2: Object = Object { r: StringTokenizer.nextToken_v(t.nn(0xddaddf1)?, vm, mut th)?.r }.keep(sf + 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: List_java = l; let t2: Object = Object { r: StringTokenizer.nextToken_v(t.nn(0xddaddf1)?, vm, mut th)?.r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
         }
     }
-    return leave(Runtime.exec_Strs_Strs_File_v(this, Arr.cast(({ let t3: Collection = Collection { r: l.r }; let t4: Arr = Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm); Collection.toArray_Objects_v(t3.nn(0x77d0547)?, t4, vm, mut th)? }).r, C_Str, vm)?.keep(sf + 2, vm), envp, dir, vm, mut th)?, sf, mut th)
+    return leave(Runtime.exec_Strs_Strs_File_v(this, Arr.cast(({ let t3: Collection = Collection { r: l.r }; let t4: Arr = Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm); Collection.toArray_Objects_v(t3.nn(0x77d0547)?, t4, vm, mut th)? }).r, C_Str, vm)?.keep(sf, 2, vm), envp, dir, vm, mut th)?, sf, mut th)
+}
+
+// A part of exec_Str_Strs_File that ends with an exception.
+@cold fn Runtime.exec_Str_Strs_File_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Empty_command, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Runtime.exec_Strs(this: Runtime, cmdarray: Arr, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
@@ -230,25 +267,30 @@ pub fn Runtime.exec_Str_Strs_File(this: Runtime, command: Str, envp: Arr, dir: F
 
 @overflow(wrap)
 pub fn Runtime.exec_Strs_Strs_File(this: Runtime, cmdarray: Arr, envp: Arr, dir: File, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let b: ProcessBuilder = ProcessBuilder.directory_File(ProcessBuilder.new_Strs(cmdarray, vm, mut th)?, dir, vm).keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let b: ProcessBuilder = ProcessBuilder.directory_File(ProcessBuilder.new_Strs(cmdarray, vm, mut th)?, dir, vm).keep(sf, 0, vm)
     if envp.r != 0 {
-        Map.clear_v(ProcessBuilder.environment(b.nn(0x38e45c2)?, vm, mut th)?.keep(sf + 1, vm).nn(0x1276621)?, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        Map.clear_v(ProcessBuilder.environment(b.nn(0x38e45c2)?, vm, mut th)?.keep(sf, 1, vm).nn(0x1276621)?, vm, mut th)?
         {
-            let arr_: Arr = envp.keep(sf + 1, vm)
+            let arr_: Arr = envp
             let len_: i32 = arr_.len(0x2cfba65, vm)?
             let i_: i32 = 0
+            th.more(sf, 2, 5, vm)
             while i_ < len_ {
-                let e: Str = Str { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 2, vm)
+                th.poll(vm)
+                let e: Str = Str { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 1, vm)
                 {
                     let i: i32 = Str.indexOf_int(e.nn(0x5af9c95)?, 61, vm, mut th)?
                     if i > 0 {
-                        let _ = { let t1: Map = ProcessBuilder.environment(b.nn(0x38e45c2)?, vm, mut th)?.keep(sf + 5, vm); let t2: Object = Object { r: Str.substring_int_int(e.nn(0x1e7b5d4)?, 0, i, vm, mut th)?.r }.keep(sf + 4, vm); let t3: Object = Object { r: Str.substring_int(e.nn(0xd15dfe5)?, i + 1, vm, mut th)?.r }.keep(sf + 3, vm); Map.put_v(t1.nn(0x0cc70aa)?, t2, t3, vm, mut th)? }
+                        let _ = { let t1: Map = ProcessBuilder.environment(b.nn(0x38e45c2)?, vm, mut th)?.keep(sf, 4, vm); let t2: Object = Object { r: Str.substring_int_int(e.nn(0x1e7b5d4)?, 0, i, vm, mut th)?.r }.keep(sf, 3, vm); let t3: Object = Object { r: Str.substring_int(e.nn(0xd15dfe5)?, i + 1, vm, mut th)?.r }.keep(sf, 2, vm); Map.put_v(t1.nn(0x0cc70aa)?, t2, t3, vm, mut th)? }
                     }
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf + 2
         }
+        th.sp = sf + 1
     }
     return leave(ProcessBuilder.start_(b.nn(0x21c65ae)?, vm, mut th)?, sf, mut th)
 }

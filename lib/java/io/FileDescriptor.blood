@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FileDescriptor { pub r: u32 }
 pub const FileDescriptor.null: FileDescriptor = FileDescriptor { r: 0 }
 @inline(always) pub fn FileDescriptor.nn(this: FileDescriptor, site: u64) -> FileDescriptor fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FileDescriptor.keep(this: FileDescriptor, at: u32, vm: VM) -> FileDescriptor { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FileDescriptor.keep(this: FileDescriptor, sf: u32, k: u64, vm: VM) -> FileDescriptor { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FileDescriptor.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FileDescriptor }
 @inline(always) pub fn FileDescriptor.cast(o: u32, vm: VM) -> FileDescriptor fails { Ex } { if o != 0 && !FileDescriptor.is(o, vm) { fail badCast(o, C_FileDescriptor, vm) }; FileDescriptor { r: o } }
 @inline(always) pub fn FileDescriptor.in__(vm: VM) -> FileDescriptor { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FileDescriptor { r: m[21].load(std.sync.Ordering.Relaxed) } }
@@ -44,11 +44,19 @@ pub fn FileDescriptor.new_int(a0: i32, vm: VM, mut th: Th) -> FileDescriptor nee
     return this.fd_(vm) >= 0
 }
 
-@inline(always) pub fn FileDescriptor.sync(this: FileDescriptor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn FileDescriptor.sync(this: FileDescriptor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if Sys.sync(this.fd_(vm), vm) < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SyncFailedException.new(S_sync_failed, vm, mut th)? }).r)
+        FileDescriptor.sync_x1(vm, mut th)?
+        return ()
     }
     return ()
+}
+
+// A part of sync that ends with an exception.
+@cold fn FileDescriptor.sync_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; SyncFailedException.new(S_sync_failed, vm, mut th)? }).r)
 }
 
 pub fn FileDescriptor.close(this: FileDescriptor, vm: VM) needs { Os } {
@@ -62,14 +70,16 @@ pub fn FileDescriptor.close(this: FileDescriptor, vm: VM) needs { Os } {
 
 @overflow(wrap)
 pub fn FileDescriptor.open(f: File, flags: i32, vm: VM, mut th: Th) -> FileDescriptor needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if f.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        FileDescriptor.open_x1(vm, mut th)?
+        return FileDescriptor.null
     }
-    if File.broken(f.nn(0x628798a)?, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileNotFoundException.new_Str(S_Invalid_file_path, vm, mut th)? }).r)
+    if File.broken(f, vm, mut th)? {
+        FileDescriptor.open_x2(vm, mut th)?
+        return FileDescriptor.null
     }
-    let path: Str = File.getPath_v(f.nn(0x5ccbd14)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let path: Str = File.getPath_v(f, vm, mut th)?.keep(sf, 0, vm)
     let fd: i32 = Sys.open(File.zero(path, File.on(vm, mut th)?, mut th)?, flags, 438, vm)
     if (fd >= 0) && ((flags & 3) == 0) {
         let s: LongArr = LongArr.new(8, vm, mut th)?
@@ -79,59 +89,144 @@ pub fn FileDescriptor.open(f: File, flags: i32, vm: VM, mut th: Th) -> FileDescr
         }
     }
     if fd < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileNotFoundException.new_Str(cat4(path, S__cfa2, Sys.error(fd, vm, mut th)?.keep(sf + 1, vm), S__56e2, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        FileDescriptor.open_x3(path, fd, vm, mut th)?
+        return leave(FileDescriptor.null, sf, mut th)
     }
     return leave(FileDescriptor.new_int(fd, vm, mut th)?, sf, mut th)
 }
 
+// A part of open that ends with an exception.
+@cold fn FileDescriptor.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of open that ends with an exception.
+@cold fn FileDescriptor.open_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileNotFoundException.new_Str(S_Invalid_file_path, vm, mut th)? }).r)
+}
+
+// A part of open that ends with an exception.
+@cold fn FileDescriptor.open_x3(path: Str, fd: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, path.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileNotFoundException.new_Str(cat4(path, S__cfa2, Sys.error(fd, vm, mut th)?.keep(sf, 1, vm), S__56e2, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn FileDescriptor.read(this: FileDescriptor, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if b.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        FileDescriptor.read_x1(vm, mut th)?
+        return 0
     }
     if ((off < 0) || (n < 0)) || (n > (b.len(0x4cceb80, vm)? - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        FileDescriptor.read_x2(vm, mut th)?
+        return 0
     }
     if n == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     if this.fd_(vm) < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_Closed, vm, mut th)? }).r)
+        FileDescriptor.read_x3(vm, mut th)?
+        return 0
     }
     let r: i32 = Sys.read(this.fd_(vm), b, off, n, vm, mut th)?
     if r < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(Sys.error(r, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        FileDescriptor.read_x4(r, vm, mut th)?
+        return 0
     }
-    return leave(if r == 0 { -1 } else { r }, sf, mut th)
+    return if r == 0 { -1 } else { r }
+}
+
+// A part of read that ends with an exception.
+@cold fn FileDescriptor.read_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of read that ends with an exception.
+@cold fn FileDescriptor.read_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+}
+
+// A part of read that ends with an exception.
+@cold fn FileDescriptor.read_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_Closed, vm, mut th)? }).r)
+}
+
+// A part of read that ends with an exception.
+@cold fn FileDescriptor.read_x4(r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(Sys.error(r, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn FileDescriptor.write(this: FileDescriptor, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let n: i32 = n
     if b.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        FileDescriptor.write_x1(vm, mut th)?
+        return ()
     }
     if ((off < 0) || (n < 0)) || (n > (b.len(0x4cceb80, vm)? - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        FileDescriptor.write_x2(vm, mut th)?
+        return ()
     }
     if n == 0 {
-        th.sp = sf; return ()
+        return ()
     }
     if this.fd_(vm) < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_Closed, vm, mut th)? }).r)
+        FileDescriptor.write_x3(vm, mut th)?
+        return ()
     }
     while n > 0 {
         let r: i32 = Sys.write(this.fd_(vm), b, off, n, vm, mut th)?
         if r < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(Sys.error(r, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+            FileDescriptor.write_x4(r, vm, mut th)?
+            return ()
         }
         off = off + r
         n = n - r
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of write that ends with an exception.
+@cold fn FileDescriptor.write_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of write that ends with an exception.
+@cold fn FileDescriptor.write_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+}
+
+// A part of write that ends with an exception.
+@cold fn FileDescriptor.write_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_Closed, vm, mut th)? }).r)
+}
+
+// A part of write that ends with an exception.
+@cold fn FileDescriptor.write_x4(r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(Sys.error(r, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
 }
 
 // Static initializers

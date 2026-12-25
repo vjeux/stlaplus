@@ -32,7 +32,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Translator { pub r: u32 }
 pub const Translator.null: Translator = Translator { r: 0 }
 @inline(always) pub fn Translator.nn(this: Translator, site: u64) -> Translator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Translator.keep(this: Translator, at: u32, vm: VM) -> Translator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Translator.keep(this: Translator, sf: u32, k: u64, vm: VM) -> Translator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Translator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Translator || (k >= CLASS_COUNT && vm.isUser(k, C_Translator)) }
 @inline(always) pub fn Translator.cast(o: u32, vm: VM) -> Translator fails { Ex } { if o != 0 && !Translator.is(o, vm) { fail badCast(o, C_Translator, vm) }; Translator { r: o } }
 @inline(always) pub fn Translator.output_(this: Translator, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -41,31 +41,31 @@ pub const Translator.null: Translator = Translator { r: 0 }
 @inline(always) pub fn Translator.input_set(this: Translator, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Translator.init_Str_Strs(this: Translator, anInput: Str, args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.input_set(anInput, vm)
     ToolIO.reset(ToolIO.on(vm, mut th)?, mut th)?
     let _ = ToolIO.setMode(ToolIO.TOOL, ToolIO.on(vm, mut th)?, mut th)?
     PcalParams.resetParams(PcalParams.on(vm, mut th)?)
-    PcalParams.tlaPcalMapping_set(TLAtoPCalMapping.new(vm, mut th)?.keep(sf, vm), PcalParams.on(vm, mut th)?)
+    let sf = th.enter(1, 1, vm)?
+    PcalParams.tlaPcalMapping_set(TLAtoPCalMapping.new(vm, mut th)?.keep(sf, 0, vm), PcalParams.on(vm, mut th)?)
     let _ = trans.parseAndProcessArguments(args, trans.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 pub fn Translator.new_Str_Strs(a0: Str, a1: Arr, vm: VM, mut th: Th) -> Translator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Translator { r: alloc(C_Translator, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Translator { r: alloc(C_Translator, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_Strs(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Translator.init_Str_List_java(this: Translator, anInput: Str, args: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    Translator.init_Str_Strs(this, anInput, Arr.cast(({ let t1: Collection = Collection { r: args.r }; let t2: Arr = Arr.new(Collection.size_v(Collection { r: args.r }.nn(0xf392cba)?, vm, mut th)?, C_Str, vm, mut th)?.keep(sf, vm); Collection.toArray_Objects_v(t1.nn(0x4aa0592)?, t2, vm, mut th)? }).r, C_Str, vm)?.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    Translator.init_Str_Strs(this, anInput, Arr.cast(({ let t1: Collection = Collection { r: args.r }; let t2: Arr = Arr.new(Collection.size_v(Collection { r: args.r }.nn(0xf392cba)?, vm, mut th)?, C_Str, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0x4aa0592)?, t2, vm, mut th)? }).r, C_Str, vm)?.keep(sf, 1, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn Translator.new_Str_List_java(a0: Str, a1: List_java, vm: VM, mut th: Th) -> Translator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Translator { r: alloc(C_Translator, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Translator { r: alloc(C_Translator, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_List_java(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -75,29 +75,34 @@ pub fn Translator.new_Str_List_java(a0: Str, a1: List_java, vm: VM, mut th: Th) 
 /// @param args
 /// @return
 pub fn Translator.translate(this: Translator, cb: ValidationCallBack, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     // The input .tla file might have unix or windows line ending. If we fail to
     // properly split the input (a line per array cell), the pcal translator will
     // silently fail as well.
     let lines: Arr = Str.split_Str(this.input_(vm).nn(0x42fb0ee)?, S_r_n, vm, mut th)?
-    let in_: List_java = Arrays.asList(lines.keep(sf, vm), vm, mut th)?
-    let out: List_java = trans.performTranslation_List_java_ValidationCallBack(in_.keep(sf, vm), cb, trans.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.open(2, 6, vm)?
+    let in_: List_java = Arrays.asList(lines.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
+    let out: List_java = trans.performTranslation_List_java_ValidationCallBack(in_, cb, trans.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
     if out.r != 0 {
-        let buf_: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 1, vm)
-        let lineSeparator: Str = System.getProperty_Str(S_line_separator, System.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 4, vm)
+        let buf_: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 2, vm)
+        let lineSeparator: Str = System.getProperty_Str(S_line_separator, System.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: out.r }.nn(0x5208eec)?, vm, mut th)?.keep(sf + 3, vm)
+            th.more(sf, 4, 6, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: out.r }, vm, mut th)?.keep(sf, 4, vm)
             while Iterator.hasNext_v(i_.nn(0x4f0ceb2)?, vm, mut th)? {
+                th.poll(vm)
                 let line: Str = Str.cast(Iterator.next_v(i_.nn(0xa0e7749)?, vm, mut th)?.r, vm)?
                 {
-                    let _ = StringBuilder.append_Str(buf_.nn(0x5926186)?, line.keep(sf + 4, vm), vm, mut th)?
+                    let _ = StringBuilder.append_Str(buf_.nn(0x5926186)?, line.keep(sf, 5, vm), vm, mut th)?
                     // The output .tla file will use the OS's line ending which is in line with the
                     // the translator's legacy behavior.
                     let _ = StringBuilder.append_Str(buf_.nn(0x5926186)?, lineSeparator, vm, mut th)?
                 }
             }
+            th.sp = sf + 4
         }
         this.output_set(StringBuilder.toString(buf_.nn(0xba6fa61)?, vm, mut th)?, vm)
+        th.sp = sf + 2
     }
     return leave((this.output_(vm).r != 0) && (PcalParams.tlaPcalMapping_(PcalParams.on(vm, mut th)?).r != 0), sf, mut th)
 }
@@ -107,8 +112,8 @@ pub fn Translator.translate(this: Translator, cb: ValidationCallBack, vm: VM, mu
 }
 
 pub fn Translator.hasChanged(this: Translator, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(!Str.equals(this.input_(vm).nn(0x9f78d98)?, Object { r: this.output_(vm).r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(!Str.equals(this.input_(vm).nn(0x9f78d98)?, Object { r: this.output_(vm).r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Translator.getMapping(this: Translator, vm: VM, mut th: Th) -> TLAtoPCalMapping needs { Os } fails { Ex } {
@@ -119,18 +124,21 @@ pub fn Translator.hasChanged(this: Translator, vm: VM, mut th: Th) -> bool needs
 /// @return
 @overflow(wrap)
 pub fn Translator.getErrors(this: Translator, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let messages: Arr = ToolIO.getAllMessages(ToolIO.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    let errorMessages: Vector_java = Vector_java.new(vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 5, vm)?
+    let messages: Arr = ToolIO.getAllMessages(ToolIO.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
+    let errorMessages: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 5, vm)
         while i < messages.len(0xb8c7c36, vm)? {
+            th.poll(vm)
             let position: i32 = Str.indexOf_Str(Str { r: messages.at(i, 0xd06534f, vm)? }.nn(0x0be180e)?, PcalDebug.UNRECOVERABLE_ERROR, vm)?
             if position != (-1) {
-                let _ = { let t4: Vector_java = errorMessages; let t5: Object = Object { r: Translator_Error.new(({ let t1: Str = Str { r: messages.at(i, 0xd06534f, vm)? }.keep(sf + 2, vm); let t2: i32 = position; let t3: i32 = Str.length(Str { r: messages.at(i, 0xd06534f, vm)? }.nn(0x7f9fb20)?, vm)? - Str.length(PcalDebug.ERROR_POSTFIX, vm)?; Str.substring_int_int(t1.nn(0x1d2c806)?, t2, t3, vm, mut th)? }).keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm); Vector_java.add_Object_v(t4.nn(0x65f87f4)?, t5, vm, mut th)? }
+                let _ = { let t4: Vector_java = errorMessages; let t5: Object = Object { r: Translator_Error.new(({ let t1: Str = Str { r: messages.at(i, 0xd06534f, vm)? }.keep(sf, 2, vm); let t2: i32 = position; let t3: i32 = Str.length(Str { r: messages.at(i, 0xd06534f, vm)? }.nn(0x7f9fb20)?, vm)? - Str.length(PcalDebug.ERROR_POSTFIX, vm)?; Str.substring_int_int(t1.nn(0x1d2c806)?, t2, t3, vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 4, vm); Vector_java.add_Object_v(t4.nn(0x65f87f4)?, t5, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(List_java { r: errorMessages.r }, sf, mut th)
 }
@@ -139,7 +147,7 @@ pub fn Translator.getErrors(this: Translator, vm: VM, mut th: Th) -> List_java n
 @derive(Copy, Eq) pub struct Translator_Error { pub r: u32 }
 pub const Translator_Error.null: Translator_Error = Translator_Error { r: 0 }
 @inline(always) pub fn Translator_Error.nn(this: Translator_Error, site: u64) -> Translator_Error fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Translator_Error.keep(this: Translator_Error, at: u32, vm: VM) -> Translator_Error { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Translator_Error.keep(this: Translator_Error, sf: u32, k: u64, vm: VM) -> Translator_Error { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Translator_Error.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Translator_Error || (k >= CLASS_COUNT && vm.isUser(k, C_Translator_Error)) }
 @inline(always) pub fn Translator_Error.cast(o: u32, vm: VM) -> Translator_Error fails { Ex } { if o != 0 && !Translator_Error.is(o, vm) { fail badCast(o, C_Translator_Error, vm) }; Translator_Error { r: o } }
 pub const Translator_Error.LINE: Str = S_line__fd8c
@@ -166,42 +174,44 @@ pub fn Translator_Error.new(a0: Str, vm: VM, mut th: Th) -> Translator_Error nee
 
 @overflow(wrap)
 pub fn Translator_Error.getLocation(this: Translator_Error, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let lineStarts: i32 = Str.indexOf_Str(this.error_(vm).nn(0xd8880a9)?, Translator_Error.LINE, vm)?
     let lineEnds: i32 = Str.indexOf_Str(this.error_(vm).nn(0xd8880a9)?, Translator_Error.COLUMN, vm)?
     if (lineStarts != (-1)) && (lineEnds != (-1)) {
-        let line: Str = ({ let t1: Str = this.error_(vm); let t2: i32 = lineStarts + Str.length(Translator_Error.LINE, vm)?; let t3: i32 = lineEnds; Str.substring_int_int(t1.nn(0x33ed8ea)?, t2, t3, vm, mut th)? }).keep(sf, vm)
+        let sf = th.enter(4, 5, vm)?
+        let line: Str = ({ let t1: Str = this.error_(vm); let t2: i32 = lineStarts + Str.length(Translator_Error.LINE, vm)?; let t3: i32 = lineEnds; Str.substring_int_int(t1.nn(0x33ed8ea)?, t2, t3, vm, mut th)? }).keep(sf, 0, vm)
         // afterColumnString is the substring of message that comes after the first
         // occurance of ", column" in message.
-        let afterColumnString: Str = ({ let t4: Str = this.error_(vm); let t5: i32 = lineEnds + Str.length(Translator_Error.COLUMN, vm)?; Str.substring_int(t4.nn(0xaa9c19b)?, t5, vm, mut th)? }).keep(sf + 1, vm)
+        let afterColumnString: Str = ({ let t4: Str = this.error_(vm); let t5: i32 = lineEnds + Str.length(Translator_Error.COLUMN, vm)?; Str.substring_int(t4.nn(0xaa9c19b)?, t5, vm, mut th)? }).keep(sf, 1, vm)
         // match any number of white spaces followed by the first string of digits.
-        let matcher: Matcher = Pattern.matcher(Pattern.compile_Str(S_s_d, vm, mut th)?.keep(sf + 2, vm).nn(0x62a9908)?, CharSequence { r: afterColumnString.r }, vm, mut th)?.keep(sf + 2, vm)
+        let matcher: Matcher = Pattern.matcher(Pattern.compile_Str(S_s_d, vm, mut th)?.keep(sf, 2, vm).nn(0x62a9908)?, CharSequence { r: afterColumnString.r }, vm, mut th)?.keep(sf, 2, vm)
         let _ = Matcher.find(matcher.nn(0x3b7ef4d)?, vm, mut th)?
         // the column string that should be a parsable int
-        let column: Str = Str.trim(Matcher.group(matcher.nn(0x1a2e8ae)?, vm, mut th)?.keep(sf + 3, vm).nn(0x7a463e4)?, vm, mut th)?.keep(sf + 3, vm)
+        let column: Str = Str.trim(Matcher.group(matcher.nn(0x1a2e8ae)?, vm, mut th)?.keep(sf, 3, vm).nn(0x7a463e4)?, vm, mut th)?.keep(sf, 3, vm)
         let lineNumber: i32 = -1
         let columnNumber: i32 = -1
         try {
             lineNumber = Integer.parseInt_Str(line, Integer.on(vm, mut th)?, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 5
-            vm.drop(sf + 4, sf + 5)
-            let xx2: Throwable = caught(ee1, sf + 4, vm, mut th)
-            if NumberFormatException.is(xx2.r, vm) {
-                let e: NumberFormatException = NumberFormatException { r: xx2.r }
+            th.sp = sf + 4
+            th.more(sf, 4, 5, vm)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if NumberFormatException.is(xx1.r, vm) {
+                let e: NumberFormatException = NumberFormatException { r: xx1.r }
             } else { fail ee1 }
+            th.sp = sf + 4
         } }
         try {
             columnNumber = Integer.parseInt_Str(column, Integer.on(vm, mut th)?, mut th)?
-        } catch { ee3 => {
-            th.sp = sf + 5
-            vm.drop(sf + 4, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 4, vm, mut th)
-            if NumberFormatException.is(xx4.r, vm) {
-                let e: NumberFormatException = NumberFormatException { r: xx4.r }
-            } else { fail ee3 }
+        } catch { ee2 => {
+            th.sp = sf + 4
+            th.more(sf, 4, 5, vm)
+            let xx2: Throwable = caught(ee2, sf + 4, vm, mut th)
+            if NumberFormatException.is(xx2.r, vm) {
+                let e: NumberFormatException = NumberFormatException { r: xx2.r }
+            } else { fail ee2 }
+            th.sp = sf + 4
         } }
         return leave(IntArr.from([lineNumber, columnNumber, lineNumber, columnNumber + 1], vm, mut th)?, sf, mut th)
     }
-    return leave(IntArr.from([-1, -1, -1, -1], vm, mut th)?, sf, mut th)
+    return IntArr.from([-1, -1, -1, -1], vm, mut th)?
 }

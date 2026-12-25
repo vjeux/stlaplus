@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MVPerm { pub r: u32 }
 pub const MVPerm.null: MVPerm = MVPerm { r: 0 }
 @inline(always) pub fn MVPerm.nn(this: MVPerm, site: u64) -> MVPerm fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MVPerm.keep(this: MVPerm, at: u32, vm: VM) -> MVPerm { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MVPerm.keep(this: MVPerm, sf: u32, k: u64, vm: VM) -> MVPerm { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MVPerm.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MVPerm }
 @inline(always) pub fn MVPerm.cast(o: u32, vm: VM) -> MVPerm fails { Ex } { if o != 0 && !MVPerm.is(o, vm) { fail badCast(o, C_MVPerm, vm) }; MVPerm { r: o } }
 @inline(always) pub fn MVPerm.elems_(this: MVPerm, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -24,8 +24,8 @@ pub const MVPerm.null: MVPerm = MVPerm { r: 0 }
     return ()
 }
 pub fn MVPerm.new(vm: VM, mut th: Th) -> MVPerm needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MVPerm { r: alloc(C_MVPerm, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MVPerm { r: alloc(C_MVPerm, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -33,42 +33,45 @@ pub fn MVPerm.new(vm: VM, mut th: Th) -> MVPerm needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn MVPerm.equals(this: MVPerm, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if MVPerm.is(obj.r, vm) {
-        let perm: MVPerm = MVPerm.cast(obj.r, vm)?.keep(sf, vm)
+        let perm: MVPerm = MVPerm { r: obj.r }
         {
             let i: i32 = 0
+            let sf = th.open(2, 2, vm)?
             while i < this.elems_(vm).len(0x92636ef, vm)? {
                 if (ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r == 0) {
                     if (ModelValue { r: perm.nn(0xd7fa413)?.elems_(vm).at(i, 0x38df81a, vm)? }.r != 0) {
                         return leave(false, sf, mut th)
                     }
-                } else if (!({ let t1: ModelValue = ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.keep(sf + 2, vm); let t2: Object = Object { r: ModelValue { r: perm.nn(0xd7fa413)?.elems_(vm).at(i, 0x38df81a, vm)? }.r }.keep(sf + 1, vm); ModelValue.equals(t1.nn(0xaf3a506)?, t2, vm, mut th)? })) {
+                } else if (!({ let t1: ModelValue = ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.keep(sf, 1, vm); let t2: Object = Object { r: ModelValue { r: perm.nn(0xd7fa413)?.elems_(vm).at(i, 0x38df81a, vm)? }.r }.keep(sf, 0, vm); ModelValue.equals(t1.nn(0xaf3a506)?, t2, vm, mut th)? })) {
                     return leave(false, sf, mut th)
                 }
                 i = i + 1
             }
+            th.sp = sf
         }
-        return leave(true, sf, mut th)
+        return true
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
 pub fn MVPerm.hashCode(this: MVPerm, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let res: i32 = 0
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.elems_(vm).len(0x92636ef, vm)? {
+            th.poll(vm)
             let mv: ModelValue = ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }
             if mv.r != 0 {
-                res = (31 * res) + UniqueString.hashCode(mv.nn(0xf45730f)?.val_(vm).keep(sf, vm).nn(0x0e00cae)?, vm, mut th)?
+                res = (31 * res) + UniqueString.hashCode(mv.val_(vm).keep(sf, 0, vm).nn(0x0e00cae)?, vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(res, sf, mut th)
+    return res
 }
 
 @inline(always) pub fn MVPerm.size(this: MVPerm, vm: VM) -> i32 {
@@ -81,14 +84,13 @@ pub fn MVPerm.hashCode(this: MVPerm, vm: VM, mut th: Th) -> i32 needs { Os } fai
 
 @overflow(wrap)
 pub fn MVPerm.put_IModelValue_IModelValue(this: MVPerm, m1: IModelValue, m2: IModelValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let k: ModelValue = ModelValue.cast(m1.r, vm)?.keep(sf, vm)
-    let elem: ModelValue = ModelValue.cast(m2.r, vm)?.keep(sf + 1, vm)
+    let k: ModelValue = ModelValue.cast(m1.r, vm)?
+    let elem: ModelValue = ModelValue.cast(m2.r, vm)?
     if (!ModelValue.equals(k.nn(0xa51e8db)?, Object { r: elem.r }, vm, mut th)? && (ModelValue { r: this.elems_(vm).at(k.nn(0xb7ffdd4)?.index_(vm), 0x386ada9, vm)? }.r == 0)) {
         this.elems_(vm).set(k.nn(0xb7ffdd4)?.index_(vm), elem.r, C_ModelValue, 0xa9b5a62, vm)?
         this.count_set(this.count_(vm) + 1, vm)
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
@@ -102,24 +104,26 @@ pub fn MVPerm.put_int_ModelValue(this: MVPerm, i: i32, elem: ModelValue, vm: VM)
 
 @overflow(wrap)
 pub fn MVPerm.compose(this: MVPerm, perm: IMVPerm, vm: VM, mut th: Th) -> IMVPerm needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let res: MVPerm = MVPerm.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let res: MVPerm = MVPerm.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < this.elems_(vm).len(0x92636ef, vm)? {
             let mv: ModelValue = ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }
             if mv.r == 0 {
                 { let t1: MVPerm = res; let t2: i32 = i; let t3: ModelValue = ModelValue { r: MVPerm.cast(perm.r, vm)?.nn(0xd7fa413)?.elems_(vm).at(i, 0x38df81a, vm)? }; MVPerm.put_int_ModelValue(t1.nn(0x2159ab0)?, t2, t3, vm)? }
             } else {
-                let mv1: ModelValue = ModelValue { r: MVPerm.cast(perm.r, vm)?.nn(0xd7fa413)?.elems_(vm).at(mv.nn(0x81b60a5)?.index_(vm), 0x38df81a, vm)? }.keep(sf + 1, vm)
+                let mv1: ModelValue = ModelValue { r: MVPerm.cast(perm.r, vm)?.nn(0xd7fa413)?.elems_(vm).at(mv.index_(vm), 0x38df81a, vm)? }.keep(sf, 1, vm)
                 if mv1.r == 0 {
                     MVPerm.put_int_ModelValue(res.nn(0x2159ab0)?, i, mv, vm)?
-                } else if (!ModelValue.equals(ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(i, 0xb1bac3f, vm)? }.keep(sf + 2, vm).nn(0x50f129c)?, Object { r: mv1.r }, vm, mut th)?) {
+                } else if (!ModelValue.equals(ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(i, 0xb1bac3f, vm)? }.keep(sf, 2, vm).nn(0x50f129c)?, Object { r: mv1.r }, vm, mut th)?) {
                     MVPerm.put_int_ModelValue(res.nn(0x2159ab0)?, i, mv1, vm)?
                 }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(IMVPerm { r: res.r }, sf, mut th)
 }
@@ -130,48 +134,57 @@ pub fn MVPerm.compose(this: MVPerm, perm: IMVPerm, vm: VM, mut th: Th) -> IMVPer
 /// @return a {@code List} of all {@link ModelValue} instances held by this permutation.
 @overflow(wrap)
 pub fn MVPerm.getAllModelValues(this: MVPerm, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let values: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let values: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.elems_(vm).len(0x92636ef, vm)? {
+            th.poll(vm)
             if (ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r != 0) {
-                let _ = { let t1: List_java = values; let t2: Object = Object { r: ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0x209ebaa)?, t2, vm, mut th)? }
+                let _ = { let t1: List_java = values; let t2: Object = Object { r: ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0x209ebaa)?, t2, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(values, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn MVPerm.toString(this: MVPerm, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let sb: StringBuffer = StringBuffer.new_Str(S__3db8, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let sb: StringBuffer = StringBuffer.new_Str(S__3db8, vm, mut th)?.keep(sf, 0, vm)
     let i: i32 = 0
     {
         i = 0
+        th.more(sf, 1, 3, vm)
         while i < this.elems_(vm).len(0x92636ef, vm)? {
+            th.poll(vm)
             if (ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r != 0) {
-                let _ = { let t1: StringBuffer = sb; let t2: Str = Value.toString(Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(i, 0xb1bac3f, vm)? }.r }.keep(sf + 1, vm).nn(0x38f93c5)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
+                let _ = { let t1: StringBuffer = sb; let t2: Str = Value.toString(Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(i, 0xb1bac3f, vm)? }.r }.keep(sf, 1, vm).nn(0x38f93c5)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__bbf2, vm, mut th)?
-                let _ = { let t3: StringBuffer = sb; let t4: Str = Value.toString(Value { r: ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r }.keep(sf + 1, vm).nn(0x1e4e74f)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
+                let _ = { let t3: StringBuffer = sb; let t4: Str = Value.toString(Value { r: ModelValue { r: this.elems_(vm).at(i, 0x386ada9, vm)? }.r }.keep(sf, 1, vm).nn(0x1e4e74f)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
                 break
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let j: i32 = i + 1
+        th.more(sf, 1, 3, vm)
         while j < this.elems_(vm).len(0x92636ef, vm)? {
+            th.poll(vm)
             if (ModelValue { r: this.elems_(vm).at(j, 0x386ada9, vm)? }.r != 0) {
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?
-                let _ = { let t5: StringBuffer = sb; let t6: Str = Value.toString(Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(j, 0xb1bac3f, vm)? }.r }.keep(sf + 1, vm).nn(0xc90d0cc)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t5.nn(0x0de3f10)?, t6, vm, mut th)? }
+                let _ = { let t5: StringBuffer = sb; let t6: Str = Value.toString(Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(j, 0xb1bac3f, vm)? }.r }.keep(sf, 1, vm).nn(0xc90d0cc)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t5.nn(0x0de3f10)?, t6, vm, mut th)? }
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__bbf2, vm, mut th)?
-                let _ = { let t7: StringBuffer = sb; let t8: Str = Value.toString(Value { r: ModelValue { r: this.elems_(vm).at(j, 0x386ada9, vm)? }.r }.keep(sf + 1, vm).nn(0xae62456)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t7.nn(0x0de3f10)?, t8, vm, mut th)? }
+                let _ = { let t7: StringBuffer = sb; let t8: Str = Value.toString(Value { r: ModelValue { r: this.elems_(vm).at(j, 0x386ada9, vm)? }.r }.keep(sf, 1, vm).nn(0xae62456)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t7.nn(0x0de3f10)?, t8, vm, mut th)? }
             }
             j = j + 1
         }
+        th.sp = sf + 1
     }
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__7a27, vm, mut th)?
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)

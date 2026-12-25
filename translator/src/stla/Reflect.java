@@ -16,6 +16,7 @@ final class Reflect {
   final StringBuilder s = new StringBuilder("namespace stla\n\n// What the native methods of java.lang.Reflection need to know about the program.\n");
   final List<String> members = new ArrayList<>(); // code of member i
   final List<String> notes = new ArrayList<>();
+  int most = 1; // arguments of annotations that are arrays
 
   Reflect(Build b, List<String> prefixes) { this.b = b; this.w = b.w; this.prefixes = prefixes; }
 
@@ -86,10 +87,22 @@ final class Reflect {
       for (int i = g * size; i < Math.min(members.size(), (g + 1) * size); i++) s.append("        ").append(i).append(" => member").append(i).append("(self_, args, vm, mut th)?,\n");
       s.append("        _ => fail noMethod(args.r, vm),\n    }\n}\n");
     }
-    for (String m : members) s.append('\n').append(m);
-    s.append("\npub fn Reflection.annotation(number: i32, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {\n    match number {\n");
+    s.append("\npub fn Reflection.annotation(number: i32, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {\n    let sf = th.enter(" + most + ", " + most + ", vm)?\n    let r: Annotation = match number {\n");
     for (int i = 0; i < notes.size(); i++) s.append("        ").append(i).append(" => ").append(notes.get(i)).append(",\n");
-    return s.append("        _ => Annotation.null,\n    }\n}\n").toString();
+    return s.append("        _ => Annotation.null,\n    }\n    leave(r, sf, mut th)\n}\n").toString();
+  }
+
+  /** The functions for the members, in files of a size that Blood reads. */
+  List<String> calls() {
+    List<String> r = new ArrayList<>();
+    StringBuilder t = new StringBuilder();
+    for (String m : members) {
+      if (t.length() == 0) t.append("namespace stla\n\n// One function for each member of a class that programs can call or use by its name.\n");
+      t.append('\n').append(m);
+      if (t.length() > 4000000) { r.add(t.toString()); t.setLength(0); }
+    }
+    r.add(t.toString());
+    return r;
   }
 
   private String serial(Cls c) {
@@ -140,6 +153,8 @@ final class Reflect {
     f.ret = "Ljava.lang.Object;";
     f.isStatic = true;
     f.fx = Model.VM | Model.TH | Model.THR | Model.GC | Model.IO;
+    // Nobody sees which methods call others in this way.
+    f.framed = true;
     return new Body(b, f.cls, f);
   }
   private int add(java.util.function.Function<Body, Emit.X> code) {
@@ -150,18 +165,25 @@ final class Reflect {
       if (r.ty.equals("V")) { e.line(r.s); e.line("return " + Body.LEAVE + "Object.null" + Body.LEFT); }
       else e.line("return " + Body.LEAVE + e.adapt(r, "Ljava.lang.Object;").s + Body.LEFT);
     });
-    members.add(t.replace("pub fn Object.member", "fn member").replace("(a0: Object, a1: Arr", "(self_: Object, args: Arr"));
+    members.add(t.replace("pub fn Object.member", "pub fn member").replace("(a0: Object, a1: Arr", "(self_: Object, args: Arr"));
     return n;
   }
   private Emit.X self(Body e, Cls c) { Emit.X x = new Emit.X("self_", "Ljava.lang.Object;"); x.root = x.pure = true; return e.checkCast(x, "L" + c.flat + ";"); }
 
   /** An argument for a parameter of type long may be an Integer, and so on. */
-  private static Emit.X wide(String at, String ty) { return new Emit.X("JIFDS".contains(ty) ? "Reflection.widen(Object { r: " + at + " }, " + "BSCIJFD".indexOf(ty) + ", vm, mut th)?" : "Object { r: " + at + " }", "Ljava.lang.Object;"); }
+  private static Emit.X wide(Body e, int i, String ty) {
+    Emit.X x = new Emit.X("Object { r: args.at(" + i + ", 0, vm)? }", "Ljava.lang.Object;");
+    if (!"JIFDS".contains(ty)) return x;
+    // The array need not hold it any more when the number is made.
+    Emit.X y = new Emit.X("Reflection.widen(" + e.keep(x).s + ", " + "BSCIJFD".indexOf(ty) + ", vm, mut th)?", "Ljava.lang.Object;");
+    y.gc = true;
+    return y;
+  }
   private int method(Cls c, Meth m) {
     return add(e -> {
       List<Emit.X> as = new ArrayList<>();
       for (int i = 0; i < m.params.size(); i++) {
-        Emit.X a = wide("args.at(" + i + ", 0, vm)?", m.params.get(i));
+        Emit.X a = wide(e, i, m.params.get(i));
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
@@ -178,7 +200,7 @@ final class Reflect {
     return add(e -> {
       List<Emit.X> as = new ArrayList<>();
       for (int i = 0; i < m.params.size(); i++) {
-        Emit.X a = wide("args.at(" + i + ", 0, vm)?", m.params.get(i));
+        Emit.X a = wide(e, i, m.params.get(i));
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
@@ -211,7 +233,7 @@ final class Reflect {
           was.s = "Object { r: " + at + "." + v.name + "(vm).r }";
           keep = e.call(w.classes.get("java.lang.Reflection").meths.get("keep(Ljava.lang.Object;)V"), null, List.of(was), null).s + "; ";
         }
-        e.line("if args.r != 0 { let " + (v.isStatic ? "_ = " + first : "o = " + self(e, c).s) + "; " + keep + at + "." + v.name + "set(" + e.adapt(wide("args.at(0, 0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
+        e.line("if args.r != 0 { let " + (v.isStatic ? "_ = " + first : "o = " + self(e, c).s) + "; " + keep + at + "." + v.name + "set(" + e.adapt(wide(e, 0, v.ty), v.ty).s + ", vm); return " + Body.LEAVE + "Object.null" + Body.LEFT + " }");
       }
       if (v.constant != null && v.isStatic) return new Emit.X(c.name + "." + v.name, v.ty);
       if (v.isStatic) { Emit.X r = new Emit.X("", v.ty); r.s = c.name + "." + v.name + "(" + e.init(c, r) + ")"; return r; }
@@ -236,7 +258,7 @@ final class Reflect {
       for (i = 0; i < es.size(); i++) {
         Attribute dflt = es.get(i).defaultValue;
         Name n = es.get(i).name;
-        if (dflt instanceof Attribute.Array && ((Attribute.Array) dflt).values.length == 0 && a.args.stream().noneMatch(x -> x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == n)) { s.append("Arr.new(0, C_Object, vm, mut th)?, "); continue; }
+        if (dflt instanceof Attribute.Array && ((Attribute.Array) dflt).values.length == 0 && a.args.stream().noneMatch(x -> x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == n)) { s.append("Arr.new(0, C_Object, vm, mut th)?.keep(sf, " + i + ", vm), "); most = Math.max(most, i + 1); continue; }
         Object val = dflt == null ? null : dflt instanceof Attribute.Class ? ((Attribute.Class) dflt).classType : ((Attribute.Constant) dflt).value;
         for (JCExpression x : a.args) if (x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == es.get(i).name) val = value(((JCAssign) x).rhs);
         String p = k.params.get(i);

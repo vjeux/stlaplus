@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StatePoolReader { pub r: u32 }
 pub const StatePoolReader.null: StatePoolReader = StatePoolReader { r: 0 }
 @inline(always) pub fn StatePoolReader.nn(this: StatePoolReader, site: u64) -> StatePoolReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StatePoolReader.keep(this: StatePoolReader, at: u32, vm: VM) -> StatePoolReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StatePoolReader.keep(this: StatePoolReader, sf: u32, k: u64, vm: VM) -> StatePoolReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StatePoolReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StatePoolReader || (k >= CLASS_COUNT && vm.isUser(k, C_StatePoolReader)) }
 @inline(always) pub fn StatePoolReader.cast(o: u32, vm: VM) -> StatePoolReader fails { Ex } { if o != 0 && !StatePoolReader.is(o, vm) { fail badCast(o, C_StatePoolReader, vm) }; StatePoolReader { r: o } }
 @inline(always) pub fn StatePoolReader.buf__(this: StatePoolReader, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
@@ -29,8 +29,8 @@ pub const StatePoolReader.null: StatePoolReader = StatePoolReader { r: 0 }
     return ()
 }
 pub fn StatePoolReader.new_int(a0: i32, vm: VM, mut th: Th) -> StatePoolReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StatePoolReader { r: alloc(C_StatePoolReader, 20, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StatePoolReader { r: alloc(C_StatePoolReader, 20, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -46,8 +46,8 @@ pub fn StatePoolReader.init_int_File(this: StatePoolReader, bufSize: i32, file: 
     return ()
 }
 pub fn StatePoolReader.new_int_File(a0: i32, a1: File, vm: VM, mut th: Th) -> StatePoolReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StatePoolReader { r: alloc(C_StatePoolReader, 20, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StatePoolReader { r: alloc(C_StatePoolReader, 20, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int_File(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -57,28 +57,28 @@ pub fn StatePoolReader.new_int_File(a0: i32, a1: File, vm: VM, mut th: Th) -> St
 // true iff the buf is filled
 // true iff the file can be read
 pub fn StatePoolReader.wakeup(this: StatePoolReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.canRead_set(true, vm)
         Object.notify(Object { r: this.r }, vm, mut th)?
         // trace(Action.ReaderWakeup);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn StatePoolReader.restart(this: StatePoolReader, file: File, canRead: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.poolFile_set(file, vm)
         this.isFull_set(false, vm)
@@ -86,14 +86,14 @@ pub fn StatePoolReader.restart(this: StatePoolReader, file: File, canRead: bool,
         Object.notify(Object { r: this.r }, vm, mut th)?
         // trace(Action.ReaderRestart);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // In the most common case, this method expects to see the buffer is
@@ -101,15 +101,16 @@ pub fn StatePoolReader.restart(this: StatePoolReader, file: File, canRead: bool,
 // content of the file.
 @overflow(wrap)
 pub fn StatePoolReader.doWork(this: StatePoolReader, deqBuf: Arr, file: File, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // trace(Action.ReaderDoWorkBegin);
         if this.isFull_(vm) {
             if !vm.noAssert && !(this.poolFile_(vm).r == 0) && vm.asserts(C_StatePoolReader) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_int(EC.SYSTEM_FILE_NULL, vm, mut th)? }).r)
+                StatePoolReader.doWork_x1(vm, mut th)?
+                return Arr.null
             }
             let res: Arr = this.buf__(vm)
             this.buf__set(deqBuf, vm)
@@ -119,19 +120,24 @@ pub fn StatePoolReader.doWork(this: StatePoolReader, deqBuf: Arr, file: File, vm
             this.canRead_set(true, vm)
             Object.notify(Object { r: this.r }, vm, mut th)?
             // trace(Action.ReaderDoWorkPrefetched);
-            let rr3: Arr = res.keep(sf, vm)
+            let sf = th.open(1, 1, vm)?
+            let rr3: Arr = res.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         } else if this.poolFile_(vm).r != 0 {
-            let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+            let sf = th.open(1, 2, vm)?
+            let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
             {
                 let i: i32 = 0
+                th.more(sf, 1, 2, vm)
                 while i < deqBuf.len(0x82924f3, vm)? {
-                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf + 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
-                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf + 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
+                    th.poll(vm)
+                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf, 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
+                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf, 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
                     i = i + 1
                 }
+                th.sp = sf + 1
             }
             ValueInputStream.close(vis.nn(0xdefedf5)?, vm, mut th)?
             this.poolFile_set(file, vm)
@@ -144,14 +150,18 @@ pub fn StatePoolReader.doWork(this: StatePoolReader, deqBuf: Arr, file: File, vm
             mm1.exit(vm, mut th)
             return leave(rr4, sf, mut th)
         } else {
-            let vis: ValueInputStream = ValueInputStream.new_File(file, vm, mut th)?.keep(sf, vm)
+            let sf = th.open(1, 2, vm)?
+            let vis: ValueInputStream = ValueInputStream.new_File(file, vm, mut th)?.keep(sf, 0, vm)
             {
                 let i: i32 = 0
+                th.more(sf, 1, 2, vm)
                 while i < deqBuf.len(0x82924f3, vm)? {
-                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf + 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
-                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf + 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
+                    th.poll(vm)
+                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf, 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
+                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf, 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
                     i = i + 1
                 }
+                th.sp = sf + 1
             }
             ValueInputStream.close(vis.nn(0xdefedf5)?, vm, mut th)?
             // <null, false>
@@ -163,8 +173,8 @@ pub fn StatePoolReader.doWork(this: StatePoolReader, deqBuf: Arr, file: File, vm
         }
     } catch { ee6 => {
         if ff2 { fail ee6 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
         fail ee6
@@ -172,18 +182,26 @@ pub fn StatePoolReader.doWork(this: StatePoolReader, deqBuf: Arr, file: File, vm
     return Arr.null
 }
 
+// A part of doWork that ends with an exception.
+@cold fn StatePoolReader.doWork_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_int(EC.SYSTEM_FILE_NULL, vm, mut th)? }).r)
+}
+
 // Returns the cached buffer if filled. Otherwise, returns null.
 @overflow(wrap)
 pub fn StatePoolReader.getCache(this: StatePoolReader, deqBuf: Arr, file: File, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // trace(Action.ReaderGetCacheBegin);
         if this.isFull_(vm) {
             if !vm.noAssert && !(this.poolFile_(vm).r == 0) && vm.asserts(C_StatePoolReader) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_int(EC.SYSTEM_FILE_NULL, vm, mut th)? }).r)
+                StatePoolReader.getCache_x1(vm, mut th)?
+                return Arr.null
             }
             let res: Arr = this.buf__(vm)
             this.buf__set(deqBuf, vm)
@@ -192,20 +210,25 @@ pub fn StatePoolReader.getCache(this: StatePoolReader, deqBuf: Arr, file: File, 
             // <file, false>
             this.canRead_set(false, vm)
             // trace(Action.ReaderGetCachePrefetched);
-            let rr3: Arr = res.keep(sf, vm)
+            let sf = th.open(1, 1, vm)?
+            let rr3: Arr = res.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         } else if (this.poolFile_(vm).r != 0) && this.canRead_(vm) {
             // this should seldom occur.
-            let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+            let sf = th.open(1, 2, vm)?
+            let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
             {
                 let i: i32 = 0
+                th.more(sf, 1, 2, vm)
                 while i < deqBuf.len(0x82924f3, vm)? {
-                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf + 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
-                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf + 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
+                    th.poll(vm)
+                    deqBuf.set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf, 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x6aae5a6, vm)?
+                    TLCState.read_v(TLCState { r: deqBuf.at(i, 0x658f46d, vm)? }.keep(sf, 1, vm).nn(0xb07e134)?, IValueInputStream { r: vis.r }, vm, mut th)?
                     i = i + 1
                 }
+                th.sp = sf + 1
             }
             ValueInputStream.close(vis.nn(0xdefedf5)?, vm, mut th)?
             // this.poolFile.delete();
@@ -222,11 +245,11 @@ pub fn StatePoolReader.getCache(this: StatePoolReader, deqBuf: Arr, file: File, 
         let rr5: Arr = Arr.null
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr5, sf, mut th)
+        return rr5
     } catch { ee6 => {
         if ff2 { fail ee6 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
         fail ee6
@@ -234,47 +257,59 @@ pub fn StatePoolReader.getCache(this: StatePoolReader, deqBuf: Arr, file: File, 
     return Arr.null
 }
 
+// A part of getCache that ends with an exception.
+@cold fn StatePoolReader.getCache_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_int(EC.SYSTEM_FILE_NULL, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn StatePoolReader.beginChkpt(this: StatePoolReader, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         let hasFile: bool = this.poolFile_(vm).r != 0
         ObjectOutputStream.writeBoolean_v(oos.nn(0xea6df16)?, hasFile, vm, mut th)?
         ObjectOutputStream.writeBoolean_v(oos.nn(0xea6df16)?, this.canRead_(vm), vm, mut th)?
         ObjectOutputStream.writeBoolean_v(oos.nn(0xea6df16)?, this.isFull_(vm), vm, mut th)?
         if hasFile {
-            ObjectOutputStream.writeObject(oos.nn(0x72d652a)?, Object { r: this.poolFile_(vm).r }.keep(sf, vm), vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            ObjectOutputStream.writeObject(oos.nn(0x72d652a)?, Object { r: this.poolFile_(vm).r }.keep(sf, 0, vm), vm, mut th)?
+            th.sp = sf
         }
         if this.isFull_(vm) {
             {
                 let i: i32 = 0
+                let sf = th.open(1, 1, vm)?
                 while i < this.buf__(vm).len(0xc0f7b69, vm)? {
-                    { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: TLCState { r: this.buf__(vm).at(i, 0xd895283, vm)? }.r }.keep(sf, vm); ObjectOutputStream.writeObject(t1.nn(0x72d652a)?, t2, vm, mut th)? }
+                    th.poll(vm)
+                    { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: TLCState { r: this.buf__(vm).at(i, 0xd895283, vm)? }.r }.keep(sf, 0, vm); ObjectOutputStream.writeObject(t1.nn(0x72d652a)?, t2, vm, mut th)? }
                     i = i + 1
                 }
+                th.sp = sf
             }
         }
         // trace(Action.ReaderBeginChkpt);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Note that this method is not synchronized.
 @overflow(wrap)
 pub fn StatePoolReader.recover(this: StatePoolReader, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let hasFile: bool = ObjectInputStream.readBoolean_v(ois.nn(0x3fdfe72)?, vm, mut th)?
     this.canRead_set(ObjectInputStream.readBoolean_v(ois.nn(0x3fdfe72)?, vm, mut th)?, vm)
     this.isFull_set(ObjectInputStream.readBoolean_v(ois.nn(0x3fdfe72)?, vm, mut th)?, vm)
+    let base1: u32 = th.sp
     try {
         if hasFile {
             this.poolFile_set(File.cast(ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, vm)?, vm)
@@ -282,38 +317,53 @@ pub fn StatePoolReader.recover(this: StatePoolReader, ois: ObjectInputStream, vm
         if this.isFull_(vm) {
             {
                 let i: i32 = 0
+                let sf = th.enter(1, 1, vm)?
                 while i < this.buf__(vm).len(0xc0f7b69, vm)? {
-                    this.buf__(vm).keep(sf, vm).set(i, TLCState.cast(ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, vm)?.r, C_TLCState, 0x123d97c, vm)?
+                    th.poll(vm)
+                    this.buf__(vm).keep(sf, 0, vm).set(i, TLCState.cast(ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, vm)?.r, C_TLCState, 0x123d97c, vm)?
                     i = i + 1
                 }
+                th.sp = sf
             }
         }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
-            Assert_util.fail__int_Throwable(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
-        } else { fail ee1 }
+        th.sp = base1
+        StatePoolReader.recover_x1(ee1, vm, mut th)?
+        return ()
     } }
     // trace(Action.ReaderRecover);
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of recover that ends with an exception.
+@cold fn StatePoolReader.recover_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if ClassNotFoundException.is(xx1.r, vm) {
+        let e: ClassNotFoundException = ClassNotFoundException { r: xx1.r }
+        Assert_util.fail__int_Throwable(EC.SYSTEM_CHECKPOINT_RECOVERY_CORRUPT, Throwable { r: e.r }.keep(sf, 2, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Read the contents of "poolFile" into "buf". The objects in the
 /// file are read using Java's object serialization facilities.
 @overflow(wrap)
 pub fn StatePoolReader.run(this: StatePoolReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
+    let base1: u32 = th.sp
     try {
         let mm1: Object = Object { r: this.r }
         mm1.enter(vm, mut th)?
         let ff2: bool = false
+        let base2: u32 = th.sp
         try {
             {
                 // trace(Action.ReaderRunBegin);
+                let sf = th.open(3, 3, vm)?
                 loop {
+                    th.poll(vm)
                     while ((this.poolFile_(vm).r == 0) || this.isFull_(vm)) || !this.canRead_(vm) {
                         // trace(Action.ReaderWait);
                         Object.wait(Object { r: this.r }, vm, mut th)?
@@ -325,12 +375,13 @@ pub fn StatePoolReader.run(this: StatePoolReader, vm: VM, mut th: Th) needs { Os
                             th.sp = sf; return ()
                         }
                     }
-                    let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
+                    let vis: ValueInputStream = ValueInputStream.new_File(this.poolFile_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
                     {
                         let i: i32 = 0
                         while i < this.buf__(vm).len(0xc0f7b69, vm)? {
-                            this.buf__(vm).keep(sf + 2, vm).set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf + 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x123d97c, vm)?
-                            TLCState.read_v(TLCState { r: this.buf__(vm).at(i, 0xd895283, vm)? }.keep(sf + 1, vm).nn(0x21cd286)?, IValueInputStream { r: vis.r }, vm, mut th)?
+                            th.poll(vm)
+                            this.buf__(vm).keep(sf, 2, vm).set(i, TLCState.createEmpty_v(TLCState.Empty_(vm).keep(sf, 1, vm).nn(0xbe2e0e4)?, vm, mut th)?.r, C_TLCState, 0x123d97c, vm)?
+                            TLCState.read_v(TLCState { r: this.buf__(vm).at(i, 0xd895283, vm)? }.keep(sf, 1, vm).nn(0x21cd286)?, IValueInputStream { r: vis.r }, vm, mut th)?
                             i = i + 1
                         }
                     }
@@ -340,28 +391,30 @@ pub fn StatePoolReader.run(this: StatePoolReader, vm: VM, mut th: Th) needs { Os
                     // <null, true>
                     // trace(Action.ReaderRead);
                 }
+                th.sp = sf
             }
         } catch { ee3 => {
             if ff2 { fail ee3 }
-            th.sp = sf + 6
-            vm.drop(sf, sf + 6)
+            th.sp = base2
+            let sf = th.begin(1, vm)
             vm.st(sf, ee3.ref())
             mm1.exit(vm, mut th)
             fail ee3
         } }
     } catch { ee4 => {
-        th.sp = sf + 6
-        vm.drop(sf, sf + 6)
-        let xx5: Throwable = caught(ee4, sf, vm, mut th)
-        if Exception.is(xx5.r, vm) {
-            let e: Exception = Exception { r: xx5.r }.keep(sf + 1, vm)
-            let cause: Arr = if this.poolFile_(vm).r == 0 { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }.nn(0x15cf0f8)?, vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)? } else { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }.nn(0x15cf0f8)?, vm, mut th)?.keep(sf + 5, vm).r, File.getName_v(this.poolFile_(vm).keep(sf + 3, vm).nn(0x051225b)?, vm, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)? }
+        th.sp = base1
+        let sf = th.begin(6, vm)
+        let xx4: Throwable = caught(ee4, sf, vm, mut th)
+        if Exception.is(xx4.r, vm) {
+            let e: Exception = Exception { r: xx4.r }.keep(sf, 1, vm)
+            let cause: Arr = if this.poolFile_(vm).r == 0 { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }.nn(0x15cf0f8)?, vm, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)? } else { Arr.from([Throwable.getMessage_v(Throwable { r: e.r }.nn(0x15cf0f8)?, vm, mut th)?.keep(sf, 5, vm).r, File.getName_v(this.poolFile_(vm).keep(sf, 3, vm).nn(0x051225b)?, vm, mut th)?.keep(sf, 4, vm).r], C_Str, vm, mut th)? }
             // Assert.printStack(e);
-            MP.printError_int_Strs_Throwable(EC.SYSTEM_ERROR_READING_POOL, cause.keep(sf + 2, vm), Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
+            MP.printError_int_Strs_Throwable(EC.SYSTEM_ERROR_READING_POOL, cause.keep(sf, 2, vm), Throwable { r: e.r }, MP.on(vm, mut th)?, mut th)?
             System.exit_(1, System.on(vm, mut th)?, mut th)?
         } else { fail ee4 }
+        th.sp = sf
     } }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn StatePoolReader.setFinished(this: StatePoolReader, vm: VM) {

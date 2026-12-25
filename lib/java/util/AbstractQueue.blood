@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AbstractQueue { pub r: u32 }
 pub const AbstractQueue.null: AbstractQueue = AbstractQueue { r: 0 }
 @inline(always) pub fn AbstractQueue.nn(this: AbstractQueue, site: u64) -> AbstractQueue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractQueue.keep(this: AbstractQueue, at: u32, vm: VM) -> AbstractQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractQueue.keep(this: AbstractQueue, sf: u32, k: u64, vm: VM) -> AbstractQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractQueue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_AbstractQueue && k <= 877) || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractQueue)) }
 @inline(always) pub fn AbstractQueue.cast(o: u32, vm: VM) -> AbstractQueue fails { Ex } { if o != 0 && !AbstractQueue.is(o, vm) { fail badCast(o, C_AbstractQueue, vm) }; AbstractQueue { r: o } }
 
@@ -15,33 +15,56 @@ pub const AbstractQueue.null: AbstractQueue = AbstractQueue { r: 0 }
     return ()
 }
 
-@inline(always) pub fn AbstractQueue.add(this: AbstractQueue, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn AbstractQueue.add(this: AbstractQueue, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if (Queue.offer_v(Queue { r: this.r }, e, vm, mut th)?) {
         return true
     }
+    AbstractQueue.add_x1(vm, mut th)?
+    return false
+}
+
+// A part of add that ends with an exception.
+@cold fn AbstractQueue.add_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Queue_full, vm, mut th)? }).r)
 }
 
 pub fn AbstractQueue.remove(this: AbstractQueue, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = Queue.poll_v(Queue { r: this.r }, vm, mut th)?.keep(sf, vm)
+    let e: Object = Queue.poll_v(Queue { r: this.r }, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        AbstractQueue.remove_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of remove that ends with an exception.
+@cold fn AbstractQueue.remove_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 pub fn AbstractQueue.element(this: AbstractQueue, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let e: Object = Queue.peek_v(Queue { r: this.r }, vm, mut th)?.keep(sf, vm)
+    let e: Object = Queue.peek_v(Queue { r: this.r }, vm, mut th)?
     if e.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        AbstractQueue.element_x1(vm, mut th)?
+        return Object.null
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of element that ends with an exception.
+@cold fn AbstractQueue.element_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 pub fn AbstractQueue.clear(this: AbstractQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     while (Queue.poll_v(Queue { r: this.r }, vm, mut th)?.r != 0) {
+        th.poll(vm)
     }
     return ()
 }

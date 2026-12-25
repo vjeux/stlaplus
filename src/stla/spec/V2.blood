@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct V2 { pub r: u32 }
 pub const V2.null: V2 = V2 { r: 0 }
 @inline(always) pub fn V2.nn(this: V2, site: u64) -> V2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn V2.keep(this: V2, at: u32, vm: VM) -> V2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn V2.keep(this: V2, sf: u32, k: u64, vm: VM) -> V2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn V2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_V2 }
 @inline(always) pub fn V2.cast(o: u32, vm: VM) -> V2 fails { Ex } { if o != 0 && !V2.is(o, vm) { fail badCast(o, C_V2, vm) }; V2 { r: o } }
 
@@ -23,36 +23,46 @@ pub fn V2.new(vm: VM, mut th: Th) -> V2 needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn V2.same(a: Arr, b: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if a.len(0x3fe6da9, vm)? != b.len(0x4cceb80, vm)? {
-        return leave(false, sf, mut th)
+        return false
     }
     {
         let i: i32 = 0
+        let sf = th.enter(4, 4, vm)?
         while i < a.len(0x3fe6da9, vm)? {
+            th.poll(vm)
             if (Value { r: a.at(i, 0x6ee3840, vm)? }.r != Value { r: b.at(i, 0x7bcb617, vm)? }.r) {
-                if (!Shape.fits(Value { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 1, vm), Value { r: b.at(i, 0x7bcb617, vm)? }.keep(sf, vm), vm, mut th)? || !({ let t1: Object = Object { r: Value { r: a.at(i, 0x6ee3840, vm)? }.r }.keep(sf + 3, vm); let t2: Object = Object { r: Value { r: b.at(i, 0x7bcb617, vm)? }.r }.keep(sf + 2, vm); Object.equals_v(t1.nn(0x4ef22f4)?, t2, vm, mut th)? })) {
+                if (!Shape.fits(Value { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 1, vm), Value { r: b.at(i, 0x7bcb617, vm)? }.keep(sf, 0, vm), vm, mut th)? || !({ let t1: Object = Object { r: Value { r: a.at(i, 0x6ee3840, vm)? }.r }.keep(sf, 3, vm); let t2: Object = Object { r: Value { r: b.at(i, 0x7bcb617, vm)? }.r }.keep(sf, 2, vm); Object.equals_v(t1.nn(0x4ef22f4)?, t2, vm, mut th)? })) {
                     return leave(false, sf, mut th)
                 }
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 /// TLC sorts a value when it needs that, and `Print` shows whether it has. So it is not up to this package to do it.
-@inline(always) pub fn V2.sorted(v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn V2.sorted(v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if (!IValue.isNormalized_v(IValue { r: v.r }.nn(0x867a990)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; Code_Ask.new(S_a_value_that_TLC_has_not_sorted_yet, vm, mut th)? }).r)
+        V2.sorted_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of sorted that ends with an exception.
+@cold fn V2.sorted_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; Code_Ask.new(S_a_value_that_TLC_has_not_sorted_yet, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn V2.numbers(low: i32, n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let d: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let d: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < n {
@@ -66,40 +76,43 @@ pub fn V2.numbers(low: i32, n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fail
 /// A function whose domain has only numbers, only strings or only model values; else null.
 @overflow(wrap)
 pub fn V2.open(v: Value, vm: VM, mut th: Th) -> V_Fcn needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if TupleValue.is(v.r, vm) {
-        let e: Arr = TupleValue.cast(v.r, vm)?.nn(0xe50b31f)?.elems_(vm).keep(sf, vm)
-        return leave(V_Fcn.new(V.TUPLE, V2.numbers(1, e.len(0x7386505, vm)?, vm, mut th)?.keep(sf + 2, vm), V2.known(e, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        let e: Arr = TupleValue { r: v.r }.elems_(vm)
+        let sf = th.open(2, 2, vm)?
+        return leave(V_Fcn.new(V.TUPLE, V2.numbers(1, e.len(0x7386505, vm)?, vm, mut th)?.keep(sf, 1, vm), V2.known(e, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     }
     if RecordValue.is(v.r, vm) {
-        let r: RecordValue = RecordValue.cast(v.r, vm)?.keep(sf, vm)
+        let r: RecordValue = RecordValue { r: v.r }
         V2.sorted(Value { r: r.r }, vm, mut th)?
-        let d: Arr = Arr.new(r.nn(0x7dcaff7)?.names_(vm).len(0xaa84bd4, vm)?, C_Value, vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(3, 3, vm)?
+        let d: Arr = Arr.new(r.nn(0x7dcaff7)?.names_(vm).len(0xaa84bd4, vm)?, C_Value, vm, mut th)?.keep(sf, 1, vm)
         {
             let i: i32 = 0
             while i < d.len(0x669e72e, vm)? {
-                d.set(i, Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString { r: r.nn(0x7dcaff7)?.names_(vm).at(i, 0x2726b8a, vm)? }.keep(sf + 2, vm), vm, mut th)? }).r }.r, C_Value, 0xe8220ec, vm)?
+                d.set(i, Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString { r: r.nn(0x7dcaff7)?.names_(vm).at(i, 0x2726b8a, vm)? }.keep(sf, 2, vm), vm, mut th)? }).r }.r, C_Value, 0xe8220ec, vm)?
                 i = i + 1
             }
         }
-        return leave(V_Fcn.new(V.RECORD, d, V2.known(r.nn(0x8d63e12)?.values_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+        return leave(V_Fcn.new(V.RECORD, d, V2.known(r.nn(0x8d63e12)?.values_(vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
     }
     if FcnRcdValue.is(v.r, vm) {
-        let f: FcnRcdValue = FcnRcdValue.cast(v.r, vm)?.keep(sf, vm)
+        let f: FcnRcdValue = FcnRcdValue { r: v.r }
         V2.sorted(Value { r: f.r }, vm, mut th)?
         // TLC puts functions over empty intervals in order by the lower bound, and nobody knows that from the row.
         if f.nn(0x1ec2399)?.intv_(vm).r != 0 {
-            return leave(if (IntervalValue.size(f.nn(0x1ec2399)?.intv_(vm).nn(0x1bfa65f)?, vm, mut th)? != f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)?) || (f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)? == 0) { V_Fcn.null } else { V_Fcn.new(V.INTERVAL, V2.numbers(f.nn(0x1ec2399)?.intv_(vm).nn(0xaa5bf4d)?.low_(vm), f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)?, vm, mut th)?.keep(sf + 2, vm), V2.known(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }, sf, mut th)
+            let sf = th.open(2, 2, vm)?
+            return leave(if (IntervalValue.size(f.nn(0x1ec2399)?.intv_(vm).nn(0x1bfa65f)?, vm, mut th)? != f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)?) || (f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)? == 0) { V_Fcn.null } else { V_Fcn.new(V.INTERVAL, V2.numbers(f.nn(0x1ec2399)?.intv_(vm).nn(0xaa5bf4d)?.low_(vm), f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)?, vm, mut th)?.keep(sf, 1, vm), V2.known(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
         }
-        return leave(if (f.nn(0x1ff28c3)?.domain_(vm).len(0xdd3bc96, vm)? == 0) || !Shape.all_(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)? { V_Fcn.null } else { V_Fcn.new(V.FUNCTION, f.nn(0x1ff28c3)?.domain_(vm), V2.known(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(if (f.nn(0x1ff28c3)?.domain_(vm).len(0xdd3bc96, vm)? == 0) || !Shape.all_(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)? { V_Fcn.null } else { V_Fcn.new(V.FUNCTION, f.nn(0x1ff28c3)?.domain_(vm), V2.known(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
     }
-    return leave(V_Fcn.null, sf, mut th)
+    return V_Fcn.null
 }
 
 /// How many registers a description has.
 @overflow(wrap)
 pub fn V2.words(v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(1, 1, vm)?
     if V_Known.is(v.r, vm) {
         return leave(0, sf, mut th)
     }
@@ -107,16 +120,16 @@ pub fn V2.words(v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
         return leave(2, sf, mut th)
     }
     if V_Fcn.is(v.r, vm) {
-        let f: V_Fcn = V_Fcn.cast(v.r, vm)?.keep(sf, vm)
+        let f: V_Fcn = V_Fcn { r: v.r }
         if f.nn(0xeec5f3d)?.words_(vm) < 0 {
             let n: i32 = 0
             {
-                let arr_: Arr = f.nn(0x9b1816e)?.vals_(vm).keep(sf + 1, vm)
+                let arr_: Arr = f.nn(0x9b1816e)?.vals_(vm)
                 let len_: i32 = arr_.len(0x0cd4057, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let x: V = V { r: arr_.at(i_, 0x2471770, vm)? }
-                    n = n + V2.words(x.keep(sf + 2, vm), vm, mut th)?
+                    n = n + V2.words(x.keep(sf, 0, vm), vm, mut th)?
                     i_ = i_ + 1
                 }
             }
@@ -125,16 +138,16 @@ pub fn V2.words(v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
         return leave(f.nn(0xeec5f3d)?.words_(vm), sf, mut th)
     }
     if V_Seq.is(v.r, vm) {
-        let s: V_Seq = V_Seq.cast(v.r, vm)?.keep(sf, vm)
+        let s: V_Seq = V_Seq { r: v.r }
         if s.nn(0x968c327)?.words_(vm) < 0 {
             let n: i32 = 1
             {
-                let arr_: Arr = s.nn(0x42de558)?.vals_(vm).keep(sf + 1, vm)
+                let arr_: Arr = s.nn(0x42de558)?.vals_(vm)
                 let len_: i32 = arr_.len(0x0cd4057, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let x: V = V { r: arr_.at(i_, 0x2471770, vm)? }
-                    n = n + V2.words(x.keep(sf + 2, vm), vm, mut th)?
+                    n = n + V2.words(x.keep(sf, 0, vm), vm, mut th)?
                     i_ = i_ + 1
                 }
             }
@@ -148,18 +161,18 @@ pub fn V2.words(v: V, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
 /// Whether a part of it is TLC's value itself, and the word only its number in {@link Kept}.
 @overflow(wrap)
 pub fn V2.held(v: V, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(1, 1, vm)?
     if V_Fcn.is(v.r, vm) {
-        let f: V_Fcn = V_Fcn.cast(v.r, vm)?.keep(sf, vm)
+        let f: V_Fcn = V_Fcn { r: v.r }
         if f.nn(0xbba215e)?.held_(vm) == 0 {
             f.nn(0x7e31bcc)?.held_set(1, vm)
             {
-                let arr_: Arr = f.nn(0x9b1816e)?.vals_(vm).keep(sf + 1, vm)
+                let arr_: Arr = f.nn(0x9b1816e)?.vals_(vm)
                 let len_: i32 = arr_.len(0x7cc0350, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let x: V = V { r: arr_.at(i_, 0x945da69, vm)? }
-                    if V2.held(x.keep(sf + 2, vm), vm, mut th)? {
+                    if V2.held(x.keep(sf, 0, vm), vm, mut th)? {
                         f.nn(0x7e31bcc)?.held_set(2, vm)
                         break
                     }
@@ -170,16 +183,16 @@ pub fn V2.held(v: V, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
         return leave(f.nn(0xbba215e)?.held_(vm) == 2, sf, mut th)
     }
     if V_Seq.is(v.r, vm) {
-        let s: V_Seq = V_Seq.cast(v.r, vm)?.keep(sf, vm)
+        let s: V_Seq = V_Seq { r: v.r }
         if s.nn(0x6368549)?.held_(vm) == 0 {
             s.nn(0x25f7fb6)?.held_set(1, vm)
             {
-                let arr_: Arr = s.nn(0x42de558)?.vals_(vm).keep(sf + 1, vm)
+                let arr_: Arr = s.nn(0x42de558)?.vals_(vm)
                 let len_: i32 = arr_.len(0x7cc0350, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let x: V = V { r: arr_.at(i_, 0x945da69, vm)? }
-                    if V2.held(x.keep(sf + 2, vm), vm, mut th)? {
+                    if V2.held(x.keep(sf, 0, vm), vm, mut th)? {
                         s.nn(0x25f7fb6)?.held_set(2, vm)
                         break
                     }
@@ -194,202 +207,253 @@ pub fn V2.held(v: V, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn V2.registers(v: V, l: List_java, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if V_Int.is(v.r, vm) {
-        let _ = { let t1: List_java = l; let t2: Object = Object { r: Integer.valueOf_int(V_Int.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t1: List_java = l; let t2: Object = Object { r: Integer.valueOf_int(V_Int { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+        th.sp = sf
     } else if V_Bool.is(v.r, vm) {
-        let _ = { let t3: List_java = l; let t4: Object = Object { r: Integer.valueOf_int(V_Bool.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t3: List_java = l; let t4: Object = Object { r: Integer.valueOf_int(V_Bool { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
+        th.sp = sf
     } else if V_Str.is(v.r, vm) {
-        let _ = { let t5: List_java = l; let t6: Object = Object { r: Integer.valueOf_int(V_Str.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t5.nn(0x08a22e0)?, t6, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t5: List_java = l; let t6: Object = Object { r: Integer.valueOf_int(V_Str { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t5.nn(0x08a22e0)?, t6, vm, mut th)? }
+        th.sp = sf
     } else if V_Mod.is(v.r, vm) {
-        let _ = { let t7: List_java = l; let t8: Object = Object { r: Integer.valueOf_int(V_Mod.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t7.nn(0x08a22e0)?, t8, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t7: List_java = l; let t8: Object = Object { r: Integer.valueOf_int(V_Mod { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t7.nn(0x08a22e0)?, t8, vm, mut th)? }
+        th.sp = sf
     } else if V_Set.is(v.r, vm) {
-        let _ = { let t9: List_java = l; let t10: Object = Object { r: Integer.valueOf_int(V_Set.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t9.nn(0x08a22e0)?, t10, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t9: List_java = l; let t10: Object = Object { r: Integer.valueOf_int(V_Set { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t9.nn(0x08a22e0)?, t10, vm, mut th)? }
+        th.sp = sf
     } else if V_Held.is(v.r, vm) {
-        let _ = { let t11: List_java = l; let t12: Object = Object { r: Integer.valueOf_int(V_Held.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t11.nn(0x08a22e0)?, t12, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t11: List_java = l; let t12: Object = Object { r: Integer.valueOf_int(V_Held { r: v.r }.r_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t11.nn(0x08a22e0)?, t12, vm, mut th)? }
+        th.sp = sf
     } else if V_Range.is(v.r, vm) {
-        let _ = { let t13: List_java = l; let t14: Object = Object { r: Integer.valueOf_int(V_Range.cast(v.r, vm)?.nn(0x5f8097f)?.lo_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t13.nn(0x08a22e0)?, t14, vm, mut th)? }
-        let _ = { let t15: List_java = l; let t16: Object = Object { r: Integer.valueOf_int(V_Range.cast(v.r, vm)?.nn(0x91c0c29)?.hi_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t15.nn(0x08a22e0)?, t16, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t13: List_java = l; let t14: Object = Object { r: Integer.valueOf_int(V_Range { r: v.r }.lo_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t13.nn(0x08a22e0)?, t14, vm, mut th)? }
+        let _ = { let t15: List_java = l; let t16: Object = Object { r: Integer.valueOf_int(V_Range { r: v.r }.hi_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t15.nn(0x08a22e0)?, t16, vm, mut th)? }
+        th.sp = sf
     } else if V_Fcn.is(v.r, vm) {
         {
-            let arr_: Arr = V_Fcn.cast(v.r, vm)?.nn(0x6995edd)?.vals_(vm).keep(sf, vm)
+            let arr_: Arr = V_Fcn { r: v.r }.vals_(vm)
             let len_: i32 = arr_.len(0x7cc0350, vm)?
             let i_: i32 = 0
+            let sf = th.open(1, 1, vm)?
             while i_ < len_ {
+                th.poll(vm)
                 let x: V = V { r: arr_.at(i_, 0x945da69, vm)? }
-                let _ = V2.registers(x.keep(sf + 1, vm), l, vm, mut th)?
+                let _ = V2.registers(x.keep(sf, 0, vm), l, vm, mut th)?
                 i_ = i_ + 1
             }
+            th.sp = sf
         }
     } else if V_Seq.is(v.r, vm) {
-        let _ = { let t17: List_java = l; let t18: Object = Object { r: Integer.valueOf_int(V_Seq.cast(v.r, vm)?.nn(0xfe9bac5)?.len_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t17.nn(0x08a22e0)?, t18, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t17: List_java = l; let t18: Object = Object { r: Integer.valueOf_int(V_Seq { r: v.r }.len_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t17.nn(0x08a22e0)?, t18, vm, mut th)? }
         {
-            let arr_: Arr = V_Seq.cast(v.r, vm)?.nn(0x6995edd)?.vals_(vm).keep(sf, vm)
+            let arr_: Arr = V_Seq { r: v.r }.vals_(vm)
             let len_: i32 = arr_.len(0x7cc0350, vm)?
             let i_: i32 = 0
             while i_ < len_ {
+                th.poll(vm)
                 let x: V = V { r: arr_.at(i_, 0x945da69, vm)? }
-                let _ = V2.registers(x.keep(sf + 1, vm), l, vm, mut th)?
+                let _ = V2.registers(x.keep(sf, 0, vm), l, vm, mut th)?
                 i_ = i_ + 1
             }
         }
+        th.sp = sf
     } else if !V_Known.is(v.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_description_without_registers, vm, mut th)? }).r)
+        V2.registers_x1(vm, mut th)?
+        return List_java.null
     }
-    return leave(l, sf, mut th)
+    return l
+}
+
+// A part of registers that ends with an exception.
+@cold fn V2.registers_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_description_without_registers, vm, mut th)? }).r)
 }
 
 /// The same description on registers that follow each other from `next` on, in the order of {@link #registers}.
 @overflow(wrap)
 pub fn V2.renumber_V_ints(v: V, next: IntArr, vm: VM, mut th: Th) -> V needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if V_Int.is(v.r, vm) {
-        return leave(V { r: V_Int.new({ let t1: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t1 + 1, 0x70dce4d, vm)?; t1 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Int.new({ let t1: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t1 + 1, 0x70dce4d, vm)?; t1 }, vm, mut th)?.r }
     }
     if V_Bool.is(v.r, vm) {
-        return leave(V { r: V_Bool.new({ let t2: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t2 + 1, 0x70dce4d, vm)?; t2 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Bool.new({ let t2: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t2 + 1, 0x70dce4d, vm)?; t2 }, vm, mut th)?.r }
     }
     if V_Str.is(v.r, vm) {
-        return leave(V { r: V_Str.new({ let t3: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t3 + 1, 0x70dce4d, vm)?; t3 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Str.new({ let t3: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t3 + 1, 0x70dce4d, vm)?; t3 }, vm, mut th)?.r }
     }
     if V_Mod.is(v.r, vm) {
-        return leave(V { r: V_Mod.new({ let t4: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t4 + 1, 0x70dce4d, vm)?; t4 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Mod.new({ let t4: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t4 + 1, 0x70dce4d, vm)?; t4 }, vm, mut th)?.r }
     }
     if V_Set.is(v.r, vm) {
-        return leave(V { r: V_Set.new(V_Set.cast(v.r, vm)?.nn(0xe6563be)?.list_(vm), { let t5: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t5 + 1, 0x70dce4d, vm)?; t5 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Set.new(V_Set { r: v.r }.list_(vm), { let t5: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t5 + 1, 0x70dce4d, vm)?; t5 }, vm, mut th)?.r }
     }
     if V_Held.is(v.r, vm) {
-        return leave(V { r: V_Held.new({ let t6: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t6 + 1, 0x70dce4d, vm)?; t6 }, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Held.new({ let t6: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t6 + 1, 0x70dce4d, vm)?; t6 }, vm, mut th)?.r }
     }
     if V_Range.is(v.r, vm) {
         let r: i32 = next.at(0, 0x1e55f26, vm)?
         next.set(0, next.at(0, 0x1e55f26, vm)? + 2, 0x70dce4d, vm)?
-        return leave(V { r: V_Range.new(r, r + 1, vm, mut th)?.r }, sf, mut th)
+        return V { r: V_Range.new(r, r + 1, vm, mut th)?.r }
     }
     if V_Fcn.is(v.r, vm) {
-        let f: V_Fcn = V_Fcn.cast(v.r, vm)?
-        return leave(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm).keep(sf + 2, vm), V2.renumber_Vs_ints(f.nn(0x9b1816e)?.vals_(vm).keep(sf, vm), next, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+        let f: V_Fcn = V_Fcn { r: v.r }
+        let sf = th.open(1, 1, vm)?
+        return leave(V { r: V_Fcn.new(f.nn(0xac1b54a)?.kind_(vm), f.nn(0x2919027)?.dom_(vm), V2.renumber_Vs_ints(f.nn(0x9b1816e)?.vals_(vm), next, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
     }
     if V_Seq.is(v.r, vm) {
         let n: i32 = { let t7: i32 = next.at(0, 0x1e55f26, vm)?; next.set(0, t7 + 1, 0x70dce4d, vm)?; t7 }
-        return leave(V { r: V_Seq.new(n, V2.renumber_Vs_ints(V_Seq.cast(v.r, vm)?.nn(0x6995edd)?.vals_(vm), next, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(V { r: V_Seq.new(n, V2.renumber_Vs_ints(V_Seq { r: v.r }.vals_(vm), next, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
     }
     if V_Known.is(v.r, vm) {
-        return leave(v, sf, mut th)
+        return v
     }
+    V2.renumber_V_ints_x1(vm, mut th)?
+    return V.null
+}
+
+// A part of renumber_V_ints that ends with an exception.
+@cold fn V2.renumber_V_ints_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_description_without_registers, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn V2.renumber_Vs_ints(l: Arr, next: IntArr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_V, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_V, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < r.len(0x1b4c8ef, vm)? {
-            r.set(i, V2.renumber_V_ints(V { r: l.at(i, 0xfcda07c, vm)? }.keep(sf + 1, vm), next, vm, mut th)?.r, C_V, 0x9cd02ad, vm)?
+            r.set(i, V2.renumber_V_ints(V { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), next, vm, mut th)?.r, C_V, 0x9cd02ad, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn V2.known(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_V, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_V, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < r.len(0x1b4c8ef, vm)? {
-            r.set(i, V { r: V_Known.new(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf + 1, vm), vm, mut th)?.r }.r, C_V, 0x9cd02ad, vm)?
+            r.set(i, V { r: V_Known.new(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)?.r }.r, C_V, 0x9cd02ad, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn V2.members(s: V_Set, bits: i64, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let l: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(Long.bitCount(bits, Long.on(vm, mut th)?, mut th)?, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let l: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(Long.bitCount(bits, Long.on(vm, mut th)?, mut th)?, vm, mut th)? }).keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < s.nn(0xbf9ea39)?.list_(vm).len(0x83fa27e, vm)? {
+            th.poll(vm)
             if ((bits.to_u64() >> i.to_i64().to_u64()).to_i64() & 1i64) != 0i64 {
-                { let t1: ValueVec = l; let t2: Value = Value { r: s.nn(0xbf9ea39)?.list_(vm).at(i, 0x66f71f7, vm)? }.keep(sf + 1, vm); ValueVec.addElement(t1.nn(0x8f93aad)?, t2, vm, mut th)? }
+                { let t1: ValueVec = l; let t2: Value = Value { r: s.nn(0xbf9ea39)?.list_(vm).at(i, 0x66f71f7, vm)? }.keep(sf, 1, vm); ValueVec.addElement(t1.nn(0x8f93aad)?, t2, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean(l, true, vm, mut th)? }).r }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn V2.build(v: V, r: LongArr, kept: Kept, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if V_Known.is(v.r, vm) {
-        return leave(V_Known.cast(v.r, vm)?.nn(0x98c332a)?.v_(vm), sf, mut th)
+        return V_Known { r: v.r }.v_(vm)
     }
     if V_Int.is(v.r, vm) {
-        return leave(Value { r: IntValue.gen(r.at(V_Int.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)?.to_i32(), IntValue.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        return Value { r: IntValue.gen(r.at(V_Int { r: v.r }.r_(vm), 0xc4811a9, vm)?.to_i32(), IntValue.on(vm, mut th)?, mut th)?.r }
     }
     if V_Bool.is(v.r, vm) {
-        return leave(if r.at(V_Bool.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)? != 0i64 { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } }, sf, mut th)
+        return if (r.at(V_Bool { r: v.r }.r_(vm), 0xc4811a9, vm)? != 0i64) { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } }
     }
     if V_Str.is(v.r, vm) {
-        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(({ let t1: Kept = kept; let t2: i64 = r.at(V_Str.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)?; Kept.name(t1.nn(0x9c33d3b)?, t2, vm)? }).keep(sf, vm), vm, mut th)? }).r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(({ let t1: Kept = kept; let t2: i64 = r.at(V_Str { r: v.r }.r_(vm), 0xc4811a9, vm)?; Kept.name(t1.nn(0x9c33d3b)?, t2, vm)? }).keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
     }
     if V_Mod.is(v.r, vm) {
-        return leave(Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(r.at(V_Mod.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)?.to_i32(), 0xb1bac3f, vm)? }.r }, sf, mut th)
+        return Value { r: ModelValue { r: ModelValue.mvs_(ModelValue.on(vm, mut th)?).at(r.at(V_Mod { r: v.r }.r_(vm), 0xc4811a9, vm)?.to_i32(), 0xb1bac3f, vm)? }.r }
     }
     if V_Held.is(v.r, vm) {
-        return leave({ let t3: Kept = kept; let t4: i64 = r.at(V_Held.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)?; Kept.value(t3.nn(0xd80eec7)?, t4, vm)? }, sf, mut th)
+        return { let t3: Kept = kept; let t4: i64 = r.at(V_Held { r: v.r }.r_(vm), 0xc4811a9, vm)?; Kept.value(t3.nn(0xd80eec7)?, t4, vm)? }
     }
     if V_Set.is(v.r, vm) {
-        return leave(V2.members(V_Set.cast(v.r, vm)?, r.at(V_Set.cast(v.r, vm)?.nn(0xd17276f)?.r_(vm), 0xc4811a9, vm)?, vm, mut th)?, sf, mut th)
+        return V2.members(V_Set { r: v.r }, r.at(V_Set { r: v.r }.r_(vm), 0xc4811a9, vm)?, vm, mut th)?
     }
     if V_Range.is(v.r, vm) {
-        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; IntervalValue.new(r.at(V_Range.cast(v.r, vm)?.nn(0x5f8097f)?.lo_(vm), 0xc4811a9, vm)?.to_i32(), r.at(V_Range.cast(v.r, vm)?.nn(0x91c0c29)?.hi_(vm), 0xc4811a9, vm)?.to_i32(), vm, mut th)? }).r }, sf, mut th)
+        return Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; IntervalValue.new(r.at(V_Range { r: v.r }.lo_(vm), 0xc4811a9, vm)?.to_i32(), r.at(V_Range { r: v.r }.hi_(vm), 0xc4811a9, vm)?.to_i32(), vm, mut th)? }).r }
     }
     if V_Seq.is(v.r, vm) {
-        let s: V_Seq = V_Seq.cast(v.r, vm)?.keep(sf, vm)
-        let e: Arr = Arr.new(r.at(s.nn(0xd7e4141)?.len_(vm), 0xc4811a9, vm)?.to_i32(), C_Value, vm, mut th)?.keep(sf + 1, vm)
+        let s: V_Seq = V_Seq { r: v.r }
+        let sf = th.open(1, 2, vm)?
+        let e: Arr = Arr.new(r.at(s.nn(0xd7e4141)?.len_(vm), 0xc4811a9, vm)?.to_i32(), C_Value, vm, mut th)?.keep(sf, 0, vm)
         {
             let i: i32 = 0
+            th.more(sf, 1, 2, vm)
             while i < e.len(0x7386505, vm)? {
-                e.set(i, V2.build(V { r: s.nn(0x42de558)?.vals_(vm).at(i, 0x5e21536, vm)? }.keep(sf + 2, vm), r, kept, vm, mut th)?.r, C_Value, 0xf509ec3, vm)?
+                th.poll(vm)
+                e.set(i, V2.build(V { r: s.nn(0x42de558)?.vals_(vm).at(i, 0x5e21536, vm)? }.keep(sf, 1, vm), r, kept, vm, mut th)?.r, C_Value, 0xf509ec3, vm)?
                 i = i + 1
             }
+            th.sp = sf + 1
         }
         return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(e, vm, mut th)? }).r }, sf, mut th)
     }
-    let f: V_Fcn = V_Fcn.cast(v.r, vm)?.keep(sf, vm)
-    let e: Arr = Arr.new(f.nn(0x9b1816e)?.vals_(vm).len(0x548dec9, vm)?, C_Value, vm, mut th)?.keep(sf + 1, vm)
+    let f: V_Fcn = V_Fcn.cast(v.r, vm)?
+    let sf = th.open(1, 2, vm)?
+    let e: Arr = Arr.new(f.nn(0x9b1816e)?.vals_(vm).len(0x548dec9, vm)?, C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < e.len(0x7386505, vm)? {
-            e.set(i, V2.build(V { r: f.nn(0x9b1816e)?.vals_(vm).at(i, 0x378ae42, vm)? }.keep(sf + 2, vm), r, kept, vm, mut th)?.r, C_Value, 0xf509ec3, vm)?
+            th.poll(vm)
+            e.set(i, V2.build(V { r: f.nn(0x9b1816e)?.vals_(vm).at(i, 0x378ae42, vm)? }.keep(sf, 1, vm), r, kept, vm, mut th)?.r, C_Value, 0xf509ec3, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(V2.whole(f, e, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn V2.whole(f: V_Fcn, e: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if f.nn(0xac1b54a)?.kind_(vm) == V.TUPLE {
-        return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(e, vm, mut th)? }).r }, sf, mut th)
+        return Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(e, vm, mut th)? }).r }
     }
     if f.nn(0xac1b54a)?.kind_(vm) == V.INTERVAL {
         if f.nn(0xf6664ed)?.interval_(vm).r == 0 {
             let low: i32 = IntValue.cast(Value { r: f.nn(0x2919027)?.dom_(vm).at(0, 0x060c681, vm)? }.r, vm)?.nn(0x382de40)?.val_(vm)
             let t1: V_Fcn = f; let t2: IntervalValue = { let _ = EnumerableValue.on(vm, mut th)?; IntervalValue.new(low, (low + e.len(0x7386505, vm)?) - 1, vm, mut th)? }; t1.nn(0x0888b23)?.interval_set(t2, vm)
         }
-        return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0xf6664ed)?.interval_(vm).keep(sf, vm), e, vm, mut th)? }).r }, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0xf6664ed)?.interval_(vm).keep(sf, 0, vm), e, vm, mut th)? }).r }, sf, mut th)
     }
     if f.nn(0xac1b54a)?.kind_(vm) == V.FUNCTION {
-        return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(f.nn(0x2919027)?.dom_(vm), e, true, vm, mut th)? }).r }, sf, mut th)
+        return Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(f.nn(0x2919027)?.dom_(vm), e, true, vm, mut th)? }).r }
     }
     if f.nn(0xe2ec9e4)?.names_(vm).r == 0 {
         let n: Arr = Arr.new(e.len(0x7386505, vm)?, C_UniqueString, vm, mut th)?
@@ -402,5 +466,6 @@ pub fn V2.whole(f: V_Fcn, e: Arr, vm: VM, mut th: Th) -> Value needs { Os } fail
         }
         f.nn(0x7251d25)?.names_set(n, vm)
     }
-    return leave(Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(f.nn(0xe2ec9e4)?.names_(vm).keep(sf, vm), e, true, vm, mut th)? }).r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(f.nn(0xe2ec9e4)?.names_(vm).keep(sf, 0, vm), e, true, vm, mut th)? }).r }, sf, mut th)
 }

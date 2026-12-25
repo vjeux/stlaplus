@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct KSubsetValue { pub r: u32 }
 pub const KSubsetValue.null: KSubsetValue = KSubsetValue { r: 0 }
 @inline(always) pub fn KSubsetValue.nn(this: KSubsetValue, site: u64) -> KSubsetValue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn KSubsetValue.keep(this: KSubsetValue, at: u32, vm: VM) -> KSubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn KSubsetValue.keep(this: KSubsetValue, sf: u32, k: u64, vm: VM) -> KSubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn KSubsetValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_KSubsetValue || (k >= CLASS_COUNT && vm.isUser(k, C_KSubsetValue)) }
 @inline(always) pub fn KSubsetValue.cast(o: u32, vm: VM) -> KSubsetValue fails { Ex } { if o != 0 && !KSubsetValue.is(o, vm) { fail badCast(o, C_KSubsetValue, vm) }; KSubsetValue { r: o } }
 @inline(always) @overflow(wrap) pub fn KSubsetValue.k_(this: KSubsetValue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -41,8 +41,8 @@ pub const KSubsetValue.null: KSubsetValue = KSubsetValue { r: 0 }
     return ()
 }
 pub fn KSubsetValue.new_int_Value(a0: i32, a1: Value, vm: VM, mut th: Th) -> KSubsetValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = KSubsetValue { r: alloc(C_KSubsetValue, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = KSubsetValue { r: alloc(C_KSubsetValue, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int_Value(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -54,59 +54,65 @@ pub fn KSubsetValue.new_int_Value(a0: i32, a1: Value, vm: VM, mut th: Th) -> KSu
     return ()
 }
 pub fn KSubsetValue.new_int_Value_CostModel(a0: i32, a1: Value, a2: CostModel, vm: VM, mut th: Th) -> KSubsetValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = KSubsetValue { r: alloc(C_KSubsetValue, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = KSubsetValue { r: alloc(C_KSubsetValue, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int_Value_CostModel(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn KSubsetValue.elements(this: KSubsetValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if KSubsetValue.hasNoElements(this, vm, mut th)? {
-        return leave(SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?, sf, mut th)
+        return SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?
     }
     // Remember k as a member and return SubsetValue's kElement enumerator here.
-    return leave(SubsetValue.kElements(SubsetValue { r: this.r }, this.k_(vm), vm, mut th)?, sf, mut th)
+    return SubsetValue.kElements(SubsetValue { r: this.r }, this.k_(vm), vm, mut th)?
 }
 
 pub fn KSubsetValue.elements_Enumerable_Ordering(this: KSubsetValue, ordering: Enumerable_Ordering, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if KSubsetValue.hasNoElements(this, vm, mut th)? {
-        return leave(SetEnumValue.elements_Enumerable_Ordering_v(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0xe008da9)?, ordering, vm, mut th)?, sf, mut th)
+        return SetEnumValue.elements_Enumerable_Ordering_v(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0xe008da9)?, ordering, vm, mut th)?
     }
     if ordering.r == Enumerable_Ordering.RANDOMIZED_(Enumerable_Ordering.on(vm, mut th)?).r {
-        return leave(ValueEnumeration { r: SubsetValue_RandomSubsetGenerator.new(SubsetValue { r: this.r }, this.k_(vm), vm, mut th)?.r }, sf, mut th)
+        return ValueEnumeration { r: SubsetValue_RandomSubsetGenerator.new(SubsetValue { r: this.r }, this.k_(vm), vm, mut th)?.r }
     }
-    return leave(SubsetValue.elements_Enumerable_Ordering(SubsetValue { r: this.r }, ordering, vm, mut th)?, sf, mut th)
+    return SubsetValue.elements_Enumerable_Ordering(SubsetValue { r: this.r }, ordering, vm, mut th)?
 }
 
 @overflow(wrap)
 pub fn KSubsetValue.count(this: KSubsetValue, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // THEOREM KSubsetNegativeEmpty == kSubset(-1, 1..3) = {}
     if this.k_(vm) < 0 {
-        return leave(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), sf, mut th)
+        return BigInteger.ZERO_(BigInteger.on(vm, mut th)?)
     }
     // THEOREM KZeroBaseIndependent ==
     //   kSubset(0, 1..3) = kSubset(0, 1..4)
     if this.k_(vm) == 0 {
-        return leave(BigInteger.ONE_(BigInteger.on(vm, mut th)?), sf, mut th)
+        return BigInteger.ONE_(BigInteger.on(vm, mut th)?)
     }
     let n: i32 = IValue.size_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?
     if this.k_(vm) > n {
-        return leave(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), sf, mut th)
+        return BigInteger.ZERO_(BigInteger.on(vm, mut th)?)
     }
-    return leave(Combinatorics.bigChoose(n, Math.min_int_int(this.k_(vm), n - this.k_(vm)), Combinatorics.on(vm, mut th)?, mut th)?, sf, mut th)
+    return Combinatorics.bigChoose(n, Math.min_int_int(this.k_(vm), n - this.k_(vm)), Combinatorics.on(vm, mut th)?, mut th)?
 }
 
 pub fn KSubsetValue.size(this: KSubsetValue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let size: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let size: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf, 0, vm)
     if BigInteger.bitLength_v(size.nn(0x747ae3d)?, vm, mut th)? > 31 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(this.k_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int(IValue.size_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        KSubsetValue.size_x1(this, vm, mut th)?
+        return leave(0, sf, mut th)
     }
     return leave(BigInteger.intValue_v(size.nn(0xe37cb95)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of size that ends with an exception.
+@cold fn KSubsetValue.size_x1(this: KSubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(this.k_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: Integer.valueOf_int(IValue.size_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 // THEOREM KSubsetTooLargeEmpty == kSubset(4, 1..3) = {}
@@ -116,42 +122,52 @@ pub fn KSubsetValue.size(this: KSubsetValue, vm: VM, mut th: Th) -> i32 needs { 
 }
 
 pub fn KSubsetValue.isFinite(this: KSubsetValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         // THEOREM KZeroBaseIndependent ==
         //   kSubset(0, 1..3) = kSubset(0, 1..4)
         // THEOREM KSubsetNegativeEmpty == kSubset(-1, 1..3) = {}
         return leave((this.k_(vm) <= 0) || IValue.isFinite_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x2234ce0)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            }
-            fail thrown(e.nn(0xaea58cd)?.r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        KSubsetValue.isFinite_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
+}
+
+// A part of isFinite that ends with an exception.
+@cold fn KSubsetValue.isFinite_x1(this: KSubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee1 }
 }
 
 // THEOREM KSubsetLargeDiffPowerSet ==
 //   kSubset(2, 1..64) # SUBSET (1..64)
 pub fn KSubsetValue.compareCardinality(this: KSubsetValue, other: SubsetValue, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (!IValue.isFinite_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x2234ce0)?, vm, mut th)? || !IValue.isFinite_v(IValue { r: other.nn(0x8ab68b8)?.set_(vm).r }.nn(0xc9ea83d)?, vm, mut th)?) {
-        return leave(Integer.null, sf, mut th)
+        return Integer.null
     }
-    return leave(Integer.valueOf_int({ let t3: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf + 1, vm); let t4: BigInteger = ({ let t1: BigInteger = BigInteger.ONE_(BigInteger.on(vm, mut th)?); let t2: i32 = IValue.size_v(IValue { r: other.nn(0x8ab68b8)?.set_(vm).r }.nn(0x77ba3cd)?, vm, mut th)?; BigInteger.shiftLeft_v(t1.nn(0x557e0a0)?, t2, vm, mut th)? }).keep(sf, vm); BigInteger.compareTo_BigInteger_v(t3.nn(0x6c5d1f2)?, t4, vm, mut th)? }, Integer.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Integer.valueOf_int({ let t3: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf, 1, vm); let t4: BigInteger = ({ let t1: BigInteger = BigInteger.ONE_(BigInteger.on(vm, mut th)?); let t2: i32 = IValue.size_v(IValue { r: other.nn(0x8ab68b8)?.set_(vm).r }.nn(0x77ba3cd)?, vm, mut th)?; BigInteger.shiftLeft_v(t1.nn(0x557e0a0)?, t2, vm, mut th)? }).keep(sf, 0, vm); BigInteger.compareTo_BigInteger_v(t3.nn(0x6c5d1f2)?, t4, vm, mut th)? }, Integer.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn KSubsetValue.equals(this: KSubsetValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         if KSubsetValue.is(obj.r, vm) {
-            let other: KSubsetValue = KSubsetValue.cast(obj.r, vm)?.keep(sf, vm)
+            let other: KSubsetValue = KSubsetValue { r: obj.r }
             if KSubsetValue.hasNoElements(this, vm, mut th)? || KSubsetValue.hasNoElements(other.nn(0xb9b0471)?, vm, mut th)? {
                 return leave(KSubsetValue.hasNoElements(this, vm, mut th)? && KSubsetValue.hasNoElements(other.nn(0xb9b0471)?, vm, mut th)?, sf, mut th)
             }
@@ -168,36 +184,46 @@ pub fn KSubsetValue.equals(this: KSubsetValue, obj: Object, vm: VM, mut th: Th) 
             if KSubsetValue.hasNoElements(this, vm, mut th)? {
                 return leave(false, sf, mut th)
             }
-            let other: SubsetValue = SubsetValue.cast(obj.r, vm)?.keep(sf, vm)
+            let other: SubsetValue = SubsetValue { r: obj.r }
             let cmp: Integer = KSubsetValue.compareCardinality(this, other, vm, mut th)?
-            if (cmp.r != 0) && (Integer.intValue(cmp.nn(0x84a6ef5)?, vm) != 0) {
+            if (cmp.r != 0) && (Integer.intValue(cmp, vm) != 0) {
                 return leave(false, sf, mut th)
             }
             if (this.k_(vm) == 0) && Value.isEmpty(other.nn(0x8ab68b8)?.set_(vm).nn(0x37f04da)?, vm, mut th)? {
                 return leave(true, sf, mut th)
             }
         }
-        return leave(SetEnumValue.equals(SubsetValue.convertAndCache(SubsetValue { r: this.r }, vm, mut th)?.keep(sf, vm).nn(0x6d34917)?, obj, vm, mut th)?, sf, mut th)
+        return leave(SetEnumValue.equals(SubsetValue.convertAndCache(SubsetValue { r: this.r }, vm, mut th)?.keep(sf, 0, vm).nn(0x6d34917)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            }
-            fail thrown(e.nn(0xaea58cd)?.r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        KSubsetValue.equals_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
 }
 
+// A part of equals that ends with an exception.
+@cold fn KSubsetValue.equals_x1(this: KSubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee1 }
+}
+
 pub fn KSubsetValue.compareTo(this: KSubsetValue, obj: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(1, 2, vm)?
     try {
         if KSubsetValue.is(obj.r, vm) {
-            let other: KSubsetValue = KSubsetValue.cast(obj.r, vm)?.keep(sf, vm)
+            let other: KSubsetValue = KSubsetValue { r: obj.r }
             if KSubsetValue.hasNoElements(this, vm, mut th)? || KSubsetValue.hasNoElements(other.nn(0xb9b0471)?, vm, mut th)? {
                 if KSubsetValue.hasNoElements(this, vm, mut th)? && KSubsetValue.hasNoElements(other.nn(0xb9b0471)?, vm, mut th)? {
                     return leave(0, sf, mut th)
@@ -214,10 +240,12 @@ pub fn KSubsetValue.compareTo(this: KSubsetValue, obj: Object, vm: VM, mut th: T
             //   TLCFP({kSubset(2, 1..8), kSubset(1, 1..5)}) =
             //     TLCFP({kSubset(1, 1..5), kSubset(2, 1..8)})
             if (IValue.isFinite_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x2234ce0)?, vm, mut th)? && IValue.isFinite_v(IValue { r: SubsetValue { r: other.r }.nn(0x8ab68b8)?.set_(vm).r }.nn(0xc9ea83d)?, vm, mut th)?) {
-                let cmp: i32 = { let t3: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf + 2, vm); let t4: BigInteger = KSubsetValue.count(other.nn(0x8f26881)?, vm, mut th)?.keep(sf + 1, vm); BigInteger.compareTo_BigInteger_v(t3.nn(0x6c5d1f2)?, t4, vm, mut th)? }
+                th.more(sf, 1, 2, vm)
+                let cmp: i32 = { let t3: BigInteger = KSubsetValue.count(this, vm, mut th)?.keep(sf, 1, vm); let t4: BigInteger = KSubsetValue.count(other.nn(0x8f26881)?, vm, mut th)?.keep(sf, 0, vm); BigInteger.compareTo_BigInteger_v(t3.nn(0x6c5d1f2)?, t4, vm, mut th)? }
                 if cmp != 0 {
                     return leave(cmp, sf, mut th)
                 }
+                th.sp = sf + 1
             }
             // THEOREM CardPairKZeroNatKOneNat ==
             //   Cardinality({kSubset(0, Nat), kSubset(1, Nat)}) = 2
@@ -231,48 +259,57 @@ pub fn KSubsetValue.compareTo(this: KSubsetValue, obj: Object, vm: VM, mut th: T
             if KSubsetValue.hasNoElements(this, vm, mut th)? {
                 return leave(-1, sf, mut th)
             }
-            let other: SubsetValue = SubsetValue.cast(obj.r, vm)?.keep(sf, vm)
+            let other: SubsetValue = SubsetValue { r: obj.r }
             let cmp: Integer = KSubsetValue.compareCardinality(this, other, vm, mut th)?
-            if (cmp.r != 0) && (Integer.intValue(cmp.nn(0x84a6ef5)?, vm) != 0) {
-                return leave(Integer.intValue(cmp.nn(0x84a6ef5)?, vm), sf, mut th)
+            if (cmp.r != 0) && (Integer.intValue(cmp, vm) != 0) {
+                return leave(Integer.intValue(cmp, vm), sf, mut th)
             }
             if (this.k_(vm) == 0) && Value.isEmpty(other.nn(0x8ab68b8)?.set_(vm).nn(0x37f04da)?, vm, mut th)? {
                 return leave(0, sf, mut th)
             }
         }
-        return leave(SetEnumValue.compareTo(SubsetValue.convertAndCache(SubsetValue { r: this.r }, vm, mut th)?.keep(sf, vm).nn(0x8121d56)?, obj, vm, mut th)?, sf, mut th)
+        return leave(SetEnumValue.compareTo(SubsetValue.convertAndCache(SubsetValue { r: this.r }, vm, mut th)?.keep(sf, 0, vm).nn(0x8121d56)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            }
-            fail thrown(e.nn(0xaea58cd)?.r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        KSubsetValue.compareTo_x1(this, ee1, vm, mut th)?
+        return leave(0, sf, mut th)
     } }
     return 0
 }
 
+// A part of compareTo that ends with an exception.
+@cold fn KSubsetValue.compareTo_x1(this: KSubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee1 }
+}
+
 pub fn KSubsetValue.member(this: KSubsetValue, val: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // THEOREM ScalarNotInKSubsetNegative ==
     //   1 \notin kSubset(-1, 1..3)
     // THEOREM ScalarNotInKSubsetTooLarge ==
     //   1 \notin kSubset(4, 1..3)
     if KSubsetValue.hasNoElements(this, vm, mut th)? {
-        return leave(false, sf, mut th)
+        return false
     }
     if (this.k_(vm) == IValue.size_v(IValue { r: val.r }.nn(0x1fc76f6)?, vm, mut th)?) {
-        return leave(SubsetValue.member(SubsetValue { r: this.r }, val, vm, mut th)?, sf, mut th)
+        return SubsetValue.member(SubsetValue { r: this.r }, val, vm, mut th)?
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 pub fn KSubsetValue.toString(this: KSubsetValue, sb: StringBuffer, offset: i32, swallow: bool, vm: VM, mut th: Th) -> StringBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         let expand: bool = TLCGlobals.expand_(TLCGlobals.on(vm, mut th)?)
         try {
@@ -280,11 +317,11 @@ pub fn KSubsetValue.toString(this: KSubsetValue, sb: StringBuffer, offset: i32, 
                 expand = KSubsetValue.size(this, vm, mut th)? < 64
             }
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if Throwable.is(xx2.r, vm) {
-                let e: Throwable = xx2
+            th.sp = sf + 1
+            vm.drop(sf, sf + 1)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let e: Throwable = xx1
                 if swallow {
                     expand = false
                 } else {
@@ -296,22 +333,32 @@ pub fn KSubsetValue.toString(this: KSubsetValue, sb: StringBuffer, offset: i32, 
             if KSubsetValue.size(this, vm, mut th)? == 0 {
                 return leave(StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__d15d, vm, mut th)?, sf, mut th)
             }
-            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: SubsetValue.toSetEnum(SubsetValue { r: this.r }, vm, mut th)?.r }.keep(sf, vm).nn(0x2a0b5c3)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
+            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: SubsetValue.toSetEnum(SubsetValue { r: this.r }, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x2a0b5c3)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
         }
         let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_s_in_SUBSET, vm, mut th)?
         let _ = IValue.toString_StringBuffer_int_boolean_v(IValue { r: SubsetValue { r: this.r }.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?
-        return leave(StringBuffer.append_Str(StringBuffer.append_int(StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_Cardinality_s, vm, mut th)?.keep(sf, vm).nn(0x9b3cad1)?, this.k_(vm), vm, mut th)?.keep(sf + 1, vm).nn(0xc8e3abd)?, S__4116, vm, mut th)?, sf, mut th)
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx4: Throwable = caught(ee3, sf, vm, mut th)
-        if RuntimeException.is(xx4.r, vm) || OutOfMemoryError.is(xx4.r, vm) {
-            let e: Throwable = xx4.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            }
-            fail thrown(e.nn(0xaea58cd)?.r)
-        } else { fail ee3 }
+        return leave(StringBuffer.append_Str(StringBuffer.append_int(StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_Cardinality_s, vm, mut th)?.nn(0x9b3cad1)?, this.k_(vm), vm, mut th)?.nn(0xc8e3abd)?, S__4116, vm, mut th)?, sf, mut th)
+    } catch { ee2 => {
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        KSubsetValue.toString_x1(this, ee2, vm, mut th)?
+        return leave(StringBuffer.null, sf, mut th)
     } }
     return StringBuffer.null
+}
+
+// A part of toString that ends with an exception.
+@cold fn KSubsetValue.toString_x1(this: KSubsetValue, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+        let e: Throwable = xx2.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee2 }
 }

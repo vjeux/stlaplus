@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DynamicFPSetManager { pub r: u32 }
 pub const DynamicFPSetManager.null: DynamicFPSetManager = DynamicFPSetManager { r: 0 }
 @inline(always) pub fn DynamicFPSetManager.nn(this: DynamicFPSetManager, site: u64) -> DynamicFPSetManager fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DynamicFPSetManager.keep(this: DynamicFPSetManager, at: u32, vm: VM) -> DynamicFPSetManager { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DynamicFPSetManager.keep(this: DynamicFPSetManager, sf: u32, k: u64, vm: VM) -> DynamicFPSetManager { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DynamicFPSetManager.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DynamicFPSetManager || (k >= CLASS_COUNT && vm.isUser(k, C_DynamicFPSetManager)) }
 @inline(always) pub fn DynamicFPSetManager.cast(o: u32, vm: VM) -> DynamicFPSetManager fails { Ex } { if o != 0 && !DynamicFPSetManager.is(o, vm) { fail badCast(o, C_DynamicFPSetManager, vm) }; DynamicFPSetManager { r: o } }
 @inline(always) @overflow(wrap) pub fn DynamicFPSetManager.expectedNumOfServers_(this: DynamicFPSetManager, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -45,8 +45,8 @@ pub fn DynamicFPSetManager.init(this: DynamicFPSetManager, expectedNumOfServers:
     return ()
 }
 pub fn DynamicFPSetManager.new(a0: i32, vm: VM, mut th: Th) -> DynamicFPSetManager needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DynamicFPSetManager { r: alloc(C_DynamicFPSetManager, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DynamicFPSetManager { r: alloc(C_DynamicFPSetManager, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -55,9 +55,9 @@ pub fn DynamicFPSetManager.new(a0: i32, vm: VM, mut th: Th) -> DynamicFPSetManag
 // (non-Javadoc)
 // @see tlc2.tool.distributed.IFPSetManager#register(tlc2.tool.distributed.FPSetRMI)
 pub fn DynamicFPSetManager.register(this: DynamicFPSetManager, aFPSet: FPSetRMI, hostname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // Only accept additional FPSets as long as we haven't reached the
         // expected number of FPSets. Adding more FPSets to the set than
@@ -65,18 +65,31 @@ pub fn DynamicFPSetManager.register(this: DynamicFPSetManager, aFPSet: FPSetRMI,
         // potentially see an inconsistent list of FPSets.
         // This is due to the fact that workers immediately retrieve the
         // FPSetManager once the expected number of FPSets have registered.
-        if (Collection.size_v(Collection { r: FPSetManager { r: this.r }.fpSets_(vm).r }.keep(sf, vm).nn(0x91b0b67)?, vm, mut th)? < this.expectedNumOfServers_(vm)) {
-            let _ = { let t1: List_java = FPSetManager { r: this.r }.fpSets_(vm).keep(sf + 2, vm); let t2: Object = Object { r: FPSetManager_FPSets.new(aFPSet, hostname, vm, mut th)?.r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0xda60617)?, t2, vm, mut th)? }
+        let sf = th.open(1, 3, vm)?
+        if (Collection.size_v(Collection { r: FPSetManager { r: this.r }.fpSets_(vm).r }.keep(sf, 0, vm).nn(0x91b0b67)?, vm, mut th)? < this.expectedNumOfServers_(vm)) {
+            th.more(sf, 1, 3, vm)
+            let _ = { let t1: List_java = FPSetManager { r: this.r }.fpSets_(vm).keep(sf, 2, vm); let t2: Object = Object { r: FPSetManager_FPSets.new(aFPSet, hostname, vm, mut th)?.r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0xda60617)?, t2, vm, mut th)? }
+            th.sp = sf + 1
         } else {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FPSetManagerException.new(cat3(S_Limit_for_FPset_servers_reached, Str.valueOf_int(this.expectedNumOfServers_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_Cannot_handle_additional_servers, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            DynamicFPSetManager.register_x1(this, vm, mut th)?
+            th.sp = sf; return ()
         }
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of register that ends with an exception.
+@cold fn DynamicFPSetManager.register_x1(this: DynamicFPSetManager, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FPSetManagerException.new(cat3(S_Limit_for_FPset_servers_reached, Str.valueOf_int(this.expectedNumOfServers_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_Cannot_handle_additional_servers, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }

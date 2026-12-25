@@ -214,21 +214,51 @@ pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_
 
 // ---------------------------------------------------------------- frames
 
-/// Takes `n` cleared words of the shadow stack.
-@inline(always) @overflow(wrap) pub fn Th.enter(mut th: Th, n: u32, vm: VM) -> u32 needs { Os } fails { Ex } {
+/// Takes `n` cleared words of the shadow stack. The function will ask for no more than `most`.
+@inline(always) @overflow(wrap) pub fn Th.enter(mut th: Th, n: u32, most: u32, vm: VM) -> u32 needs { Os } fails { Ex } {
     let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
     let f = th.sp
-    let t = f + n
+    let t = f + most
     if ((f ^ t) >> LOOK) != 0 || m[G_STOP].load(std.sync.Ordering.Relaxed) != 0 { th.check(t, vm)? }
-    th.sp = t
+    th.sp = f + n
     // The last word first: after that the compiler knows that the others exist too.
     let i = n
     while i > 0 { i -= 1; m[f.to_u64() + i.to_u64()].store(0, std.sync.Ordering.Relaxed) }
     f
 }
-/// Gives a function's frame back and passes its result through.
+/// The same where the function holds references that nothing keeps yet: it does not stop there for another thread that wants to collect.
+@inline(always) @overflow(wrap) pub fn Th.open(mut th: Th, n: u32, most: u32, vm: VM) -> u32 needs { Os } fails { Ex } {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
+    let f = th.sp
+    let t = f + most
+    if ((f ^ t) >> LOOK) != 0 { th.look(t)? }
+    th.sp = f + n
+    let i = n
+    while i > 0 { i -= 1; m[f.to_u64() + i.to_u64()].store(0, std.sync.Ordering.Relaxed) }
+    f
+}
+/// Makes a frame of `from` words one of `to` words.
+@inline(always) @overflow(wrap) pub fn Th.more(mut th: Th, sf: u32, from: u32, to: u32, vm: VM) needs { Os } {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
+    let i = to
+    while i > from { i -= 1; m[sf.to_u64() + i.to_u64()].store(0, std.sync.Ordering.Relaxed) }
+    th.sp = sf + to
+}
+/// The same as [[enter]] for a function that keeps its arguments itself, and for a catch clause. They hold references that nothing keeps yet, and a catch clause must not end with another
+/// exception before it began. So another thread cannot collect before [[begun]], or before the next call, and nobody looks at the end of the stacks here.
+pub fn Th.begin(mut th: Th, n: u32, vm: VM) -> u32 needs { Os } { let f = th.sp; th.again(f, 0, n, vm); f }
+/// Gives a frame from [[begin]] its `n` words, and clears them from the `k`-th on. If somebody would have to look at the end of the stacks for them, it gets so many that the next function
+/// has to.
+@overflow(wrap) pub fn Th.again(mut th: Th, sf: u32, k: u32, n: u32, vm: VM) needs { Os } {
+    let t = sf + n
+    if ((sf ^ t) >> LOOK) != 0 { t = t | ((1 << LOOK) - 1) }
+    vm.drop(sf + k, t)
+    th.sp = t
+}
+@overflow(wrap) pub fn Th.begun(mut th: Th, sf: u32, vm: VM) needs { Os } fails { Ex } { if ((sf ^ th.sp) >> LOOK) != 0 || vm.ldv(G_STOP) != 0 { let t = th.sp; th.check(t, vm)? } }
 /// Forgets the references in a part of the shadow stack.
 @cold @overflow(wrap) pub fn VM.drop(vm: VM, from: u32, end: u32) { let a = from; while a < end { vm.st(a, 0); a += 1 } }
+/// Gives a function's frame back and passes its result through.
 @inline(always) pub fn leave<T: std.Copy>(v: T, sf: u32, mut th: Th) -> T needs { Os } { th.sp = sf; v }
 
 // ---------------------------------------------------------------- exceptions
@@ -477,15 +507,15 @@ pub const Arr.null: Arr = Arr { r: 0 }
 @inline(always) pub fn DoubleArr.nn(this: DoubleArr, site: u64) -> DoubleArr fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn FloatArr.nn(this: FloatArr, site: u64) -> FloatArr fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn Arr.nn(this: Arr, site: u64) -> Arr fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn IntArr.keep(this: IntArr, at: u32, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn LongArr.keep(this: LongArr, at: u32, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn ByteArr.keep(this: ByteArr, at: u32, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn CharArr.keep(this: CharArr, at: u32, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn ShortArr.keep(this: ShortArr, at: u32, vm: VM) -> ShortArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn BoolArr.keep(this: BoolArr, at: u32, vm: VM) -> BoolArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn DoubleArr.keep(this: DoubleArr, at: u32, vm: VM) -> DoubleArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn FloatArr.keep(this: FloatArr, at: u32, vm: VM) -> FloatArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn Arr.keep(this: Arr, at: u32, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn IntArr.keep(this: IntArr, sf: u32, k: u64, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LongArr.keep(this: LongArr, sf: u32, k: u64, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ByteArr.keep(this: ByteArr, sf: u32, k: u64, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CharArr.keep(this: CharArr, sf: u32, k: u64, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ShortArr.keep(this: ShortArr, sf: u32, k: u64, vm: VM) -> ShortArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BoolArr.keep(this: BoolArr, sf: u32, k: u64, vm: VM) -> BoolArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DoubleArr.keep(this: DoubleArr, sf: u32, k: u64, vm: VM) -> DoubleArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FloatArr.keep(this: FloatArr, sf: u32, k: u64, vm: VM) -> FloatArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Arr.keep(this: Arr, sf: u32, k: u64, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn IntArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_INT }
 @inline(always) pub fn LongArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_LONG }
 @inline(always) pub fn ByteArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_BYTE }
@@ -536,8 +566,8 @@ pub fn Arr.clone_(this: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex 
         if leaf != A_REF { return Arr { r: newArray(leaf, n, vm, mut th)? } }
         return Arr.new(n, elem, vm, mut th)?
     }
-    let sf = th.enter(1, vm)?
-    let a = Arr.new(n, elem, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let a = Arr.new(n, elem, vm, mut th)?.keep(sf, 0, vm)
     let inner = if elem > 0xffff { elem - 0x10000 } else { elem }
     let i: i32 = 0
     while i < n {

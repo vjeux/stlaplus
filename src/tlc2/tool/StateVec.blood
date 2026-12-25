@@ -14,7 +14,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StateVec { pub r: u32 }
 pub const StateVec.null: StateVec = StateVec { r: 0 }
 @inline(always) pub fn StateVec.nn(this: StateVec, site: u64) -> StateVec fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StateVec.keep(this: StateVec, at: u32, vm: VM) -> StateVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StateVec.keep(this: StateVec, sf: u32, k: u64, vm: VM) -> StateVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StateVec.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_StateVec }
 @inline(always) pub fn StateVec.cast(o: u32, vm: VM) -> StateVec fails { Ex } { if o != 0 && !StateVec.is(o, vm) { fail badCast(o, C_StateVec, vm) }; StateVec { r: o } }
 @inline(always) pub fn StateVec.v_(this: StateVec, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -31,8 +31,8 @@ pub const StateVec.null: StateVec = StateVec { r: 0 }
     return ()
 }
 pub fn StateVec.new_TLCState(a0: TLCState, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_TLCState(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -48,8 +48,8 @@ pub fn StateVec.init_int(this: StateVec, length: i32, vm: VM, mut th: Th) needs 
     return ()
 }
 pub fn StateVec.new_int(a0: i32, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -69,8 +69,8 @@ pub fn StateVec.init_StateVec(this: StateVec, other: StateVec, vm: VM, mut th: T
     return ()
 }
 pub fn StateVec.new_StateVec(a0: StateVec, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StateVec { r: alloc(C_StateVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_StateVec(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -102,13 +102,14 @@ pub fn StateVec.new_TLCStates(a0: Arr, vm: VM, mut th: Th) -> StateVec needs { O
 
 @overflow(wrap)
 pub fn StateVec.grow(this: StateVec, add: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let oldLen: i32 = this.v_(vm).len(0x41c30ca, vm)?
     if oldLen >= TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?) {
-        Assert_util.fail__int(EC.TLC_TOO_MNY_POSSIBLE_STATES, vm, mut th)?
+        StateVec.grow_x1(vm, mut th)?
+        return ()
     }
     let newLen: i32 = Math.min_int_int(Math.max_int_int(oldLen + add, 2 * oldLen), TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?))
-    let oldv: Arr = this.v_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let oldv: Arr = this.v_(vm).keep(sf, 0, vm)
     this.v_set(Arr.new(newLen, C_TLCState, vm, mut th)?, vm)
     {
         let i: i32 = 0
@@ -117,6 +118,14 @@ pub fn StateVec.grow(this: StateVec, add: i32, vm: VM, mut th: Th) needs { Os } 
             i = i + 1
         }
     }
+    th.sp = sf; return ()
+}
+
+// A part of grow that ends with an exception.
+@cold fn StateVec.grow_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__int(EC.TLC_TOO_MNY_POSSIBLE_STATES, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -141,36 +150,35 @@ pub fn StateVec.grow(this: StateVec, add: i32, vm: VM, mut th: Th) needs { Os } 
 // @see tlc2.tool.IStateFunction#addElement(tlc2.tool.TLCState)
 @overflow(wrap)
 pub fn StateVec.addElement_TLCState(this: StateVec, state: TLCState, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.size_(vm) >= this.v_(vm).len(0x41c30ca, vm)? {
         StateVec.grow(this, 1, vm, mut th)?
     }
     this.v_(vm).set({ let t1: i32 = this.size_(vm); this.size_set(t1 + 1, vm); t1 }, state.r, C_TLCState, 0x29df17d, vm)?
-    return leave(this, sf, mut th)
+    return this
 }
 
 pub fn StateVec.addElement_TLCState_Action_TLCState(this: StateVec, predecessor: TLCState, action: Action, state: TLCState, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(StateVec.addElement_TLCState(this, TLCState.setAction_v(TLCState.setPredecessor_TLCState_v(state.nn(0x18a5fd3)?, predecessor, vm, mut th)?.keep(sf, vm).nn(0xf660a93)?, action, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(StateVec.addElement_TLCState(this, TLCState.setAction_v(TLCState.setPredecessor_TLCState_v(state.nn(0x18a5fd3)?, predecessor, vm, mut th)?.keep(sf, 0, vm).nn(0xf660a93)?, action, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn StateVec.addElements(this: StateVec, s1: StateVec, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let s1: StateVec = s1
-    let s0: StateVec = this.keep(sf, vm)
+    let s0: StateVec = this
     if s1.nn(0x1bf1a43)?.size_(vm) > s0.nn(0x0f09c6c)?.size_(vm) {
         let tmp: StateVec = s0
-        s0 = s1.keep(sf, vm)
+        s0 = s1
         s1 = tmp
     }
     let size0: i32 = s0.nn(0x0f09c6c)?.size_(vm)
     let size1: i32 = s1.nn(0x1bf1a43)?.size_(vm)
-    let v0: Arr = s0.nn(0x6193c28)?.v_(vm).keep(sf + 1, vm)
-    let v1: Arr = s1.nn(0x6e7b9ff)?.v_(vm).keep(sf + 2, vm)
+    let v0: Arr = s0.nn(0x6193c28)?.v_(vm)
+    let sf = th.open(1, 1, vm)?
+    let v1: Arr = s1.nn(0x6e7b9ff)?.v_(vm).keep(sf, 0, vm)
     if v0.len(0x20c0a39, vm)? < (size0 + size1) {
         StateVec.grow(s0.nn(0x09deb04)?, size1, vm, mut th)?
-        v0 = s0.nn(0x6193c28)?.v_(vm).keep(sf + 1, vm)
+        v0 = s0.nn(0x6193c28)?.v_(vm)
     }
     {
         let i: i32 = 0
@@ -201,14 +209,17 @@ pub fn StateVec.addElements(this: StateVec, s1: StateVec, vm: VM, mut th: Th) ->
 
 @overflow(wrap)
 pub fn StateVec.copy_(this: StateVec, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let res: Arr = Arr.new(this.size_(vm), C_TLCState, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let res: Arr = Arr.new(this.size_(vm), C_TLCState, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.size_(vm) {
-            res.set(i, TLCState.copy__v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm).nn(0x5a4c5be)?, vm, mut th)?.r, C_TLCState, 0x23bc0a8, vm)?
+            th.poll(vm)
+            res.set(i, TLCState.copy__v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm).nn(0x5a4c5be)?, vm, mut th)?.r, C_TLCState, 0x23bc0a8, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StateVec.new_TLCStates(res, vm, mut th)?, sf, mut th)
 }
@@ -216,14 +227,17 @@ pub fn StateVec.copy_(this: StateVec, vm: VM, mut th: Th) -> StateVec needs { Os
 // Really really deep copy
 @overflow(wrap)
 pub fn StateVec.deepCopy(this: StateVec, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let res: Arr = Arr.new(this.size_(vm), C_TLCState, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let res: Arr = Arr.new(this.size_(vm), C_TLCState, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.size_(vm) {
-            res.set(i, TLCState.deepCopy_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm).nn(0x534ff41)?, vm, mut th)?.r, C_TLCState, 0x23bc0a8, vm)?
+            th.poll(vm)
+            res.set(i, TLCState.deepCopy_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm).nn(0x534ff41)?, vm, mut th)?.r, C_TLCState, 0x23bc0a8, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StateVec.new_TLCStates(res, vm, mut th)?, sf, mut th)
 }
@@ -235,32 +249,39 @@ pub fn StateVec.deepCopy(this: StateVec, vm: VM, mut th: Th) -> StateVec needs {
 
 @overflow(wrap)
 pub fn StateVec.deepNormalize(this: StateVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.size_(vm) {
-            TLCState.deepNormalize_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, vm).nn(0x7405e82)?, vm, mut th)?
+            th.poll(vm)
+            TLCState.deepNormalize_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 0, vm).nn(0x7405e82)?, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn StateVec.toString(this: StateVec, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__04a7, vm, mut th)?
     if this.size_(vm) > 0 {
-        let _ = { let t1: StringBuffer = sb; let t2: Str = TLCState.toString_v(TLCState { r: this.v_(vm).at(0, 0x24c0044, vm)? }.keep(sf + 1, vm).nn(0x8e83af1)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
+        th.more(sf, 1, 3, vm)
+        let _ = { let t1: StringBuffer = sb; let t2: Str = TLCState.toString_v(TLCState { r: this.v_(vm).at(0, 0x24c0044, vm)? }.keep(sf, 1, vm).nn(0x8e83af1)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 1
+        th.more(sf, 1, 3, vm)
         while i < this.size_(vm) {
+            th.poll(vm)
             let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?
-            let _ = { let t3: StringBuffer = sb; let t4: Str = TLCState.toString_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm).nn(0xa2ed184)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
+            let _ = { let t3: StringBuffer = sb; let t4: Str = TLCState.toString_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm).nn(0xa2ed184)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__4116, vm, mut th)?
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)
@@ -268,29 +289,34 @@ pub fn StateVec.toString(this: StateVec, vm: VM, mut th: Th) -> Str needs { Os }
 
 @overflow(wrap)
 pub fn StateVec.contains(this: StateVec, state: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.size_(vm) {
-            if (TLCState.fingerPrint_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, vm).nn(0x165cf7e)?, vm, mut th)? == TLCState.fingerPrint_v(state.nn(0xf29f0a2)?, vm, mut th)?) {
+            th.poll(vm)
+            if (TLCState.fingerPrint_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 0, vm).nn(0x165cf7e)?, vm, mut th)? == TLCState.fingerPrint_v(state.nn(0xf29f0a2)?, vm, mut th)?) {
                 return leave(true, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
 pub fn StateVec.toRecords_TLCState(this: StateVec, append: TLCState, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let values: Arr = Arr.new(this.size_(vm) + 1, C_Value, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let values: Arr = Arr.new(this.size_(vm) + 1, C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.size_(vm) {
-            values.set(i, Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm), vm, mut th)? }).r }.r, C_Value, 0xde83aa1, vm)?
+            th.poll(vm)
+            values.set(i, Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }.r, C_Value, 0xde83aa1, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     values.set(values.len(0xf6679ee, vm)? - 1, Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(append, vm, mut th)? }).r }.r, C_Value, 0xde83aa1, vm)?
     return leave(values, sf, mut th)
@@ -298,20 +324,23 @@ pub fn StateVec.toRecords_TLCState(this: StateVec, append: TLCState, vm: VM, mut
 
 @overflow(wrap)
 pub fn StateVec.toRecords_TLCState_TLCState(this: StateVec, from_: TLCState, append: TLCState, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let res: LinkedList = LinkedList.new(vm, mut th)?.keep(sf, vm)
-    let _ = { let t1: LinkedList = res; let t2: Object = Object { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(append, vm, mut th)? }).r }.keep(sf + 1, vm); LinkedList.add_Object_v(t1.nn(0x88e8134)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 3, vm)?
+    let res: LinkedList = LinkedList.new(vm, mut th)?.keep(sf, 0, vm)
+    let _ = { let t1: LinkedList = res; let t2: Object = Object { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(append, vm, mut th)? }).r }.keep(sf, 1, vm); LinkedList.add_Object_v(t1.nn(0x88e8134)?, t2, vm, mut th)? }
     {
         let i: i32 = this.size_(vm) - 1
+        th.more(sf, 2, 3, vm)
         while i >= 0 {
-            { let t3: LinkedList = res; let t4: Object = Object { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm), vm, mut th)? }).r }.keep(sf + 2, vm); LinkedList.push_v(t3.nn(0x86f81e7)?, t4, vm, mut th)? }
-            if (TLCState.fingerPrint_v(from_.nn(0x25760da)?, vm, mut th)? == TLCState.fingerPrint_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf + 1, vm).nn(0x165cf7e)?, vm, mut th)?) {
+            th.poll(vm)
+            { let t3: LinkedList = res; let t4: Object = Object { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }.keep(sf, 2, vm); LinkedList.push_v(t3.nn(0x86f81e7)?, t4, vm, mut th)? }
+            if (TLCState.fingerPrint_v(from_.nn(0x25760da)?, vm, mut th)? == TLCState.fingerPrint_v(TLCState { r: this.v_(vm).at(i, 0x24c0044, vm)? }.keep(sf, 1, vm).nn(0x165cf7e)?, vm, mut th)?) {
                 break
             }
             i = i - 1
         }
+        th.sp = sf + 2
     }
-    return leave(Arr.cast(({ let t5: AbstractCollection = AbstractCollection { r: res.r }; let t6: Arr = Arr.new(LinkedList.size_v(res.nn(0x3f1f6b7)?, vm, mut th)?, C_Value, vm, mut th)?.keep(sf + 1, vm); AbstractCollection.toArray_Objects_v(t5.nn(0x6b134b3)?, t6, vm, mut th)? }).r, C_Value, vm)?, sf, mut th)
+    return leave(Arr.cast(({ let t5: AbstractCollection = AbstractCollection { r: res.r }; let t6: Arr = Arr.new(LinkedList.size_v(res.nn(0x3f1f6b7)?, vm, mut th)?, C_Value, vm, mut th)?.keep(sf, 1, vm); AbstractCollection.toArray_Objects_v(t5.nn(0x6b134b3)?, t6, vm, mut th)? }).r, C_Value, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn StateVec.hasStates(this: StateVec, vm: VM) -> bool {
@@ -319,13 +348,13 @@ pub fn StateVec.toRecords_TLCState_TLCState(this: StateVec, from_: TLCState, app
 }
 
 pub fn StateVec.stream(this: StateVec, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Arrays.stream_Objects_int_int(this.v_(vm).keep(sf, vm), 0, this.size_(vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Arrays.stream_Objects_int_int(this.v_(vm).keep(sf, 0, vm), 0, this.size_(vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn StateVec.toList(this: StateVec, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(List_java.cast(({ let t1: Stream = StateVec.stream(this, vm, mut th)?.keep(sf + 1, vm); let t2: Collector = Collectors.toList(vm, mut th)?.keep(sf, vm); Stream.collect_Collector(t1.nn(0xe8a8e3b)?, t2, vm, mut th)? }).r, vm)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(List_java.cast(({ let t1: Stream = StateVec.stream(this, vm, mut th)?.keep(sf, 1, vm); let t2: Collector = Collectors.toList(vm, mut th)?.keep(sf, 0, vm); Stream.collect_Collector(t1.nn(0xe8a8e3b)?, t2, vm, mut th)? }).r, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn StateVec.addElement_TLCState_(this: StateVec, state: TLCState, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {

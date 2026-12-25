@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FileSystem { pub r: u32 }
 pub const FileSystem.null: FileSystem = FileSystem { r: 0 }
 @inline(always) pub fn FileSystem.nn(this: FileSystem, site: u64) -> FileSystem fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FileSystem.keep(this: FileSystem, at: u32, vm: VM) -> FileSystem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FileSystem.keep(this: FileSystem, sf: u32, k: u64, vm: VM) -> FileSystem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FileSystem.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FileSystem || (k >= CLASS_COUNT && vm.isUser(k, C_FileSystem)) }
 @inline(always) pub fn FileSystem.cast(o: u32, vm: VM) -> FileSystem fails { Ex } { if o != 0 && !FileSystem.is(o, vm) { fail badCast(o, C_FileSystem, vm) }; FileSystem { r: o } }
 
@@ -31,28 +31,47 @@ pub fn FileSystem.new(vm: VM, mut th: Th) -> FileSystem needs { Os } fails { Ex 
 /// `glob:` with `*`, `**`, `?`, `[...]` and `{a,b}`, or `regex:`.
 @overflow(wrap)
 pub fn FileSystem.getPathMatcher(this: FileSystem, s: Str, vm: VM, mut th: Th) -> PathMatcher needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let k: i32 = Str.indexOf_int(s.nn(0x0fa7e56)?, 58, vm, mut th)?
     if k <= 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        FileSystem.getPathMatcher_x1(vm, mut th)?
+        return PathMatcher.null
     }
-    let kind: Str = Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf, vm)
-    let g: Str = Str.substring_int(s.nn(0x860c1a6)?, k + 1, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 3, vm)?
+    let kind: Str = Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf, 0, vm)
+    let g: Str = Str.substring_int(s.nn(0x860c1a6)?, k + 1, vm, mut th)?.keep(sf, 1, vm)
     if !Str.equalsIgnoreCase(kind.nn(0x9904dbf)?, S_glob, vm, mut th)? && !Str.equalsIgnoreCase(kind.nn(0x9904dbf)?, S_regex, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S_Syntax, kind, S_not_recognized, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        FileSystem.getPathMatcher_x2(kind, vm, mut th)?
+        return leave(PathMatcher.null, sf, mut th)
     }
-    let p: Pattern = Pattern.compile_Str((if Str.equalsIgnoreCase(kind.nn(0x9904dbf)?, S_glob, vm, mut th)? { FileSystem.regex(g, vm, mut th)? } else { g }).keep(sf + 2, vm), vm, mut th)?
-    return leave(PathMatcher { r: FileSystem_L1.new(p.keep(sf + 2, vm), vm, mut th)?.r }, sf, mut th)
+    let p: Pattern = Pattern.compile_Str((if Str.equalsIgnoreCase(kind.nn(0x9904dbf)?, S_glob, vm, mut th)? { FileSystem.regex(g, vm, mut th)? } else { g }).keep(sf, 2, vm), vm, mut th)?
+    return leave(PathMatcher { r: FileSystem_L1.new(p.keep(sf, 2, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+// A part of getPathMatcher that ends with an exception.
+@cold fn FileSystem.getPathMatcher_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of getPathMatcher that ends with an exception.
+@cold fn FileSystem.getPathMatcher_x2(kind: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, kind.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S_Syntax, kind, S_not_recognized, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn FileSystem.regex(g: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 4, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     let group: bool = false
     {
         let i: i32 = 0
+        th.more(sf, 1, 4, vm)
         while i < Str.length(g.nn(0x4d7e698)?, vm)? {
+            th.poll(vm)
             let c: u16 = Str.charAt(g.nn(0x39bbe05)?, i, vm, mut th)?
             if c == '*' {
                 if ((i + 1) < Str.length(g.nn(0x4d7e698)?, vm)?) && (Str.charAt(g.nn(0x39bbe05)?, i + 1, vm, mut th)? == '*') {
@@ -73,8 +92,8 @@ pub fn FileSystem.regex(g: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { 
                 let _ = StringBuilder.append_Str(b.nn(0xbd466e4)?, S__8a48, vm, mut th)?
             } else if c == '[' {
                 let e: i32 = Str.indexOf_int_int(g.nn(0xd1af682)?, 93, i + 1, vm, mut th)?
-                let in_: Str = Str.substring_int_int(g.nn(0x384b182)?, i + 1, e, vm, mut th)?.keep(sf + 1, vm)
-                let _ = StringBuilder.append_Str(({ let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, S__ff5e, vm, mut th)?.keep(sf + 4, vm); let t2: Str = (if Str.startsWith_Str(in_.nn(0x56c1daa)?, S__6526, vm)? { cat2(S__185e, Str.substring_int(in_.nn(0x4d04c0f)?, 1, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? } else { in_ }).keep(sf + 3, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }).keep(sf + 5, vm).nn(0xc1d9e6d)?, S__44e6a, vm, mut th)?
+                let in_: Str = Str.substring_int_int(g.nn(0x384b182)?, i + 1, e, vm, mut th)?.keep(sf, 1, vm)
+                let _ = StringBuilder.append_Str(({ let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, S__ff5e, vm, mut th)?; let t2: Str = (if Str.startsWith_Str(in_.nn(0x56c1daa)?, S__6526, vm)? { cat2(S__185e, Str.substring_int(in_.nn(0x4d04c0f)?, 1, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? } else { in_ }).keep(sf, 3, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }).nn(0xc1d9e6d)?, S__44e6a, vm, mut th)?
                 i = e
             } else {
                 if c == '\\' {
@@ -87,20 +106,21 @@ pub fn FileSystem.regex(g: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { 
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn FileSystem.lambda_getPathMatcher_0(p: Pattern, x: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Matcher.matches(({ let t1: Pattern = p; let t2: CharSequence = CharSequence { r: Path.toString(x.nn(0x1de5199)?, vm, mut th)?.r }.keep(sf, vm); Pattern.matcher(t1.nn(0xff0e77b)?, t2, vm, mut th)? }).keep(sf + 1, vm).nn(0x71e8cce)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Matcher.matches(({ let t1: Pattern = p; let t2: CharSequence = CharSequence { r: Path.toString(x.nn(0x1de5199)?, vm, mut th)?.r }.keep(sf, 0, vm); Pattern.matcher(t1.nn(0xff0e77b)?, t2, vm, mut th)? }).keep(sf, 1, vm).nn(0x71e8cce)?, vm, mut th)?, sf, mut th)
 }
 
 // java.nio.file.PathMatcher for java.nio.file.FileSystem.lambda$getPathMatcher$0(Ljava.util.regex.Pattern;Ljava.nio.file.Path;)Z
 @derive(Copy, Eq) pub struct FileSystem_L1 { pub r: u32 }
 pub const FileSystem_L1.null: FileSystem_L1 = FileSystem_L1 { r: 0 }
 @inline(always) pub fn FileSystem_L1.nn(this: FileSystem_L1, site: u64) -> FileSystem_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FileSystem_L1.keep(this: FileSystem_L1, at: u32, vm: VM) -> FileSystem_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FileSystem_L1.keep(this: FileSystem_L1, sf: u32, k: u64, vm: VM) -> FileSystem_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FileSystem_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FileSystem_L1 }
 @inline(always) pub fn FileSystem_L1.cast(o: u32, vm: VM) -> FileSystem_L1 fails { Ex } { if o != 0 && !FileSystem_L1.is(o, vm) { fail badCast(o, C_FileSystem_L1, vm) }; FileSystem_L1 { r: o } }
 @inline(always) pub fn FileSystem_L1.c0_(this: FileSystem_L1, vm: VM) -> Pattern { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Pattern { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }

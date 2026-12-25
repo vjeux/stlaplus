@@ -26,7 +26,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CharReader { pub r: u32 }
 pub const CharReader.null: CharReader = CharReader { r: 0 }
 @inline(always) pub fn CharReader.nn(this: CharReader, site: u64) -> CharReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CharReader.keep(this: CharReader, at: u32, vm: VM) -> CharReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CharReader.keep(this: CharReader, sf: u32, k: u64, vm: VM) -> CharReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CharReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_CharReader && k <= 2566) || (k >= CLASS_COUNT && vm.isUser(k, C_CharReader)) }
 @inline(always) pub fn CharReader.cast(o: u32, vm: VM) -> CharReader fails { Ex } { if o != 0 && !CharReader.is(o, vm) { fail badCast(o, C_CharReader, vm) }; CharReader { r: o } }
 @inline(always) pub fn CharReader.currentLine_(this: CharReader, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -92,7 +92,6 @@ pub fn CharReader.init(this: CharReader, vm: VM) {
 /// that tab.                                                          *
 @overflow(wrap)
 pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.uninitialized_(vm) {
         this.currentLine_set(CharReader.innerGetNextLine_v(this, vm, mut th)?, vm)
         this.uninitialized_set(false, vm)
@@ -100,7 +99,7 @@ pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs
     // If currentLine is null, then we must have reached the end of the *
     // input.                                                           *
     if this.currentLine_(vm).r == 0 {
-        return leave('\t', sf, mut th)
+        return '\t'
     }
     // If we are converting a tab to spaces, return a space.            *
     if this.tabToSpaces_(vm) {
@@ -108,7 +107,7 @@ pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs
         if (this.vcolumn_(vm) % 8) == 0 {
             this.tabToSpaces_set(false, vm)
         }
-        return leave(' ', sf, mut th)
+        return ' '
     }
     // If the current column is at the end of the current line, then    *
     // return '\n' after updating the line and column and reading in    *
@@ -118,21 +117,21 @@ pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs
         this.column_set(0, vm)
         this.vcolumn_set(0, vm)
         this.currentLine_set(CharReader.innerGetNextLine_v(this, vm, mut th)?, vm)
-        return leave('\n', sf, mut th)
+        return '\n'
     }
     // We are not at the end of the input or of the line and are not    *
     // converting a tab to space.  Update column and vcolumn, and       *
     // return the next character.                                       *
-    let readChar: u16 = Str.charAt(this.currentLine_(vm).keep(sf, vm).nn(0x8f37687)?, this.column_(vm), vm, mut th)?
+    let readChar: u16 = Str.charAt(this.currentLine_(vm).nn(0x8f37687)?, this.column_(vm), vm, mut th)?
     this.column_set(this.column_(vm) + 1, vm)
     this.vcolumn_set(this.vcolumn_(vm) + 1, vm)
     if readChar == '\t' {
         if (this.vcolumn_(vm) % 8) != 0 {
             this.tabToSpaces_set(true, vm)
         }
-        return leave(' ', sf, mut th)
+        return ' '
     }
-    return leave(readChar, sf, mut th)
+    return readChar
 }
 
 // Returns the next character in the input stream and updates the     *
@@ -147,11 +146,20 @@ pub fn CharReader.getNextChar(this: CharReader, vm: VM, mut th: Th) -> u16 needs
 @overflow(wrap)
 pub fn CharReader.backspace(this: CharReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.column_(vm) == 0 {
-        Debug.ReportBug(S_CharReader_backspace_trying_to_move_pa, vm, mut th)?
+        CharReader.backspace_x1(vm, mut th)?
+        return ()
     }
     this.column_set(this.column_(vm) - 1, vm)
     this.vcolumn_set(this.vcolumn_(vm) - 1, vm)
     return ()
+}
+
+// A part of backspace that ends with an exception.
+@cold fn CharReader.backspace_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Debug.ReportBug(S_CharReader_backspace_trying_to_move_pa, vm, mut th)?
+    th.sp = sf; return ()
 }
 
 // Backspaces the output stream.  That is, a sequence of n            *

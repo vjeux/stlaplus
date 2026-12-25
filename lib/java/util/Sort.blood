@@ -9,7 +9,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Sort { pub r: u32 }
 pub const Sort.null: Sort = Sort { r: 0 }
 @inline(always) pub fn Sort.nn(this: Sort, site: u64) -> Sort fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Sort.keep(this: Sort, at: u32, vm: VM) -> Sort { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Sort.keep(this: Sort, sf: u32, k: u64, vm: VM) -> Sort { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Sort.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Sort }
 @inline(always) pub fn Sort.cast(o: u32, vm: VM) -> Sort fails { Ex } { if o != 0 && !Sort.is(o, vm) { fail badCast(o, C_Sort, vm) }; Sort { r: o } }
 pub const Sort.SMALL: i32 = 32
@@ -36,8 +36,8 @@ pub fn Sort.init(this: Sort, a: Arr, c: Comparator, vm: VM, mut th: Th) needs { 
     return ()
 }
 pub fn Sort.new(a0: Arr, a1: Comparator, vm: VM, mut th: Th) -> Sort needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Sort { r: alloc(C_Sort, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Sort { r: alloc(C_Sort, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -45,17 +45,17 @@ pub fn Sort.new(a0: Arr, a1: Comparator, vm: VM, mut th: Th) -> Sort needs { Os 
 
 @overflow(wrap)
 pub fn Sort.sort(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let lo: i32 = lo
     let n: i32 = hi - lo
     if n < 2 {
-        th.sp = sf; return ()
+        return ()
     }
     if n < Sort.SMALL {
         Sort.insert(a, lo, hi, lo + Sort.run(a, lo, hi, c, vm, mut th)?, c, vm, mut th)?
-        th.sp = sf; return ()
+        return ()
     }
-    let s: Sort = Sort.new(a, c, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: Sort = Sort.new(a, c, vm, mut th)?.keep(sf, 0, vm)
     let least: i32 = n
     let odd: i32 = 0
     while least >= Sort.SMALL {
@@ -64,6 +64,7 @@ pub fn Sort.sort(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) ne
     }
     least = least + odd
     while lo < hi {
+        th.poll(vm)
         let k: i32 = Sort.run(a, lo, hi, c, vm, mut th)?
         if k < least {
             let m: i32 = Math.min_int_int(hi - lo, least)
@@ -76,6 +77,7 @@ pub fn Sort.sort(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) ne
         lo = lo + k
     }
     while s.nn(0x568e884)?.runs_(vm) > 1 {
+        th.poll(vm)
         let i: i32 = s.nn(0x568e884)?.runs_(vm) - 2
         { let t2: Sort = s; let t3: i32 = if (i > 0) && (s.nn(0xd7e4141)?.len_(vm).at(i - 1, 0xdedae47, vm)? < s.nn(0xd7e4141)?.len_(vm).at(i + 1, 0xdedae47, vm)?) { i - 1 } else { i }; Sort.merge(t2.nn(0xc557f08)?, t3, vm, mut th)? }
     }
@@ -85,13 +87,15 @@ pub fn Sort.sort(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) ne
 /// The length of the run at `lo`. One that falls strictly is turned around.
 @overflow(wrap)
 pub fn Sort.run(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let i: i32 = lo + 1
     if i == hi {
-        return leave(1, sf, mut th)
+        return 1
     }
-    if (({ let t2: Comparator = c; let t3: Object = Object { r: a.at({ let t1: i32 = i; i = t1 + 1; t1 }, 0x6ee3840, vm)? }.keep(sf + 1, vm); let t4: Object = Object { r: a.at(lo, 0x6ee3840, vm)? }.keep(sf, vm); Comparator.compare_v(t2.nn(0x95fb244)?, t3, t4, vm, mut th)? }) < 0) {
-        while ((i < hi) && (({ let t5: Comparator = c; let t6: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 3, vm); let t7: Object = Object { r: a.at(i - 1, 0x6ee3840, vm)? }.keep(sf + 2, vm); Comparator.compare_v(t5.nn(0x95fb244)?, t6, t7, vm, mut th)? }) < 0)) {
+    let sf = th.enter(2, 4, vm)?
+    if (({ let t2: Comparator = c; let t3: Object = Object { r: a.at({ let t1: i32 = i; i = t1 + 1; t1 }, 0x6ee3840, vm)? }.keep(sf, 1, vm); let t4: Object = Object { r: a.at(lo, 0x6ee3840, vm)? }.keep(sf, 0, vm); Comparator.compare_v(t2.nn(0x95fb244)?, t3, t4, vm, mut th)? }) < 0) {
+        th.more(sf, 2, 4, vm)
+        while ((i < hi) && (({ let t5: Comparator = c; let t6: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 3, vm); let t7: Object = Object { r: a.at(i - 1, 0x6ee3840, vm)? }.keep(sf, 2, vm); Comparator.compare_v(t5.nn(0x95fb244)?, t6, t7, vm, mut th)? }) < 0)) {
+            th.poll(vm)
             i = i + 1
         }
         {
@@ -105,10 +109,14 @@ pub fn Sort.run(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) -> 
                 y = y - 1
             }
         }
+        th.sp = sf + 2
     } else {
-        while ((i < hi) && (({ let t8: Comparator = c; let t9: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 3, vm); let t10: Object = Object { r: a.at(i - 1, 0x6ee3840, vm)? }.keep(sf + 2, vm); Comparator.compare_v(t8.nn(0x95fb244)?, t9, t10, vm, mut th)? }) >= 0)) {
+        th.more(sf, 2, 4, vm)
+        while ((i < hi) && (({ let t8: Comparator = c; let t9: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 3, vm); let t10: Object = Object { r: a.at(i - 1, 0x6ee3840, vm)? }.keep(sf, 2, vm); Comparator.compare_v(t8.nn(0x95fb244)?, t9, t10, vm, mut th)? }) >= 0)) {
+            th.poll(vm)
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(i - lo, sf, mut th)
 }
@@ -116,17 +124,19 @@ pub fn Sort.run(a: Arr, lo: i32, hi: i32, c: Comparator, vm: VM, mut th: Th) -> 
 /// Puts the elements from `at` on into the sorted part before them.
 @overflow(wrap)
 pub fn Sort.insert(a: Arr, lo: i32, hi: i32, at: i32, c: Comparator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let at: i32 = at
     {
         at = if at == lo { at + 1 } else { at }
+        let sf = th.enter(2, 2, vm)?
         while at < hi {
-            let v: Object = Object { r: a.at(at, 0x6ee3840, vm)? }.keep(sf, vm)
+            th.poll(vm)
+            let v: Object = Object { r: a.at(at, 0x6ee3840, vm)? }.keep(sf, 0, vm)
             let x: i32 = lo
             let y: i32 = at
             while x < y {
+                th.poll(vm)
                 let m: i32 = ((x + y).to_u32() >> 1i32.to_u32()).to_i32()
-                if (({ let t1: Comparator = c; let t2: Object = v; let t3: Object = Object { r: a.at(m, 0x6ee3840, vm)? }.keep(sf + 1, vm); Comparator.compare_v(t1.nn(0x95fb244)?, t2, t3, vm, mut th)? }) < 0) {
+                if (({ let t1: Comparator = c; let t2: Object = v; let t3: Object = Object { r: a.at(m, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t1.nn(0x95fb244)?, t2, t3, vm, mut th)? }) < 0) {
                     y = m
                 } else {
                     x = m + 1
@@ -136,31 +146,31 @@ pub fn Sort.insert(a: Arr, lo: i32, hi: i32, at: i32, c: Comparator, vm: VM, mut
             a.set(x, v.r, C_Object, 0xc16a767, vm)?
             at = at + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Merges until each run is longer than the two after it together, and longer than the next one.
 @overflow(wrap)
 pub fn Sort.collapse(this: Sort, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while this.runs_(vm) > 1 {
+        th.poll(vm)
         let i: i32 = this.runs_(vm) - 2
         if ((i > 0) && (this.len_(vm).at(i - 1, 0x395d33f, vm)? <= (this.len_(vm).at(i, 0x395d33f, vm)? + this.len_(vm).at(i + 1, 0x395d33f, vm)?))) || ((i > 1) && (this.len_(vm).at(i - 2, 0x395d33f, vm)? <= (this.len_(vm).at(i - 1, 0x395d33f, vm)? + this.len_(vm).at(i, 0x395d33f, vm)?))) {
             if this.len_(vm).at(i - 1, 0x395d33f, vm)? < this.len_(vm).at(i + 1, 0x395d33f, vm)? {
                 i = i - 1
             }
         } else if this.len_(vm).at(i, 0x395d33f, vm)? > this.len_(vm).at(i + 1, 0x395d33f, vm)? {
-            th.sp = sf; return ()
+            return ()
         }
         Sort.merge(this, i, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Sort.merge(this: Sort, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let x: i32 = this.base_(vm).at(i, 0xaf719d0, vm)?
     let n: i32 = this.len_(vm).at(i, 0x395d33f, vm)?
     let y: i32 = this.base_(vm).at(i + 1, 0xaf719d0, vm)?
@@ -171,13 +181,14 @@ pub fn Sort.merge(this: Sort, i: i32, vm: VM, mut th: Th) needs { Os } fails { E
         this.len_(vm).set(i + 1, this.len_(vm).at(i + 2, 0x395d33f, vm)?, 0x31456e6, vm)?
     }
     this.runs_set(this.runs_(vm) - 1, vm)
-    let k: i32 = Sort.right(this, Object { r: this.a_(vm).at(y, 0x15bada2, vm)? }.keep(sf, vm), this.a_(vm), x, n, 0, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let k: i32 = Sort.right(this, Object { r: this.a_(vm).at(y, 0x15bada2, vm)? }.keep(sf, 0, vm), this.a_(vm), x, n, 0, vm, mut th)?
     x = x + k
     n = n - k
     if n == 0 {
         th.sp = sf; return ()
     }
-    m = Sort.left(this, Object { r: this.a_(vm).at((x + n) - 1, 0x15bada2, vm)? }.keep(sf, vm), this.a_(vm), y, m, m - 1, vm, mut th)?
+    m = Sort.left(this, Object { r: this.a_(vm).at((x + n) - 1, 0x15bada2, vm)? }.keep(sf, 0, vm), this.a_(vm), y, m, m - 1, vm, mut th)?
     if m == 0 {
         th.sp = sf; return ()
     }
@@ -198,21 +209,26 @@ pub fn Sort.merge(this: Sort, i: i32, vm: VM, mut th: Th) needs { Os } fails { E
 /// How many of n sorted elements are smaller than v. Looks near `hint` first, in steps that grow.
 @overflow(wrap)
 pub fn Sort.left(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let last: i32 = 0
     let k: i32 = 1
-    if (({ let t1: Comparator = this.c_(vm); let t2: Object = v; let t3: Object = Object { r: a.at(at + hint, 0x6ee3840, vm)? }.keep(sf, vm); Comparator.compare_v(t1.nn(0xbcd15a6)?, t2, t3, vm, mut th)? }) > 0) {
+    let sf = th.enter(1, 2, vm)?
+    if (({ let t1: Comparator = this.c_(vm); let t2: Object = v; let t3: Object = Object { r: a.at(at + hint, 0x6ee3840, vm)? }.keep(sf, 0, vm); Comparator.compare_v(t1.nn(0xbcd15a6)?, t2, t3, vm, mut th)? }) > 0) {
         let most: i32 = n - hint
-        while ((k < most) && (({ let t4: Comparator = this.c_(vm); let t5: Object = v; let t6: Object = Object { r: a.at((at + hint) + k, 0x6ee3840, vm)? }.keep(sf + 1, vm); Comparator.compare_v(t4.nn(0xbcd15a6)?, t5, t6, vm, mut th)? }) > 0)) {
+        th.more(sf, 1, 2, vm)
+        while ((k < most) && (({ let t4: Comparator = this.c_(vm); let t5: Object = v; let t6: Object = Object { r: a.at((at + hint) + k, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t4.nn(0xbcd15a6)?, t5, t6, vm, mut th)? }) > 0)) {
+            th.poll(vm)
             last = k
             k = Sort.wider(k, most)
         }
         k = Math.min_int_int(k, most)
         last = last + hint
         k = k + hint
+        th.sp = sf + 1
     } else {
         let most: i32 = hint + 1
-        while ((k < most) && (({ let t7: Comparator = this.c_(vm); let t8: Object = v; let t9: Object = Object { r: a.at((at + hint) - k, 0x6ee3840, vm)? }.keep(sf + 1, vm); Comparator.compare_v(t7.nn(0xbcd15a6)?, t8, t9, vm, mut th)? }) <= 0)) {
+        th.more(sf, 1, 2, vm)
+        while ((k < most) && (({ let t7: Comparator = this.c_(vm); let t8: Object = v; let t9: Object = Object { r: a.at((at + hint) - k, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t7.nn(0xbcd15a6)?, t8, t9, vm, mut th)? }) <= 0)) {
+            th.poll(vm)
             last = k
             k = Sort.wider(k, most)
         }
@@ -220,12 +236,14 @@ pub fn Sort.left(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm: 
         let t: i32 = last
         last = hint - k
         k = hint - t
+        th.sp = sf + 1
     }
     {
         last = last + 1
         while last < k {
+            th.poll(vm)
             let m: i32 = last + ((k - last).to_u32() >> 1i32.to_u32()).to_i32()
-            if (({ let t10: Comparator = this.c_(vm); let t11: Object = v; let t12: Object = Object { r: a.at(at + m, 0x6ee3840, vm)? }.keep(sf, vm); Comparator.compare_v(t10.nn(0xbcd15a6)?, t11, t12, vm, mut th)? }) > 0) {
+            if (({ let t10: Comparator = this.c_(vm); let t11: Object = v; let t12: Object = Object { r: a.at(at + m, 0x6ee3840, vm)? }.keep(sf, 0, vm); Comparator.compare_v(t10.nn(0xbcd15a6)?, t11, t12, vm, mut th)? }) > 0) {
                 last = m + 1
             } else {
                 k = m
@@ -238,12 +256,14 @@ pub fn Sort.left(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm: 
 /// How many of n sorted elements are not larger than v.
 @overflow(wrap)
 pub fn Sort.right(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let last: i32 = 0
     let k: i32 = 1
-    if (({ let t1: Comparator = this.c_(vm); let t2: Object = v; let t3: Object = Object { r: a.at(at + hint, 0x6ee3840, vm)? }.keep(sf, vm); Comparator.compare_v(t1.nn(0xbcd15a6)?, t2, t3, vm, mut th)? }) < 0) {
+    let sf = th.enter(1, 2, vm)?
+    if (({ let t1: Comparator = this.c_(vm); let t2: Object = v; let t3: Object = Object { r: a.at(at + hint, 0x6ee3840, vm)? }.keep(sf, 0, vm); Comparator.compare_v(t1.nn(0xbcd15a6)?, t2, t3, vm, mut th)? }) < 0) {
         let most: i32 = hint + 1
-        while ((k < most) && (({ let t4: Comparator = this.c_(vm); let t5: Object = v; let t6: Object = Object { r: a.at((at + hint) - k, 0x6ee3840, vm)? }.keep(sf + 1, vm); Comparator.compare_v(t4.nn(0xbcd15a6)?, t5, t6, vm, mut th)? }) < 0)) {
+        th.more(sf, 1, 2, vm)
+        while ((k < most) && (({ let t4: Comparator = this.c_(vm); let t5: Object = v; let t6: Object = Object { r: a.at((at + hint) - k, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t4.nn(0xbcd15a6)?, t5, t6, vm, mut th)? }) < 0)) {
+            th.poll(vm)
             last = k
             k = Sort.wider(k, most)
         }
@@ -251,21 +271,26 @@ pub fn Sort.right(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm:
         let t: i32 = last
         last = hint - k
         k = hint - t
+        th.sp = sf + 1
     } else {
         let most: i32 = n - hint
-        while ((k < most) && (({ let t7: Comparator = this.c_(vm); let t8: Object = v; let t9: Object = Object { r: a.at((at + hint) + k, 0x6ee3840, vm)? }.keep(sf + 1, vm); Comparator.compare_v(t7.nn(0xbcd15a6)?, t8, t9, vm, mut th)? }) >= 0)) {
+        th.more(sf, 1, 2, vm)
+        while ((k < most) && (({ let t7: Comparator = this.c_(vm); let t8: Object = v; let t9: Object = Object { r: a.at((at + hint) + k, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t7.nn(0xbcd15a6)?, t8, t9, vm, mut th)? }) >= 0)) {
+            th.poll(vm)
             last = k
             k = Sort.wider(k, most)
         }
         k = Math.min_int_int(k, most)
         last = last + hint
         k = k + hint
+        th.sp = sf + 1
     }
     {
         last = last + 1
         while last < k {
+            th.poll(vm)
             let m: i32 = last + ((k - last).to_u32() >> 1i32.to_u32()).to_i32()
-            if (({ let t10: Comparator = this.c_(vm); let t11: Object = v; let t12: Object = Object { r: a.at(at + m, 0x6ee3840, vm)? }.keep(sf, vm); Comparator.compare_v(t10.nn(0xbcd15a6)?, t11, t12, vm, mut th)? }) < 0) {
+            if (({ let t10: Comparator = this.c_(vm); let t11: Object = v; let t12: Object = Object { r: a.at(at + m, 0x6ee3840, vm)? }.keep(sf, 0, vm); Comparator.compare_v(t10.nn(0xbcd15a6)?, t11, t12, vm, mut th)? }) < 0) {
                 k = m
             } else {
                 last = m + 1
@@ -278,13 +303,13 @@ pub fn Sort.right(this: Sort, v: Object, a: Arr, at: i32, n: i32, hint: i32, vm:
 /// Merges n elements at x with m at y, which follow them, from the front. The first of all is at y, the last one at the end of x.
 @overflow(wrap)
 pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let jmp: i32 = 0
     let n: i32 = n
     let y: i32 = y
     let m: i32 = m
-    let a: Arr = this.a_(vm).keep(sf, vm)
-    let t: Arr = Arr.new(n, C_Object, vm, mut th)?.keep(sf + 1, vm)
+    let a: Arr = this.a_(vm)
+    let sf = th.open(1, 3, vm)?
+    let t: Arr = Arr.new(n, C_Object, vm, mut th)?.keep(sf, 0, vm)
     System.arraycopy(Object { r: a.r }, x, Object { r: t.r }, 0, n, System.on(vm, mut th)?, mut th)?
     let i: i32 = 0
     let to: i32 = x
@@ -292,11 +317,14 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
     a.set({ let t2: i32 = to; to = t2 + 1; t2 }, Object { r: a.at({ let t1: i32 = y; y = t1 + 1; t1 }, 0x6ee3840, vm)? }.r, C_Object, 0xc16a767, vm)?
     m = m - 1
     if (m > 0) && (n > 1) {
+        th.more(sf, 1, 3, vm)
         loop {
+            th.poll(vm)
             let p: i32 = 0
             let q: i32 = 0
             loop {
-                if (({ let t3: Comparator = this.c_(vm); let t4: Object = Object { r: a.at(y, 0x6ee3840, vm)? }.keep(sf + 3, vm); let t5: Object = Object { r: t.at(i, 0x6418f34, vm)? }.keep(sf + 2, vm); Comparator.compare_v(t3.nn(0xbcd15a6)?, t4, t5, vm, mut th)? }) < 0) {
+                th.poll(vm)
+                if (({ let t3: Comparator = this.c_(vm); let t4: Object = Object { r: a.at(y, 0x6ee3840, vm)? }.keep(sf, 2, vm); let t5: Object = Object { r: t.at(i, 0x6418f34, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t3.nn(0xbcd15a6)?, t4, t5, vm, mut th)? }) < 0) {
                     a.set({ let t7: i32 = to; to = t7 + 1; t7 }, Object { r: a.at({ let t6: i32 = y; y = t6 + 1; t6 }, 0x6ee3840, vm)? }.r, C_Object, 0xc16a767, vm)?
                     q = q + 1
                     p = 0
@@ -320,7 +348,8 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
                 break
             }
             loop {
-                p = Sort.right(this, Object { r: a.at(y, 0x6ee3840, vm)? }.keep(sf + 2, vm), t, i, n, 0, vm, mut th)?
+                th.poll(vm)
+                p = Sort.right(this, Object { r: a.at(y, 0x6ee3840, vm)? }.keep(sf, 1, vm), t, i, n, 0, vm, mut th)?
                 if p != 0 {
                     System.arraycopy(Object { r: t.r }, i, Object { r: a.r }, to, p, System.on(vm, mut th)?, mut th)?
                     to = to + p
@@ -336,7 +365,7 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
                     jmp = 1
                     break
                 }
-                q = Sort.left(this, Object { r: t.at(i, 0x6418f34, vm)? }.keep(sf + 2, vm), a, y, m, 0, vm, mut th)?
+                q = Sort.left(this, Object { r: t.at(i, 0x6418f34, vm)? }.keep(sf, 1, vm), a, y, m, 0, vm, mut th)?
                 if q != 0 {
                     System.arraycopy(Object { r: a.r }, y, Object { r: a.r }, to, q, System.on(vm, mut th)?, mut th)?
                     to = to + q
@@ -362,6 +391,7 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
             g = Math.max_int_int(g, 0) + 2
             this.gallop_set(g, vm)
         }
+        th.sp = sf + 1
     }
     this.gallop_set(Math.max_int_int(g, 1), vm)
     if m == 0 {
@@ -369,7 +399,8 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
             System.arraycopy(Object { r: t.r }, i, Object { r: a.r }, to, n, System.on(vm, mut th)?, mut th)?
         }
     } else if n == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Comparison_method_violates_its_general, vm, mut th)? }).r)
+        Sort.up_x1(vm, mut th)?
+        th.sp = sf; return ()
     } else {
         System.arraycopy(Object { r: a.r }, y, Object { r: a.r }, to, m, System.on(vm, mut th)?, mut th)?
         a.set(to + m, Object { r: t.at(i, 0x6418f34, vm)? }.r, C_Object, 0xc16a767, vm)?
@@ -377,15 +408,22 @@ pub fn Sort.up(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) n
     th.sp = sf; return ()
 }
 
+// A part of up that ends with an exception.
+@cold fn Sort.up_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Comparison_method_violates_its_general, vm, mut th)? }).r)
+}
+
 /// The same from the end, with the second run on the side.
 @overflow(wrap)
 pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let jmp: i32 = 0
     let n: i32 = n
     let m: i32 = m
-    let a: Arr = this.a_(vm).keep(sf, vm)
-    let t: Arr = Arr.new(m, C_Object, vm, mut th)?.keep(sf + 1, vm)
+    let a: Arr = this.a_(vm)
+    let sf = th.open(1, 3, vm)?
+    let t: Arr = Arr.new(m, C_Object, vm, mut th)?.keep(sf, 0, vm)
     System.arraycopy(Object { r: a.r }, y, Object { r: t.r }, 0, m, System.on(vm, mut th)?, mut th)?
     let i: i32 = (x + n) - 1
     let j: i32 = m - 1
@@ -394,11 +432,14 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
     a.set({ let t2: i32 = to; to = t2 - 1; t2 }, Object { r: a.at({ let t1: i32 = i; i = t1 - 1; t1 }, 0x6ee3840, vm)? }.r, C_Object, 0xc16a767, vm)?
     n = n - 1
     if (n > 0) && (m > 1) {
+        th.more(sf, 1, 3, vm)
         loop {
+            th.poll(vm)
             let p: i32 = 0
             let q: i32 = 0
             loop {
-                if (({ let t3: Comparator = this.c_(vm); let t4: Object = Object { r: t.at(j, 0x6418f34, vm)? }.keep(sf + 3, vm); let t5: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 2, vm); Comparator.compare_v(t3.nn(0xbcd15a6)?, t4, t5, vm, mut th)? }) < 0) {
+                th.poll(vm)
+                if (({ let t3: Comparator = this.c_(vm); let t4: Object = Object { r: t.at(j, 0x6418f34, vm)? }.keep(sf, 2, vm); let t5: Object = Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 1, vm); Comparator.compare_v(t3.nn(0xbcd15a6)?, t4, t5, vm, mut th)? }) < 0) {
                     a.set({ let t7: i32 = to; to = t7 - 1; t7 }, Object { r: a.at({ let t6: i32 = i; i = t6 - 1; t6 }, 0x6ee3840, vm)? }.r, C_Object, 0xc16a767, vm)?
                     p = p + 1
                     q = 0
@@ -422,7 +463,8 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
                 break
             }
             loop {
-                p = n - Sort.right(this, Object { r: t.at(j, 0x6418f34, vm)? }.keep(sf + 2, vm), a, x, n, n - 1, vm, mut th)?
+                th.poll(vm)
+                p = n - Sort.right(this, Object { r: t.at(j, 0x6418f34, vm)? }.keep(sf, 1, vm), a, x, n, n - 1, vm, mut th)?
                 if p != 0 {
                     to = to - p
                     i = i - p
@@ -438,7 +480,7 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
                     jmp = 1
                     break
                 }
-                q = m - Sort.left(this, Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 2, vm), t, 0, m, m - 1, vm, mut th)?
+                q = m - Sort.left(this, Object { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 1, vm), t, 0, m, m - 1, vm, mut th)?
                 if q != 0 {
                     to = to - q
                     j = j - q
@@ -464,6 +506,7 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
             g = Math.max_int_int(g, 0) + 2
             this.gallop_set(g, vm)
         }
+        th.sp = sf + 1
     }
     this.gallop_set(Math.max_int_int(g, 1), vm)
     if n == 0 {
@@ -471,7 +514,8 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
             System.arraycopy(Object { r: t.r }, 0, Object { r: a.r }, to - (m - 1), m, System.on(vm, mut th)?, mut th)?
         }
     } else if m == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Comparison_method_violates_its_general, vm, mut th)? }).r)
+        Sort.down_x1(vm, mut th)?
+        th.sp = sf; return ()
     } else {
         to = to - n
         i = i - n
@@ -479,4 +523,11 @@ pub fn Sort.down(this: Sort, x: i32, n: i32, y: i32, m: i32, vm: VM, mut th: Th)
         a.set(to, Object { r: t.at(j, 0x6418f34, vm)? }.r, C_Object, 0xc16a767, vm)?
     }
     th.sp = sf; return ()
+}
+
+// A part of down that ends with an exception.
+@cold fn Sort.down_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Comparison_method_violates_its_general, vm, mut th)? }).r)
 }

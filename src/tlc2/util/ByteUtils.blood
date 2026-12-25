@@ -13,7 +13,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ByteUtils { pub r: u32 }
 pub const ByteUtils.null: ByteUtils = ByteUtils { r: 0 }
 @inline(always) pub fn ByteUtils.nn(this: ByteUtils, site: u64) -> ByteUtils fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ByteUtils.keep(this: ByteUtils, at: u32, vm: VM) -> ByteUtils { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ByteUtils.keep(this: ByteUtils, sf: u32, k: u64, vm: VM) -> ByteUtils { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ByteUtils.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ByteUtils || (k >= CLASS_COUNT && vm.isUser(k, C_ByteUtils)) }
 @inline(always) pub fn ByteUtils.cast(o: u32, vm: VM) -> ByteUtils fails { Ex } { if o != 0 && !ByteUtils.is(o, vm) { fail badCast(o, C_ByteUtils, vm) }; ByteUtils { r: o } }
 
@@ -90,9 +90,9 @@ pub fn ByteUtils.byteArrayToLong(b: ByteArr, vm: VM) -> i64 fails { Ex } {
 // BigInt equals b.  If b requires a byte array of size greater
 // than length, a runtime error is thrown.
 pub fn ByteUtils.bigIntToByteArray(b: BigInt, len: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let bA: ByteArr = BigInteger.toByteArray_v(BigInteger { r: b.r }.nn(0x1cb6fb8)?, vm, mut th)?
-    return leave(ByteUtils.byteArrayToByteArray(bA.keep(sf, vm), len, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(ByteUtils.byteArrayToByteArray(bA.keep(sf, 0, vm), len, vm, mut th)?, sf, mut th)
 }
 
 // Input: length must be >= the length of bA.  Output: a byte array
@@ -101,7 +101,8 @@ pub fn ByteUtils.bigIntToByteArray(b: BigInt, len: i32, vm: VM, mut th: Th) -> B
 @overflow(wrap)
 pub fn ByteUtils.byteArrayToByteArray(bA: ByteArr, length: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
     if bA.len(0xba9a0f1, vm)? > length {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_byteArrayToByteArray_b_needs_more_than, vm, mut th)? }).r)
+        ByteUtils.byteArrayToByteArray_x1(vm, mut th)?
+        return ByteArr.null
     }
     let bi: i32 = 0
     let li: i32 = 0
@@ -133,20 +134,27 @@ pub fn ByteUtils.byteArrayToByteArray(bA: ByteArr, length: i32, vm: VM, mut th: 
     return lA
 }
 
+// A part of byteArrayToByteArray that ends with an exception.
+@cold fn ByteUtils.byteArrayToByteArray_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_byteArrayToByteArray_b_needs_more_than, vm, mut th)? }).r)
+}
+
 //     Utility functions for writing to OutputStreams
 // Converts i to a byte array and writes the result to out.
 // @see intToByteArray
 pub fn ByteUtils.writeInt(out: OutputStream, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.intToByteArray(i, vm, mut th)?.keep(sf, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
+    let sf = th.enter(1, 1, vm)?
+    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.intToByteArray(i, vm, mut th)?.keep(sf, 0, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 // Converts l to a byte array and writes the result to out.
 // @see longToByteArray
 pub fn ByteUtils.writeLong(out: OutputStream, l: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.longToByteArray(l, vm, mut th)?.keep(sf, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
+    let sf = th.enter(1, 1, vm)?
+    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.longToByteArray(l, vm, mut th)?.keep(sf, 0, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
@@ -161,27 +169,35 @@ pub fn ByteUtils.writeLong(out: OutputStream, l: i64, vm: VM, mut th: Th) needs 
 
 // Converts b to a byte array and calls writeSizeByteArray.
 pub fn ByteUtils.writeSizeBigInt(out: OutputStream, b: BigInt, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    ByteUtils.writeSizeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: b.r }.nn(0x1cb6fb8)?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    ByteUtils.writeSizeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: b.r }.nn(0x1cb6fb8)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 // Writes bA to out, using length bytes.  Input: the length of bA
 // should be <= length, otherwise, a runtime error is thrown.
 pub fn ByteUtils.writeByteArray(out: OutputStream, bA: ByteArr, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let bAlen: i32 = bA.len(0xba9a0f1, vm)?
     if bAlen > len {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_writeByteArray_the_byte_array_too_larg, vm, mut th)? }).r)
+        ByteUtils.writeByteArray_x1(vm, mut th)?
+        return ()
     }
-    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.byteArrayToByteArray(bA, len, vm, mut th)?.keep(sf, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
+    let sf = th.enter(1, 1, vm)?
+    { let t1: OutputStream = out; let t2: ByteArr = ByteUtils.byteArrayToByteArray(bA, len, vm, mut th)?.keep(sf, 0, vm); OutputStream.write_bytes_v(t1.nn(0x2d62036)?, t2, vm, mut th)? }
     th.sp = sf; return ()
+}
+
+// A part of writeByteArray that ends with an exception.
+@cold fn ByteUtils.writeByteArray_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_writeByteArray_the_byte_array_too_larg, vm, mut th)? }).r)
 }
 
 // Converts b to a byte array and calls writeByteArray.
 pub fn ByteUtils.writeBigInt(out: OutputStream, b: BigInt, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    ByteUtils.writeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: b.r }.nn(0x1cb6fb8)?, vm, mut th)?.keep(sf, vm), len, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    ByteUtils.writeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: b.r }.nn(0x1cb6fb8)?, vm, mut th)?.keep(sf, 0, vm), len, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -202,15 +218,17 @@ pub fn ByteUtils.writeBigInt(out: OutputStream, b: BigInt, len: i32, vm: VM, mut
 // BigInt, and length is the size of byte[].
 @overflow(wrap)
 pub fn ByteUtils.writeArrayOfSizeBigInts(v_A: Arr, start: i32, finish: i32, out: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
         let i: i32 = start
+        let sf = th.enter(2, 2, vm)?
         while i <= finish {
-            ByteUtils.writeSizeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: BigInt { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf, vm).nn(0xf8940ca)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+            th.poll(vm)
+            ByteUtils.writeSizeByteArray(out, BigInteger.toByteArray_v(BigInteger { r: BigInt { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf, 0, vm).nn(0xf8940ca)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 //     Utility functions for reading InputStreams
@@ -230,6 +248,7 @@ pub fn ByteUtils.writeArrayOfSizeBigInts(v_A: Arr, start: i32, finish: i32, out:
 pub fn ByteUtils.read_InputStream_bytes_int_int(in_: InputStream, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let cnt: i32 = 0
     while cnt < len {
+        th.poll(vm)
         let readOnce: i32 = InputStream.read_bytes_int_int_v(in_.nn(0x9d1c26f)?, b, off + cnt, len - cnt, vm, mut th)?
         if readOnce <= 0 {
             break
@@ -249,17 +268,26 @@ pub fn ByteUtils.read_InputStream_bytes_int_int(in_: InputStream, b: ByteArr, of
 // enough bytes, a runtime error is thrown.  Output: The integer
 // corresponding to the next four bytes.
 pub fn ByteUtils.readInt(in_: InputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(4, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(4, vm, mut th)?.keep(sf, 0, vm)
     let cnt: i32 = ByteUtils.read_InputStream_bytes(in_, b, vm, mut th)?
     if cnt < 4 {
-        if cnt <= 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readInt_the_input_stream_is_empty, vm, mut th)? }).r)
-        } else {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readInt_not_enought_bytes, vm, mut th)? }).r)
-        }
+        ByteUtils.readInt_x1(cnt, vm, mut th)?
+        return leave(0, sf, mut th)
     }
     return leave(ByteUtils.byteArrayToInt(b, vm)?, sf, mut th)
+}
+
+// A part of readInt that ends with an exception.
+@cold fn ByteUtils.readInt_x1(cnt: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    if cnt <= 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readInt_the_input_stream_is_empty, vm, mut th)? }).r)
+    } else {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readInt_not_enought_bytes, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
 }
 
 /// Reads a long from in.  Input: there must at least eight bytes
@@ -269,17 +297,26 @@ pub fn ByteUtils.readInt(in_: InputStream, vm: VM, mut th: Th) -> i32 needs { Os
 ///      corresponding to the next eight bytes.
 ///      @see byteArrayToLong
 pub fn ByteUtils.readLong(in_: InputStream, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(8, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(8, vm, mut th)?.keep(sf, 0, vm)
     let cnt: i32 = ByteUtils.read_InputStream_bytes(in_, b, vm, mut th)?
     if cnt < 8 {
-        if cnt <= 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readLong_the_imput_stream_is_empty, vm, mut th)? }).r)
-        } else {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readLong_not_enought_bytes, vm, mut th)? }).r)
-        }
+        ByteUtils.readLong_x1(cnt, vm, mut th)?
+        return leave(0, sf, mut th)
     }
     return leave(ByteUtils.byteArrayToLong(b, vm)?, sf, mut th)
+}
+
+// A part of readLong that ends with an exception.
+@cold fn ByteUtils.readLong_x1(cnt: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    if cnt <= 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readLong_the_imput_stream_is_empty, vm, mut th)? }).r)
+    } else {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readLong_not_enought_bytes, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
 }
 
 // Reads an integer (len) and then a byte array of length len and
@@ -288,14 +325,22 @@ pub fn ByteUtils.readLong(in_: InputStream, vm: VM, mut th: Th) -> i64 needs { O
 // IOException is thrown, but if there are not enough bytes, a
 // RuntimeException is thrown.
 pub fn ByteUtils.readSizeByteArray(in_: InputStream, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let len: i32 = ByteUtils.readInt(in_, vm, mut th)?
-    let bA: ByteArr = ByteArr.new(len, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let bA: ByteArr = ByteArr.new(len, vm, mut th)?.keep(sf, 0, vm)
     let cnt: i32 = ByteUtils.read_InputStream_bytes(in_, bA, vm, mut th)?
     if cnt != len {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readSizeByteArray_not_enough_bytes, vm, mut th)? }).r)
+        ByteUtils.readSizeByteArray_x1(vm, mut th)?
+        return leave(ByteArr.null, sf, mut th)
     }
     return leave(bA, sf, mut th)
+}
+
+// A part of readSizeByteArray that ends with an exception.
+@cold fn ByteUtils.readSizeByteArray_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readSizeByteArray_not_enough_bytes, vm, mut th)? }).r)
 }
 
 // Reads an integer (len) and then a BigInt (as a byte array of
@@ -304,14 +349,22 @@ pub fn ByteUtils.readSizeByteArray(in_: InputStream, vm: VM, mut th: Th) -> Byte
 // empty, an IOException is thrown, but if there are not enough
 // bytes, a RuntimeException is thrown.
 pub fn ByteUtils.readSizeBigInt(in_: InputStream, vm: VM, mut th: Th) -> BigInt needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let len: i32 = ByteUtils.readInt(in_, vm, mut th)?
-    let bA: ByteArr = ByteArr.new(len, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let bA: ByteArr = ByteArr.new(len, vm, mut th)?.keep(sf, 0, vm)
     let cnt: i32 = ByteUtils.read_InputStream_bytes(in_, bA, vm, mut th)?
     if cnt != len {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readSizeBigInt_not_enough_bytes, vm, mut th)? }).r)
+        ByteUtils.readSizeBigInt_x1(vm, mut th)?
+        return leave(BigInt.null, sf, mut th)
     }
     return leave({ let _ = BigInt.on(vm, mut th)?; BigInt.new_bytes(bA, vm, mut th)? }, sf, mut th)
+}
+
+// A part of readSizeBigInt that ends with an exception.
+@cold fn ByteUtils.readSizeBigInt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_readSizeBigInt_not_enough_bytes, vm, mut th)? }).r)
 }
 
 // Reads an integer (len) and then a len (size byte[]) pairs and
@@ -323,39 +376,57 @@ pub fn ByteUtils.readSizeBigInt(in_: InputStream, vm: VM, mut th: Th) -> BigInt 
 // len, size are four bytes.
 @overflow(wrap)
 pub fn ByteUtils.readSizeArrayOfSizeBigInts(in_: InputStream, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let len: i32 = 0
     let v_A: Arr = Arr.null
+    let base1: u32 = th.sp
     try {
         len = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_BigInts_from_th__bff4, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ByteUtils.readSizeArrayOfSizeBigInts_x1(ee1, vm, mut th)?
+        return Arr.null
     } }
-    v_A = Arr.new(len, C_BigInt, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    v_A = Arr.new(len, C_BigInt, vm, mut th)?.keep(sf, 0, vm)
     try {
         {
             let i: i32 = 0
             while i < len {
+                th.poll(vm)
                 v_A.set(i, ByteUtils.readSizeBigInt(in_, vm, mut th)?.r, C_BigInt, 0x246ec89, vm)?
                 i = i + 1
             }
         }
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_BigInts_from_th__1e70, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = sf + 1
+        ByteUtils.readSizeArrayOfSizeBigInts_x2(ee2, vm, mut th)?
+        return leave(Arr.null, sf, mut th)
     } }
     return leave(v_A, sf, mut th)
+}
+
+// A part of readSizeArrayOfSizeBigInts that ends with an exception.
+@cold fn ByteUtils.readSizeArrayOfSizeBigInts_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_BigInts_from_th__bff4, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of readSizeArrayOfSizeBigInts that ends with an exception.
+@cold fn ByteUtils.readSizeArrayOfSizeBigInts_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_BigInts_from_th__1e70, vm, mut th)? }).r)
+    } else { fail ee2 }
 }
 
 /// Reads in as many (size byte[]) pairs as it can and returns an
@@ -365,23 +436,24 @@ pub fn ByteUtils.readSizeArrayOfSizeBigInts(in_: InputStream, vm: VM, mut th: Th
 ///      otherwise a RuntimeException is thrown
 @overflow(wrap)
 pub fn ByteUtils.readArrayOfSizeBigInts(in_: InputStream, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let v_A: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let v_A: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 0, vm)
     let i: i32 = 0
     try {
         while true {
-            { let t1: Vector_java = v_A; let t2: Object = Object { r: ByteUtils.readSizeBigInt(in_, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement_v(t1.nn(0xcd78866)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: Vector_java = v_A; let t2: Object = Object { r: ByteUtils.readSizeBigInt(in_, vm, mut th)?.r }.keep(sf, 1, vm); Vector_java.addElement_v(t1.nn(0xcd78866)?, t2, vm, mut th)? }
             i = i + 1
         }
     } catch { ee1 => {
         th.sp = sf + 2
         vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
         } else { fail ee1 }
     } }
-    let bA: Arr = Arr.new(i, C_BigInt, vm, mut th)?.keep(sf + 1, vm)
+    let bA: Arr = Arr.new(i, C_BigInt, vm, mut th)?.keep(sf, 1, vm)
     {
         let j: i32 = 0
         while j < i {
@@ -397,37 +469,57 @@ pub fn ByteUtils.readArrayOfSizeBigInts(in_: InputStream, vm: VM, mut th: Th) ->
 // doesn't have enough bytes, a RuntimeException is throw.
 @overflow(wrap)
 pub fn ByteUtils.appendByteArray(in_: InputStream, out: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = 0
+    let base1: u32 = th.sp
     try {
         i = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ByteUtils.appendByteArray_x1(ee1, vm, mut th)?
+        return ()
     } }
+    let base2: u32 = th.sp
     try {
         {
             let j: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while j < i {
-                ByteUtils.writeSizeByteArray(out, ByteUtils.readSizeByteArray(in_, vm, mut th)?.keep(sf, vm), vm, mut th)?
+                th.poll(vm)
+                ByteUtils.writeSizeByteArray(out, ByteUtils.readSizeByteArray(in_, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
                 j = j + 1
             }
+            th.sp = sf
         }
-    } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx4: Throwable = caught(ee3, sf, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = base2
+        ByteUtils.appendByteArray_x2(ee2, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of appendByteArray that ends with an exception.
+@cold fn ByteUtils.appendByteArray_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of appendByteArray that ends with an exception.
+@cold fn ByteUtils.appendByteArray_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
+    } else { fail ee2 }
 }
 
 // Reads an integer from in, and appends that integer and that many
@@ -435,60 +527,83 @@ pub fn ByteUtils.appendByteArray(in_: InputStream, out: OutputStream, vm: VM, mu
 // if it doesn't have enough bytes, a RuntimeException is throw.
 @overflow(wrap)
 pub fn ByteUtils.appendSizeByteArray(in_: InputStream, out: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = 0
+    let base1: u32 = th.sp
     try {
         i = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ByteUtils.appendSizeByteArray_x1(ee1, vm, mut th)?
+        return ()
     } }
     ByteUtils.writeInt(out, i, vm, mut th)?
+    let base2: u32 = th.sp
     try {
         {
             let j: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while j < i {
-                ByteUtils.writeSizeByteArray(out, ByteUtils.readSizeByteArray(in_, vm, mut th)?.keep(sf, vm), vm, mut th)?
+                th.poll(vm)
+                ByteUtils.writeSizeByteArray(out, ByteUtils.readSizeByteArray(in_, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
                 j = j + 1
             }
+            th.sp = sf
         }
-    } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx4: Throwable = caught(ee3, sf, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = base2
+        ByteUtils.appendSizeByteArray_x2(ee2, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of appendSizeByteArray that ends with an exception.
+@cold fn ByteUtils.appendSizeByteArray_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of appendSizeByteArray that ends with an exception.
+@cold fn ByteUtils.appendSizeByteArray_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
+    } else { fail ee2 }
 }
 
 //     Pretty printing code.
 @overflow(wrap)
 pub fn ByteUtils.printHex(b: ByteArr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let res: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 4, vm)?
+    let res: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let t: StringBuffer = StringBuffer.null
     let t1_: StringBuffer = StringBuffer.null
     {
         let i: i32 = 0
+        th.more(sf, 1, 4, vm)
         while i < b.len(0x4cceb80, vm)? {
-            t = StringBuffer.new_Str(Integer.toHexString(b.at(i, 0xecfd447, vm)?.to_i32(), Integer.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 1, vm)
+            th.poll(vm)
+            t = StringBuffer.new_Str(Integer.toHexString(b.at(i, 0xecfd447, vm)?.to_i32(), Integer.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 1, vm)
             if StringBuffer.length(t.nn(0xef0c2fb)?, vm, mut th)? > 2 {
-                t1_ = StringBuffer.new(vm, mut th)?.keep(sf + 2, vm)
+                t1_ = StringBuffer.new(vm, mut th)?.keep(sf, 2, vm)
                 let _ = { let t3: StringBuffer = t1_; let t4: u16 = { let t1: StringBuffer = t; let t2: i32 = StringBuffer.length(t.nn(0xef0c2fb)?, vm, mut th)? - 2; StringBuffer.charAt(t1.nn(0xfbfc7ee)?, t2, vm, mut th)? }; StringBuffer.append_char(t3.nn(0x340a3af)?, t4, vm, mut th)? }
                 let _ = { let t7: StringBuffer = t1_; let t8: u16 = { let t5: StringBuffer = t; let t6: i32 = StringBuffer.length(t.nn(0xef0c2fb)?, vm, mut th)? - 1; StringBuffer.charAt(t5.nn(0xfbfc7ee)?, t6, vm, mut th)? }; StringBuffer.append_char(t7.nn(0x340a3af)?, t8, vm, mut th)? }
-                t = t1_.keep(sf + 1, vm)
+                t = t1_.keep(sf, 1, vm)
             }
             let _ = StringBuffer.append_StringBuffer(res.nn(0xe86be49)?, t, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuffer.toString(res.nn(0x1cae842)?, vm, mut th)?, sf, mut th)
 }

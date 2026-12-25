@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DefStepNode { pub r: u32 }
 pub const DefStepNode.null: DefStepNode = DefStepNode { r: 0 }
 @inline(always) pub fn DefStepNode.nn(this: DefStepNode, site: u64) -> DefStepNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefStepNode.keep(this: DefStepNode, at: u32, vm: VM) -> DefStepNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefStepNode.keep(this: DefStepNode, sf: u32, k: u64, vm: VM) -> DefStepNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefStepNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefStepNode || (k >= CLASS_COUNT && vm.isUser(k, C_DefStepNode)) }
 @inline(always) pub fn DefStepNode.cast(o: u32, vm: VM) -> DefStepNode fails { Ex } { if o != 0 && !DefStepNode.is(o, vm) { fail badCast(o, C_DefStepNode, vm) }; DefStepNode { r: o } }
 @inline(always) pub fn DefStepNode.stepNumber_(this: DefStepNode, vm: VM) -> UniqueString { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UniqueString { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
@@ -30,8 +30,8 @@ pub const DefStepNode.null: DefStepNode = DefStepNode { r: 0 }
     return ()
 }
 pub fn DefStepNode.new(a0: TreeNode, a1: UniqueString, a2: Arr, vm: VM, mut th: Th) -> DefStepNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefStepNode { r: alloc(C_DefStepNode, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefStepNode { r: alloc(C_DefStepNode, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -54,8 +54,8 @@ pub fn DefStepNode.new(a0: TreeNode, a1: UniqueString, a2: Arr, vm: VM, mut th: 
 
 @overflow(wrap)
 pub fn DefStepNode.walkGraph(this: DefStepNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -63,10 +63,13 @@ pub fn DefStepNode.walkGraph(this: DefStepNode, semNodesTable: Hashtable, visito
     ExplorerVisitor.preVisit_v(visitor.nn(0x0f218a8)?, ExploreNode { r: this.r }, vm, mut th)?
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.defs_(vm).len(0xdf39375, vm)? {
-            OpDefNode.walkGraph(OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.keep(sf + 1, vm).nn(0x3764f58)?, semNodesTable, visitor, vm, mut th)?
+            th.poll(vm)
+            OpDefNode.walkGraph(OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.keep(sf, 1, vm).nn(0x3764f58)?, semNodesTable, visitor, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     ExplorerVisitor.postVisit_v(visitor.nn(0x33977e4)?, ExploreNode { r: this.r }, vm, mut th)?
     th.sp = sf; return ()
@@ -87,31 +90,37 @@ pub fn DefStepNode.getChildren(this: DefStepNode, vm: VM, mut th: Th) -> Arr nee
 
 @overflow(wrap)
 pub fn DefStepNode.toString(this: DefStepNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    let ret: Str = cat3(S_DefStepNode__fdce, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 1, vm), Strings_utilities.indent(2, S_defs__d1a4, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 4, vm)?
+    let ret: Str = cat3(S_DefStepNode__fdce, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 1, vm), Strings_utilities.indent(2, S_defs__d1a4, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 4, vm)
         while i < this.defs_(vm).len(0xdf39375, vm)? {
-            ret = cat2(ret, Strings_utilities.indent(4, OpDefNode.toString(OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.keep(sf + 1, vm).nn(0xce0fc60)?, depth - 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            th.poll(vm)
+            ret = cat2(ret, Strings_utilities.indent(4, OpDefNode.toString(OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.keep(sf, 1, vm).nn(0xce0fc60)?, depth - 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(ret, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn DefStepNode.getLevelElement(this: DefStepNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_DefStepNode, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_DefStepNode, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < this.defs_(vm).len(0xdf39375, vm)? {
-            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.r }.keep(sf + 1, vm).nn(0x335ad2e)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: OpDefNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.r }.keep(sf, 1, vm).nn(0x335ad2e)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(e, sf, mut th)
 }

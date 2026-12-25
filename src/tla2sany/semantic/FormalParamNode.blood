@@ -14,7 +14,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FormalParamNode { pub r: u32 }
 pub const FormalParamNode.null: FormalParamNode = FormalParamNode { r: 0 }
 @inline(always) pub fn FormalParamNode.nn(this: FormalParamNode, site: u64) -> FormalParamNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FormalParamNode.keep(this: FormalParamNode, at: u32, vm: VM) -> FormalParamNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FormalParamNode.keep(this: FormalParamNode, sf: u32, k: u64, vm: VM) -> FormalParamNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FormalParamNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FormalParamNode || (k >= CLASS_COUNT && vm.isUser(k, C_FormalParamNode)) }
 @inline(always) pub fn FormalParamNode.cast(o: u32, vm: VM) -> FormalParamNode fails { Ex } { if o != 0 && !FormalParamNode.is(o, vm) { fail badCast(o, C_FormalParamNode, vm) }; FormalParamNode { r: o } }
 @inline(always) @overflow(wrap) pub fn FormalParamNode.arity_(this: FormalParamNode, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -26,19 +26,18 @@ pub const FormalParamNode.null: FormalParamNode = FormalParamNode { r: 0 }
 // the module in which this formal param was declared
 // Constructor
 pub fn FormalParamNode.init(this: FormalParamNode, us: UniqueString, ar: i32, stn: TreeNode, symbolTable: SymbolTable, mn: ModuleNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     SymbolNode.init(SymbolNode { r: this.r }, ASTConstants.FormalParamKind, stn, us, vm, mut th)?
     this.arity_set(ar, vm)
     this.moduleNode_set(mn, vm)
     if symbolTable.r != 0 {
         // null for fake formal params of built-in operators
-        let _ = SymbolTable.addSymbol(symbolTable.nn(0xb5bf6d8)?, us, SymbolNode { r: this.r }, vm, mut th)?
+        let _ = SymbolTable.addSymbol(symbolTable, us, SymbolNode { r: this.r }, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn FormalParamNode.new(a0: UniqueString, a1: i32, a2: TreeNode, a3: SymbolTable, a4: ModuleNode, vm: VM, mut th: Th) -> FormalParamNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FormalParamNode { r: alloc(C_FormalParamNode, 17, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FormalParamNode { r: alloc(C_FormalParamNode, 17, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -60,11 +59,11 @@ pub fn FormalParamNode.new(a0: UniqueString, a1: i32, a2: TreeNode, a3: SymbolTa
 }
 
 pub fn FormalParamNode.match__OpApplNode_ModuleNode_Errors(this: FormalParamNode, test_: OpApplNode, mn: ModuleNode, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // True iff the current object has the same arity as the node operator  *
     // of the OpApplNode test.                                              *
     let odn: SymbolNode = OpApplNode.getOperator(test_.nn(0x9b44790)?, vm)
-    return leave(SymbolNode.getArity_v(odn.keep(sf, vm).nn(0x49e8355)?, vm, mut th)? == this.arity_(vm), sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(SymbolNode.getArity_v(odn.keep(sf, 0, vm).nn(0x49e8355)?, vm, mut th)? == this.arity_(vm), sf, mut th)
 }
 
 @inline(always) pub fn FormalParamNode.match__SemanticNode(this: FormalParamNode, test_: SemanticNode, vm: VM) -> bool {
@@ -75,14 +74,15 @@ pub fn FormalParamNode.match__OpApplNode_ModuleNode_Errors(this: FormalParamNode
 // Level checking
 //  private HashSet levelParams;
 pub fn FormalParamNode.levelCheck(this: FormalParamNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (LevelNode { r: this.r }.levelChecked_(vm) == 0) {
         // There's never any need to do this more than once.                  *
         LevelNode { r: this.r }.levelChecked_set(iter, vm)
-        let _ = HashSet.add_v(LevelNode { r: this.r }.levelParams_(vm).keep(sf, vm).nn(0xc6bd0ab)?, Object { r: this.r }, vm, mut th)?
-        let _ = HashSet.add_v(LevelNode { r: this.r }.allParams_(vm).keep(sf, vm).nn(0xc9cc261)?, Object { r: this.r }, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        let _ = HashSet.add_v(LevelNode { r: this.r }.levelParams_(vm).keep(sf, 0, vm).nn(0xc6bd0ab)?, Object { r: this.r }, vm, mut th)?
+        let _ = HashSet.add_v(LevelNode { r: this.r }.allParams_(vm).keep(sf, 0, vm).nn(0xc9cc261)?, Object { r: this.r }, vm, mut th)?
+        th.sp = sf
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 //  public final int getLevel() { return ConstantLevel; }
@@ -114,8 +114,8 @@ pub fn FormalParamNode.levelCheck(this: FormalParamNode, iter: i32, errors: Erro
 //           "ArgLevelParams: "      + this.getArgLevelParams()      + "\n" ;
 //  }
 pub fn FormalParamNode.walkGraph(this: FormalParamNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -126,11 +126,11 @@ pub fn FormalParamNode.walkGraph(this: FormalParamNode, semNodesTable: Hashtable
 }
 
 pub fn FormalParamNode.toString(this: FormalParamNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    return leave(cat6(S_FormalParamNode__ec88, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn(0xac8610f)?, vm).keep(sf + 2, vm), S__dde6, SemanticNode.toString_int_Errors(SemanticNode { r: SymbolNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 1, vm), S_arity__173e, Str.valueOf_int(this.arity_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat6(S_FormalParamNode__ec88, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn(0xac8610f)?, vm), S__dde6, SemanticNode.toString_int_Errors(SemanticNode { r: SymbolNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 1, vm), S_arity__173e, Str.valueOf_int(this.arity_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn FormalParamNode.getNodeRef(this: FormalParamNode) -> Str {
@@ -138,9 +138,9 @@ pub fn FormalParamNode.toString(this: FormalParamNode, depth: i32, errors: Error
 }
 
 pub fn FormalParamNode.getSymbolElement(this: FormalParamNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_FormalParamNode, vm, mut th)?.keep(sf, vm)
-    let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_uniquename, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn(0xac8610f)?, vm).keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
-    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_arity, Integer.toString_int(FormalParamNode.getArity(this, vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_FormalParamNode, vm, mut th)?.keep(sf, 0, vm)
+    let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_uniquename, UniqueString.toString(SymbolNode.getName(SymbolNode { r: this.r }, vm).nn(0xac8610f)?, vm), vm, mut th)?.r }.keep(sf, 1, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
+    let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_arity, Integer.toString_int(FormalParamNode.getArity(this, vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
     return leave(e, sf, mut th)
 }

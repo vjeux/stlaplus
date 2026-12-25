@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BigDecimal { pub r: u32 }
 pub const BigDecimal.null: BigDecimal = BigDecimal { r: 0 }
 @inline(always) pub fn BigDecimal.nn(this: BigDecimal, site: u64) -> BigDecimal fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BigDecimal.keep(this: BigDecimal, at: u32, vm: VM) -> BigDecimal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BigDecimal.keep(this: BigDecimal, sf: u32, k: u64, vm: VM) -> BigDecimal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BigDecimal.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BigDecimal || (k >= CLASS_COUNT && vm.isUser(k, C_BigDecimal)) }
 @inline(always) pub fn BigDecimal.cast(o: u32, vm: VM) -> BigDecimal fails { Ex } { if o != 0 && !BigDecimal.is(o, vm) { fail badCast(o, C_BigDecimal, vm) }; BigDecimal { r: o } }
 @inline(always) pub fn BigDecimal.ZERO_(vm: VM) -> BigDecimal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BigDecimal { r: m[166].load(std.sync.Ordering.Relaxed) } }
@@ -60,8 +60,8 @@ pub fn BigDecimal.new_BigInteger_int(a0: BigInteger, a1: i32, vm: VM, mut th: Th
     return ()
 }
 pub fn BigDecimal.new_int(a0: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -72,8 +72,8 @@ pub fn BigDecimal.new_int(a0: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os 
     return ()
 }
 pub fn BigDecimal.new_long(a0: i64, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_long(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -82,7 +82,6 @@ pub fn BigDecimal.new_long(a0: i64, vm: VM, mut th: Th) -> BigDecimal needs { Os
 /// The exact value of the double.
 @overflow(wrap)
 pub fn BigDecimal.init_double(this: BigDecimal, d: f64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     Number.init(Number { r: this.r })
     if ((d != d) || ({ let _ = Double.on(vm, mut th)?; Double.isInfinite_double(d) })) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(S_Infinite_or_NaN, vm, mut th)? }).r)
@@ -99,20 +98,21 @@ pub fn BigDecimal.init_double(this: BigDecimal, d: f64, vm: VM, mut th: Th) need
     if m == 0i64 {
         this.v_set(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), vm)
         this.scale_set(0, vm)
-        th.sp = sf; return ()
+        return ()
     }
     while (m & 1i64) == 0i64 {
         m = m >> 1i64
         e = e + 1
     }
-    let x: BigInteger = BigInteger.valueOf(if b < 0i64 { -m } else { m }, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    this.v_set(if e >= 0 { BigInteger.shiftLeft_v(x.nn(0x9139066)?, e, vm, mut th)? } else { { let t1: BigInteger = x; let t2: BigInteger = BigInteger.pow_v(BigInteger.valueOf(5i64, BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).nn(0x5195132)?, -e, vm, mut th)?.keep(sf + 2, vm); BigInteger.multiply_v(t1.nn(0xda13b75)?, t2, vm, mut th)? } }, vm)
+    let x: BigInteger = BigInteger.valueOf(if b < 0i64 { -m } else { m }, BigInteger.on(vm, mut th)?, mut th)?
+    let sf = th.open(4, 4, vm)?
+    this.v_set(if e >= 0 { BigInteger.shiftLeft_v(x.keep(sf, 0, vm).nn(0x9139066)?, e, vm, mut th)? } else { { let t1: BigInteger = x.keep(sf, 3, vm); let t2: BigInteger = BigInteger.pow_v(BigInteger.valueOf(5i64, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 1, vm).nn(0x5195132)?, -e, vm, mut th)?.keep(sf, 2, vm); BigInteger.multiply_v(t1.nn(0xda13b75)?, t2, vm, mut th)? } }, vm)
     this.scale_set(Math.max_int_int(-e, 0), vm)
     th.sp = sf; return ()
 }
 pub fn BigDecimal.new_double(a0: f64, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_double(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -120,65 +120,68 @@ pub fn BigDecimal.new_double(a0: f64, vm: VM, mut th: Th) -> BigDecimal needs { 
 
 @overflow(wrap)
 pub fn BigDecimal.init_Str(this: BigDecimal, val: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     Number.init(Number { r: this.r })
     let e: i32 = Math.max_int_int(Str.indexOf_int(val.nn(0xfc1bce1)?, 101, vm, mut th)?, Str.indexOf_int(val.nn(0xfc1bce1)?, 69, vm, mut th)?)
     let n: i32 = if e < 0 { Str.length(val.nn(0x7b2ca6e)?, vm)? } else { e }
     let p: i32 = Str.indexOf_int(val.nn(0xfc1bce1)?, 46, vm, mut th)?
-    let d: Str = (if p < 0 { Str.substring_int_int(val.nn(0xe588224)?, 0, n, vm, mut th)? } else { cat2(Str.substring_int_int(val.nn(0xe588224)?, 0, p, vm, mut th)?.keep(sf + 1, vm), Str.substring_int_int(val.nn(0xe588224)?, p + 1, n, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 3, vm)?
+    let d: Str = (if p < 0 { Str.substring_int_int(val.nn(0xe588224)?, 0, n, vm, mut th)? } else { cat2(Str.substring_int_int(val.nn(0xe588224)?, 0, p, vm, mut th)?.keep(sf, 1, vm), Str.substring_int_int(val.nn(0xe588224)?, p + 1, n, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 0, vm)
     if ((Str.isEmpty(d.nn(0xef331d1)?, vm)? || Str.equals(d.nn(0x33c8943)?, Object { r: S__cfc0.r }, vm, mut th)?) || Str.equals(d.nn(0x33c8943)?, Object { r: S__9351.r }, vm, mut th)?) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(if Str.isEmpty(val.nn(0xd9b5770)?, vm)? { S_Index_0_out_of_bounds_for_length_0 } else { S_No_digits_found }, vm, mut th)? }).r)
     }
     {
         let i: i32 = if (Str.charAt(d.nn(0x1304481)?, 0, vm, mut th)? == '-') || (Str.charAt(d.nn(0x1304481)?, 0, vm, mut th)? == '+') { 1i32 } else { 0 }
+        th.more(sf, 2, 3, vm)
         while i < Str.length(d.nn(0x26c6d13)?, vm)? {
+            th.poll(vm)
             if !Character.isDigit_char(Str.charAt(d.nn(0x1304481)?, i, vm, mut th)?, Character.on(vm, mut th)?, mut th)? {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(cat3(S_Character, Str.valueOf_char(Str.charAt(d.nn(0x1304481)?, i, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_is_neither_a_decimal_digit_number_deci, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+                fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(cat3(S_Character, Str.valueOf_char(Str.charAt(d.nn(0x1304481)?, i, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_is_neither_a_decimal_digit_number_deci, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     this.v_set({ let _ = BigInteger.on(vm, mut th)?; BigInteger.new_Str(d, vm, mut th)? }, vm)
-    this.scale_set((if p < 0 { 0 } else { (n - p) - 1 }) - (if e < 0 { 0 } else { Integer.parseInt_Str(Str.substring_int(val.nn(0x6a46e12)?, e + 1, vm, mut th)?.keep(sf + 1, vm), Integer.on(vm, mut th)?, mut th)? }), vm)
+    this.scale_set((if p < 0 { 0 } else { (n - p) - 1 }) - (if e < 0 { 0 } else { Integer.parseInt_Str(Str.substring_int(val.nn(0x6a46e12)?, e + 1, vm, mut th)?.keep(sf, 1, vm), Integer.on(vm, mut th)?, mut th)? }), vm)
     th.sp = sf; return ()
 }
 pub fn BigDecimal.new_Str(a0: Str, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn BigDecimal.init_Str_MathContext(this: BigDecimal, val: Str, mc: MathContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Number.init(Number { r: this.r })
-    let d: BigDecimal = BigDecimal.round_v(BigDecimal.new_Str(val, vm, mut th)?.keep(sf, vm), mc, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let d: BigDecimal = BigDecimal.round_v(BigDecimal.new_Str(val, vm, mut th)?.keep(sf, 0, vm), mc, vm, mut th)?
     this.v_set(d.nn(0xb075a0d)?.v_(vm), vm)
     this.scale_set(d.nn(0x2238ef4)?.scale_(vm), vm)
     th.sp = sf; return ()
 }
 pub fn BigDecimal.new_Str_MathContext(a0: Str, a1: MathContext, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BigDecimal { r: alloc(C_BigDecimal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_MathContext(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn BigDecimal.valueOf_long(i: i64, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.new_BigInteger_int(BigInteger.valueOf(i, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm), 0, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.new_BigInteger_int(BigInteger.valueOf(i, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), 0, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.valueOf_long_int(i: i64, scale: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.new_BigInteger_int(BigInteger.valueOf(i, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, vm), scale, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.new_BigInteger_int(BigInteger.valueOf(i, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), scale, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.valueOf_double(d: f64, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.new_Str(Double.toString_double(d, Double.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.new_Str(Double.toString_double(d, Double.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.ten(n: i32, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
@@ -187,29 +190,29 @@ pub fn BigDecimal.valueOf_double(d: f64, vm: VM, mut th: Th) -> BigDecimal needs
 
 @overflow(wrap)
 pub fn BigDecimal.at(this: BigDecimal, s: i32, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if s == this.scale_(vm) { this.v_(vm) } else { { let t1: BigInteger = this.v_(vm).keep(sf + 1, vm); let t2: BigInteger = BigDecimal.ten(s - this.scale_(vm), vm, mut th)?.keep(sf, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if s == this.scale_(vm) { this.v_(vm) } else { { let t1: BigInteger = this.v_(vm).keep(sf, 1, vm); let t2: BigInteger = BigDecimal.ten(s - this.scale_(vm), vm, mut th)?.keep(sf, 0, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? } }, sf, mut th)
 }
 
 pub fn BigDecimal.add_BigDecimal(this: BigDecimal, augend: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let s: i32 = Math.max_int_int(this.scale_(vm), augend.nn(0x078a7bc)?.scale_(vm))
-    return leave(BigDecimal.new_BigInteger_int(({ let t1: BigInteger = BigDecimal.at(this, s, vm, mut th)?.keep(sf + 1, vm); let t2: BigInteger = BigDecimal.at(augend.nn(0xc02294f)?, s, vm, mut th)?.keep(sf, vm); BigInteger.add_v(t1.nn(0xfcafc0d)?, t2, vm, mut th)? }).keep(sf + 2, vm), s, vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(BigDecimal.new_BigInteger_int(({ let t1: BigInteger = BigDecimal.at(this, s, vm, mut th)?.keep(sf, 1, vm); let t2: BigInteger = BigDecimal.at(augend.nn(0xc02294f)?, s, vm, mut th)?.keep(sf, 0, vm); BigInteger.add_v(t1.nn(0xfcafc0d)?, t2, vm, mut th)? }).keep(sf, 2, vm), s, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.add_BigDecimal_MathContext(this: BigDecimal, augend: BigDecimal, mc: MathContext, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.round_v(BigDecimal.add_BigDecimal_v(this, augend, vm, mut th)?.keep(sf, vm).nn(0xc146ec3)?, mc, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.round_v(BigDecimal.add_BigDecimal_v(this, augend, vm, mut th)?.keep(sf, 0, vm).nn(0xc146ec3)?, mc, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.subtract(this: BigDecimal, subtrahend: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.add_BigDecimal_v(this, BigDecimal.negate_v(subtrahend.nn(0xdf3b5ca)?, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.add_BigDecimal_v(this, BigDecimal.negate_v(subtrahend.nn(0xdf3b5ca)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.negate(this: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(BigDecimal.new_BigInteger_int(BigInteger.negate_v(this.v_(vm).keep(sf, vm).nn(0x51e9ab6)?, vm, mut th)?.keep(sf + 1, vm), this.scale_(vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(BigDecimal.new_BigInteger_int(BigInteger.negate_v(this.v_(vm).keep(sf, 0, vm).nn(0x51e9ab6)?, vm, mut th)?.keep(sf, 1, vm), this.scale_(vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.abs(this: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
@@ -218,20 +221,20 @@ pub fn BigDecimal.negate(this: BigDecimal, vm: VM, mut th: Th) -> BigDecimal nee
 
 @overflow(wrap)
 pub fn BigDecimal.multiply_BigDecimal(this: BigDecimal, multiplicand: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(BigDecimal.new_BigInteger_int(({ let t1: BigInteger = this.v_(vm).keep(sf + 1, vm); let t2: BigInteger = multiplicand.nn(0x2d12519)?.v_(vm).keep(sf, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? }).keep(sf + 2, vm), this.scale_(vm) + multiplicand.nn(0x72c407a)?.scale_(vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(BigDecimal.new_BigInteger_int(({ let t1: BigInteger = this.v_(vm).keep(sf, 1, vm); let t2: BigInteger = multiplicand.nn(0x2d12519)?.v_(vm).keep(sf, 0, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? }).keep(sf, 2, vm), this.scale_(vm) + multiplicand.nn(0x72c407a)?.scale_(vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.multiply_BigDecimal_MathContext(this: BigDecimal, multiplicand: BigDecimal, mc: MathContext, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.round_v(BigDecimal.multiply_BigDecimal_v(this, multiplicand, vm, mut th)?.keep(sf, vm).nn(0x9dcf296)?, mc, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.round_v(BigDecimal.multiply_BigDecimal_v(this, multiplicand, vm, mut th)?.keep(sf, 0, vm).nn(0x9dcf296)?, mc, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.movePointRight(this: BigDecimal, n: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let d: BigDecimal = BigDecimal.new_BigInteger_int(this.v_(vm).keep(sf, vm), this.scale_(vm) - n, vm, mut th)?.keep(sf, vm)
-    return leave(if d.nn(0x2238ef4)?.scale_(vm) < 0 { BigDecimal.setScale_int_v(d.nn(0xcd291d2)?, 0, vm, mut th)? } else { d }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    let d: BigDecimal = BigDecimal.new_BigInteger_int(this.v_(vm).keep(sf, 0, vm), this.scale_(vm) - n, vm, mut th)?
+    return leave(if d.nn(0x2238ef4)?.scale_(vm) < 0 { BigDecimal.setScale_int_v(d.keep(sf, 0, vm).nn(0xcd291d2)?, 0, vm, mut th)? } else { d }, sf, mut th)
 }
 
 @inline(always) @overflow(wrap) pub fn BigDecimal.movePointLeft(this: BigDecimal, n: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
@@ -240,19 +243,19 @@ pub fn BigDecimal.movePointRight(this: BigDecimal, n: i32, vm: VM, mut th: Th) -
 
 @overflow(wrap)
 pub fn BigDecimal.pow(this: BigDecimal, n: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(BigDecimal.new_BigInteger_int(BigInteger.pow_v(this.v_(vm).keep(sf, vm).nn(0x953e2dd)?, n, vm, mut th)?.keep(sf + 1, vm), this.scale_(vm) * n, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(BigDecimal.new_BigInteger_int(BigInteger.pow_v(this.v_(vm).keep(sf, 0, vm).nn(0x953e2dd)?, n, vm, mut th)?.keep(sf, 1, vm), this.scale_(vm) * n, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.quotient(a: BigInteger, b: BigInteger, m: RoundingMode, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let q: Arr = BigInteger.divideAndRemainder_v(a.nn(0x915b9f2)?, b, vm, mut th)?.keep(sf, vm)
-    if (BigInteger.signum_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf + 1, vm).nn(0x8c22661)?, vm, mut th)? == 0) {
+    let sf = th.enter(5, 5, vm)?
+    let q: Arr = BigInteger.divideAndRemainder_v(a.nn(0x915b9f2)?, b, vm, mut th)?.keep(sf, 0, vm)
+    if (BigInteger.signum_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf, 1, vm).nn(0x8c22661)?, vm, mut th)? == 0) {
         return leave(BigInteger { r: q.at(0, 0x3d615af, vm)? }, sf, mut th)
     }
     let s: i32 = BigInteger.signum_v(a.nn(0x14aec2c)?, vm, mut th)? * BigInteger.signum_v(b.nn(0x2196a03)?, vm, mut th)?
-    let half: i32 = { let t1: BigInteger = BigInteger.shiftLeft_v(BigInteger.abs_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf + 1, vm).nn(0x46e502a)?, vm, mut th)?.keep(sf + 2, vm).nn(0x41a6db9)?, 1, vm, mut th)?.keep(sf + 4, vm); let t2: BigInteger = BigInteger.abs_v(b.nn(0xd450e60)?, vm, mut th)?.keep(sf + 3, vm); BigInteger.compareTo_BigInteger_v(t1.nn(0xf7d3cb8)?, t2, vm, mut th)? }
+    let half: i32 = { let t1: BigInteger = BigInteger.shiftLeft_v(BigInteger.abs_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf, 1, vm).nn(0x46e502a)?, vm, mut th)?.keep(sf, 2, vm).nn(0x41a6db9)?, 1, vm, mut th)?.keep(sf, 4, vm); let t2: BigInteger = BigInteger.abs_v(b.nn(0xd450e60)?, vm, mut th)?.keep(sf, 3, vm); BigInteger.compareTo_BigInteger_v(t1.nn(0xf7d3cb8)?, t2, vm, mut th)? }
     let up: bool = false
     match (BigDecimal_1._SwitchMap_java_math_RoundingMode_(BigDecimal_1.on(vm, mut th)?).at(Enum.ordinal(Enum { r: m.r }.nn(0x1c01fcd)?, vm), 0x2f8edb5, vm)?) {
         1 => {
@@ -274,28 +277,45 @@ pub fn BigDecimal.quotient(a: BigInteger, b: BigInteger, m: RoundingMode, vm: VM
             up = half > 0
         }
         7 => {
-            up = (half > 0) || ((half == 0) && BigInteger.testBit_v(BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf + 1, vm).nn(0x2f40f50)?, 0, vm, mut th)?)
+            up = (half > 0) || ((half == 0) && BigInteger.testBit_v(BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf, 1, vm).nn(0x2f40f50)?, 0, vm, mut th)?)
         }
         _ => {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(S_Rounding_necessary, vm, mut th)? }).r)
+            BigDecimal.quotient_x1(vm, mut th)?
+            return leave(BigInteger.null, sf, mut th)
         }
     }
-    return leave(if up { { let t3: BigInteger = BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf + 2, vm); let t4: BigInteger = BigInteger.valueOf(s.to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); BigInteger.add_v(t3.nn(0x6962eb5)?, t4, vm, mut th)? } } else { BigInteger { r: q.at(0, 0x3d615af, vm)? } }, sf, mut th)
+    return leave(if up { { let t3: BigInteger = BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf, 2, vm); let t4: BigInteger = BigInteger.valueOf(s.to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 1, vm); BigInteger.add_v(t3.nn(0x6962eb5)?, t4, vm, mut th)? } } else { BigInteger { r: q.at(0, 0x3d615af, vm)? } }, sf, mut th)
+}
+
+// A part of quotient that ends with an exception.
+@cold fn BigDecimal.quotient_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(S_Rounding_necessary, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.divide_BigDecimal_int_RoundingMode(this: BigDecimal, divisor: BigDecimal, s: i32, roundingMode: RoundingMode, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     if BigDecimal.signum_v(divisor.nn(0xa1218f1)?, vm, mut th)? == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
+        BigDecimal.divide_BigDecimal_int_RoundingMode_x1(this, vm, mut th)?
+        return BigDecimal.null
     }
     let d: i32 = (s + divisor.nn(0x9055ab3)?.scale_(vm)) - this.scale_(vm)
-    return leave(BigDecimal.new_BigInteger_int(BigDecimal.quotient((if d >= 0 { { let t1: BigInteger = this.v_(vm).keep(sf + 1, vm); let t2: BigInteger = BigDecimal.ten(d, vm, mut th)?.keep(sf, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? } } else { this.v_(vm) }).keep(sf + 5, vm), (if d >= 0 { divisor.nn(0x45a3ddc)?.v_(vm) } else { { let t3: BigInteger = divisor.nn(0x45a3ddc)?.v_(vm).keep(sf + 3, vm); let t4: BigInteger = BigDecimal.ten(-d, vm, mut th)?.keep(sf + 2, vm); BigInteger.multiply_v(t3.nn(0x0dd058c)?, t4, vm, mut th)? } }).keep(sf + 4, vm), roundingMode, vm, mut th)?.keep(sf + 6, vm), s, vm, mut th)?, sf, mut th)
+    let sf = th.enter(7, 7, vm)?
+    return leave(BigDecimal.new_BigInteger_int(BigDecimal.quotient((if d >= 0 { { let t1: BigInteger = this.v_(vm).keep(sf, 1, vm); let t2: BigInteger = BigDecimal.ten(d, vm, mut th)?.keep(sf, 0, vm); BigInteger.multiply_v(t1.nn(0xce51630)?, t2, vm, mut th)? } } else { this.v_(vm) }).keep(sf, 5, vm), (if d >= 0 { divisor.nn(0x45a3ddc)?.v_(vm) } else { { let t3: BigInteger = divisor.nn(0x45a3ddc)?.v_(vm).keep(sf, 3, vm); let t4: BigInteger = BigDecimal.ten(-d, vm, mut th)?.keep(sf, 2, vm); BigInteger.multiply_v(t3.nn(0x0dd058c)?, t4, vm, mut th)? } }).keep(sf, 4, vm), roundingMode, vm, mut th)?.keep(sf, 6, vm), s, vm, mut th)?, sf, mut th)
+}
+
+// A part of divide_BigDecimal_int_RoundingMode that ends with an exception.
+@cold fn BigDecimal.divide_BigDecimal_int_RoundingMode_x1(this: BigDecimal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
 }
 
 pub fn BigDecimal.divide_BigDecimal_int_int(this: BigDecimal, divisor: BigDecimal, s: i32, m: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, s, RoundingMode.valueOf_int(m, RoundingMode.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, s, RoundingMode.valueOf_int(m, RoundingMode.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.divide_BigDecimal_RoundingMode(this: BigDecimal, divisor: BigDecimal, roundingMode: RoundingMode, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
@@ -308,37 +328,49 @@ pub fn BigDecimal.divide_BigDecimal_int_int(this: BigDecimal, divisor: BigDecima
 
 @overflow(wrap)
 pub fn BigDecimal.divide_BigDecimal_MathContext(this: BigDecimal, divisor: BigDecimal, mc: MathContext, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if mc.nn(0xc2e3d78)?.precision_(vm) == 0 {
-        return leave(BigDecimal.divide_BigDecimal_v(this, divisor, vm, mut th)?, sf, mut th)
+        return BigDecimal.divide_BigDecimal_v(this, divisor, vm, mut th)?
     }
     let want: i32 = this.scale_(vm) - divisor.nn(0x9055ab3)?.scale_(vm)
     if BigDecimal.signum_v(divisor.nn(0xa1218f1)?, vm, mut th)? == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
+        BigDecimal.divide_BigDecimal_MathContext_x1(this, vm, mut th)?
+        return BigDecimal.null
     }
     if BigDecimal.signum_v(this, vm, mut th)? == 0 {
-        return leave(BigDecimal.new_BigInteger_int(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), want, vm, mut th)?, sf, mut th)
+        return BigDecimal.new_BigInteger_int(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), want, vm, mut th)?
     }
-    let q: BigDecimal = BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, ((want + mc.nn(0xc2e3d78)?.precision_(vm)) + 3) + Math.max_int_int(0, BigDecimal.precision_v(divisor.nn(0xd45797f)?, vm, mut th)? - BigDecimal.precision_v(this, vm, mut th)?), RoundingMode.DOWN_(RoundingMode.on(vm, mut th)?), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 6, vm)?
+    let q: BigDecimal = BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, ((want + mc.nn(0xc2e3d78)?.precision_(vm)) + 3) + Math.max_int_int(0, BigDecimal.precision_v(divisor.nn(0xd45797f)?, vm, mut th)? - BigDecimal.precision_v(this, vm, mut th)?), RoundingMode.DOWN_(RoundingMode.on(vm, mut th)?), vm, mut th)?.keep(sf, 0, vm)
     // Keep a mark of what was cut off, so that ties are seen for what they are.
-    if BigDecimal.compareTo_BigDecimal_v(BigDecimal.multiply_BigDecimal_v(q.nn(0x85e255d)?, divisor, vm, mut th)?.keep(sf + 1, vm).nn(0xf8a2ef9)?, this, vm, mut th)? != 0 {
-        q = BigDecimal.new_BigInteger_int(({ let t3: BigInteger = ({ let t1: BigInteger = q.nn(0x583bdf8)?.v_(vm).keep(sf + 2, vm); let t2: BigInteger = BigInteger.TEN_(BigInteger.on(vm, mut th)?); BigInteger.multiply_v(t1.nn(0x2ff8938)?, t2, vm, mut th)? }).keep(sf + 4, vm); let t4: BigInteger = BigInteger.valueOf((BigDecimal.signum_v(this, vm, mut th)? * BigDecimal.signum_v(divisor.nn(0xa1218f1)?, vm, mut th)?).to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 3, vm); BigInteger.add_v(t3.nn(0x4aed6bc)?, t4, vm, mut th)? }).keep(sf + 5, vm), q.nn(0xc9ff2de)?.scale_(vm) + 1, vm, mut th)?.keep(sf, vm)
+    if BigDecimal.compareTo_BigDecimal_v(BigDecimal.multiply_BigDecimal_v(q.nn(0x85e255d)?, divisor, vm, mut th)?.keep(sf, 1, vm).nn(0xf8a2ef9)?, this, vm, mut th)? != 0 {
+        th.more(sf, 2, 6, vm)
+        q = BigDecimal.new_BigInteger_int(({ let t3: BigInteger = ({ let t1: BigInteger = q.nn(0x583bdf8)?.v_(vm).keep(sf, 2, vm); let t2: BigInteger = BigInteger.TEN_(BigInteger.on(vm, mut th)?); BigInteger.multiply_v(t1.nn(0x2ff8938)?, t2, vm, mut th)? }).keep(sf, 4, vm); let t4: BigInteger = BigInteger.valueOf((BigDecimal.signum_v(this, vm, mut th)? * BigDecimal.signum_v(divisor.nn(0xa1218f1)?, vm, mut th)?).to_i64(), BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 3, vm); BigInteger.add_v(t3.nn(0x4aed6bc)?, t4, vm, mut th)? }).keep(sf, 5, vm), q.nn(0xc9ff2de)?.scale_(vm) + 1, vm, mut th)?.keep(sf, 0, vm)
+        th.sp = sf + 2
     }
-    return leave(BigDecimal.strip(BigDecimal.round_v(q.nn(0xa034969)?, mc, vm, mut th)?.keep(sf + 1, vm).nn(0x7e4fce9)?, want, vm, mut th)?, sf, mut th)
+    return leave(BigDecimal.strip(BigDecimal.round_v(q.nn(0xa034969)?, mc, vm, mut th)?.keep(sf, 1, vm).nn(0x7e4fce9)?, want, vm, mut th)?, sf, mut th)
+}
+
+// A part of divide_BigDecimal_MathContext that ends with an exception.
+@cold fn BigDecimal.divide_BigDecimal_MathContext_x1(this: BigDecimal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
 }
 
 /// Drops zeros at the end down to a scale.
 @overflow(wrap)
 pub fn BigDecimal.strip(this: BigDecimal, to: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let x: BigInteger = this.v_(vm).keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let x: BigInteger = this.v_(vm).keep(sf, 0, vm)
     let s: i32 = this.scale_(vm)
     while s > to {
-        let q: Arr = ({ let t1: BigInteger = x; let t2: BigInteger = BigInteger.TEN_(BigInteger.on(vm, mut th)?); BigInteger.divideAndRemainder_v(t1.nn(0xba30842)?, t2, vm, mut th)? }).keep(sf + 1, vm)
-        if (BigInteger.signum_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf + 2, vm).nn(0x8c22661)?, vm, mut th)? != 0) {
+        th.poll(vm)
+        let q: Arr = ({ let t1: BigInteger = x; let t2: BigInteger = BigInteger.TEN_(BigInteger.on(vm, mut th)?); BigInteger.divideAndRemainder_v(t1.nn(0xba30842)?, t2, vm, mut th)? }).keep(sf, 1, vm)
+        if (BigInteger.signum_v(BigInteger { r: q.at(1, 0x3d615af, vm)? }.keep(sf, 2, vm).nn(0x8c22661)?, vm, mut th)? != 0) {
             break
         }
-        x = BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf, vm)
+        x = BigInteger { r: q.at(0, 0x3d615af, vm)? }.keep(sf, 0, vm)
         s = s - 1
     }
     return leave(BigDecimal.new_BigInteger_int(x, s, vm, mut th)?, sf, mut th)
@@ -346,50 +378,68 @@ pub fn BigDecimal.strip(this: BigDecimal, to: i32, vm: VM, mut th: Th) -> BigDec
 
 @overflow(wrap)
 pub fn BigDecimal.divide_BigDecimal(this: BigDecimal, divisor: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if BigDecimal.signum_v(divisor.nn(0xa1218f1)?, vm, mut th)? == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
+        BigDecimal.divide_BigDecimal_x1(this, vm, mut th)?
+        return BigDecimal.null
     }
     let want: i32 = this.scale_(vm) - divisor.nn(0x9055ab3)?.scale_(vm)
     if BigDecimal.signum_v(this, vm, mut th)? == 0 {
-        return leave(BigDecimal.new_BigInteger_int(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), want, vm, mut th)?, sf, mut th)
+        return BigDecimal.new_BigInteger_int(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), want, vm, mut th)?
     }
-    let d: BigInteger = ({ let t3: BigInteger = BigInteger.abs_v(divisor.nn(0x45a3ddc)?.v_(vm).keep(sf, vm).nn(0x385cd6f)?, vm, mut th)?.keep(sf + 4, vm); let t4: BigInteger = ({ let t1: BigInteger = this.v_(vm).keep(sf + 2, vm); let t2: BigInteger = divisor.nn(0x45a3ddc)?.v_(vm).keep(sf + 1, vm); BigInteger.gcd_v(t1.nn(0x8c7f9d7)?, t2, vm, mut th)? }).keep(sf + 3, vm); BigInteger.divide_v(t3.nn(0x47cde0b)?, t4, vm, mut th)? }).keep(sf, vm)
-    let five: BigInteger = BigInteger.valueOf(5i64, BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(5, 5, vm)?
+    let d: BigInteger = ({ let t3: BigInteger = BigInteger.abs_v(divisor.nn(0x45a3ddc)?.v_(vm).keep(sf, 0, vm).nn(0x385cd6f)?, vm, mut th)?.keep(sf, 4, vm); let t4: BigInteger = ({ let t1: BigInteger = this.v_(vm).keep(sf, 2, vm); let t2: BigInteger = divisor.nn(0x45a3ddc)?.v_(vm).keep(sf, 1, vm); BigInteger.gcd_v(t1.nn(0x8c7f9d7)?, t2, vm, mut th)? }).keep(sf, 3, vm); BigInteger.divide_v(t3.nn(0x47cde0b)?, t4, vm, mut th)? }).keep(sf, 0, vm)
+    let five: BigInteger = BigInteger.valueOf(5i64, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
     let twos: i32 = BigInteger.getLowestSetBit_v(d.nn(0x65148bf)?, vm, mut th)?
     let fives: i32 = 0
-    d = BigInteger.shiftRight_v(d.nn(0x1a8a38f)?, twos, vm, mut th)?.keep(sf, vm)
-    while BigInteger.signum_v(BigInteger.remainder_v(d.nn(0x901bff1)?, five, vm, mut th)?.keep(sf + 2, vm).nn(0x05fcc31)?, vm, mut th)? == 0 {
-        d = BigInteger.divide_v(d.nn(0xce883c0)?, five, vm, mut th)?.keep(sf, vm)
+    d = BigInteger.shiftRight_v(d.nn(0x1a8a38f)?, twos, vm, mut th)?.keep(sf, 0, vm)
+    while BigInteger.signum_v(BigInteger.remainder_v(d.nn(0x901bff1)?, five, vm, mut th)?.keep(sf, 2, vm).nn(0x05fcc31)?, vm, mut th)? == 0 {
+        th.poll(vm)
+        d = BigInteger.divide_v(d.nn(0xce883c0)?, five, vm, mut th)?.keep(sf, 0, vm)
         fives = fives + 1
     }
     if (!({ let t5: BigInteger = d; let t6: Object = Object { r: BigInteger.ONE_(BigInteger.on(vm, mut th)?).r }; BigInteger.equals_v(t5.nn(0x3facc53)?, t6, vm, mut th)? })) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(S_Non_terminating_decimal_expansion_no_e, vm, mut th)? }).r)
+        BigDecimal.divide_BigDecimal_x2(vm, mut th)?
+        return leave(BigDecimal.null, sf, mut th)
     }
-    return leave(BigDecimal.strip(BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, want + Math.max_int_int(twos, fives), RoundingMode.UNNECESSARY_(RoundingMode.on(vm, mut th)?), vm, mut th)?.keep(sf + 2, vm).nn(0x390899c)?, want, vm, mut th)?, sf, mut th)
+    return leave(BigDecimal.strip(BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, want + Math.max_int_int(twos, fives), RoundingMode.UNNECESSARY_(RoundingMode.on(vm, mut th)?), vm, mut th)?.keep(sf, 2, vm).nn(0x390899c)?, want, vm, mut th)?, sf, mut th)
+}
+
+// A part of divide_BigDecimal that ends with an exception.
+@cold fn BigDecimal.divide_BigDecimal_x1(this: BigDecimal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(if BigDecimal.signum_v(this, vm, mut th)? == 0 { S_Division_undefined } else { S_Division_by_zero }, vm, mut th)? }).r)
+}
+
+// A part of divide_BigDecimal that ends with an exception.
+@cold fn BigDecimal.divide_BigDecimal_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArithmeticException.new_Str(S_Non_terminating_decimal_expansion_no_e, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.divideToIntegralValue(this: BigDecimal, divisor: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let want: i32 = this.scale_(vm) - divisor.nn(0x9055ab3)?.scale_(vm)
-    let q: BigDecimal = BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, 0, RoundingMode.DOWN_(RoundingMode.on(vm, mut th)?), vm, mut th)?.keep(sf, vm)
-    return leave(if want >= 0 { BigDecimal.setScale_int_v(q.nn(0x74ef5bc)?, want, vm, mut th)? } else { BigDecimal.strip(q.nn(0xd3148d0)?, want, vm, mut th)? }, sf, mut th)
+    let q: BigDecimal = BigDecimal.divide_BigDecimal_int_RoundingMode_v(this, divisor, 0, RoundingMode.DOWN_(RoundingMode.on(vm, mut th)?), vm, mut th)?
+    let sf = th.open(2, 2, vm)?
+    return leave(if want >= 0 { BigDecimal.setScale_int_v(q.keep(sf, 0, vm).nn(0x74ef5bc)?, want, vm, mut th)? } else { BigDecimal.strip(q.keep(sf, 1, vm).nn(0xd3148d0)?, want, vm, mut th)? }, sf, mut th)
 }
 
 pub fn BigDecimal.remainder(this: BigDecimal, divisor: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(BigDecimal.subtract_v(this, BigDecimal.multiply_BigDecimal_v(BigDecimal.divideToIntegralValue_v(this, divisor, vm, mut th)?.keep(sf, vm).nn(0xd99f8f7)?, divisor, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(BigDecimal.subtract_v(this, BigDecimal.multiply_BigDecimal_v(BigDecimal.divideToIntegralValue_v(this, divisor, vm, mut th)?.keep(sf, 0, vm).nn(0xd99f8f7)?, divisor, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.round(this: BigDecimal, mc: MathContext, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let p: i32 = BigDecimal.precision_v(this, vm, mut th)?
     if (mc.nn(0xc2e3d78)?.precision_(vm) == 0) || (p <= mc.nn(0xc2e3d78)?.precision_(vm)) {
-        return leave(this, sf, mut th)
+        return this
     }
-    let r: BigDecimal = BigDecimal.setScale_int_RoundingMode_v(this, this.scale_(vm) - (p - mc.nn(0xc2e3d78)?.precision_(vm)), mc.nn(0xfa337ec)?.mode_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let r: BigDecimal = BigDecimal.setScale_int_RoundingMode_v(this, this.scale_(vm) - (p - mc.nn(0xc2e3d78)?.precision_(vm)), mc.nn(0xfa337ec)?.mode_(vm), vm, mut th)?.keep(sf, 0, vm)
     return leave(if BigDecimal.precision_v(r.nn(0x0aec2e2)?, vm, mut th)? > mc.nn(0xc2e3d78)?.precision_(vm) { BigDecimal.round_v(r.nn(0xad1c740)?, mc, vm, mut th)? } else { r }, sf, mut th)
 }
 
@@ -398,14 +448,14 @@ pub fn BigDecimal.round(this: BigDecimal, mc: MathContext, vm: VM, mut th: Th) -
 }
 
 pub fn BigDecimal.setScale_int_int(this: BigDecimal, s: i32, m: i32, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigDecimal.setScale_int_RoundingMode_v(this, s, RoundingMode.valueOf_int(m, RoundingMode.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigDecimal.setScale_int_RoundingMode_v(this, s, RoundingMode.valueOf_int(m, RoundingMode.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.setScale_int_RoundingMode(this: BigDecimal, s: i32, roundingMode: RoundingMode, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    return leave(if s >= this.scale_(vm) { BigDecimal.new_BigInteger_int(BigDecimal.at(this, s, vm, mut th)?.keep(sf, vm), s, vm, mut th)? } else { BigDecimal.new_BigInteger_int(BigDecimal.quotient(this.v_(vm).keep(sf + 2, vm), BigDecimal.ten(this.scale_(vm) - s, vm, mut th)?.keep(sf + 1, vm), roundingMode, vm, mut th)?.keep(sf + 3, vm), s, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    return leave(if s >= this.scale_(vm) { BigDecimal.new_BigInteger_int(BigDecimal.at(this, s, vm, mut th)?.keep(sf, 0, vm), s, vm, mut th)? } else { BigDecimal.new_BigInteger_int(BigDecimal.quotient(this.v_(vm).keep(sf, 2, vm), BigDecimal.ten(this.scale_(vm) - s, vm, mut th)?.keep(sf, 1, vm), roundingMode, vm, mut th)?.keep(sf, 3, vm), s, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.stripTrailingZeros(this: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
@@ -417,13 +467,13 @@ pub fn BigDecimal.setScale_int_RoundingMode(this: BigDecimal, s: i32, roundingMo
 }
 
 pub fn BigDecimal.signum(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigInteger.signum_v(this.v_(vm).keep(sf, vm).nn(0x731a9b0)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigInteger.signum_v(this.v_(vm).keep(sf, 0, vm).nn(0x731a9b0)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.precision(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(if BigInteger.signum_v(this.v_(vm).keep(sf, vm).nn(0x731a9b0)?, vm, mut th)? == 0 { 1 } else { Str.length(BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf + 1, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf + 2, vm).nn(0x1b3efe0)?, vm, mut th)?.nn(0x3b216e0)?, vm)? }, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(if BigInteger.signum_v(this.v_(vm).keep(sf, 0, vm).nn(0x731a9b0)?, vm, mut th)? == 0 { 1 } else { Str.length(BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf, 1, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf, 2, vm).nn(0x1b3efe0)?, vm, mut th)?.nn(0x3b216e0)?, vm)? }, sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.unscaledValue(this: BigDecimal, vm: VM) -> BigInteger {
@@ -431,25 +481,25 @@ pub fn BigDecimal.precision(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs {
 }
 
 pub fn BigDecimal.toBigInteger(this: BigDecimal, vm: VM, mut th: Th) -> BigInteger needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if this.scale_(vm) <= 0 { BigDecimal.at(this, 0, vm, mut th)? } else { { let t1: BigInteger = this.v_(vm).keep(sf + 1, vm); let t2: BigInteger = BigDecimal.ten(this.scale_(vm), vm, mut th)?.keep(sf, vm); BigInteger.divide_v(t1.nn(0x8a83329)?, t2, vm, mut th)? } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if this.scale_(vm) <= 0 { BigDecimal.at(this, 0, vm, mut th)? } else { { let t1: BigInteger = this.v_(vm).keep(sf, 1, vm); let t2: BigInteger = BigDecimal.ten(this.scale_(vm), vm, mut th)?.keep(sf, 0, vm); BigInteger.divide_v(t1.nn(0x8a83329)?, t2, vm, mut th)? } }, sf, mut th)
 }
 
 pub fn BigDecimal.compareTo_BigDecimal(this: BigDecimal, val: BigDecimal, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let s: i32 = Math.max_int_int(this.scale_(vm), val.nn(0x628f887)?.scale_(vm))
-    return leave({ let t1: BigInteger = BigDecimal.at(this, s, vm, mut th)?.keep(sf + 1, vm); let t2: BigInteger = BigDecimal.at(val.nn(0x8b4a405)?, s, vm, mut th)?.keep(sf, vm); BigInteger.compareTo_BigInteger_v(t1.nn(0x4edbc14)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave({ let t1: BigInteger = BigDecimal.at(this, s, vm, mut th)?.keep(sf, 1, vm); let t2: BigInteger = BigDecimal.at(val.nn(0x8b4a405)?, s, vm, mut th)?.keep(sf, 0, vm); BigInteger.compareTo_BigInteger_v(t1.nn(0x4edbc14)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 pub fn BigDecimal.equals(this: BigDecimal, x: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave((BigDecimal.is(x.r, vm) && (this.scale_(vm) == BigDecimal.cast(x.r, vm)?.nn(0x24563bf)?.scale_(vm))) && ({ let t1: BigInteger = this.v_(vm).keep(sf + 1, vm); let t2: Object = Object { r: BigDecimal.cast(x.r, vm)?.nn(0xb292ed8)?.v_(vm).r }.keep(sf, vm); BigInteger.equals_v(t1.nn(0x4b69bff)?, t2, vm, mut th)? }), sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave((BigDecimal.is(x.r, vm) && (this.scale_(vm) == BigDecimal { r: x.r }.scale_(vm))) && BigInteger.equals_v(this.v_(vm).keep(sf, 1, vm).nn(0x4b69bff)?, Object { r: BigDecimal { r: x.r }.v_(vm).r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.hashCode(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((31 * BigInteger.hashCode_v(this.v_(vm).keep(sf, vm).nn(0x5e7b5b6)?, vm, mut th)?) + this.scale_(vm), sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave((31 * BigInteger.hashCode_v(this.v_(vm).keep(sf, 0, vm).nn(0x5e7b5b6)?, vm, mut th)?) + this.scale_(vm), sf, mut th)
 }
 
 @inline(always) pub fn BigDecimal.min(this: BigDecimal, val: BigDecimal, vm: VM, mut th: Th) -> BigDecimal needs { Os } fails { Ex } {
@@ -461,71 +511,80 @@ pub fn BigDecimal.hashCode(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs { 
 }
 
 pub fn BigDecimal.intValue(this: BigDecimal, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigInteger.intValue_v(BigDecimal.toBigInteger_v(this, vm, mut th)?.keep(sf, vm).nn(0x07b568a)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigInteger.intValue_v(BigDecimal.toBigInteger_v(this, vm, mut th)?.keep(sf, 0, vm).nn(0x07b568a)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.longValue(this: BigDecimal, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(BigInteger.longValue_v(BigDecimal.toBigInteger_v(this, vm, mut th)?.keep(sf, vm).nn(0x0919671)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(BigInteger.longValue_v(BigDecimal.toBigInteger_v(this, vm, mut th)?.keep(sf, 0, vm).nn(0x0919671)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.floatValue(this: BigDecimal, vm: VM, mut th: Th) -> f32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Float.parseFloat(BigDecimal.toString_v(this, vm, mut th)?.keep(sf, vm), Float.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Float.parseFloat(BigDecimal.toString_v(this, vm, mut th)?.keep(sf, 0, vm), Float.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.doubleValue(this: BigDecimal, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Double.parseDouble(BigDecimal.toString_v(this, vm, mut th)?.keep(sf, vm), Double.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Double.parseDouble(BigDecimal.toString_v(this, vm, mut th)?.keep(sf, 0, vm), Double.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.toString(this: BigDecimal, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let s: Str = BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf + 1, vm).nn(0x1b3efe0)?, vm, mut th)?.keep(sf, vm)
-    let neg: Str = (if BigInteger.signum_v(this.v_(vm).keep(sf + 1, vm).nn(0x731a9b0)?, vm, mut th)? < 0 { S__cfc0 } else { S__0000 }).keep(sf + 1, vm)
+    let sf = th.enter(6, 6, vm)?
+    let s: Str = BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf, 0, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf, 1, vm).nn(0x1b3efe0)?, vm, mut th)?.keep(sf, 0, vm)
+    let neg: Str = if BigInteger.signum_v(this.v_(vm).keep(sf, 1, vm).nn(0x731a9b0)?, vm, mut th)? < 0 { S__cfc0 } else { S__0000 }
     if this.scale_(vm) == 0 {
         return leave(cat2(neg, s, vm, mut th)?, sf, mut th)
     }
     let e: i64 = ((-this.scale_(vm).to_i64()) + Str.length(s.nn(0xe85ccab)?, vm)?.to_i64()) - 1i64
     if (this.scale_(vm) > 0) && (e >= (-6i64)) {
         let k: i32 = Str.length(s.nn(0xe85ccab)?, vm)? - this.scale_(vm)
-        return leave(cat2(neg, (if k > 0 { cat3(Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf + 3, vm), S__6df7, Str.substring_int(s.nn(0x860c1a6)?, k, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? } else { cat3(S_0__106b, Str.repeat(S_0, -k, vm, mut th)?.keep(sf + 4, vm), s, vm, mut th)? }).keep(sf + 5, vm), vm, mut th)?, sf, mut th)
+        return leave(cat2(neg, (if k > 0 { cat3(Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf, 2, vm), S__6df7, Str.substring_int(s.nn(0x860c1a6)?, k, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { cat3(S_0__106b, Str.repeat(S_0, -k, vm, mut th)?.keep(sf, 3, vm), s, vm, mut th)? }).keep(sf, 4, vm), vm, mut th)?, sf, mut th)
     }
-    return leave(cat4(neg, Str.valueOf_char(Str.charAt(s.nn(0xd49a419)?, 0, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), (if Str.length(s.nn(0xe85ccab)?, vm)? > 1 { cat2(S__6df7, Str.substring_int(s.nn(0x860c1a6)?, 1, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? } else { S__0000 }).keep(sf + 5, vm), (if e != 0i64 { cat3(S_E, if e > 0i64 { S__9351 } else { S__0000 }, Str.valueOf_long(e, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)? } else { S__0000 }).keep(sf + 4, vm), vm, mut th)?, sf, mut th)
+    return leave(cat4(neg, Str.valueOf_char(Str.charAt(s.nn(0xd49a419)?, 0, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), (if Str.length(s.nn(0xe85ccab)?, vm)? > 1 { cat2(S__6df7, Str.substring_int(s.nn(0x860c1a6)?, 1, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { S__0000 }).keep(sf, 4, vm), (if e != 0i64 { cat3(S_E, if e > 0i64 { S__9351 } else { S__0000 }, Str.valueOf_long(e, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? } else { S__0000 }).keep(sf, 3, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BigDecimal.toPlainString(this: BigDecimal, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if this.scale_(vm) <= 0 {
-        return leave(BigInteger.toString_v(BigDecimal.at(this, 0, vm, mut th)?.keep(sf, vm).nn(0xf7a03f4)?, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(BigInteger.toString_v(BigDecimal.at(this, 0, vm, mut th)?.keep(sf, 0, vm).nn(0xf7a03f4)?, vm, mut th)?, sf, mut th)
     }
-    let s: Str = BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf + 1, vm).nn(0x1b3efe0)?, vm, mut th)?.keep(sf, vm)
-    let neg: Str = if BigInteger.signum_v(this.v_(vm).keep(sf + 1, vm).nn(0x731a9b0)?, vm, mut th)? < 0 { S__cfc0 } else { S__0000 }
+    let sf = th.enter(5, 5, vm)?
+    let s: Str = BigInteger.toString_v(BigInteger.abs_v(this.v_(vm).keep(sf, 0, vm).nn(0x87a84fd)?, vm, mut th)?.keep(sf, 1, vm).nn(0x1b3efe0)?, vm, mut th)?.keep(sf, 0, vm)
+    let neg: Str = if BigInteger.signum_v(this.v_(vm).keep(sf, 1, vm).nn(0x731a9b0)?, vm, mut th)? < 0 { S__cfc0 } else { S__0000 }
     let k: i32 = Str.length(s.nn(0xe85ccab)?, vm)? - this.scale_(vm)
-    return leave(cat2(neg.keep(sf + 5, vm), (if k > 0 { cat3(Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf + 2, vm), S__6df7, Str.substring_int(s.nn(0x860c1a6)?, k, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? } else { cat3(S_0__106b, Str.repeat(S_0, -k, vm, mut th)?.keep(sf + 3, vm), s, vm, mut th)? }).keep(sf + 4, vm), vm, mut th)?, sf, mut th)
+    return leave(cat2(neg, (if k > 0 { cat3(Str.substring_int_int(s.nn(0xd329795)?, 0, k, vm, mut th)?.keep(sf, 2, vm), S__6df7, Str.substring_int(s.nn(0x860c1a6)?, k, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { cat3(S_0__106b, Str.repeat(S_0, -k, vm, mut th)?.keep(sf, 3, vm), s, vm, mut th)? }).keep(sf, 4, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn BigDecimal.writeObject(this: BigDecimal, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(s.nn(0x977b774)?, vm, mut th)?.keep(sf, 0, vm)
     ObjectOutputStream_PutField.put_Str_int_v(f.nn(0xf8d261c)?, S_scale, this.scale_(vm), vm, mut th)?
-    ObjectOutputStream_PutField.put_Str_Object_v(f.nn(0xadaf709)?, S_intVal, Object { r: this.v_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f.nn(0xadaf709)?, S_intVal, Object { r: this.v_(vm).r }.keep(sf, 1, vm), vm, mut th)?
     ObjectOutputStream.writeFields_v(s.nn(0x42dda6b)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn BigDecimal.readObject(this: BigDecimal, s: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(s.nn(0x51da503)?, vm, mut th)?.keep(sf, 0, vm)
     this.scale_set(ObjectInputStream_GetField.get_Str_int_v(f.nn(0x66a47ef)?, S_scale, 0, vm, mut th)?, vm)
     this.v_set(BigInteger.cast(ObjectInputStream_GetField.get_Str_Object_v(f.nn(0xa3dfbf8)?, S_intVal, Object.null, vm, mut th)?.r, vm)?, vm)
     if this.v_(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_BigDecimal_null_intVal_in_stream, vm, mut th)? }).r)
+        BigDecimal.readObject_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
+}
+
+// A part of readObject that ends with an exception.
+@cold fn BigDecimal.readObject_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StreamCorruptedException.new_Str(S_BigDecimal_null_intVal_in_stream, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn BigDecimal.compareTo_Object(this: BigDecimal, val: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -534,12 +593,11 @@ pub fn BigDecimal.readObject(this: BigDecimal, s: ObjectInputStream, vm: VM, mut
 
 // Static initializers
 pub fn BigDecimal.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     BigDecimal.ZERO_set(BigDecimal.new_BigInteger_int(BigInteger.ZERO_(BigInteger.on(vm, mut th)?), 0, vm, mut th)?, vm)
     BigDecimal.ONE_set(BigDecimal.new_BigInteger_int(BigInteger.ONE_(BigInteger.on(vm, mut th)?), 0, vm, mut th)?, vm)
     BigDecimal.TWO_set(BigDecimal.new_BigInteger_int(BigInteger.TWO_(BigInteger.on(vm, mut th)?), 0, vm, mut th)?, vm)
     BigDecimal.TEN_set(BigDecimal.new_BigInteger_int(BigInteger.TEN_(BigInteger.on(vm, mut th)?), 0, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn BigDecimal.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(165) { return vm }; BigDecimal.start(vm, mut th)?; vm }
 @cold pub fn BigDecimal.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -554,7 +612,7 @@ pub fn BigDecimal.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct BigDecimal_1 { pub r: u32 }
 pub const BigDecimal_1.null: BigDecimal_1 = BigDecimal_1 { r: 0 }
 @inline(always) pub fn BigDecimal_1.nn(this: BigDecimal_1, site: u64) -> BigDecimal_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BigDecimal_1.keep(this: BigDecimal_1, at: u32, vm: VM) -> BigDecimal_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BigDecimal_1.keep(this: BigDecimal_1, sf: u32, k: u64, vm: VM) -> BigDecimal_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BigDecimal_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BigDecimal_1 }
 @inline(always) pub fn BigDecimal_1.cast(o: u32, vm: VM) -> BigDecimal_1 fails { Ex } { if o != 0 && !BigDecimal_1.is(o, vm) { fail badCast(o, C_BigDecimal_1, vm) }; BigDecimal_1 { r: o } }
 @inline(always) pub fn BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[171].load(std.sync.Ordering.Relaxed) } }
@@ -562,81 +620,94 @@ pub const BigDecimal_1.null: BigDecimal_1 = BigDecimal_1 { r: 0 }
 
 // Static initializers
 pub fn BigDecimal_1.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     BigDecimal_1._SwitchMap_java_math_RoundingMode_set(IntArr.new(RoundingMode.values(RoundingMode.on(vm, mut th)?, mut th)?.len(0x2f38d24, vm)?, vm, mut th)?, vm)
     {
+        let base1: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.UP_(RoundingMode.on(vm, mut th)?).r }.nn(0xf2924b3)?, vm), 1, 0xb08e75c, vm)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if NoSuchFieldError.is(xx2.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx2.r }
+            th.sp = base1
+            let sf = th.begin(1, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if NoSuchFieldError.is(xx1.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx1.r }
             } else { fail ee1 }
+            th.sp = sf
         } }
+        let base2: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.DOWN_(RoundingMode.on(vm, mut th)?).r }.nn(0x5fffeef)?, vm), 2, 0xb08e75c, vm)?
-        } catch { ee3 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx4: Throwable = caught(ee3, sf, vm, mut th)
-            if NoSuchFieldError.is(xx4.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx4.r }
-            } else { fail ee3 }
+        } catch { ee2 => {
+            th.sp = base2
+            let sf = th.begin(1, vm)
+            let xx2: Throwable = caught(ee2, sf, vm, mut th)
+            if NoSuchFieldError.is(xx2.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx2.r }
+            } else { fail ee2 }
+            th.sp = sf
         } }
+        let base3: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.CEILING_(RoundingMode.on(vm, mut th)?).r }.nn(0xdac9e6d)?, vm), 3, 0xb08e75c, vm)?
-        } catch { ee5 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx6: Throwable = caught(ee5, sf, vm, mut th)
-            if NoSuchFieldError.is(xx6.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx6.r }
-            } else { fail ee5 }
+        } catch { ee3 => {
+            th.sp = base3
+            let sf = th.begin(1, vm)
+            let xx3: Throwable = caught(ee3, sf, vm, mut th)
+            if NoSuchFieldError.is(xx3.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx3.r }
+            } else { fail ee3 }
+            th.sp = sf
         } }
+        let base4: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.FLOOR_(RoundingMode.on(vm, mut th)?).r }.nn(0x3a4e00d)?, vm), 4, 0xb08e75c, vm)?
-        } catch { ee7 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx8: Throwable = caught(ee7, sf, vm, mut th)
-            if NoSuchFieldError.is(xx8.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx8.r }
-            } else { fail ee7 }
+        } catch { ee4 => {
+            th.sp = base4
+            let sf = th.begin(1, vm)
+            let xx4: Throwable = caught(ee4, sf, vm, mut th)
+            if NoSuchFieldError.is(xx4.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx4.r }
+            } else { fail ee4 }
+            th.sp = sf
         } }
+        let base5: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.HALF_UP_(RoundingMode.on(vm, mut th)?).r }.nn(0x32fccfa)?, vm), 5, 0xb08e75c, vm)?
-        } catch { ee9 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx10: Throwable = caught(ee9, sf, vm, mut th)
-            if NoSuchFieldError.is(xx10.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx10.r }
-            } else { fail ee9 }
+        } catch { ee5 => {
+            th.sp = base5
+            let sf = th.begin(1, vm)
+            let xx5: Throwable = caught(ee5, sf, vm, mut th)
+            if NoSuchFieldError.is(xx5.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx5.r }
+            } else { fail ee5 }
+            th.sp = sf
         } }
+        let base6: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.HALF_DOWN_(RoundingMode.on(vm, mut th)?).r }.nn(0x2fdb1ef)?, vm), 6, 0xb08e75c, vm)?
-        } catch { ee11 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx12: Throwable = caught(ee11, sf, vm, mut th)
-            if NoSuchFieldError.is(xx12.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx12.r }
-            } else { fail ee11 }
+        } catch { ee6 => {
+            th.sp = base6
+            let sf = th.begin(1, vm)
+            let xx6: Throwable = caught(ee6, sf, vm, mut th)
+            if NoSuchFieldError.is(xx6.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx6.r }
+            } else { fail ee6 }
+            th.sp = sf
         } }
+        let base7: u32 = th.sp
         try {
             BigDecimal_1._SwitchMap_java_math_RoundingMode_(vm).set(Enum.ordinal(Enum { r: RoundingMode.HALF_EVEN_(RoundingMode.on(vm, mut th)?).r }.nn(0x09a39ef)?, vm), 7, 0xb08e75c, vm)?
-        } catch { ee13 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx14: Throwable = caught(ee13, sf, vm, mut th)
-            if NoSuchFieldError.is(xx14.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx14.r }
-            } else { fail ee13 }
+        } catch { ee7 => {
+            th.sp = base7
+            let sf = th.begin(1, vm)
+            let xx7: Throwable = caught(ee7, sf, vm, mut th)
+            if NoSuchFieldError.is(xx7.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx7.r }
+            } else { fail ee7 }
+            th.sp = sf
         } }
     }
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn BigDecimal_1.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(170) { return vm }; BigDecimal_1.start(vm, mut th)?; vm }
 @cold pub fn BigDecimal_1.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {

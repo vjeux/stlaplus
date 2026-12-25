@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Numbers { pub r: u32 }
 pub const Numbers.null: Numbers = Numbers { r: 0 }
 @inline(always) pub fn Numbers.nn(this: Numbers, site: u64) -> Numbers fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Numbers.keep(this: Numbers, at: u32, vm: VM) -> Numbers { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Numbers.keep(this: Numbers, sf: u32, k: u64, vm: VM) -> Numbers { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Numbers.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Numbers }
 @inline(always) pub fn Numbers.cast(o: u32, vm: VM) -> Numbers fails { Ex } { if o != 0 && !Numbers.is(o, vm) { fail badCast(o, C_Numbers, vm) }; Numbers { r: o } }
 pub const Numbers.BITS: i32 = 14
@@ -27,8 +27,8 @@ pub const Numbers.PART: i32 = 16384
     return ()
 }
 pub fn Numbers.new(vm: VM, mut th: Th) -> Numbers needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Numbers { r: alloc(C_Numbers, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Numbers { r: alloc(C_Numbers, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -44,14 +44,16 @@ pub fn Numbers.new(vm: VM, mut th: Th) -> Numbers needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn Numbers.all_(this: Numbers, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: LongArr = LongArr.new(this.size_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: LongArr = LongArr.new(this.size_(vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.size_(vm) {
-            System.arraycopy(Object { r: LongArr { r: this.parts_(vm).at(i >> Numbers.BITS, 0x79cb9eb, vm)? }.r }.keep(sf + 1, vm), 0, Object { r: r.r }, i, Math.min_int_int(Numbers.PART, this.size_(vm) - i), System.on(vm, mut th)?, mut th)?
+            System.arraycopy(Object { r: LongArr { r: this.parts_(vm).at(i >> Numbers.BITS, 0x79cb9eb, vm)? }.r }.keep(sf, 1, vm), 0, Object { r: r.r }, i, Math.min_int_int(Numbers.PART, this.size_(vm) - i), System.on(vm, mut th)?, mut th)?
             i = i + Numbers.PART
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
@@ -78,10 +80,11 @@ pub fn Numbers.find(this: Numbers, fp: i64, vm: VM) -> i32 fails { Ex } {
 
 @overflow(wrap)
 pub fn Numbers.add(this: Numbers, fp: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.size_(vm) == (this.used_(vm) << Numbers.BITS) {
         if this.used_(vm) == this.parts_(vm).len(0xd3c4331, vm)? {
-            this.parts_set(Arr.cast(Arrays.copyOf_Objects_int(this.parts_(vm).keep(sf, vm), this.used_(vm) * 2, vm, mut th)?.r, 2, vm)?, vm)
+            let sf = th.enter(1, 1, vm)?
+            this.parts_set(Arr.cast(Arrays.copyOf_Objects_int(this.parts_(vm).keep(sf, 0, vm), this.used_(vm) * 2, vm, mut th)?.r, 2, vm)?, vm)
+            th.sp = sf
         }
         let p: LongArr = LongArr.new(Numbers.PART, vm, mut th)?
         this.parts_(vm).set({ let t1: i32 = this.used_(vm); this.used_set(t1 + 1, vm); t1 }, p.r, 2, 0xeb166a4, vm)?
@@ -104,7 +107,7 @@ pub fn Numbers.add(this: Numbers, fp: i64, vm: VM, mut th: Th) -> i32 needs { Os
     }
     LongArr { r: this.parts_(vm).at(this.size_(vm) >> Numbers.BITS, 0x79cb9eb, vm)? }.set(this.size_(vm) & 16383, fp, 0x65c3617, vm)?
     Numbers.put(this.table_(vm), fp, { let t2: i32 = this.size_(vm) + 1; this.size_set(t2, vm); t2 }, vm)?
-    return leave(this.size_(vm) - 1, sf, mut th)
+    return this.size_(vm) - 1
 }
 
 @overflow(wrap)

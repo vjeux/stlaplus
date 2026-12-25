@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Stream { pub r: u32 }
 pub const Stream.null: Stream = Stream { r: 0 }
 @inline(always) pub fn Stream.nn(this: Stream, site: u64) -> Stream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream.keep(this: Stream, at: u32, vm: VM) -> Stream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream.keep(this: Stream, sf: u32, k: u64, vm: VM) -> Stream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream }
 @inline(always) pub fn Stream.cast(o: u32, vm: VM) -> Stream fails { Ex } { if o != 0 && !Stream.is(o, vm) { fail badCast(o, C_Stream, vm) }; Stream { r: o } }
 @inline(always) pub fn Stream.it_(this: Stream, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -29,12 +29,19 @@ pub fn Stream.new(a0: Iterator, vm: VM, mut th: Th) -> Stream needs { Os } fails
 }
 
 pub fn Stream.take(this: Stream, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.used_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_stream_has_already_been_operated_upon_o, vm, mut th)? }).r)
+        Stream.take_x1(vm, mut th)?
+        return Iterator.null
     }
     this.used_set(true, vm)
-    return leave(this.it_(vm), sf, mut th)
+    return this.it_(vm)
+}
+
+// A part of take that ends with an exception.
+@cold fn Stream.take_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_stream_has_already_been_operated_upon_o, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Stream.over(i: Iterator, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
@@ -42,13 +49,13 @@ pub fn Stream.take(this: Stream, vm: VM, mut th: Th) -> Iterator needs { Os } fa
 }
 
 pub fn Stream.empty(vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.over(Collections.emptyIterator(Collections.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.over(Collections.emptyIterator(Collections.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.of_Object(t: Object, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Stream.over(Iterable.iterator_v(Iterable { r: Collections.singletonList(t, Collections.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).nn(0xb0f931f)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Stream.over(Iterable.iterator_v(Iterable { r: Collections.singletonList(t, Collections.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).nn(0xb0f931f)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Stream.of_Objects(values: Arr, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
@@ -60,37 +67,44 @@ pub fn Stream.of_Object(t: Object, vm: VM, mut th: Th) -> Stream needs { Os } fa
 }
 
 pub fn Stream.iterate_Object_UnaryOperator(seed: Object, f: UnaryOperator, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.over(Iterator { r: Stream_1.new(seed, f, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.over(Iterator { r: Stream_1.new(seed, f, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.iterate_Object_Predicate_UnaryOperator(seed: Object, hasNext: Predicate, f: UnaryOperator, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.over(Iterator { r: Stream_2.new(seed, f, hasNext, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.over(Iterator { r: Stream_2.new(seed, f, hasNext, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.generate(s: Supplier, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.over(Iterator { r: Stream_3.new(s, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.over(Iterator { r: Stream_3.new(s, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.concat(a: Stream, b: Stream, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (a.r == 0) || (b.r == 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Stream.concat_x1(vm, mut th)?
+        return Stream.null
     }
-    let x: Iterator = Stream.take(a.nn(0x7374d37)?, vm, mut th)?.keep(sf, vm)
-    let y: Iterator = Stream.take(b.nn(0x805cb0e)?, vm, mut th)?
-    return leave(Stream.over(Iterator { r: Stream_4.new(x, y.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let x: Iterator = Stream.take(a, vm, mut th)?
+    let y: Iterator = Stream.take(b, vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.over(Iterator { r: Stream_4.new(x, y, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of concat that ends with an exception.
+@cold fn Stream.concat_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Stream.iterator(this: Stream, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
     return Stream.take(this, vm, mut th)?
 }
 
-pub fn Stream.spliterator(this: Stream, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Spliterator.new(Stream.take(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+@inline(always) pub fn Stream.spliterator(this: Stream, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
+    return Spliterator.new(Stream.take(this, vm, mut th)?, vm, mut th)?
 }
 
 @inline(always) pub fn Stream.parallel(this: Stream) -> Stream {
@@ -115,18 +129,19 @@ pub fn Stream.spliterator(this: Stream, vm: VM, mut th: Th) -> Spliterator needs
 }
 
 pub fn Stream.close(this: Stream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.onClose_(vm).r != 0 {
         let r: Runnable = this.onClose_(vm)
         this.onClose_set(Runnable.null, vm)
-        Runnable.run_v(r.keep(sf, vm).nn(0x9ead2fa)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Runnable.run_v(r.keep(sf, 0, vm).nn(0x9ead2fa)?, vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Stream.on_(this: Stream, i: Iterator, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: Stream = Stream.over(i, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: Stream = Stream.over(i, vm, mut th)?.keep(sf, 0, vm)
     if this.onClose_(vm).r != 0 {
         let _ = { let t1: Stream = s; let t2: Runnable = Runnable { r: Stream_L1.new(this, vm, mut th)?.r }; Stream.onClose(t1.nn(0x87bdfda)?, t2, vm) }
     }
@@ -134,45 +149,45 @@ pub fn Stream.on_(this: Stream, i: Iterator, vm: VM, mut th: Th) -> Stream needs
 }
 
 pub fn Stream.filter(this: Stream, f: Predicate, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_5.new(this, i.keep(sf, vm), f, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_5.new(this, i, f, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.map(this: Stream, f: Function, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_6.new(this, i.keep(sf, vm), f, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_6.new(this, i, f, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.mapToInt(this: Stream, f: ToIntFunction, vm: VM, mut th: Th) -> IntStream needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
-    return leave(IntStream.new(BooleanSupplier { r: Stream_L2.new(i, vm, mut th)?.r }.keep(sf + 2, vm), IntSupplier { r: Stream_L3.new(f, i, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let i: Iterator = Stream.take(this, vm, mut th)?
+    let sf = th.open(2, 2, vm)?
+    return leave(IntStream.new(BooleanSupplier { r: Stream_L2.new(i, vm, mut th)?.r }.keep(sf, 1, vm), IntSupplier { r: Stream_L3.new(f, i, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.mapToLong(this: Stream, f: ToLongFunction, vm: VM, mut th: Th) -> LongStream needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
-    return leave(LongStream.new(BooleanSupplier { r: Stream_L4.new(i, vm, mut th)?.r }.keep(sf + 2, vm), LongSupplier { r: Stream_L5.new(f, i, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let i: Iterator = Stream.take(this, vm, mut th)?
+    let sf = th.open(2, 2, vm)?
+    return leave(LongStream.new(BooleanSupplier { r: Stream_L4.new(i, vm, mut th)?.r }.keep(sf, 1, vm), LongSupplier { r: Stream_L5.new(f, i, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.mapToDouble(this: Stream, f: ToDoubleFunction, vm: VM, mut th: Th) -> DoubleStream needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
-    return leave(DoubleStream.new(BooleanSupplier { r: Stream_L6.new(i, vm, mut th)?.r }.keep(sf + 2, vm), DoubleSupplier { r: Stream_L7.new(f, i, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let i: Iterator = Stream.take(this, vm, mut th)?
+    let sf = th.open(2, 2, vm)?
+    return leave(DoubleStream.new(BooleanSupplier { r: Stream_L6.new(i, vm, mut th)?.r }.keep(sf, 1, vm), DoubleSupplier { r: Stream_L7.new(f, i, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.flatMap(this: Stream, f: Function, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_7.new(this, i.keep(sf, vm), f, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_7.new(this, i, f, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.distinct(this: Stream, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let seen: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }
-    return leave(Stream.filter(this, Predicate { r: Stream_L8.new(seen.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(Stream.filter(this, Predicate { r: Stream_L8.new(seen.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Stream.sorted(this: Stream, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
@@ -180,55 +195,73 @@ pub fn Stream.distinct(this: Stream, vm: VM, mut th: Th) -> Stream needs { Os } 
 }
 
 pub fn Stream.sorted_Comparator(this: Stream, c: Comparator, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_8.new(this, i.keep(sf, vm), c, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_8.new(this, i, c, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.peek(this: Stream, f: Consumer, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.map(this, Function { r: Stream_L9.new(f, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.map(this, Function { r: Stream_L9.new(f, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.limit(this: Stream, n: i64, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if n < 0i64 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Long.toString_long(n, Long.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        Stream.limit_x1(n, vm, mut th)?
+        return Stream.null
     }
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_9.new(this, n, i.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_9.new(this, n, i, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of limit that ends with an exception.
+@cold fn Stream.limit_x1(n: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Long.toString_long(n, Long.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
 }
 
 pub fn Stream.skip(this: Stream, n: i64, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if n < 0i64 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Long.toString_long(n, Long.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        Stream.skip_x1(n, vm, mut th)?
+        return Stream.null
     }
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_10.new(this, n, i.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_10.new(this, n, i, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of skip that ends with an exception.
+@cold fn Stream.skip_x1(n: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Long.toString_long(n, Long.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
 }
 
 pub fn Stream.takeWhile(this: Stream, predicate: Predicate, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_11.new(this, i.keep(sf, vm), predicate, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_11.new(this, i, predicate, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.dropWhile(this: Stream, predicate: Predicate, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: Iterator = Stream.take(this, vm, mut th)?
-    return leave(Stream.on_(this, Iterator { r: Stream_12.new(this, i.keep(sf, vm), predicate, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Stream.on_(this, Iterator { r: Stream_12.new(this, i, predicate, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.forEach(this: Stream, f: Consumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            { let t1: Consumer = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 1, vm); Consumer.accept_v(t1.nn(0x0d5afd8)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: Consumer = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); Consumer.accept_v(t1.nn(0x0d5afd8)?, t2, vm, mut th)? }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Stream.forEachOrdered(this: Stream, f: Consumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -237,136 +270,163 @@ pub fn Stream.forEach(this: Stream, f: Consumer, vm: VM, mut th: Th) needs { Os 
 }
 
 pub fn Stream.all_(this: Stream, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
-    Stream.forEach(this, Consumer { r: Stream_L10.new(l, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+    Stream.forEach(this, Consumer { r: Stream_L10.new(l, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
     return leave(l, sf, mut th)
 }
 
 pub fn Stream.toArray(this: Stream, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Collection.toArray_v(Collection { r: Stream.all_(this, vm, mut th)?.r }.keep(sf, vm).nn(0xfb9732c)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Collection.toArray_v(Collection { r: Stream.all_(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0xfb9732c)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.toArray_IntFunction(this: Stream, f: IntFunction, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let a: Arr = Stream.toArray(this, vm, mut th)?.keep(sf, vm)
-    let r: Arr = Arr.cast(({ let t1: IntFunction = f; let t2: i32 = a.len(0x3fe6da9, vm)?; IntFunction.apply_v(t1.nn(0x2b535ab)?, t2, vm, mut th)? }).r, C_Object, vm)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let a: Arr = Stream.toArray(this, vm, mut th)?.keep(sf, 0, vm)
+    let r: Arr = Arr.cast(({ let t1: IntFunction = f; let t2: i32 = a.len(0x3fe6da9, vm)?; IntFunction.apply_v(t1.nn(0x2b535ab)?, t2, vm, mut th)? }).r, C_Object, vm)?.keep(sf, 1, vm)
     System.arraycopy(Object { r: a.r }, 0, Object { r: r.r }, 0, a.len(0x3fe6da9, vm)?, System.on(vm, mut th)?, mut th)?
     return leave(r, sf, mut th)
 }
 
 pub fn Stream.toList(this: Stream, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Collections.unmodifiableList(Stream.all_(this, vm, mut th)?.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Collections.unmodifiableList(Stream.all_(this, vm, mut th)?.keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Stream.reduce_Object_BinaryOperator(this: Stream, z: Object, f: BinaryOperator, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let r: Object = z.keep(sf, vm)
+    let r: Object = z
+    let sf = th.open(1, 2, vm)?
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf + 1, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
+        th.more(sf, 1, 2, vm)
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            r = ({ let t1: BinaryOperator = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 2, vm); BinaryOperator.apply_v(t1.nn(0x3f17285)?, t2, t3, vm, mut th)? }).keep(sf, vm)
+            th.poll(vm)
+            r = ({ let t1: BinaryOperator = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 1, vm); BinaryOperator.apply_v(t1.nn(0x3f17285)?, t2, t3, vm, mut th)? }).keep(sf, 0, vm)
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
 
 pub fn Stream.reduce_BinaryOperator(this: Stream, f: BinaryOperator, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
+    let i: Iterator = Stream.take(this, vm, mut th)?
     if !Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-        return leave(Optional.empty(Optional.on(vm, mut th)?), sf, mut th)
+        return Optional.empty(Optional.on(vm, mut th)?)
     }
-    let r: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(2, 2, vm)?
+    let r: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm)
     while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-        r = ({ let t1: BinaryOperator = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 2, vm); BinaryOperator.apply_v(t1.nn(0x3f17285)?, t2, t3, vm, mut th)? }).keep(sf + 1, vm)
+        th.poll(vm)
+        r = ({ let t1: BinaryOperator = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 1, vm); BinaryOperator.apply_v(t1.nn(0x3f17285)?, t2, t3, vm, mut th)? }).keep(sf, 0, vm)
     }
     return leave(Optional.of(r, Optional.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Stream.reduce_Object_BiFunction_BinaryOperator(this: Stream, z: Object, f: BiFunction, c: BinaryOperator, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let r: Object = z.keep(sf, vm)
+    let r: Object = z
+    let sf = th.open(1, 2, vm)?
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf + 1, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
+        th.more(sf, 1, 2, vm)
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            r = ({ let t1: BiFunction = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 2, vm); BiFunction.apply_v(t1.nn(0x0557613)?, t2, t3, vm, mut th)? }).keep(sf, vm)
+            th.poll(vm)
+            r = ({ let t1: BiFunction = f; let t2: Object = r; let t3: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 1, vm); BiFunction.apply_v(t1.nn(0x0557613)?, t2, t3, vm, mut th)? }).keep(sf, 0, vm)
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
 
 pub fn Stream.collect_Supplier_BiConsumer_BiConsumer(this: Stream, s: Supplier, a: BiConsumer, c: BiConsumer, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: Object = Supplier.get_v(s.nn(0xe499438)?, vm, mut th)?.keep(sf, vm)
-    Stream.forEach(this, Consumer { r: Stream_L11.new(a, r, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let r: Object = Supplier.get_v(s.nn(0xe499438)?, vm, mut th)?.keep(sf, 0, vm)
+    Stream.forEach(this, Consumer { r: Stream_L11.new(a, r, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
     return leave(r, sf, mut th)
 }
 
 pub fn Stream.collect_Collector(this: Stream, c: Collector, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let a: Object = Supplier.get_v(Collector.supplier_v(c.nn(0x3a286c9)?, vm, mut th)?.keep(sf, vm).nn(0xc8f74fc)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let a: Object = Supplier.get_v(Collector.supplier_v(c.nn(0x3a286c9)?, vm, mut th)?.keep(sf, 0, vm).nn(0xc8f74fc)?, vm, mut th)?.keep(sf, 0, vm)
     let f: BiConsumer = Collector.accumulator_v(c.nn(0xdf6b742)?, vm, mut th)?
-    Stream.forEach(this, Consumer { r: Stream_L12.new(f.keep(sf + 1, vm), a, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
-    return leave(Function.apply_v(Collector.finisher_v(c.nn(0x0fdbf39)?, vm, mut th)?.keep(sf + 1, vm).nn(0x6351ee5)?, a, vm, mut th)?, sf, mut th)
+    Stream.forEach(this, Consumer { r: Stream_L12.new(f.keep(sf, 1, vm), a, vm, mut th)?.r }.keep(sf, 2, vm), vm, mut th)?
+    return leave(Function.apply_v(Collector.finisher_v(c.nn(0x0fdbf39)?, vm, mut th)?.keep(sf, 1, vm).nn(0x6351ee5)?, a, vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream.min(this: Stream, c: Comparator, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if c.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Stream.min_x1(vm, mut th)?
+        return Optional.null
     }
-    return leave(Stream.reduce_BinaryOperator(this, BinaryOperator.minBy(c, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.reduce_BinaryOperator(this, BinaryOperator.minBy(c, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of min that ends with an exception.
+@cold fn Stream.min_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 pub fn Stream.max(this: Stream, c: Comparator, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if c.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Stream.max_x1(vm, mut th)?
+        return Optional.null
     }
-    return leave(Stream.reduce_BinaryOperator(this, BinaryOperator.maxBy(c, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.reduce_BinaryOperator(this, BinaryOperator.maxBy(c, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of max that ends with an exception.
+@cold fn Stream.max_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Stream.count(this: Stream, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i64 = 0i64
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
+            th.poll(vm)
             n = n + 1i64
             let _ = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?
         }
     }
-    return leave(n, sf, mut th)
+    return n
 }
 
 pub fn Stream.anyMatch(this: Stream, f: Predicate, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            if ({ let t1: Predicate = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 1, vm); Predicate.test__v(t1.nn(0x753b61c)?, t2, vm, mut th)? }) {
+            th.poll(vm)
+            if ({ let t1: Predicate = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); Predicate.test__v(t1.nn(0x753b61c)?, t2, vm, mut th)? }) {
                 return leave(true, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 pub fn Stream.allMatch(this: Stream, f: Predicate, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
+        let i: Iterator = Stream.take(this, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            if (!({ let t1: Predicate = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 1, vm); Predicate.test__v(t1.nn(0x753b61c)?, t2, vm, mut th)? })) {
+            th.poll(vm)
+            if (!({ let t1: Predicate = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); Predicate.test__v(t1.nn(0x753b61c)?, t2, vm, mut th)? })) {
                 return leave(false, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 @inline(always) pub fn Stream.noneMatch(this: Stream, f: Predicate, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -374,9 +434,9 @@ pub fn Stream.allMatch(this: Stream, f: Predicate, vm: VM, mut th: Th) -> bool n
 }
 
 pub fn Stream.findFirst(this: Stream, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let i: Iterator = Stream.take(this, vm, mut th)?.keep(sf, vm)
-    return leave(if Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? { Optional.of(Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf + 1, vm), Optional.on(vm, mut th)?, mut th)? } else { Optional.empty(Optional.on(vm, mut th)?) }, sf, mut th)
+    let i: Iterator = Stream.take(this, vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    return leave(if Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? { Optional.of(Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm), Optional.on(vm, mut th)?, mut th)? } else { Optional.empty(Optional.on(vm, mut th)?) }, sf, mut th)
 }
 
 @inline(always) pub fn Stream.findAny(this: Stream, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
@@ -408,8 +468,8 @@ pub fn Stream.findFirst(this: Stream, vm: VM, mut th: Th) -> Optional needs { Os
 }
 
 pub fn Stream.lambda_mapToDouble_6(f: ToDoubleFunction, i: Iterator, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: ToDoubleFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, vm); ToDoubleFunction.applyAsDouble_v(t1.nn(0xde88706)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: ToDoubleFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); ToDoubleFunction.applyAsDouble_v(t1.nn(0xde88706)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Stream.lambda_mapToDouble_5(i: Iterator, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -417,8 +477,8 @@ pub fn Stream.lambda_mapToDouble_6(f: ToDoubleFunction, i: Iterator, vm: VM, mut
 }
 
 pub fn Stream.lambda_mapToLong_4(f: ToLongFunction, i: Iterator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: ToLongFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, vm); ToLongFunction.applyAsLong_v(t1.nn(0xe45e957)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: ToLongFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); ToLongFunction.applyAsLong_v(t1.nn(0xe45e957)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Stream.lambda_mapToLong_3(i: Iterator, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -426,8 +486,8 @@ pub fn Stream.lambda_mapToLong_4(f: ToLongFunction, i: Iterator, vm: VM, mut th:
 }
 
 pub fn Stream.lambda_mapToInt_2(f: ToIntFunction, i: Iterator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: ToIntFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, vm); ToIntFunction.applyAsInt_v(t1.nn(0xd2a6852)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: ToIntFunction = f; let t2: Object = Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.keep(sf, 0, vm); ToIntFunction.applyAsInt_v(t1.nn(0xd2a6852)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Stream.lambda_mapToInt_1(i: Iterator, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -443,7 +503,7 @@ pub fn Stream.lambda_mapToInt_2(f: ToIntFunction, i: Iterator, vm: VM, mut th: T
 @derive(Copy, Eq) pub struct Stream_L1 { pub r: u32 }
 pub const Stream_L1.null: Stream_L1 = Stream_L1 { r: 0 }
 @inline(always) pub fn Stream_L1.nn(this: Stream_L1, site: u64) -> Stream_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L1.keep(this: Stream_L1, at: u32, vm: VM) -> Stream_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L1.keep(this: Stream_L1, sf: u32, k: u64, vm: VM) -> Stream_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L1 }
 @inline(always) pub fn Stream_L1.cast(o: u32, vm: VM) -> Stream_L1 fails { Ex } { if o != 0 && !Stream_L1.is(o, vm) { fail badCast(o, C_Stream_L1, vm) }; Stream_L1 { r: o } }
 @inline(always) pub fn Stream_L1.c0_(this: Stream_L1, vm: VM) -> Stream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Stream { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -454,16 +514,15 @@ pub fn Stream_L1.new(c0: Stream, vm: VM, mut th: Th) -> Stream_L1 needs { Os } f
     return this
 }
 pub fn Stream_L1.run(this: Stream_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Stream.lambda_on_0(this.c0_(vm).nn(0)?, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.BooleanSupplier for java.util.stream.Stream.lambda$mapToInt$1(Ljava.util.Iterator;)Z
 @derive(Copy, Eq) pub struct Stream_L2 { pub r: u32 }
 pub const Stream_L2.null: Stream_L2 = Stream_L2 { r: 0 }
 @inline(always) pub fn Stream_L2.nn(this: Stream_L2, site: u64) -> Stream_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L2.keep(this: Stream_L2, at: u32, vm: VM) -> Stream_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L2.keep(this: Stream_L2, sf: u32, k: u64, vm: VM) -> Stream_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L2 }
 @inline(always) pub fn Stream_L2.cast(o: u32, vm: VM) -> Stream_L2 fails { Ex } { if o != 0 && !Stream_L2.is(o, vm) { fail badCast(o, C_Stream_L2, vm) }; Stream_L2 { r: o } }
 @inline(always) pub fn Stream_L2.c0_(this: Stream_L2, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -474,15 +533,14 @@ pub fn Stream_L2.new(c0: Iterator, vm: VM, mut th: Th) -> Stream_L2 needs { Os }
     return this
 }
 pub fn Stream_L2.getAsBoolean(this: Stream_L2, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToInt_1(this.c0_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToInt_1(this.c0_(vm), vm, mut th)?
 }
 
 // java.util.function.IntSupplier for java.util.stream.Stream.lambda$mapToInt$2(Ljava.util.function.ToIntFunction;Ljava.util.Iterator;)I
 @derive(Copy, Eq) pub struct Stream_L3 { pub r: u32 }
 pub const Stream_L3.null: Stream_L3 = Stream_L3 { r: 0 }
 @inline(always) pub fn Stream_L3.nn(this: Stream_L3, site: u64) -> Stream_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L3.keep(this: Stream_L3, at: u32, vm: VM) -> Stream_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L3.keep(this: Stream_L3, sf: u32, k: u64, vm: VM) -> Stream_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L3 }
 @inline(always) pub fn Stream_L3.cast(o: u32, vm: VM) -> Stream_L3 fails { Ex } { if o != 0 && !Stream_L3.is(o, vm) { fail badCast(o, C_Stream_L3, vm) }; Stream_L3 { r: o } }
 @inline(always) pub fn Stream_L3.c0_(this: Stream_L3, vm: VM) -> ToIntFunction { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ToIntFunction { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -495,15 +553,14 @@ pub fn Stream_L3.new(c0: ToIntFunction, c1: Iterator, vm: VM, mut th: Th) -> Str
     return this
 }
 pub fn Stream_L3.getAsInt(this: Stream_L3, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToInt_2(this.c0_(vm), this.c1_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToInt_2(this.c0_(vm), this.c1_(vm), vm, mut th)?
 }
 
 // java.util.function.BooleanSupplier for java.util.stream.Stream.lambda$mapToLong$3(Ljava.util.Iterator;)Z
 @derive(Copy, Eq) pub struct Stream_L4 { pub r: u32 }
 pub const Stream_L4.null: Stream_L4 = Stream_L4 { r: 0 }
 @inline(always) pub fn Stream_L4.nn(this: Stream_L4, site: u64) -> Stream_L4 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L4.keep(this: Stream_L4, at: u32, vm: VM) -> Stream_L4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L4.keep(this: Stream_L4, sf: u32, k: u64, vm: VM) -> Stream_L4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L4 }
 @inline(always) pub fn Stream_L4.cast(o: u32, vm: VM) -> Stream_L4 fails { Ex } { if o != 0 && !Stream_L4.is(o, vm) { fail badCast(o, C_Stream_L4, vm) }; Stream_L4 { r: o } }
 @inline(always) pub fn Stream_L4.c0_(this: Stream_L4, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -514,15 +571,14 @@ pub fn Stream_L4.new(c0: Iterator, vm: VM, mut th: Th) -> Stream_L4 needs { Os }
     return this
 }
 pub fn Stream_L4.getAsBoolean(this: Stream_L4, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToLong_3(this.c0_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToLong_3(this.c0_(vm), vm, mut th)?
 }
 
 // java.util.function.LongSupplier for java.util.stream.Stream.lambda$mapToLong$4(Ljava.util.function.ToLongFunction;Ljava.util.Iterator;)J
 @derive(Copy, Eq) pub struct Stream_L5 { pub r: u32 }
 pub const Stream_L5.null: Stream_L5 = Stream_L5 { r: 0 }
 @inline(always) pub fn Stream_L5.nn(this: Stream_L5, site: u64) -> Stream_L5 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L5.keep(this: Stream_L5, at: u32, vm: VM) -> Stream_L5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L5.keep(this: Stream_L5, sf: u32, k: u64, vm: VM) -> Stream_L5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L5.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L5 }
 @inline(always) pub fn Stream_L5.cast(o: u32, vm: VM) -> Stream_L5 fails { Ex } { if o != 0 && !Stream_L5.is(o, vm) { fail badCast(o, C_Stream_L5, vm) }; Stream_L5 { r: o } }
 @inline(always) pub fn Stream_L5.c0_(this: Stream_L5, vm: VM) -> ToLongFunction { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ToLongFunction { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -535,15 +591,14 @@ pub fn Stream_L5.new(c0: ToLongFunction, c1: Iterator, vm: VM, mut th: Th) -> St
     return this
 }
 pub fn Stream_L5.getAsLong(this: Stream_L5, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToLong_4(this.c0_(vm), this.c1_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToLong_4(this.c0_(vm), this.c1_(vm), vm, mut th)?
 }
 
 // java.util.function.BooleanSupplier for java.util.stream.Stream.lambda$mapToDouble$5(Ljava.util.Iterator;)Z
 @derive(Copy, Eq) pub struct Stream_L6 { pub r: u32 }
 pub const Stream_L6.null: Stream_L6 = Stream_L6 { r: 0 }
 @inline(always) pub fn Stream_L6.nn(this: Stream_L6, site: u64) -> Stream_L6 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L6.keep(this: Stream_L6, at: u32, vm: VM) -> Stream_L6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L6.keep(this: Stream_L6, sf: u32, k: u64, vm: VM) -> Stream_L6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L6.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L6 }
 @inline(always) pub fn Stream_L6.cast(o: u32, vm: VM) -> Stream_L6 fails { Ex } { if o != 0 && !Stream_L6.is(o, vm) { fail badCast(o, C_Stream_L6, vm) }; Stream_L6 { r: o } }
 @inline(always) pub fn Stream_L6.c0_(this: Stream_L6, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -554,15 +609,14 @@ pub fn Stream_L6.new(c0: Iterator, vm: VM, mut th: Th) -> Stream_L6 needs { Os }
     return this
 }
 pub fn Stream_L6.getAsBoolean(this: Stream_L6, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToDouble_5(this.c0_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToDouble_5(this.c0_(vm), vm, mut th)?
 }
 
 // java.util.function.DoubleSupplier for java.util.stream.Stream.lambda$mapToDouble$6(Ljava.util.function.ToDoubleFunction;Ljava.util.Iterator;)D
 @derive(Copy, Eq) pub struct Stream_L7 { pub r: u32 }
 pub const Stream_L7.null: Stream_L7 = Stream_L7 { r: 0 }
 @inline(always) pub fn Stream_L7.nn(this: Stream_L7, site: u64) -> Stream_L7 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L7.keep(this: Stream_L7, at: u32, vm: VM) -> Stream_L7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L7.keep(this: Stream_L7, sf: u32, k: u64, vm: VM) -> Stream_L7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L7.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L7 }
 @inline(always) pub fn Stream_L7.cast(o: u32, vm: VM) -> Stream_L7 fails { Ex } { if o != 0 && !Stream_L7.is(o, vm) { fail badCast(o, C_Stream_L7, vm) }; Stream_L7 { r: o } }
 @inline(always) pub fn Stream_L7.c0_(this: Stream_L7, vm: VM) -> ToDoubleFunction { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ToDoubleFunction { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -575,15 +629,14 @@ pub fn Stream_L7.new(c0: ToDoubleFunction, c1: Iterator, vm: VM, mut th: Th) -> 
     return this
 }
 pub fn Stream_L7.getAsDouble(this: Stream_L7, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_mapToDouble_6(this.c0_(vm), this.c1_(vm), vm, mut th)?, sf, mut th)
+    return Stream.lambda_mapToDouble_6(this.c0_(vm), this.c1_(vm), vm, mut th)?
 }
 
 // java.util.function.Predicate for java.util.stream.Stream.lambda$distinct$7(Ljava.util.Set;Ljava.lang.Object;)Z
 @derive(Copy, Eq) pub struct Stream_L8 { pub r: u32 }
 pub const Stream_L8.null: Stream_L8 = Stream_L8 { r: 0 }
 @inline(always) pub fn Stream_L8.nn(this: Stream_L8, site: u64) -> Stream_L8 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L8.keep(this: Stream_L8, at: u32, vm: VM) -> Stream_L8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L8.keep(this: Stream_L8, sf: u32, k: u64, vm: VM) -> Stream_L8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L8.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L8 }
 @inline(always) pub fn Stream_L8.cast(o: u32, vm: VM) -> Stream_L8 fails { Ex } { if o != 0 && !Stream_L8.is(o, vm) { fail badCast(o, C_Stream_L8, vm) }; Stream_L8 { r: o } }
 @inline(always) pub fn Stream_L8.c0_(this: Stream_L8, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -594,15 +647,14 @@ pub fn Stream_L8.new(c0: Set_java, vm: VM, mut th: Th) -> Stream_L8 needs { Os }
     return this
 }
 pub fn Stream_L8.test_(this: Stream_L8, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_distinct_7(this.c0_(vm), a0, vm, mut th)?, sf, mut th)
+    return Stream.lambda_distinct_7(this.c0_(vm), a0, vm, mut th)?
 }
 
 // java.util.function.Function for java.util.stream.Stream.lambda$peek$8(Ljava.util.function.Consumer;Ljava.lang.Object;)Ljava.lang.Object;
 @derive(Copy, Eq) pub struct Stream_L9 { pub r: u32 }
 pub const Stream_L9.null: Stream_L9 = Stream_L9 { r: 0 }
 @inline(always) pub fn Stream_L9.nn(this: Stream_L9, site: u64) -> Stream_L9 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L9.keep(this: Stream_L9, at: u32, vm: VM) -> Stream_L9 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L9.keep(this: Stream_L9, sf: u32, k: u64, vm: VM) -> Stream_L9 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L9.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L9 }
 @inline(always) pub fn Stream_L9.cast(o: u32, vm: VM) -> Stream_L9 fails { Ex } { if o != 0 && !Stream_L9.is(o, vm) { fail badCast(o, C_Stream_L9, vm) }; Stream_L9 { r: o } }
 @inline(always) pub fn Stream_L9.c0_(this: Stream_L9, vm: VM) -> Consumer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Consumer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -613,15 +665,14 @@ pub fn Stream_L9.new(c0: Consumer, vm: VM, mut th: Th) -> Stream_L9 needs { Os }
     return this
 }
 pub fn Stream_L9.apply(this: Stream_L9, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.lambda_peek_8(this.c0_(vm), a0, vm, mut th)?, sf, mut th)
+    return Stream.lambda_peek_8(this.c0_(vm), a0, vm, mut th)?
 }
 
 // java.util.function.Consumer for java.util.stream.Stream.lambda$all$9(Ljava.util.List;Ljava.lang.Object;)V
 @derive(Copy, Eq) pub struct Stream_L10 { pub r: u32 }
 pub const Stream_L10.null: Stream_L10 = Stream_L10 { r: 0 }
 @inline(always) pub fn Stream_L10.nn(this: Stream_L10, site: u64) -> Stream_L10 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L10.keep(this: Stream_L10, at: u32, vm: VM) -> Stream_L10 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L10.keep(this: Stream_L10, sf: u32, k: u64, vm: VM) -> Stream_L10 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L10.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L10 }
 @inline(always) pub fn Stream_L10.cast(o: u32, vm: VM) -> Stream_L10 fails { Ex } { if o != 0 && !Stream_L10.is(o, vm) { fail badCast(o, C_Stream_L10, vm) }; Stream_L10 { r: o } }
 @inline(always) pub fn Stream_L10.c0_(this: Stream_L10, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -632,16 +683,15 @@ pub fn Stream_L10.new(c0: List_java, vm: VM, mut th: Th) -> Stream_L10 needs { O
     return this
 }
 pub fn Stream_L10.accept(this: Stream_L10, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Stream.lambda_all_9(this.c0_(vm), a0, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.Consumer for java.util.stream.Stream.lambda$collect$10(Ljava.util.function.BiConsumer;Ljava.lang.Object;Ljava.lang.Object;)V
 @derive(Copy, Eq) pub struct Stream_L11 { pub r: u32 }
 pub const Stream_L11.null: Stream_L11 = Stream_L11 { r: 0 }
 @inline(always) pub fn Stream_L11.nn(this: Stream_L11, site: u64) -> Stream_L11 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L11.keep(this: Stream_L11, at: u32, vm: VM) -> Stream_L11 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L11.keep(this: Stream_L11, sf: u32, k: u64, vm: VM) -> Stream_L11 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L11.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L11 }
 @inline(always) pub fn Stream_L11.cast(o: u32, vm: VM) -> Stream_L11 fails { Ex } { if o != 0 && !Stream_L11.is(o, vm) { fail badCast(o, C_Stream_L11, vm) }; Stream_L11 { r: o } }
 @inline(always) pub fn Stream_L11.c0_(this: Stream_L11, vm: VM) -> BiConsumer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BiConsumer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -654,7 +704,7 @@ pub fn Stream_L11.new(c0: BiConsumer, c1: Object, vm: VM, mut th: Th) -> Stream_
     return this
 }
 pub fn Stream_L11.accept(this: Stream_L11, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Stream.lambda_collect_10(this.c0_(vm), this.c1_(vm), a0, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -663,7 +713,7 @@ pub fn Stream_L11.accept(this: Stream_L11, a0: Object, vm: VM, mut th: Th) needs
 @derive(Copy, Eq) pub struct Stream_L12 { pub r: u32 }
 pub const Stream_L12.null: Stream_L12 = Stream_L12 { r: 0 }
 @inline(always) pub fn Stream_L12.nn(this: Stream_L12, site: u64) -> Stream_L12 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_L12.keep(this: Stream_L12, at: u32, vm: VM) -> Stream_L12 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_L12.keep(this: Stream_L12, sf: u32, k: u64, vm: VM) -> Stream_L12 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_L12.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_L12 }
 @inline(always) pub fn Stream_L12.cast(o: u32, vm: VM) -> Stream_L12 fails { Ex } { if o != 0 && !Stream_L12.is(o, vm) { fail badCast(o, C_Stream_L12, vm) }; Stream_L12 { r: o } }
 @inline(always) pub fn Stream_L12.c0_(this: Stream_L12, vm: VM) -> BiConsumer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BiConsumer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -676,7 +726,7 @@ pub fn Stream_L12.new(c0: BiConsumer, c1: Object, vm: VM, mut th: Th) -> Stream_
     return this
 }
 pub fn Stream_L12.accept(this: Stream_L12, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Stream.lambda_collect_11(this.c0_(vm), this.c1_(vm), a0, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -686,7 +736,7 @@ pub fn Stream_L12.accept(this: Stream_L12, a0: Object, vm: VM, mut th: Th) needs
 @derive(Copy, Eq) pub struct Stream_Pull { pub r: u32 }
 pub const Stream_Pull.null: Stream_Pull = Stream_Pull { r: 0 }
 @inline(always) pub fn Stream_Pull.nn(this: Stream_Pull, site: u64) -> Stream_Pull fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_Pull.keep(this: Stream_Pull, at: u32, vm: VM) -> Stream_Pull { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_Pull.keep(this: Stream_Pull, sf: u32, k: u64, vm: VM) -> Stream_Pull { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_Pull.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_Stream_Pull && k <= 1355 }
 @inline(always) pub fn Stream_Pull.cast(o: u32, vm: VM) -> Stream_Pull fails { Ex } { if o != 0 && !Stream_Pull.is(o, vm) { fail badCast(o, C_Stream_Pull, vm) }; Stream_Pull { r: o } }
 @inline(always) pub fn Stream_Pull.next_(this: Stream_Pull, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -703,7 +753,7 @@ pub const Stream_Pull.null: Stream_Pull = Stream_Pull { r: 0 }
 // abstract advance()Z
 
 pub fn Stream_Pull.hasNext(this: Stream_Pull, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     if !this.ready_(vm) && !this.done_(vm) {
         if Stream_Pull.advance_v(this, vm, mut th)? {
             this.ready_set(true, vm)
@@ -715,21 +765,28 @@ pub fn Stream_Pull.hasNext(this: Stream_Pull, vm: VM, mut th: Th) -> bool needs 
 }
 
 pub fn Stream_Pull.next(this: Stream_Pull, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !Stream_Pull.hasNext(this, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        Stream_Pull.next_x1(vm, mut th)?
+        return Object.null
     }
     this.ready_set(false, vm)
     let t: Object = this.next_(vm)
     this.next_set(Object.null, vm)
-    return leave(t, sf, mut th)
+    return t
+}
+
+// A part of next that ends with an exception.
+@cold fn Stream_Pull.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 // class java.util.stream.Stream$1 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_1 { pub r: u32 }
 pub const Stream_1.null: Stream_1 = Stream_1 { r: 0 }
 @inline(always) pub fn Stream_1.nn(this: Stream_1, site: u64) -> Stream_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_1.keep(this: Stream_1, at: u32, vm: VM) -> Stream_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_1.keep(this: Stream_1, sf: u32, k: u64, vm: VM) -> Stream_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_1 }
 @inline(always) pub fn Stream_1.cast(o: u32, vm: VM) -> Stream_1 fails { Ex } { if o != 0 && !Stream_1.is(o, vm) { fail badCast(o, C_Stream_1, vm) }; Stream_1 { r: o } }
 @inline(always) pub fn Stream_1.val_f_(this: Stream_1, vm: VM) -> UnaryOperator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UnaryOperator { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -756,8 +813,8 @@ pub fn Stream_1.new(a0: Object, a1: UnaryOperator, vm: VM, mut th: Th) -> Stream
 }
 
 pub fn Stream_1.advance(this: Stream_1, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    this.at_set(if this.first_(vm) { this.val_seed_(vm) } else { UnaryOperator.apply_v(this.val_f_(vm).nn(0xe850d9b)?, this.at_(vm).keep(sf, vm), vm, mut th)? }, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.at_set(if this.first_(vm) { this.val_seed_(vm) } else { UnaryOperator.apply_v(this.val_f_(vm).nn(0xe850d9b)?, this.at_(vm).keep(sf, 0, vm), vm, mut th)? }, vm)
     this.first_set(false, vm)
     Stream_Pull { r: this.r }.next_set(this.at_(vm), vm)
     return leave(true, sf, mut th)
@@ -767,7 +824,7 @@ pub fn Stream_1.advance(this: Stream_1, vm: VM, mut th: Th) -> bool needs { Os }
 @derive(Copy, Eq) pub struct Stream_2 { pub r: u32 }
 pub const Stream_2.null: Stream_2 = Stream_2 { r: 0 }
 @inline(always) pub fn Stream_2.nn(this: Stream_2, site: u64) -> Stream_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_2.keep(this: Stream_2, at: u32, vm: VM) -> Stream_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_2.keep(this: Stream_2, sf: u32, k: u64, vm: VM) -> Stream_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_2 }
 @inline(always) pub fn Stream_2.cast(o: u32, vm: VM) -> Stream_2 fails { Ex } { if o != 0 && !Stream_2.is(o, vm) { fail badCast(o, C_Stream_2, vm) }; Stream_2 { r: o } }
 @inline(always) pub fn Stream_2.val_hasNext_(this: Stream_2, vm: VM) -> Predicate { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Predicate { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -797,18 +854,18 @@ pub fn Stream_2.new(a0: Object, a1: UnaryOperator, a2: Predicate, vm: VM, mut th
 }
 
 pub fn Stream_2.advance(this: Stream_2, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    this.at_set(if this.first_(vm) { this.val_seed_(vm) } else { UnaryOperator.apply_v(this.val_f_(vm).nn(0xe850d9b)?, this.at_(vm).keep(sf, vm), vm, mut th)? }, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.at_set(if this.first_(vm) { this.val_seed_(vm) } else { UnaryOperator.apply_v(this.val_f_(vm).nn(0xe850d9b)?, this.at_(vm).keep(sf, 0, vm), vm, mut th)? }, vm)
     this.first_set(false, vm)
     Stream_Pull { r: this.r }.next_set(this.at_(vm), vm)
-    return leave(Predicate.test__v(this.val_hasNext_(vm).nn(0x6be2851)?, this.at_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    return leave(Predicate.test__v(this.val_hasNext_(vm).nn(0x6be2851)?, this.at_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // class java.util.stream.Stream$3 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_3 { pub r: u32 }
 pub const Stream_3.null: Stream_3 = Stream_3 { r: 0 }
 @inline(always) pub fn Stream_3.nn(this: Stream_3, site: u64) -> Stream_3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_3.keep(this: Stream_3, at: u32, vm: VM) -> Stream_3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_3.keep(this: Stream_3, sf: u32, k: u64, vm: VM) -> Stream_3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_3 }
 @inline(always) pub fn Stream_3.cast(o: u32, vm: VM) -> Stream_3 fails { Ex } { if o != 0 && !Stream_3.is(o, vm) { fail badCast(o, C_Stream_3, vm) }; Stream_3 { r: o } }
 @inline(always) pub fn Stream_3.val_s_(this: Stream_3, vm: VM) -> Supplier { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Supplier { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -835,7 +892,7 @@ pub fn Stream_3.new(a0: Supplier, vm: VM, mut th: Th) -> Stream_3 needs { Os } f
 @derive(Copy, Eq) pub struct Stream_4 { pub r: u32 }
 pub const Stream_4.null: Stream_4 = Stream_4 { r: 0 }
 @inline(always) pub fn Stream_4.nn(this: Stream_4, site: u64) -> Stream_4 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_4.keep(this: Stream_4, at: u32, vm: VM) -> Stream_4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_4.keep(this: Stream_4, sf: u32, k: u64, vm: VM) -> Stream_4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_4 }
 @inline(always) pub fn Stream_4.cast(o: u32, vm: VM) -> Stream_4 fails { Ex } { if o != 0 && !Stream_4.is(o, vm) { fail badCast(o, C_Stream_4, vm) }; Stream_4 { r: o } }
 @inline(always) pub fn Stream_4.val_y_(this: Stream_4, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -856,12 +913,12 @@ pub fn Stream_4.new(a0: Iterator, a1: Iterator, vm: VM, mut th: Th) -> Stream_4 
 }
 
 pub fn Stream_4.hasNext(this: Stream_4, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(Iterator.hasNext_v(this.val_x_(vm).nn(0x38969d6)?, vm, mut th)? || Iterator.hasNext_v(this.val_y_(vm).nn(0x457e7ad)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Stream_4.next(this: Stream_4, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(if Iterator.hasNext_v(this.val_x_(vm).nn(0x38969d6)?, vm, mut th)? { Iterator.next_v(this.val_x_(vm).nn(0x7df4a8d)?, vm, mut th)? } else { Iterator.next_v(this.val_y_(vm).nn(0x8adc864)?, vm, mut th)? }, sf, mut th)
 }
 
@@ -869,7 +926,7 @@ pub fn Stream_4.next(this: Stream_4, vm: VM, mut th: Th) -> Object needs { Os } 
 @derive(Copy, Eq) pub struct Stream_5 { pub r: u32 }
 pub const Stream_5.null: Stream_5 = Stream_5 { r: 0 }
 @inline(always) pub fn Stream_5.nn(this: Stream_5, site: u64) -> Stream_5 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_5.keep(this: Stream_5, at: u32, vm: VM) -> Stream_5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_5.keep(this: Stream_5, sf: u32, k: u64, vm: VM) -> Stream_5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_5.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_5 }
 @inline(always) pub fn Stream_5.cast(o: u32, vm: VM) -> Stream_5 fails { Ex } { if o != 0 && !Stream_5.is(o, vm) { fail badCast(o, C_Stream_5, vm) }; Stream_5 { r: o } }
 @inline(always) pub fn Stream_5.val_f_(this: Stream_5, vm: VM) -> Predicate { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Predicate { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -891,10 +948,11 @@ pub fn Stream_5.new(a0: Stream, a1: Iterator, a2: Predicate, vm: VM, mut th: Th)
 }
 
 pub fn Stream_5.advance(this: Stream_5, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     while Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
+        th.poll(vm)
         Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?, vm)
-        if (Predicate.test__v(this.val_f_(vm).nn(0x3abc8d8)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, vm), vm, mut th)?) {
+        if (Predicate.test__v(this.val_f_(vm).nn(0x3abc8d8)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, 0, vm), vm, mut th)?) {
             return leave(true, sf, mut th)
         }
     }
@@ -905,7 +963,7 @@ pub fn Stream_5.advance(this: Stream_5, vm: VM, mut th: Th) -> bool needs { Os }
 @derive(Copy, Eq) pub struct Stream_6 { pub r: u32 }
 pub const Stream_6.null: Stream_6 = Stream_6 { r: 0 }
 @inline(always) pub fn Stream_6.nn(this: Stream_6, site: u64) -> Stream_6 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_6.keep(this: Stream_6, at: u32, vm: VM) -> Stream_6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_6.keep(this: Stream_6, sf: u32, k: u64, vm: VM) -> Stream_6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_6.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_6 }
 @inline(always) pub fn Stream_6.cast(o: u32, vm: VM) -> Stream_6 fails { Ex } { if o != 0 && !Stream_6.is(o, vm) { fail badCast(o, C_Stream_6, vm) }; Stream_6 { r: o } }
 @inline(always) pub fn Stream_6.val_f_(this: Stream_6, vm: VM) -> Function { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Function { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -927,11 +985,11 @@ pub fn Stream_6.new(a0: Stream, a1: Iterator, a2: Function, vm: VM, mut th: Th) 
 }
 
 pub fn Stream_6.advance(this: Stream_6, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
-        return leave(false, sf, mut th)
+        return false
     }
-    Stream_Pull { r: this.r }.next_set({ let t1: Function = this.val_f_(vm); let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf, vm); Function.apply_v(t1.nn(0xdb73ad0)?, t2, vm, mut th)? }, vm)
+    let sf = th.enter(1, 1, vm)?
+    Stream_Pull { r: this.r }.next_set({ let t1: Function = this.val_f_(vm); let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf, 0, vm); Function.apply_v(t1.nn(0xdb73ad0)?, t2, vm, mut th)? }, vm)
     return leave(true, sf, mut th)
 }
 
@@ -939,7 +997,7 @@ pub fn Stream_6.advance(this: Stream_6, vm: VM, mut th: Th) -> bool needs { Os }
 @derive(Copy, Eq) pub struct Stream_7 { pub r: u32 }
 pub const Stream_7.null: Stream_7 = Stream_7 { r: 0 }
 @inline(always) pub fn Stream_7.nn(this: Stream_7, site: u64) -> Stream_7 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_7.keep(this: Stream_7, at: u32, vm: VM) -> Stream_7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_7.keep(this: Stream_7, sf: u32, k: u64, vm: VM) -> Stream_7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_7.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_7 }
 @inline(always) pub fn Stream_7.cast(o: u32, vm: VM) -> Stream_7 fails { Ex } { if o != 0 && !Stream_7.is(o, vm) { fail badCast(o, C_Stream_7, vm) }; Stream_7 { r: o } }
 @inline(always) pub fn Stream_7.val_f_(this: Stream_7, vm: VM) -> Function { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Function { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -950,33 +1008,33 @@ pub const Stream_7.null: Stream_7 = Stream_7 { r: 0 }
 @inline(always) pub fn Stream_7.in__set(this: Stream_7, v: Iterator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Stream_7.init(this: Stream_7, this_0: Stream, val_i: Iterator, val_f: Function, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.val_i_set(val_i, vm)
     this.val_f_set(val_f, vm)
     Stream_Pull.init(Stream_Pull { r: this.r })
     this.in__set(Collections.emptyIterator(Collections.on(vm, mut th)?, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Stream_7.new(a0: Stream, a1: Iterator, a2: Function, vm: VM, mut th: Th) -> Stream_7 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Stream_7 { r: alloc(C_Stream_7, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Stream_7 { r: alloc(C_Stream_7, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Stream_7.advance(this: Stream_7, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    while !Iterator.hasNext_v(this.in__(vm).keep(sf, vm).nn(0x898cd31)?, vm, mut th)? {
+    let sf = th.enter(2, 2, vm)?
+    while !Iterator.hasNext_v(this.in__(vm).keep(sf, 0, vm).nn(0x898cd31)?, vm, mut th)? {
+        th.poll(vm)
         if !Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
             return leave(false, sf, mut th)
         }
-        let s: Stream = Stream.cast(({ let t1: Function = this.val_f_(vm); let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf + 1, vm); Function.apply_v(t1.nn(0xdb73ad0)?, t2, vm, mut th)? }).r, vm)?
+        let s: Stream = Stream.cast(({ let t1: Function = this.val_f_(vm); let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf, 1, vm); Function.apply_v(t1.nn(0xdb73ad0)?, t2, vm, mut th)? }).r, vm)?
         if s.r != 0 {
-            this.in__set(Stream.take(s.keep(sf + 1, vm).nn(0x5bc2654)?, vm, mut th)?, vm)
+            this.in__set(Stream.take(s, vm, mut th)?, vm)
         }
     }
-    Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.in__(vm).keep(sf, vm).nn(0xc5ff3aa)?, vm, mut th)?, vm)
+    Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.in__(vm).keep(sf, 0, vm).nn(0xc5ff3aa)?, vm, mut th)?, vm)
     return leave(true, sf, mut th)
 }
 
@@ -984,7 +1042,7 @@ pub fn Stream_7.advance(this: Stream_7, vm: VM, mut th: Th) -> bool needs { Os }
 @derive(Copy, Eq) pub struct Stream_8 { pub r: u32 }
 pub const Stream_8.null: Stream_8 = Stream_8 { r: 0 }
 @inline(always) pub fn Stream_8.nn(this: Stream_8, site: u64) -> Stream_8 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_8.keep(this: Stream_8, at: u32, vm: VM) -> Stream_8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_8.keep(this: Stream_8, sf: u32, k: u64, vm: VM) -> Stream_8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_8.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_8 }
 @inline(always) pub fn Stream_8.cast(o: u32, vm: VM) -> Stream_8 fails { Ex } { if o != 0 && !Stream_8.is(o, vm) { fail badCast(o, C_Stream_8, vm) }; Stream_8 { r: o } }
 @inline(always) pub fn Stream_8.val_c_(this: Stream_8, vm: VM) -> Comparator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Comparator { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -1011,27 +1069,29 @@ pub fn Stream_8.new(a0: Stream, a1: Iterator, a2: Comparator, vm: VM, mut th: Th
 
 @overflow(wrap)
 pub fn Stream_8.advance(this: Stream_8, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.a_(vm).r == 0 {
-        let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
         while Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
-            let _ = { let t1: List_java = l; let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: List_java = l; let t2: Object = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
         }
         this.a_set(Collection.toArray_v(Collection { r: l.r }.nn(0x2444f98)?, vm, mut th)?, vm)
-        Arrays.sort_Objects_Comparator(this.a_(vm).keep(sf + 1, vm), this.val_c_(vm), vm, mut th)?
+        Arrays.sort_Objects_Comparator(this.a_(vm).keep(sf, 1, vm), this.val_c_(vm), vm, mut th)?
+        th.sp = sf
     }
     if this.at_(vm) == this.a_(vm).len(0x32bde28, vm)? {
-        return leave(false, sf, mut th)
+        return false
     }
     Stream_Pull { r: this.r }.next_set(Object { r: this.a_(vm).at({ let t3: i32 = this.at_(vm); this.at_set(t3 + 1, vm); t3 }, 0x15bada2, vm)? }, vm)
-    return leave(true, sf, mut th)
+    return true
 }
 
 // class java.util.stream.Stream$9 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_9 { pub r: u32 }
 pub const Stream_9.null: Stream_9 = Stream_9 { r: 0 }
 @inline(always) pub fn Stream_9.nn(this: Stream_9, site: u64) -> Stream_9 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_9.keep(this: Stream_9, at: u32, vm: VM) -> Stream_9 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_9.keep(this: Stream_9, sf: u32, k: u64, vm: VM) -> Stream_9 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_9.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_9 }
 @inline(always) pub fn Stream_9.cast(o: u32, vm: VM) -> Stream_9 fails { Ex } { if o != 0 && !Stream_9.is(o, vm) { fail badCast(o, C_Stream_9, vm) }; Stream_9 { r: o } }
 @inline(always) pub fn Stream_9.val_i_(this: Stream_9, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -1057,20 +1117,19 @@ pub fn Stream_9.new(a0: Stream, a1: i64, a2: Iterator, vm: VM, mut th: Th) -> St
 
 @overflow(wrap)
 pub fn Stream_9.advance(this: Stream_9, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (this.k_(vm) <= 0i64) || !Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
-        return leave(false, sf, mut th)
+        return false
     }
     this.k_set(this.k_(vm) - 1i64, vm)
     Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?, vm)
-    return leave(true, sf, mut th)
+    return true
 }
 
 // class java.util.stream.Stream$10 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_10 { pub r: u32 }
 pub const Stream_10.null: Stream_10 = Stream_10 { r: 0 }
 @inline(always) pub fn Stream_10.nn(this: Stream_10, site: u64) -> Stream_10 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_10.keep(this: Stream_10, at: u32, vm: VM) -> Stream_10 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_10.keep(this: Stream_10, sf: u32, k: u64, vm: VM) -> Stream_10 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_10.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_10 }
 @inline(always) pub fn Stream_10.cast(o: u32, vm: VM) -> Stream_10 fails { Ex } { if o != 0 && !Stream_10.is(o, vm) { fail badCast(o, C_Stream_10, vm) }; Stream_10 { r: o } }
 @inline(always) pub fn Stream_10.val_i_(this: Stream_10, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -1096,23 +1155,23 @@ pub fn Stream_10.new(a0: Stream, a1: i64, a2: Iterator, vm: VM, mut th: Th) -> S
 
 @overflow(wrap)
 pub fn Stream_10.advance(this: Stream_10, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while (this.k_(vm) > 0i64) && Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
+        th.poll(vm)
         let _ = Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?
         this.k_set(this.k_(vm) - 1i64, vm)
     }
     if !Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
-        return leave(false, sf, mut th)
+        return false
     }
     Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?, vm)
-    return leave(true, sf, mut th)
+    return true
 }
 
 // class java.util.stream.Stream$11 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_11 { pub r: u32 }
 pub const Stream_11.null: Stream_11 = Stream_11 { r: 0 }
 @inline(always) pub fn Stream_11.nn(this: Stream_11, site: u64) -> Stream_11 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_11.keep(this: Stream_11, at: u32, vm: VM) -> Stream_11 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_11.keep(this: Stream_11, sf: u32, k: u64, vm: VM) -> Stream_11 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_11.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_11 }
 @inline(always) pub fn Stream_11.cast(o: u32, vm: VM) -> Stream_11 fails { Ex } { if o != 0 && !Stream_11.is(o, vm) { fail badCast(o, C_Stream_11, vm) }; Stream_11 { r: o } }
 @inline(always) pub fn Stream_11.val_predicate_(this: Stream_11, vm: VM) -> Predicate { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Predicate { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -1134,19 +1193,19 @@ pub fn Stream_11.new(a0: Stream, a1: Iterator, a2: Predicate, vm: VM, mut th: Th
 }
 
 pub fn Stream_11.advance(this: Stream_11, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
-        return leave(false, sf, mut th)
+        return false
     }
     Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?, vm)
-    return leave(Predicate.test__v(this.val_predicate_(vm).nn(0xd4cef1a)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Predicate.test__v(this.val_predicate_(vm).nn(0xd4cef1a)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // class java.util.stream.Stream$12 extends java.util.stream.Stream$Pull
 @derive(Copy, Eq) pub struct Stream_12 { pub r: u32 }
 pub const Stream_12.null: Stream_12 = Stream_12 { r: 0 }
 @inline(always) pub fn Stream_12.nn(this: Stream_12, site: u64) -> Stream_12 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Stream_12.keep(this: Stream_12, at: u32, vm: VM) -> Stream_12 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Stream_12.keep(this: Stream_12, sf: u32, k: u64, vm: VM) -> Stream_12 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Stream_12.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Stream_12 }
 @inline(always) pub fn Stream_12.cast(o: u32, vm: VM) -> Stream_12 fails { Ex } { if o != 0 && !Stream_12.is(o, vm) { fail badCast(o, C_Stream_12, vm) }; Stream_12 { r: o } }
 @inline(always) pub fn Stream_12.val_predicate_(this: Stream_12, vm: VM) -> Predicate { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Predicate { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -1170,10 +1229,11 @@ pub fn Stream_12.new(a0: Stream, a1: Iterator, a2: Predicate, vm: VM, mut th: Th
 }
 
 pub fn Stream_12.advance(this: Stream_12, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     while Iterator.hasNext_v(this.val_i_(vm).nn(0x7700a3e)?, vm, mut th)? {
+        th.poll(vm)
         Stream_Pull { r: this.r }.next_set(Iterator.next_v(this.val_i_(vm).nn(0xbc5eaf5)?, vm, mut th)?, vm)
-        if (this.on_(vm) || !Predicate.test__v(this.val_predicate_(vm).nn(0xd4cef1a)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, vm), vm, mut th)?) {
+        if (this.on_(vm) || !Predicate.test__v(this.val_predicate_(vm).nn(0xd4cef1a)?, Stream_Pull { r: this.r }.next_(vm).keep(sf, 0, vm), vm, mut th)?) {
             return leave({ this.on_set(true, vm); true }, sf, mut th)
         }
     }

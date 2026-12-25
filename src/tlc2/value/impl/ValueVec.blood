@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ValueVec { pub r: u32 }
 pub const ValueVec.null: ValueVec = ValueVec { r: 0 }
 @inline(always) pub fn ValueVec.nn(this: ValueVec, site: u64) -> ValueVec fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ValueVec.keep(this: ValueVec, at: u32, vm: VM) -> ValueVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ValueVec.keep(this: ValueVec, sf: u32, k: u64, vm: VM) -> ValueVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ValueVec.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ValueVec || (k >= CLASS_COUNT && vm.isUser(k, C_ValueVec)) }
 @inline(always) pub fn ValueVec.cast(o: u32, vm: VM) -> ValueVec fails { Ex } { if o != 0 && !ValueVec.is(o, vm) { fail badCast(o, C_ValueVec, vm) }; ValueVec { r: o } }
 @inline(always) pub fn ValueVec.elementData_(this: ValueVec, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -27,8 +27,8 @@ pub const ValueVec.null: ValueVec = ValueVec { r: 0 }
     return ()
 }
 pub fn ValueVec.new(vm: VM, mut th: Th) -> ValueVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -44,8 +44,8 @@ pub fn ValueVec.init_int(this: ValueVec, initialCapacity: i32, vm: VM, mut th: T
     return ()
 }
 pub fn ValueVec.new_int(a0: i32, vm: VM, mut th: Th) -> ValueVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -64,22 +64,24 @@ pub fn ValueVec.new_Values(a0: Arr, vm: VM, mut th: Th) -> ValueVec needs { Os }
 }
 
 pub fn ValueVec.init_Collection(this: ValueVec, elems: Collection, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     ValueVec.init_int(this, Collection.size_v(elems.nn(0x32419b2)?, vm, mut th)?, vm, mut th)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: elems.r }.nn(0x8cf52d2)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: elems.r }.nn(0x8cf52d2)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let value: Value = Value.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             {
-                ValueVec.addElement(this, value.keep(sf + 1, vm), vm, mut th)?
+                ValueVec.addElement(this, value.keep(sf, 1, vm), vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn ValueVec.new_Collection(a0: Collection, vm: VM, mut th: Th) -> ValueVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ValueVec { r: alloc(C_ValueVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Collection(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -93,24 +95,24 @@ pub fn ValueVec.new_Collection(a0: Collection, vm: VM, mut th: Th) -> ValueVec n
 
 @overflow(wrap)
 pub fn ValueVec.addElement(this: ValueVec, val: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.elementCount_(vm) == this.elementData_(vm).len(0xcb64dc9, vm)? {
         ValueVec.ensureCapacity(this, this.elementCount_(vm) + 1, vm, mut th)?
     }
     this.elementData_(vm).set({ let t1: i32 = this.elementCount_(vm); this.elementCount_set(t1 + 1, vm); t1 }, val.r, C_Value, 0x57eb15c, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ValueVec.addElement1(this: ValueVec, val: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.elementCount_(vm) == this.elementData_(vm).len(0xcb64dc9, vm)? {
         ValueVec.ensureCapacity(this, this.elementCount_(vm) + 1, vm, mut th)?
     }
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.elementCount_(vm) {
-            let cmp: i32 = IValue.compareTo_v(IValue { r: Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, vm).nn(0x6ecafc4)?, Object { r: val.r }, vm, mut th)?
+            th.poll(vm)
+            let cmp: i32 = IValue.compareTo_v(IValue { r: Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, 0, vm).nn(0x6ecafc4)?, Object { r: val.r }, vm, mut th)?
             if cmp == 0 {
                 th.sp = sf; return ()
             }
@@ -128,9 +130,10 @@ pub fn ValueVec.addElement1(this: ValueVec, val: Value, vm: VM, mut th: Th) need
             }
             i = i + 1
         }
+        th.sp = sf
     }
     this.elementData_(vm).set({ let t1: i32 = this.elementCount_(vm); this.elementCount_set(t1 + 1, vm); t1 }, val.r, C_Value, 0x57eb15c, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn ValueVec.capacity(this: ValueVec, vm: VM) -> i32 fails { Ex } {
@@ -142,8 +145,8 @@ pub fn ValueVec.addElement1(this: ValueVec, val: Value, vm: VM, mut th: Th) need
 }
 
 pub fn ValueVec.copyInto(this: ValueVec, anArray: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf, vm), 0, Object { r: anArray.r }, 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf, 0, vm), 0, Object { r: anArray.r }, 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
@@ -155,9 +158,9 @@ pub fn ValueVec.copyInto(this: ValueVec, anArray: Arr, vm: VM, mut th: Th) needs
 // @ requires 0 <= elementCount && elementCount <= elementData.length;
 @overflow(wrap)
 pub fn ValueVec.ensureCapacity(this: ValueVec, minCapacity: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.elementData_(vm).len(0xcb64dc9, vm)? >= TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(cat3(S_Attempted_to_construct_a_set_with_too_m, Str.valueOf_int(TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__f365, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        ValueVec.ensureCapacity_x1(vm, mut th)?
+        return ()
     }
     if this.elementData_(vm).len(0xcb64dc9, vm)? < minCapacity {
         let newCapacity: i32 = Math.min_long_long(2i64 * this.elementData_(vm).len(0xcb64dc9, vm)?.to_i64(), 2147483639i64).to_i32()
@@ -167,11 +170,20 @@ pub fn ValueVec.ensureCapacity(this: ValueVec, minCapacity: i32, vm: VM, mut th:
         if newCapacity > TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?) {
             newCapacity = TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?)
         }
-        let oldData: Arr = this.elementData_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let oldData: Arr = this.elementData_(vm).keep(sf, 0, vm)
         this.elementData_set(Arr.new(newCapacity, C_Value, vm, mut th)?, vm)
-        System.arraycopy(Object { r: oldData.r }, 0, Object { r: this.elementData_(vm).r }.keep(sf + 1, vm), 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: oldData.r }, 0, Object { r: this.elementData_(vm).r }.keep(sf, 1, vm), 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of ensureCapacity that ends with an exception.
+@cold fn ValueVec.ensureCapacity_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(cat3(S_Attempted_to_construct_a_set_with_too_m, Str.valueOf_int(TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__f365, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ValueVec.firstElement(this: ValueVec, vm: VM) -> Value fails { Ex } {
@@ -184,26 +196,28 @@ pub fn ValueVec.ensureCapacity(this: ValueVec, minCapacity: i32, vm: VM, mut th:
 
 @overflow(wrap)
 pub fn ValueVec.indexOf_Value_int(this: ValueVec, elem: Value, index: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let pos: i32 = index
+        let sf = th.enter(1, 1, vm)?
         while pos < this.elementCount_(vm) {
-            if ({ let t1: Object = Object { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(pos, 0x33a3363, vm)? }.r }.keep(sf, vm); Object.equals_v(t1.nn(0xdf70bdc)?, t2, vm, mut th)? }) {
+            th.poll(vm)
+            if ({ let t1: Object = Object { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(pos, 0x33a3363, vm)? }.r }.keep(sf, 0, vm); Object.equals_v(t1.nn(0xdf70bdc)?, t2, vm, mut th)? }) {
                 return leave(pos, sf, mut th)
             }
             pos = pos + 1
         }
+        th.sp = sf
     }
-    return leave(-1, sf, mut th)
+    return -1
 }
 
 @overflow(wrap)
 pub fn ValueVec.insertElementAt(this: ValueVec, obj: Value, index: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.elementCount_(vm) == this.elementData_(vm).len(0xcb64dc9, vm)? {
         ValueVec.ensureCapacity(this, this.elementCount_(vm) + 1, vm, mut th)?
     }
-    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf + 1, vm), index, Object { r: this.elementData_(vm).r }.keep(sf, vm), index + 1, this.elementCount_(vm) - index, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf, 1, vm), index, Object { r: this.elementData_(vm).r }.keep(sf, 0, vm), index + 1, this.elementCount_(vm) - index, System.on(vm, mut th)?, mut th)?
     this.elementData_(vm).set(index, obj.r, C_Value, 0x57eb15c, vm)?
     this.elementCount_set(this.elementCount_(vm) + 1, vm)
     th.sp = sf; return ()
@@ -230,16 +244,17 @@ pub fn ValueVec.insertElementAt(this: ValueVec, obj: Value, index: i32, vm: VM, 
 // @ requires 0 <= elementCount && elementCount <= elementData.length;
 @overflow(wrap)
 pub fn ValueVec.search(this: ValueVec, elem: Value, sorted: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if sorted {
         let cmp: i32 = 0
         let mid: i32 = 0
         let low: i32 = 0
         let high: i32 = this.elementCount_(vm)
         // @ maintaining 0 <= low && high <= elementCount;
+        let sf = th.enter(1, 1, vm)?
         while low < high {
+            th.poll(vm)
             mid = low + ((high - low) >> 1)
-            cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(mid, 0x33a3363, vm)? }.r }.keep(sf, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
+            cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(mid, 0x33a3363, vm)? }.r }.keep(sf, 0, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
             if cmp == 0 {
                 return leave(true, sf, mut th)
             }
@@ -249,32 +264,37 @@ pub fn ValueVec.search(this: ValueVec, elem: Value, sorted: bool, vm: VM, mut th
                 low = mid + 1
             }
         }
+        th.sp = sf
     } else {
         // @ maintaining 0 <= i;
         {
             let i: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while i < this.elementCount_(vm) {
-                if (Object.equals_v(Object { r: Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, vm).nn(0x75e490e)?, Object { r: elem.r }, vm, mut th)?) {
+                th.poll(vm)
+                if (Object.equals_v(Object { r: Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, 0, vm).nn(0x75e490e)?, Object { r: elem.r }, vm, mut th)?) {
                     return leave(true, sf, mut th)
                 }
                 i = i + 1
             }
+            th.sp = sf
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 // @ requires 0 <= elementCount && elementCount <= elementData.length;
 @overflow(wrap)
 pub fn ValueVec.sort(this: ValueVec, noDup: bool, vm: VM, mut th: Th) -> ValueVec needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let newCount: i32 = if this.elementCount_(vm) == 0 { 0i32 } else { 1 }
     // @ maintaining 1 <= i;
     // @ maintaining 0 < elementCount ==> 1 <= newCount && newCount <= i;
     {
         let i: i32 = 1
+        let sf = th.enter(2, 2, vm)?
         while i < this.elementCount_(vm) {
-            let elem: Value = Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.keep(sf, vm)
+            th.poll(vm)
+            let elem: Value = Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.keep(sf, 0, vm)
             let cmp: i32 = 0
             let idx: i32 = 0
             let low: i32 = 0
@@ -282,8 +302,9 @@ pub fn ValueVec.sort(this: ValueVec, noDup: bool, vm: VM, mut th: Th) -> ValueVe
             // @ maintaining 0 <= low && high <= newCount;
             // @ maintaining 0 <= idx && idx < newCount;
             while low < high {
+                th.poll(vm)
                 idx = low + ((high - low) >> 1)
-                cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(idx, 0x33a3363, vm)? }.r }.keep(sf + 1, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
+                cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(idx, 0x33a3363, vm)? }.r }.keep(sf, 1, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
                 if cmp == 0 {
                     break
                 }
@@ -308,35 +329,41 @@ pub fn ValueVec.sort(this: ValueVec, noDup: bool, vm: VM, mut th: Th) -> ValueVe
             }
             i = i + 1
         }
+        th.sp = sf
     }
     this.elementCount_set(newCount, vm)
-    return leave(this, sf, mut th)
+    return this
 }
 
 @overflow(wrap)
 pub fn ValueVec.toString(this: ValueVec, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__04a7, vm, mut th)?
     if ValueVec.size(this, vm) > 0 {
-        sb = ({ let t1: StringBuffer = sb; let t2: Str = Value.toString(Value { r: this.elementData_(vm).at(0, 0x33a3363, vm)? }.keep(sf + 1, vm).nn(0x4f7c54c)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }).keep(sf, vm)
+        th.more(sf, 1, 3, vm)
+        sb = ({ let t1: StringBuffer = sb; let t2: Str = Value.toString(Value { r: this.elementData_(vm).at(0, 0x33a3363, vm)? }.keep(sf, 1, vm).nn(0x4f7c54c)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }).keep(sf, 0, vm)
+        th.sp = sf + 1
     }
     {
         let pos: i32 = 1
+        th.more(sf, 1, 3, vm)
         while pos < ValueVec.size(this, vm) {
-            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?.keep(sf, vm)
-            sb = ({ let t3: StringBuffer = sb; let t4: Str = Value.toString(Value { r: this.elementData_(vm).at(pos, 0x33a3363, vm)? }.keep(sf + 1, vm).nn(0x44bc503)?, vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }).keep(sf, vm)
+            th.poll(vm)
+            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?.keep(sf, 0, vm)
+            sb = ({ let t3: StringBuffer = sb; let t4: Str = Value.toString(Value { r: this.elementData_(vm).at(pos, 0x33a3363, vm)? }.keep(sf, 1, vm).nn(0x44bc503)?, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }).keep(sf, 0, vm)
             pos = pos + 1
         }
+        th.sp = sf + 1
     }
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__4116, vm, mut th)?
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn ValueVec.toArray(this: ValueVec, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let copy_: Arr = Arr.new(this.elementCount_(vm), C_Value, vm, mut th)?.keep(sf, vm)
-    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf + 1, vm), 0, Object { r: copy_.r }, 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let copy_: Arr = Arr.new(this.elementCount_(vm), C_Value, vm, mut th)?.keep(sf, 0, vm)
+    System.arraycopy(Object { r: this.elementData_(vm).r }.keep(sf, 1, vm), 0, Object { r: copy_.r }, 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
     return leave(copy_, sf, mut th)
 }
 

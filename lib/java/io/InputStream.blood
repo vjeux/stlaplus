@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct InputStream { pub r: u32 }
 pub const InputStream.null: InputStream = InputStream { r: 0 }
 @inline(always) pub fn InputStream.nn(this: InputStream, site: u64) -> InputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn InputStream.keep(this: InputStream, at: u32, vm: VM) -> InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn InputStream.keep(this: InputStream, sf: u32, k: u64, vm: VM) -> InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn InputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_InputStream && k <= 240) || (k >= CLASS_COUNT && vm.isUser(k, C_InputStream)) }
 @inline(always) pub fn InputStream.cast(o: u32, vm: VM) -> InputStream fails { Ex } { if o != 0 && !InputStream.is(o, vm) { fail badCast(o, C_InputStream, vm) }; InputStream { r: o } }
 
@@ -15,8 +15,8 @@ pub const InputStream.null: InputStream = InputStream { r: 0 }
 }
 
 pub fn InputStream.nullInputStream(vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(InputStream { r: ByteArrayInputStream.new_bytes(ByteArr.new(0, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(InputStream { r: ByteArrayInputStream.new_bytes(ByteArr.new(0, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 // abstract read()I
@@ -39,6 +39,7 @@ pub fn InputStream.read_bytes_int_int(this: InputStream, b: ByteArr, off: i32, n
     b.set(off, c.to_i8(), 0x8bc0a2e, vm)?
     let i: i32 = 1
     while i < n {
+        th.poll(vm)
         c = InputStream.read_v(this, vm, mut th)?
         if c < 0 {
             break
@@ -51,11 +52,18 @@ pub fn InputStream.read_bytes_int_int(this: InputStream, b: ByteArr, off: i32, n
 
 @overflow(wrap)
 pub fn InputStream.check(off: i32, n: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if ((off < 0) || (n < 0)) || (n > (len - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat8(S_Range, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__65c6, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(len, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        InputStream.check_x1(off, n, len, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of check that ends with an exception.
+@cold fn InputStream.check_x1(off: i32, n: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat8(S_Range, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__c683, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__65c6, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(len, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn InputStream.readAllBytes(this: InputStream, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
@@ -64,15 +72,17 @@ pub fn InputStream.check(off: i32, n: i32, len: i32, vm: VM, mut th: Th) needs {
 
 @overflow(wrap)
 pub fn InputStream.readNBytes_int(this: InputStream, max: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if max < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_len_0, vm, mut th)? }).r)
+        InputStream.readNBytes_int_x1(vm, mut th)?
+        return ByteArr.null
     }
-    let b: ByteArr = ByteArr.new(Math.min_int_int(max, 8192), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(Math.min_int_int(max, 8192), vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = 0
     while n < max {
+        th.poll(vm)
         if n == b.len(0x4cceb80, vm)? {
-            b = Arrays.copyOf_bytes_int(b, Math.min_int_int(max, n * 2), vm, mut th)?.keep(sf, vm)
+            b = Arrays.copyOf_bytes_int(b, Math.min_int_int(max, n * 2), vm, mut th)?.keep(sf, 0, vm)
         }
         let k: i32 = InputStream.read_bytes_int_int_v(this, b, n, b.len(0x4cceb80, vm)? - n, vm, mut th)?
         if k < 0 {
@@ -83,11 +93,19 @@ pub fn InputStream.readNBytes_int(this: InputStream, max: i32, vm: VM, mut th: T
     return leave(if n == b.len(0x4cceb80, vm)? { b } else { Arrays.copyOf_bytes_int(b, n, vm, mut th)? }, sf, mut th)
 }
 
+// A part of readNBytes_int that ends with an exception.
+@cold fn InputStream.readNBytes_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_len_0, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn InputStream.readNBytes_bytes_int_int(this: InputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     InputStream.check(off, n, b.len(0x4cceb80, vm)?, vm, mut th)?
     let r: i32 = 0
     while r < n {
+        th.poll(vm)
         let k: i32 = InputStream.read_bytes_int_int_v(this, b, off + r, n - r, vm, mut th)?
         if k < 0 {
             break
@@ -99,10 +117,11 @@ pub fn InputStream.readNBytes_bytes_int_int(this: InputStream, b: ByteArr, off: 
 
 @overflow(wrap)
 pub fn InputStream.skip(this: InputStream, n: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(Math.min_long_long(2048i64, Math.max_long_long(n, 0i64)).to_i32(), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(Math.min_long_long(2048i64, Math.max_long_long(n, 0i64)).to_i32(), vm, mut th)?.keep(sf, 0, vm)
     let left: i64 = n
     while left > 0i64 {
+        th.poll(vm)
         let k: i32 = InputStream.read_bytes_int_int_v(this, b, 0, Math.min_long_long(b.len(0x4cceb80, vm)?.to_i64(), left).to_i32(), vm, mut th)?
         if k < 0 {
             break
@@ -124,7 +143,7 @@ pub fn InputStream.skip(this: InputStream, n: i64, vm: VM, mut th: Th) -> i64 ne
     return ()
 }
 
-@inline(always) pub fn InputStream.reset(this: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn InputStream.reset(this: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_mark_reset_not_supported, vm, mut th)? }).r)
 }
 
@@ -134,13 +153,14 @@ pub fn InputStream.skip(this: InputStream, n: i64, vm: VM, mut th: Th) -> i64 ne
 
 @overflow(wrap)
 pub fn InputStream.transferTo(this: InputStream, out: OutputStream, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object_Str(Object { r: out.r }, S_out, vm, mut th)?
-    let b: ByteArr = ByteArr.new(8192, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(8192, vm, mut th)?.keep(sf, 0, vm)
     let t: i64 = 0i64
     {
         let n: i32 = 0
         while (({ n = InputStream.read_bytes_int_int_v(this, b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?; n }) >= 0) {
+            th.poll(vm)
             OutputStream.write_bytes_int_int_v(out.nn(0xa8c9220)?, b, 0, n, vm, mut th)?
             t = t + n.to_i64()
         }

@@ -13,7 +13,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StateQueue { pub r: u32 }
 pub const StateQueue.null: StateQueue = StateQueue { r: 0 }
 @inline(always) pub fn StateQueue.nn(this: StateQueue, site: u64) -> StateQueue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StateQueue.keep(this: StateQueue, at: u32, vm: VM) -> StateQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StateQueue.keep(this: StateQueue, sf: u32, k: u64, vm: VM) -> StateQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StateQueue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_StateQueue && k <= 3063) || (k >= CLASS_COUNT && vm.isUser(k, C_StateQueue)) }
 @inline(always) pub fn StateQueue.cast(o: u32, vm: VM) -> StateQueue fails { Ex } { if o != 0 && !StateQueue.is(o, vm) { fail badCast(o, C_StateQueue, vm) }; StateQueue { r: o } }
 @inline(always) @overflow(wrap) pub fn StateQueue.len_(this: StateQueue, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -75,9 +75,9 @@ pub fn StateQueue.dequeue(this: StateQueue, vm: VM, mut th: Th) -> TLCState need
 // @see tlc2.tool.queue.IStateQueue#sEnqueue(tlc2.tool.TLCState)
 @overflow(wrap)
 pub fn StateQueue.sEnqueue_TLCState(this: StateQueue, state: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // trace(Action.SEnqueueBegin);
         StateQueue.enqueueInner_v(this, state, vm, mut th)?
@@ -88,14 +88,14 @@ pub fn StateQueue.sEnqueue_TLCState(this: StateQueue, state: TLCState, vm: VM, m
         }
         // trace(Action.SEnqueueEnd);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Enqueues a list of states. Wake up any waiting thread.
@@ -103,17 +103,20 @@ pub fn StateQueue.sEnqueue_TLCState(this: StateQueue, state: TLCState, vm: VM, m
 // @see tlc2.tool.queue.IStateQueue#sEnqueue(tlc2.tool.TLCState[])
 @overflow(wrap)
 pub fn StateQueue.sEnqueue_TLCStates(this: StateQueue, states: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // trace(Action.SEnqueueBegin);
         {
             let i: i32 = 0
+            let sf = th.open(1, 1, vm)?
             while i < states.len(0x3c66300, vm)? {
-                StateQueue.enqueueInner_v(this, TLCState { r: states.at(i, 0x1f6327a, vm)? }.keep(sf, vm), vm, mut th)?
+                th.poll(vm)
+                StateQueue.enqueueInner_v(this, TLCState { r: states.at(i, 0x1f6327a, vm)? }.keep(sf, 0, vm), vm, mut th)?
                 i = i + 1
             }
+            th.sp = sf
         }
         this.len_set(this.len_(vm) + states.len(0x3c66300, vm)?.to_i64(), vm)
         if (this.numWaiting_(vm) > 0) && !this.stop_(vm) {
@@ -122,34 +125,37 @@ pub fn StateQueue.sEnqueue_TLCStates(this: StateQueue, states: Arr, vm: VM, mut 
         }
         // trace(Action.SEnqueueEnd);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn StateQueue.sEnqueue_StateVec(this: StateQueue, stateVec: StateVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // trace(Action.SEnqueueBegin);
         let cnt: i32 = 0
         {
             let j: i32 = 0
+            let sf = th.open(1, 1, vm)?
             while j < StateVec.size(stateVec.nn(0x6e26f10)?, vm) {
+                th.poll(vm)
                 let state: TLCState = StateVec.elementAt(stateVec.nn(0xaec7a7c)?, j, vm)?
                 if state.r != 0 {
-                    StateQueue.enqueueInner_v(this, state.keep(sf, vm), vm, mut th)?
+                    StateQueue.enqueueInner_v(this, state.keep(sf, 0, vm), vm, mut th)?
                     cnt = cnt + 1
                 }
                 j = j + 1
             }
+            th.sp = sf
         }
         this.len_set(this.len_(vm) + cnt.to_i64(), vm)
         if (this.numWaiting_(vm) > 0) && !this.stop_(vm) {
@@ -158,27 +164,28 @@ pub fn StateQueue.sEnqueue_StateVec(this: StateQueue, stateVec: StateVec, vm: VM
         }
         // trace(Action.SEnqueueEnd);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn StateQueue.sPeek(this: StateQueue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // trace(Action.SPeekBegin);
         if StateQueue.isAvail(this, vm, mut th)? {
             let state: TLCState = StateQueue.peekInner_v(this, vm, mut th)?
             // trace(Action.SPeekEnd);
-            let rr3: TLCState = state.keep(sf, vm)
+            let sf = th.open(1, 1, vm)?
+            let rr3: TLCState = state.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
@@ -187,11 +194,11 @@ pub fn StateQueue.sPeek(this: StateQueue, vm: VM, mut th: Th) -> TLCState needs 
         let rr4: TLCState = TLCState.null
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr4, sf, mut th)
+        return rr4
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -204,21 +211,23 @@ pub fn StateQueue.sPeek(this: StateQueue, vm: VM, mut th: Th) -> TLCState needs 
 // @see tlc2.tool.queue.IStateQueue#sDequeue()
 @overflow(wrap)
 pub fn StateQueue.sDequeue(this: StateQueue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // trace(Action.SDequeueBegin);
         if StateQueue.isAvail(this, vm, mut th)? {
-            let state: TLCState = StateQueue.dequeueInner_v(this, vm, mut th)?.keep(sf, vm)
+            let state: TLCState = StateQueue.dequeueInner_v(this, vm, mut th)?
             // LL modified error message on 7 April 2012
             if !vm.noAssert && !(state.r != 0) && vm.asserts(C_StateQueue) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Null_state_found_on_queue.r }, vm, mut th)? }).r)
+                StateQueue.sDequeue_x1(vm, mut th)?
+                return TLCState.null
             }
             this.len_set(this.len_(vm) - 1i64, vm)
             // trace(Action.SDequeueEnd);
-            let rr3: TLCState = state
+            let sf = th.open(1, 1, vm)?
+            let rr3: TLCState = state.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
@@ -227,11 +236,11 @@ pub fn StateQueue.sDequeue(this: StateQueue, vm: VM, mut th: Th) -> TLCState nee
         let rr4: TLCState = TLCState.null
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr4, sf, mut th)
+        return rr4
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -239,18 +248,26 @@ pub fn StateQueue.sDequeue(this: StateQueue, vm: VM, mut th: Th) -> TLCState nee
     return TLCState.null
 }
 
+// A part of sDequeue that ends with an exception.
+@cold fn StateQueue.sDequeue_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Null_state_found_on_queue.r }, vm, mut th)? }).r)
+}
+
 // (non-Javadoc)
 // @see tlc2.tool.queue.IStateQueue#sDequeue(int)
 @overflow(wrap)
 pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let cnt: i32 = cnt
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if !vm.noAssert && !(cnt > 0) && vm.asserts(C_StateQueue) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Nonpositive_number_of_states_requested.r }, vm, mut th)? }).r)
+            StateQueue.sDequeue_int_x1(vm, mut th)?
+            return Arr.null
         }
         // trace(Action.SDequeueBegin);
         if StateQueue.isAvail(this, vm, mut th)? {
@@ -258,11 +275,13 @@ pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -
                 // in this case, casting len to int is safe
                 cnt = this.len_(vm).to_i32()
             }
-            let states: Arr = Arr.new(cnt, C_TLCState, vm, mut th)?.keep(sf, vm)
+            let sf = th.open(2, 2, vm)?
+            let states: Arr = Arr.new(cnt, C_TLCState, vm, mut th)?.keep(sf, 0, vm)
             let idx: i32 = 0
             {
                 idx = 0
                 while (idx < cnt) && (this.len_(vm) > 0i64) {
+                    th.poll(vm)
                     states.set(idx, StateQueue.dequeueInner_v(this, vm, mut th)?.r, C_TLCState, 0x24823b3, vm)?
                     this.len_set(this.len_(vm) - 1i64, vm)
                     idx = idx + 1
@@ -270,7 +289,7 @@ pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -
             }
             if idx == cnt {
                 // trace(Action.SDequeueEnd);
-                let rr3: Arr = states
+                let rr3: Arr = states.keep(sf, 1, vm)
                 ff2 = true
                 mm1.exit(vm, mut th)
                 return leave(rr3, sf, mut th)
@@ -286,7 +305,7 @@ pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -
                 }
             }
             // trace(Action.SDequeueEnd);
-            let rr4: Arr = res.keep(sf + 1, vm)
+            let rr4: Arr = res.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr4, sf, mut th)
@@ -295,16 +314,23 @@ pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -
         let rr5: Arr = Arr.null
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr5, sf, mut th)
+        return rr5
     } catch { ee6 => {
         if ff2 { fail ee6 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
         fail ee6
     } }
     return Arr.null
+}
+
+// A part of sDequeue_int that ends with an exception.
+@cold fn StateQueue.sDequeue_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Nonpositive_number_of_states_requested.r }, vm, mut th)? }).r)
 }
 
 /// Checks if states are available. If no states are available, the callee
@@ -315,14 +341,15 @@ pub fn StateQueue.sDequeue_int(this: StateQueue, cnt: i32, vm: VM, mut th: Th) -
 /// @return true if states are available in the queue.
 @overflow(wrap)
 pub fn StateQueue.isAvail(this: StateQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // isAvail is only called from within sDequeue() and sDequeue(..) and
     // thus is always synchronized on this.
     if this.finish_(vm) {
         // trace(Action.AvailFinished);
-        return leave(false, sf, mut th)
+        return false
     }
+    let sf = th.enter(2, 2, vm)?
     while StateQueue.isEmpty_v(this, vm, mut th)? || this.stop_(vm) {
+        th.poll(vm)
         this.numWaiting_set(this.numWaiting_(vm) + 1, vm)
         // the last worker accessing notices that all other workers are
         // waiting. This indicates that all work is done.
@@ -359,10 +386,10 @@ pub fn StateQueue.isAvail(this: StateQueue, vm: VM, mut th: Th) -> bool needs { 
         } catch { ee4 => {
             th.sp = sf + 2
             vm.drop(sf, sf + 2)
-            let xx5: Throwable = caught(ee4, sf, vm, mut th)
-            if Exception.is(xx5.r, vm) {
-                let e: Exception = Exception { r: xx5.r }
-                MP.printError_int_Str_Throwable(EC.GENERAL, S_making_a_worker_wait_for_a_state_from_t, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+            let xx4: Throwable = caught(ee4, sf, vm, mut th)
+            if Exception.is(xx4.r, vm) {
+                let e: Exception = Exception { r: xx4.r }
+                MP.printError_int_Str_Throwable(EC.GENERAL, S_making_a_worker_wait_for_a_state_from_t, Throwable { r: e.r }.keep(sf, 1, vm), MP.on(vm, mut th)?, mut th)?
                 // LL changed call 7 April 2012
                 System.exit_(1, System.on(vm, mut th)?, mut th)?
             } else { fail ee4 }
@@ -380,9 +407,9 @@ pub fn StateQueue.isAvail(this: StateQueue, vm: VM, mut th: Th) -> bool needs { 
 // (non-Javadoc)
 // @see tlc2.tool.queue.IStateQueue#finishAll()
 pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // trace(Action.FinishAllBegin);
         this.finish_set(true, vm)
@@ -401,6 +428,7 @@ pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } f
         // this.mu in suspend all. We merely have to follow proper thread access.
         let mm3: Object = this.mu_(vm).nn(0xd9e7524)?
         mm3.enter(vm, mut th)?
+        let base2: u32 = th.sp
         try {
             {
                 // Technically notify() would do.
@@ -408,8 +436,8 @@ pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } f
                 // trace(Action.FinishAllNotifyMu);
             }
         } catch { ee5 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
+            th.sp = base2
+            let sf = th.begin(1, vm)
             vm.st(sf, ee5.ref())
             mm3.exit(vm, mut th)
             fail ee5
@@ -417,24 +445,24 @@ pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } f
         mm3.exit(vm, mut th)
         // trace(Action.FinishAllEnd);
     } catch { ee6 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
         fail ee6
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.queue.IStateQueue#suspendAll()
 pub fn StateQueue.suspendAll(this: StateQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let needWait: bool = false
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
             // trace(Action.SuspendBegin);
@@ -442,7 +470,7 @@ pub fn StateQueue.suspendAll(this: StateQueue, vm: VM, mut th: Th) -> bool needs
                 // trace(Action.SuspendFinished);
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(false, sf, mut th)
+                return false
             }
             this.stop_set(true, vm)
             needWait = StateQueue.needsWaiting(this, vm, mut th)?
@@ -450,15 +478,17 @@ pub fn StateQueue.suspendAll(this: StateQueue, vm: VM, mut th: Th) -> bool needs
         }
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
     // Wait for all worker threads to stop.
+    let sf = th.open(2, 2, vm)?
     while needWait {
+        th.poll(vm)
         let mm4: Object = this.mu_(vm).nn(0xd9e7524)?
         mm4.enter(vm, mut th)?
         let ff5: bool = false
@@ -531,47 +561,47 @@ pub fn StateQueue.suspendAll(this: StateQueue, vm: VM, mut th: Th) -> bool needs
                     if ff5 { fail ee6 }
                     th.sp = sf + 2
                     vm.drop(sf, sf + 2)
-                    let xx7: Throwable = caught(ee6, sf, vm, mut th)
-                    if Exception.is(xx7.r, vm) {
-                        let e: Exception = Exception { r: xx7.r }
-                        MP.printError_int_Str_Throwable(EC.GENERAL, S_waiting_for_a_worker_to_wake_up, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+                    let xx6: Throwable = caught(ee6, sf, vm, mut th)
+                    if Exception.is(xx6.r, vm) {
+                        let e: Exception = Exception { r: xx6.r }
+                        MP.printError_int_Str_Throwable(EC.GENERAL, S_waiting_for_a_worker_to_wake_up, Throwable { r: e.r }.keep(sf, 1, vm), MP.on(vm, mut th)?, mut th)?
                         // LL changed call 7 April 2012
                         System.exit_(1, System.on(vm, mut th)?, mut th)?
                     } else { fail ee6 }
                 } }
             }
-        } catch { ee8 => {
-            if ff5 { fail ee8 }
+        } catch { ee7 => {
+            if ff5 { fail ee7 }
             th.sp = sf + 2
             vm.drop(sf, sf + 2)
-            vm.st(sf, ee8.ref())
+            vm.st(sf, ee7.ref())
             mm4.exit(vm, mut th)
-            fail ee8
+            fail ee7
         } }
         mm4.exit(vm, mut th)
-        let mm9: Object = Object { r: this.r }
-        mm9.enter(vm, mut th)?
-        let ff10: bool = false
+        let mm8: Object = Object { r: this.r }
+        mm8.enter(vm, mut th)?
+        let ff9: bool = false
         try {
             {
                 if this.finish_(vm) {
                     // trace(Action.SuspendFinishedOnRecheck);
-                    ff10 = true
-                    mm9.exit(vm, mut th)
+                    ff9 = true
+                    mm8.exit(vm, mut th)
                     return leave(false, sf, mut th)
                 }
                 needWait = StateQueue.needsWaiting(this, vm, mut th)?
                 // trace(Action.SuspendRecheck);
             }
-        } catch { ee11 => {
-            if ff10 { fail ee11 }
+        } catch { ee10 => {
+            if ff9 { fail ee10 }
             th.sp = sf + 2
             vm.drop(sf, sf + 2)
-            vm.st(sf, ee11.ref())
-            mm9.exit(vm, mut th)
-            fail ee11
+            vm.st(sf, ee10.ref())
+            mm8.exit(vm, mut th)
+            fail ee10
         } }
-        mm9.exit(vm, mut th)
+        mm8.exit(vm, mut th)
     }
     // trace(Action.SuspendEnd);
     return leave(true, sf, mut th)
@@ -593,42 +623,42 @@ pub fn StateQueue.suspendAll(this: StateQueue, vm: VM, mut th: Th) -> bool needs
 // (non-Javadoc)
 // @see tlc2.tool.queue.IStateQueue#resumeAll()
 pub fn StateQueue.resumeAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.stop_set(false, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
         // trace(Action.Resume);
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.queue.IStateQueue#resumeAllStuck()
 pub fn StateQueue.resumeAllStuck(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // needsWaiting() read might have been incorrect if a TLCWorkerRMI dies
     // unexpectedly, thus this recovers a potentially stuck checkpointing
     // run.
     if this.stop_(vm) {
         let mm1: Object = this.mu_(vm).nn(0xd9e7524)?
         mm1.enter(vm, mut th)?
+        let base1: u32 = th.sp
         try {
             {
                 Object.notifyAll(this.mu_(vm).nn(0x0669bf9)?, vm, mut th)?
                 // trace(Action.ResumeStuckMu);
             }
         } catch { ee3 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
+            th.sp = base1
+            let sf = th.begin(1, vm)
             vm.st(sf, ee3.ref())
             mm1.exit(vm, mut th)
             fail ee3
@@ -639,21 +669,22 @@ pub fn StateQueue.resumeAllStuck(this: StateQueue, vm: VM, mut th: Th) needs { O
     if (!this.stop_(vm) && !StateQueue.isEmpty_v(this, vm, mut th)?) && (this.numWaiting_(vm) > 0) {
         let mm4: Object = Object { r: this.r }
         mm4.enter(vm, mut th)?
+        let base2: u32 = th.sp
         try {
             {
                 Object.notifyAll(Object { r: this.r }, vm, mut th)?
                 // trace(Action.ResumeStuckQueue);
             }
         } catch { ee6 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
+            th.sp = base2
+            let sf = th.begin(1, vm)
             vm.st(sf, ee6.ref())
             mm4.exit(vm, mut th)
             fail ee6
         } }
         mm4.exit(vm, mut th)
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // This method returns the size of the state queue.

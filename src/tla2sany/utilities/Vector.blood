@@ -15,7 +15,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Vector_utilities { pub r: u32 }
 pub const Vector_utilities.null: Vector_utilities = Vector_utilities { r: 0 }
 @inline(always) pub fn Vector_utilities.nn(this: Vector_utilities, site: u64) -> Vector_utilities fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Vector_utilities.keep(this: Vector_utilities, at: u32, vm: VM) -> Vector_utilities { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Vector_utilities.keep(this: Vector_utilities, sf: u32, k: u64, vm: VM) -> Vector_utilities { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Vector_utilities.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Vector_utilities || (k >= CLASS_COUNT && vm.isUser(k, C_Vector_utilities)) }
 @inline(always) pub fn Vector_utilities.cast(o: u32, vm: VM) -> Vector_utilities fails { Ex } { if o != 0 && !Vector_utilities.is(o, vm) { fail badCast(o, C_Vector_utilities, vm) }; Vector_utilities { r: o } }
 @inline(always) @overflow(wrap) pub fn Vector_utilities.defaultSize_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2315].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -26,8 +26,8 @@ pub const Vector_utilities.null: Vector_utilities = Vector_utilities { r: 0 }
     return ()
 }
 pub fn Vector_utilities.new(vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Vector_utilities { r: alloc(C_Vector_utilities, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Vector_utilities { r: alloc(C_Vector_utilities, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -38,8 +38,8 @@ pub fn Vector_utilities.new(vm: VM, mut th: Th) -> Vector_utilities needs { Os }
     return ()
 }
 pub fn Vector_utilities.new_int(a0: i32, vm: VM, mut th: Th) -> Vector_utilities needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Vector_utilities { r: alloc(C_Vector_utilities, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Vector_utilities { r: alloc(C_Vector_utilities, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -77,10 +77,18 @@ pub fn Vector_utilities.new_int(a0: i32, vm: VM, mut th: Th) -> Vector_utilities
 pub fn Vector_utilities.insertElementAt(this: Vector_utilities, obj: Object, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     // The legacy implementation forbids inserting at the end (i == size()).
     if ((i < 0) || (i >= ArrayList.size_v(ArrayList { r: this.r }, vm, mut th)?)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new(vm, mut th)? }).r)
+        Vector_utilities.insertElementAt_x1(vm, mut th)?
+        return ()
     }
     ArrayList.add_int_Object(ArrayList { r: this.r }, i, obj, vm, mut th)?
     return ()
+}
+
+// A part of insertElementAt that ends with an exception.
+@cold fn Vector_utilities.insertElementAt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Vector_utilities.setElementAt(this: Vector_utilities, obj: Object, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -90,10 +98,11 @@ pub fn Vector_utilities.insertElementAt(this: Vector_utilities, obj: Object, i: 
 }
 
 pub fn Vector_utilities.contains(this: Vector_utilities, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
-        let i_: Iterator = ArrayList.iterator_v(ArrayList { r: this.r }, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let i_: Iterator = ArrayList.iterator_v(ArrayList { r: this.r }, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let value: Object = Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?
             {
                 if value.r == obj.r {
@@ -101,15 +110,16 @@ pub fn Vector_utilities.contains(this: Vector_utilities, obj: Object, vm: VM, mu
                 }
             }
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 pub fn Vector_utilities.elements(this: Vector_utilities, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // Return a snapshot to preserve the legacy behavior where enumeration
     // reflects the elements present at creation time.
-    return leave(Enumeration { r: VectorEnumeration.new(ArrayList.iterator_v(ArrayList.new_Collection(Collection { r: this.r }, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Enumeration { r: VectorEnumeration.new(ArrayList.iterator_v(ArrayList.new_Collection(Collection { r: this.r }, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 @inline(always) pub fn Vector_utilities.append(this: Vector_utilities, v: Vector_utilities, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -122,43 +132,58 @@ pub fn Vector_utilities.elements(this: Vector_utilities, vm: VM, mut th: Th) -> 
 // THIS Vector, however, will not be removed.
 @overflow(wrap)
 pub fn Vector_utilities.appendNoRepeats(this: Vector_utilities, v: Vector_utilities, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(2, 2, vm)?
         while (i < ArrayList.size_v(ArrayList { r: v.r }.nn(0x6e0a802)?, vm, mut th)?) {
-            if !Vector_utilities.contains(this, Vector_utilities.elementAt(v.nn(0x88d27d8)?, i, vm, mut th)?.keep(sf, vm), vm, mut th)? {
-                Vector_utilities.addElement(this, Vector_utilities.elementAt(v.nn(0x88d27d8)?, i, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+            th.poll(vm)
+            if !Vector_utilities.contains(this, Vector_utilities.elementAt(v.nn(0x88d27d8)?, i, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? {
+                Vector_utilities.addElement(this, Vector_utilities.elementAt(v.nn(0x88d27d8)?, i, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Vector_utilities.toString(this: Vector_utilities, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let ret: Str = Str.null
-    ret = S__403f.keep(sf, vm)
+    ret = S__403f
+    let sf = th.open(1, 4, vm)?
     if (ArrayList.size_v(ArrayList { r: this.r }, vm, mut th)? > 0) {
-        ret = cat2(ret, Object.toString_v(Vector_utilities.elementAt(this, 0, vm, mut th)?.keep(sf + 1, vm).nn(0x628e393)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+        th.more(sf, 1, 3, vm)
+        ret = cat2(ret, Object.toString_v(Vector_utilities.elementAt(this, 0, vm, mut th)?.keep(sf, 1, vm).nn(0x628e393)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
+        th.sp = sf + 1
     }
     {
         let i: i32 = 1
+        th.more(sf, 1, 4, vm)
         while (i < ArrayList.size_v(ArrayList { r: this.r }, vm, mut th)?) {
-            ret = cat2(ret, cat2(S__c683, Object.toString_v(Vector_utilities.elementAt(this, i, vm, mut th)?.keep(sf + 1, vm).nn(0x628e393)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            th.poll(vm)
+            ret = cat2(ret, cat2(S__c683, Object.toString_v(Vector_utilities.elementAt(this, i, vm, mut th)?.keep(sf, 1, vm).nn(0x628e393)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(cat2(ret, S__911e, vm, mut th)?, sf, mut th)
 }
 
 // end toString()
-@inline(always) pub fn Vector_utilities.checkBounds(this: Vector_utilities, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Vector_utilities.checkBounds(this: Vector_utilities, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if ((i < 0) || (i >= ArrayList.size_v(ArrayList { r: this.r }, vm, mut th)?)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new(vm, mut th)? }).r)
+        Vector_utilities.checkBounds_x1(vm, mut th)?
+        return ()
     }
     return ()
+}
+
+// A part of checkBounds that ends with an exception.
+@cold fn Vector_utilities.checkBounds_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 // Static initializers

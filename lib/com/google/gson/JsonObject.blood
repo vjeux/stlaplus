@@ -33,7 +33,7 @@ namespace stla
 @derive(Copy, Eq) pub struct JsonObject { pub r: u32 }
 pub const JsonObject.null: JsonObject = JsonObject { r: 0 }
 @inline(always) pub fn JsonObject.nn(this: JsonObject, site: u64) -> JsonObject fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JsonObject.keep(this: JsonObject, at: u32, vm: VM) -> JsonObject { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JsonObject.keep(this: JsonObject, sf: u32, k: u64, vm: VM) -> JsonObject { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JsonObject.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonObject }
 @inline(always) pub fn JsonObject.cast(o: u32, vm: VM) -> JsonObject fails { Ex } { if o != 0 && !JsonObject.is(o, vm) { fail badCast(o, C_JsonObject, vm) }; JsonObject { r: o } }
 @inline(always) pub fn JsonObject.members_(this: JsonObject, vm: VM) -> LinkedTreeMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LinkedTreeMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -46,8 +46,8 @@ pub const JsonObject.null: JsonObject = JsonObject { r: 0 }
     return ()
 }
 pub fn JsonObject.new(vm: VM, mut th: Th) -> JsonObject needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = JsonObject { r: alloc(C_JsonObject, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = JsonObject { r: alloc(C_JsonObject, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -58,16 +58,19 @@ pub fn JsonObject.new(vm: VM, mut th: Th) -> JsonObject needs { Os } fails { Ex 
 ///
 /// @since 2.8.2
 pub fn JsonObject.deepCopy(this: JsonObject, vm: VM, mut th: Th) -> JsonObject needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let result: JsonObject = JsonObject.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 6, vm)?
+    let result: JsonObject = JsonObject.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: LinkedTreeMap.entrySet(this.members_(vm).nn(0x8fd900d)?, vm, mut th)?.r }.keep(sf + 1, vm).nn(0x77a02a0)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 6, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: LinkedTreeMap.entrySet(this.members_(vm).nn(0x8fd900d)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x77a02a0)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let entry: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let entry: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             {
-                { let t1: JsonObject = result; let t2: Str = Str.cast(Map_Entry.getKey_v(entry.nn(0x8599bcb)?, vm, mut th)?.r, vm)?.keep(sf + 5, vm); let t3: JsonElement = JsonElement.deepCopy_v(JsonElement.cast(Map_Entry.getValue_v(entry.nn(0x6a16e54)?, vm, mut th)?.r, vm)?.keep(sf + 3, vm).nn(0xa830a9f)?, vm, mut th)?.keep(sf + 4, vm); JsonObject.add(t1.nn(0x0d3f14d)?, t2, t3, vm, mut th)? }
+                { let t1: JsonObject = result; let t2: Str = Str.cast(Map_Entry.getKey_v(entry.nn(0x8599bcb)?, vm, mut th)?.r, vm)?.keep(sf, 5, vm); let t3: JsonElement = JsonElement.deepCopy_v(JsonElement.cast(Map_Entry.getValue_v(entry.nn(0x6a16e54)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm).nn(0xa830a9f)?, vm, mut th)?.keep(sf, 4, vm); JsonObject.add(t1.nn(0x0d3f14d)?, t2, t3, vm, mut th)? }
             }
         }
+        th.sp = sf + 1
     }
     return leave(result, sf, mut th)
 }
@@ -79,9 +82,8 @@ pub fn JsonObject.deepCopy(this: JsonObject, vm: VM, mut th: Th) -> JsonObject n
 /// @param property name of the member.
 /// @param value the member object.
 pub fn JsonObject.add(this: JsonObject, property: Str, value: JsonElement, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = { let t1: LinkedTreeMap = this.members_(vm); let t2: Object = Object { r: property.r }; let t3: Object = Object { r: (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { value }).r }; LinkedTreeMap.put(t1.nn(0xfa84864)?, t2, t3, vm, mut th)? }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Removes the {@code property} from this object.
@@ -100,8 +102,8 @@ pub fn JsonObject.add(this: JsonObject, property: Str, value: JsonElement, vm: V
 /// @param property name of the member.
 /// @param value the string value associated with the member.
 pub fn JsonObject.addProperty_Str_Str(this: JsonObject, property: Str, value: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Str(value, vm, mut th)?.r } }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Str(value, vm, mut th)?.r } }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -111,8 +113,8 @@ pub fn JsonObject.addProperty_Str_Str(this: JsonObject, property: Str, value: St
 /// @param property name of the member.
 /// @param value the number value associated with the member.
 pub fn JsonObject.addProperty_Str_Number(this: JsonObject, property: Str, value: Number, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Number(value, vm, mut th)?.r } }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Number(value, vm, mut th)?.r } }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -122,8 +124,8 @@ pub fn JsonObject.addProperty_Str_Number(this: JsonObject, property: Str, value:
 /// @param property name of the member.
 /// @param value the boolean value associated with the member.
 pub fn JsonObject.addProperty_Str_Boolean(this: JsonObject, property: Str, value: Boolean, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Boolean(value, vm, mut th)?.r } }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Boolean(value, vm, mut th)?.r } }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -133,8 +135,8 @@ pub fn JsonObject.addProperty_Str_Boolean(this: JsonObject, property: Str, value
 /// @param property name of the member.
 /// @param value the char value associated with the member.
 pub fn JsonObject.addProperty_Str_Character(this: JsonObject, property: Str, value: Character, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Character(value, vm, mut th)?.r } }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonObject.add(this, property, (if value.r == 0 { JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r } } else { JsonElement { r: JsonPrimitive.new_Character(value, vm, mut th)?.r } }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -233,7 +235,7 @@ pub fn JsonObject.addProperty_Str_Character(this: JsonObject, property: Str, val
 /// Returns whether the other object is equal to this. This method only considers the other object
 /// to be equal if it is an instance of {@code JsonObject} and has equal members, ignoring order.
 @inline(always) pub fn JsonObject.equals(this: JsonObject, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return (o.r == this.r) || (JsonObject.is(o.r, vm) && AbstractMap.equals_v(AbstractMap { r: JsonObject.cast(o.r, vm)?.nn(0x5c8a9b9)?.members_(vm).r }.nn(0x35aaffe)?, Object { r: this.members_(vm).r }, vm, mut th)?)
+    return (o.r == this.r) || (JsonObject.is(o.r, vm) && AbstractMap.equals_v(AbstractMap { r: JsonObject { r: o.r }.members_(vm).r }.nn(0x35aaffe)?, Object { r: this.members_(vm).r }, vm, mut th)?)
 }
 
 /// Returns the hash code of this object. This method calculates the hash code based on the members

@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct LetInNode { pub r: u32 }
 pub const LetInNode.null: LetInNode = LetInNode { r: 0 }
 @inline(always) pub fn LetInNode.nn(this: LetInNode, site: u64) -> LetInNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn LetInNode.keep(this: LetInNode, at: u32, vm: VM) -> LetInNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LetInNode.keep(this: LetInNode, sf: u32, k: u64, vm: VM) -> LetInNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn LetInNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_LetInNode || (k >= CLASS_COUNT && vm.isUser(k, C_LetInNode)) }
 @inline(always) pub fn LetInNode.cast(o: u32, vm: VM) -> LetInNode fails { Ex } { if o != 0 && !LetInNode.is(o, vm) { fail badCast(o, C_LetInNode, vm) }; LetInNode { r: o } }
 @inline(always) pub fn LetInNode.opDefs_(this: LetInNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
@@ -50,8 +50,8 @@ pub fn LetInNode.init(this: LetInNode, treeNode: TreeNode, defs: Arr, insts: Arr
     return ()
 }
 pub fn LetInNode.new(a0: TreeNode, a1: Arr, a2: Arr, a3: ExprNode, a4: Context_semantic, vm: VM, mut th: Th) -> LetInNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = LetInNode { r: alloc(C_LetInNode, 20, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LetInNode { r: alloc(C_LetInNode, 20, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -111,7 +111,7 @@ pub fn LetInNode.getLets(this: LetInNode, vm: VM, mut th: Th) -> Arr needs { Os 
 //  private HashSet argLevelParams;
 @overflow(wrap)
 pub fn LetInNode.levelCheck(this: LetInNode, itr: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let sf = th.enter(2, 4, vm)?
     if (LevelNode { r: this.r }.levelChecked_(vm) >= itr) {
         return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
     }
@@ -121,10 +121,11 @@ pub fn LetInNode.levelCheck(this: LetInNode, itr: i32, errors: Errors, vm: VM, m
     {
         let i: i32 = 0
         while i < this.opDefs_(vm).len(0x38418b0, vm)? {
+            th.poll(vm)
             // In TLA+2, opDefs contains ModuleInstanceKind OpDefNode objects,      *
             // which should not be level checked.  (They have no body to level      *
             // check.)                                                              *
-            if ((SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ModuleInstanceKind) && !LevelNode.levelCheck_int_Errors_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, vm).nn(0x58b4fad)?, itr, errors, vm, mut th)?) {
+            if ((SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ModuleInstanceKind) && !LevelNode.levelCheck_int_Errors_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, 0, vm).nn(0x58b4fad)?, itr, errors, vm, mut th)?) {
                 LevelNode { r: this.r }.levelCorrect_set(false, vm)
             }
             i = i + 1
@@ -136,7 +137,8 @@ pub fn LetInNode.levelCheck(this: LetInNode, itr: i32, errors: Errors, vm: VM, m
     {
         let i: i32 = 0
         while i < this.insts_(vm).len(0x407ea9c, vm)? {
-            if (!InstanceNode.levelCheck(InstanceNode { r: this.insts_(vm).at(i, 0xe686155, vm)? }.keep(sf, vm).nn(0xa753f7f)?, itr, errors, vm, mut th)?) {
+            th.poll(vm)
+            if (!InstanceNode.levelCheck(InstanceNode { r: this.insts_(vm).at(i, 0xe686155, vm)? }.keep(sf, 0, vm).nn(0xa753f7f)?, itr, errors, vm, mut th)?) {
                 LevelNode { r: this.r }.levelCorrect_set(false, vm)
             }
             i = i + 1
@@ -149,61 +151,74 @@ pub fn LetInNode.levelCheck(this: LetInNode, itr: i32, errors: Errors, vm: VM, m
     // the aliasing of the levelParams and allParams fields of this node    *
     // and its body to the same HashSets, but it doesn't hurt to be safe.   *
     // 23 October 2023: Replaced ".clone" with copy constructor.            *
-    LevelNode { r: this.r }.levelParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.body_(vm).r }.nn(0x811f54f)?, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }, vm)
-    LevelNode { r: this.r }.allParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.body_(vm).r }.nn(0x2274b69)?, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }, vm)
+    LevelNode { r: this.r }.levelParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.body_(vm).r }.nn(0x811f54f)?, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }, vm)
+    LevelNode { r: this.r }.allParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.body_(vm).r }.nn(0x2274b69)?, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }, vm)
     //    this.levelConstraints = new SetOfLevelConstraints();
-    { let t1: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf + 1, vm); let t2: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.body_(vm).r }.nn(0xbabb15f)?, vm, mut th)?.r }.keep(sf, vm); SetOfLevelConstraints.putAll(t1.nn(0xdc3f223)?, t2, vm, mut th)? }
+    { let t1: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 1, vm); let t2: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.body_(vm).r }.nn(0xbabb15f)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfLevelConstraints.putAll(t1.nn(0xdc3f223)?, t2, vm, mut th)? }
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < this.opDefs_(vm).len(0x38418b0, vm)? {
+            th.poll(vm)
             if (SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ModuleInstanceKind) {
-                { let t3: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf + 2, vm); let t4: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, vm).nn(0x225a003)?, vm, mut th)?.r }.keep(sf + 1, vm); SetOfLevelConstraints.putAll(t3.nn(0xdc3f223)?, t4, vm, mut th)? }
+                { let t3: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 2, vm); let t4: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, 0, vm).nn(0x225a003)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfLevelConstraints.putAll(t3.nn(0xdc3f223)?, t4, vm, mut th)? }
             }
             // opDefs[i] is level checked above.                                *
             i = i + 1
         }
+        th.sp = sf + 2
     }
     //    this.argLevelConstraints = new SetOfArgLevelConstraints();
-    { let t5: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf + 1, vm); let t6: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.body_(vm).r }.nn(0x16f4d84)?, vm, mut th)?.r }.keep(sf, vm); SetOfArgLevelConstraints.putAll(t5.nn(0xb32046d)?, t6, vm, mut th)? }
+    { let t5: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 1, vm); let t6: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.body_(vm).r }.nn(0x16f4d84)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfArgLevelConstraints.putAll(t5.nn(0xb32046d)?, t6, vm, mut th)? }
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < this.opDefs_(vm).len(0x38418b0, vm)? {
+            th.poll(vm)
             if (SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ModuleInstanceKind) {
-                { let t7: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf + 2, vm); let t8: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, vm).nn(0xd0bfcee)?, vm, mut th)?.r }.keep(sf + 1, vm); SetOfArgLevelConstraints.putAll(t7.nn(0xb32046d)?, t8, vm, mut th)? }
+                { let t7: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 2, vm); let t8: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, 0, vm).nn(0xd0bfcee)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfArgLevelConstraints.putAll(t7.nn(0xb32046d)?, t8, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     //    this.argLevelParams = new HashSet();
-    let _ = { let t9: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf + 1, vm); let t10: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.body_(vm).r }.nn(0x51acd9f)?, vm, mut th)?.r }.keep(sf, vm); AbstractCollection.addAll_v(t9.nn(0xf548280)?, t10, vm, mut th)? }
+    let _ = { let t9: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 1, vm); let t10: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.body_(vm).r }.nn(0x51acd9f)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t9.nn(0xf548280)?, t10, vm, mut th)? }
     {
         let i: i32 = 0
+        th.more(sf, 2, 4, vm)
         while i < this.opDefs_(vm).len(0x38418b0, vm)? {
+            th.poll(vm)
             if (SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ModuleInstanceKind) {
                 // opDefs[i] is either an OpDefNode or a ThmOrAssumpDefNode; only   *
                 // an OpDefNode can have parameters.                                *
-                let params: Arr = Arr.new(0, C_FormalParamNode, vm, mut th)?.keep(sf, vm)
+                let params: Arr = Arr.new(0, C_FormalParamNode, vm, mut th)?.keep(sf, 0, vm)
                 if (SemanticNode.getKind(SemanticNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.nn(0x96d5259)?, vm) != ASTConstants.ThmOrAssumpDefKind) {
-                    params = OpDefNode.getParams(OpDefNode.cast(SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r, vm)?.nn(0x8cb0e15)?, vm).keep(sf, vm)
+                    params = OpDefNode.getParams(OpDefNode.cast(SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r, vm)?.nn(0x8cb0e15)?, vm).keep(sf, 0, vm)
                 }
-                let iter: Iterator = HashSet.iterator_v(LevelNode.getArgLevelParams_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf + 1, vm).nn(0x8adb4bb)?, vm, mut th)?.keep(sf + 2, vm).nn(0x09048f2)?, vm, mut th)?.keep(sf + 1, vm)
+                let iter: Iterator = HashSet.iterator_v(LevelNode.getArgLevelParams_v(LevelNode { r: SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.r }.keep(sf, 1, vm).nn(0x8adb4bb)?, vm, mut th)?.keep(sf, 2, vm).nn(0x09048f2)?, vm, mut th)?.keep(sf, 1, vm)
                 while Iterator.hasNext_v(iter.nn(0x608f304)?, vm, mut th)? {
+                    th.poll(vm)
                     let alp: ArgLevelParam = ArgLevelParam.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?
                     if !ArgLevelParam.occur(alp.nn(0x21ead9c)?, params, vm)? {
-                        let _ = HashSet.add_v(LevelNode { r: this.r }.argLevelParams_(vm).keep(sf + 3, vm).nn(0xfe112b6)?, Object { r: alp.r }.keep(sf + 2, vm), vm, mut th)?
+                        let _ = HashSet.add_v(LevelNode { r: this.r }.argLevelParams_(vm).keep(sf, 3, vm).nn(0xfe112b6)?, Object { r: alp.r }.keep(sf, 2, vm), vm, mut th)?
                     }
                 }
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < this.insts_(vm).len(0x407ea9c, vm)? {
-            let _ = { let t11: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf + 2, vm); let t12: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: InstanceNode { r: this.insts_(vm).at(i, 0xe686155, vm)? }.r }.keep(sf, vm).nn(0x3d04525)?, vm, mut th)?.r }.keep(sf + 1, vm); AbstractCollection.addAll_v(t11.nn(0xf548280)?, t12, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t11: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 2, vm); let t12: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: InstanceNode { r: this.insts_(vm).at(i, 0xe686155, vm)? }.r }.keep(sf, 0, vm).nn(0x3d04525)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t11.nn(0xf548280)?, t12, vm, mut th)? }
             // insts[i] level checked above.                                    *
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
 }
@@ -255,8 +270,8 @@ pub fn LetInNode.getChildren(this: LetInNode, vm: VM, mut th: Th) -> Arr needs {
 }
 
 pub fn LetInNode.walkGraph(this: LetInNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -265,7 +280,9 @@ pub fn LetInNode.walkGraph(this: LetInNode, semNodesTable: Hashtable, visitor: E
     // Can now walk LET nodes from context, don't need to use opDefs        *
     // (which is incomplete).                                               *
     if this.context_(vm).r != 0 {
-        Context_semantic.walkGraph_v(this.context_(vm).keep(sf + 1, vm).nn(0x4ea6c43)?, semNodesTable, visitor, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        Context_semantic.walkGraph_v(this.context_(vm).keep(sf, 1, vm).nn(0x4ea6c43)?, semNodesTable, visitor, vm, mut th)?
+        th.sp = sf + 1
     }
     //    if (opDefs != null) {
     //      for (int i = 0; i < opDefs.length; i++) {
@@ -281,24 +298,24 @@ pub fn LetInNode.walkGraph(this: LetInNode, semNodesTable: Hashtable, visitor: E
 
 @overflow(wrap)
 pub fn LetInNode.toString(this: LetInNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    let ret: Str = cat2(S_LetInNode__4fb1, SemanticNode.toString_int_Errors(SemanticNode { r: ExprNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(6, 6, vm)?
+    let ret: Str = cat2(S_LetInNode__4fb1, SemanticNode.toString_int_Errors(SemanticNode { r: ExprNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     // Print context.                                                       *
-    let contextEntries: Vector_utilities = Context_semantic.getContextEntryStringVector_v(this.context_(vm).keep(sf + 1, vm).nn(0x6653697)?, 1, false, errors, vm, mut th)?.keep(sf + 1, vm)
+    let contextEntries: Vector_utilities = Context_semantic.getContextEntryStringVector_v(this.context_(vm).keep(sf, 1, vm).nn(0x6653697)?, 1, false, errors, vm, mut th)?.keep(sf, 1, vm)
     // The depth argument 1 of getContextEntryStringVector causes only    *
     // the name and node uid of the entry and not the node itself to be   *
     // printed.                                                           *
     if contextEntries.r != 0 {
         {
             let i: i32 = 0
-            while (i < ArrayList.size_v(ArrayList { r: contextEntries.r }.nn(0xe14f1a6)?, vm, mut th)?) {
-                if Vector_utilities.elementAt(contextEntries.nn(0xc3780f6)?, i, vm, mut th)?.r != 0 {
-                    ret = cat2(ret, Strings_utilities.indent(2, Str.cast(Vector_utilities.elementAt(contextEntries.nn(0xc3780f6)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            while (i < ArrayList.size_v(ArrayList { r: contextEntries.r }, vm, mut th)?) {
+                if Vector_utilities.elementAt(contextEntries, i, vm, mut th)?.r != 0 {
+                    ret = cat2(ret, Strings_utilities.indent(2, Str.cast(Vector_utilities.elementAt(contextEntries, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
                 } else {
-                    ret = cat2(ret, S_null__5455, vm, mut th)?.keep(sf, vm)
+                    ret = cat2(ret, S_null__5455, vm, mut th)?.keep(sf, 0, vm)
                 }
                 i = i + 1
             }
@@ -308,22 +325,25 @@ pub fn LetInNode.toString(this: LetInNode, depth: i32, errors: Errors, vm: VM, m
     //    for (int i = 0; i < opDefs.length; i++) {
     //      ret += Strings.indent(2,"\nDef:" + Strings.indent(2, opDefs[i].toString(depth-1)));
     //    }
-    ret = cat2(ret, Strings_utilities.indent(2, cat2(S_Body, Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.body_(vm).r }.nn(0xbcb104a)?, depth - 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf, vm)
+    ret = cat2(ret, Strings_utilities.indent(2, cat2(S_Body, Strings_utilities.indent(2, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.body_(vm).r }.nn(0xbcb104a)?, depth - 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), vm, mut th)?.keep(sf, 0, vm)
     return leave(ret, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn LetInNode.getLevelElement(this: LetInNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let ret: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_LetInNode, vm, mut th)?.keep(sf, vm)
-    let _ = { let t1: Node_java = Node_java { r: ret.r }; let t2: Node_java = Node_java { r: SemanticNode.appendElement_v(SemanticNode { r: this.r }, doc, S_body, SemanticNode.export_v(SemanticNode { r: this.body_(vm).r }.nn(0xe2ca0a2)?, doc, context, filter, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t1.nn(0x6e26946)?, t2, vm, mut th)? }
-    let arguments: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_opDefs, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 4, vm)?
+    let ret: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_LetInNode, vm, mut th)?.keep(sf, 0, vm)
+    let _ = { let t1: Node_java = Node_java { r: ret.r }; let t2: Node_java = Node_java { r: SemanticNode.appendElement_v(SemanticNode { r: this.r }, doc, S_body, SemanticNode.export_v(SemanticNode { r: this.body_(vm).r }.nn(0xe2ca0a2)?, doc, context, filter, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t1.nn(0x6e26946)?, t2, vm, mut th)? }
+    let arguments: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_opDefs, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 3, 4, vm)
         while i < this.opDefs_(vm).len(0x38418b0, vm)? {
-            let _ = { let t3: Node_java = Node_java { r: arguments.r }; let t4: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.keep(sf + 2, vm).nn(0x2c45087)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 3, vm); Node_java.appendChild_v(t3.nn(0x72624ae)?, t4, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t3: Node_java = Node_java { r: arguments.r }; let t4: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: this.opDefs_(vm).at(i, 0x5327926, vm)? }.keep(sf, 2, vm).nn(0x2c45087)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t3.nn(0x72624ae)?, t4, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 3
     }
     let _ = Node_java.appendChild_v(Node_java { r: ret.r }.nn(0x6e26946)?, Node_java { r: arguments.r }, vm, mut th)?
     return leave(ret, sf, mut th)

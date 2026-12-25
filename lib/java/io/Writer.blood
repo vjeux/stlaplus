@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Writer { pub r: u32 }
 pub const Writer.null: Writer = Writer { r: 0 }
 @inline(always) pub fn Writer.nn(this: Writer, site: u64) -> Writer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Writer.keep(this: Writer, at: u32, vm: VM) -> Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Writer.keep(this: Writer, sf: u32, k: u64, vm: VM) -> Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Writer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Writer && k <= 304) || (k >= CLASS_COUNT && vm.isUser(k, C_Writer)) }
 @inline(always) pub fn Writer.cast(o: u32, vm: VM) -> Writer fails { Ex } { if o != 0 && !Writer.is(o, vm) { fail badCast(o, C_Writer, vm) }; Writer { r: o } }
 @inline(always) pub fn Writer.lock_(this: Writer, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -18,17 +18,16 @@ pub const Writer.null: Writer = Writer { r: 0 }
 }
 
 pub fn Writer.init_Object(this: Writer, lock: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if lock.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
     }
     this.lock_set(lock, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Writer.write_int(this: Writer, c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Writer.write_chars_int_int_v(this, CharArr.from([c.to_u16()], vm, mut th)?.keep(sf, vm), 0, 1, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Writer.write_chars_int_int_v(this, CharArr.from([c.to_u16()], vm, mut th)?.keep(sf, 0, vm), 0, 1, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -46,28 +45,27 @@ pub fn Writer.write_int(this: Writer, c: i32, vm: VM, mut th: Th) needs { Os } f
 
 @overflow(wrap)
 pub fn Writer.write_Str_int_int(this: Writer, str: Str, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let c: CharArr = CharArr.new(n, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = CharArr.new(n, vm, mut th)?.keep(sf, 0, vm)
     Str.getChars(str.nn(0xb0d98bc)?, off, off + n, c, 0, vm, mut th)?
     Writer.write_chars_int_int_v(this, c, 0, n, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Writer.append_CharSequence(this: Writer, s: CharSequence, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Writer.write_Str_v(this, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Writer.write_Str_v(this, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?
     return leave(this, sf, mut th)
 }
 
 pub fn Writer.append_CharSequence_int_int(this: Writer, s: CharSequence, a: i32, b: i32, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Writer.append_CharSequence_v(this, CharSequence.subSequence_v((if s.r == 0 { CharSequence { r: S_null.r } } else { s }).nn(0xf43f62b)?, a, b, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Writer.append_CharSequence_v(this, CharSequence.subSequence_v(if s.r == 0 { CharSequence { r: S_null.r } } else { s }, a, b, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
-pub fn Writer.append_char(this: Writer, c: u16, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+@inline(always) pub fn Writer.append_char(this: Writer, c: u16, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
     Writer.write_int_v(this, c.to_i32(), vm, mut th)?
-    return leave(this, sf, mut th)
+    return this
 }
 
 // abstract flush()V
@@ -75,16 +73,14 @@ pub fn Writer.append_char(this: Writer, c: u16, vm: VM, mut th: Th) -> Writer ne
 // abstract close()V
 
 pub fn Writer.append_char_(this: Writer, c: u16, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(Appendable { r: Writer.append_char_v(this, c, vm, mut th)?.r }, sf, mut th)
 }
 
-pub fn Writer.append_CharSequence_int_int_(this: Writer, s: CharSequence, a: i32, b: i32, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Appendable { r: Writer.append_CharSequence_int_int_v(this, s, a, b, vm, mut th)?.r }, sf, mut th)
+@inline(always) pub fn Writer.append_CharSequence_int_int_(this: Writer, s: CharSequence, a: i32, b: i32, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
+    return Appendable { r: Writer.append_CharSequence_int_int_v(this, s, a, b, vm, mut th)?.r }
 }
 
-pub fn Writer.append_CharSequence_(this: Writer, s: CharSequence, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Appendable { r: Writer.append_CharSequence_v(this, s, vm, mut th)?.r }, sf, mut th)
+@inline(always) pub fn Writer.append_CharSequence_(this: Writer, s: CharSequence, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
+    return Appendable { r: Writer.append_CharSequence_v(this, s, vm, mut th)?.r }
 }

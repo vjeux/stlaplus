@@ -33,7 +33,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AbstractDiskGraph { pub r: u32 }
 pub const AbstractDiskGraph.null: AbstractDiskGraph = AbstractDiskGraph { r: 0 }
 @inline(always) pub fn AbstractDiskGraph.nn(this: AbstractDiskGraph, site: u64) -> AbstractDiskGraph fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractDiskGraph.keep(this: AbstractDiskGraph, at: u32, vm: VM) -> AbstractDiskGraph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractDiskGraph.keep(this: AbstractDiskGraph, sf: u32, k: u64, vm: VM) -> AbstractDiskGraph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractDiskGraph.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_AbstractDiskGraph && k <= 2993) || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractDiskGraph)) }
 @inline(always) pub fn AbstractDiskGraph.cast(o: u32, vm: VM) -> AbstractDiskGraph fails { Ex } { if o != 0 && !AbstractDiskGraph.is(o, vm) { fail badCast(o, C_AbstractDiskGraph, vm) }; AbstractDiskGraph { r: o } }
 pub const AbstractDiskGraph.MAX_PTR: i64 = 4611686018427387904i64
@@ -80,14 +80,14 @@ pub const AbstractDiskGraph.MAX_LINK: i64 = 9223372036854775807i64
 // In-memory cache
 // initialize with 1 to avoid div by zero
 pub fn AbstractDiskGraph.init(this: AbstractDiskGraph, metadir: Str, soln: i32, graphStats: IBucketStatistics, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.sizeAtCheck_set(1i64, vm)
     this.metadir_set(metadir, vm)
     this.outDegreeGraphStats_set(graphStats, vm)
-    this.chkptName_set(cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_dgraph, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
-    let fnameForNodes: Str = cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_nodes__f77d, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    this.chkptName_set(cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_dgraph, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm)
+    let fnameForNodes: Str = cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_nodes__f77d, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     this.nodeRAF_set({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(fnameForNodes, S_rw, vm, mut th)? }, vm)
-    let fnameForPtrs: Str = cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_ptrs, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+    let fnameForPtrs: Str = cat4(metadir, FileUtil.separator_(FileUtil.on(vm, mut th)?), S_ptrs, Str.valueOf_int(soln, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 1, vm)
     this.nodePtrRAF_set({ let _ = BufferedRandomAccessFile.on(vm, mut th)?; BufferedRandomAccessFile.new_Str_Str(fnameForPtrs, S_rw, vm, mut th)? }, vm)
     this.initNodes_set(LongVec.new_int(1, vm, mut th)?, vm)
     this.gnodes_set(Arr.null, vm)
@@ -152,7 +152,6 @@ pub fn AbstractDiskGraph.init(this: AbstractDiskGraph, metadir: Str, soln: i32, 
 /// @see commented tlc2.tool.liveness.DiskGraphTest#
 ///      testAddSameGraphN    odeTwiceCorrectSuccessors
 pub fn AbstractDiskGraph.addNode(this: AbstractDiskGraph, node: GraphNode, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     { let t1: IBucketStatistics = this.outDegreeGraphStats_(vm); let t2: i32 = GraphNode.succSize(node.nn(0x22b2cbf)?, vm)?; IBucketStatistics.addSample_v(t1.nn(0x69f9469)?, t2, vm, mut th)? }
     let ptr: i64 = BufferedRandomAccessFile.getFilePointer(this.nodeRAF_(vm).nn(0x4977cfc)?, vm, mut th)?
     // Write node to nodePtrTbl:
@@ -166,7 +165,7 @@ pub fn AbstractDiskGraph.addNode(this: AbstractDiskGraph, node: GraphNode, vm: V
     BufferedRandomAccessFile.writeLongNat(this.nodePtrRAF_(vm).nn(0xf433334)?, ptr, vm, mut th)?
     // Write fields of node to nodeRAF:
     GraphNode.write_v(node.nn(0x848bdf5)?, this.nodeRAF_(vm), vm, mut th)?
-    return leave(ptr, sf, mut th)
+    return ptr
 }
 
 // @return true iff the given {@link GraphNode} has already been added to
@@ -180,7 +179,6 @@ pub fn AbstractDiskGraph.addNode(this: AbstractDiskGraph, node: GraphNode, vm: V
 ///         visualization of the liveness graph (toDotViz())).
 @overflow(wrap)
 pub fn AbstractDiskGraph.isInitState(this: AbstractDiskGraph, gnode: GraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let numOfInits: i32 = LongVec.size(this.initNodes_(vm).nn(0x26a4e37)?, vm)
     {
         let j: i32 = 0
@@ -188,12 +186,12 @@ pub fn AbstractDiskGraph.isInitState(this: AbstractDiskGraph, gnode: GraphNode, 
             let state: i64 = LongVec.elementAt(this.initNodes_(vm).nn(0x0a99787)?, j, vm, mut th)?
             let tidx: i32 = LongVec.elementAt(this.initNodes_(vm).nn(0x0a99787)?, j + 1, vm, mut th)?.to_i32()
             if (gnode.nn(0x5f3d0b5)?.stateFP_(vm) == state) && (gnode.nn(0x79a2c3c)?.tindex_(vm) == tidx) {
-                return leave(true, sf, mut th)
+                return true
             }
             j = j + 2
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 // abstract putNode(Ltlc2.tool.liveness.GraphNode;J)V
@@ -201,17 +199,18 @@ pub fn AbstractDiskGraph.isInitState(this: AbstractDiskGraph, gnode: GraphNode, 
 // Get the graph node at the file location ptr.
 @overflow(wrap)
 pub fn AbstractDiskGraph.getNode_long_int_long(this: AbstractDiskGraph, stateFP: i64, tidx: i32, ptr: i64, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // Get from memory cache if cached:
         // TODO Adapt mask to array length iff array length is a func of available memory
         let idx: i32 = (stateFP + tidx.to_i64()).to_i32() & 65535
-        let gnode: GraphNode = GraphNode { r: this.gnodes_(vm).at(idx, 0xdc50191, vm)? }.keep(sf, vm)
-        if ((gnode.r != 0) && (gnode.nn(0x5f3d0b5)?.stateFP_(vm) == stateFP)) && (gnode.nn(0x79a2c3c)?.tindex_(vm) == tidx) {
-            let rr3: GraphNode = gnode
+        let sf = th.open(2, 2, vm)?
+        let gnode: GraphNode = GraphNode { r: this.gnodes_(vm).at(idx, 0xdc50191, vm)? }.keep(sf, 0, vm)
+        if ((gnode.r != 0) && (gnode.stateFP_(vm) == stateFP)) && (gnode.tindex_(vm) == tidx) {
+            let rr3: GraphNode = gnode.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
@@ -221,14 +220,14 @@ pub fn AbstractDiskGraph.getNode_long_int_long(this: AbstractDiskGraph, stateFP:
         if gnode.r == 0 {
             this.gnodes_(vm).set(idx, gnode1.r, C_GraphNode, 0x945ebf8, vm)?
         }
-        let rr4: GraphNode = gnode1.keep(sf + 1, vm)
+        let rr4: GraphNode = gnode1.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr4, sf, mut th)
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -237,31 +236,33 @@ pub fn AbstractDiskGraph.getNode_long_int_long(this: AbstractDiskGraph, stateFP:
 }
 
 pub fn AbstractDiskGraph.getNodeFromDisk(this: AbstractDiskGraph, stateFP: i64, tidx: i32, ptr: i64, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         // If the node is not found in the in-memory cache, the ptr has to be
         // positive. BufferedRandomAccessFile#seek will throw an IOException due
         // to "negative seek offset" anyway. Lets catch it early on!
         if ptr < 0i64 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Invalid_negative_file_pointer, Str.valueOf_long(ptr, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+            AbstractDiskGraph.getNodeFromDisk_x1(ptr, vm, mut th)?
+            return GraphNode.null
         }
         // Have to get the node from disk:
         let curPtr: i64 = BufferedRandomAccessFile.getFilePointer(this.nodeRAF_(vm).nn(0x4977cfc)?, vm, mut th)?
         BufferedRandomAccessFile.seek(this.nodeRAF_(vm).nn(0x45ef6cc)?, ptr, vm, mut th)?
-        let gnode1: GraphNode = ({ let _ = GraphNode.on(vm, mut th)?; GraphNode.new_long_int(stateFP, tidx, vm, mut th)? }).keep(sf, vm)
+        let sf = th.open(2, 2, vm)?
+        let gnode1: GraphNode = ({ let _ = GraphNode.on(vm, mut th)?; GraphNode.new_long_int(stateFP, tidx, vm, mut th)? }).keep(sf, 0, vm)
         GraphNode.read_v(gnode1.nn(0x1ba4d52)?, this.nodeRAF_(vm), vm, mut th)?
         BufferedRandomAccessFile.seek(this.nodeRAF_(vm).nn(0x45ef6cc)?, curPtr, vm, mut th)?
-        let rr3: GraphNode = gnode1
+        let rr3: GraphNode = gnode1.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -269,16 +270,22 @@ pub fn AbstractDiskGraph.getNodeFromDisk(this: AbstractDiskGraph, stateFP: i64, 
     return GraphNode.null
 }
 
+// A part of getNodeFromDisk that ends with an exception.
+@cold fn AbstractDiskGraph.getNodeFromDisk_x1(ptr: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Invalid_negative_file_pointer, Str.valueOf_long(ptr, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
 // abstract getPtr(JI)J
 
 // Create the in-memory node-pointer table from the node-pointer file.
 pub fn AbstractDiskGraph.makeNodePtrTbl(this: AbstractDiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let ptr: i64 = BufferedRandomAccessFile.getFilePointer(this.nodePtrRAF_(vm).nn(0x0e4a537)?, vm, mut th)?
     let len: i64 = BufferedRandomAccessFile.length(this.nodePtrRAF_(vm).nn(0x779587c)?, vm, mut th)?
     AbstractDiskGraph.makeNodePtrTbl_long_v(this, len, vm, mut th)?
     BufferedRandomAccessFile.seek(this.nodePtrRAF_(vm).nn(0xf1d20ad)?, ptr, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // This methods reads the node PTR file from disk (the ptr file is the
@@ -341,12 +348,13 @@ pub fn AbstractDiskGraph.makeNodePtrTbl(this: AbstractDiskGraph, vm: VM, mut th:
 
 // End link information for SCC search
 pub fn AbstractDiskGraph.checkInvariants(this: AbstractDiskGraph, slen: i32, alen: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // Make sure there are no redundant transitions.
-    let itr: Iterator = AbstractDiskGraph.iterator(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let itr: Iterator = AbstractDiskGraph.iterator(this, vm, mut th)?.keep(sf, 0, vm)
     while Iterator.hasNext_v(itr.nn(0x2fdbcb4)?, vm, mut th)? {
+        th.poll(vm)
         let gn: GraphNode = GraphNode.cast(Iterator.next_v(itr.nn(0x8a7f36d)?, vm, mut th)?.r, vm)?
-        if !GraphNode.checkInvariants_v(gn.keep(sf + 1, vm).nn(0xd41d55c)?, slen, alen, vm, mut th)? {
+        if !GraphNode.checkInvariants_v(gn.keep(sf, 1, vm).nn(0xd41d55c)?, slen, alen, vm, mut th)? {
             return leave(false, sf, mut th)
         }
     }
@@ -355,12 +363,12 @@ pub fn AbstractDiskGraph.checkInvariants(this: AbstractDiskGraph, slen: i32, ale
 
 // start iteration
 pub fn AbstractDiskGraph.iterator(this: AbstractDiskGraph, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         // reverse ptr file to beginning
         BufferedRandomAccessFile.seek(this.nodePtrRAF_(vm).nn(0xf1d20ad)?, 0i64, vm, mut th)?
         let length: i64 = BufferedRandomAccessFile.length(this.nodePtrRAF_(vm).nn(0x779587c)?, vm, mut th)?
-        return leave(Iterator { r: AbstractDiskGraph_1.new(this, length, vm, mut th)?.r }, sf, mut th)
+        return Iterator { r: AbstractDiskGraph_1.new(this, length, vm, mut th)?.r }
         // (non-Javadoc)
         // @see java.util.Iterator#hasNext()
         // (non-Javadoc)
@@ -368,15 +376,23 @@ pub fn AbstractDiskGraph.iterator(this: AbstractDiskGraph, vm: VM, mut th: Th) -
         // (non-Javadoc)
         // @see java.util.Iterator#remove()
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e1: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e1.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        AbstractDiskGraph.iterator_x1(ee1, vm, mut th)?
+        return Iterator.null
     } }
     return Iterator.null
+}
+
+// A part of iterator that ends with an exception.
+@cold fn AbstractDiskGraph.iterator_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e1: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e1.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // end iteration
@@ -384,9 +400,9 @@ pub fn AbstractDiskGraph.iterator(this: AbstractDiskGraph, vm: VM, mut th: Th) -
 /// initial state to state. The path is a vector of states <s1, s2, ..., sn>,
 /// where s1 is state, sn is an initial state, and si -> si-1 is a state
 /// transition.
-pub fn AbstractDiskGraph.getPath(this: AbstractDiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str(cat4(S_Couldn_t_re_create_liveness_trace_path, Str.valueOf_long(state, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_and_tidx, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+@cold pub fn AbstractDiskGraph.getPath(this: AbstractDiskGraph, state: i64, tidx: i32, vm: VM, mut th: Th) -> LongVec needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str(cat4(S_Couldn_t_re_create_liveness_trace_path, Str.valueOf_long(state, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_and_tidx, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 // @return The amount of distinguishable GraphNodes in this graph. Note that
@@ -426,52 +442,58 @@ pub fn AbstractDiskGraph.getPath(this: AbstractDiskGraph, state: i64, tidx: i32,
 
 @overflow(wrap)
 pub fn AbstractDiskGraph.toDotVizLegend(this: AbstractDiskGraph, oos: OrderOfSolution, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 8, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_subgraph_cluster_legend__2130, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_graph_style_bold, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_label_PossibleErrorModel_style_solid, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_node_labeljust_l_shape_record, vm, mut th)?
     // State checks
     let i: i32 = 1
-    let checkState: Arr = OrderOfSolution.getCheckState_v(oos.nn(0xf458dbd)?, vm, mut th)?.keep(sf + 1, vm)
+    let checkState: Arr = OrderOfSolution.getCheckState_v(oos.nn(0xf458dbd)?, vm, mut th)?
     {
-        let arr_: Arr = checkState.keep(sf + 2, vm)
+        th.more(sf, 1, 8, vm)
+        let arr_: Arr = checkState.keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let liveExprNode: LiveExprNode = LiveExprNode { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 3, vm)
+            th.poll(vm)
+            let liveExprNode: LiveExprNode = LiveExprNode { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 2, vm)
             {
-                let _ = { let t5: StringBuffer = sb; let t6: Str = Str.format_Str_Objects(S_S_s_label_S_s_s, ({ let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm); let t3: Object = Object { r: Integer.valueOf_int({ let t1: i32 = i; i = t1 + 1; t1 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm); let t4: Object = Object { r: AbstractDiskGraph.node2dot(liveExprNode, vm, mut th)?.r }.keep(sf + 4, vm); Arr.from([t2.r, t3.r, t4.r], C_Object, vm, mut th)? }).keep(sf + 7, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm); StringBuffer.append_Str(t5.nn(0x0de3f10)?, t6, vm, mut th)? }
+                let _ = { let t5: StringBuffer = sb; let t6: Str = Str.format_Str_Objects(S_S_s_label_S_s_s, ({ let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 5, vm); let t3: Object = Object { r: Integer.valueOf_int({ let t1: i32 = i; i = t1 + 1; t1 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 4, vm); let t4: Object = Object { r: AbstractDiskGraph.node2dot(liveExprNode, vm, mut th)?.r }.keep(sf, 3, vm); Arr.from([t2.r, t3.r, t4.r], C_Object, vm, mut th)? }).keep(sf, 6, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 7, vm); StringBuffer.append_Str(t5.nn(0x0de3f10)?, t6, vm, mut th)? }
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__2e2a, vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     // Actions checks
     i = 1
-    checkState = OrderOfSolution.getCheckAction_v(oos.nn(0x15dcd81)?, vm, mut th)?.keep(sf + 1, vm)
+    checkState = OrderOfSolution.getCheckAction_v(oos.nn(0x15dcd81)?, vm, mut th)?
     {
-        let arr_: Arr = checkState.keep(sf + 2, vm)
+        th.more(sf, 1, 8, vm)
+        let arr_: Arr = checkState.keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let liveExprNode: LiveExprNode = LiveExprNode { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 3, vm)
+            th.poll(vm)
+            let liveExprNode: LiveExprNode = LiveExprNode { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 2, vm)
             {
-                let _ = { let t11: StringBuffer = sb; let t12: Str = Str.format_Str_Objects(S_A_s_label_A_s_s, ({ let t8: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 6, vm); let t9: Object = Object { r: Integer.valueOf_int({ let t7: i32 = i; i = t7 + 1; t7 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm); let t10: Object = Object { r: AbstractDiskGraph.node2dot(liveExprNode, vm, mut th)?.r }.keep(sf + 4, vm); Arr.from([t8.r, t9.r, t10.r], C_Object, vm, mut th)? }).keep(sf + 7, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm); StringBuffer.append_Str(t11.nn(0x0de3f10)?, t12, vm, mut th)? }
+                let _ = { let t11: StringBuffer = sb; let t12: Str = Str.format_Str_Objects(S_A_s_label_A_s_s, ({ let t8: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 5, vm); let t9: Object = Object { r: Integer.valueOf_int({ let t7: i32 = i; i = t7 + 1; t7 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 4, vm); let t10: Object = Object { r: AbstractDiskGraph.node2dot(liveExprNode, vm, mut th)?.r }.keep(sf, 3, vm); Arr.from([t8.r, t9.r, t10.r], C_Object, vm, mut th)? }).keep(sf, 6, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 7, vm); StringBuffer.append_Str(t11.nn(0x0de3f10)?, t12, vm, mut th)? }
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__2e2a, vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__4116, vm, mut th)?
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn AbstractDiskGraph.node2dot(node: LiveExprNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     // Replace "\" with "\\" and """ with "\"".    Replace "<" and ">" with "\<" and "\>".
-    return leave(Str.replace_CharSequence_CharSequence(Str.trim(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(LiveExprNode.toString(node.nn(0xba2d4cc)?, vm, mut th)?.keep(sf, vm).nn(0xd6dcddc)?, CharSequence { r: S__dbef.r }, CharSequence { r: S__7df7.r }, vm, mut th)?.keep(sf + 1, vm).nn(0xce18525)?, CharSequence { r: S__035e.r }, CharSequence { r: S__a565.r }, vm, mut th)?.keep(sf + 2, vm).nn(0xce18525)?, CharSequence { r: S__1500.r }, CharSequence { r: S__b708.r }, vm, mut th)?.keep(sf + 3, vm).nn(0xce18525)?, CharSequence { r: S__516f.r }, CharSequence { r: S__f3773.r }, vm, mut th)?.keep(sf + 4, vm).nn(0x94f5cb5)?, vm, mut th)?.keep(sf + 5, vm).nn(0x90c178b)?, CharSequence { r: S__2e2a.r }, CharSequence { r: S_l__616f.r }, vm, mut th)?, sf, mut th)
+    let sf = th.enter(6, 6, vm)?
+    return leave(Str.replace_CharSequence_CharSequence(Str.trim(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(Str.replace_CharSequence_CharSequence(LiveExprNode.toString(node.nn(0xba2d4cc)?, vm, mut th)?.keep(sf, 0, vm).nn(0xd6dcddc)?, CharSequence { r: S__dbef.r }, CharSequence { r: S__7df7.r }, vm, mut th)?.keep(sf, 1, vm).nn(0xce18525)?, CharSequence { r: S__035e.r }, CharSequence { r: S__a565.r }, vm, mut th)?.keep(sf, 2, vm).nn(0xce18525)?, CharSequence { r: S__1500.r }, CharSequence { r: S__b708.r }, vm, mut th)?.keep(sf, 3, vm).nn(0xce18525)?, CharSequence { r: S__516f.r }, CharSequence { r: S__f3773.r }, vm, mut th)?.keep(sf, 4, vm).nn(0x94f5cb5)?, vm, mut th)?.keep(sf, 5, vm).nn(0x90c178b)?, CharSequence { r: S__2e2a.r }, CharSequence { r: S_l__616f.r }, vm, mut th)?, sf, mut th)
     // Do not remove remaining (i.e. no dangling/leading) "\n".
 }
 
@@ -491,74 +513,88 @@ pub fn AbstractDiskGraph.node2dot(node: LiveExprNode, vm: VM, mut th: Th) -> Str
 /// @param file
 ///            Destination
 pub fn AbstractDiskGraph.writeDotViz_OrderOfSolution_File(this: AbstractDiskGraph, oos: OrderOfSolution, file: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    AbstractDiskGraph.writeDotViz_OrderOfSolution_File_Map(this, oos, file, Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    AbstractDiskGraph.writeDotViz_OrderOfSolution_File_Map(this, oos, file, Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn AbstractDiskGraph.writeDotViz_OrderOfSolution_File_Map(this: AbstractDiskGraph, oos: OrderOfSolution, file: File, labels: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     AbstractDiskGraph.createCache(this, vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let bwr: BufferedWriter = BufferedWriter.new_Writer(Writer { r: FileWriter.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let bwr: BufferedWriter = BufferedWriter.new_Writer(Writer { r: FileWriter.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
         // write contents of StringBuffer to a file
-        { let t1: Writer = Writer { r: bwr.r }; let t2: Str = AbstractDiskGraph.toDotViz_v(this, oos, labels, vm, mut th)?.keep(sf + 1, vm); Writer.write_Str_v(t1.nn(0x6093c68)?, t2, vm, mut th)? }
+        { let t1: Writer = Writer { r: bwr.r }; let t2: Str = AbstractDiskGraph.toDotViz_v(this, oos, labels, vm, mut th)?.keep(sf, 1, vm); Writer.write_Str_v(t1.nn(0x6093c68)?, t2, vm, mut th)? }
         // flush the stream
         BufferedWriter.flush_v(bwr.nn(0x0c5bc83)?, vm, mut th)?
         // close the stream
         BufferedWriter.close_v(bwr.nn(0xb93cfbf)?, vm, mut th)?
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 1, vm).nn(0x857e854)?, vm, mut th)?
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
+            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 1, vm).nn(0x857e854)?, vm, mut th)?
         } else { fail ee1 }
+        th.sp = sf
     } }
     AbstractDiskGraph.destroyCache(this, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Checkpoint.
 pub fn AbstractDiskGraph.beginChkpt(this: AbstractDiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         BufferedRandomAccessFile.flush(this.nodeRAF_(vm).nn(0xb094727)?, vm, mut th)?
         BufferedRandomAccessFile.flush(this.nodePtrRAF_(vm).nn(0x4b9f442)?, vm, mut th)?
-        let fos: FileOutputStream = FileOutputStream.new_Str(cat2(this.chkptName_(vm), S_chkpt_tmp, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
-        let dos: DataOutputStream = DataOutputStream.new(OutputStream { r: fos.r }, vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(2, 2, vm)?
+        let fos: FileOutputStream = FileOutputStream.new_Str(cat2(this.chkptName_(vm), S_chkpt_tmp, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
+        let dos: DataOutputStream = DataOutputStream.new(OutputStream { r: fos.r }, vm, mut th)?.keep(sf, 1, vm)
         { let t1: DataOutputStream = dos; let t2: i64 = BufferedRandomAccessFile.getFilePointer(this.nodeRAF_(vm).nn(0x4977cfc)?, vm, mut th)?; DataOutputStream.writeLong(t1.nn(0x45941cc)?, t2, vm, mut th)? }
         { let t3: DataOutputStream = dos; let t4: i64 = BufferedRandomAccessFile.getFilePointer(this.nodePtrRAF_(vm).nn(0x0e4a537)?, vm, mut th)?; DataOutputStream.writeLong(t3.nn(0x45941cc)?, t4, vm, mut th)? }
         FilterOutputStream.close_v(FilterOutputStream { r: dos.r }.nn(0xecbfae3)?, vm, mut th)?
         FileOutputStream.close_v(fos.nn(0x8ae8762)?, vm, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 3
-        vm.drop(sf + 2, sf + 3)
+        th.sp = base1
+        let sf = th.begin(3, vm)
         vm.st(sf + 2, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn AbstractDiskGraph.commitChkpt(this: AbstractDiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.chkptName_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
-    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.chkptName_(vm), S_chkpt_tmp, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.chkptName_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 0, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.chkptName_(vm), S_chkpt_tmp, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).keep(sf, 1, vm)
     if (File.exists_v(oldChkpt.nn(0xa6203f2)?, vm, mut th)? && !File.delete_v(oldChkpt.nn(0x36e3ed8)?, vm, mut th)?) || !File.renameTo_v(newChkpt.nn(0xf69d186)?, oldChkpt, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_DiskGraph_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        AbstractDiskGraph.commitChkpt_x1(oldChkpt, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
 }
 
+// A part of commitChkpt that ends with an exception.
+@cold fn AbstractDiskGraph.commitChkpt_x1(oldChkpt: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, oldChkpt.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_DiskGraph_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 pub fn AbstractDiskGraph.recover(this: AbstractDiskGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let fis: FileInputStream = FileInputStream.new_Str(cat2(this.chkptName_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
-    let dis: DataInputStream = DataInputStream.new(InputStream { r: fis.r }, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let fis: FileInputStream = FileInputStream.new_Str(cat2(this.chkptName_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
+    let dis: DataInputStream = DataInputStream.new(InputStream { r: fis.r }, vm, mut th)?.keep(sf, 1, vm)
     let nodeRAFPos: i64 = DataInputStream.readLong(dis.nn(0x1d06239)?, vm, mut th)?
     let nodePtrRAFPos: i64 = DataInputStream.readLong(dis.nn(0x1d06239)?, vm, mut th)?
     FilterInputStream.close_v(FilterInputStream { r: dis.r }.nn(0xeb0c757)?, vm, mut th)?
@@ -588,7 +624,7 @@ pub fn AbstractDiskGraph.recover(this: AbstractDiskGraph, vm: VM, mut th: Th) ne
 // during liveness checking with negligible overhead (see DiskGraph#addNode).
 @overflow(wrap)
 pub fn AbstractDiskGraph.calculateOutDegreeDiskGraph(this: AbstractDiskGraph, outDegreeGraphStats: IBucketStatistics, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         BufferedRandomAccessFile.flush(this.nodePtrRAF_(vm).nn(0x4b9f442)?, vm, mut th)?
         BufferedRandomAccessFile.flush(this.nodeRAF_(vm).nn(0xb094727)?, vm, mut th)?
@@ -596,6 +632,7 @@ pub fn AbstractDiskGraph.calculateOutDegreeDiskGraph(this: AbstractDiskGraph, ou
         // rewind to start
         let len: i64 = BufferedRandomAccessFile.length(this.nodePtrRAF_(vm).nn(0x779587c)?, vm, mut th)?
         while BufferedRandomAccessFile.getFilePointer(this.nodePtrRAF_(vm).nn(0x0e4a537)?, vm, mut th)? < len {
+            th.poll(vm)
             // skip fingerprint a tableaux id
             { let t1: BufferedRandomAccessFile = this.nodePtrRAF_(vm); let t2: i64 = (BufferedRandomAccessFile.getFilePointer(this.nodePtrRAF_(vm).nn(0x0e4a537)?, vm, mut th)? + 8i64) + 4i64; BufferedRandomAccessFile.seek(t1.nn(0xf1d20ad)?, t2, vm, mut th)? }
             let ptr: i64 = BufferedRandomAccessFile.readLongNat(this.nodePtrRAF_(vm).nn(0xdbfccae)?, vm, mut th)?
@@ -604,24 +641,25 @@ pub fn AbstractDiskGraph.calculateOutDegreeDiskGraph(this: AbstractDiskGraph, ou
             IBucketStatistics.addSample_v(outDegreeGraphStats.nn(0x18887c6)?, outArcCount, vm, mut th)?
         }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf, 1, vm), MP.on(vm, mut th)?, mut th)?
             System.exit_(1, System.on(vm, mut th)?, mut th)?
         } else { fail ee1 }
+        th.sp = sf
     } }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn AbstractDiskGraph.calculateInDegreeDiskGraph(this: AbstractDiskGraph, inDegreeGraphStats: IBucketStatistics, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // TODO This only supports 2^31 map elements and thus less of what TLC can handle. A
     // longlong FPSet with a user defined mask could be used to store 2^63.
-    let nodes2count: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let nodes2count: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
     // One-pass (start to end) through the nodeRAF file reading all "records".
     // A record is a combination of a state's fingerprint and a tableau id.
     // Together they uniquely identify a vertex in the graph.
@@ -636,20 +674,23 @@ pub fn AbstractDiskGraph.calculateInDegreeDiskGraph(this: AbstractDiskGraph, inD
         BufferedRandomAccessFile.seek(this.nodeRAF_(vm).nn(0x45ef6cc)?, 0i64, vm, mut th)?
         // rewind to start
         let len: i64 = BufferedRandomAccessFile.length(this.nodeRAF_(vm).nn(0x4fb8039)?, vm, mut th)?
+        th.more(sf, 1, 3, vm)
         while BufferedRandomAccessFile.getFilePointer(this.nodeRAF_(vm).nn(0x4977cfc)?, vm, mut th)? < len {
+            th.poll(vm)
             // Get the next cnt nodes from disk:
             let cnt: i32 = BufferedRandomAccessFile.readNat(this.nodeRAF_(vm).nn(0x61766f2)?, vm, mut th)? / 3
             // for each node increment the in arc counter
             {
                 let i: i32 = 0
                 while i < cnt {
-                    let record: AbstractDiskGraph_NodeRAFRecord = AbstractDiskGraph_NodeRAFRecord.new(this, vm, mut th)?.keep(sf + 1, vm)
+                    th.poll(vm)
+                    let record: AbstractDiskGraph_NodeRAFRecord = AbstractDiskGraph_NodeRAFRecord.new(this, vm, mut th)?.keep(sf, 1, vm)
                     AbstractDiskGraph_NodeRAFRecord.read(record.nn(0x6697947)?, this.nodeRAF_(vm), vm, mut th)?
-                    let inArcCounter: Integer = Integer.cast(Map.get_v(nodes2count.nn(0x5da9f54)?, Object { r: record.r }, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                    let inArcCounter: Integer = Integer.cast(Map.get_v(nodes2count.nn(0x5da9f54)?, Object { r: record.r }, vm, mut th)?.r, vm)?
                     if inArcCounter.r == 0 {
-                        inArcCounter = Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+                        inArcCounter = Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?
                     }
-                    let _ = { let t1: Map = nodes2count; let t2: Object = Object { r: record.r }; let t3: Object = Object { r: Integer.valueOf_int(Integer.intValue(inArcCounter.nn(0xe95ee6e)?, vm) + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm); Map.put_v(t1.nn(0xe2df0a2)?, t2, t3, vm, mut th)? }
+                    let _ = { let t1: Map = nodes2count; let t2: Object = Object { r: record.r }; let t3: Object = Object { r: Integer.valueOf_int(Integer.intValue(inArcCounter.nn(0xe95ee6e)?, vm) + 1, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); Map.put_v(t1.nn(0xe2df0a2)?, t2, t3, vm, mut th)? }
                     i = i + 1
                 }
             }
@@ -659,25 +700,32 @@ pub fn AbstractDiskGraph.calculateInDegreeDiskGraph(this: AbstractDiskGraph, inD
             { let t4: BufferedRandomAccessFile = this.nodeRAF_(vm); let t5: i64 = BufferedRandomAccessFile.getFilePointer(this.nodeRAF_(vm).nn(0x4977cfc)?, vm, mut th)? + (checksLen * 8).to_i64(); BufferedRandomAccessFile.seek(t4.nn(0x45ef6cc)?, t5, vm, mut th)? }
             // 8 bytes is long
         }
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf + 1, sf + 4)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
+            th.more(sf, 2, 3, vm)
+            let _ = MP.printError_int_Throwable(EC.SYSTEM_DISKGRAPH_ACCESS, Throwable { r: e.r }.keep(sf, 2, vm), MP.on(vm, mut th)?, mut th)?
             System.exit_(1, System.on(vm, mut th)?, mut th)?
+            th.sp = sf + 2
         } else { fail ee1 }
+        th.sp = sf + 1
     } }
     let values: Collection = Map.values_v(nodes2count.nn(0xaa7213f)?, vm, mut th)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: values.r }.keep(sf + 1, vm).nn(0x11a463e)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: values.r }.keep(sf, 1, vm).nn(0x11a463e)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x9ed179d)?, vm, mut th)? {
+            th.poll(vm)
             let integer: Integer = Integer.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?
             {
                 { let t6: IBucketStatistics = inDegreeGraphStats; let t7: i32 = Integer.intValue(integer.nn(0xde33add)?, vm); IBucketStatistics.addSample_v(t6.nn(0x6171b28)?, t7, vm, mut th)? }
             }
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
@@ -686,7 +734,7 @@ pub fn AbstractDiskGraph.calculateInDegreeDiskGraph(this: AbstractDiskGraph, inD
 @derive(Copy, Eq) pub struct AbstractDiskGraph_1 { pub r: u32 }
 pub const AbstractDiskGraph_1.null: AbstractDiskGraph_1 = AbstractDiskGraph_1 { r: 0 }
 @inline(always) pub fn AbstractDiskGraph_1.nn(this: AbstractDiskGraph_1, site: u64) -> AbstractDiskGraph_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractDiskGraph_1.keep(this: AbstractDiskGraph_1, at: u32, vm: VM) -> AbstractDiskGraph_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractDiskGraph_1.keep(this: AbstractDiskGraph_1, sf: u32, k: u64, vm: VM) -> AbstractDiskGraph_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractDiskGraph_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AbstractDiskGraph_1 }
 @inline(always) pub fn AbstractDiskGraph_1.cast(o: u32, vm: VM) -> AbstractDiskGraph_1 fails { Ex } { if o != 0 && !AbstractDiskGraph_1.is(o, vm) { fail badCast(o, C_AbstractDiskGraph_1, vm) }; AbstractDiskGraph_1 { r: o } }
 @inline(always) pub fn AbstractDiskGraph_1.this_0_(this: AbstractDiskGraph_1, vm: VM) -> AbstractDiskGraph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractDiskGraph { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -707,41 +755,57 @@ pub fn AbstractDiskGraph_1.new(a0: AbstractDiskGraph, a1: i64, vm: VM, mut th: T
 }
 
 pub fn AbstractDiskGraph_1.hasNext(this: AbstractDiskGraph_1, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(BufferedRandomAccessFile.getFilePointer(this.this_0_(vm).nodePtrRAF_(vm).nn(0xb0b523b)?, vm, mut th)? < this.val_length_(vm), sf, mut th)
+        return BufferedRandomAccessFile.getFilePointer(this.this_0_(vm).nodePtrRAF_(vm).nn(0xb0b523b)?, vm, mut th)? < this.val_length_(vm)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        AbstractDiskGraph_1.hasNext_x1(ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of hasNext that ends with an exception.
+@cold fn AbstractDiskGraph_1.hasNext_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn AbstractDiskGraph_1.next(this: AbstractDiskGraph_1, vm: VM, mut th: Th) -> GraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         let fp: i64 = RandomAccessFile_java.readLong(RandomAccessFile_java { r: this.this_0_(vm).nodePtrRAF_(vm).r }.nn(0xa088064)?, vm, mut th)?
         let tidx: i32 = RandomAccessFile_java.readInt(RandomAccessFile_java { r: this.this_0_(vm).nodePtrRAF_(vm).r }.nn(0xb056188)?, vm, mut th)?
         let loc: i64 = BufferedRandomAccessFile.readLongNat(this.this_0_(vm).nodePtrRAF_(vm).nn(0x73b088b)?, vm, mut th)?
-        return leave(AbstractDiskGraph.getNodeFromDisk(this.this_0_(vm), fp, tidx, loc, vm, mut th)?, sf, mut th)
+        return AbstractDiskGraph.getNodeFromDisk(this.this_0_(vm), fp, tidx, loc, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        AbstractDiskGraph_1.next_x1(ee1, vm, mut th)?
+        return GraphNode.null
     } }
     return GraphNode.null
 }
 
-@inline(always) pub fn AbstractDiskGraph_1.remove(this: AbstractDiskGraph_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+// A part of next that ends with an exception.
+@cold fn AbstractDiskGraph_1.next_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+@cold pub fn AbstractDiskGraph_1.remove(this: AbstractDiskGraph_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_Not_supported__6866, vm, mut th)? }).r)
 }
 
@@ -755,7 +819,7 @@ pub fn AbstractDiskGraph_1.next(this: AbstractDiskGraph_1, vm: VM, mut th: Th) -
 @derive(Copy, Eq) pub struct AbstractDiskGraph_NodeRAFRecord { pub r: u32 }
 pub const AbstractDiskGraph_NodeRAFRecord.null: AbstractDiskGraph_NodeRAFRecord = AbstractDiskGraph_NodeRAFRecord { r: 0 }
 @inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.nn(this: AbstractDiskGraph_NodeRAFRecord, site: u64) -> AbstractDiskGraph_NodeRAFRecord fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.keep(this: AbstractDiskGraph_NodeRAFRecord, at: u32, vm: VM) -> AbstractDiskGraph_NodeRAFRecord { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.keep(this: AbstractDiskGraph_NodeRAFRecord, sf: u32, k: u64, vm: VM) -> AbstractDiskGraph_NodeRAFRecord { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AbstractDiskGraph_NodeRAFRecord }
 @inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.cast(o: u32, vm: VM) -> AbstractDiskGraph_NodeRAFRecord fails { Ex } { if o != 0 && !AbstractDiskGraph_NodeRAFRecord.is(o, vm) { fail badCast(o, C_AbstractDiskGraph_NodeRAFRecord, vm) }; AbstractDiskGraph_NodeRAFRecord { r: o } }
 @inline(always) pub fn AbstractDiskGraph_NodeRAFRecord.this_0_(this: AbstractDiskGraph_NodeRAFRecord, vm: VM) -> AbstractDiskGraph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractDiskGraph { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -786,34 +850,34 @@ pub fn AbstractDiskGraph_NodeRAFRecord.read(this: AbstractDiskGraph_NodeRAFRecor
 }
 
 pub fn AbstractDiskGraph_NodeRAFRecord.toString(this: AbstractDiskGraph_NodeRAFRecord, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat5(S_NodeRAFRecord_fp, Str.valueOf_long(this.fp_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_tidx__cf14, Str.valueOf_int(this.tidx_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat5(S_NodeRAFRecord_fp, Str.valueOf_long(this.fp_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_tidx__cf14, Str.valueOf_int(this.tidx_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn AbstractDiskGraph_NodeRAFRecord.hashCode(this: AbstractDiskGraph_NodeRAFRecord, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let prime: i32 = 31
     let result: i32 = 1
-    result = (prime * result) + Object.hashCode_v(Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(this, vm).r }.keep(sf, vm).nn(0xde81fa1)?, vm, mut th)?
+    result = (prime * result) + Object.hashCode_v(Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(this, vm).r }.nn(0xde81fa1)?, vm, mut th)?
     result = (prime * result) + (this.fp_(vm) ^ (this.fp_(vm).to_u64() >> 32i64.to_u64()).to_i64()).to_i32()
     result = (prime * result) + this.tidx_(vm)
     return leave(result, sf, mut th)
 }
 
 pub fn AbstractDiskGraph_NodeRAFRecord.equals(this: AbstractDiskGraph_NodeRAFRecord, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if this.r == obj.r {
-        return leave(true, sf, mut th)
+        return true
     }
     if obj.r == 0 {
+        return false
+    }
+    let sf = th.enter(1, 1, vm)?
+    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r != Object.getClass(obj, vm, mut th)?.r) {
         return leave(false, sf, mut th)
     }
-    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r != Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.r) {
-        return leave(false, sf, mut th)
-    }
-    let other: AbstractDiskGraph_NodeRAFRecord = AbstractDiskGraph_NodeRAFRecord.cast(obj.r, vm)?.keep(sf, vm)
-    if (!({ let t1: Object = Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(this, vm).r }.keep(sf + 2, vm); let t2: Object = Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(other.nn(0xa978ec2)?, vm).r }.keep(sf + 1, vm); Object.equals_v(t1.nn(0x625a1d5)?, t2, vm, mut th)? })) {
+    let other: AbstractDiskGraph_NodeRAFRecord = AbstractDiskGraph_NodeRAFRecord.cast(obj.r, vm)?
+    if (!({ let t1: Object = Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(this, vm).r }; let t2: Object = Object { r: AbstractDiskGraph_NodeRAFRecord.getOuterType(other.nn(0xa978ec2)?, vm).r }; Object.equals_v(t1.nn(0x625a1d5)?, t2, vm, mut th)? })) {
         return leave(false, sf, mut th)
     }
     if this.fp_(vm) != other.nn(0x47c41b8)?.fp_(vm) {

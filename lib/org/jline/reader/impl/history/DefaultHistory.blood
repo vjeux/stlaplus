@@ -17,7 +17,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DefaultHistory { pub r: u32 }
 pub const DefaultHistory.null: DefaultHistory = DefaultHistory { r: 0 }
 @inline(always) pub fn DefaultHistory.nn(this: DefaultHistory, site: u64) -> DefaultHistory fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory.keep(this: DefaultHistory, at: u32, vm: VM) -> DefaultHistory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory.keep(this: DefaultHistory, sf: u32, k: u64, vm: VM) -> DefaultHistory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefaultHistory || (k >= CLASS_COUNT && vm.isUser(k, C_DefaultHistory)) }
 @inline(always) pub fn DefaultHistory.cast(o: u32, vm: VM) -> DefaultHistory fails { Ex } { if o != 0 && !DefaultHistory.is(o, vm) { fail badCast(o, C_DefaultHistory, vm) }; DefaultHistory { r: o } }
 pub const DefaultHistory.DEFAULT_HISTORY_SIZE: i32 = 500
@@ -41,8 +41,8 @@ pub fn DefaultHistory.init(this: DefaultHistory, vm: VM, mut th: Th) needs { Os 
     return ()
 }
 pub fn DefaultHistory.new(vm: VM, mut th: Th) -> DefaultHistory needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultHistory { r: alloc(C_DefaultHistory, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultHistory { r: alloc(C_DefaultHistory, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -57,190 +57,243 @@ pub fn DefaultHistory.init_LineReader(this: DefaultHistory, reader: LineReader, 
     return ()
 }
 pub fn DefaultHistory.new_LineReader(a0: LineReader, vm: VM, mut th: Th) -> DefaultHistory needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultHistory { r: alloc(C_DefaultHistory, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultHistory { r: alloc(C_DefaultHistory, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_LineReader(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn DefaultHistory.getPath(this: DefaultHistory, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let obj: Object = (if this.reader_(vm).r != 0 { Map.get_v(LineReader.getVariables_v(this.reader_(vm).keep(sf, vm).nn(0x2172322)?, vm, mut th)?.keep(sf + 1, vm).nn(0xfbf43c4)?, Object { r: LineReader.HISTORY_FILE.r }, vm, mut th)? } else { Object.null }).keep(sf, vm)
+    let sf = th.enter(2, 3, vm)?
+    let obj: Object = if this.reader_(vm).r != 0 { Map.get_v(LineReader.getVariables_v(this.reader_(vm).keep(sf, 0, vm).nn(0x2172322)?, vm, mut th)?.keep(sf, 1, vm).nn(0xfbf43c4)?, Object { r: LineReader.HISTORY_FILE.r }, vm, mut th)? } else { Object.null }
     if Path.is(obj.r, vm) {
-        return leave(Path.cast(obj.r, vm)?, sf, mut th)
+        return leave(Path { r: obj.r }, sf, mut th)
     } else if File.is(obj.r, vm) {
-        return leave(File.toPath_v(File.cast(obj.r, vm)?.nn(0xee12adb)?, vm, mut th)?, sf, mut th)
+        return leave(File.toPath_v(File { r: obj.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     } else if obj.r != 0 {
-        return leave(Paths.get_Str_Strs(Object.toString_v(obj.nn(0xcb32709)?, vm, mut th)?.keep(sf + 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        th.more(sf, 2, 3, vm)
+        return leave(Paths.get_Str_Strs(Object.toString_v(obj.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
     } else {
         return leave(Path.null, sf, mut th)
     }
+    th.sp = sf
 }
 
 pub fn DefaultHistory.attach(this: DefaultHistory, reader: LineReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if this.reader_(vm).r != reader.r {
         this.reader_set(reader, vm)
+        let base1: u32 = th.sp
         try {
             DefaultHistory.load_v(this, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 3
-            vm.drop(sf, sf + 3)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if IllegalArgumentException.is(xx2.r, vm) || IOException.is(xx2.r, vm) {
-                let e: Exception = Exception { r: xx2.r }
-                Log.warn(Arr.from([Object { r: S_Failed_to_load_history.r }.r, Object { r: e.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Log.on(vm, mut th)?, mut th)?
+            th.sp = base1
+            let sf = th.begin(3, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if IllegalArgumentException.is(xx1.r, vm) || IOException.is(xx1.r, vm) {
+                let e: Exception = Exception { r: xx1.r }
+                Log.warn(Arr.from([Object { r: S_Failed_to_load_history.r }.r, Object { r: e.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), Log.on(vm, mut th)?, mut th)?
             } else { fail ee1 }
+            th.sp = sf
         } }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn DefaultHistory.load(this: DefaultHistory, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let path: Path = DefaultHistory.getPath(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let path: Path = DefaultHistory.getPath(this, vm, mut th)?.keep(sf, 0, vm)
     if path.r != 0 {
         try {
-            if Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)? {
-                Log.trace_Objects(Arr.from([Object { r: S_Loading_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf + 2, vm), Log.on(vm, mut th)?, mut th)?
+            th.more(sf, 1, 2, vm)
+            if Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)? {
+                th.more(sf, 2, 3, vm)
+                Log.trace_Objects(Arr.from([Object { r: S_Loading_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, 2, vm), Log.on(vm, mut th)?, mut th)?
                 {
-                    let reader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+                    let reader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
                     try {
                         DefaultHistory.internalClear(this, vm, mut th)?
-                        { let t1: Stream = BufferedReader.lines_v(reader.nn(0x4a44ac0)?, vm, mut th)?.keep(sf + 4, vm); let t2: Consumer = Consumer { r: DefaultHistory_L1.new(this, path, vm, mut th)?.r }.keep(sf + 3, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
-                        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+                        th.more(sf, 3, 5, vm)
+                        { let t1: Stream = BufferedReader.lines_v(reader.nn(0x4a44ac0)?, vm, mut th)?.keep(sf, 4, vm); let t2: Consumer = Consumer { r: DefaultHistory_L1.new(this, path, vm, mut th)?.r }.keep(sf, 3, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
+                        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
                         DefaultHistory.maybeResize(this, vm, mut th)?
+                        th.sp = sf + 3
                     } catch { ee2 => {
-                        th.sp = sf + 7
-                        vm.drop(sf + 3, sf + 7)
-                        let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
-                        if Throwable.is(xx3.r, vm) {
-                            let t_: Throwable = xx3.keep(sf + 4, vm)
-                            if reader.r != 0 {
-                                try {
-                                    BufferedReader.close_v(reader.nn(0xb4f94fb)?, vm, mut th)?
-                                } catch { ee4 => {
-                                    th.sp = sf + 7
-                                    vm.drop(sf + 5, sf + 7)
-                                    let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
-                                    if Throwable.is(xx5.r, vm) {
-                                        let x2: Throwable = xx5
-                                        Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf + 6, vm), vm, mut th)?
-                                    } else { fail ee4 }
-                                } }
-                            }
-                            fail thrown(t_.nn(0x300e8c1)?.r)
-                        } else { fail ee2 }
+                        th.sp = sf + 3
+                        DefaultHistory.load_x1(reader, ee2, vm, mut th)?
+                        th.sp = sf; return ()
                     } }
                     {
                         if reader.r != 0 {
-                            BufferedReader.close_v(reader.nn(0xb4f94fb)?, vm, mut th)?
+                            BufferedReader.close_v(reader, vm, mut th)?
                         }
                     }
                 }
+                th.sp = sf + 2
             }
-        } catch { ee6 => {
-            th.sp = sf + 7
-            vm.drop(sf + 1, sf + 7)
-            let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
-            if IllegalArgumentException.is(xx7.r, vm) || IOException.is(xx7.r, vm) {
-                let e: Exception = Exception { r: xx7.r }.keep(sf + 2, vm)
-                Log.debug_Objects(Arr.from([Object { r: S_Failed_to_load_history_clearing.r }.r, Object { r: e.r }.r], C_Object, vm, mut th)?.keep(sf + 3, vm), Log.on(vm, mut th)?, mut th)?
-                DefaultHistory.internalClear(this, vm, mut th)?
-                fail thrown(e.nn(0xaea58cd)?.r)
-            } else { fail ee6 }
+            th.sp = sf + 1
+        } catch { ee3 => {
+            th.sp = sf + 1
+            DefaultHistory.load_x2(this, ee3, vm, mut th)?
+            th.sp = sf; return ()
         } }
     }
     th.sp = sf; return ()
+}
+
+// A part of load that ends with an exception.
+@cold fn DefaultHistory.load_x1(reader: BufferedReader, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, reader.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if reader.r != 0 {
+            try {
+                BufferedReader.close_v(reader, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x300e8c1)?.r)
+    } else { fail ee2 }
+}
+
+// A part of load that ends with an exception.
+@cold fn DefaultHistory.load_x2(this: DefaultHistory, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if IllegalArgumentException.is(xx3.r, vm) || IOException.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }.keep(sf, 3, vm)
+        Log.debug_Objects(Arr.from([Object { r: S_Failed_to_load_history_clearing.r }.r, Object { r: e.r }.r], C_Object, vm, mut th)?.keep(sf, 4, vm), Log.on(vm, mut th)?, mut th)?
+        DefaultHistory.internalClear(this, vm, mut th)?
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee3 }
 }
 
 @overflow(wrap)
 pub fn DefaultHistory.read(this: DefaultHistory, file: Path, checkDuplicates: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let path: Path = (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let path: Path = (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, 0, vm)
     if path.r != 0 {
         try {
-            if Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)? {
-                Log.trace_Objects(Arr.from([Object { r: S_Reading_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf + 2, vm), Log.on(vm, mut th)?, mut th)?
+            th.more(sf, 1, 2, vm)
+            if Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)? {
+                th.more(sf, 2, 3, vm)
+                Log.trace_Objects(Arr.from([Object { r: S_Reading_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, 2, vm), Log.on(vm, mut th)?, mut th)?
                 {
-                    let reader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+                    let reader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
                     try {
-                        { let t1: Stream = BufferedReader.lines_v(reader.nn(0x4a44ac0)?, vm, mut th)?.keep(sf + 4, vm); let t2: Consumer = Consumer { r: DefaultHistory_L2.new(this, path, checkDuplicates, vm, mut th)?.r }.keep(sf + 3, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
-                        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+                        th.more(sf, 3, 5, vm)
+                        { let t1: Stream = BufferedReader.lines_v(reader.nn(0x4a44ac0)?, vm, mut th)?.keep(sf, 4, vm); let t2: Consumer = Consumer { r: DefaultHistory_L2.new(this, path, checkDuplicates, vm, mut th)?.r }.keep(sf, 3, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
+                        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
                         DefaultHistory.maybeResize(this, vm, mut th)?
+                        th.sp = sf + 3
                     } catch { ee2 => {
-                        th.sp = sf + 7
-                        vm.drop(sf + 3, sf + 7)
-                        let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
-                        if Throwable.is(xx3.r, vm) {
-                            let t_: Throwable = xx3.keep(sf + 4, vm)
-                            if reader.r != 0 {
-                                try {
-                                    BufferedReader.close_v(reader.nn(0xb4f94fb)?, vm, mut th)?
-                                } catch { ee4 => {
-                                    th.sp = sf + 7
-                                    vm.drop(sf + 5, sf + 7)
-                                    let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
-                                    if Throwable.is(xx5.r, vm) {
-                                        let x2: Throwable = xx5
-                                        Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 6, vm), vm, mut th)?
-                                    } else { fail ee4 }
-                                } }
-                            }
-                            fail thrown(t_.nn(0x50362cf)?.r)
-                        } else { fail ee2 }
+                        th.sp = sf + 3
+                        DefaultHistory.read_x1(reader, ee2, vm, mut th)?
+                        th.sp = sf; return ()
                     } }
                     {
                         if reader.r != 0 {
-                            BufferedReader.close_v(reader.nn(0xb4f94fb)?, vm, mut th)?
+                            BufferedReader.close_v(reader, vm, mut th)?
                         }
                     }
                 }
+                th.sp = sf + 2
             }
-        } catch { ee6 => {
-            th.sp = sf + 7
-            vm.drop(sf + 1, sf + 7)
-            let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
-            if IllegalArgumentException.is(xx7.r, vm) || IOException.is(xx7.r, vm) {
-                let e: Exception = Exception { r: xx7.r }.keep(sf + 2, vm)
-                Log.debug_Objects(Arr.from([Object { r: S_Failed_to_read_history_clearing.r }.r, Object { r: e.r }.r], C_Object, vm, mut th)?.keep(sf + 3, vm), Log.on(vm, mut th)?, mut th)?
-                DefaultHistory.internalClear(this, vm, mut th)?
-                fail thrown(e.nn(0xaea58cd)?.r)
-            } else { fail ee6 }
+            th.sp = sf + 1
+        } catch { ee3 => {
+            th.sp = sf + 1
+            DefaultHistory.read_x2(this, ee3, vm, mut th)?
+            th.sp = sf; return ()
         } }
     }
     th.sp = sf; return ()
 }
 
+// A part of read that ends with an exception.
+@cold fn DefaultHistory.read_x1(reader: BufferedReader, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, reader.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if reader.r != 0 {
+            try {
+                BufferedReader.close_v(reader, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee2 }
+}
+
+// A part of read that ends with an exception.
+@cold fn DefaultHistory.read_x2(this: DefaultHistory, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if IllegalArgumentException.is(xx3.r, vm) || IOException.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }.keep(sf, 3, vm)
+        Log.debug_Objects(Arr.from([Object { r: S_Failed_to_read_history_clearing.r }.r, Object { r: e.r }.r], C_Object, vm, mut th)?.keep(sf, 4, vm), Log.on(vm, mut th)?, mut th)?
+        DefaultHistory.internalClear(this, vm, mut th)?
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee3 }
+}
+
 pub fn DefaultHistory.doHistoryFileDataKey(this: DefaultHistory, path: Path, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if path.r != 0 { Path.toString(Path.toAbsolutePath(path.nn(0xf6f16a6)?, vm, mut th)?.keep(sf, vm).nn(0xd378de8)?, vm, mut th)? } else { Str.null }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if path.r != 0 { Path.toString(Path.toAbsolutePath(path, vm, mut th)?.keep(sf, 0, vm).nn(0xd378de8)?, vm, mut th)? } else { Str.null }, sf, mut th)
 }
 
 pub fn DefaultHistory.getHistoryFileData(this: DefaultHistory, path: Path, vm: VM, mut th: Th) -> DefaultHistory_HistoryFileData needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let key: Str = DefaultHistory.doHistoryFileDataKey(this, path, vm, mut th)?.keep(sf, vm)
-    if (!Map.containsKey_v(this.historyFiles_(vm).keep(sf + 1, vm).nn(0x17e82aa)?, Object { r: key.r }, vm, mut th)?) {
-        let _ = { let t1: Map = this.historyFiles_(vm).keep(sf + 3, vm); let t2: Object = Object { r: key.r }; let t3: Object = Object { r: DefaultHistory_HistoryFileData.new(vm, mut th)?.r }.keep(sf + 2, vm); Map.put_v(t1.nn(0xcae2281)?, t2, t3, vm, mut th)? }
+    let sf = th.enter(2, 4, vm)?
+    let key: Str = DefaultHistory.doHistoryFileDataKey(this, path, vm, mut th)?.keep(sf, 0, vm)
+    if (!Map.containsKey_v(this.historyFiles_(vm).keep(sf, 1, vm).nn(0x17e82aa)?, Object { r: key.r }, vm, mut th)?) {
+        th.more(sf, 2, 4, vm)
+        let _ = { let t1: Map = this.historyFiles_(vm).keep(sf, 3, vm); let t2: Object = Object { r: key.r }; let t3: Object = Object { r: DefaultHistory_HistoryFileData.new(vm, mut th)?.r }.keep(sf, 2, vm); Map.put_v(t1.nn(0xcae2281)?, t2, t3, vm, mut th)? }
+        th.sp = sf + 2
     }
-    return leave(DefaultHistory_HistoryFileData.cast(Map.get_v(this.historyFiles_(vm).keep(sf + 1, vm).nn(0xb8bd9eb)?, Object { r: key.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    return leave(DefaultHistory_HistoryFileData.cast(Map.get_v(this.historyFiles_(vm).keep(sf, 1, vm).nn(0xb8bd9eb)?, Object { r: key.r }, vm, mut th)?.r, vm)?, sf, mut th)
 }
 
 pub fn DefaultHistory.setHistoryFileData(this: DefaultHistory, path: Path, historyFileData: DefaultHistory_HistoryFileData, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let _ = { let t1: Map = this.historyFiles_(vm).keep(sf + 1, vm); let t2: Object = Object { r: DefaultHistory.doHistoryFileDataKey(this, path, vm, mut th)?.r }.keep(sf, vm); let t3: Object = Object { r: historyFileData.r }; Map.put_v(t1.nn(0xcae2281)?, t2, t3, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    let _ = { let t1: Map = this.historyFiles_(vm).keep(sf, 1, vm); let t2: Object = Object { r: DefaultHistory.doHistoryFileDataKey(this, path, vm, mut th)?.r }.keep(sf, 0, vm); let t3: Object = Object { r: historyFileData.r }; Map.put_v(t1.nn(0xcae2281)?, t2, t3, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 pub fn DefaultHistory.isLineReaderHistory(this: DefaultHistory, path: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let lrp: Path = DefaultHistory.getPath(this, vm, mut th)?
     if lrp.r == 0 {
-        return leave(path.r == 0, sf, mut th)
+        return path.r == 0
     }
-    return leave(Files.isSameFile(lrp.keep(sf, vm), path, Files.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Files.isSameFile(lrp.keep(sf, 0, vm), path, Files.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn DefaultHistory.setLastLoaded(this: DefaultHistory, path: Path, lastloaded: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -273,221 +326,287 @@ pub fn DefaultHistory.isLineReaderHistory(this: DefaultHistory, path: Path, vm: 
 
 @overflow(wrap)
 pub fn DefaultHistory.addHistoryLine_Path_Str_boolean(this: DefaultHistory, path: Path, line: Str, checkDuplicates: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    if ({ let t1: LineReader = this.reader_(vm).keep(sf, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
+    let sf = th.enter(1, 4, vm)?
+    if ({ let t1: LineReader = this.reader_(vm).keep(sf, 0, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
         let idx: i32 = Str.indexOf_int(line.nn(0xf115ba8)?, 58, vm, mut th)?
-        let badHistoryFileSyntax: Str = cat3(S_Bad_history_file_syntax_The_history_fi, Str.valueOf_Object(Object { r: path.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_may_be_an_older_history_please_remove_i, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 4, vm)
+        let badHistoryFileSyntax: Str = cat3(S_Bad_history_file_syntax_The_history_fi, Str.valueOf_Object(Object { r: path.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_may_be_an_older_history_please_remove_i, vm, mut th)?.keep(sf, 1, vm)
         if idx < 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(badHistoryFileSyntax, vm, mut th)? }).r)
+            DefaultHistory.addHistoryLine_Path_Str_boolean_x1(badHistoryFileSyntax, vm, mut th)?
+            th.sp = sf; return ()
         }
         let time: Instant = Instant.null
         try {
-            time = Instant.ofEpochMilli(Long.parseLong_Str(Str.substring_int_int(line.nn(0x3533ec3)?, 0, idx, vm, mut th)?.keep(sf + 3, vm), Long.on(vm, mut th)?, mut th)?, vm, mut th)?.keep(sf + 2, vm)
+            time = Instant.ofEpochMilli(Long.parseLong_Str(Str.substring_int_int(line.nn(0x3533ec3)?, 0, idx, vm, mut th)?.keep(sf, 3, vm), Long.on(vm, mut th)?, mut th)?, vm, mut th)?.keep(sf, 2, vm)
         } catch { ee1 => {
             th.sp = sf + 4
             vm.drop(sf + 3, sf + 4)
-            let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
-            if DateTimeException.is(xx2.r, vm) || NumberFormatException.is(xx2.r, vm) {
-                let e: RuntimeException = RuntimeException { r: xx2.r }
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(badHistoryFileSyntax, vm, mut th)? }).r)
-            } else { fail ee1 }
+            DefaultHistory.addHistoryLine_Path_Str_boolean_x2(badHistoryFileSyntax, ee1, vm, mut th)?
+            th.sp = sf; return ()
         } }
-        let unescaped: Str = DefaultHistory.unescape(Str.substring_int(line.nn(0x484d087)?, idx + 1, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-        DefaultHistory.internalAdd_Instant_Str_boolean_v(this, time, unescaped.keep(sf + 3, vm), checkDuplicates, vm, mut th)?
+        let unescaped: Str = DefaultHistory.unescape(Str.substring_int(line.nn(0x484d087)?, idx + 1, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        DefaultHistory.internalAdd_Instant_Str_boolean_v(this, time, unescaped.keep(sf, 3, vm), checkDuplicates, vm, mut th)?
+        th.sp = sf + 1
     } else {
-        DefaultHistory.internalAdd_Instant_Str_boolean_v(this, Instant.now(vm, mut th)?.keep(sf + 2, vm), DefaultHistory.unescape(line, vm, mut th)?.keep(sf + 1, vm), checkDuplicates, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        DefaultHistory.internalAdd_Instant_Str_boolean_v(this, Instant.now(vm, mut th)?.keep(sf, 2, vm), DefaultHistory.unescape(line, vm, mut th)?.keep(sf, 1, vm), checkDuplicates, vm, mut th)?
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
+// A part of addHistoryLine_Path_Str_boolean that ends with an exception.
+@cold fn DefaultHistory.addHistoryLine_Path_Str_boolean_x1(badHistoryFileSyntax: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, badHistoryFileSyntax.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(badHistoryFileSyntax, vm, mut th)? }).r)
+}
+
+// A part of addHistoryLine_Path_Str_boolean that ends with an exception.
+@cold fn DefaultHistory.addHistoryLine_Path_Str_boolean_x2(badHistoryFileSyntax: Str, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, badHistoryFileSyntax.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if DateTimeException.is(xx1.r, vm) || NumberFormatException.is(xx1.r, vm) {
+        let e: RuntimeException = RuntimeException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(badHistoryFileSyntax, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn DefaultHistory.purge(this: DefaultHistory, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     DefaultHistory.internalClear(this, vm, mut th)?
-    let path: Path = DefaultHistory.getPath(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let path: Path = DefaultHistory.getPath(this, vm, mut th)?.keep(sf, 0, vm)
     if path.r != 0 {
-        Log.trace_Objects(Arr.from([Object { r: S_Purging_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf + 1, vm), Log.on(vm, mut th)?, mut th)?
+        th.more(sf, 1, 2, vm)
+        Log.trace_Objects(Arr.from([Object { r: S_Purging_history_from.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, 1, vm), Log.on(vm, mut th)?, mut th)?
         let _ = Files.deleteIfExists(path, Files.on(vm, mut th)?, mut th)?
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn DefaultHistory.write(this: DefaultHistory, file: Path, incremental: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let path: Path = (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, vm)
-    if (path.r != 0) && Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)? {
-        let _ = File.delete_v(Path.toFile(path.nn(0xe8535aa)?, vm, mut th)?.keep(sf + 2, vm).nn(0x9d4d3c7)?, vm, mut th)?
+    let sf = th.enter(2, 3, vm)?
+    let path: Path = (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, 0, vm)
+    if (path.r != 0) && Files.exists(path, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)? {
+        th.more(sf, 2, 3, vm)
+        let _ = File.delete_v(Path.toFile(path, vm, mut th)?.keep(sf, 2, vm).nn(0x9d4d3c7)?, vm, mut th)?
+        th.sp = sf + 2
     }
     DefaultHistory.internalWrite(this, path, if incremental { DefaultHistory.getLastLoaded(this, path, vm, mut th)? } else { 0 }, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn DefaultHistory.append(this: DefaultHistory, file: Path, incremental: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    DefaultHistory.internalWrite(this, (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, vm), if incremental { DefaultHistory.getLastLoaded(this, file, vm, mut th)? } else { 0 }, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    DefaultHistory.internalWrite(this, (if file.r != 0 { file } else { DefaultHistory.getPath(this, vm, mut th)? }).keep(sf, 0, vm), if incremental { DefaultHistory.getLastLoaded(this, file, vm, mut th)? } else { 0 }, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn DefaultHistory.save(this: DefaultHistory, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    DefaultHistory.internalWrite(this, DefaultHistory.getPath(this, vm, mut th)?.keep(sf + 1, vm), DefaultHistory.getLastLoaded(this, DefaultHistory.getPath(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    DefaultHistory.internalWrite(this, DefaultHistory.getPath(this, vm, mut th)?.keep(sf, 1, vm), DefaultHistory.getLastLoaded(this, DefaultHistory.getPath(this, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn DefaultHistory.internalWrite(this: DefaultHistory, path: Path, from_: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if path.r != 0 {
-        Log.trace_Objects(Arr.from([Object { r: S_Saving_history_to.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, vm), Log.on(vm, mut th)?, mut th)?
-        let parent: Path = Path.getParent(Path.toAbsolutePath(path.nn(0xf6f16a6)?, vm, mut th)?.keep(sf, vm).nn(0x91d9bba)?, vm, mut th)?.keep(sf, vm)
-        if !Files.exists(parent, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)? {
-            let _ = Files.createDirectories(parent, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?
+        let sf = th.enter(2, 5, vm)?
+        Log.trace_Objects(Arr.from([Object { r: S_Saving_history_to.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, 0, vm), Log.on(vm, mut th)?, mut th)?
+        let parent: Path = Path.getParent(Path.toAbsolutePath(path, vm, mut th)?.keep(sf, 0, vm).nn(0x91d9bba)?, vm, mut th)?.keep(sf, 0, vm)
+        if !Files.exists(parent, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)? {
+            th.more(sf, 2, 3, vm)
+            let _ = Files.createDirectories(parent, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 2, vm), Files.on(vm, mut th)?, mut th)?
+            th.sp = sf + 2
         }
         // Append new items to the history file
         {
-            let writer: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(Path.toAbsolutePath(path.nn(0xf6f16a6)?, vm, mut th)?.keep(sf + 2, vm), Arr.from([OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.APPEND_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.CREATE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 2, 3, vm)
+            let writer: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(Path.toAbsolutePath(path, vm, mut th)?.keep(sf, 2, vm), Arr.from([OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.APPEND_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.CREATE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
             try {
                 {
-                    let i_: Iterator = Iterable.iterator_v(Iterable { r: ({ let t1: AbstractList = AbstractList { r: this.items_(vm).r }; let t2: i32 = from_; let t3: i32 = LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?; AbstractList.subList_v(t1.nn(0x2239eb5)?, t2, t3, vm, mut th)? }).r }.keep(sf + 2, vm).nn(0x924c1fb)?, vm, mut th)?.keep(sf + 2, vm)
+                    let i_: Iterator = Iterable.iterator_v(Iterable { r: ({ let t1: AbstractList = AbstractList { r: this.items_(vm).r }; let t2: i32 = from_; let t3: i32 = LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?; AbstractList.subList_v(t1.nn(0x2239eb5)?, t2, t3, vm, mut th)? }).r }.keep(sf, 2, vm).nn(0x924c1fb)?, vm, mut th)?.keep(sf, 2, vm)
+                    th.more(sf, 3, 5, vm)
                     while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
-                        let entry: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+                        th.poll(vm)
+                        let entry: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
                         {
                             if (History.isPersistable_v(History { r: this.r }, entry, vm, mut th)?) {
-                                let _ = { let t4: Writer = Writer { r: writer.r }; let t5: CharSequence = CharSequence { r: DefaultHistory.format(this, entry, vm, mut th)?.r }.keep(sf + 4, vm); Writer.append_CharSequence_v(t4.nn(0x224023c)?, t5, vm, mut th)? }
+                                let _ = { let t4: Writer = Writer { r: writer.r }; let t5: CharSequence = CharSequence { r: DefaultHistory.format(this, entry, vm, mut th)?.r }.keep(sf, 4, vm); Writer.append_CharSequence_v(t4.nn(0x224023c)?, t5, vm, mut th)? }
                             }
                         }
                     }
+                    th.sp = sf + 3
                 }
             } catch { ee2 => {
-                th.sp = sf + 6
-                vm.drop(sf + 2, sf + 6)
-                let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
-                if Throwable.is(xx3.r, vm) {
-                    let t_: Throwable = xx3.keep(sf + 3, vm)
-                    if writer.r != 0 {
-                        try {
-                            BufferedWriter.close_v(writer.nn(0x670e69b)?, vm, mut th)?
-                        } catch { ee4 => {
-                            th.sp = sf + 6
-                            vm.drop(sf + 4, sf + 6)
-                            let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
-                            if Throwable.is(xx5.r, vm) {
-                                let x2: Throwable = xx5
-                                Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 5, vm), vm, mut th)?
-                            } else { fail ee4 }
-                        } }
-                    }
-                    fail thrown(t_.nn(0x50362cf)?.r)
-                } else { fail ee2 }
+                th.sp = sf + 3
+                vm.drop(sf + 2, sf + 3)
+                DefaultHistory.internalWrite_x1(writer, ee2, vm, mut th)?
+                th.sp = sf; return ()
             } }
             {
                 if writer.r != 0 {
-                    BufferedWriter.close_v(writer.nn(0x670e69b)?, vm, mut th)?
+                    BufferedWriter.close_v(writer, vm, mut th)?
                 }
             }
+            th.sp = sf + 2
         }
         DefaultHistory.incEntriesInFile(this, path, LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)? - from_, vm, mut th)?
-        let max: i32 = ReaderUtils.getInt(this.reader_(vm).keep(sf + 1, vm), LineReader.HISTORY_FILE_SIZE, DefaultHistory.DEFAULT_HISTORY_FILE_SIZE, vm, mut th)?
+        let max: i32 = ReaderUtils.getInt(this.reader_(vm).keep(sf, 1, vm), LineReader.HISTORY_FILE_SIZE, DefaultHistory.DEFAULT_HISTORY_FILE_SIZE, vm, mut th)?
         if DefaultHistory.getEntriesInFile(this, path, vm, mut th)? > (max + (max / 4)) {
             DefaultHistory.trimHistory_v(this, path, max, vm, mut th)?
         }
+        th.sp = sf
     }
     DefaultHistory.setLastLoaded(this, path, LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of internalWrite that ends with an exception.
+@cold fn DefaultHistory.internalWrite_x1(writer: BufferedWriter, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, writer.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if writer.r != 0 {
+            try {
+                BufferedWriter.close_v(writer, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee2 }
 }
 
 pub fn DefaultHistory.trimHistory(this: DefaultHistory, path: Path, max: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    Log.trace_Objects(Arr.from([Object { r: S_Trimming_history_path.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, vm), Log.on(vm, mut th)?, mut th)?
+    let sf = th.enter(7, 7, vm)?
+    Log.trace_Objects(Arr.from([Object { r: S_Trimming_history_path.r }.r, Object { r: path.r }.r], C_Object, vm, mut th)?.keep(sf, 0, vm), Log.on(vm, mut th)?, mut th)?
     // Load all history entries
-    let allItems: LinkedList = LinkedList.new(vm, mut th)?.keep(sf, vm)
+    let allItems: LinkedList = LinkedList.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let historyFileReader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+        let historyFileReader: BufferedReader = Files.newBufferedReader_Path(path, Files.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
         try {
-            { let t1: Stream = BufferedReader.lines_v(historyFileReader.nn(0x25e5b9b)?, vm, mut th)?.keep(sf + 3, vm); let t2: Consumer = Consumer { r: DefaultHistory_L3.new(this, allItems, vm, mut th)?.r }.keep(sf + 2, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
+            { let t1: Stream = BufferedReader.lines_v(historyFileReader.nn(0x25e5b9b)?, vm, mut th)?.keep(sf, 3, vm); let t2: Consumer = Consumer { r: DefaultHistory_L3.new(this, allItems, vm, mut th)?.r }.keep(sf, 2, vm); Stream.forEach(t1.nn(0x1470b0d)?, t2, vm, mut th)? }
         } catch { ee2 => {
-            th.sp = sf + 8
-            vm.drop(sf + 2, sf + 8)
-            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 3, vm)
-                if historyFileReader.r != 0 {
-                    try {
-                        BufferedReader.close_v(historyFileReader.nn(0xf343627)?, vm, mut th)?
-                    } catch { ee4 => {
-                        th.sp = sf + 8
-                        vm.drop(sf + 4, sf + 8)
-                        let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
-                        if Throwable.is(xx5.r, vm) {
-                            let x2: Throwable = xx5
-                            Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 5, vm), vm, mut th)?
-                        } else { fail ee4 }
-                    } }
-                }
-                fail thrown(t_.nn(0x50362cf)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 7
+            vm.drop(sf + 2, sf + 7)
+            DefaultHistory.trimHistory_x1(historyFileReader, ee2, vm, mut th)?
+            th.sp = sf; return ()
         } }
         {
             if historyFileReader.r != 0 {
-                BufferedReader.close_v(historyFileReader.nn(0xf343627)?, vm, mut th)?
+                BufferedReader.close_v(historyFileReader, vm, mut th)?
             }
         }
     }
     // Remove duplicates
-    let trimmedItems: List_java = DefaultHistory.doTrimHistory(List_java { r: allItems.r }, max, vm, mut th)?.keep(sf + 1, vm)
+    let trimmedItems: List_java = DefaultHistory.doTrimHistory(List_java { r: allItems.r }, max, vm, mut th)?.keep(sf, 1, vm)
     // Write history
-    let temp: Path = Files.createTempFile_Path_Str_Str_FileAttributes(Path.getParent(Path.toAbsolutePath(path.nn(0xf6f16a6)?, vm, mut th)?.keep(sf + 2, vm).nn(0x91d9bba)?, vm, mut th)?.keep(sf + 6, vm), Path.toString(Path.getFileName(path.nn(0x3a2e044)?, vm, mut th)?.keep(sf + 3, vm).nn(0x864f15e)?, vm, mut th)?.keep(sf + 5, vm), S_tmp__a2e8, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 4, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+    let temp: Path = Files.createTempFile_Path_Str_Str_FileAttributes(Path.getParent(Path.toAbsolutePath(path.nn(0xf6f16a6)?, vm, mut th)?.keep(sf, 2, vm).nn(0x91d9bba)?, vm, mut th)?.keep(sf, 6, vm), Path.toString(Path.getFileName(path.nn(0x3a2e044)?, vm, mut th)?.keep(sf, 3, vm).nn(0x864f15e)?, vm, mut th)?.keep(sf, 5, vm), S_tmp__a2e8, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 4, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
     {
-        let writer: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(temp, Arr.from([OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf + 3, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+        let writer: BufferedWriter = Files.newBufferedWriter_Path_OpenOptions(temp, Arr.from([OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf, 3, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
         try {
             {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: trimmedItems.r }.nn(0x4269949)?, vm, mut th)?.keep(sf + 4, vm)
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: trimmedItems.r }.nn(0x4269949)?, vm, mut th)?.keep(sf, 4, vm)
                 while Iterator.hasNext_v(i_.nn(0x4f0ceb2)?, vm, mut th)? {
+                    th.poll(vm)
                     let entry: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0xa0e7749)?, vm, mut th)?.r, vm)?
                     {
-                        let _ = { let t3: Writer = Writer { r: writer.r }; let t4: CharSequence = CharSequence { r: DefaultHistory.format(this, entry.keep(sf + 5, vm), vm, mut th)?.r }.keep(sf + 6, vm); Writer.append_CharSequence_v(t3.nn(0x224023c)?, t4, vm, mut th)? }
+                        let _ = { let t3: Writer = Writer { r: writer.r }; let t4: CharSequence = CharSequence { r: DefaultHistory.format(this, entry.keep(sf, 5, vm), vm, mut th)?.r }.keep(sf, 6, vm); Writer.append_CharSequence_v(t3.nn(0x224023c)?, t4, vm, mut th)? }
                     }
                 }
             }
-        } catch { ee7 => {
-            th.sp = sf + 8
-            vm.drop(sf + 4, sf + 8)
-            let xx8: Throwable = caught(ee7, sf + 4, vm, mut th)
-            if Throwable.is(xx8.r, vm) {
-                let t_: Throwable = xx8.keep(sf + 5, vm)
-                if writer.r != 0 {
-                    try {
-                        BufferedWriter.close_v(writer.nn(0x670e69b)?, vm, mut th)?
-                    } catch { ee9 => {
-                        th.sp = sf + 8
-                        vm.drop(sf + 6, sf + 8)
-                        let xx10: Throwable = caught(ee9, sf + 6, vm, mut th)
-                        if Throwable.is(xx10.r, vm) {
-                            let x2: Throwable = xx10
-                            Throwable.addSuppressed(t_.nn(0x4492c22)?, x2.keep(sf + 7, vm), vm, mut th)?
-                        } else { fail ee9 }
-                    } }
-                }
-                fail thrown(t_.nn(0x705dcdd)?.r)
-            } else { fail ee7 }
+        } catch { ee4 => {
+            th.sp = sf + 7
+            vm.drop(sf + 4, sf + 7)
+            DefaultHistory.trimHistory_x2(writer, ee4, vm, mut th)?
+            th.sp = sf; return ()
         } }
         {
             if writer.r != 0 {
-                BufferedWriter.close_v(writer.nn(0x670e69b)?, vm, mut th)?
+                BufferedWriter.close_v(writer, vm, mut th)?
             }
         }
     }
-    let _ = Files.move_(temp, path, Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf + 3, vm), Files.on(vm, mut th)?, mut th)?
+    let _ = Files.move_(temp, path, Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf, 3, vm), Files.on(vm, mut th)?, mut th)?
     // Keep items in memory
     if DefaultHistory.isLineReaderHistory(this, path, vm, mut th)? {
         DefaultHistory.internalClear(this, vm, mut th)?
-        this.offset_set(History_Entry.index_v(History_Entry.cast(List_java.get_v(trimmedItems.nn(0x0ae8348)?, 0, vm, mut th)?.r, vm)?.keep(sf + 3, vm).nn(0x9eb0ec7)?, vm, mut th)?, vm)
+        this.offset_set(History_Entry.index_v(History_Entry.cast(List_java.get_v(trimmedItems.nn(0x0ae8348)?, 0, vm, mut th)?.r, vm)?.keep(sf, 3, vm).nn(0x9eb0ec7)?, vm, mut th)?, vm)
         let _ = LinkedList.addAll_v(this.items_(vm).nn(0xc22c706)?, Collection { r: trimmedItems.r }, vm, mut th)?
-        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        DefaultHistory.setHistoryFileData(this, path, DefaultHistory_HistoryFileData.new_int_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
     } else {
         DefaultHistory.setEntriesInFile(this, path, LinkedList.size_v(allItems.nn(0xa100e2f)?, vm, mut th)?, vm, mut th)?
     }
     DefaultHistory.maybeResize(this, vm, mut th)?
     th.sp = sf; return ()
+}
+
+// A part of trimHistory that ends with an exception.
+@cold fn DefaultHistory.trimHistory_x1(historyFileReader: BufferedReader, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, historyFileReader.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if historyFileReader.r != 0 {
+            try {
+                BufferedReader.close_v(historyFileReader, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee2 }
+}
+
+// A part of trimHistory that ends with an exception.
+@cold fn DefaultHistory.trimHistory_x2(writer: BufferedWriter, ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, writer.r)
+    vm.st(sf + 1, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 2, vm, mut th)
+    if Throwable.is(xx4.r, vm) {
+        let t_: Throwable = xx4.keep(sf, 3, vm)
+        if writer.r != 0 {
+            try {
+                BufferedWriter.close_v(writer, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x4492c22)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x705dcdd)?.r)
+    } else { fail ee4 }
 }
 
 /// Create a history entry. Subclasses may override to use their own entry implementations.
@@ -509,33 +628,39 @@ pub fn DefaultHistory.internalClear(this: DefaultHistory, vm: VM, mut th: Th) ne
 
 @overflow(wrap)
 pub fn DefaultHistory.doTrimHistory(allItems: List_java, max: i32, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     let idx: i32 = 0
+    let sf = th.enter(4, 6, vm)?
     while (idx < Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)?) {
+        th.poll(vm)
         let ridx: i32 = (Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)? - idx) - 1
-        let line: Str = Str.trim(History_Entry.line_v(History_Entry.cast(List_java.get_v(allItems.nn(0xa78601c)?, ridx, vm, mut th)?.r, vm)?.keep(sf, vm).nn(0x78cbc72)?, vm, mut th)?.keep(sf + 1, vm).nn(0x75130fa)?, vm, mut th)?.keep(sf, vm)
-        let iterator: ListIterator = List_java.listIterator_int_v(allItems.nn(0x5404a6a)?, ridx, vm, mut th)?.keep(sf + 1, vm)
+        let line: Str = Str.trim(History_Entry.line_v(History_Entry.cast(List_java.get_v(allItems.nn(0xa78601c)?, ridx, vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0x78cbc72)?, vm, mut th)?.keep(sf, 1, vm).nn(0x75130fa)?, vm, mut th)?.keep(sf, 0, vm)
+        let iterator: ListIterator = List_java.listIterator_int_v(allItems.nn(0x5404a6a)?, ridx, vm, mut th)?.keep(sf, 1, vm)
         while ListIterator.hasPrevious_v(iterator.nn(0x2b3b7ea)?, vm, mut th)? {
-            let l: Str = History_Entry.line_v(History_Entry.cast(ListIterator.previous_v(iterator.nn(0x37870c2)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm).nn(0x4b0c068)?, vm, mut th)?
-            if ({ let t1: Str = line; let t2: Object = Object { r: Str.trim(l.keep(sf + 2, vm).nn(0xb598093)?, vm, mut th)?.r }.keep(sf + 3, vm); Str.equals(t1.nn(0xf426132)?, t2, vm, mut th)? }) {
+            th.poll(vm)
+            let l: Str = History_Entry.line_v(History_Entry.cast(ListIterator.previous_v(iterator.nn(0x37870c2)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm).nn(0x4b0c068)?, vm, mut th)?
+            if ({ let t1: Str = line; let t2: Object = Object { r: Str.trim(l.keep(sf, 2, vm).nn(0xb598093)?, vm, mut th)?.r }.keep(sf, 3, vm); Str.equals(t1.nn(0xf426132)?, t2, vm, mut th)? }) {
                 ListIterator.remove_v(iterator.nn(0xb51d21a)?, vm, mut th)?
             }
         }
         idx = idx + 1
     }
     while (Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)? > max) {
+        th.poll(vm)
         let _ = List_java.remove_int_v(allItems.nn(0xbb7c610)?, 0, vm, mut th)?
     }
-    let index: i32 = (History_Entry.index_v(History_Entry.cast(({ let t3: List_java = allItems; let t4: i32 = Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)? - 1; List_java.get_v(t3.nn(0xa78601c)?, t4, vm, mut th)? }).r, vm)?.keep(sf, vm).nn(0x9eb0ec7)?, vm, mut th)? - Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)?) + 1
-    let out: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let index: i32 = (History_Entry.index_v(History_Entry.cast(({ let t3: List_java = allItems; let t4: i32 = Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)? - 1; List_java.get_v(t3.nn(0xa78601c)?, t4, vm, mut th)? }).r, vm)?.keep(sf, 0, vm).nn(0x9eb0ec7)?, vm, mut th)? - Collection.size_v(Collection { r: allItems.r }.nn(0xa998384)?, vm, mut th)?) + 1
+    let out: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: allItems.r }.nn(0x1108635)?, vm, mut th)?.keep(sf + 1, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: allItems.r }.nn(0x1108635)?, vm, mut th)?.keep(sf, 1, vm)
+        th.more(sf, 4, 6, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
-            let e: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let e: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             {
-                let _ = { let t6: List_java = out; let t7: Object = Object { r: DefaultHistory_EntryImpl.new({ let t5: i32 = index; index = t5 + 1; t5 }, History_Entry.time_v(e.nn(0xe466ce7)?, vm, mut th)?.keep(sf + 4, vm), History_Entry.line_v(e.nn(0xfbf2119)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 5, vm); List_java.add_Object_v(t6.nn(0x4871940)?, t7, vm, mut th)? }
+                let _ = { let t6: List_java = out; let t7: Object = Object { r: DefaultHistory_EntryImpl.new({ let t5: i32 = index; index = t5 + 1; t5 }, History_Entry.time_v(e.nn(0xe466ce7)?, vm, mut th)?.keep(sf, 4, vm), History_Entry.line_v(e.nn(0xfbf2119)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 5, vm); List_java.add_Object_v(t6.nn(0x4871940)?, t7, vm, mut th)? }
             }
         }
+        th.sp = sf + 4
     }
     return leave(out, sf, mut th)
 }
@@ -561,56 +686,70 @@ pub fn DefaultHistory.doTrimHistory(allItems: List_java, max: i32, vm: VM, mut t
 }
 
 pub fn DefaultHistory.format(this: DefaultHistory, entry: History_Entry, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    if ({ let t1: LineReader = this.reader_(vm).keep(sf, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
-        return leave(cat4(Str.valueOf_long(Instant.toEpochMilli(History_Entry.time_v(entry.nn(0xeb7a4a1)?, vm, mut th)?.nn(0x5cefb38)?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__d891, DefaultHistory.escape(History_Entry.line_v(entry.nn(0xf7edd0b)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), S__2e2a, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 4, vm)?
+    if ({ let t1: LineReader = this.reader_(vm).keep(sf, 0, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
+        th.more(sf, 2, 4, vm)
+        return leave(cat4(Str.valueOf_long(Instant.toEpochMilli(History_Entry.time_v(entry.nn(0xeb7a4a1)?, vm, mut th)?.nn(0x5cefb38)?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__d891, DefaultHistory.escape(History_Entry.line_v(entry.nn(0xf7edd0b)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), S__2e2a, vm, mut th)?, sf, mut th)
     }
-    return leave(cat2(DefaultHistory.escape(History_Entry.line_v(entry.nn(0xf7edd0b)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), S__2e2a, vm, mut th)?, sf, mut th)
+    return leave(cat2(DefaultHistory.escape(History_Entry.line_v(entry.nn(0xf7edd0b)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), S__2e2a, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn DefaultHistory.get(this: DefaultHistory, index: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let idx: i32 = index - this.offset_(vm)
     if (idx >= LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?) || (idx < 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_IndexOutOfBounds_Index, Str.valueOf_int(idx, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_Size__588e, Str.valueOf_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        DefaultHistory.get_x1(this, idx, vm, mut th)?
+        return Str.null
     }
-    return leave(History_Entry.line_v(History_Entry.cast(LinkedList.get_v(this.items_(vm).nn(0x721050e)?, idx, vm, mut th)?.r, vm)?.keep(sf, vm).nn(0x34e70c5)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(History_Entry.line_v(History_Entry.cast(LinkedList.get_v(this.items_(vm).nn(0x721050e)?, idx, vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0x34e70c5)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of get that ends with an exception.
+@cold fn DefaultHistory.get_x1(this: DefaultHistory, idx: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_IndexOutOfBounds_Index, Str.valueOf_int(idx, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_Size__588e, Str.valueOf_int(LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 pub fn DefaultHistory.add(this: DefaultHistory, time: Instant, line: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let line: Str = line.keep(sf, vm)
+    let line: Str = line
     let _ = Objects.requireNonNull_Object(Object { r: time.r }, vm, mut th)?
     let _ = Objects.requireNonNull_Object(Object { r: line.r }, vm, mut th)?
-    if ReaderUtils.getBoolean(this.reader_(vm).keep(sf + 1, vm), LineReader.DISABLE_HISTORY, false, vm, mut th)? {
+    let sf = th.enter(3, 5, vm)?
+    if ReaderUtils.getBoolean(this.reader_(vm).keep(sf, 1, vm), LineReader.DISABLE_HISTORY, false, vm, mut th)? {
         th.sp = sf; return ()
     }
-    if ReaderUtils.isSet(this.reader_(vm).keep(sf + 1, vm), LineReader_Option.HISTORY_IGNORE_SPACE_(LineReader_Option.on(vm, mut th)?), vm, mut th)? && Str.startsWith_Str(line.nn(0xd72a8ca)?, S__c6ef, vm)? {
+    if ReaderUtils.isSet(this.reader_(vm).keep(sf, 1, vm), LineReader_Option.HISTORY_IGNORE_SPACE_(LineReader_Option.on(vm, mut th)?), vm, mut th)? && Str.startsWith_Str(line.nn(0xd72a8ca)?, S__c6ef, vm)? {
         th.sp = sf; return ()
     }
-    if ReaderUtils.isSet(this.reader_(vm).keep(sf + 1, vm), LineReader_Option.HISTORY_REDUCE_BLANKS_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
-        line = Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.keep(sf, vm)
+    if ReaderUtils.isSet(this.reader_(vm).keep(sf, 1, vm), LineReader_Option.HISTORY_REDUCE_BLANKS_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
+        line = Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.keep(sf, 0, vm)
     }
-    if ReaderUtils.isSet(this.reader_(vm).keep(sf + 1, vm), LineReader_Option.HISTORY_IGNORE_DUPS_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
-        if (!AbstractCollection.isEmpty_v(AbstractCollection { r: this.items_(vm).r }.nn(0x4959083)?, vm, mut th)? && ({ let t1: Str = line; let t2: Object = Object { r: History_Entry.line_v(History_Entry.cast(LinkedList.getLast_v(this.items_(vm).nn(0x72b9b83)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm).nn(0xe14d57e)?, vm, mut th)?.r }.keep(sf + 3, vm); Str.equals(t1.nn(0xf426132)?, t2, vm, mut th)? })) {
+    if ReaderUtils.isSet(this.reader_(vm).keep(sf, 1, vm), LineReader_Option.HISTORY_IGNORE_DUPS_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
+        th.more(sf, 3, 4, vm)
+        if (!AbstractCollection.isEmpty_v(AbstractCollection { r: this.items_(vm).r }.nn(0x4959083)?, vm, mut th)? && ({ let t1: Str = line; let t2: Object = Object { r: History_Entry.line_v(History_Entry.cast(LinkedList.getLast_v(this.items_(vm).nn(0x72b9b83)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm).nn(0xe14d57e)?, vm, mut th)?.r }.keep(sf, 3, vm); Str.equals(t1.nn(0xf426132)?, t2, vm, mut th)? })) {
             th.sp = sf; return ()
         }
+        th.sp = sf + 3
     }
-    if DefaultHistory.matchPatterns_v(this, ReaderUtils.getString(this.reader_(vm).keep(sf + 1, vm), LineReader.HISTORY_IGNORE, S__0000, vm, mut th)?.keep(sf + 2, vm), line, vm, mut th)? {
+    if DefaultHistory.matchPatterns_v(this, ReaderUtils.getString(this.reader_(vm).keep(sf, 1, vm), LineReader.HISTORY_IGNORE, S__0000, vm, mut th)?.keep(sf, 2, vm), line, vm, mut th)? {
         th.sp = sf; return ()
     }
     DefaultHistory.internalAdd_Instant_Str_v(this, time, line, vm, mut th)?
-    if ReaderUtils.isSet(this.reader_(vm).keep(sf + 1, vm), LineReader_Option.HISTORY_INCREMENTAL_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
+    if ReaderUtils.isSet(this.reader_(vm).keep(sf, 1, vm), LineReader_Option.HISTORY_INCREMENTAL_(LineReader_Option.on(vm, mut th)?), vm, mut th)? {
         try {
             DefaultHistory.save_v(this, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 5
-            vm.drop(sf + 2, sf + 5)
-            let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-            if IOException.is(xx2.r, vm) {
-                let e: IOException = IOException { r: xx2.r }
-                Log.warn(Arr.from([Object { r: S_Failed_to_save_history.r }.r, Object { r: e.r }.keep(sf + 3, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm), Log.on(vm, mut th)?, mut th)?
+            th.sp = sf + 3
+            vm.drop(sf + 2, sf + 3)
+            let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+            if IOException.is(xx1.r, vm) {
+                let e: IOException = IOException { r: xx1.r }
+                th.more(sf, 3, 5, vm)
+                Log.warn(Arr.from([Object { r: S_Failed_to_save_history.r }.r, Object { r: e.r }.keep(sf, 3, vm).r], C_Object, vm, mut th)?.keep(sf, 4, vm), Log.on(vm, mut th)?, mut th)?
+                th.sp = sf + 3
             } else { fail ee1 }
         } }
     }
@@ -619,29 +758,30 @@ pub fn DefaultHistory.add(this: DefaultHistory, time: Instant, line: Str, vm: VM
 
 @overflow(wrap)
 pub fn DefaultHistory.matchPatterns(this: DefaultHistory, patterns: Str, line: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if (patterns.r == 0) || Str.isEmpty(patterns.nn(0x06e1aa5)?, vm)? {
-        return leave(false, sf, mut th)
+    if (patterns.r == 0) || Str.isEmpty(patterns, vm)? {
+        return false
     }
-    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
-        while i < Str.length(patterns.nn(0x6b823f0)?, vm)? {
-            let ch: u16 = Str.charAt(patterns.nn(0xf1143ef)?, i, vm, mut th)?
+        while i < Str.length(patterns, vm)? {
+            th.poll(vm)
+            let ch: u16 = Str.charAt(patterns, i, vm, mut th)?
             if ch == '\\' {
-                ch = { let t2: Str = patterns; let t3: i32 = { let t1: i32 = i + 1; i = t1; t1 }; Str.charAt(t2.nn(0xf1143ef)?, t3, vm, mut th)? }
+                ch = Str.charAt(patterns, { let t1: i32 = i + 1; i = t1; t1 }, vm, mut th)?
                 let _ = StringBuilder.append_char(sb.nn(0x077026b)?, ch, vm, mut th)?
             } else if ch == ':' {
                 let _ = StringBuilder.append_char(sb.nn(0x077026b)?, '|', vm, mut th)?
             } else if ch == '*' {
-                let _ = StringBuilder.append_char(StringBuilder.append_char(sb.nn(0x077026b)?, '.', vm, mut th)?.keep(sf + 1, vm).nn(0x434aaa7)?, '*', vm, mut th)?
+                let _ = StringBuilder.append_char(StringBuilder.append_char(sb.nn(0x077026b)?, '.', vm, mut th)?.nn(0x434aaa7)?, '*', vm, mut th)?
             } else {
                 let _ = StringBuilder.append_char(sb.nn(0x077026b)?, ch, vm, mut th)?
             }
             i = i + 1
         }
     }
-    return leave({ let t4: Str = line; let t5: Str = StringBuilder.toString(sb.nn(0xa7f50c6)?, vm, mut th)?.keep(sf + 1, vm); Str.matches(t4.nn(0x178b041)?, t5, vm, mut th)? }, sf, mut th)
+    return leave({ let t2: Str = line; let t3: Str = StringBuilder.toString(sb.nn(0xa7f50c6)?, vm, mut th)?.keep(sf, 1, vm); Str.matches(t2.nn(0x178b041)?, t3, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn DefaultHistory.internalAdd_Instant_Str(this: DefaultHistory, time: Instant, line: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -651,19 +791,22 @@ pub fn DefaultHistory.matchPatterns(this: DefaultHistory, patterns: Str, line: S
 
 @overflow(wrap)
 pub fn DefaultHistory.internalAdd_Instant_Str_boolean(this: DefaultHistory, time: Instant, line: Str, checkDuplicates: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let entry: History_Entry = History_Entry { r: DefaultHistory_EntryImpl.new(this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, time, line, vm, mut th)?.r }.keep(sf, vm)
+    let sf = th.enter(1, 6, vm)?
+    let entry: History_Entry = History_Entry { r: DefaultHistory_EntryImpl.new(this.offset_(vm) + LinkedList.size_v(this.items_(vm).nn(0x8f41239)?, vm, mut th)?, time, line, vm, mut th)?.r }.keep(sf, 0, vm)
     if checkDuplicates {
         {
-            let i_: Iterator = AbstractSequentialList.iterator_v(AbstractSequentialList { r: this.items_(vm).r }.nn(0x98bfa7f)?, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 6, vm)
+            let i_: Iterator = AbstractSequentialList.iterator_v(AbstractSequentialList { r: this.items_(vm).r }.nn(0x98bfa7f)?, vm, mut th)?.keep(sf, 1, vm)
             while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+                th.poll(vm)
                 let e: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
                 {
-                    if ({ let t1: Str = Str.trim(History_Entry.line_v(e.keep(sf + 2, vm).nn(0xfbf2119)?, vm, mut th)?.keep(sf + 3, vm).nn(0x75130fa)?, vm, mut th)?.keep(sf + 5, vm); let t2: Object = Object { r: Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.r }.keep(sf + 4, vm); Str.equals(t1.nn(0xda4125b)?, t2, vm, mut th)? }) {
+                    if ({ let t1: Str = Str.trim(History_Entry.line_v(e.keep(sf, 2, vm).nn(0xfbf2119)?, vm, mut th)?.keep(sf, 3, vm).nn(0x75130fa)?, vm, mut th)?.keep(sf, 5, vm); let t2: Object = Object { r: Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.r }.keep(sf, 4, vm); Str.equals(t1.nn(0xda4125b)?, t2, vm, mut th)? }) {
                         th.sp = sf; return ()
                     }
                 }
             }
+            th.sp = sf + 1
         }
     }
     let _ = LinkedList.add_Object_v(this.items_(vm).nn(0x17d1e4e)?, Object { r: entry.r }, vm, mut th)?
@@ -673,12 +816,14 @@ pub fn DefaultHistory.internalAdd_Instant_Str_boolean(this: DefaultHistory, time
 
 @overflow(wrap)
 pub fn DefaultHistory.maybeResize(this: DefaultHistory, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    while DefaultHistory.size_v(this, vm, mut th)? > ReaderUtils.getInt(this.reader_(vm).keep(sf, vm), LineReader.HISTORY_SIZE, DefaultHistory.DEFAULT_HISTORY_SIZE, vm, mut th)? {
+    let sf = th.enter(3, 3, vm)?
+    while DefaultHistory.size_v(this, vm, mut th)? > ReaderUtils.getInt(this.reader_(vm).keep(sf, 0, vm), LineReader.HISTORY_SIZE, DefaultHistory.DEFAULT_HISTORY_SIZE, vm, mut th)? {
+        th.poll(vm)
         let _ = LinkedList.removeFirst_v(this.items_(vm).nn(0x9d5321b)?, vm, mut th)?
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.values_v(this.historyFiles_(vm).keep(sf + 1, vm).nn(0x4772ab2)?, vm, mut th)?.r }.keep(sf + 2, vm).nn(0x0f62fdb)?, vm, mut th)?.keep(sf + 1, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.values_v(this.historyFiles_(vm).keep(sf, 1, vm).nn(0x4772ab2)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0x0f62fdb)?, vm, mut th)?.keep(sf, 1, vm)
             while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+                th.poll(vm)
                 let hfd: DefaultHistory_HistoryFileData = DefaultHistory_HistoryFileData.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
                 {
                     DefaultHistory_HistoryFileData.decLastLoaded(hfd.nn(0x906bde7)?, vm)
@@ -696,7 +841,7 @@ pub fn DefaultHistory.maybeResize(this: DefaultHistory, vm: VM, mut th: Th) need
 }
 
 pub fn DefaultHistory.spliterator(this: DefaultHistory, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(Iterable.spliterator_v(Iterable { r: this.items_(vm).r }.nn(0x0637b4f)?, vm, mut th)?, sf, mut th)
 }
 
@@ -756,11 +901,11 @@ pub fn DefaultHistory.moveToFirst(this: DefaultHistory, vm: VM, mut th: Th) -> b
 
 /// Return the content of the current buffer.
 pub fn DefaultHistory.current(this: DefaultHistory, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.index_(vm) >= DefaultHistory.size_v(this, vm, mut th)? {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    return leave(History_Entry.line_v(History_Entry.cast(LinkedList.get_v(this.items_(vm).nn(0x721050e)?, this.index_(vm), vm, mut th)?.r, vm)?.keep(sf, vm).nn(0x34e70c5)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(History_Entry.line_v(History_Entry.cast(LinkedList.get_v(this.items_(vm).nn(0x721050e)?, this.index_(vm), vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0x34e70c5)?, vm, mut th)?, sf, mut th)
 }
 
 /// Move the pointer to the previous element in the buffer.
@@ -788,27 +933,31 @@ pub fn DefaultHistory.next(this: DefaultHistory, vm: VM, mut th: Th) -> bool nee
 }
 
 pub fn DefaultHistory.toString(this: DefaultHistory, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 4, vm)?
+    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let i_: Iterator = Iterator { r: History.iterator_v(History { r: this.r }, vm, mut th)?.r }.keep(sf + 1, vm)
+        th.more(sf, 1, 4, vm)
+        let i_: Iterator = Iterator { r: History.iterator_v(History { r: this.r }, vm, mut th)?.r }.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let e: History_Entry = History_Entry.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             {
-                let _ = StringBuilder.append_Str(({ let t1: StringBuilder = sb; let t2: Str = Object.toString_v(Object { r: e.r }.keep(sf + 2, vm).nn(0x5293ec8)?, vm, mut th)?.keep(sf + 3, vm); StringBuilder.append_Str(t1.nn(0x944d83a)?, t2, vm, mut th)? }).keep(sf + 4, vm).nn(0xc1d9e6d)?, S__2e2a, vm, mut th)?
+                let _ = StringBuilder.append_Str(({ let t1: StringBuilder = sb; let t2: Str = Object.toString_v(Object { r: e.r }.keep(sf, 2, vm).nn(0x5293ec8)?, vm, mut th)?.keep(sf, 3, vm); StringBuilder.append_Str(t1.nn(0x944d83a)?, t2, vm, mut th)? }).nn(0xc1d9e6d)?, S__2e2a, vm, mut th)?
             }
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(sb.nn(0xa7f50c6)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn DefaultHistory.escape(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < Str.length(s.nn(0xe85ccab)?, vm)? {
+            th.poll(vm)
             let ch: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
             match ch {
                 '\n' => {
@@ -835,11 +984,12 @@ pub fn DefaultHistory.escape(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fai
 
 @overflow(wrap)
 pub fn DefaultHistory.unescape(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < Str.length(s.nn(0xe85ccab)?, vm)? {
+            th.poll(vm)
             let ch: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
             match ch {
                 '\\' => {
@@ -864,14 +1014,18 @@ pub fn DefaultHistory.unescape(s: Str, vm: VM, mut th: Th) -> Str needs { Os } f
 
 @overflow(wrap)
 pub fn DefaultHistory.lambda_trimHistory_2(this: DefaultHistory, allItems: LinkedList, l: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    if ({ let t1: LineReader = this.reader_(vm).keep(sf, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
+    let sf = th.enter(1, 4, vm)?
+    if ({ let t1: LineReader = this.reader_(vm).keep(sf, 0, vm); let t2: LineReader_Option = LineReader_Option.HISTORY_TIMESTAMPED_(LineReader_Option.on(vm, mut th)?); LineReader.isSet_v(t1.nn(0xaee24f1)?, t2, vm, mut th)? }) {
         let idx: i32 = Str.indexOf_int(l.nn(0xb550d75)?, 58, vm, mut th)?
-        let time: Instant = Instant.ofEpochMilli(Long.parseLong_Str(Str.substring_int_int(l.nn(0x78d26b4)?, 0, idx, vm, mut th)?.keep(sf + 1, vm), Long.on(vm, mut th)?, mut th)?, vm, mut th)?.keep(sf + 1, vm)
-        let line: Str = DefaultHistory.unescape(Str.substring_int(l.nn(0x2bb50c6)?, idx + 1, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
-        let _ = { let t3: LinkedList = allItems; let t4: Object = Object { r: DefaultHistory.createEntry_v(this, LinkedList.size_v(allItems.nn(0xa100e2f)?, vm, mut th)?, time, line, vm, mut th)?.r }.keep(sf + 3, vm); LinkedList.add_Object_v(t3.nn(0x8ec3c48)?, t4, vm, mut th)? }
+        th.more(sf, 1, 4, vm)
+        let time: Instant = Instant.ofEpochMilli(Long.parseLong_Str(Str.substring_int_int(l.nn(0x78d26b4)?, 0, idx, vm, mut th)?.keep(sf, 1, vm), Long.on(vm, mut th)?, mut th)?, vm, mut th)?.keep(sf, 1, vm)
+        let line: Str = DefaultHistory.unescape(Str.substring_int(l.nn(0x2bb50c6)?, idx + 1, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 2, vm)
+        let _ = { let t3: LinkedList = allItems; let t4: Object = Object { r: DefaultHistory.createEntry_v(this, LinkedList.size_v(allItems.nn(0xa100e2f)?, vm, mut th)?, time, line, vm, mut th)?.r }.keep(sf, 3, vm); LinkedList.add_Object_v(t3.nn(0x8ec3c48)?, t4, vm, mut th)? }
+        th.sp = sf + 1
     } else {
-        let _ = { let t5: LinkedList = allItems; let t6: Object = Object { r: DefaultHistory.createEntry_v(this, LinkedList.size_v(allItems.nn(0xa100e2f)?, vm, mut th)?, Instant.now(vm, mut th)?.keep(sf + 2, vm), DefaultHistory.unescape(l, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 3, vm); LinkedList.add_Object_v(t5.nn(0x8ec3c48)?, t6, vm, mut th)? }
+        th.more(sf, 1, 4, vm)
+        let _ = { let t5: LinkedList = allItems; let t6: Object = Object { r: DefaultHistory.createEntry_v(this, LinkedList.size_v(allItems.nn(0xa100e2f)?, vm, mut th)?, Instant.now(vm, mut th)?.keep(sf, 2, vm), DefaultHistory.unescape(l, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 3, vm); LinkedList.add_Object_v(t5.nn(0x8ec3c48)?, t6, vm, mut th)? }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
@@ -890,7 +1044,7 @@ pub fn DefaultHistory.lambda_trimHistory_2(this: DefaultHistory, allItems: Linke
 @derive(Copy, Eq) pub struct DefaultHistory_L1 { pub r: u32 }
 pub const DefaultHistory_L1.null: DefaultHistory_L1 = DefaultHistory_L1 { r: 0 }
 @inline(always) pub fn DefaultHistory_L1.nn(this: DefaultHistory_L1, site: u64) -> DefaultHistory_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory_L1.keep(this: DefaultHistory_L1, at: u32, vm: VM) -> DefaultHistory_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory_L1.keep(this: DefaultHistory_L1, sf: u32, k: u64, vm: VM) -> DefaultHistory_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultHistory_L1 }
 @inline(always) pub fn DefaultHistory_L1.cast(o: u32, vm: VM) -> DefaultHistory_L1 fails { Ex } { if o != 0 && !DefaultHistory_L1.is(o, vm) { fail badCast(o, C_DefaultHistory_L1, vm) }; DefaultHistory_L1 { r: o } }
 @inline(always) pub fn DefaultHistory_L1.c0_(this: DefaultHistory_L1, vm: VM) -> DefaultHistory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultHistory { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -903,16 +1057,15 @@ pub fn DefaultHistory_L1.new(c0: DefaultHistory, c1: Path, vm: VM, mut th: Th) -
     return this
 }
 pub fn DefaultHistory_L1.accept(this: DefaultHistory_L1, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     { let t1: Str = Str.cast(a0.r, vm)?; DefaultHistory.lambda_load_0(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.Consumer for org.jline.reader.impl.history.DefaultHistory.lambda$read$1(Ljava.nio.file.Path;ZLjava.lang.String;)V
 @derive(Copy, Eq) pub struct DefaultHistory_L2 { pub r: u32 }
 pub const DefaultHistory_L2.null: DefaultHistory_L2 = DefaultHistory_L2 { r: 0 }
 @inline(always) pub fn DefaultHistory_L2.nn(this: DefaultHistory_L2, site: u64) -> DefaultHistory_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory_L2.keep(this: DefaultHistory_L2, at: u32, vm: VM) -> DefaultHistory_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory_L2.keep(this: DefaultHistory_L2, sf: u32, k: u64, vm: VM) -> DefaultHistory_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultHistory_L2 }
 @inline(always) pub fn DefaultHistory_L2.cast(o: u32, vm: VM) -> DefaultHistory_L2 fails { Ex } { if o != 0 && !DefaultHistory_L2.is(o, vm) { fail badCast(o, C_DefaultHistory_L2, vm) }; DefaultHistory_L2 { r: o } }
 @inline(always) pub fn DefaultHistory_L2.c0_(this: DefaultHistory_L2, vm: VM) -> DefaultHistory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultHistory { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -927,16 +1080,15 @@ pub fn DefaultHistory_L2.new(c0: DefaultHistory, c1: Path, c2: bool, vm: VM, mut
     return this
 }
 pub fn DefaultHistory_L2.accept(this: DefaultHistory_L2, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     { let t1: Str = Str.cast(a0.r, vm)?; DefaultHistory.lambda_read_1(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), t1, vm, mut th)? }
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.Consumer for org.jline.reader.impl.history.DefaultHistory.lambda$trimHistory$2(Ljava.util.LinkedList;Ljava.lang.String;)V
 @derive(Copy, Eq) pub struct DefaultHistory_L3 { pub r: u32 }
 pub const DefaultHistory_L3.null: DefaultHistory_L3 = DefaultHistory_L3 { r: 0 }
 @inline(always) pub fn DefaultHistory_L3.nn(this: DefaultHistory_L3, site: u64) -> DefaultHistory_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory_L3.keep(this: DefaultHistory_L3, at: u32, vm: VM) -> DefaultHistory_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory_L3.keep(this: DefaultHistory_L3, sf: u32, k: u64, vm: VM) -> DefaultHistory_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultHistory_L3 }
 @inline(always) pub fn DefaultHistory_L3.cast(o: u32, vm: VM) -> DefaultHistory_L3 fails { Ex } { if o != 0 && !DefaultHistory_L3.is(o, vm) { fail badCast(o, C_DefaultHistory_L3, vm) }; DefaultHistory_L3 { r: o } }
 @inline(always) pub fn DefaultHistory_L3.c0_(this: DefaultHistory_L3, vm: VM) -> DefaultHistory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultHistory { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -949,16 +1101,15 @@ pub fn DefaultHistory_L3.new(c0: DefaultHistory, c1: LinkedList, vm: VM, mut th:
     return this
 }
 pub fn DefaultHistory_L3.accept(this: DefaultHistory_L3, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     { let t1: Str = Str.cast(a0.r, vm)?; DefaultHistory.lambda_trimHistory_2(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }
-    th.sp = sf; return ()
+    return ()
 }
 
 // class org.jline.reader.impl.history.DefaultHistory$EntryImpl implements org.jline.reader.History$Entry
 @derive(Copy, Eq) pub struct DefaultHistory_EntryImpl { pub r: u32 }
 pub const DefaultHistory_EntryImpl.null: DefaultHistory_EntryImpl = DefaultHistory_EntryImpl { r: 0 }
 @inline(always) pub fn DefaultHistory_EntryImpl.nn(this: DefaultHistory_EntryImpl, site: u64) -> DefaultHistory_EntryImpl fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory_EntryImpl.keep(this: DefaultHistory_EntryImpl, at: u32, vm: VM) -> DefaultHistory_EntryImpl { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory_EntryImpl.keep(this: DefaultHistory_EntryImpl, sf: u32, k: u64, vm: VM) -> DefaultHistory_EntryImpl { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory_EntryImpl.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefaultHistory_EntryImpl || (k >= CLASS_COUNT && vm.isUser(k, C_DefaultHistory_EntryImpl)) }
 @inline(always) pub fn DefaultHistory_EntryImpl.cast(o: u32, vm: VM) -> DefaultHistory_EntryImpl fails { Ex } { if o != 0 && !DefaultHistory_EntryImpl.is(o, vm) { fail badCast(o, C_DefaultHistory_EntryImpl, vm) }; DefaultHistory_EntryImpl { r: o } }
 @inline(always) @overflow(wrap) pub fn DefaultHistory_EntryImpl.index_(this: DefaultHistory_EntryImpl, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -994,15 +1145,15 @@ pub fn DefaultHistory_EntryImpl.new(a0: i32, a1: Instant, a2: Str, vm: VM, mut t
 }
 
 pub fn DefaultHistory_EntryImpl.toString(this: DefaultHistory_EntryImpl, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Str.format_Str_Objects(S_d_s, Arr.from([Object { r: Integer.valueOf_int(this.index_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r, Object { r: this.line_(vm).r }.r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Str.format_Str_Objects(S_d_s, Arr.from([Object { r: Integer.valueOf_int(this.index_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r, Object { r: this.line_(vm).r }.r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 // class org.jline.reader.impl.history.DefaultHistory$HistoryFileData
 @derive(Copy, Eq) pub struct DefaultHistory_HistoryFileData { pub r: u32 }
 pub const DefaultHistory_HistoryFileData.null: DefaultHistory_HistoryFileData = DefaultHistory_HistoryFileData { r: 0 }
 @inline(always) pub fn DefaultHistory_HistoryFileData.nn(this: DefaultHistory_HistoryFileData, site: u64) -> DefaultHistory_HistoryFileData fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultHistory_HistoryFileData.keep(this: DefaultHistory_HistoryFileData, at: u32, vm: VM) -> DefaultHistory_HistoryFileData { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultHistory_HistoryFileData.keep(this: DefaultHistory_HistoryFileData, sf: u32, k: u64, vm: VM) -> DefaultHistory_HistoryFileData { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultHistory_HistoryFileData.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultHistory_HistoryFileData }
 @inline(always) pub fn DefaultHistory_HistoryFileData.cast(o: u32, vm: VM) -> DefaultHistory_HistoryFileData fails { Ex } { if o != 0 && !DefaultHistory_HistoryFileData.is(o, vm) { fail badCast(o, C_DefaultHistory_HistoryFileData, vm) }; DefaultHistory_HistoryFileData { r: o } }
 @inline(always) @overflow(wrap) pub fn DefaultHistory_HistoryFileData.lastLoaded_(this: DefaultHistory_HistoryFileData, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }

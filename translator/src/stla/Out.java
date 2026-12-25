@@ -19,8 +19,9 @@ final class Out {
   final Set<Path> written = new HashSet<>();
 
   final String reflection;
+  final List<String> calls;
 
-  Out(Build b, Path dir, String reflection) { this.b = b; this.w = b.w; this.dir = dir; this.reflection = reflection; }
+  Out(Build b, Path dir, String reflection, List<String> calls) { this.b = b; this.w = b.w; this.dir = dir; this.reflection = reflection; this.calls = calls; }
 
   void write() throws IOException {
     for (Cls c : w.classes.values()) if (c.id == 0) { c.id = c.last = b.classCount++; b.size(c); }
@@ -31,6 +32,7 @@ final class Out {
       for (Meth m : ms) if (m.body != null) { Matcher x = call.matcher(m.body); while (x.find()) { called.add(x.group(1)); if (x.group(1).endsWith("_init")) called.add(x.group(1).replaceAll("init$", "set")); } }
     }
     for (Matcher x = call.matcher(reflection); x.find(); ) called.add(x.group(1));
+    for (String s : calls) for (Matcher x = call.matcher(s); x.find(); ) called.add(x.group(1));
     try (Stream<Path> s = Files.walk(dir.resolve("runtime"))) {
       for (Path p : s.filter(x -> x.toString().endsWith(".blood")).collect(Collectors.toList())) { Matcher x = call.matcher(Files.readString(p)); while (x.find()) called.add(x.group(1)); }
     }
@@ -39,6 +41,7 @@ final class Out {
     file("gen/classes.blood", classes());
     file("gen/dispatch.blood", dispatch());
     file("gen/reflect.blood", reflection + selectors());
+    for (int i = 0; i < calls.size(); i++) file("gen/members" + (i + 1) + ".blood", calls.get(i));
     file("gen/strings.blood", strings());
     file("gen/nulls.blood", nulls());
     file("gen/resources.blood", files("resource", false));
@@ -149,7 +152,7 @@ final class Out {
     s.append("@derive(Copy, Eq) pub struct ").append(n).append(" { pub r: u32 }\n");
     s.append("pub const ").append(n).append(".null: ").append(n).append(" = ").append(n).append(" { r: 0 }\n");
     s.append("@inline(always) pub fn ").append(n).append(".nn(this: ").append(n).append(", site: u64) -> ").append(n).append(" fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }\n");
-    s.append("@inline(always) pub fn ").append(n).append(".keep(this: ").append(n).append(", at: u32, vm: VM) -> ").append(n).append(" { ").append(MEM).append("m[at].store(this.r, std.sync.Ordering.Relaxed); this }\n");
+    s.append("@inline(always) pub fn ").append(n).append(".keep(this: ").append(n).append(", sf: u32, k: u64, vm: VM) -> ").append(n).append(" { ").append(MEM).append("m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }\n");
     s.append("@inline(always) pub fn ").append(n).append(".is(o: u32, vm: VM) -> bool { ").append(test(c)).append(" }\n");
     if (!n.equals("Object")) s.append("@inline(always) pub fn ").append(n).append(".cast(o: u32, vm: VM) -> ").append(n).append(" fails { Ex } { if o != 0 && !").append(n).append(".is(o, vm) { fail badCast(o, C_").append(n).append(", vm) }; ").append(n).append(" { r: o } }\n");
     for (Fld v : c.fields) {
@@ -272,8 +275,8 @@ final class Out {
     String init = "this." + m.name + "(" + args + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
     s.append("pub fn ").append(c.name).append('.').append(m.name.replaceFirst("^init", "new")).append('(').append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(Body.effects(fx)).append(" {\n");
     if ((m.fx & Model.GC) != 0) {
-      s.append("    let sf = th.enter(1, vm)?\n");
-      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, vm)\n");
+      s.append("    let sf = th.enter(1, 1, vm)?\n");
+      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
       s.append("    ").append(init).append("\n    published()\n    return leave(this, sf, mut th)\n}\n");
     } else {
       s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");

@@ -28,12 +28,13 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 
 - The collector (`runtime/gc.blood`) stops all threads and marks. It never moves objects. The free lines of 32 bytes between them are filled again, also with larger objects.
 - So a program can keep less than in Java before the memory ends, where small objects stay between short-lived ones: a third to a half of the heap in the worst cases of `tests/lang/Keep.java`, and Java more than nine tenths. `-Xheap` prints what each collection leaves.
-- Local references that must survive a call which may collect are also written to a stack that the collector reads.
+- Local references that must survive a call which may collect are also written to a stack that the collector reads. A method takes words there only where it keeps something, so a way through it that keeps nothing costs nothing (`translator/src/stla/Frames.java`). Code that makes the text of an error and then ends with it is in functions of its own, `NAME_x1` and so on, marked `@cold`: otherwise its references would need words on every way.
+- Whether the collector finds every reference is checked in the generated code by `tests/Roots.java`, which knows nothing of how the translator decides.
 - The heap's array is as long as the largest index that the program can compute, 64 GB of addresses. So the compiler proves that accesses are inside and leaves the checks out. Only the part up to `-Xmx` gets memory. In browsers the array is as long as the heap, and the checks stay.
 - Blood cannot give out addresses without memory, clear or copy large pieces at once, or write a part of a word that other threads use. `runtime/native/memory.c` does these four things. It is the only C code.
 - A `byte`, `char` or `short` in an array is written on its own, because Java promises that two threads can write neighbors at the same time (`tests/lang/Neighbors.java`). In browsers the port writes the whole word, so this promise does not hold there. No tool needs it.
 - A thread that finds a new object without a lock sees it finished: a fence stands behind each constructor (`published`).
-- `StackOverflowError` comes when that stack or the native one is full.
+- `StackOverflowError` comes when that stack or the native one is full. A thread looks when it takes words of the first one, after every 512 (`LOOK`), and each cycle of calls has a method that takes some.
 - `-Xstress=N` collects at every Nth allocation and overwrites what it frees. That finds references the collector does not know.
 
 How threads take blocks from each other and stop for a collection is checked by a model, and the collector itself by programs on a small heap: `tests/README.md`, under Memory.
@@ -89,7 +90,7 @@ Each Java thread is a thread of the system, or a worker of the page in a browser
 ## Classes of users
 
 - Classes that a program loads while it runs get numbers above those of all translated classes. Their objects lie on the same heap, and their `Class` object says how long they are and where they have references.
-- An interpreter for bytecode runs their methods (`jdk/java/lang/Interpreter.java`, written in Java and translated like the rest). It calls translated methods by the numbers that reflection uses, for which `gen/reflect.blood` lists all public members.
+- An interpreter for bytecode runs their methods (`jdk/java/lang/Interpreter.java`, written in Java and translated like the rest). It calls translated methods by the numbers that reflection uses, for which `gen/reflect.blood` lists all public members. How to call them is in `gen/members1.blood` to `gen/members4.blood`.
 - When translated code calls a method that such a class can override, and the object has a number above the translated classes, `gen/dispatch.blood` hands the call to the interpreter.
 - Lambdas, annotations and `java.lang.reflect.Proxy` in such classes are made by the same means.
 

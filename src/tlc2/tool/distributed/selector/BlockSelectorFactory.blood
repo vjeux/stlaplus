@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BlockSelectorFactory { pub r: u32 }
 pub const BlockSelectorFactory.null: BlockSelectorFactory = BlockSelectorFactory { r: 0 }
 @inline(always) pub fn BlockSelectorFactory.nn(this: BlockSelectorFactory, site: u64) -> BlockSelectorFactory fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BlockSelectorFactory.keep(this: BlockSelectorFactory, at: u32, vm: VM) -> BlockSelectorFactory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BlockSelectorFactory.keep(this: BlockSelectorFactory, sf: u32, k: u64, vm: VM) -> BlockSelectorFactory { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BlockSelectorFactory.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BlockSelectorFactory || (k >= CLASS_COUNT && vm.isUser(k, C_BlockSelectorFactory)) }
 @inline(always) pub fn BlockSelectorFactory.cast(o: u32, vm: VM) -> BlockSelectorFactory fails { Ex } { if o != 0 && !BlockSelectorFactory.is(o, vm) { fail badCast(o, C_BlockSelectorFactory, vm) }; BlockSelectorFactory { r: o } }
 @inline(always) pub fn BlockSelectorFactory.FACTORY_NAME_(vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[2731].load(std.sync.Ordering.Relaxed) } }
@@ -37,43 +37,54 @@ pub fn BlockSelectorFactory.new(vm: VM, mut th: Th) -> BlockSelectorFactory need
 /// @param aTLCServer
 /// @return An {@link IBlockSelector} for the given {@link TLCServer}
 pub fn BlockSelectorFactory.getBlockSelector(aTLCServer: TLCServer, vm: VM, mut th: Th) -> IBlockSelector needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let bsf: BlockSelectorFactory = BlockSelectorFactory.new(vm, mut th)?.keep(sf, vm)
+    let bsf: BlockSelectorFactory = BlockSelectorFactory.new(vm, mut th)?
     if BlockSelectorFactory.FACTORY_NAME_(vm).r != 0 {
-        bsf = BlockSelectorFactory.loadCustomFactory(BlockSelectorFactory.FACTORY_NAME_(vm), bsf, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        bsf = BlockSelectorFactory.loadCustomFactory(BlockSelectorFactory.FACTORY_NAME_(vm), bsf.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
-    return leave(BlockSelectorFactory.getSelector_v(bsf.nn(0xb62308f)?, aTLCServer, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(BlockSelectorFactory.getSelector_v(bsf.keep(sf, 0, vm).nn(0xb62308f)?, aTLCServer, vm, mut th)?, sf, mut th)
 }
 
 /// @param clazz Class string to load
 /// @param bsf Default BlockSelectorFactory when loading from String fails
 /// @return A BSF
 pub fn BlockSelectorFactory.loadCustomFactory(clazz: Str, bsf: BlockSelectorFactory, vm: VM, mut th: Th) -> BlockSelectorFactory needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let bsf: BlockSelectorFactory = bsf.keep(sf, vm)
+    let bsf: BlockSelectorFactory = bsf
+    let sf = th.enter(1, 3, vm)?
     try {
         // poor mans version of modularity, booh!
         let classLoader: ClassLoader = Class.getClassLoader(classOf(C_BlockSelectorFactory), vm, mut th)?
-        let factoryClass: Class = ClassLoader.loadClass_v(classLoader.keep(sf + 1, vm).nn(0x91a8d4c)?, clazz, vm, mut th)?
-        let instance: Object = Class.newInstance(factoryClass.keep(sf + 1, vm).nn(0x6915883)?, vm, mut th)?
+        let factoryClass: Class = ClassLoader.loadClass_v(classLoader.nn(0x91a8d4c)?, clazz, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        let instance: Object = Class.newInstance(factoryClass.keep(sf, 1, vm).nn(0x6915883)?, vm, mut th)?
         // sanity check if given class from string implements bsf
         if BlockSelectorFactory.is(instance.r, vm) {
-            bsf = BlockSelectorFactory.cast(instance.r, vm)?.keep(sf, vm)
+            bsf = BlockSelectorFactory { r: instance.r }.keep(sf, 0, vm)
         }
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
-            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 2, vm).nn(0xf7dece9)?, vm, mut th)?
-        } else if InstantiationException.is(xx2.r, vm) {
-            let e: InstantiationException = InstantiationException { r: xx2.r }
-            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 2, vm).nn(0xeba06ff)?, vm, mut th)?
-        } else if IllegalAccessException.is(xx2.r, vm) {
-            let e: IllegalAccessException = IllegalAccessException { r: xx2.r }
-            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 2, vm).nn(0xa8344d1)?, vm, mut th)?
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if ClassNotFoundException.is(xx1.r, vm) {
+            let e: ClassNotFoundException = ClassNotFoundException { r: xx1.r }
+            th.more(sf, 2, 3, vm)
+            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0xf7dece9)?, vm, mut th)?
+            th.sp = sf + 2
+        } else if InstantiationException.is(xx1.r, vm) {
+            let e: InstantiationException = InstantiationException { r: xx1.r }
+            th.more(sf, 2, 3, vm)
+            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0xeba06ff)?, vm, mut th)?
+            th.sp = sf + 2
+        } else if IllegalAccessException.is(xx1.r, vm) {
+            let e: IllegalAccessException = IllegalAccessException { r: xx1.r }
+            th.more(sf, 2, 3, vm)
+            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0xa8344d1)?, vm, mut th)?
+            th.sp = sf + 2
         } else { fail ee1 }
+        th.sp = sf + 1
     } }
     return leave(bsf, sf, mut th)
 }

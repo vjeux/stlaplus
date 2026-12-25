@@ -92,7 +92,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TableauNodePtrTable { pub r: u32 }
 pub const TableauNodePtrTable.null: TableauNodePtrTable = TableauNodePtrTable { r: 0 }
 @inline(always) pub fn TableauNodePtrTable.nn(this: TableauNodePtrTable, site: u64) -> TableauNodePtrTable fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TableauNodePtrTable.keep(this: TableauNodePtrTable, at: u32, vm: VM) -> TableauNodePtrTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TableauNodePtrTable.keep(this: TableauNodePtrTable, sf: u32, k: u64, vm: VM) -> TableauNodePtrTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TableauNodePtrTable.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_TableauNodePtrTable && k <= 3051) || (k >= CLASS_COUNT && vm.isUser(k, C_TableauNodePtrTable)) }
 @inline(always) pub fn TableauNodePtrTable.cast(o: u32, vm: VM) -> TableauNodePtrTable fails { Ex } { if o != 0 && !TableauNodePtrTable.is(o, vm) { fail badCast(o, C_TableauNodePtrTable, vm) }; TableauNodePtrTable { r: o } }
 pub const TableauNodePtrTable.UNDONE: i64 = -8589934592i64
@@ -138,8 +138,8 @@ pub fn TableauNodePtrTable.init(this: TableauNodePtrTable, size: i32, vm: VM, mu
     return ()
 }
 pub fn TableauNodePtrTable.new(a0: i32, vm: VM, mut th: Th) -> TableauNodePtrTable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TableauNodePtrTable { r: alloc(C_TableauNodePtrTable, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TableauNodePtrTable { r: alloc(C_TableauNodePtrTable, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -158,16 +158,17 @@ pub fn TableauNodePtrTable.new(a0: i32, vm: VM, mut th: Th) -> TableauNodePtrTab
 /// <k, tidx>. Otherwise, return -1.
 @overflow(wrap)
 pub fn TableauNodePtrTable.get(this: TableauNodePtrTable, k: i64, tidx: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.get_x1(vm, mut th)?
+        return 0
     }
     if this.count_(vm) >= this.thresh_(vm) {
         TableauNodePtrTable.grow(this, vm, mut th)?
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    let sf = th.enter(1, 1, vm)?
     loop {
-        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }.keep(sf, vm)
+        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }.keep(sf, 0, vm)
         if node.r == 0 {
             return leave(-1i64, sf, mut th)
         }
@@ -181,6 +182,13 @@ pub fn TableauNodePtrTable.get(this: TableauNodePtrTable, k: i64, tidx: i32, vm:
         loc = irem(loc + 1, this.length_(vm))?
     }
     return 0
+}
+
+// A part of get that ends with an exception.
+@cold fn TableauNodePtrTable.get_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn TableauNodePtrTable.put_long_int(this: TableauNodePtrTable, k: i64, tidx: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -202,18 +210,20 @@ pub fn TableauNodePtrTable.get(this: TableauNodePtrTable, k: i64, tidx: i32, vm:
 
 @overflow(wrap)
 pub fn TableauNodePtrTable.put_long_int_long_long(this: TableauNodePtrTable, k: i64, tidx: i32, addElem: i64, newElem: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.put_long_int_long_long_x1(vm, mut th)?
+        return ()
     }
     if this.count_(vm) >= this.thresh_(vm) {
         TableauNodePtrTable.grow(this, vm, mut th)?
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    let sf = th.enter(2, 2, vm)?
     loop {
-        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }.keep(sf, vm)
+        th.poll(vm)
+        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }.keep(sf, 0, vm)
         if node.r == 0 {
-            this.nodes_(vm).keep(sf + 1, vm).set(loc, TableauNodePtrTable.addElem_v(this, k, tidx, addElem, vm, mut th)?.r, 1, 0x460f4ae, vm)?
+            this.nodes_(vm).keep(sf, 1, vm).set(loc, TableauNodePtrTable.addElem_v(this, k, tidx, addElem, vm, mut th)?.r, 1, 0x460f4ae, vm)?
             this.count_set(this.count_(vm) + 1, vm)
             th.sp = sf; return ()
         }
@@ -230,7 +240,7 @@ pub fn TableauNodePtrTable.put_long_int_long_long(this: TableauNodePtrTable, k: 
                 // yet, thus append a new element. Technically, it means we
                 // grow the nodes array by three and insert the tableau idx
                 // and its element.
-                this.nodes_(vm).keep(sf + 1, vm).set(loc, TableauNodePtrTable.appendElem_v(this, node, tidx, newElem, vm, mut th)?.r, 1, 0x460f4ae, vm)?
+                this.nodes_(vm).keep(sf, 1, vm).set(loc, TableauNodePtrTable.appendElem_v(this, node, tidx, newElem, vm, mut th)?.r, 1, 0x460f4ae, vm)?
             } else {
                 // Nodes already contains an entry for the given tableau.
                 // Update its element. The element is either a pointer
@@ -242,6 +252,14 @@ pub fn TableauNodePtrTable.put_long_int_long_long(this: TableauNodePtrTable, k: 
         }
         loc = irem(loc + 1, this.length_(vm))?
     }
+    th.sp = sf
+}
+
+// A part of put_long_int_long_long that ends with an exception.
+@cold fn TableauNodePtrTable.put_long_int_long_long_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 /// Return k's location if the table contains <k, tidx>. Otherwise, return
@@ -252,22 +270,23 @@ pub fn TableauNodePtrTable.put_long_int_long_long(this: TableauNodePtrTable, k: 
 /// locations throughout the SCC acceptance scan.
 @overflow(wrap)
 pub fn TableauNodePtrTable.getLoc(this: TableauNodePtrTable, k: i64, tidx: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.getLoc_x1(vm, mut th)?
+        return 0
     }
     if this.length_(vm) == 0 {
-        return leave(-1, sf, mut th)
+        return -1
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
     let start: i32 = loc
+    let sf = th.enter(1, 1, vm)?
     loop {
         let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }
         if node.r == 0 {
             return leave(-1, sf, mut th)
         }
         if TableauNodePtrTable.getKey(node, vm)? == k {
-            if TableauNodePtrTable.getIdx(this, node.keep(sf, vm), tidx, vm, mut th)? == (-1) {
+            if TableauNodePtrTable.getIdx(this, node.keep(sf, 0, vm), tidx, vm, mut th)? == (-1) {
                 return leave(-1, sf, mut th)
             }
             return leave(loc, sf, mut th)
@@ -280,6 +299,13 @@ pub fn TableauNodePtrTable.getLoc(this: TableauNodePtrTable, k: i64, tidx: i32, 
         }
     }
     return 0
+}
+
+// A part of getLoc that ends with an exception.
+@cold fn TableauNodePtrTable.getLoc_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 // Return all nodes with key k. Return null if this does not contain k.
@@ -344,15 +370,15 @@ pub fn TableauNodePtrTable.isDone(this: TableauNodePtrTable, k: i64, vm: VM, mut
 // Called by addNextState
 @overflow(wrap)
 pub fn TableauNodePtrTable.setDone(this: TableauNodePtrTable, k: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         TableauNodePtrTable.grow(this, vm, mut th)?
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
+    let sf = th.enter(1, 1, vm)?
     loop {
-        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }.keep(sf, vm)
+        let node: IntArr = IntArr { r: this.nodes_(vm).at(loc, 0xd4c47f5, vm)? }
         if node.r == 0 {
-            this.nodes_(vm).keep(sf + 1, vm).set(loc, TableauNodePtrTable.addKey(k, vm, mut th)?.r, 1, 0x460f4ae, vm)?
+            this.nodes_(vm).keep(sf, 0, vm).set(loc, TableauNodePtrTable.addKey(k, vm, mut th)?.r, 1, 0x460f4ae, vm)?
             this.count_set(this.count_(vm) + 1, vm)
             return leave(loc, sf, mut th)
         }
@@ -391,12 +417,12 @@ pub fn TableauNodePtrTable.put_ints(this: TableauNodePtrTable, node: IntArr, vm:
 /// @see TableauNodePtrTable#setSeen(int[], int)
 @overflow(wrap)
 pub fn TableauNodePtrTable.resetElems(this: TableauNodePtrTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Only called when the error trace is being printed.
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.nodes_(vm).len(0x2ebd13b, vm)? {
-            let node: IntArr = IntArr { r: this.nodes_(vm).at(i, 0xd4c47f5, vm)? }.keep(sf, vm)
+            let node: IntArr = IntArr { r: this.nodes_(vm).at(i, 0xd4c47f5, vm)? }.keep(sf, 0, vm)
             if node.r != 0 {
                 {
                     let j: i32 = 3
@@ -409,18 +435,19 @@ pub fn TableauNodePtrTable.resetElems(this: TableauNodePtrTable, vm: VM, mut th:
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // Double the table when the table is full by the threshhold.
 // @ requires 0 <= length;
 @overflow(wrap)
 pub fn TableauNodePtrTable.grow(this: TableauNodePtrTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
     this.thresh_set((this.length_(vm).to_f64() * 0.75f64).to_i32(), vm)
-    let oldNodes: Arr = this.nodes_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let oldNodes: Arr = this.nodes_(vm).keep(sf, 0, vm)
     this.nodes_set(Arr.new(this.length_(vm), 1, vm, mut th)?, vm)
     // @ maintaining 0 <= i;
     // @ loop_writes i, content;
@@ -452,9 +479,9 @@ pub fn TableauNodePtrTable.grow(this: TableauNodePtrTable, vm: VM, mut th: Th) n
 
 @overflow(wrap)
 pub fn TableauNodePtrTable.addElem(this: TableauNodePtrTable, key: i64, tidx: i32, elem: i64, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.addElem_x1(vm, mut th)?
+        return IntArr.null
     }
     let node: IntArr = IntArr.new((3 + TableauNodePtrTable.getElemLength_v(this, vm, mut th)?) - 1, vm, mut th)?
     node.set(0, (key.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), 0xe5b90b5, vm)?
@@ -462,22 +489,37 @@ pub fn TableauNodePtrTable.addElem(this: TableauNodePtrTable, key: i64, tidx: i3
     node.set(2, tidx, 0xe5b90b5, vm)?
     node.set(3, (elem.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), 0xe5b90b5, vm)?
     node.set(4, (elem & 4294967295i64).to_i32(), 0xe5b90b5, vm)?
-    return leave(node, sf, mut th)
+    return node
+}
+
+// A part of addElem that ends with an exception.
+@cold fn TableauNodePtrTable.addElem_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn TableauNodePtrTable.appendElem(this: TableauNodePtrTable, node: IntArr, tidx: i32, elem: i64, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.appendElem_x1(vm, mut th)?
+        return IntArr.null
     }
     let len: i32 = node.len(0x7ccccbc, vm)?
-    let newNode: IntArr = IntArr.new(len + TableauNodePtrTable.getElemLength_v(this, vm, mut th)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let newNode: IntArr = IntArr.new(len + TableauNodePtrTable.getElemLength_v(this, vm, mut th)?, vm, mut th)?.keep(sf, 0, vm)
     System.arraycopy(Object { r: node.r }, 0, Object { r: newNode.r }, 0, len, System.on(vm, mut th)?, mut th)?
     newNode.set(len, tidx, 0x31828e2, vm)?
     newNode.set(len + 1, (elem.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), 0x31828e2, vm)?
     newNode.set(len + 2, (elem & 4294967295i64).to_i32(), 0x31828e2, vm)?
     return leave(newNode, sf, mut th)
+}
+
+// A part of appendElem that ends with an exception.
+@cold fn TableauNodePtrTable.appendElem_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 // Static helper methods below
@@ -495,21 +537,28 @@ pub fn TableauNodePtrTable.appendElem(this: TableauNodePtrTable, node: IntArr, t
 
 @overflow(wrap)
 pub fn TableauNodePtrTable.getIdx(this: TableauNodePtrTable, node: IntArr, tidx: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tidx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.getIdx_x1(vm, mut th)?
+        return 0
     }
     let len: i32 = node.len(0x7ccccbc, vm)?
     {
         let i: i32 = 2
         while i < len {
             if node.at(i, 0x933218e, vm)? == tidx {
-                return leave(i, sf, mut th)
+                return i
             }
             i = i + TableauNodePtrTable.getElemLength_v(this, vm, mut th)?
         }
     }
-    return leave(-1, sf, mut th)
+    return -1
+}
+
+// A part of getIdx that ends with an exception.
+@cold fn TableauNodePtrTable.getIdx_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn TableauNodePtrTable.getElemTidx(this: TableauNodePtrTable, node: IntArr, loc: i32) -> i32 {
@@ -519,14 +568,21 @@ pub fn TableauNodePtrTable.getIdx(this: TableauNodePtrTable, node: IntArr, tidx:
 
 @overflow(wrap)
 pub fn TableauNodePtrTable.putElem_ints_long_int_int(this: TableauNodePtrTable, node: IntArr, elem: i64, tableauIdx: i32, loc: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !(tableauIdx >= (-1)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.putElem_ints_long_int_int_x1(vm, mut th)?
+        return ()
     }
     node.set(loc + 1, (elem.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), 0xe5b90b5, vm)?
     node.set(loc + 2, (elem & 4294967295i64).to_i32(), 0xe5b90b5, vm)?
     // ignores tableau index
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of putElem_ints_long_int_int that ends with an exception.
+@cold fn TableauNodePtrTable.putElem_ints_long_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn TableauNodePtrTable.putElem_ints_long_int(node: IntArr, elem: i64, loc: i32, vm: VM) fails { Ex } {
@@ -596,12 +652,19 @@ pub fn TableauNodePtrTable.putElem_ints_long_int_int(this: TableauNodePtrTable, 
 }
 
 pub fn TableauNodePtrTable.setParent(nodes: IntArr, loc: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !vm.noAssert && !((loc >= TableauNodePtrTable.NO_PARENT) && (loc.to_i64() <= AbstractDiskGraph.MAX_PTR)) && vm.asserts(C_TableauNodePtrTable) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        TableauNodePtrTable.setParent_x1(vm, mut th)?
+        return ()
     }
     nodes.set(4, loc, 0xc443648, vm)?
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of setParent that ends with an exception.
+@cold fn TableauNodePtrTable.setParent_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 // fingerprint
@@ -615,8 +678,8 @@ pub fn TableauNodePtrTable.setParent(nodes: IntArr, loc: i32, vm: VM, mut th: Th
 // element
 @overflow(wrap)
 pub fn TableauNodePtrTable.toDotViz(this: TableauNodePtrTable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(12, vm)?
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 10, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_subgraph_cluster_table, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_graph_style_bold, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_label_NodePtrTable_style_solid, vm, mut th)?
@@ -625,15 +688,18 @@ pub fn TableauNodePtrTable.toDotViz(this: TableauNodePtrTable, vm: VM, mut th: T
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_tr_td_BGCOLOR_lightblue_fp_td_td_BGCOL, vm, mut th)?
     {
         let i: i32 = 0
+        th.more(sf, 1, 10, vm)
         while i < this.nodes_(vm).len(0x2ebd13b, vm)? {
+            th.poll(vm)
             if (IntArr { r: this.nodes_(vm).at(i, 0xd4c47f5, vm)? }.r != 0) {
-                let node: IntArr = IntArr { r: this.nodes_(vm).at(i, 0xd4c47f5, vm)? }.keep(sf + 1, vm)
+                let node: IntArr = IntArr { r: this.nodes_(vm).at(i, 0xd4c47f5, vm)? }.keep(sf, 1, vm)
                 let fp: i64 = (node.at(0, 0x933218e, vm)?.to_i64() << 32i64) | (node.at(1, 0x933218e, vm)?.to_i64() & 4294967295i64)
                 let j: i32 = 2
                 if j == (node.len(0x7ccccbc, vm)? - 1) {
-                    let _ = { let t1: StringBuffer = sb; let t2: Str = Str.format_Str_Objects(S_tr_td_s_td_td_s_td_td_s_td_td_s_td_td_s, Arr.from([Object { r: Str.substring_int_int(Long.toString_long(fp, Long.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.r }.keep(sf + 5, vm).r, Object { r: S_NA.r }.r, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm).r, Object { r: Boolean.valueOf_boolean(TableauNodePtrTable.isDone(this, fp, vm, mut th)?, Boolean.on(vm, mut th)?).r }.keep(sf + 3, vm).r, Object { r: S_NA.r }.r, Object { r: S_NA.r }.r, Object { r: S_NA.r }.r], C_Object, vm, mut th)?.keep(sf + 6, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
+                    let _ = { let t1: StringBuffer = sb; let t2: Str = Str.format_Str_Objects(S_tr_td_s_td_td_s_td_td_s_td_td_s_td_td_s, Arr.from([Object { r: Str.substring_int_int(Long.toString_long(fp, Long.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.r }.keep(sf, 4, vm).r, Object { r: S_NA.r }.r, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm).r, Object { r: Boolean.valueOf_boolean(TableauNodePtrTable.isDone(this, fp, vm, mut th)?, Boolean.on(vm, mut th)?).r }.r, Object { r: S_NA.r }.r, Object { r: S_NA.r }.r, Object { r: S_NA.r }.r], C_Object, vm, mut th)?.keep(sf, 5, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 6, vm); StringBuffer.append_Str(t1.nn(0x0de3f10)?, t2, vm, mut th)? }
                 }
                 while j < (node.len(0x7ccccbc, vm)? - 1) {
+                    th.poll(vm)
                     // don't miss the ptr at the end
                     // tableau index
                     let tidx: i32 = node.at(j, 0x933218e, vm)?
@@ -642,31 +708,32 @@ pub fn TableauNodePtrTable.toDotViz(this: TableauNodePtrTable, vm: VM, mut th: T
                     let elem: i64 = TableauNodePtrTable.getElem(node, j, vm)?
                     if AbstractDiskGraph.isFilePointer(elem) {
                         if elem == TableauNodePtrTable.UNDONE {
-                            ptr = S_undone.keep(sf + 2, vm)
+                            ptr = S_undone
                         } else if elem == TableauNodePtrTable.DONE {
-                            ptr = S_done.keep(sf + 2, vm)
+                            ptr = S_done
                         } else {
-                            ptr = Long.toString_long(elem, Long.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+                            ptr = Long.toString_long(elem, Long.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
                         }
                     } else if AbstractDiskGraph.MAX_PTR == elem {
-                        ptr = S_Initial.keep(sf + 2, vm)
+                        ptr = S_Initial
                     } else {
                         let offset: i64 = 4611686018427387905i64
-                        ptr = Long.toString_long(elem - offset, Long.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+                        ptr = Long.toString_long(elem - offset, Long.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
                     }
                     let predTidx: i32 = TableauNodePtrTable.getElemTidx_v(this, node, j, vm, mut th)?
                     let predTid: Str = Str.null
                     if predTidx != (-1) {
-                        predTid = Integer.toString_int(predTidx, Integer.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
+                        predTid = Integer.toString_int(predTidx, Integer.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
                     } else {
-                        predTid = S__cfc0.keep(sf + 3, vm)
+                        predTid = S__cfc0
                     }
-                    let _ = { let t3: StringBuffer = sb; let t4: Str = Str.format_Str_Objects(S_tr_td_s_td_td_s_td_td_s_td_td_s_td_td_s, Arr.from([Object { r: Str.substring_int_int(Long.toString_long(fp, Long.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.r }.keep(sf + 9, vm).r, Object { r: Integer.valueOf_int(tidx, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 8, vm).r, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 7, vm).r, Object { r: Boolean.valueOf_boolean(TableauNodePtrTable.isDone(this, fp, vm, mut th)?, Boolean.on(vm, mut th)?).r }.keep(sf + 6, vm).r, Object { r: Boolean.valueOf_boolean(!TableauNodePtrTable.isSeen_ints_int(node, j, vm)?, Boolean.on(vm, mut th)?).r }.keep(sf + 5, vm).r, Object { r: ptr.r }.r, Object { r: predTid.r }.r], C_Object, vm, mut th)?.keep(sf + 10, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 11, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
+                    let _ = { let t3: StringBuffer = sb; let t4: Str = Str.format_Str_Objects(S_tr_td_s_td_td_s_td_td_s_td_td_s_td_td_s, Arr.from([Object { r: Str.substring_int_int(Long.toString_long(fp, Long.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).nn(0x8a25e29)?, 0, 6, vm, mut th)?.r }.keep(sf, 7, vm).r, Object { r: Integer.valueOf_int(tidx, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 6, vm).r, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 5, vm).r, Object { r: Boolean.valueOf_boolean(TableauNodePtrTable.isDone(this, fp, vm, mut th)?, Boolean.on(vm, mut th)?).r }.r, Object { r: Boolean.valueOf_boolean(!TableauNodePtrTable.isSeen_ints_int(node, j, vm)?, Boolean.on(vm, mut th)?).r }.r, Object { r: ptr.r }.r, Object { r: predTid.r }.r], C_Object, vm, mut th)?.keep(sf, 8, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 9, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
                     j = j + TableauNodePtrTable.getElemLength_v(this, vm, mut th)?
                 }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_table, vm, mut th)?
     let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__4116, vm, mut th)?
@@ -680,7 +747,7 @@ pub fn TableauNodePtrTable.toDotViz(this: TableauNodePtrTable, vm: VM, mut th: T
 @derive(Copy, Eq) pub struct TableauNodePtrTable_DetailedFormatter { pub r: u32 }
 pub const TableauNodePtrTable_DetailedFormatter.null: TableauNodePtrTable_DetailedFormatter = TableauNodePtrTable_DetailedFormatter { r: 0 }
 @inline(always) pub fn TableauNodePtrTable_DetailedFormatter.nn(this: TableauNodePtrTable_DetailedFormatter, site: u64) -> TableauNodePtrTable_DetailedFormatter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TableauNodePtrTable_DetailedFormatter.keep(this: TableauNodePtrTable_DetailedFormatter, at: u32, vm: VM) -> TableauNodePtrTable_DetailedFormatter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TableauNodePtrTable_DetailedFormatter.keep(this: TableauNodePtrTable_DetailedFormatter, sf: u32, k: u64, vm: VM) -> TableauNodePtrTable_DetailedFormatter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TableauNodePtrTable_DetailedFormatter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TableauNodePtrTable_DetailedFormatter || (k >= CLASS_COUNT && vm.isUser(k, C_TableauNodePtrTable_DetailedFormatter)) }
 @inline(always) pub fn TableauNodePtrTable_DetailedFormatter.cast(o: u32, vm: VM) -> TableauNodePtrTable_DetailedFormatter fails { Ex } { if o != 0 && !TableauNodePtrTable_DetailedFormatter.is(o, vm) { fail badCast(o, C_TableauNodePtrTable_DetailedFormatter, vm) }; TableauNodePtrTable_DetailedFormatter { r: o } }
 
@@ -696,18 +763,20 @@ pub fn TableauNodePtrTable_DetailedFormatter.new(vm: VM, mut th: Th) -> TableauN
 
 @overflow(wrap)
 pub fn TableauNodePtrTable_DetailedFormatter.toString(table: TableauNodePtrTable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let buf_: StringBuffer = StringBuffer.new_int(table.nn(0xe992a62)?.count_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 4, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(table.nn(0xe992a62)?.count_(vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 4, vm)
         while i < table.nn(0x1aa9396)?.nodes_(vm).len(0xf7184a2, vm)? {
+            th.poll(vm)
             if (IntArr { r: table.nn(0x1aa9396)?.nodes_(vm).at(i, 0x11fe519, vm)? }.r != 0) {
-                let node: IntArr = IntArr { r: table.nn(0x1aa9396)?.nodes_(vm).at(i, 0x11fe519, vm)? }.keep(sf + 1, vm)
+                let node: IntArr = IntArr { r: table.nn(0x1aa9396)?.nodes_(vm).at(i, 0x11fe519, vm)? }.keep(sf, 1, vm)
                 // fingerprint
                 let fp: i64 = (node.at(0, 0x933218e, vm)?.to_i64() << 32i64) | (node.at(1, 0x933218e, vm)?.to_i64() & 4294967295i64)
-                let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp_key, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
-                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(S_idx, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__56e2, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
-                let _ = { let t6: StringBuffer = buf_; let t7: Str = cat2(S_isDone, ({ let t5: bool = (node.len(0x7ccccbc, vm)? == 2) || ((node.len(0x7ccccbc, vm)? > 2) && (node.at(3, 0x933218e, vm)? != (-2))); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t5) }).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t6.nn(0x125d557)?, t7, vm, mut th)? }
+                let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp_key, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(S_idx, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__56e2, vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+                let _ = { let t6: StringBuffer = buf_; let t7: Str = cat2(S_isDone, { let t5: bool = (node.len(0x7ccccbc, vm)? == 2) || ((node.len(0x7ccccbc, vm)? > 2) && (node.at(3, 0x933218e, vm)? != (-2))); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t5) }, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t6.nn(0x125d557)?, t7, vm, mut th)? }
                 let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
                 // A node maintains n records. Each record logically
                 // contains information - combined with the fingerprint -
@@ -716,11 +785,12 @@ pub fn TableauNodePtrTable_DetailedFormatter.toString(table: TableauNodePtrTable
                 // also be overwritten by the SCC link number.
                 let j: i32 = 2
                 while j < (node.len(0x7ccccbc, vm)? - 1) {
+                    th.poll(vm)
                     // don't miss the ptr at the end
                     let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__8ff3, vm, mut th)?
                     // tableau index
                     let tidx: i32 = node.at(j, 0x933218e, vm)?
-                    let _ = { let t8: StringBuffer = buf_; let t9: Str = cat2(S_tidx__34bc, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t8.nn(0x125d557)?, t9, vm, mut th)? }
+                    let _ = { let t8: StringBuffer = buf_; let t9: Str = cat2(S_tidx__34bc, Str.valueOf_int(tidx, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t8.nn(0x125d557)?, t9, vm, mut th)? }
                     // element
                     let elem: i64 = TableauNodePtrTable.getElem(node, j, vm)?
                     if AbstractDiskGraph.isFilePointer(elem) {
@@ -729,25 +799,26 @@ pub fn TableauNodePtrTable_DetailedFormatter.toString(table: TableauNodePtrTable
                         } else if elem == TableauNodePtrTable.DONE {
                             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_ptr_done, vm, mut th)?
                         } else {
-                            let _ = { let t10: StringBuffer = buf_; let t11: Str = cat2(S_ptr__08a9, Str.valueOf_long(elem, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t10.nn(0x125d557)?, t11, vm, mut th)? }
+                            let _ = { let t10: StringBuffer = buf_; let t11: Str = cat2(S_ptr__08a9, Str.valueOf_long(elem, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t10.nn(0x125d557)?, t11, vm, mut th)? }
                         }
                     } else if AbstractDiskGraph.MAX_PTR == elem {
                         let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S_elem_Init_State, vm, mut th)?
                     } else {
                         let offset: i64 = 4611686018427387905i64
-                        let _ = { let t12: StringBuffer = buf_; let t13: Str = cat2(S_pred, Str.valueOf_long(elem - offset, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t12.nn(0x125d557)?, t13, vm, mut th)? }
+                        let _ = { let t12: StringBuffer = buf_; let t13: Str = cat2(S_pred, Str.valueOf_long(elem - offset, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t12.nn(0x125d557)?, t13, vm, mut th)? }
                     }
                     let predTidx: i32 = TableauNodePtrTable.getElemTidx_v(table.nn(0x0d7ecd1)?, node, j, vm, mut th)?
                     if predTidx != (-1) {
-                        let _ = { let t14: StringBuffer = buf_; let t15: Str = cat2(S_predtidx, Str.valueOf_int(predTidx, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t14.nn(0x125d557)?, t15, vm, mut th)? }
+                        let _ = { let t14: StringBuffer = buf_; let t15: Str = cat2(S_predtidx, Str.valueOf_int(predTidx, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); StringBuffer.append_Str(t14.nn(0x125d557)?, t15, vm, mut th)? }
                     }
-                    let _ = { let t17: StringBuffer = buf_; let t18: Str = cat2(S_isSeen, ({ let t16: bool = !TableauNodePtrTable.isSeen_ints_int(node, j, vm)?; let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t16) }).keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t17.nn(0x125d557)?, t18, vm, mut th)? }
+                    let _ = { let t17: StringBuffer = buf_; let t18: Str = cat2(S_isSeen, { let t16: bool = !TableauNodePtrTable.isSeen_ints_int(node, j, vm)?; let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t16) }, vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t17.nn(0x125d557)?, t18, vm, mut th)? }
                     let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
                     j = j + TableauNodePtrTable.getElemLength_v(table.nn(0xdf891e3)?, vm, mut th)?
                 }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }

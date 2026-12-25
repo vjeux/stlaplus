@@ -14,7 +14,8 @@ import java.util.*;
 final class Model {
   // What a method uses. Emission of all methods is repeated until these stop growing.
   // SPIN: it reads something that another thread may change, so a loop around it may wait for that.
-  static final int VM = 1, TH = 2, IO = 4, THR = 8, GC = 16, SPIN = 32;
+  // LAST: the collector can run, but only on the way to an exception, and what is needed there is kept by the function that does it.
+  static final int VM = 1, TH = 2, IO = 4, THR = 8, GC = 16, SPIN = 32, LAST = 64;
 
   static final class Cls {
     String flat, name; // Java binary name; Blood name
@@ -56,16 +57,22 @@ final class Model {
     JCMethodDecl decl;
     String name; // Blood name of the body
     int fx; // what the body uses
-    boolean nat, ctor, isStatic, recursive, absent;
-    boolean thin; // little more than one call
-    boolean framed; // thin, but on a cycle of calls between thin methods
+    boolean nat, ctor, isStatic, absent;
+    boolean framed; // it could call itself without any frame between
+    boolean never; // it always ends with an exception
+    boolean loose; // what it returns need not be reachable from its arguments
     final Set<Meth> callees = new HashSet<>();
+    final Set<Meth> bare = new HashSet<>(); // those that it calls while it has no frame
     // Set when calls have to choose by class.
     Dispatch dispatch;
     boolean dispatchDone;
     String body; // last emitted text
     final Set<String> nulls = new HashSet<>(); // Java's texts for all places where it looks for a null
     final Set<Symbol> slotted = new HashSet<>(); // locals that have to survive a collection
+    final Map<JCTree, Set<Object>> old = new IdentityHashMap<>(); // for each loop, what is so of the locals when a round begins: see Emit.old
+    final Map<Symbol, Object> loosened = new HashMap<>(); // the marks that it uses for them
+    final Map<Object, Meth> parts = new IdentityHashMap<>(); // functions made of parts that end with an exception, by the tree
+    int facts() { int n = slotted.size() + polls.size() + (loose ? 1 : 0); for (Set<Object> s : old.values()) n += s.size(); for (Meth p : parts.values()) n += p.facts() + Integer.bitCount(p.fx); return n; }
     final Set<JCTree> polls = Collections.newSetFromMap(new IdentityHashMap<>()); // loops that have to let a collection happen
     @Override public String toString() { return cls == null ? "?" : cls.flat + "." + jname + desc; }
     /** javac marks default methods as abstract too. */

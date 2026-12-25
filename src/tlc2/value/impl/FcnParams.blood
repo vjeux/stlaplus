@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FcnParams { pub r: u32 }
 pub const FcnParams.null: FcnParams = FcnParams { r: 0 }
 @inline(always) pub fn FcnParams.nn(this: FcnParams, site: u64) -> FcnParams fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FcnParams.keep(this: FcnParams, at: u32, vm: VM) -> FcnParams { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FcnParams.keep(this: FcnParams, sf: u32, k: u64, vm: VM) -> FcnParams { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FcnParams.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FcnParams || (k >= CLASS_COUNT && vm.isUser(k, C_FcnParams)) }
 @inline(always) pub fn FcnParams.cast(o: u32, vm: VM) -> FcnParams fails { Ex } { if o != 0 && !FcnParams.is(o, vm) { fail badCast(o, C_FcnParams, vm) }; FcnParams { r: o } }
 @inline(always) pub fn FcnParams.formals_(this: FcnParams, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -55,13 +55,14 @@ pub fn FcnParams.new(a0: Arr, a1: BoolArr, a2: Arr, vm: VM, mut th: Th) -> FcnPa
 
 @overflow(wrap)
 pub fn FcnParams.size(this: FcnParams, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // int idx = 0; // SZ Feb 24, 2009: never read locally
     let sz: i64 = 1i64
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.domains_(vm).len(0x0f284f9, vm)? {
-            let sz1: i32 = IValue.size_v(IValue { r: Value { r: this.domains_(vm).at(i, 0x5103353, vm)? }.r }.keep(sf, vm).nn(0x6a47cfa)?, vm, mut th)?
+            th.poll(vm)
+            let sz1: i32 = IValue.size_v(IValue { r: Value { r: this.domains_(vm).at(i, 0x5103353, vm)? }.r }.keep(sf, 0, vm).nn(0x6a47cfa)?, vm, mut th)?
             if !this.isTuples_(vm).at(i, 0x3fc7c5e, vm)? {
                 let len1: i32 = Arr { r: this.formals_(vm).at(i, 0x7c82ab3, vm)? }.len(0x5711f58, vm)?
                 {
@@ -69,7 +70,8 @@ pub fn FcnParams.size(this: FcnParams, vm: VM, mut th: Th) -> i32 needs { Os } f
                     while j < len1 {
                         sz = sz * sz1.to_i64()
                         if (sz < (-2147483648i64)) || (sz > 2147483647i64) {
-                            Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, FcnParams.toString(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+                            FcnParams.size_x1(this, vm, mut th)?
+                            return leave(0, sf, mut th)
                         }
                         j = j + 1
                     }
@@ -77,75 +79,111 @@ pub fn FcnParams.size(this: FcnParams, vm: VM, mut th: Th) -> i32 needs { Os } f
             }
             sz = sz * sz1.to_i64()
             if (sz < (-2147483648i64)) || (sz > 2147483647i64) {
-                Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, FcnParams.toString(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+                FcnParams.size_x2(this, vm, mut th)?
+                return leave(0, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(sz.to_i32(), sf, mut th)
+    return sz.to_i32()
+}
+
+// A part of size that ends with an exception.
+@cold fn FcnParams.size_x1(this: FcnParams, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, FcnParams.toString(this, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of size that ends with an exception.
+@cold fn FcnParams.size_x2(this: FcnParams, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, FcnParams.toString(this, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+    th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn FcnParams.toString(this: FcnParams, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let sb: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     if this.domains_(vm).len(0x0f284f9, vm)? != 0 {
-        let ids: Arr = Arr { r: this.formals_(vm).at(0, 0x7c82ab3, vm)? }.keep(sf + 1, vm)
+        th.more(sf, 1, 5, vm)
+        let ids: Arr = Arr { r: this.formals_(vm).at(0, 0x7c82ab3, vm)? }.keep(sf, 1, vm)
         if this.isTuples_(vm).at(0, 0x3fc7c5e, vm)? {
             let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__a010, vm, mut th)?
             if ids.len(0x5f04091, vm)? != 0 {
-                let _ = { let t1: StringBuffer = sb; let t2: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf + 2, vm); StringBuffer.append_Object(t1.nn(0x08e2b87)?, t2, vm, mut th)? }
+                let _ = { let t1: StringBuffer = sb; let t2: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf, 2, vm); StringBuffer.append_Object(t1.nn(0x08e2b87)?, t2, vm, mut th)? }
             }
             {
                 let j: i32 = 1
                 while j < ids.len(0x5f04091, vm)? {
-                    let _ = { let t3: StringBuffer = sb; let t4: Str = cat2(S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(j, 0xc17bf88, vm)? }.r }.nn(0x57e8c1a)?, vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
+                    th.poll(vm)
+                    let _ = { let t3: StringBuffer = sb; let t4: Str = cat2(S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(j, 0xc17bf88, vm)? }.r }.nn(0x57e8c1a)?, vm).r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t3.nn(0x0de3f10)?, t4, vm, mut th)? }
                     j = j + 1
                 }
             }
             let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__2def, vm, mut th)?
         } else {
-            let _ = { let t5: StringBuffer = sb; let t6: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf + 2, vm); StringBuffer.append_Object(t5.nn(0x08e2b87)?, t6, vm, mut th)? }
+            let _ = { let t5: StringBuffer = sb; let t6: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf, 2, vm); StringBuffer.append_Object(t5.nn(0x08e2b87)?, t6, vm, mut th)? }
         }
-        let _ = { let t7: StringBuffer = sb; let t8: Str = cat2(S_in__ef2f, Value.toString(Value { r: this.domains_(vm).at(0, 0x5103353, vm)? }.keep(sf + 2, vm).nn(0x486a776)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t7.nn(0x0de3f10)?, t8, vm, mut th)? }
+        let _ = { let t7: StringBuffer = sb; let t8: Str = cat2(S_in__ef2f, Value.toString(Value { r: this.domains_(vm).at(0, 0x5103353, vm)? }.keep(sf, 2, vm).nn(0x486a776)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t7.nn(0x0de3f10)?, t8, vm, mut th)? }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 1
+        th.more(sf, 1, 5, vm)
         while i < this.domains_(vm).len(0x0f284f9, vm)? {
+            th.poll(vm)
             let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?
-            let ids: Arr = Arr { r: this.formals_(vm).at(i, 0x7c82ab3, vm)? }.keep(sf + 1, vm)
+            let ids: Arr = Arr { r: this.formals_(vm).at(i, 0x7c82ab3, vm)? }.keep(sf, 1, vm)
             if this.isTuples_(vm).at(i, 0x3fc7c5e, vm)? {
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__a010, vm, mut th)?
                 if ids.len(0x5f04091, vm)? != 0 {
-                    let _ = { let t9: StringBuffer = sb; let t10: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf + 2, vm); StringBuffer.append_Object(t9.nn(0x08e2b87)?, t10, vm, mut th)? }
+                    let _ = { let t9: StringBuffer = sb; let t10: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf, 2, vm); StringBuffer.append_Object(t9.nn(0x08e2b87)?, t10, vm, mut th)? }
                 }
                 {
                     let j: i32 = 1
                     while j < ids.len(0x5f04091, vm)? {
-                        let _ = { let t11: StringBuffer = sb; let t12: Str = cat2(S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(j, 0xc17bf88, vm)? }.r }.nn(0x57e8c1a)?, vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t11.nn(0x0de3f10)?, t12, vm, mut th)? }
+                        th.poll(vm)
+                        let _ = { let t11: StringBuffer = sb; let t12: Str = cat2(S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(j, 0xc17bf88, vm)? }.r }.nn(0x57e8c1a)?, vm).r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t11.nn(0x0de3f10)?, t12, vm, mut th)? }
                         j = j + 1
                     }
                 }
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__2def, vm, mut th)?
             } else {
-                let _ = { let t13: StringBuffer = sb; let t14: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf + 2, vm); StringBuffer.append_Object(t13.nn(0x08e2b87)?, t14, vm, mut th)? }
+                let _ = { let t13: StringBuffer = sb; let t14: Object = Object { r: SymbolNode.getName(SymbolNode { r: FormalParamNode { r: ids.at(0, 0xc17bf88, vm)? }.r }.nn(0xb36b880)?, vm).r }.keep(sf, 2, vm); StringBuffer.append_Object(t13.nn(0x08e2b87)?, t14, vm, mut th)? }
             }
-            let _ = { let t15: StringBuffer = sb; let t16: Str = cat2(S_in__ef2f, Value.toString(Value { r: this.domains_(vm).at(i, 0x5103353, vm)? }.keep(sf + 2, vm).nn(0x5cd3e08)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm); StringBuffer.append_Str(t15.nn(0x0de3f10)?, t16, vm, mut th)? }
+            let _ = { let t15: StringBuffer = sb; let t16: Str = cat2(S_in__ef2f, Value.toString(Value { r: this.domains_(vm).at(i, 0x5103353, vm)? }.keep(sf, 2, vm).nn(0x5cd3e08)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm); StringBuffer.append_Str(t15.nn(0x0de3f10)?, t16, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn FcnParams.elements(this: FcnParams, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.argLen_(vm) == 1 {
         if (!Enumerable.is(Value { r: this.domains_(vm).at(0, 0x5103353, vm)? }.r, vm)) {
-            Assert_util.fail__Str(S_The_domains_of_formal_parameters_must_b, vm, mut th)?
+            FcnParams.elements_x1(vm, mut th)?
+            return ValueEnumeration.null
         }
-        return leave(Enumerable.elements_v(Enumerable.cast(Value { r: this.domains_(vm).at(0, 0x5103353, vm)? }.r, vm)?.keep(sf, vm).nn(0x6f35f31)?, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Enumerable.elements_v(Enumerable.cast(Value { r: this.domains_(vm).at(0, 0x5103353, vm)? }.r, vm)?.keep(sf, 0, vm).nn(0x6f35f31)?, vm, mut th)?, sf, mut th)
     }
-    return leave(ValueEnumeration { r: FcnParams_Enumerator.new(this, vm, mut th)?.r }, sf, mut th)
+    return ValueEnumeration { r: FcnParams_Enumerator.new(this, vm, mut th)?.r }
+}
+
+// A part of elements that ends with an exception.
+@cold fn FcnParams.elements_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str(S_The_domains_of_formal_parameters_must_b, vm, mut th)?
+    th.sp = sf; return ()
 }
 
 @inline(always) pub fn FcnParams.getFormals(this: FcnParams, vm: VM) -> Arr {
@@ -164,7 +202,7 @@ pub fn FcnParams.elements(this: FcnParams, vm: VM, mut th: Th) -> ValueEnumerati
 @derive(Copy, Eq) pub struct FcnParams_Enumerator { pub r: u32 }
 pub const FcnParams_Enumerator.null: FcnParams_Enumerator = FcnParams_Enumerator { r: 0 }
 @inline(always) pub fn FcnParams_Enumerator.nn(this: FcnParams_Enumerator, site: u64) -> FcnParams_Enumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FcnParams_Enumerator.keep(this: FcnParams_Enumerator, at: u32, vm: VM) -> FcnParams_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FcnParams_Enumerator.keep(this: FcnParams_Enumerator, sf: u32, k: u64, vm: VM) -> FcnParams_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FcnParams_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FcnParams_Enumerator }
 @inline(always) pub fn FcnParams_Enumerator.cast(o: u32, vm: VM) -> FcnParams_Enumerator fails { Ex } { if o != 0 && !FcnParams_Enumerator.is(o, vm) { fail badCast(o, C_FcnParams_Enumerator, vm) }; FcnParams_Enumerator { r: o } }
 @inline(always) pub fn FcnParams_Enumerator.this_0_(this: FcnParams_Enumerator, vm: VM) -> FcnParams { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FcnParams { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -176,20 +214,22 @@ pub const FcnParams_Enumerator.null: FcnParams_Enumerator = FcnParams_Enumerator
 
 @overflow(wrap)
 pub fn FcnParams_Enumerator.init(this: FcnParams_Enumerator, this_0: FcnParams, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.this_0_set(this_0, vm)
     this.enums_set(Arr.new(this_0.nn(0x39bbd62)?.argLen_(vm), C_ValueEnumeration, vm, mut th)?, vm)
     this.currentElems_set(Arr.new(this_0.nn(0x39bbd62)?.argLen_(vm), C_Value, vm, mut th)?, vm)
     let idx: i32 = 0
     {
         let i: i32 = 0
+        let sf = th.enter(2, 2, vm)?
         while i < this_0.nn(0x1105731)?.domains_(vm).len(0x0925dc1, vm)? {
+            th.poll(vm)
             if (!Enumerable.is(Value { r: this_0.nn(0x1105731)?.domains_(vm).at(i, 0x3fddbba, vm)? }.r, vm)) {
                 Assert_util.fail__Str(S_The_domains_of_the_parameters_must_be_e, vm, mut th)?
+                th.sp = sf; return ()
             }
             if this_0.nn(0xd8ae2b9)?.isTuples_(vm).at(i, 0x3b22157, vm)? {
-                this.enums_(vm).keep(sf + 1, vm).set(idx, Enumerable.elements_v(Enumerable.cast(Value { r: this_0.nn(0x1105731)?.domains_(vm).at(i, 0x3fddbba, vm)? }.r, vm)?.keep(sf, vm).nn(0xd80bc44)?, vm, mut th)?.r, C_ValueEnumeration, 0x84dc717, vm)?
-                this.currentElems_(vm).keep(sf + 1, vm).set(idx, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(idx, 0x1391a5e, vm)? }.keep(sf, vm).nn(0x6b033aa)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
+                this.enums_(vm).keep(sf, 1, vm).set(idx, Enumerable.elements_v(Enumerable.cast(Value { r: this_0.nn(0x1105731)?.domains_(vm).at(i, 0x3fddbba, vm)? }.r, vm)?.keep(sf, 0, vm).nn(0xd80bc44)?, vm, mut th)?.r, C_ValueEnumeration, 0x84dc717, vm)?
+                this.currentElems_(vm).keep(sf, 1, vm).set(idx, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(idx, 0x1391a5e, vm)? }.keep(sf, 0, vm).nn(0x6b033aa)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
                 if (Value { r: this.currentElems_(vm).at(idx, 0x46569ba, vm)? }.r == 0) {
                     this.enums_set(Arr.null, vm)
                     this.currentElems_set(Arr.null, vm)
@@ -199,8 +239,9 @@ pub fn FcnParams_Enumerator.init(this: FcnParams_Enumerator, this_0: FcnParams, 
             } else {
                 let maxIdx: i32 = idx + Arr { r: this_0.nn(0xdac7528)?.formals_(vm).at(i, 0x6b5d31a, vm)? }.len(0xffcda49, vm)?
                 while idx < maxIdx {
-                    this.enums_(vm).keep(sf + 1, vm).set(idx, Enumerable.elements_v(Enumerable.cast(Value { r: this_0.nn(0x1105731)?.domains_(vm).at(i, 0x3fddbba, vm)? }.r, vm)?.keep(sf, vm).nn(0xd80bc44)?, vm, mut th)?.r, C_ValueEnumeration, 0x84dc717, vm)?
-                    this.currentElems_(vm).keep(sf + 1, vm).set(idx, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(idx, 0x1391a5e, vm)? }.keep(sf, vm).nn(0x6b033aa)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
+                    th.poll(vm)
+                    this.enums_(vm).keep(sf, 1, vm).set(idx, Enumerable.elements_v(Enumerable.cast(Value { r: this_0.nn(0x1105731)?.domains_(vm).at(i, 0x3fddbba, vm)? }.r, vm)?.keep(sf, 0, vm).nn(0xd80bc44)?, vm, mut th)?.r, C_ValueEnumeration, 0x84dc717, vm)?
+                    this.currentElems_(vm).keep(sf, 1, vm).set(idx, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(idx, 0x1391a5e, vm)? }.keep(sf, 0, vm).nn(0x6b033aa)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
                     if (Value { r: this.currentElems_(vm).at(idx, 0x46569ba, vm)? }.r == 0) {
                         this.enums_set(Arr.null, vm)
                         this.currentElems_set(Arr.null, vm)
@@ -211,12 +252,13 @@ pub fn FcnParams_Enumerator.init(this: FcnParams_Enumerator, this_0: FcnParams, 
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn FcnParams_Enumerator.new(a0: FcnParams, vm: VM, mut th: Th) -> FcnParams_Enumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FcnParams_Enumerator { r: alloc(C_FcnParams_Enumerator, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FcnParams_Enumerator { r: alloc(C_FcnParams_Enumerator, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -224,27 +266,29 @@ pub fn FcnParams_Enumerator.new(a0: FcnParams, vm: VM, mut th: Th) -> FcnParams_
 
 @overflow(wrap)
 pub fn FcnParams_Enumerator.reset(this: FcnParams_Enumerator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.enums_(vm).r != 0 {
         {
             let i: i32 = 0
+            let sf = th.enter(2, 2, vm)?
             while i < this.enums_(vm).len(0x6d8a3a4, vm)? {
-                ValueEnumeration.reset_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, vm).nn(0xc477bfb)?, vm, mut th)?
-                this.currentElems_(vm).keep(sf + 1, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
+                th.poll(vm)
+                ValueEnumeration.reset_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, 0, vm).nn(0xc477bfb)?, vm, mut th)?
+                this.currentElems_(vm).keep(sf, 1, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, 0, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
                 i = i + 1
             }
+            th.sp = sf
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn FcnParams_Enumerator.nextElement(this: FcnParams_Enumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if this.enums_(vm).r == 0 {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
-    let elems: Arr = Arr.new(this.this_0_(vm).argLen_(vm), C_Value, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let elems: Arr = Arr.new(this.this_0_(vm).argLen_(vm), C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < this.this_0_(vm).argLen_(vm) {
@@ -254,8 +298,10 @@ pub fn FcnParams_Enumerator.nextElement(this: FcnParams_Enumerator, vm: VM, mut 
     }
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < this.this_0_(vm).argLen_(vm) {
-            this.currentElems_(vm).keep(sf + 2, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf + 1, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
+            th.poll(vm)
+            this.currentElems_(vm).keep(sf, 2, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, 1, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
             if (Value { r: this.currentElems_(vm).at(i, 0x46569ba, vm)? }.r != 0) {
                 break
             }
@@ -264,10 +310,11 @@ pub fn FcnParams_Enumerator.nextElement(this: FcnParams_Enumerator, vm: VM, mut 
                 this.currentElems_set(Arr.null, vm)
                 break
             }
-            ValueEnumeration.reset_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf + 1, vm).nn(0xc477bfb)?, vm, mut th)?
-            this.currentElems_(vm).keep(sf + 2, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf + 1, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
+            ValueEnumeration.reset_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, 1, vm).nn(0xc477bfb)?, vm, mut th)?
+            this.currentElems_(vm).keep(sf, 2, vm).set(i, ValueEnumeration.nextElement_v(ValueEnumeration { r: this.enums_(vm).at(i, 0x1391a5e, vm)? }.keep(sf, 1, vm).nn(0x06743f1)?, vm, mut th)?.r, C_Value, 0xab0aae1, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(elems, vm, mut th)? }).r }, sf, mut th)
 }

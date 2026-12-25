@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DefaultParser { pub r: u32 }
 pub const DefaultParser.null: DefaultParser = DefaultParser { r: 0 }
 @inline(always) pub fn DefaultParser.nn(this: DefaultParser, site: u64) -> DefaultParser fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser.keep(this: DefaultParser, at: u32, vm: VM) -> DefaultParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser.keep(this: DefaultParser, sf: u32, k: u64, vm: VM) -> DefaultParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefaultParser || (k >= CLASS_COUNT && vm.isUser(k, C_DefaultParser)) }
 @inline(always) pub fn DefaultParser.cast(o: u32, vm: VM) -> DefaultParser fails { Ex } { if o != 0 && !DefaultParser.is(o, vm) { fail badCast(o, C_DefaultParser, vm) }; DefaultParser { r: o } }
 @inline(always) pub fn DefaultParser.quoteChars_(this: DefaultParser, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -51,8 +51,8 @@ pub fn DefaultParser.init(this: DefaultParser, vm: VM, mut th: Th) needs { Os } 
     return ()
 }
 pub fn DefaultParser.new(vm: VM, mut th: Th) -> DefaultParser needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultParser { r: alloc(C_DefaultParser, 12, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultParser { r: alloc(C_DefaultParser, 12, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -174,18 +174,20 @@ pub fn DefaultParser.new(vm: VM, mut th: Th) -> DefaultParser needs { Os } fails
 
 @overflow(wrap)
 pub fn DefaultParser.setEofOnUnclosedBracket(this: DefaultParser, brackets: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if brackets.r == 0 {
         this.openingBrackets_set(CharArr.null, vm)
         this.closingBrackets_set(CharArr.null, vm)
     } else {
-        let bs: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: Arrays.asList(brackets, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }).r }.keep(sf, vm)
+        let sf = th.enter(1, 2, vm)?
+        let bs: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new_Collection(Collection { r: Arrays.asList(brackets, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }).r }.keep(sf, 0, vm)
         this.openingBrackets_set(CharArr.new(Collection.size_v(Collection { r: bs.r }.nn(0xe79aef9)?, vm, mut th)?, vm, mut th)?, vm)
         this.closingBrackets_set(CharArr.new(Collection.size_v(Collection { r: bs.r }.nn(0xe79aef9)?, vm, mut th)?, vm, mut th)?, vm)
         let i: i32 = 0
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: bs.r }.nn(0x56b4af7)?, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 2, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: bs.r }.nn(0x56b4af7)?, vm, mut th)?.keep(sf, 1, vm)
             while Iterator.hasNext_v(i_.nn(0x9ed179d)?, vm, mut th)? {
+                th.poll(vm)
                 let b: DefaultParser_Bracket = DefaultParser_Bracket.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?
                 {
                     match (Enum.ordinal(Enum { r: b.r }.nn(0x6941708)?, vm)) {
@@ -210,9 +212,11 @@ pub fn DefaultParser.setEofOnUnclosedBracket(this: DefaultParser, brackets: Arr,
                     i = i + 1
                 }
             }
+            th.sp = sf + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn DefaultParser.setRegexVariable(this: DefaultParser, regexVariable: Str, vm: VM) {
@@ -231,71 +235,78 @@ pub fn DefaultParser.setEofOnUnclosedBracket(this: DefaultParser, brackets: Arr,
 }
 
 pub fn DefaultParser.validCommandName(this: DefaultParser, name: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((name.r != 0) && Str.matches(name.nn(0xa908369)?, this.regexCommand_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave((name.r != 0) && Str.matches(name, this.regexCommand_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn DefaultParser.validVariableName(this: DefaultParser, name: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(((name.r != 0) && (this.regexVariable_(vm).r != 0)) && Str.matches(name.nn(0xa908369)?, this.regexVariable_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(((name.r != 0) && (this.regexVariable_(vm).r != 0)) && Str.matches(name, this.regexVariable_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn DefaultParser.getCommand(this: DefaultParser, line: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let out: Str = S__0000.keep(sf, vm)
+    let out: Str = S__0000
     let checkCommandOnly: bool = this.regexVariable_(vm).r == 0
+    let sf = th.open(1, 4, vm)?
     if !checkCommandOnly {
-        let patternCommand: Pattern = Pattern.compile_Str(cat5(S_s__d100, this.regexVariable_(vm).keep(sf + 2, vm), S__6c72, this.regexCommand_(vm).keep(sf + 1, vm), S_s__c550, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-        let matcher: Matcher = Pattern.matcher(patternCommand.keep(sf + 1, vm).nn(0x7e6b10e)?, CharSequence { r: line.r }, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 4, vm)
+        let patternCommand: Pattern = Pattern.compile_Str(cat5(S_s__d100, this.regexVariable_(vm).keep(sf, 2, vm), S__6c72, this.regexCommand_(vm).keep(sf, 1, vm), S_s__c550, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        let matcher: Matcher = Pattern.matcher(patternCommand.keep(sf, 1, vm).nn(0x7e6b10e)?, CharSequence { r: line.r }, vm, mut th)?.keep(sf, 1, vm)
         if Matcher.find(matcher.nn(0x3b7ef4d)?, vm, mut th)? {
-            out = Matcher.group_int(matcher.nn(0x74006a5)?, this.commandGroup_(vm), vm, mut th)?.keep(sf, vm)
+            out = Matcher.group_int(matcher.nn(0x74006a5)?, this.commandGroup_(vm), vm, mut th)?.keep(sf, 0, vm)
         } else {
             checkCommandOnly = true
         }
+        th.sp = sf + 1
     }
     if checkCommandOnly {
-        out = Str { r: Str.split_Str(Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.keep(sf + 1, vm).nn(0x03bd25a)?, S_s__7cca, vm, mut th)?.at(0, 0xf45a7af, vm)? }.keep(sf, vm)
-        if !Str.matches(out.nn(0xbf275d3)?, this.regexCommand_(vm).keep(sf + 1, vm), vm, mut th)? {
-            out = S__0000.keep(sf, vm)
+        th.more(sf, 1, 2, vm)
+        out = Str { r: Str.split_Str(Str.trim(line.nn(0x4e1630e)?, vm, mut th)?.keep(sf, 1, vm).nn(0x03bd25a)?, S_s__7cca, vm, mut th)?.at(0, 0xf45a7af, vm)? }.keep(sf, 0, vm)
+        if !Str.matches(out.nn(0xbf275d3)?, this.regexCommand_(vm).keep(sf, 1, vm), vm, mut th)? {
+            out = S__0000
         }
+        th.sp = sf + 1
     }
     return leave(out, sf, mut th)
 }
 
 pub fn DefaultParser.getVariable(this: DefaultParser, line: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let out: Str = Str.null.keep(sf, vm)
+    let out: Str = Str.null
+    let sf = th.enter(1, 3, vm)?
     if this.regexVariable_(vm).r != 0 {
-        let patternCommand: Pattern = Pattern.compile_Str(cat3(S_s__07c7, this.regexVariable_(vm).keep(sf + 1, vm), S_s__1280, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
-        let matcher: Matcher = Pattern.matcher(patternCommand.keep(sf + 1, vm).nn(0x7e6b10e)?, CharSequence { r: line.r }, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let patternCommand: Pattern = Pattern.compile_Str(cat3(S_s__07c7, this.regexVariable_(vm).keep(sf, 1, vm), S_s__1280, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+        let matcher: Matcher = Pattern.matcher(patternCommand.keep(sf, 1, vm).nn(0x7e6b10e)?, CharSequence { r: line.r }, vm, mut th)?.keep(sf, 1, vm)
         if Matcher.find(matcher.nn(0x3b7ef4d)?, vm, mut th)? {
-            out = Matcher.group_int(matcher.nn(0x74006a5)?, 1, vm, mut th)?.keep(sf, vm)
+            out = Matcher.group_int(matcher.nn(0x74006a5)?, 1, vm, mut th)?.keep(sf, 0, vm)
         }
+        th.sp = sf + 1
     }
     return leave(out, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context: Parser_ParseContext, vm: VM, mut th: Th) -> ParsedLine needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let words: List_java = List_java { r: LinkedList.new(vm, mut th)?.r }.keep(sf, vm)
-    let current: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(6, 6, vm)?
+    let words: List_java = List_java { r: LinkedList.new(vm, mut th)?.r }.keep(sf, 0, vm)
+    let current: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 1, vm)
     let wordCursor: i32 = -1
     let wordIndex: i32 = -1
     let quoteStart: i32 = -1
     let rawWordCursor: i32 = -1
     let rawWordLength: i32 = -1
     let rawWordStart: i32 = 0
-    let bracketChecker: DefaultParser_BracketChecker = DefaultParser_BracketChecker.new(this, cursor, vm, mut th)?.keep(sf + 2, vm)
+    let bracketChecker: DefaultParser_BracketChecker = DefaultParser_BracketChecker.new(this, cursor, vm, mut th)?.keep(sf, 2, vm)
     let quotedWord: bool = false
     let lineCommented: bool = false
     let blockCommented: bool = false
     let blockCommentInRightOrder: bool = true
-    let blockCommentEnd: Str = (if this.blockCommentDelims_(vm).r == 0 { Str.null } else { this.blockCommentDelims_(vm).nn(0x8a722d4)?.end_(vm) }).keep(sf + 3, vm)
-    let blockCommentStart: Str = (if this.blockCommentDelims_(vm).r == 0 { Str.null } else { this.blockCommentDelims_(vm).nn(0x7f32e9d)?.start_(vm) }).keep(sf + 4, vm)
+    let blockCommentEnd: Str = (if this.blockCommentDelims_(vm).r == 0 { Str.null } else { this.blockCommentDelims_(vm).nn(0x8a722d4)?.end_(vm) }).keep(sf, 3, vm)
+    let blockCommentStart: Str = (if this.blockCommentDelims_(vm).r == 0 { Str.null } else { this.blockCommentDelims_(vm).nn(0x7f32e9d)?.start_(vm) }).keep(sf, 4, vm)
     {
         let i: i32 = 0
-        while (line.r != 0) && (i < Str.length(line.nn(0x541ffbe)?, vm)?) {
+        while (line.r != 0) && (i < Str.length(line, vm)?) {
+            th.poll(vm)
             // once we reach the cursor, set the
             // position of the selected index
             if i == cursor {
@@ -311,15 +322,15 @@ pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context:
                 if (AbstractStringBuilder.length_v(AbstractStringBuilder { r: current.r }.nn(0xd6814cd)?, vm, mut th)? == 0) {
                     quotedWord = true
                     if context.r == Parser_ParseContext.SPLIT_LINE_(Parser_ParseContext.on(vm, mut th)?).r {
-                        let _ = { let t1: StringBuilder = current; let t2: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t1.nn(0x2520fd5)?, t2, vm, mut th)? }
+                        let _ = { let t1: StringBuilder = current; let t2: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t1.nn(0x2520fd5)?, t2, vm, mut th)? }
                     }
                 } else {
-                    let _ = { let t3: StringBuilder = current; let t4: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t3.nn(0x2520fd5)?, t4, vm, mut th)? }
+                    let _ = { let t3: StringBuilder = current; let t4: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t3.nn(0x2520fd5)?, t4, vm, mut th)? }
                 }
-            } else if (((quoteStart >= 0) && (Str.charAt(line.nn(0xd8c9ded)?, quoteStart, vm, mut th)? == Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?)) && !DefaultParser.isEscaped_v(this, CharSequence { r: line.r }, i, vm, mut th)?) {
+            } else if (((quoteStart >= 0) && (Str.charAt(line, quoteStart, vm, mut th)? == Str.charAt(line, i, vm, mut th)?)) && !DefaultParser.isEscaped_v(this, CharSequence { r: line.r }, i, vm, mut th)?) {
                 // End quote block
                 if !quotedWord || (context.r == Parser_ParseContext.SPLIT_LINE_(Parser_ParseContext.on(vm, mut th)?).r) {
-                    let _ = { let t5: StringBuilder = current; let t6: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t5.nn(0x2520fd5)?, t6, vm, mut th)? }
+                    let _ = { let t5: StringBuilder = current; let t6: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t5.nn(0x2520fd5)?, t6, vm, mut th)? }
                 } else if (rawWordCursor >= 0) && (rawWordLength < 0) {
                     rawWordLength = (i - rawWordStart) + 1
                 }
@@ -327,7 +338,7 @@ pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context:
                 quotedWord = false
             } else if ((quoteStart < 0) && DefaultParser.isDelimiter_v(this, CharSequence { r: line.r }, i, vm, mut th)?) {
                 if lineCommented {
-                    if (DefaultParser.isCommentDelim(this, CharSequence { r: line.r }, i, System.lineSeparator(System.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?) {
+                    if (DefaultParser.isCommentDelim(this, CharSequence { r: line.r }, i, System.lineSeparator(System.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), vm, mut th)?) {
                         lineCommented = false
                     }
                 } else if blockCommented {
@@ -345,30 +356,30 @@ pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context:
                 if blockCommented {
                     if ((blockCommentEnd.r != 0) && DefaultParser.isCommentDelim(this, CharSequence { r: line.r }, i, blockCommentEnd, vm, mut th)?) {
                         blockCommented = false
-                        i = i + (Str.length(blockCommentEnd.nn(0x6310b3a)?, vm)? - 1)
+                        i = i + (Str.length(blockCommentEnd, vm)? - 1)
                     }
                 } else {
                     blockCommented = true
                     rawWordLength = DefaultParser.handleDelimiterAndGetRawWordLength(this, current, words, rawWordStart, rawWordCursor, rawWordLength, i, vm, mut th)?
-                    i = i + (if blockCommentStart.r == 0 { 0 } else { Str.length(blockCommentStart.nn(0xba3ae26)?, vm)? - 1 })
+                    i = i + (if blockCommentStart.r == 0 { 0 } else { Str.length(blockCommentStart, vm)? - 1 })
                     rawWordStart = i + 1
                 }
             } else if (((quoteStart < 0) && !lineCommented) && DefaultParser.isCommentDelim(this, CharSequence { r: line.r }, i, blockCommentEnd, vm, mut th)?) {
-                let _ = { let t7: StringBuilder = current; let t8: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t7.nn(0x2520fd5)?, t8, vm, mut th)? }
+                let _ = { let t7: StringBuilder = current; let t8: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t7.nn(0x2520fd5)?, t8, vm, mut th)? }
                 blockCommentInRightOrder = false
             } else if (!DefaultParser.isEscapeChar_CharSequence_int_v(this, CharSequence { r: line.r }, i, vm, mut th)?) {
-                let _ = { let t9: StringBuilder = current; let t10: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t9.nn(0x2520fd5)?, t10, vm, mut th)? }
+                let _ = { let t9: StringBuilder = current; let t10: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t9.nn(0x2520fd5)?, t10, vm, mut th)? }
                 if quoteStart < 0 {
                     DefaultParser_BracketChecker.check(bracketChecker.nn(0x3ecb3ae)?, CharSequence { r: line.r }, i, vm, mut th)?
                 }
             } else if context.r == Parser_ParseContext.SPLIT_LINE_(Parser_ParseContext.on(vm, mut th)?).r {
-                let _ = { let t11: StringBuilder = current; let t12: u16 = Str.charAt(line.nn(0xd8c9ded)?, i, vm, mut th)?; StringBuilder.append_char(t11.nn(0x2520fd5)?, t12, vm, mut th)? }
+                let _ = { let t11: StringBuilder = current; let t12: u16 = Str.charAt(line, i, vm, mut th)?; StringBuilder.append_char(t11.nn(0x2520fd5)?, t12, vm, mut th)? }
             }
             i = i + 1
         }
     }
     if ((AbstractStringBuilder.length_v(AbstractStringBuilder { r: current.r }.nn(0xd6814cd)?, vm, mut th)? > 0) || (cursor == Str.length(line.nn(0x541ffbe)?, vm)?)) {
-        let _ = { let t13: List_java = words; let t14: Object = Object { r: StringBuilder.toString(current.nn(0x1b9160b)?, vm, mut th)?.r }.keep(sf + 5, vm); List_java.add_Object_v(t13.nn(0x67eb277)?, t14, vm, mut th)? }
+        let _ = { let t13: List_java = words; let t14: Object = Object { r: StringBuilder.toString(current.nn(0x1b9160b)?, vm, mut th)?.r }.keep(sf, 5, vm); List_java.add_Object_v(t13.nn(0x67eb277)?, t14, vm, mut th)? }
         if (rawWordCursor >= 0) && (rawWordLength < 0) {
             rawWordLength = Str.length(line.nn(0x541ffbe)?, vm)? - rawWordStart
         }
@@ -381,32 +392,76 @@ pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context:
     }
     if (context.r != Parser_ParseContext.COMPLETE_(Parser_ParseContext.on(vm, mut th)?).r) && (context.r != Parser_ParseContext.SPLIT_LINE_(Parser_ParseContext.on(vm, mut th)?).r) {
         if (this.eofOnEscapedNewLine_(vm) && DefaultParser.isEscapeChar_CharSequence_int_v(this, CharSequence { r: line.r }, Str.length(line.nn(0x541ffbe)?, vm)? - 1, vm, mut th)?) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Escaped_new_line, S_newline, vm, mut th)? }).r)
+            DefaultParser.parse_x1(vm, mut th)?
+            return leave(ParsedLine.null, sf, mut th)
         }
         if this.eofOnUnclosedQuote_(vm) && (quoteStart >= 0) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_closing_quote, if Str.charAt(line.nn(0xd8c9ded)?, quoteStart, vm, mut th)? == '\'' { S_quote } else { S_dquote }, vm, mut th)? }).r)
+            DefaultParser.parse_x2(line, quoteStart, vm, mut th)?
+            return leave(ParsedLine.null, sf, mut th)
         }
         if blockCommented {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_closing_block_comment_delimite, cat2(S_add, blockCommentEnd, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+            DefaultParser.parse_x3(blockCommentEnd, vm, mut th)?
+            return leave(ParsedLine.null, sf, mut th)
         }
         if !blockCommentInRightOrder {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_opening_block_comment_delimite, cat2(S_missing, blockCommentStart, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+            DefaultParser.parse_x4(blockCommentStart, vm, mut th)?
+            return leave(ParsedLine.null, sf, mut th)
         }
         if DefaultParser_BracketChecker.isClosingBracketMissing(bracketChecker.nn(0xf5aeb7f)?, vm, mut th)? || DefaultParser_BracketChecker.isOpeningBracketMissing(bracketChecker.nn(0x3255b8e)?, vm) {
-            let message: Str = Str.null.keep(sf + 5, vm)
-            let missing: Str = Str.null.keep(sf + 6, vm)
-            if DefaultParser_BracketChecker.isClosingBracketMissing(bracketChecker.nn(0xf5aeb7f)?, vm, mut th)? {
-                message = S_Missing_closing_brackets.keep(sf + 5, vm)
-                missing = cat2(S_add, DefaultParser_BracketChecker.getMissingClosingBrackets(bracketChecker.nn(0x86b9d53)?, vm, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 6, vm)
-            } else {
-                message = S_Missing_opening_bracket.keep(sf + 5, vm)
-                missing = cat2(S_missing, DefaultParser_BracketChecker.getMissingOpeningBracket(bracketChecker.nn(0x49df93f)?, vm, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 6, vm)
-            }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str_int_Str(-1, -1, message, missing, DefaultParser_BracketChecker.getOpenBrackets(bracketChecker.nn(0x25639c5)?, vm), DefaultParser_BracketChecker.getNextClosingBracket(bracketChecker.nn(0xd95b699)?, vm, mut th)?.keep(sf + 7, vm), vm, mut th)? }).r)
+            DefaultParser.parse_x5(bracketChecker, vm, mut th)?
+            return leave(ParsedLine.null, sf, mut th)
         }
     }
     let openingQuote: Str = if quotedWord { Str.substring_int_int(line.nn(0x3533ec3)?, quoteStart, quoteStart + 1, vm, mut th)? } else { Str.null }
-    return leave(ParsedLine { r: DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int_Str_int_int(this, line, words, wordIndex, wordCursor, cursor, openingQuote.keep(sf + 5, vm), rawWordCursor, rawWordLength, vm, mut th)?.r }, sf, mut th)
+    return leave(ParsedLine { r: DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int_Str_int_int(this, line, words, wordIndex, wordCursor, cursor, openingQuote.keep(sf, 5, vm), rawWordCursor, rawWordLength, vm, mut th)?.r }, sf, mut th)
+}
+
+// A part of parse that ends with an exception.
+@cold fn DefaultParser.parse_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Escaped_new_line, S_newline, vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn DefaultParser.parse_x2(line: Str, quoteStart: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, line.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_closing_quote, if Str.charAt(line.nn(0xd8c9ded)?, quoteStart, vm, mut th)? == '\'' { S_quote } else { S_dquote }, vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn DefaultParser.parse_x3(blockCommentEnd: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, blockCommentEnd.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_closing_block_comment_delimite, cat2(S_add, blockCommentEnd, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn DefaultParser.parse_x4(blockCommentStart: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, blockCommentStart.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str(-1, -1, S_Missing_opening_block_comment_delimite, cat2(S_missing, blockCommentStart, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn DefaultParser.parse_x5(bracketChecker: DefaultParser_BracketChecker, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, bracketChecker.r)
+    th.begun(sf, vm)?
+    let message: Str = Str.null
+    let missing: Str = Str.null
+    if DefaultParser_BracketChecker.isClosingBracketMissing(bracketChecker.nn(0xf5aeb7f)?, vm, mut th)? {
+        message = S_Missing_closing_brackets
+        missing = cat2(S_add, DefaultParser_BracketChecker.getMissingClosingBrackets(bracketChecker.nn(0x86b9d53)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
+    } else {
+        message = S_Missing_opening_bracket
+        missing = cat2(S_missing, DefaultParser_BracketChecker.getMissingOpeningBracket(bracketChecker.nn(0x49df93f)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFError.new_int_int_Str_Str_int_Str(-1, -1, message, missing, DefaultParser_BracketChecker.getOpenBrackets(bracketChecker.nn(0x25639c5)?, vm), DefaultParser_BracketChecker.getNextClosingBracket(bracketChecker.nn(0xd95b699)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 /// Returns true if the specified character is a whitespace parameter. Check to ensure that the character is not
@@ -422,16 +477,17 @@ pub fn DefaultParser.parse(this: DefaultParser, line: Str, cursor: i32, context:
 
 @overflow(wrap)
 pub fn DefaultParser.handleDelimiterAndGetRawWordLength(this: DefaultParser, current: StringBuilder, words: List_java, rawWordStart: i32, rawWordCursor: i32, rawWordLength: i32, pos: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (AbstractStringBuilder.length_v(AbstractStringBuilder { r: current.r }.nn(0xd6814cd)?, vm, mut th)? > 0) {
-        let _ = { let t1: List_java = words; let t2: Object = Object { r: StringBuilder.toString(current.nn(0x1b9160b)?, vm, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t1.nn(0x67eb277)?, t2, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        let _ = { let t1: List_java = words; let t2: Object = Object { r: StringBuilder.toString(current.nn(0x1b9160b)?, vm, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0x67eb277)?, t2, vm, mut th)? }
         AbstractStringBuilder.setLength_v(AbstractStringBuilder { r: current.r }.nn(0x198c893)?, 0, vm, mut th)?
         // reset the arg
         if (rawWordCursor >= 0) && (rawWordLength < 0) {
             return leave(pos - rawWordStart, sf, mut th)
         }
+        th.sp = sf
     }
-    return leave(rawWordLength, sf, mut th)
+    return rawWordLength
 }
 
 @inline(always) pub fn DefaultParser.isQuoted(this: DefaultParser, buffer: CharSequence, pos: i32) -> bool {
@@ -440,13 +496,13 @@ pub fn DefaultParser.handleDelimiterAndGetRawWordLength(this: DefaultParser, cur
 
 @overflow(wrap)
 pub fn DefaultParser.isQuoteChar(this: DefaultParser, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if pos < 0 {
-        return leave(false, sf, mut th)
+        return false
     }
     if this.quoteChars_(vm).r != 0 {
         {
-            let arr_: CharArr = this.quoteChars_(vm).keep(sf, vm)
+            let sf = th.enter(1, 1, vm)?
+            let arr_: CharArr = this.quoteChars_(vm).keep(sf, 0, vm)
             let len_: i32 = arr_.len(0x0cd4057, vm)?
             let i_: i32 = 0
             while i_ < len_ {
@@ -458,55 +514,56 @@ pub fn DefaultParser.isQuoteChar(this: DefaultParser, buffer: CharSequence, pos:
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
 pub fn DefaultParser.isCommentDelim(this: DefaultParser, buffer: CharSequence, pos: i32, pattern: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if pos < 0 {
-        return leave(false, sf, mut th)
+        return false
     }
     if pattern.r != 0 {
-        let length: i32 = Str.length(pattern.nn(0xb14fb78)?, vm)?
+        let length: i32 = Str.length(pattern, vm)?
         if length <= (CharSequence.length_v(buffer.nn(0x822553a)?, vm, mut th)? - pos) {
             {
                 let i: i32 = 0
                 while i < length {
-                    if Str.charAt(pattern.nn(0xe72b22e)?, i, vm, mut th)? != CharSequence.charAt_v(buffer.nn(0xce0bb04)?, pos + i, vm, mut th)? {
-                        return leave(false, sf, mut th)
+                    if Str.charAt(pattern, i, vm, mut th)? != CharSequence.charAt_v(buffer.nn(0xce0bb04)?, pos + i, vm, mut th)? {
+                        return false
                     }
                     i = i + 1
                 }
             }
-            return leave(true, sf, mut th)
+            return true
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
 pub fn DefaultParser.isLineCommentStarted(this: DefaultParser, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.lineCommentDelims_(vm).r != 0 {
         {
-            let arr_: Arr = this.lineCommentDelims_(vm).keep(sf, vm)
+            let sf = th.enter(2, 2, vm)?
+            let arr_: Arr = this.lineCommentDelims_(vm).keep(sf, 0, vm)
             let len_: i32 = arr_.len(0x0cd4057, vm)?
             let i_: i32 = 0
             while i_ < len_ {
                 let comment: Str = Str { r: arr_.at(i_, 0x2471770, vm)? }
                 {
-                    if DefaultParser.isCommentDelim(this, buffer, pos, comment.keep(sf + 1, vm), vm, mut th)? {
+                    if DefaultParser.isCommentDelim(this, buffer, pos, comment.keep(sf, 1, vm), vm, mut th)? {
                         return leave(true, sf, mut th)
                     }
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf
         }
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
 @overflow(wrap)
@@ -539,12 +596,11 @@ pub fn DefaultParser.isEscapeChar_char(this: DefaultParser, ch: u16, vm: VM) -> 
 /// @return true if the character at the specified position in the given buffer is an escape
 ///         character and the character immediately preceding it is not an escape character.
 pub fn DefaultParser.isEscapeChar_CharSequence_int(this: DefaultParser, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if pos < 0 {
-        return leave(false, sf, mut th)
+        return false
     }
     let ch: u16 = CharSequence.charAt_v(buffer.nn(0xce0bb04)?, pos, vm, mut th)?
-    return leave(DefaultParser.isEscapeChar_char_v(this, ch, vm, mut th)? && !DefaultParser.isEscaped_v(this, buffer, pos, vm, mut th)?, sf, mut th)
+    return DefaultParser.isEscapeChar_char_v(this, ch, vm, mut th)? && !DefaultParser.isEscaped_v(this, buffer, pos, vm, mut th)?
 }
 
 /// Check if a character is escaped (i.e. if the previous character is an escape)
@@ -555,11 +611,13 @@ pub fn DefaultParser.isEscapeChar_CharSequence_int(this: DefaultParser, buffer: 
 ///          the position of the character to check
 /// @return true if the character at the specified position in the given buffer is an escape
 ///         character and the character immediately preceding it is an escape character.
-@inline(always) @overflow(wrap) pub fn DefaultParser.isEscaped(this: DefaultParser, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+@overflow(wrap)
+pub fn DefaultParser.isEscaped(this: DefaultParser, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
     if pos <= 0 {
-        return false
+        return leave(false, sf, mut th)
     }
-    return DefaultParser.isEscapeChar_CharSequence_int_v(this, buffer, pos - 1, vm, mut th)?
+    return leave(DefaultParser.isEscapeChar_CharSequence_int_v(this, buffer, pos - 1, vm, mut th)?, sf, mut th)
 }
 
 /// Returns true if the character at the specified position if a delimiter. This method will only be called if
@@ -621,7 +679,7 @@ pub fn DefaultParser.isRawQuoteChar(this: DefaultParser, key: u16, vm: VM) -> bo
 @derive(Copy, Eq) pub struct DefaultParser_Bracket { pub r: u32 }
 pub const DefaultParser_Bracket.null: DefaultParser_Bracket = DefaultParser_Bracket { r: 0 }
 @inline(always) pub fn DefaultParser_Bracket.nn(this: DefaultParser_Bracket, site: u64) -> DefaultParser_Bracket fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_Bracket.keep(this: DefaultParser_Bracket, at: u32, vm: VM) -> DefaultParser_Bracket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_Bracket.keep(this: DefaultParser_Bracket, sf: u32, k: u64, vm: VM) -> DefaultParser_Bracket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_Bracket.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultParser_Bracket }
 @inline(always) pub fn DefaultParser_Bracket.cast(o: u32, vm: VM) -> DefaultParser_Bracket fails { Ex } { if o != 0 && !DefaultParser_Bracket.is(o, vm) { fail badCast(o, C_DefaultParser_Bracket, vm) }; DefaultParser_Bracket { r: o } }
 @inline(always) pub fn DefaultParser_Bracket.ROUND_(vm: VM) -> DefaultParser_Bracket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser_Bracket { r: m[704].load(std.sync.Ordering.Relaxed) } }
@@ -680,7 +738,7 @@ pub fn DefaultParser_Bracket.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex 
 @derive(Copy, Eq) pub struct DefaultParser_BlockCommentDelims { pub r: u32 }
 pub const DefaultParser_BlockCommentDelims.null: DefaultParser_BlockCommentDelims = DefaultParser_BlockCommentDelims { r: 0 }
 @inline(always) pub fn DefaultParser_BlockCommentDelims.nn(this: DefaultParser_BlockCommentDelims, site: u64) -> DefaultParser_BlockCommentDelims fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_BlockCommentDelims.keep(this: DefaultParser_BlockCommentDelims, at: u32, vm: VM) -> DefaultParser_BlockCommentDelims { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_BlockCommentDelims.keep(this: DefaultParser_BlockCommentDelims, sf: u32, k: u64, vm: VM) -> DefaultParser_BlockCommentDelims { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_BlockCommentDelims.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefaultParser_BlockCommentDelims || (k >= CLASS_COUNT && vm.isUser(k, C_DefaultParser_BlockCommentDelims)) }
 @inline(always) pub fn DefaultParser_BlockCommentDelims.cast(o: u32, vm: VM) -> DefaultParser_BlockCommentDelims fails { Ex } { if o != 0 && !DefaultParser_BlockCommentDelims.is(o, vm) { fail badCast(o, C_DefaultParser_BlockCommentDelims, vm) }; DefaultParser_BlockCommentDelims { r: o } }
 @inline(always) pub fn DefaultParser_BlockCommentDelims.start_(this: DefaultParser_BlockCommentDelims, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -689,7 +747,7 @@ pub const DefaultParser_BlockCommentDelims.null: DefaultParser_BlockCommentDelim
 @inline(always) pub fn DefaultParser_BlockCommentDelims.end_set(this: DefaultParser_BlockCommentDelims, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn DefaultParser_BlockCommentDelims.init(this: DefaultParser_BlockCommentDelims, start: Str, end: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if (((((start.r == 0) || (end.r == 0)) || Str.isEmpty(start.nn(0x0fd7283)?, vm)?) || Str.isEmpty(end.nn(0x2aae08b)?, vm)?) || Str.equals(start.nn(0x90feb3e)?, Object { r: end.r }, vm, mut th)?) {
+    if (((((start.r == 0) || (end.r == 0)) || Str.isEmpty(start, vm)?) || Str.isEmpty(end, vm)?) || Str.equals(start, Object { r: end.r }, vm, mut th)?) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Bad_block_comment_delimiter, vm, mut th)? }).r)
     }
     this.start_set(start, vm)
@@ -697,8 +755,8 @@ pub fn DefaultParser_BlockCommentDelims.init(this: DefaultParser_BlockCommentDel
     return ()
 }
 pub fn DefaultParser_BlockCommentDelims.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> DefaultParser_BlockCommentDelims needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultParser_BlockCommentDelims { r: alloc(C_DefaultParser_BlockCommentDelims, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultParser_BlockCommentDelims { r: alloc(C_DefaultParser_BlockCommentDelims, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -716,7 +774,7 @@ pub fn DefaultParser_BlockCommentDelims.new(a0: Str, a1: Str, vm: VM, mut th: Th
 @derive(Copy, Eq) pub struct DefaultParser_BracketChecker { pub r: u32 }
 pub const DefaultParser_BracketChecker.null: DefaultParser_BracketChecker = DefaultParser_BracketChecker { r: 0 }
 @inline(always) pub fn DefaultParser_BracketChecker.nn(this: DefaultParser_BracketChecker, site: u64) -> DefaultParser_BracketChecker fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_BracketChecker.keep(this: DefaultParser_BracketChecker, at: u32, vm: VM) -> DefaultParser_BracketChecker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_BracketChecker.keep(this: DefaultParser_BracketChecker, sf: u32, k: u64, vm: VM) -> DefaultParser_BracketChecker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_BracketChecker.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultParser_BracketChecker }
 @inline(always) pub fn DefaultParser_BracketChecker.cast(o: u32, vm: VM) -> DefaultParser_BracketChecker fails { Ex } { if o != 0 && !DefaultParser_BracketChecker.is(o, vm) { fail badCast(o, C_DefaultParser_BracketChecker, vm) }; DefaultParser_BracketChecker { r: o } }
 @inline(always) pub fn DefaultParser_BracketChecker.this_0_(this: DefaultParser_BracketChecker, vm: VM) -> DefaultParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -741,8 +799,8 @@ pub fn DefaultParser_BracketChecker.init(this: DefaultParser_BracketChecker, thi
     return ()
 }
 pub fn DefaultParser_BracketChecker.new(a0: DefaultParser, a1: i32, vm: VM, mut th: Th) -> DefaultParser_BracketChecker needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultParser_BracketChecker { r: alloc(C_DefaultParser_BracketChecker, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultParser_BracketChecker { r: alloc(C_DefaultParser_BracketChecker, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -750,15 +808,15 @@ pub fn DefaultParser_BracketChecker.new(a0: DefaultParser, a1: i32, vm: VM, mut 
 
 @overflow(wrap)
 pub fn DefaultParser_BracketChecker.check(this: DefaultParser_BracketChecker, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (this.this_0_(vm).openingBrackets_(vm).r == 0) || (pos < 0) {
-        th.sp = sf; return ()
+        return ()
     }
-    let bid: i32 = DefaultParser_BracketChecker.bracketId(this, this.this_0_(vm).openingBrackets_(vm).keep(sf, vm), buffer, pos, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let bid: i32 = DefaultParser_BracketChecker.bracketId(this, this.this_0_(vm).openingBrackets_(vm).keep(sf, 0, vm), buffer, pos, vm, mut th)?
     if bid >= 0 {
-        let _ = { let t1: List_java = this.nested_(vm); let t2: Object = Object { r: Integer.valueOf_int(bid, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t1.nn(0x031a3af)?, t2, vm, mut th)? }
+        let _ = { let t1: List_java = this.nested_(vm); let t2: Object = Object { r: Integer.valueOf_int(bid, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0x031a3af)?, t2, vm, mut th)? }
     } else {
-        bid = DefaultParser_BracketChecker.bracketId(this, this.this_0_(vm).closingBrackets_(vm).keep(sf, vm), buffer, pos, vm, mut th)?
+        bid = DefaultParser_BracketChecker.bracketId(this, this.this_0_(vm).closingBrackets_(vm).keep(sf, 0, vm), buffer, pos, vm, mut th)?
         if bid >= 0 {
             if (!Collection.isEmpty_v(Collection { r: this.nested_(vm).r }.nn(0x032c000)?, vm, mut th)? && (bid == Integer.intValue(Integer.cast(({ let t3: List_java = this.nested_(vm); let t4: i32 = Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? - 1; List_java.get_v(t3.nn(0xb4fae22)?, t4, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm))) {
                 let _ = { let t5: List_java = this.nested_(vm); let t6: i32 = Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? - 1; List_java.remove_int_v(t5.nn(0xc0913ae)?, t6, vm, mut th)? }
@@ -770,7 +828,7 @@ pub fn DefaultParser_BracketChecker.check(this: DefaultParser_BracketChecker, bu
     if this.cursor_(vm) > pos {
         this.openBrackets_set(Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)?, vm)
         if (Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? > 0) {
-            this.nextClosingBracket_set(Str.valueOf_char(this.this_0_(vm).closingBrackets_(vm).keep(sf, vm).at(Integer.intValue(Integer.cast(({ let t7: List_java = this.nested_(vm); let t8: i32 = Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? - 1; List_java.get_v(t7.nn(0xb4fae22)?, t8, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm), 0x58afeef, vm)?, Str.on(vm, mut th)?, mut th)?, vm)
+            this.nextClosingBracket_set(Str.valueOf_char(this.this_0_(vm).closingBrackets_(vm).keep(sf, 0, vm).at(Integer.intValue(Integer.cast(({ let t7: List_java = this.nested_(vm); let t8: i32 = Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? - 1; List_java.get_v(t7.nn(0xb4fae22)?, t8, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm), 0x58afeef, vm)?, Str.on(vm, mut th)?, mut th)?, vm)
         }
     }
     th.sp = sf; return ()
@@ -793,17 +851,20 @@ pub fn DefaultParser_BracketChecker.getMissingOpeningBracket(this: DefaultParser
 
 @overflow(wrap)
 pub fn DefaultParser_BracketChecker.getMissingClosingBrackets(this: DefaultParser_BracketChecker, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if !DefaultParser_BracketChecker.isClosingBracketMissing(this, vm, mut th)? {
-        return leave(Str.null, sf, mut th)
+        return Str.null
     }
-    let out: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let out: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = Collection.size_v(Collection { r: this.nested_(vm).r }.nn(0xba6a8ff)?, vm, mut th)? - 1
+        th.more(sf, 1, 2, vm)
         while i > (-1) {
-            let _ = { let t1: StringBuilder = out; let t2: u16 = this.this_0_(vm).closingBrackets_(vm).keep(sf + 1, vm).at(Integer.intValue(Integer.cast(List_java.get_v(this.nested_(vm).nn(0xb4fae22)?, i, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x58afeef, vm)?; StringBuilder.append_char(t1.nn(0xce3714b)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: StringBuilder = out; let t2: u16 = this.this_0_(vm).closingBrackets_(vm).keep(sf, 1, vm).at(Integer.intValue(Integer.cast(List_java.get_v(this.nested_(vm).nn(0xb4fae22)?, i, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x58afeef, vm)?; StringBuilder.append_char(t1.nn(0xce3714b)?, t2, vm, mut th)? }
             i = i - 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(out.nn(0x3e4ee40)?, vm, mut th)?, sf, mut th)
 }
@@ -818,17 +879,16 @@ pub fn DefaultParser_BracketChecker.getMissingClosingBrackets(this: DefaultParse
 
 @overflow(wrap)
 pub fn DefaultParser_BracketChecker.bracketId(this: DefaultParser_BracketChecker, brackets: CharArr, buffer: CharSequence, pos: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
         while i < brackets.len(0x32bec67, vm)? {
             if CharSequence.charAt_v(buffer.nn(0xce0bb04)?, pos, vm, mut th)? == brackets.at(i, 0x2daf4bc, vm)? {
-                return leave(i, sf, mut th)
+                return i
             }
             i = i + 1
         }
     }
-    return leave(-1, sf, mut th)
+    return -1
 }
 
 // The result of a delimited buffer.
@@ -838,7 +898,7 @@ pub fn DefaultParser_BracketChecker.bracketId(this: DefaultParser_BracketChecker
 @derive(Copy, Eq) pub struct DefaultParser_ArgumentList { pub r: u32 }
 pub const DefaultParser_ArgumentList.null: DefaultParser_ArgumentList = DefaultParser_ArgumentList { r: 0 }
 @inline(always) pub fn DefaultParser_ArgumentList.nn(this: DefaultParser_ArgumentList, site: u64) -> DefaultParser_ArgumentList fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_ArgumentList.keep(this: DefaultParser_ArgumentList, at: u32, vm: VM) -> DefaultParser_ArgumentList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_ArgumentList.keep(this: DefaultParser_ArgumentList, sf: u32, k: u64, vm: VM) -> DefaultParser_ArgumentList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_ArgumentList.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DefaultParser_ArgumentList || (k >= CLASS_COUNT && vm.isUser(k, C_DefaultParser_ArgumentList)) }
 @inline(always) pub fn DefaultParser_ArgumentList.cast(o: u32, vm: VM) -> DefaultParser_ArgumentList fails { Ex } { if o != 0 && !DefaultParser_ArgumentList.is(o, vm) { fail badCast(o, C_DefaultParser_ArgumentList, vm) }; DefaultParser_ArgumentList { r: o } }
 @inline(always) pub fn DefaultParser_ArgumentList.this_0_(this: DefaultParser_ArgumentList, vm: VM) -> DefaultParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -865,8 +925,8 @@ pub fn DefaultParser_ArgumentList.init_DefaultParser_Str_List_java_int_int_int(t
     return ()
 }
 pub fn DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int(a0: DefaultParser, a1: Str, a2: List_java, a3: i32, a4: i32, a5: i32, vm: VM, mut th: Th) -> DefaultParser_ArgumentList needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultParser_ArgumentList { r: alloc(C_DefaultParser_ArgumentList, 10, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultParser_ArgumentList { r: alloc(C_DefaultParser_ArgumentList, 10, vm, mut th)? }.keep(sf, 0, vm)
     this.init_DefaultParser_Str_List_java_int_int_int(a0, a1, a2, a3, a4, a5, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -881,10 +941,10 @@ pub fn DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int(a0
 /// @param rawWordCursor the cursor position inside the raw word (i.e. including quotes and escape characters)
 /// @param rawWordLength the raw word length, including quotes and escape characters
 pub fn DefaultParser_ArgumentList.init_DefaultParser_Str_List_java_int_int_int_Str_int_int(this: DefaultParser_ArgumentList, this_0: DefaultParser, line: Str, words: List_java, wordIndex: i32, wordCursor: i32, cursor: i32, openingQuote: Str, rawWordCursor: i32, rawWordLength: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.this_0_set(this_0, vm)
     this.line_set(line, vm)
-    this.words_set(Collections.unmodifiableList(List_java.cast(Objects.requireNonNull_Object(Object { r: words.r }, vm, mut th)?.r, vm)?.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.words_set(Collections.unmodifiableList(List_java.cast(Objects.requireNonNull_Object(Object { r: words.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?, vm)
     this.wordIndex_set(wordIndex, vm)
     this.wordCursor_set(wordCursor, vm)
     this.cursor_set(cursor, vm)
@@ -894,8 +954,8 @@ pub fn DefaultParser_ArgumentList.init_DefaultParser_Str_List_java_int_int_int_S
     th.sp = sf; return ()
 }
 pub fn DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int_Str_int_int(a0: DefaultParser, a1: Str, a2: List_java, a3: i32, a4: i32, a5: i32, a6: Str, a7: i32, a8: i32, vm: VM, mut th: Th) -> DefaultParser_ArgumentList needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DefaultParser_ArgumentList { r: alloc(C_DefaultParser_ArgumentList, 10, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DefaultParser_ArgumentList { r: alloc(C_DefaultParser_ArgumentList, 10, vm, mut th)? }.keep(sf, 0, vm)
     this.init_DefaultParser_Str_List_java_int_int_int_Str_int_int(a0, a1, a2, a3, a4, a5, a6, a7, a8, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -906,12 +966,11 @@ pub fn DefaultParser_ArgumentList.new_DefaultParser_Str_List_java_int_int_int_St
 }
 
 pub fn DefaultParser_ArgumentList.word(this: DefaultParser_ArgumentList, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // TODO: word() should always be contained in words()
     if ((this.wordIndex_(vm) < 0) || (this.wordIndex_(vm) >= Collection.size_v(Collection { r: this.words_(vm).r }.nn(0x832d82a)?, vm, mut th)?)) {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    return leave(Str.cast(List_java.get_v(this.words_(vm).nn(0xbccf11b)?, this.wordIndex_(vm), vm, mut th)?.r, vm)?, sf, mut th)
+    return Str.cast(List_java.get_v(this.words_(vm).nn(0xbccf11b)?, this.wordIndex_(vm), vm, mut th)?.r, vm)?
 }
 
 @inline(always) pub fn DefaultParser_ArgumentList.wordCursor(this: DefaultParser_ArgumentList, vm: VM) -> i32 {
@@ -932,10 +991,10 @@ pub fn DefaultParser_ArgumentList.word(this: DefaultParser_ArgumentList, vm: VM,
 
 @overflow(wrap)
 pub fn DefaultParser_ArgumentList.escape(this: DefaultParser_ArgumentList, candidate: CharSequence, complete: bool, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let sb: StringBuilder = StringBuilder.new_CharSequence(candidate, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let sb: StringBuilder = StringBuilder.new_CharSequence(candidate, vm, mut th)?.keep(sf, 0, vm)
     let needToBeEscaped: Predicate = Predicate.null
-    let quote_: Str = this.openingQuote_(vm).keep(sf + 2, vm)
+    let quote_: Str = this.openingQuote_(vm)
     let middleQuotes: bool = false
     if this.openingQuote_(vm).r == 0 {
         {
@@ -954,33 +1013,39 @@ pub fn DefaultParser_ArgumentList.escape(this: DefaultParser_ArgumentList, candi
             // Completion is protected by an opening quote:
             // Delimiters (spaces) don't need to be escaped, nor do other quotes, but everything else does.
             // Also, close the quote at the end
+            th.more(sf, 1, 2, vm)
             if this.openingQuote_(vm).r != 0 {
-                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L1.new(this, sb, vm, mut th)?.r }.keep(sf + 1, vm)
+                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L1.new(this, sb, vm, mut th)?.r }.keep(sf, 1, vm)
             } else if middleQuotes {
                 // Completion is protected by middle quotes:
                 // Delimiters (spaces) don't need to be escaped, nor do quotes, but everything else does.
-                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L2.new(this, sb, vm, mut th)?.r }.keep(sf + 1, vm)
+                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L2.new(this, sb, vm, mut th)?.r }.keep(sf, 1, vm)
             } else {
                 // No quote protection, need to escape everything: delimiter chars (spaces), quote chars
                 // and escapes themselves
-                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L3.new(this, sb, vm, mut th)?.r }.keep(sf + 1, vm)
+                needToBeEscaped = Predicate { r: DefaultParser_ArgumentList_L3.new(this, sb, vm, mut th)?.r }.keep(sf, 1, vm)
             }
             {
                 let i: i32 = 0
+                th.more(sf, 2, 3, vm)
                 while (i < AbstractStringBuilder.length_v(AbstractStringBuilder { r: sb.r }.nn(0xa8dfa07)?, vm, mut th)?) {
-                    if ({ let t1: Predicate = needToBeEscaped; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm); Predicate.test__v(t1.nn(0xaa223d9)?, t2, vm, mut th)? }) {
+                    th.poll(vm)
+                    if ({ let t1: Predicate = needToBeEscaped; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); Predicate.test__v(t1.nn(0xaa223d9)?, t2, vm, mut th)? }) {
                         let _ = { let t4: StringBuilder = sb; let t5: i32 = { let t3: i32 = i; i = t3 + 1; t3 }; let t6: u16 = this.this_0_(vm).escapeChars_(vm).at(0, 0x5d441bf, vm)?; StringBuilder.insert_int_char(t4.nn(0x43762a5)?, t5, t6, vm, mut th)? }
                     }
                     i = i + 1
                 }
+                th.sp = sf + 2
             }
+            th.sp = sf + 1
         }
     } else if (this.openingQuote_(vm).r == 0) && !middleQuotes {
         {
             let i: i32 = 0
             while (i < AbstractStringBuilder.length_v(AbstractStringBuilder { r: sb.r }.nn(0xa8dfa07)?, vm, mut th)?) {
+                th.poll(vm)
                 if (DefaultParser.isDelimiterChar_v(this.this_0_(vm), CharSequence { r: sb.r }, i, vm, mut th)?) {
-                    quote_ = S__1a73.keep(sf + 2, vm)
+                    quote_ = S__1a73
                     break
                 }
                 i = i + 1
@@ -1005,8 +1070,7 @@ pub fn DefaultParser_ArgumentList.escape(this: DefaultParser_ArgumentList, candi
 }
 
 pub fn DefaultParser_ArgumentList.lambda_escape_2(this: DefaultParser_ArgumentList, sb: StringBuilder, i: Integer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((DefaultParser.isDelimiterChar_v(this.this_0_(vm), CharSequence { r: sb.r }, Integer.intValue(i.nn(0x2ab8918)?, vm), vm, mut th)? || DefaultParser.isRawEscapeChar(this.this_0_(vm), { let t1: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t2: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t1.nn(0x75a3139)?, t2, vm, mut th)? }, vm)?) || DefaultParser.isRawQuoteChar(this.this_0_(vm), { let t3: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t4: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t3.nn(0x75a3139)?, t4, vm, mut th)? }, vm)?, sf, mut th)
+    return (DefaultParser.isDelimiterChar_v(this.this_0_(vm), CharSequence { r: sb.r }, Integer.intValue(i.nn(0x2ab8918)?, vm), vm, mut th)? || DefaultParser.isRawEscapeChar(this.this_0_(vm), { let t1: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t2: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t1.nn(0x75a3139)?, t2, vm, mut th)? }, vm)?) || DefaultParser.isRawQuoteChar(this.this_0_(vm), { let t3: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t4: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t3.nn(0x75a3139)?, t4, vm, mut th)? }, vm)?
 }
 
 @inline(always) pub fn DefaultParser_ArgumentList.lambda_escape_1(this: DefaultParser_ArgumentList, sb: StringBuilder, i: Integer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -1014,15 +1078,15 @@ pub fn DefaultParser_ArgumentList.lambda_escape_2(this: DefaultParser_ArgumentLi
 }
 
 pub fn DefaultParser_ArgumentList.lambda_escape_0(this: DefaultParser_ArgumentList, sb: StringBuilder, i: Integer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(DefaultParser.isRawEscapeChar(this.this_0_(vm), { let t1: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t2: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t1.nn(0x75a3139)?, t2, vm, mut th)? }, vm)? || Str.equals(Str.valueOf_char({ let t3: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t4: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t3.nn(0x75a3139)?, t4, vm, mut th)? }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0xd0fec92)?, Object { r: this.openingQuote_(vm).r }, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(DefaultParser.isRawEscapeChar(this.this_0_(vm), { let t1: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t2: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t1.nn(0x75a3139)?, t2, vm, mut th)? }, vm)? || Str.equals(Str.valueOf_char({ let t3: AbstractStringBuilder = AbstractStringBuilder { r: sb.r }; let t4: i32 = Integer.intValue(i.nn(0x2ab8918)?, vm); AbstractStringBuilder.charAt_v(t3.nn(0x75a3139)?, t4, vm, mut th)? }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0xd0fec92)?, Object { r: this.openingQuote_(vm).r }, vm, mut th)?, sf, mut th)
 }
 
 // java.util.function.Predicate for org.jline.reader.impl.DefaultParser$ArgumentList.lambda$escape$0(Ljava.lang.StringBuilder;Ljava.lang.Integer;)Z
 @derive(Copy, Eq) pub struct DefaultParser_ArgumentList_L1 { pub r: u32 }
 pub const DefaultParser_ArgumentList_L1.null: DefaultParser_ArgumentList_L1 = DefaultParser_ArgumentList_L1 { r: 0 }
 @inline(always) pub fn DefaultParser_ArgumentList_L1.nn(this: DefaultParser_ArgumentList_L1, site: u64) -> DefaultParser_ArgumentList_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_ArgumentList_L1.keep(this: DefaultParser_ArgumentList_L1, at: u32, vm: VM) -> DefaultParser_ArgumentList_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_ArgumentList_L1.keep(this: DefaultParser_ArgumentList_L1, sf: u32, k: u64, vm: VM) -> DefaultParser_ArgumentList_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_ArgumentList_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultParser_ArgumentList_L1 }
 @inline(always) pub fn DefaultParser_ArgumentList_L1.cast(o: u32, vm: VM) -> DefaultParser_ArgumentList_L1 fails { Ex } { if o != 0 && !DefaultParser_ArgumentList_L1.is(o, vm) { fail badCast(o, C_DefaultParser_ArgumentList_L1, vm) }; DefaultParser_ArgumentList_L1 { r: o } }
 @inline(always) pub fn DefaultParser_ArgumentList_L1.c0_(this: DefaultParser_ArgumentList_L1, vm: VM) -> DefaultParser_ArgumentList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser_ArgumentList { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1035,15 +1099,14 @@ pub fn DefaultParser_ArgumentList_L1.new(c0: DefaultParser_ArgumentList, c1: Str
     return this
 }
 pub fn DefaultParser_ArgumentList_L1.test_(this: DefaultParser_ArgumentList_L1, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_0(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }, sf, mut th)
+    return { let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_0(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }
 }
 
 // java.util.function.Predicate for org.jline.reader.impl.DefaultParser$ArgumentList.lambda$escape$1(Ljava.lang.StringBuilder;Ljava.lang.Integer;)Z
 @derive(Copy, Eq) pub struct DefaultParser_ArgumentList_L2 { pub r: u32 }
 pub const DefaultParser_ArgumentList_L2.null: DefaultParser_ArgumentList_L2 = DefaultParser_ArgumentList_L2 { r: 0 }
 @inline(always) pub fn DefaultParser_ArgumentList_L2.nn(this: DefaultParser_ArgumentList_L2, site: u64) -> DefaultParser_ArgumentList_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_ArgumentList_L2.keep(this: DefaultParser_ArgumentList_L2, at: u32, vm: VM) -> DefaultParser_ArgumentList_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_ArgumentList_L2.keep(this: DefaultParser_ArgumentList_L2, sf: u32, k: u64, vm: VM) -> DefaultParser_ArgumentList_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_ArgumentList_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultParser_ArgumentList_L2 }
 @inline(always) pub fn DefaultParser_ArgumentList_L2.cast(o: u32, vm: VM) -> DefaultParser_ArgumentList_L2 fails { Ex } { if o != 0 && !DefaultParser_ArgumentList_L2.is(o, vm) { fail badCast(o, C_DefaultParser_ArgumentList_L2, vm) }; DefaultParser_ArgumentList_L2 { r: o } }
 @inline(always) pub fn DefaultParser_ArgumentList_L2.c0_(this: DefaultParser_ArgumentList_L2, vm: VM) -> DefaultParser_ArgumentList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser_ArgumentList { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1056,15 +1119,14 @@ pub fn DefaultParser_ArgumentList_L2.new(c0: DefaultParser_ArgumentList, c1: Str
     return this
 }
 pub fn DefaultParser_ArgumentList_L2.test_(this: DefaultParser_ArgumentList_L2, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_1(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }, sf, mut th)
+    return { let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_1(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }
 }
 
 // java.util.function.Predicate for org.jline.reader.impl.DefaultParser$ArgumentList.lambda$escape$2(Ljava.lang.StringBuilder;Ljava.lang.Integer;)Z
 @derive(Copy, Eq) pub struct DefaultParser_ArgumentList_L3 { pub r: u32 }
 pub const DefaultParser_ArgumentList_L3.null: DefaultParser_ArgumentList_L3 = DefaultParser_ArgumentList_L3 { r: 0 }
 @inline(always) pub fn DefaultParser_ArgumentList_L3.nn(this: DefaultParser_ArgumentList_L3, site: u64) -> DefaultParser_ArgumentList_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DefaultParser_ArgumentList_L3.keep(this: DefaultParser_ArgumentList_L3, at: u32, vm: VM) -> DefaultParser_ArgumentList_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DefaultParser_ArgumentList_L3.keep(this: DefaultParser_ArgumentList_L3, sf: u32, k: u64, vm: VM) -> DefaultParser_ArgumentList_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DefaultParser_ArgumentList_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DefaultParser_ArgumentList_L3 }
 @inline(always) pub fn DefaultParser_ArgumentList_L3.cast(o: u32, vm: VM) -> DefaultParser_ArgumentList_L3 fails { Ex } { if o != 0 && !DefaultParser_ArgumentList_L3.is(o, vm) { fail badCast(o, C_DefaultParser_ArgumentList_L3, vm) }; DefaultParser_ArgumentList_L3 { r: o } }
 @inline(always) pub fn DefaultParser_ArgumentList_L3.c0_(this: DefaultParser_ArgumentList_L3, vm: VM) -> DefaultParser_ArgumentList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DefaultParser_ArgumentList { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1077,6 +1139,5 @@ pub fn DefaultParser_ArgumentList_L3.new(c0: DefaultParser_ArgumentList, c1: Str
     return this
 }
 pub fn DefaultParser_ArgumentList_L3.test_(this: DefaultParser_ArgumentList_L3, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_2(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }, sf, mut th)
+    return { let t1: Integer = Integer.cast(a0.r, vm)?; DefaultParser_ArgumentList.lambda_escape_2(this.c0_(vm).nn(0)?, this.c1_(vm), t1, vm, mut th)? }
 }

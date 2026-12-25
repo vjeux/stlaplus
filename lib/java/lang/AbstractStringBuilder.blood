@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AbstractStringBuilder { pub r: u32 }
 pub const AbstractStringBuilder.null: AbstractStringBuilder = AbstractStringBuilder { r: 0 }
 @inline(always) pub fn AbstractStringBuilder.nn(this: AbstractStringBuilder, site: u64) -> AbstractStringBuilder fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractStringBuilder.keep(this: AbstractStringBuilder, at: u32, vm: VM) -> AbstractStringBuilder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractStringBuilder.keep(this: AbstractStringBuilder, sf: u32, k: u64, vm: VM) -> AbstractStringBuilder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractStringBuilder.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_AbstractStringBuilder && k <= 307 }
 @inline(always) pub fn AbstractStringBuilder.cast(o: u32, vm: VM) -> AbstractStringBuilder fails { Ex } { if o != 0 && !AbstractStringBuilder.is(o, vm) { fail badCast(o, C_AbstractStringBuilder, vm) }; AbstractStringBuilder { r: o } }
 @inline(always) pub fn AbstractStringBuilder.value_(this: AbstractStringBuilder, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -22,15 +22,24 @@ pub const AbstractStringBuilder.null: AbstractStringBuilder = AbstractStringBuil
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.room(this: AbstractStringBuilder, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let need: i32 = this.count_(vm) + n
     if need < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new_Str(S_Required_length_exceeds_implementation, vm, mut th)? }).r)
+        AbstractStringBuilder.room_x1(vm, mut th)?
+        return ()
     }
     if need > this.value_(vm).len(0xab95c8f, vm)? {
-        this.value_set(Native.grow(this.value_(vm).keep(sf, vm), this.count_(vm), Math.max_int_int(need, if ((this.value_(vm).len(0xab95c8f, vm)? * 2) + 2) < 0 { 2147483639 } else { (this.value_(vm).len(0xab95c8f, vm)? * 2) + 2 }), Native.on(vm, mut th)?, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.value_set(Native.grow(this.value_(vm).keep(sf, 0, vm), this.count_(vm), Math.max_int_int(need, if ((this.value_(vm).len(0xab95c8f, vm)? * 2) + 2) < 0 { 2147483639 } else { (this.value_(vm).len(0xab95c8f, vm)? * 2) + 2 }), Native.on(vm, mut th)?, mut th)?, vm)
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of room that ends with an exception.
+@cold fn AbstractStringBuilder.room_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new_Str(S_Required_length_exceeds_implementation, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn AbstractStringBuilder.length(this: AbstractStringBuilder, vm: VM) -> i32 {
@@ -49,16 +58,16 @@ pub fn AbstractStringBuilder.room(this: AbstractStringBuilder, n: i32, vm: VM, m
 }
 
 pub fn AbstractStringBuilder.trimToSize(this: AbstractStringBuilder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    this.value_set(Native.sub(this.value_(vm).keep(sf, vm), 0, this.count_(vm), Native.on(vm, mut th)?, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.value_set(Native.sub(this.value_(vm).keep(sf, 0, vm), 0, this.count_(vm), Native.on(vm, mut th)?, mut th)?, vm)
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.setLength(this: AbstractStringBuilder, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if n < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat2(S_String_index_out_of_range, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        AbstractStringBuilder.setLength_x1(n, vm, mut th)?
+        return ()
     }
     if n > this.count_(vm) {
         AbstractStringBuilder.room(this, n - this.count_(vm), vm, mut th)?
@@ -71,31 +80,59 @@ pub fn AbstractStringBuilder.setLength(this: AbstractStringBuilder, n: i32, vm: 
         }
     }
     this.count_set(n, vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of setLength that ends with an exception.
+@cold fn AbstractStringBuilder.setLength_x1(n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat2(S_String_index_out_of_range, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn AbstractStringBuilder.checkIndex(i: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (i < 0) || (i >= n) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        AbstractStringBuilder.checkIndex_x1(i, n, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of checkIndex that ends with an exception.
+@cold fn AbstractStringBuilder.checkIndex_x1(i: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 pub fn AbstractStringBuilder.checkRange(a: i32, b: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if ((a < 0) || (a > b)) || (b > n) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        AbstractStringBuilder.checkRange_x1(a, b, n, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of checkRange that ends with an exception.
+@cold fn AbstractStringBuilder.checkRange_x1(a: i32, b: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 pub fn AbstractStringBuilder.checkOffset(i: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if (i < 0) || (i > n) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__c683, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        AbstractStringBuilder.checkOffset_x1(i, n, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of checkOffset that ends with an exception.
+@cold fn AbstractStringBuilder.checkOffset_x1(i: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__c683, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn AbstractStringBuilder.charAt(this: AbstractStringBuilder, i: i32, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
@@ -104,9 +141,9 @@ pub fn AbstractStringBuilder.checkOffset(i: i32, n: i32, vm: VM, mut th: Th) nee
 }
 
 pub fn AbstractStringBuilder.codePointAt(this: AbstractStringBuilder, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AbstractStringBuilder.checkIndex(i, this.count_(vm), vm, mut th)?
-    return leave(Character.codePointAt_chars_int_int(this.value_(vm).keep(sf, vm), i, this.count_(vm), Character.on(vm, mut th)?)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Character.codePointAt_chars_int_int(this.value_(vm).keep(sf, 0, vm), i, this.count_(vm), Character.on(vm, mut th)?)?, sf, mut th)
 }
 
 @inline(always) pub fn AbstractStringBuilder.setCharAt(this: AbstractStringBuilder, i: i32, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -117,118 +154,124 @@ pub fn AbstractStringBuilder.codePointAt(this: AbstractStringBuilder, i: i32, vm
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.getChars(this: AbstractStringBuilder, a: i32, b: i32, dst: CharArr, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AbstractStringBuilder.checkRange(a, b, this.count_(vm), vm, mut th)?
-    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, vm), a, Object { r: dst.r }, at, b - a, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, 0, vm), a, Object { r: dst.r }, at, b - a, System.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.add_char(this: AbstractStringBuilder, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) == this.value_(vm).len(0xab95c8f, vm)? {
         AbstractStringBuilder.room(this, 1, vm, mut th)?
     }
     this.value_(vm).set({ let t1: i32 = this.count_(vm); this.count_set(t1 + 1, vm); t1 }, c, 0xe622ad9, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.add_chars_int_int(this: AbstractStringBuilder, v: CharArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AbstractStringBuilder.room(this, n, vm, mut th)?
-    System.arraycopy(Object { r: v.r }, off, Object { r: this.value_(vm).r }.keep(sf, vm), this.count_(vm), n, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    System.arraycopy(Object { r: v.r }, off, Object { r: this.value_(vm).r }.keep(sf, 0, vm), this.count_(vm), n, System.on(vm, mut th)?, mut th)?
     this.count_set(this.count_(vm) + n, vm)
     th.sp = sf; return ()
 }
 
 pub fn AbstractStringBuilder.add_Str(this: AbstractStringBuilder, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: Str = s
     if s.r == 0 {
         s = S_null
     }
-    AbstractStringBuilder.add_chars_int_int(this, s.nn(0x7858073)?.value_(vm).keep(sf, vm), 0, s.nn(0x7858073)?.value_(vm).len(0x47bba83, vm)?, vm, mut th)?
-    th.sp = sf; return ()
+    AbstractStringBuilder.add_chars_int_int(this, s.nn(0x7858073)?.value_(vm), 0, s.nn(0x7858073)?.value_(vm).len(0x47bba83, vm)?, vm, mut th)?
+    return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.add_CharSequence_int_int(this: AbstractStringBuilder, s: CharSequence, a: i32, b: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let s: CharSequence = s.keep(sf, vm)
+    let s: CharSequence = s
     if s.r == 0 {
-        s = CharSequence { r: S_null.r }.keep(sf, vm)
+        s = CharSequence { r: S_null.r }
     }
     if ((a < 0) || (a > b)) || (b > CharSequence.length_v(s.nn(0xdf17b77)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(CharSequence.length_v(s.nn(0xdf17b77)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        AbstractStringBuilder.add_CharSequence_int_int_x1(a, b, s, vm, mut th)?
+        return ()
     }
     if Str.is(s.r, vm) {
-        AbstractStringBuilder.add_chars_int_int(this, Str.cast(s.r, vm)?.nn(0x7858073)?.value_(vm), a, b - a, vm, mut th)?
-        th.sp = sf; return ()
+        AbstractStringBuilder.add_chars_int_int(this, Str { r: s.r }.value_(vm), a, b - a, vm, mut th)?
+        return ()
     }
     AbstractStringBuilder.room(this, b - a, vm, mut th)?
     {
         let i: i32 = a
+        let sf = th.open(1, 1, vm)?
         while i < b {
-            this.value_(vm).keep(sf + 1, vm).set({ let t1: i32 = this.count_(vm); this.count_set(t1 + 1, vm); t1 }, CharSequence.charAt_v(s.nn(0x173c629)?, i, vm, mut th)?, 0xe622ad9, vm)?
+            this.value_(vm).keep(sf, 0, vm).set({ let t1: i32 = this.count_(vm); this.count_set(t1 + 1, vm); t1 }, CharSequence.charAt_v(s.nn(0x173c629)?, i, vm, mut th)?, 0xe622ad9, vm)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of add_CharSequence_int_int that ends with an exception.
+@cold fn AbstractStringBuilder.add_CharSequence_int_int_x1(a: i32, b: i32, s: CharSequence, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat6(S_Range, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(CharSequence.length_v(s.nn(0xdf17b77)?, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 pub fn AbstractStringBuilder.addCodePoint(this: AbstractStringBuilder, c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if c < 65536 {
         AbstractStringBuilder.add_char(this, c.to_u16(), vm, mut th)?
     } else {
         AbstractStringBuilder.add_char(this, { let _ = Character.on(vm, mut th)?; Character.highSurrogate(c) }, vm, mut th)?
         AbstractStringBuilder.add_char(this, { let _ = Character.on(vm, mut th)?; Character.lowSurrogate(c) }, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.cut(this: AbstractStringBuilder, a: i32, b: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let b: i32 = b
     if b > this.count_(vm) {
         b = this.count_(vm)
     }
     AbstractStringBuilder.checkRange(a, b, this.count_(vm), vm, mut th)?
-    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf + 1, vm), b, Object { r: this.value_(vm).r }.keep(sf, vm), a, this.count_(vm) - b, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, 1, vm), b, Object { r: this.value_(vm).r }.keep(sf, 0, vm), a, this.count_(vm) - b, System.on(vm, mut th)?, mut th)?
     this.count_set(this.count_(vm) - (b - a), vm)
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.cutChar(this: AbstractStringBuilder, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     AbstractStringBuilder.checkIndex(i, this.count_(vm), vm, mut th)?
-    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf + 1, vm), i + 1, Object { r: this.value_(vm).r }.keep(sf, vm), i, (this.count_(vm) - i) - 1, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, 1, vm), i + 1, Object { r: this.value_(vm).r }.keep(sf, 0, vm), i, (this.count_(vm) - i) - 1, System.on(vm, mut th)?, mut th)?
     this.count_set(this.count_(vm) - 1, vm)
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.put(this: AbstractStringBuilder, at: i32, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: Str = s.keep(sf, vm)
+    let s: Str = s
     AbstractStringBuilder.checkOffset(at, this.count_(vm), vm, mut th)?
     if s.r == 0 {
-        s = S_null.keep(sf, vm)
+        s = S_null
     }
     let n: i32 = s.nn(0x7858073)?.value_(vm).len(0x47bba83, vm)?
     AbstractStringBuilder.room(this, n, vm, mut th)?
-    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf + 2, vm), at, Object { r: this.value_(vm).r }.keep(sf + 1, vm), at + n, this.count_(vm) - at, System.on(vm, mut th)?, mut th)?
-    System.arraycopy(Object { r: s.nn(0x7858073)?.value_(vm).r }, 0, Object { r: this.value_(vm).r }.keep(sf + 1, vm), at, n, System.on(vm, mut th)?, mut th)?
+    let sf = th.open(2, 2, vm)?
+    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, 1, vm), at, Object { r: this.value_(vm).r }.keep(sf, 0, vm), at + n, this.count_(vm) - at, System.on(vm, mut th)?, mut th)?
+    System.arraycopy(Object { r: s.nn(0x7858073)?.value_(vm).r }, 0, Object { r: this.value_(vm).r }.keep(sf, 0, vm), at, n, System.on(vm, mut th)?, mut th)?
     this.count_set(this.count_(vm) + n, vm)
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.swap(this: AbstractStringBuilder, a: i32, b: i32, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let b: i32 = b
     if b > this.count_(vm) {
         b = this.count_(vm)
@@ -239,8 +282,9 @@ pub fn AbstractStringBuilder.swap(this: AbstractStringBuilder, a: i32, b: i32, s
     if d > 0 {
         AbstractStringBuilder.room(this, d, vm, mut th)?
     }
-    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf + 1, vm), b, Object { r: this.value_(vm).r }.keep(sf, vm), a + n, this.count_(vm) - b, System.on(vm, mut th)?, mut th)?
-    System.arraycopy(Object { r: s.nn(0x7858073)?.value_(vm).r }, 0, Object { r: this.value_(vm).r }.keep(sf, vm), a, n, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    System.arraycopy(Object { r: this.value_(vm).r }.keep(sf, 1, vm), b, Object { r: this.value_(vm).r }.keep(sf, 0, vm), a + n, this.count_(vm) - b, System.on(vm, mut th)?, mut th)?
+    System.arraycopy(Object { r: s.nn(0x7858073)?.value_(vm).r }, 0, Object { r: this.value_(vm).r }.keep(sf, 0, vm), a, n, System.on(vm, mut th)?, mut th)?
     this.count_set(this.count_(vm) + d, vm)
     th.sp = sf; return ()
 }
@@ -279,23 +323,23 @@ pub fn AbstractStringBuilder.turn(this: AbstractStringBuilder, vm: VM, mut th: T
 }
 
 pub fn AbstractStringBuilder.indexOf_Str(this: AbstractStringBuilder, str: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.index(this.value_(vm).keep(sf, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, 0, Str.on(vm, mut th)?)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.index(this.value_(vm).keep(sf, 0, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, 0, Str.on(vm, mut th)?)?, sf, mut th)
 }
 
 pub fn AbstractStringBuilder.indexOf_Str_int(this: AbstractStringBuilder, str: Str, from_: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.index(this.value_(vm).keep(sf, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, from_, Str.on(vm, mut th)?)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.index(this.value_(vm).keep(sf, 0, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, from_, Str.on(vm, mut th)?)?, sf, mut th)
 }
 
 pub fn AbstractStringBuilder.lastIndexOf_Str(this: AbstractStringBuilder, str: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.lastIndex(this.value_(vm).keep(sf, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, this.count_(vm), Str.on(vm, mut th)?)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.lastIndex(this.value_(vm).keep(sf, 0, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, this.count_(vm), Str.on(vm, mut th)?)?, sf, mut th)
 }
 
 pub fn AbstractStringBuilder.lastIndexOf_Str_int(this: AbstractStringBuilder, str: Str, from_: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.lastIndex(this.value_(vm).keep(sf, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, from_, Str.on(vm, mut th)?)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.lastIndex(this.value_(vm).keep(sf, 0, vm), this.count_(vm), str.nn(0xa0ffa09)?.value_(vm), str.nn(0xa0ffa09)?.value_(vm).len(0x101375d, vm)?, from_, Str.on(vm, mut th)?)?, sf, mut th)
 }
 
 @inline(always) pub fn AbstractStringBuilder.substring_int(this: AbstractStringBuilder, a: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -304,9 +348,9 @@ pub fn AbstractStringBuilder.lastIndexOf_Str_int(this: AbstractStringBuilder, st
 
 @overflow(wrap)
 pub fn AbstractStringBuilder.substring_int_int(this: AbstractStringBuilder, a: i32, b: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AbstractStringBuilder.checkRange(a, b, this.count_(vm), vm, mut th)?
-    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.value_(vm).keep(sf, vm), a, b - a, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.value_(vm).keep(sf, 0, vm), a, b - a, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn AbstractStringBuilder.subSequence(this: AbstractStringBuilder, a: i32, b: i32, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {

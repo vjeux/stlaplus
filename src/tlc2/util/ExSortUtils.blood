@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ExSortUtils { pub r: u32 }
 pub const ExSortUtils.null: ExSortUtils = ExSortUtils { r: 0 }
 @inline(always) pub fn ExSortUtils.nn(this: ExSortUtils, site: u64) -> ExSortUtils fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ExSortUtils.keep(this: ExSortUtils, at: u32, vm: VM) -> ExSortUtils { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ExSortUtils.keep(this: ExSortUtils, sf: u32, k: u64, vm: VM) -> ExSortUtils { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ExSortUtils.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ExSortUtils || (k >= CLASS_COUNT && vm.isUser(k, C_ExSortUtils)) }
 @inline(always) pub fn ExSortUtils.cast(o: u32, vm: VM) -> ExSortUtils fails { Ex } { if o != 0 && !ExSortUtils.is(o, vm) { fail badCast(o, C_ExSortUtils, vm) }; ExSortUtils { r: o } }
 
@@ -39,15 +39,17 @@ pub fn ExSortUtils.new(vm: VM, mut th: Th) -> ExSortUtils needs { Os } fails { E
 ///        subarray starts at A[start] and finishes at A[finish].
 @overflow(wrap)
 pub fn ExSortUtils.writeArrayOfExternalSortable(v_A: Arr, start: i32, finish: i32, out: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = start
+        let sf = th.enter(1, 1, vm)?
         while i <= finish {
-            ExternalSortable.write_v(ExternalSortable { r: v_A.at(i, 0xd1e7d62, vm)? }.keep(sf, vm).nn(0x623b4ac)?, out, vm, mut th)?
+            th.poll(vm)
+            ExternalSortable.write_v(ExternalSortable { r: v_A.at(i, 0xd1e7d62, vm)? }.keep(sf, 0, vm).nn(0x623b4ac)?, out, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Reads an integer (len) and then len ExternalSortables and
@@ -57,38 +59,56 @@ pub fn ExSortUtils.writeArrayOfExternalSortable(v_A: Arr, start: i32, finish: i3
 ///        RuntimeException is thrown.
 @overflow(wrap)
 pub fn ExSortUtils.readSizeArrayOfExternalSortable(in_: InputStream, ex: ExternalSortable, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let len: i32 = 0
+    let base1: u32 = th.sp
     try {
         len = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_ExternalSortabl__3cc7, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ExSortUtils.readSizeArrayOfExternalSortable_x1(ee1, vm, mut th)?
+        return Arr.null
     } }
-    let v_A: Arr = Arr.new(len, C_ExternalSortable, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let v_A: Arr = Arr.new(len, C_ExternalSortable, vm, mut th)?.keep(sf, 0, vm)
     try {
         {
             let i: i32 = 0
             while i < len {
+                th.poll(vm)
                 v_A.set(i, ExternalSortable { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }.r, C_ExternalSortable, 0x246ec89, vm)?
                 i = i + 1
             }
         }
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_ExternalSortabl__ed25, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = sf + 1
+        ExSortUtils.readSizeArrayOfExternalSortable_x2(ee2, vm, mut th)?
+        return leave(Arr.null, sf, mut th)
     } }
     return leave(v_A, sf, mut th)
+}
+
+// A part of readSizeArrayOfExternalSortable that ends with an exception.
+@cold fn ExSortUtils.readSizeArrayOfExternalSortable_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_ExternalSortabl__3cc7, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of readSizeArrayOfExternalSortable that ends with an exception.
+@cold fn ExSortUtils.readSizeArrayOfExternalSortable_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_read_an_array_of_ExternalSortabl__ed25, vm, mut th)? }).r)
+    } else { fail ee2 }
 }
 
 /// Reads in as many ExternalSortables as it can and returns an
@@ -97,23 +117,24 @@ pub fn ExSortUtils.readSizeArrayOfExternalSortable(in_: InputStream, ex: Externa
 ///        RuntimeException is thrown
 @overflow(wrap)
 pub fn ExSortUtils.readArrayOfExternalSortable(in_: InputStream, ex: ExternalSortable, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let v_A: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let v_A: Vector_java = Vector_java.new(vm, mut th)?.keep(sf, 0, vm)
     let i: i32 = 0
     try {
         while true {
-            { let t1: Vector_java = v_A; let t2: Object = Object { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }.keep(sf + 1, vm); Vector_java.addElement_v(t1.nn(0xcd78866)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: Vector_java = v_A; let t2: Object = Object { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }.keep(sf, 1, vm); Vector_java.addElement_v(t1.nn(0xcd78866)?, t2, vm, mut th)? }
             i = i + 1
         }
     } catch { ee1 => {
         th.sp = sf + 2
         vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
         } else { fail ee1 }
     } }
-    let eA: Arr = Arr.new(i, C_ExternalSortable, vm, mut th)?.keep(sf + 1, vm)
+    let eA: Arr = Arr.new(i, C_ExternalSortable, vm, mut th)?.keep(sf, 1, vm)
     {
         let j: i32 = 0
         while j < i {
@@ -129,40 +150,60 @@ pub fn ExSortUtils.readArrayOfExternalSortable(in_: InputStream, ex: ExternalSor
 ///        if it doesn't have enough bytes, a RuntimeException is throw.
 @overflow(wrap)
 pub fn ExSortUtils.appendSizeExternalSortableArraySizeArray(in_: InputStream, out: OutputStream, ex: ExternalSortable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
     let a: ExternalSortable = ExternalSortable.null
+    let base1: u32 = th.sp
     try {
         i = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ExSortUtils.appendSizeExternalSortableArraySizeArray_x1(ee1, vm, mut th)?
+        return ()
     } }
     ByteUtils.writeInt(out, i, vm, mut th)?
+    let base2: u32 = th.sp
     try {
         {
             let j: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while j < i {
-                a = ExternalSortable { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }.keep(sf, vm)
-                ExternalSortable.write_v(a.nn(0xa4fd93f)?, out, vm, mut th)?
+                th.poll(vm)
+                a = ExternalSortable { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }
+                ExternalSortable.write_v(a.keep(sf, 0, vm).nn(0xa4fd93f)?, out, vm, mut th)?
                 j = j + 1
             }
+            th.sp = sf
         }
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = base2
+        ExSortUtils.appendSizeExternalSortableArraySizeArray_x2(ee2, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of appendSizeExternalSortableArraySizeArray that ends with an exception.
+@cold fn ExSortUtils.appendSizeExternalSortableArraySizeArray_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of appendSizeExternalSortableArraySizeArray that ends with an exception.
+@cold fn ExSortUtils.appendSizeExternalSortableArraySizeArray_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
+    } else { fail ee2 }
 }
 
 /// Reads an integer from in, and appends that many objects to out.
@@ -170,37 +211,57 @@ pub fn ExSortUtils.appendSizeExternalSortableArraySizeArray(in_: InputStream, ou
 ///        have enough bytes, a RuntimeException is throw.
 @overflow(wrap)
 pub fn ExSortUtils.appendSizeExternalSortableArrayArray(in_: InputStream, out: OutputStream, ex: ExternalSortable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
     let a: ExternalSortable = ExternalSortable.null
+    let base1: u32 = th.sp
     try {
         i = ByteUtils.readInt(in_, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ExSortUtils.appendSizeExternalSortableArrayArray_x1(ee1, vm, mut th)?
+        return ()
     } }
+    let base2: u32 = th.sp
     try {
         {
             let j: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while j < i {
-                a = ExternalSortable { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }.keep(sf, vm)
-                ExternalSortable.write_v(a.nn(0xa4fd93f)?, out, vm, mut th)?
+                th.poll(vm)
+                a = ExternalSortable { r: ExternalSortable.read_v(ex.nn(0x74a65ae)?, in_, vm, mut th)?.r }
+                ExternalSortable.write_v(a.keep(sf, 0, vm).nn(0xa4fd93f)?, out, vm, mut th)?
                 j = j + 1
             }
+            th.sp = sf
         }
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-        if IOException.is(xx4.r, vm) {
-            let e: IOException = IOException { r: xx4.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = base2
+        ExSortUtils.appendSizeExternalSortableArrayArray_x2(ee2, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of appendSizeExternalSortableArrayArray that ends with an exception.
+@cold fn ExSortUtils.appendSizeExternalSortableArrayArray_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_in_is_empty, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+// A part of appendSizeExternalSortableArrayArray that ends with an exception.
+@cold fn ExSortUtils.appendSizeExternalSortableArrayArray_x2(ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+    if IOException.is(xx2.r, vm) {
+        let e: IOException = IOException { r: xx2.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Can_t_append_in_to_out_not_enough_byte, vm, mut th)? }).r)
+    } else { fail ee2 }
 }

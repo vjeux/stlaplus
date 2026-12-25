@@ -6,56 +6,63 @@ namespace stla
 @derive(Copy, Eq) pub struct CountDownLatch { pub r: u32 }
 pub const CountDownLatch.null: CountDownLatch = CountDownLatch { r: 0 }
 @inline(always) pub fn CountDownLatch.nn(this: CountDownLatch, site: u64) -> CountDownLatch fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CountDownLatch.keep(this: CountDownLatch, at: u32, vm: VM) -> CountDownLatch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CountDownLatch.keep(this: CountDownLatch, sf: u32, k: u64, vm: VM) -> CountDownLatch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CountDownLatch.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_CountDownLatch || (k >= CLASS_COUNT && vm.isUser(k, C_CountDownLatch)) }
 @inline(always) pub fn CountDownLatch.cast(o: u32, vm: VM) -> CountDownLatch fails { Ex } { if o != 0 && !CountDownLatch.is(o, vm) { fail badCast(o, C_CountDownLatch, vm) }; CountDownLatch { r: o } }
 @inline(always) @overflow(wrap) pub fn CountDownLatch.n_(this: CountDownLatch, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
 @inline(always) @overflow(wrap) pub fn CountDownLatch.n_set(this: CountDownLatch, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn CountDownLatch.init(this: CountDownLatch, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if n < 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_count_0, vm, mut th)? }).r)
     }
     this.n_set(n.to_i64(), vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn CountDownLatch.new(a0: i32, vm: VM, mut th: Th) -> CountDownLatch needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = CountDownLatch { r: alloc(C_CountDownLatch, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = CountDownLatch { r: alloc(C_CountDownLatch, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn CountDownLatch.await(this: CountDownLatch, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if Thread.interrupted(vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+            CountDownLatch.await_x1(vm, mut th)?
+            return ()
         }
         while this.n_(vm) > 0i64 {
             Object.wait(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of await that ends with an exception.
+@cold fn CountDownLatch.await_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn CountDownLatch.await_long_TimeUnit(this: CountDownLatch, d: i64, unit: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let end: i64 = System.nanoTime(System.on(vm, mut th)?, mut th) + TimeUnit.toNanos(unit.nn(0x9bdcf68)?, d, vm)?
         while this.n_(vm) > 0i64 {
@@ -63,17 +70,17 @@ pub fn CountDownLatch.await_long_TimeUnit(this: CountDownLatch, d: i64, unit: Ti
             if left <= 0i64 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(false, sf, mut th)
+                return false
             }
             Object.wait_long(Object { r: this.r }, (left / 1000000i64) + 1i64, vm, mut th)?
         }
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(true, sf, mut th)
+        return true
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -83,22 +90,22 @@ pub fn CountDownLatch.await_long_TimeUnit(this: CountDownLatch, d: i64, unit: Ti
 
 @overflow(wrap)
 pub fn CountDownLatch.countDown(this: CountDownLatch, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if ((this.n_(vm) > 0i64) && (({ let t1: i64 = this.n_(vm) - 1i64; this.n_set(t1, vm); t1 }) == 0i64)) {
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn CountDownLatch.getCount(this: CountDownLatch, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
@@ -115,6 +122,6 @@ pub fn CountDownLatch.getCount(this: CountDownLatch, vm: VM, mut th: Th) -> i64 
 }
 
 pub fn CountDownLatch.toString(this: CountDownLatch, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat4(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf + 1, vm), S_Count, Str.valueOf_long(CountDownLatch.getCount_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat4(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf, 1, vm), S_Count, Str.valueOf_long(CountDownLatch.getCount_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)?, sf, mut th)
 }

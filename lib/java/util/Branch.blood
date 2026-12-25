@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Branch { pub r: u32 }
 pub const Branch.null: Branch = Branch { r: 0 }
 @inline(always) pub fn Branch.nn(this: Branch, site: u64) -> Branch fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Branch.keep(this: Branch, at: u32, vm: VM) -> Branch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Branch.keep(this: Branch, sf: u32, k: u64, vm: VM) -> Branch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Branch.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Branch }
 @inline(always) pub fn Branch.cast(o: u32, vm: VM) -> Branch fails { Ex } { if o != 0 && !Branch.is(o, vm) { fail badCast(o, C_Branch, vm) }; Branch { r: o } }
 @inline(always) @overflow(wrap) pub fn Branch.hash_(this: Branch, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -55,33 +55,36 @@ pub fn Branch.root(this: Branch, vm: VM) -> Branch fails { Ex } {
 
 /// The class of the key if its objects compare with each other, or null.
 pub fn Branch.comparable(k: Object, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if Str.is(k.r, vm) { classOf(C_Str) } else { if Comparable.is(k.r, vm) && Class.comparesItself(Object.getClass(k.nn(0x2b2069f)?, vm, mut th)?.keep(sf, vm).nn(0xd42b7d2)?, vm, mut th)? { Object.getClass(k.nn(0x2b2069f)?, vm, mut th)? } else { Class.null } }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if Str.is(k.r, vm) { classOf(C_Str) } else { if Comparable.is(k.r, vm) && Class.comparesItself(Object.getClass(k, vm, mut th)?.keep(sf, 0, vm).nn(0xd42b7d2)?, vm, mut th)? { Object.getClass(k, vm, mut th)? } else { Class.null } }, sf, mut th)
 }
 
 pub fn Branch.order(c: Class, a: Object, b: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let d: i32 = if ((c.r == 0) || (b.r == 0)) || (Object.getClass(b.nn(0xb6f9a10)?, vm, mut th)?.r != c.r) { 0 } else { Comparable.compareTo_v(Comparable.cast(a.r, vm)?.nn(0x91d2995)?, b, vm, mut th)? }
+    let d: i32 = if ((c.r == 0) || (b.r == 0)) || (Object.getClass(b, vm, mut th)?.r != c.r) { 0 } else { Comparable.compareTo_v(Comparable.cast(a.r, vm)?.nn(0x91d2995)?, b, vm, mut th)? }
     if ((d == 0) && (a.r != 0)) && (b.r != 0) {
-        d = { let t1: Str = Class.getName(Object.getClass(a.nn(0xaa11c39)?, vm, mut th)?.keep(sf, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 2, vm); let t2: Str = Class.getName(Object.getClass(b.nn(0xb6f9a10)?, vm, mut th)?.keep(sf + 1, vm).nn(0x76bb91e)?, vm, mut th)?; Str.compareTo_Str(t1.nn(0x38d9e92)?, t2, vm)? }
+        let sf = th.enter(3, 3, vm)?
+        d = { let t1: Str = Class.getName(Object.getClass(a, vm, mut th)?.keep(sf, 0, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 2, vm); let t2: Str = Class.getName(Object.getClass(b, vm, mut th)?.keep(sf, 1, vm).nn(0x76bb91e)?, vm, mut th)?; Str.compareTo_Str(t1.nn(0x38d9e92)?, t2, vm)? }
+        th.sp = sf
     }
-    return leave(if d != 0 { d } else { if (({ let _ = System.on(vm, mut th)?; System.identityHashCode(a) }) <= ({ let _ = System.on(vm, mut th)?; System.identityHashCode(b) })) { -1i32 } else { 1 } }, sf, mut th)
+    return if d != 0 { d } else { if (({ let _ = System.on(vm, mut th)?; System.identityHashCode(a) }) <= ({ let _ = System.on(vm, mut th)?; System.identityHashCode(b) })) { -1i32 } else { 1 } }
 }
 
 /// Puts `x` into the tree. Answers the entry below which it now hangs, or null if the tree was empty.
 pub fn Branch.add(root: Branch, x: Branch, vm: VM, mut th: Th) -> Branch needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if root.r == 0 {
-        return leave(Branch.null, sf, mut th)
+        return Branch.null
     }
-    let c: Class = Branch.comparable(x.nn(0xaf053c5)?.key_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let c: Class = Branch.comparable(x.nn(0xaf053c5)?.key_(vm), vm, mut th)?.keep(sf, 0, vm)
     {
-        let p: Branch = root.keep(sf + 1, vm)
+        let p: Branch = root
+        th.more(sf, 1, 2, vm)
         loop {
+            th.poll(vm)
             let d: i32 = if p.nn(0x4acc83d)?.hash_(vm) != x.nn(0xb20b6f5)?.hash_(vm) { if p.nn(0x4acc83d)?.hash_(vm) > x.nn(0xb20b6f5)?.hash_(vm) { -1i32 } else { 1 } } else { Branch.order(c, x.nn(0xaf053c5)?.key_(vm), p.nn(0x47c650d)?.key_(vm), vm, mut th)? }
             let n: Branch = if d <= 0 { p.nn(0x31d06c5)?.left_(vm) } else { p.nn(0x6bad988)?.right_(vm) }
             if n.r != 0 {
-                p = n.keep(sf + 1, vm)
+                p = n.keep(sf, 1, vm)
                 continue
             }
             if d <= 0 {
@@ -93,6 +96,7 @@ pub fn Branch.add(root: Branch, x: Branch, vm: VM, mut th: Th) -> Branch needs {
             Branch.balance(x.nn(0x294de39)?, vm)?
             return leave(p, sf, mut th)
         }
+        th.sp = sf + 1
     }
     return Branch.null
 }
@@ -105,8 +109,8 @@ pub fn Branch.balance(this: Branch, vm: VM) fails { Ex } {
         let g: Branch = p.nn(0x9224bcb)?.up_(vm)
         let l: bool = p.r == g.nn(0xbda9a36)?.left_(vm).r
         let other: Branch = if l { g.nn(0xf786cfa)?.right_(vm) } else { g.nn(0xbda9a36)?.left_(vm) }
-        if (other.r != 0) && other.nn(0x32f994e)?.red_(vm) {
-            let t1: Branch = p; let t2: bool = { other.nn(0x7de1eab)?.red_set(false, vm); false }; t1.nn(0x0e0063d)?.red_set(t2, vm)
+        if (other.r != 0) && other.red_(vm) {
+            let t1: Branch = p; let t2: bool = { other.red_set(false, vm); false }; t1.nn(0x0e0063d)?.red_set(t2, vm)
             g.nn(0x99d99ae)?.red_set(true, vm)
             x = g
             continue
@@ -145,10 +149,10 @@ pub fn Branch.turn(this: Branch, toLeft: bool, vm: VM) fails { Ex } {
     }
     c.nn(0xd187eeb)?.up_set(p, vm)
     if p.r != 0 {
-        if p.nn(0x31d06c5)?.left_(vm).r == this.r {
-            p.nn(0xf460132)?.left_set(c, vm)
+        if p.left_(vm).r == this.r {
+            p.left_set(c, vm)
         } else {
-            p.nn(0xfb12cc9)?.right_set(c, vm)
+            p.right_set(c, vm)
         }
     }
     this.up_set(c, vm)
@@ -167,10 +171,10 @@ pub fn Branch.swap(this: Branch, s: Branch, vm: VM) fails { Ex } {
     s.nn(0x34b7fc1)?.red_set(c, vm)
     s.nn(0xa005c5a)?.up_set(p, vm)
     if p.r != 0 {
-        if p.nn(0x31d06c5)?.left_(vm).r == this.r {
-            p.nn(0xf460132)?.left_set(s, vm)
+        if p.left_(vm).r == this.r {
+            p.left_set(s, vm)
         } else {
-            p.nn(0xfb12cc9)?.right_set(s, vm)
+            p.right_set(s, vm)
         }
     }
     s.nn(0x1b17ab7)?.left_set(l, vm)
@@ -187,7 +191,7 @@ pub fn Branch.swap(this: Branch, s: Branch, vm: VM) fails { Ex } {
     this.left_set(Branch.null, vm)
     this.right_set(sr, vm)
     if sr.r != 0 {
-        sr.nn(0x46a6166)?.up_set(this, vm)
+        sr.up_set(this, vm)
     }
     return ()
 }
@@ -205,7 +209,7 @@ pub fn Branch.drop(this: Branch, vm: VM) -> Branch fails { Ex } {
     }
     let n: Branch = if this.left_(vm).r != 0 { this.left_(vm) } else { this.right_(vm) }
     if n.r != 0 {
-        n.nn(0x5f7e727)?.up_set(this.up_(vm), vm)
+        n.up_set(this.up_(vm), vm)
         if this.up_(vm).r != 0 {
             if this.up_(vm).nn(0xd5cd8aa)?.left_(vm).r == this.r {
                 this.up_(vm).nn(0xe8e4743)?.left_set(n, vm)
@@ -214,7 +218,7 @@ pub fn Branch.drop(this: Branch, vm: VM) -> Branch fails { Ex } {
             }
         }
         if !this.red_(vm) {
-            Branch.lighten(n.nn(0x4361877)?, vm)?
+            Branch.lighten(n, vm)?
         }
     } else {
         if !this.red_(vm) {
@@ -229,7 +233,7 @@ pub fn Branch.drop(this: Branch, vm: VM) -> Branch fails { Ex } {
         }
     }
     this.up_set({ let t1: Branch = { this.right_set(Branch.null, vm); Branch.null }; this.left_set(t1, vm); t1 }, vm)
-    return if any.r == 0 { Branch.null } else { Branch.root(any.nn(0x6646581)?, vm)? }
+    return if any.r == 0 { Branch.null } else { Branch.root(any, vm)? }
 }
 
 /// One black is missing on all ways through this one.
@@ -239,8 +243,8 @@ pub fn Branch.lighten(this: Branch, vm: VM) fails { Ex } {
         let p: Branch = x.nn(0xf963a83)?.up_(vm)
         let l: bool = p.nn(0x31d06c5)?.left_(vm).r == x.r
         let s: Branch = if l { p.nn(0x6bad988)?.right_(vm) } else { p.nn(0x31d06c5)?.left_(vm) }
-        if (s.r != 0) && s.nn(0x36b359d)?.red_(vm) {
-            s.nn(0x34b7fc1)?.red_set(false, vm)
+        if (s.r != 0) && s.red_(vm) {
+            s.red_set(false, vm)
             p.nn(0x0e0063d)?.red_set(true, vm)
             Branch.turn(p.nn(0x7687e74)?, l, vm)?
             s = if l { p.nn(0x6bad988)?.right_(vm) } else { p.nn(0x31d06c5)?.left_(vm) }
@@ -249,24 +253,24 @@ pub fn Branch.lighten(this: Branch, vm: VM) fails { Ex } {
             x = p
             continue
         }
-        let near: Branch = if l { s.nn(0x588804a)?.left_(vm) } else { s.nn(0x926530d)?.right_(vm) }
-        let far: Branch = if l { s.nn(0x926530d)?.right_(vm) } else { s.nn(0x588804a)?.left_(vm) }
-        if ((near.r == 0) || !near.nn(0xe105f57)?.red_(vm)) && ((far.r == 0) || !far.nn(0xb52730f)?.red_(vm)) {
-            s.nn(0x34b7fc1)?.red_set(true, vm)
+        let near: Branch = if l { s.left_(vm) } else { s.right_(vm) }
+        let far: Branch = if l { s.right_(vm) } else { s.left_(vm) }
+        if ((near.r == 0) || !near.red_(vm)) && ((far.r == 0) || !far.red_(vm)) {
+            s.red_set(true, vm)
             x = p
             continue
         }
-        if (far.r == 0) || !far.nn(0xb52730f)?.red_(vm) {
+        if (far.r == 0) || !far.red_(vm) {
             near.nn(0x3e47429)?.red_set(false, vm)
-            s.nn(0x34b7fc1)?.red_set(true, vm)
-            Branch.turn(s.nn(0x9d3f7f8)?, !l, vm)?
+            s.red_set(true, vm)
+            Branch.turn(s, !l, vm)?
             s = near
             far = if l { s.nn(0x926530d)?.right_(vm) } else { s.nn(0x588804a)?.left_(vm) }
         }
         let t1: Branch = s; let t2: bool = p.nn(0x0ffbc18)?.red_(vm); t1.nn(0x34b7fc1)?.red_set(t2, vm)
         p.nn(0x0e0063d)?.red_set(false, vm)
         if far.r != 0 {
-            far.nn(0x448c64f)?.red_set(false, vm)
+            far.red_set(false, vm)
         }
         Branch.turn(p.nn(0x7687e74)?, l, vm)?
         return ()

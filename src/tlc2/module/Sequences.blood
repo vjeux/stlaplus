@@ -11,7 +11,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Sequences { pub r: u32 }
 pub const Sequences.null: Sequences = Sequences { r: 0 }
 @inline(always) pub fn Sequences.nn(this: Sequences, site: u64) -> Sequences fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Sequences.keep(this: Sequences, at: u32, vm: VM) -> Sequences { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Sequences.keep(this: Sequences, sf: u32, k: u64, vm: VM) -> Sequences { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Sequences.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Sequences || (k >= CLASS_COUNT && vm.isUser(k, C_Sequences)) }
 @inline(always) pub fn Sequences.cast(o: u32, vm: VM) -> Sequences fails { Ex } { if o != 0 && !Sequences.is(o, vm) { fail badCast(o, C_Sequences, vm) }; Sequences { r: o } }
 pub const Sequences.serialVersionUID: i64 = 20160822i64
@@ -38,162 +38,287 @@ pub fn Sequences.new(a0: Value, a1: i32, vm: VM, mut th: Th) -> Sequences needs 
 // below.
 // The set of all sequences of value range.
 pub fn Sequences.Seq(range: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let obj: UserObj = UserObj { r: Sequences.new(range, Integer.MAX_VALUE, vm, mut th)?.r }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let obj: UserObj = UserObj { r: Sequences.new(range, Integer.MAX_VALUE, vm, mut th)?.r }.keep(sf, 0, vm)
     return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; UserValue.new(obj, vm, mut th)? }).r }, sf, mut th)
 }
 
 pub fn Sequences.Len(s: Value, vm: VM, mut th: Th) -> IntValue needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if StringValue.is(s.r, vm) {
-        return leave(IntValue.gen(StringValue.length(StringValue.cast(s.r, vm)?.nn(0xe1c38f4)?, vm, mut th)?, IntValue.on(vm, mut th)?, mut th)?, sf, mut th)
+        return IntValue.gen(StringValue.length(StringValue { r: s.r }, vm, mut th)?, IntValue.on(vm, mut th)?, mut th)?
     }
     let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?
     if seq.r != 0 {
-        return leave(IntValue.gen(TupleValue.size(seq.nn(0x433c59e)?, vm)?, IntValue.on(vm, mut th)?, mut th)?, sf, mut th)
+        return IntValue.gen(TupleValue.size(seq, vm)?, IntValue.on(vm, mut th)?, mut th)?
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Len.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    Sequences.Len_x1(s, vm, mut th)?
+    return IntValue.null
+}
+
+// A part of Len that ends with an exception.
+@cold fn Sequences.Len_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Len.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 pub fn Sequences.Head(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?
     if seq.r != 0 {
-        if TupleValue.size(seq.nn(0x433c59e)?, vm)? == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Head, vm, mut th)? }).r)
+        if TupleValue.size(seq, vm)? == 0 {
+            Sequences.Head_x1(vm, mut th)?
+            return Value.null
         }
-        return leave(Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(0, 0x04688bb, vm)? }, sf, mut th)
+        return Value { r: seq.elems_(vm).at(0, 0x04688bb, vm)? }
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Head.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    Sequences.Head_x2(s, vm, mut th)?
+    return Value.null
+}
+
+// A part of Head that ends with an exception.
+@cold fn Sequences.Head_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Head, vm, mut th)? }).r)
+}
+
+// A part of Head that ends with an exception.
+@cold fn Sequences.Head_x2(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Head.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Sequences.Tail(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // Implementation of Tail(string) by LL on 17 April 2013
     if StringValue.is(s.r, vm) {
-        let str: Str = UniqueString.toString(StringValue.cast(s.r, vm)?.nn(0xd89ed24)?.val_(vm).nn(0xc869f2c)?, vm).keep(sf, vm)
+        let str: Str = UniqueString.toString(StringValue { r: s.r }.val_(vm).nn(0xc869f2c)?, vm)
         if (Str.equals(str.nn(0xf67eb06)?, Object { r: S__0000.r }, vm, mut th)?) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Tail, vm, mut th)? }).r)
+            Sequences.Tail_x1(vm, mut th)?
+            return Value.null
         }
-        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(Str.substring_int(str.nn(0x11fbd11)?, 1, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+        let sf = th.open(2, 2, vm)?
+        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(Str.substring_int(str.nn(0x11fbd11)?, 1, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
     }
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.open(1, 2, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r != 0 {
-        if TupleValue.size(seq.nn(0x433c59e)?, vm)? == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Tail, vm, mut th)? }).r)
+        if TupleValue.size(seq, vm)? == 0 {
+            Sequences.Tail_x2(vm, mut th)?
+            return leave(Value.null, sf, mut th)
         }
-        let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
-        let vals: Arr = Arr.new(len - 1, C_Value, vm, mut th)?.keep(sf + 1, vm)
-        System.arraycopy(Object { r: seq.nn(0xd84f73c)?.elems_(vm).r }, 1, Object { r: vals.r }, 0, vals.len(0x438dcd5, vm)?, System.on(vm, mut th)?, mut th)?
+        let len: i32 = TupleValue.size(seq, vm)?
+        th.more(sf, 1, 2, vm)
+        let vals: Arr = Arr.new(len - 1, C_Value, vm, mut th)?.keep(sf, 1, vm)
+        System.arraycopy(Object { r: seq.elems_(vm).r }, 1, Object { r: vals.r }, 0, vals.len(0x438dcd5, vm)?, System.on(vm, mut th)?, mut th)?
         return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(vals, vm, mut th)? }).r }, sf, mut th)
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Tail.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    Sequences.Tail_x3(s, vm, mut th)?
+    return leave(Value.null, sf, mut th)
+}
+
+// A part of Tail that ends with an exception.
+@cold fn Sequences.Tail_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Tail, vm, mut th)? }).r)
+}
+
+// A part of Tail that ends with an exception.
+@cold fn Sequences.Tail_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_APPLY_EMPTY_SEQ, S_Tail, vm, mut th)? }).r)
+}
+
+// A part of Tail that ends with an exception.
+@cold fn Sequences.Tail_x3(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_Tail.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Sequences.Cons(v: Value, s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_Cons_v_s.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.Cons_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
-    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf + 1, vm)
+    let len: i32 = TupleValue.size(seq, vm)?
+    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf, 1, vm)
     values.set(0, v.r, C_Value, 0xde83aa1, vm)?
-    System.arraycopy(Object { r: seq.nn(0xd84f73c)?.elems_(vm).r }, 0, Object { r: values.r }, 1, len, System.on(vm, mut th)?, mut th)?
+    System.arraycopy(Object { r: seq.elems_(vm).r }, 0, Object { r: values.r }, 1, len, System.on(vm, mut th)?, mut th)?
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(values, vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of Cons that ends with an exception.
+@cold fn Sequences.Cons_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_Cons_v_s.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Sequences.Append(s: Value, v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_Append_s_v.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.Append_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
-    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf + 1, vm)
-    System.arraycopy(Object { r: seq.nn(0xd84f73c)?.elems_(vm).r }, 0, Object { r: values.r }, 0, len, System.on(vm, mut th)?, mut th)?
+    let len: i32 = TupleValue.size(seq, vm)?
+    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf, 1, vm)
+    System.arraycopy(Object { r: seq.elems_(vm).r }, 0, Object { r: values.r }, 0, len, System.on(vm, mut th)?, mut th)?
     values.set(len, v.r, C_Value, 0xde83aa1, vm)?
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(values, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of Append that ends with an exception.
+@cold fn Sequences.Append_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_Append_s_v.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Sequences.Concat(s1: Value, s2: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if StringValue.is(s1.r, vm) {
         if !StringValue.is(s2.r, vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_t_o_s.r, S_string.r, Values.ppr_Str(Value.toString(s2.nn(0x4ba56b3)?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            Sequences.Concat_x1(s2, vm, mut th)?
+            return Value.null
         }
-        let u1: UniqueString = StringValue.cast(s1.r, vm)?.nn(0xda4f64b)?.val_(vm).keep(sf, vm)
-        let u2: UniqueString = StringValue.cast(s2.r, vm)?.nn(0xe737422)?.val_(vm).keep(sf + 1, vm)
-        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString.concat_UniqueString(u1.nn(0xe06bf7a)?, u2, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r }, sf, mut th)
+        let u1: UniqueString = StringValue { r: s1.r }.val_(vm)
+        let u2: UniqueString = StringValue { r: s2.r }.val_(vm)
+        let sf = th.open(3, 3, vm)?
+        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString.concat_UniqueString(u1.nn(0xe06bf7a)?, u2, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r }, sf, mut th)
     }
-    let seq1: TupleValue = TupleValue.cast(Value.toTuple_v(s1.nn(0x21b5e1d)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.open(3, 3, vm)?
+    let seq1: TupleValue = TupleValue.cast(Value.toTuple_v(s1.nn(0x21b5e1d)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq1.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_s_o_t.r, S_sequence.r, Values.ppr_Str(Value.toString(s1.nn(0x3ebd8dc)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.Concat_x2(s1, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let seq2: TupleValue = TupleValue.cast(Value.toTuple_v(s2.nn(0x2e9dbf4)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+    let seq2: TupleValue = TupleValue.cast(Value.toTuple_v(s2.nn(0x2e9dbf4)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
     if seq2.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_t_o_s.r, S_sequence.r, Values.ppr_Str(Value.toString(s2.nn(0x4ba56b3)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Sequences.Concat_x3(s2, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len1: i32 = TupleValue.size(seq1.nn(0xc362d11)?, vm)?
-    let len2: i32 = TupleValue.size(seq2.nn(0xd04aae8)?, vm)?
+    let len1: i32 = TupleValue.size(seq1, vm)?
+    let len2: i32 = TupleValue.size(seq2, vm)?
     if len1 == 0 {
         return leave(Value { r: seq2.r }, sf, mut th)
     }
     if len2 == 0 {
         return leave(Value { r: seq1.r }, sf, mut th)
     }
-    let values: Arr = Arr.new(len1 + len2, C_Value, vm, mut th)?.keep(sf + 2, vm)
+    let values: Arr = Arr.new(len1 + len2, C_Value, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
         while i < len1 {
-            values.set(i, Value { r: seq1.nn(0xd0b2f35)?.elems_(vm).at(i, 0x0fc5a53, vm)? }.r, C_Value, 0xde83aa1, vm)?
+            values.set(i, Value { r: seq1.elems_(vm).at(i, 0x0fc5a53, vm)? }.r, C_Value, 0xde83aa1, vm)?
             i = i + 1
         }
     }
     {
         let i: i32 = 0
         while i < len2 {
-            values.set(i + len1, Value { r: seq2.nn(0xdd9ad0c)?.elems_(vm).at(i, 0x4467736, vm)? }.r, C_Value, 0xde83aa1, vm)?
+            values.set(i + len1, Value { r: seq2.elems_(vm).at(i, 0x4467736, vm)? }.r, C_Value, 0xde83aa1, vm)?
             i = i + 1
         }
     }
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(values, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of Concat that ends with an exception.
+@cold fn Sequences.Concat_x1(s2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s2.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_t_o_s.r, S_string.r, Values.ppr_Str(Value.toString(s2.nn(0x4ba56b3)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of Concat that ends with an exception.
+@cold fn Sequences.Concat_x2(s1: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s1.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_s_o_t.r, S_sequence.r, Values.ppr_Str(Value.toString(s1.nn(0x3ebd8dc)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of Concat that ends with an exception.
+@cold fn Sequences.Concat_x3(s2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s2.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_EVALUATING, Arr.from([S_t_o_s.r, S_sequence.r, Values.ppr_Str(Value.toString(s2.nn(0x4ba56b3)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 /// Returns the index (starting from 1) of the first element to match.
 /// If no match, return 0.
 @overflow(wrap)
 pub fn Sequences.SelectInSeq(s: Value, test_: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SelectInSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.SelectInSeq_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if !FunctionValue.is(test_.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectInSeq.r, S_function.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.SelectInSeq_x2(test_, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
-    let ftest: FunctionValue = FunctionValue.cast(test_.r, vm)?.keep(sf + 1, vm)
-    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf + 2, vm)
+    let len: i32 = TupleValue.size(seq, vm)?
+    let ftest: FunctionValue = FunctionValue { r: test_.r }
+    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
         while i < len {
-            args.set(0, Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
-            let val: Value = FunctionValue.apply_Values_int_v(ftest.nn(0x33f0222)?, args, EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
+            th.poll(vm)
+            args.set(0, Value { r: seq.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
+            let val: Value = FunctionValue.apply_Values_int_v(ftest.nn(0x33f0222)?, args, EvalControl.Clear, vm, mut th)?
             if !IBoolValue.is(val.r, vm) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectInSeq.r, S_boolean_valued_function.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 4, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 5, vm).r], C_Str, vm, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+                Sequences.SelectInSeq_x3(test_, vm, mut th)?
+                return leave(Value.null, sf, mut th)
             }
-            if BoolValue.cast(val.r, vm)?.nn(0x630af7b)?.val_(vm) {
+            if BoolValue.cast(val.r, vm)?.val_(vm) {
                 return leave(Value { r: IntValue.gen(i + 1, IntValue.on(vm, mut th)?, mut th)?.r }, sf, mut th)
             }
             i = i + 1
         }
     }
     return leave(Value { r: IntValue.ValZero_(IntValue.on(vm, mut th)?).r }, sf, mut th)
+}
+
+// A part of SelectInSeq that ends with an exception.
+@cold fn Sequences.SelectInSeq_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SelectInSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SelectInSeq that ends with an exception.
+@cold fn Sequences.SelectInSeq_x2(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectInSeq.r, S_function.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SelectInSeq that ends with an exception.
+@cold fn Sequences.SelectInSeq_x3(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectInSeq.r, S_boolean_valued_function.r, Values.ppr_Str(Value.toString(test_, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 ///  Not in the standard interface.
@@ -232,29 +357,32 @@ pub fn Sequences.SelectInSeq(s: Value, test_: Value, vm: VM, mut th: Th) -> Valu
 ///    }
 @overflow(wrap)
 pub fn Sequences.SubSeq(s: Value, m: Value, n: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     // Handling of strings added by LL on 17 Apr 2013
     let isString: bool = false
-    let str: Str = Str.null.keep(sf, vm)
-    let seq: TupleValue = TupleValue.null.keep(sf + 1, vm)
+    let str: Str = Str.null
+    let seq: TupleValue = TupleValue.null
     if StringValue.is(s.r, vm) {
-        str = UniqueString.toString(StringValue.cast(s.r, vm)?.nn(0xd89ed24)?.val_(vm).nn(0xc869f2c)?, vm).keep(sf, vm)
+        str = UniqueString.toString(StringValue { r: s.r }.val_(vm).nn(0xc869f2c)?, vm)
         isString = true
     }
+    let sf = th.open(3, 3, vm)?
     if !isString {
-        seq = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        seq = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
         if seq.r == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SubSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+            Sequences.SubSeq_x1(s, vm, mut th)?
+            return leave(Value.null, sf, mut th)
         }
     }
     if !IntValue.is(m.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SubSeq.r, S_natural_number.r, Values.ppr_Str(Value.toString(m.nn(0xe943b38)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Sequences.SubSeq_x2(m, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if !IntValue.is(n.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_third.r, S_SubSeq.r, S_natural_number.r, Values.ppr_Str(Value.toString(n.nn(0xf62b90f)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Sequences.SubSeq_x3(n, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let beg: i32 = IntValue.cast(m.r, vm)?.nn(0x8b2fa1a)?.val_(vm)
-    let end: i32 = IntValue.cast(n.r, vm)?.nn(0x98177f1)?.val_(vm)
+    let beg: i32 = IntValue { r: m.r }.val_(vm)
+    let end: i32 = IntValue { r: n.r }.val_(vm)
     if beg > end {
         if isString {
             return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(S__0000, vm, mut th)? }).r }, sf, mut th)
@@ -265,15 +393,17 @@ pub fn Sequences.SubSeq(s: Value, m: Value, n: Value, vm: VM, mut th: Th) -> Val
     let len: i32 = if isString { Str.length(str.nn(0x22e196d)?, vm)? } else { TupleValue.size(seq.nn(0x433c59e)?, vm)? }
     let sublen: i32 = (end - beg) + 1
     if (beg < 1) || (beg > len) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, Arr.from([S_second.r, S_SubSeq.r, S_first.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 5, vm).r, Values.ppr_Str(Value.toString(m.nn(0xe943b38)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+        Sequences.SubSeq_x4(s, m, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if (end < 1) || (end > len) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, Arr.from([S_third.r, S_SubSeq.r, S_first.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 5, vm).r, Values.ppr_Str(Value.toString(n.nn(0xf62b90f)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+        Sequences.SubSeq_x5(s, n, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if isString {
-        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(Str.substring_int_int(str.nn(0x8d3d123)?, beg - 1, end, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r }, sf, mut th)
+        return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(Str.substring_int_int(str.nn(0x8d3d123)?, beg - 1, end, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r }, sf, mut th)
     }
-    let elems: Arr = Arr.new(sublen, C_Value, vm, mut th)?.keep(sf + 2, vm)
+    let elems: Arr = Arr.new(sublen, C_Value, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
         while i < sublen {
@@ -284,39 +414,85 @@ pub fn Sequences.SubSeq(s: Value, m: Value, n: Value, vm: VM, mut th: Th) -> Val
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(elems, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of SubSeq that ends with an exception.
+@cold fn Sequences.SubSeq_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SubSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SubSeq that ends with an exception.
+@cold fn Sequences.SubSeq_x2(m: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, m.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SubSeq.r, S_natural_number.r, Values.ppr_Str(Value.toString(m.nn(0xe943b38)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SubSeq that ends with an exception.
+@cold fn Sequences.SubSeq_x3(n: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, n.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_third.r, S_SubSeq.r, S_natural_number.r, Values.ppr_Str(Value.toString(n.nn(0xf62b90f)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SubSeq that ends with an exception.
+@cold fn Sequences.SubSeq_x4(s: Value, m: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, m.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, Arr.from([S_second.r, S_SubSeq.r, S_first.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm).r, Values.ppr_Str(Value.toString(m, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).r], C_Str, vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
+}
+
+// A part of SubSeq that ends with an exception.
+@cold fn Sequences.SubSeq_x5(s: Value, n: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, n.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_NOT_IN_DOMAIN, Arr.from([S_third.r, S_SubSeq.r, S_first.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm).r, Values.ppr_Str(Value.toString(n, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).r], C_Str, vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Sequences.SelectSeq(s: Value, test_: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(4, 4, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SelectSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.SelectSeq_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
+    let len: i32 = TupleValue.size(seq, vm)?
     if len == 0 {
         return leave(Value { r: TupleValue.EmptyTuple_(TupleValue.on(vm, mut th)?).r }, sf, mut th)
     }
     if !OpValue.is(test_.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectSeq.r, S_operator.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.SelectSeq_x2(test_, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 1, vm)
-    let ftest: OpValue = OpValue.cast(test_.r, vm)?.keep(sf + 2, vm)
-    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf + 3, vm)
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 1, vm)
+    let ftest: OpValue = OpValue { r: test_.r }
+    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
         while i < len {
-            args.set(0, Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
+            th.poll(vm)
+            args.set(0, Value { r: seq.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
             let val: Value = OpValue.eval_Values_int_v(ftest.nn(0x5664c49)?, args, EvalControl.Clear, vm, mut th)?
             if IBoolValue.is(val.r, vm) {
-                if BoolValue.cast(val.r, vm)?.nn(0x630af7b)?.val_(vm) {
-                    { let t1: ValueVec = vals; let t2: Value = Value { r: args.at(0, 0x0e7bf55, vm)? }.keep(sf + 4, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
+                if BoolValue.cast(val.r, vm)?.val_(vm) {
+                    { let t1: ValueVec = vals; let t2: Value = Value { r: args.at(0, 0x0e7bf55, vm)? }.keep(sf, 3, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
                 }
             } else {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectSeq.r, S_boolean_valued_operator.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 4, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 5, vm).r], C_Str, vm, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+                Sequences.SelectSeq_x3(test_, vm, mut th)?
+                return leave(Value.null, sf, mut th)
             }
             i = i + 1
         }
     }
-    let elems: Arr = Arr.new(ValueVec.size(vals.nn(0x3d23ea1)?, vm), C_Value, vm, mut th)?.keep(sf + 4, vm)
+    let elems: Arr = Arr.new(ValueVec.size(vals.nn(0x3d23ea1)?, vm), C_Value, vm, mut th)?.keep(sf, 3, vm)
     {
         let i: i32 = 0
         while i < elems.len(0x734e0e0, vm)? {
@@ -327,49 +503,95 @@ pub fn Sequences.SelectSeq(s: Value, test_: Value, vm: VM, mut th: Th) -> Value 
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(elems, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of SelectSeq that ends with an exception.
+@cold fn Sequences.SelectSeq_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_SelectSeq.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SelectSeq that ends with an exception.
+@cold fn Sequences.SelectSeq_x2(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectSeq.r, S_operator.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SelectSeq that ends with an exception.
+@cold fn Sequences.SelectSeq_x3(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_SelectSeq.r, S_boolean_valued_operator.r, Values.ppr_Str(Value.toString(test_, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Sequences.compareTo(this: Sequences, s: Value, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    if UserValue.is(s.r, vm) && Sequences.is(UserValue.cast(s.r, vm)?.nn(0x0917250)?.userObj_(vm).r, vm) {
-        let seq: Sequences = Sequences.cast(UserValue.cast(s.r, vm)?.nn(0x0917250)?.userObj_(vm).r, vm)?
+    if (UserValue.is(s.r, vm) && Sequences.is(UserValue { r: s.r }.userObj_(vm).r, vm)) {
+        let seq: Sequences = Sequences.cast(UserValue { r: s.r }.userObj_(vm).r, vm)?
         let cmp: i32 = this.size_(vm) - seq.nn(0x7f5483d)?.size_(vm)
         if cmp == 0 {
-            cmp = { let t1: IValue = IValue { r: this.range_(vm).r }; let t2: Object = Object { r: seq.nn(0xa194cef)?.range_(vm).r }.keep(sf, vm); IValue.compareTo_v(t1.nn(0xbb9ee64)?, t2, vm, mut th)? }
+            cmp = { let t1: IValue = IValue { r: this.range_(vm).r }; let t2: Object = Object { r: seq.nn(0xa194cef)?.range_(vm).r }; IValue.compareTo_v(t1.nn(0xbb9ee64)?, t2, vm, mut th)? }
         }
-        return leave(cmp, sf, mut th)
+        return cmp
     }
     if ModelValue.is(s.r, vm) {
-        return leave(1, sf, mut th)
+        return 1
     }
     // SZ Jul 14, 2009:
     // replaced the message with a standard one, thrown by mismatch of compared elements
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_COMPARE_VALUE, Arr.from([Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+    Sequences.compareTo_x1(this, s, vm, mut th)?
+    return 0
+}
+
+// A part of compareTo that ends with an exception.
+@cold fn Sequences.compareTo_x1(this: Sequences, s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_COMPARE_VALUE, Arr.from([Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm).r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).r], C_Str, vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Sequences.member(this: Sequences, s: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
         if ModelValue.is(s.r, vm) {
-            return leave(ModelValue.modelValueMember(ModelValue.cast(s.r, vm)?.nn(0x96132a7)?, Object { r: this.r }, vm, mut th)?, sf, mut th)
+            return leave(ModelValue.modelValueMember(ModelValue { r: s.r }, Object { r: this.r }, vm, mut th)?, sf, mut th)
         }
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_CHECK_MEMBER_OF, Arr.from([Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r, Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+        Sequences.member_x1(this, s, vm, mut th)?
+        return leave(false, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
+    let len: i32 = TupleValue.size(seq, vm)?
     if len > this.size_(vm) {
         return leave(false, sf, mut th)
     }
     {
         let i: i32 = 0
-        while i < seq.nn(0xd84f73c)?.elems_(vm).len(0x2857ca4, vm)? {
-            if (!({ let t1: Value = this.range_(vm); let t2: Value = Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(i, 0x04688bb, vm)? }.keep(sf + 1, vm); Value.member_v(t1.nn(0x3a2fb8f)?, t2, vm, mut th)? })) {
+        th.more(sf, 1, 2, vm)
+        while i < seq.elems_(vm).len(0x2857ca4, vm)? {
+            th.poll(vm)
+            if (!({ let t1: Value = this.range_(vm); let t2: Value = Value { r: seq.elems_(vm).at(i, 0x04688bb, vm)? }.keep(sf, 1, vm); Value.member_v(t1.nn(0x3a2fb8f)?, t2, vm, mut th)? })) {
                 return leave(false, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(true, sf, mut th)
+}
+
+// A part of member that ends with an exception.
+@cold fn Sequences.member_x1(this: Sequences, s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_CHECK_MEMBER_OF, Arr.from([Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm).r, Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).r], C_Str, vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
 }
 
 // THEOREM ESE_SeqEmptyFinite ==
@@ -390,45 +612,52 @@ pub fn Sequences.member(this: Sequences, s: Value, vm: VM, mut th: Th) -> bool n
 }
 
 pub fn Sequences.toString(this: Sequences, sb: StringBuffer, offset: i32, swallow: bool, vm: VM, mut th: Th) -> StringBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let sb: StringBuffer = sb.keep(sf, vm)
+    let sb: StringBuffer = sb
     if this.size_(vm) == Integer.MAX_VALUE {
-        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_Seq__485e, vm, mut th)?.keep(sf, vm)
-        sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.range_(vm).r }.nn(0xba0a004)?, sb, offset, swallow, vm, mut th)?.keep(sf, vm)
-        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__56e2, vm, mut th)?.keep(sf, vm)
+        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_Seq__485e, vm, mut th)?
+        sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.range_(vm).r }.nn(0xba0a004)?, sb, offset, swallow, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        sb = StringBuffer.append_Str(sb.keep(sf, 0, vm).nn(0x0de3f10)?, S__56e2, vm, mut th)?
+        th.sp = sf
     } else {
-        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_BSeq, vm, mut th)?.keep(sf, vm)
-        sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.range_(vm).r }.nn(0xba0a004)?, sb, offset, swallow, vm, mut th)?.keep(sf, vm)
-        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__c683, vm, mut th)?.keep(sf, vm)
-        sb = StringBuffer.append_int(sb.nn(0x325ae2d)?, this.size_(vm), vm, mut th)?.keep(sf, vm)
-        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__56e2, vm, mut th)?.keep(sf, vm)
+        sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_BSeq, vm, mut th)?
+        sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.range_(vm).r }.nn(0xba0a004)?, sb, offset, swallow, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        sb = StringBuffer.append_Str(sb.keep(sf, 0, vm).nn(0x0de3f10)?, S__c683, vm, mut th)?
+        sb = StringBuffer.append_int(sb.keep(sf, 0, vm).nn(0x325ae2d)?, this.size_(vm), vm, mut th)?
+        sb = StringBuffer.append_Str(sb.keep(sf, 0, vm).nn(0x0de3f10)?, S__56e2, vm, mut th)?
+        th.sp = sf
     }
-    return leave(sb, sf, mut th)
+    return sb
 }
 
 @overflow(wrap)
 pub fn Sequences.Insert(s: Value, v: Value, test_: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(4, 4, vm)?
+    let seq: TupleValue = TupleValue.cast(Value.toTuple_v(s.nn(0x3e05396)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if seq.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_Insert.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.Insert_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if !FunctionValue.is(test_.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_Insert.r, S_function.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Sequences.Insert_x2(test_, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let len: i32 = TupleValue.size(seq.nn(0x433c59e)?, vm)?
-    let ftest: FunctionValue = FunctionValue.cast(test_.r, vm)?.keep(sf + 1, vm)
-    let args: Arr = Arr.new(2, C_Value, vm, mut th)?.keep(sf + 2, vm)
+    let len: i32 = TupleValue.size(seq, vm)?
+    let ftest: FunctionValue = FunctionValue { r: test_.r }
+    let args: Arr = Arr.new(2, C_Value, vm, mut th)?.keep(sf, 1, vm)
     args.set(0, v.r, C_Value, 0xd46aace, vm)?
-    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf + 3, vm)
+    let values: Arr = Arr.new(len + 1, C_Value, vm, mut th)?.keep(sf, 2, vm)
     let idx: i32 = len
     while idx > 0 {
-        args.set(1, Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(idx - 1, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
-        let val: Value = FunctionValue.apply_Values_int_v(ftest.nn(0x33f0222)?, args, EvalControl.Clear, vm, mut th)?.keep(sf + 4, vm)
+        th.poll(vm)
+        args.set(1, Value { r: seq.elems_(vm).at(idx - 1, 0x04688bb, vm)? }.r, C_Value, 0xd46aace, vm)?
+        let val: Value = FunctionValue.apply_Values_int_v(ftest.nn(0x33f0222)?, args, EvalControl.Clear, vm, mut th)?
         if !IBoolValue.is(val.r, vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_third.r, S_Insert.r, S_boolean_valued_operator.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf + 5, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 6, vm).r], C_Str, vm, mut th)?.keep(sf + 7, vm), vm, mut th)? }).r)
+            Sequences.Insert_x3(test_, vm, mut th)?
+            return leave(Value.null, sf, mut th)
         }
-        if (BoolValue.cast(val.r, vm)?.nn(0x630af7b)?.val_(vm) && (({ let t1: IValue = IValue { r: v.r }; let t2: Object = Object { r: Value { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf + 5, vm); IValue.compareTo_v(t1.nn(0x5fd2727)?, t2, vm, mut th)? }) < 0)) {
+        if (BoolValue.cast(val.r, vm)?.val_(vm) && (({ let t1: IValue = IValue { r: v.r }; let t2: Object = Object { r: Value { r: args.at(1, 0x0e7bf55, vm)? }.r }.keep(sf, 3, vm); IValue.compareTo_v(t1.nn(0x5fd2727)?, t2, vm, mut th)? }) < 0)) {
             values.set(idx, Value { r: args.at(1, 0x0e7bf55, vm)? }.r, C_Value, 0xde83aa1, vm)?
             idx = idx - 1
         } else {
@@ -442,7 +671,7 @@ pub fn Sequences.Insert(s: Value, v: Value, test_: Value, vm: VM, mut th: Th) ->
         {
             let i: i32 = idx - 1
             while i >= 0 {
-                values.set(i, Value { r: seq.nn(0xd84f73c)?.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xde83aa1, vm)?
+                values.set(i, Value { r: seq.elems_(vm).at(i, 0x04688bb, vm)? }.r, C_Value, 0xde83aa1, vm)?
                 i = i - 1
             }
         }
@@ -450,9 +679,33 @@ pub fn Sequences.Insert(s: Value, v: Value, test_: Value, vm: VM, mut th: Th) ->
     return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(values, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of Insert that ends with an exception.
+@cold fn Sequences.Insert_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_Insert.r, S_sequence.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of Insert that ends with an exception.
+@cold fn Sequences.Insert_x2(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_Insert.r, S_function.r, Values.ppr_Str(Value.toString(test_.nn(0x04ffa5c)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of Insert that ends with an exception.
+@cold fn Sequences.Insert_x3(test_: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, test_.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_third.r, S_Insert.r, S_boolean_valued_operator.r, Values.ppr_Str(Value.toString(test_, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 pub fn Sequences.getNonEnumerableErrorMsg(this: Sequences, exprNode: ExprNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    return leave(Str.format_Str_Objects(S_TLC_encountered_the_non_enumerable_qua__b9a1, Arr.from([Object { r: Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: SemanticNode.toString_v(SemanticNode { r: exprNode.r }.nn(0x4d8c065)?, vm, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    return leave(Str.format_Str_Objects(S_TLC_encountered_the_non_enumerable_qua__b9a1, Arr.from([Object { r: Values.ppr_Str(UserObj.toString(UserObj { r: this.r }, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: SemanticNode.toString_v(SemanticNode { r: exprNode.r }.nn(0x4d8c065)?, vm, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm), Str.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 // Static initializers

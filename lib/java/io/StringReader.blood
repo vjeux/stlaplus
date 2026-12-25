@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StringReader { pub r: u32 }
 pub const StringReader.null: StringReader = StringReader { r: 0 }
 @inline(always) pub fn StringReader.nn(this: StringReader, site: u64) -> StringReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StringReader.keep(this: StringReader, at: u32, vm: VM) -> StringReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StringReader.keep(this: StringReader, sf: u32, k: u64, vm: VM) -> StringReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StringReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StringReader || (k >= CLASS_COUNT && vm.isUser(k, C_StringReader)) }
 @inline(always) pub fn StringReader.cast(o: u32, vm: VM) -> StringReader fails { Ex } { if o != 0 && !StringReader.is(o, vm) { fail badCast(o, C_StringReader, vm) }; StringReader { r: o } }
 @inline(always) pub fn StringReader.s_(this: StringReader, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -22,41 +22,47 @@ pub const StringReader.null: StringReader = StringReader { r: 0 }
     return ()
 }
 pub fn StringReader.new(a0: Str, vm: VM, mut th: Th) -> StringReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StringReader { r: alloc(C_StringReader, 5, vm, mut th)? }.keep(sf, vm)
+    let this = StringReader { r: alloc(C_StringReader, 5, vm, mut th)? }
     this.init(a0, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
-@inline(always) pub fn StringReader.open(this: StringReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn StringReader.open(this: StringReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.s_(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+        StringReader.open_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of open that ends with an exception.
+@cold fn StringReader.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn StringReader.read(this: StringReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     StringReader.open(this, vm, mut th)?
-    return leave(if this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)? { ({ let t2: Str = this.s_(vm).keep(sf, vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }).to_i32() } else { -1 }, sf, mut th)
+    return if this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)? { ({ let t2: Str = this.s_(vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }).to_i32() } else { -1 }
 }
 
 @overflow(wrap)
 pub fn StringReader.read_chars_int_int(this: StringReader, cbuf: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = n
     StringReader.open(this, vm, mut th)?
     InputStream.check(off, n, cbuf.len(0xe9a434b, vm)?, vm, mut th)?
     if n == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     if this.at_(vm) >= Str.length(this.s_(vm).nn(0x1d1e258)?, vm)? {
-        return leave(-1, sf, mut th)
+        return -1
     }
     n = Math.min_int_int(n, Str.length(this.s_(vm).nn(0x1d1e258)?, vm)? - this.at_(vm))
-    Str.getChars(this.s_(vm).keep(sf, vm).nn(0x271cf92)?, this.at_(vm), this.at_(vm) + n, cbuf, off, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Str.getChars(this.s_(vm).keep(sf, 0, vm).nn(0x271cf92)?, this.at_(vm), this.at_(vm) + n, cbuf, off, vm, mut th)?
     this.at_set(this.at_(vm) + n, vm)
     return leave(n, sf, mut th)
 }

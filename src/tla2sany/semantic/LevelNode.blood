@@ -38,7 +38,7 @@ namespace stla
 @derive(Copy, Eq) pub struct LevelNode { pub r: u32 }
 pub const LevelNode.null: LevelNode = LevelNode { r: 0 }
 @inline(always) pub fn LevelNode.nn(this: LevelNode, site: u64) -> LevelNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn LevelNode.keep(this: LevelNode, at: u32, vm: VM) -> LevelNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LevelNode.keep(this: LevelNode, sf: u32, k: u64, vm: VM) -> LevelNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn LevelNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_LevelNode && k <= 2540) || (k >= CLASS_COUNT && vm.isUser(k, C_LevelNode)) }
 @inline(always) pub fn LevelNode.cast(o: u32, vm: VM) -> LevelNode fails { Ex } { if o != 0 && !LevelNode.is(o, vm) { fail badCast(o, C_LevelNode, vm) }; LevelNode { r: o } }
 @inline(always) pub fn LevelNode.levelCorrect_(this: LevelNode, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
@@ -74,8 +74,8 @@ pub fn LevelNode.init(this: LevelNode, kind: i32, stn: TreeNode, vm: VM, mut th:
     return ()
 }
 pub fn LevelNode.new(a0: i32, a1: TreeNode, vm: VM, mut th: Th) -> LevelNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = LevelNode { r: alloc(C_LevelNode, 14, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LevelNode { r: alloc(C_LevelNode, 14, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -116,8 +116,7 @@ pub fn LevelNode.new(a0: i32, a1: TreeNode, vm: VM, mut th: Th) -> LevelNode nee
 /// Check whether an expr or opArg is level correct, and if so,
 /// calculates the level information for the expression. Returns
 /// true iff this is level correct.
-pub fn LevelNode.levelCheck_int_Errors(this: LevelNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+@cold pub fn LevelNode.levelCheck_int_Errors(this: LevelNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     // This is called for a node n to calculate the level information for   *
     // n and all its descendants.  It should be overridden by each          *
     // subclass to perform the level checking appropriate for the class of  *
@@ -138,12 +137,12 @@ pub fn LevelNode.levelCheck_int_Errors(this: LevelNode, iter: i32, errors: Error
     // getArgLevelParams() is called on it.  This is not a concern for      *
     // tools that use the level information provided by SANY. However, it   *
     // is crucial that this requirement be obeyed during level checking.    *
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(cat3(S_Level_checking_of, Str { r: ASTConstants.kinds_(ASTConstants.on(vm, mut th)?).at(SemanticNode.getKind(SemanticNode { r: this.r }, vm), 0x5377eb0, vm)? }.keep(sf, vm), S_node_not_implemented, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    let sf = th.enter(2, 2, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(cat3(S_Level_checking_of, Str { r: ASTConstants.kinds_(ASTConstants.on(vm, mut th)?).at(SemanticNode.getKind(SemanticNode { r: this.r }, vm), 0x5377eb0, vm)? }.keep(sf, 0, vm), S_node_not_implemented, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn LevelNode.levelCheckSubnodes(this: LevelNode, iter: i32, sub: Arr, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // Performs levelCheck(iter) for a node whose level information is      *
     // computed by combining the level information from the array sub of    *
     // subnodes.                                                            *
@@ -152,12 +151,14 @@ pub fn LevelNode.levelCheckSubnodes(this: LevelNode, iter: i32, sub: Arr, errors
     // written long ago and used in a number of places in which the same    *
     // calculations are performed.                                          *
     if this.levelChecked_(vm) >= iter {
-        return leave(this.levelCorrect_(vm), sf, mut th)
+        return this.levelCorrect_(vm)
     }
     this.levelChecked_set(iter, vm)
     {
         let i: i32 = 0
+        let sf = th.enter(3, 3, vm)?
         while i < sub.len(0x8ced951, vm)? {
+            th.poll(vm)
             if ((SemanticNode.getKind(SemanticNode { r: LevelNode { r: sub.at(i, 0xef65847, vm)? }.r }.nn(0x7c319c7)?, vm) != ASTConstants.ModuleKind) && (SemanticNode.getKind(SemanticNode { r: LevelNode { r: sub.at(i, 0xef65847, vm)? }.r }.nn(0x7c319c7)?, vm) != ASTConstants.ModuleInstanceKind)) {
                 //          && (sub[i].getKind() != InstanceKind)
                 // Here are the exceptional cases:                                  *
@@ -169,21 +170,22 @@ pub fn LevelNode.levelCheckSubnodes(this: LevelNode, iter: i32, sub: Arr, errors
                 //  - There is nothing to check in a ModuleInstanceNode.            *
                 //    This method is called for such a node only when               *
                 //    level-checking a proof.                                       *
-                this.levelCorrect_set(LevelNode.levelCheck_int_Errors_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xd97b91a)?, iter, errors, vm, mut th)? && this.levelCorrect_(vm), vm)
-                if (this.level_(vm) < LevelNode.getLevel_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0x0129477)?, vm, mut th)?) {
-                    this.level_set(LevelNode.getLevel_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf + 1, vm).nn(0x0129477)?, vm, mut th)?, vm)
+                this.levelCorrect_set(LevelNode.levelCheck_int_Errors_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xd97b91a)?, iter, errors, vm, mut th)? && this.levelCorrect_(vm), vm)
+                if (this.level_(vm) < LevelNode.getLevel_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0x0129477)?, vm, mut th)?) {
+                    this.level_set(LevelNode.getLevel_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 1, vm).nn(0x0129477)?, vm, mut th)?, vm)
                 }
-                let _ = { let t1: AbstractCollection = AbstractCollection { r: this.levelParams_(vm).r }.keep(sf + 2, vm); let t2: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xd513a17)?, vm, mut th)?.r }.keep(sf + 1, vm); AbstractCollection.addAll_v(t1.nn(0x440282d)?, t2, vm, mut th)? }
-                { let t3: SetOfLevelConstraints = this.levelConstraints_(vm).keep(sf + 2, vm); let t4: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0x0058bc1)?, vm, mut th)?.r }.keep(sf + 1, vm); SetOfLevelConstraints.putAll(t3.nn(0xdc3f223)?, t4, vm, mut th)? }
-                { let t5: SetOfArgLevelConstraints = this.argLevelConstraints_(vm).keep(sf + 2, vm); let t6: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xd23d1e7)?, vm, mut th)?.r }.keep(sf + 1, vm); SetOfArgLevelConstraints.putAll(t5.nn(0xb32046d)?, t6, vm, mut th)? }
-                let _ = { let t7: AbstractCollection = AbstractCollection { r: this.argLevelParams_(vm).r }.keep(sf + 2, vm); let t8: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xafd3431)?, vm, mut th)?.r }.keep(sf + 1, vm); AbstractCollection.addAll_v(t7.nn(0xf548280)?, t8, vm, mut th)? }
-                let _ = { let t9: AbstractCollection = AbstractCollection { r: this.allParams_(vm).r }.keep(sf + 2, vm); let t10: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xd691de8)?, vm, mut th)?.r }.keep(sf + 1, vm); AbstractCollection.addAll_v(t9.nn(0x6cf53eb)?, t10, vm, mut th)? }
-                let _ = { let t11: AbstractCollection = AbstractCollection { r: this.nonLeibnizParams_(vm).r }.keep(sf + 2, vm); let t12: Collection = Collection { r: LevelNode.getNonLeibnizParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, vm).nn(0xd052ea6)?, vm, mut th)?.r }.keep(sf + 1, vm); AbstractCollection.addAll_v(t11.nn(0xc16f65a)?, t12, vm, mut th)? }
+                let _ = { let t1: AbstractCollection = AbstractCollection { r: this.levelParams_(vm).r }.keep(sf, 2, vm); let t2: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xd513a17)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t1.nn(0x440282d)?, t2, vm, mut th)? }
+                { let t3: SetOfLevelConstraints = this.levelConstraints_(vm).keep(sf, 2, vm); let t4: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0x0058bc1)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfLevelConstraints.putAll(t3.nn(0xdc3f223)?, t4, vm, mut th)? }
+                { let t5: SetOfArgLevelConstraints = this.argLevelConstraints_(vm).keep(sf, 2, vm); let t6: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xd23d1e7)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfArgLevelConstraints.putAll(t5.nn(0xb32046d)?, t6, vm, mut th)? }
+                let _ = { let t7: AbstractCollection = AbstractCollection { r: this.argLevelParams_(vm).r }.keep(sf, 2, vm); let t8: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xafd3431)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t7.nn(0xf548280)?, t8, vm, mut th)? }
+                let _ = { let t9: AbstractCollection = AbstractCollection { r: this.allParams_(vm).r }.keep(sf, 2, vm); let t10: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xd691de8)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t9.nn(0x6cf53eb)?, t10, vm, mut th)? }
+                let _ = { let t11: AbstractCollection = AbstractCollection { r: this.nonLeibnizParams_(vm).r }.keep(sf, 2, vm); let t12: Collection = Collection { r: LevelNode.getNonLeibnizParams_v(LevelNode { r: sub.at(i, 0xef65847, vm)? }.keep(sf, 0, vm).nn(0xd052ea6)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t11.nn(0xc16f65a)?, t12, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(this.levelCorrect_(vm), sf, mut th)
+    return this.levelCorrect_(vm)
 }
 
 /// The following method adds to constrs a level constaint that the        *
@@ -194,12 +196,13 @@ pub fn LevelNode.levelCheckSubnodes(this: LevelNode, iter: i32, sub: Arr, errors
 /// prevent a declared constant that appears in it from being              *
 /// instantiated by a temporal formula.  Added by LL on 1 Mar 2009         *
 pub fn LevelNode.addTemporalLevelConstraintToConstants(params: HashSet, constrs: SetOfLevelConstraints, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let iter: Iterator = HashSet.iterator_v(params.nn(0x9024e7b)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let iter: Iterator = HashSet.iterator_v(params.nn(0x9024e7b)?, vm, mut th)?.keep(sf, 0, vm)
     while Iterator.hasNext_v(iter.nn(0x608f304)?, vm, mut th)? {
+        th.poll(vm)
         let node: SymbolNode = SymbolNode.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?
         if (SemanticNode.getKind(SemanticNode { r: node.r }.nn(0xc43803e)?, vm) == ASTConstants.ConstantDeclKind) {
-            let _ = { let t1: SetOfLevelConstraints = constrs; let t2: SymbolNode = node.keep(sf + 2, vm); let t3: Integer = Integer { r: LevelConstants.Levels_(LevelConstants.on(vm, mut th)?).at(LevelConstants.ActionLevel, 0x676fc1e, vm)? }.keep(sf + 1, vm); SetOfLevelConstraints.put_SymbolNode_Integer(t1.nn(0x5372b31)?, t2, t3, vm, mut th)? }
+            let _ = { let t1: SetOfLevelConstraints = constrs; let t2: SymbolNode = node.keep(sf, 2, vm); let t3: Integer = Integer { r: LevelConstants.Levels_(LevelConstants.on(vm, mut th)?).at(LevelConstants.ActionLevel, 0x676fc1e, vm)? }.keep(sf, 1, vm); SetOfLevelConstraints.put_SymbolNode_Integer(t1.nn(0x5372b31)?, t2, t3, vm, mut th)? }
         }
     }
     th.sp = sf; return ()
@@ -211,148 +214,217 @@ pub fn LevelNode.addTemporalLevelConstraintToConstants(params: HashSet, constrs:
 ///  <li>1 for non-primed variable                                           *
 ///  <li>2 for primed variable                                               *
 ///  <li>3 for temporal formula</ul>                                         *
-@inline(always) pub fn LevelNode.getLevel(this: LevelNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+pub fn LevelNode.getLevel(this: LevelNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevel_called_before_levelCheck, vm, mut th)? }).r)
+        LevelNode.getLevel_x1(vm, mut th)?
+        return 0
     }
     return this.level_(vm)
 }
 
-@inline(always) pub fn LevelNode.getLevelParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
+// A part of getLevel that ends with an exception.
+@cold fn LevelNode.getLevel_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevel_called_before_levelCheck, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getLevelParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
     // Seems to return a HashSet of OpDeclNode objects.  Presumably, these  *
     // are the parameters from the local context that contribute to the     *
     // level of the object.                                                 *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevelParams_called_before_levelChec, vm, mut th)? }).r)
+        LevelNode.getLevelParams_x1(vm, mut th)?
+        return HashSet.null
     }
     return this.levelParams_(vm)
 }
 
-@inline(always) pub fn LevelNode.getAllParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
+// A part of getLevelParams that ends with an exception.
+@cold fn LevelNode.getLevelParams_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevelParams_called_before_levelChec, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getAllParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
     // Returns a HashSet of OpDeclNode objects, which are the parameters    *
     // from the local context that appear within the object.                *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getAllParams_called_before_levelCheck, vm, mut th)? }).r)
+        LevelNode.getAllParams_x1(vm, mut th)?
+        return HashSet.null
     }
     return this.allParams_(vm)
 }
 
-@inline(always) pub fn LevelNode.getNonLeibnizParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
+// A part of getAllParams that ends with an exception.
+@cold fn LevelNode.getAllParams_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getAllParams_called_before_levelCheck, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getNonLeibnizParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
     // Returns a HashSet of OpDeclNode objects, which is the subset of      *
     // parameters returned by getAllParams() that appear within a           *
     // nonLeibniz argument.                                                 *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getAllParams_called_before_levelCheck, vm, mut th)? }).r)
+        LevelNode.getNonLeibnizParams_x1(vm, mut th)?
+        return HashSet.null
     }
     return this.nonLeibnizParams_(vm)
 }
 
-@inline(always) pub fn LevelNode.getLevelConstraints(this: LevelNode, vm: VM, mut th: Th) -> SetOfLevelConstraints needs { Os } fails { Ex } {
+// A part of getNonLeibnizParams that ends with an exception.
+@cold fn LevelNode.getNonLeibnizParams_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getAllParams_called_before_levelCheck, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getLevelConstraints(this: LevelNode, vm: VM, mut th: Th) -> SetOfLevelConstraints needs { Os } fails { Ex } {
     // This is a HashMap of elements whose key is a SymbolNode and whose    *
     // value is an int.  An entry in this table means that the              *
     // key/parameter must have a level <= the value/int.                    *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevelConstraints_called_before_leve, vm, mut th)? }).r)
+        LevelNode.getLevelConstraints_x1(vm, mut th)?
+        return SetOfLevelConstraints.null
     }
     return this.levelConstraints_(vm)
 }
 
-@inline(always) pub fn LevelNode.getArgLevelConstraints(this: LevelNode, vm: VM, mut th: Th) -> SetOfArgLevelConstraints needs { Os } fails { Ex } {
+// A part of getLevelConstraints that ends with an exception.
+@cold fn LevelNode.getLevelConstraints_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getLevelConstraints_called_before_leve, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getArgLevelConstraints(this: LevelNode, vm: VM, mut th: Th) -> SetOfArgLevelConstraints needs { Os } fails { Ex } {
     // An element in this HashMap has key that is a ParamAndPosition and    *
     // value that is an int.  Such an element with key k and value v means  *
     // that the operator parameter described by the SymbolNode k.param      *
     // must be able to accept an argument of level v in its argument        *
     // number k.position.                                                   *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getArgLevelConstraints_called_before_l, vm, mut th)? }).r)
+        LevelNode.getArgLevelConstraints_x1(vm, mut th)?
+        return SetOfArgLevelConstraints.null
     }
     return this.argLevelConstraints_(vm)
 }
 
-@inline(always) pub fn LevelNode.getArgLevelParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
+// A part of getArgLevelConstraints that ends with an exception.
+@cold fn LevelNode.getArgLevelConstraints_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getArgLevelConstraints_called_before_l, vm, mut th)? }).r)
+}
+
+pub fn LevelNode.getArgLevelParams(this: LevelNode, vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
     // Seems to return a HashSet of ArgLevelParam objects.  (See            *
     // ArgLevelParam.java for an explanation of those objects.)             *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getArgLevelParams_called_before_levelC, vm, mut th)? }).r)
+        LevelNode.getArgLevelParams_x1(vm, mut th)?
+        return HashSet.null
     }
     return this.argLevelParams_(vm)
 }
 
+// A part of getArgLevelParams that ends with an exception.
+@cold fn LevelNode.getArgLevelParams_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_getArgLevelParams_called_before_levelC, vm, mut th)? }).r)
+}
+
 pub fn LevelNode.defaultLevelDataToString(this: LevelNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(14, vm)?
     // A printable representation of levelData.  Used to print debugging    *
     // information.                                                         *
-    return leave(cat7(cat8(S_Level__67f7, Str.valueOf_int(LevelNode.getLevel_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), S_LevelParams__7580, Str.valueOf_Object(Object { r: LevelNode.getLevelParams_v(this, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), S_LevelConstraints__5745, Str.valueOf_Object(Object { r: LevelNode.getLevelConstraints_v(this, vm, mut th)?.r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), S_ArgLevelConstraints, Str.valueOf_Object(Object { r: LevelNode.getArgLevelConstraints_v(this, vm, mut th)?.r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 13, vm), S_ArgLevelParams, LevelNode.ALPHashSetToString(LevelNode.getArgLevelParams_v(this, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 12, vm), S_AllParams, LevelNode.HashSetToString(LevelNode.getAllParams_v(this, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 11, vm), S_NonLeibnizParams, LevelNode.HashSetToString(LevelNode.getNonLeibnizParams_v(this, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 10, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(14, 14, vm)?
+    return leave(cat7(cat8(S_Level__67f7, Str.valueOf_int(LevelNode.getLevel_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 9, vm), S_LevelParams__7580, Str.valueOf_Object(Object { r: LevelNode.getLevelParams_v(this, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 8, vm), S_LevelConstraints__5745, Str.valueOf_Object(Object { r: LevelNode.getLevelConstraints_v(this, vm, mut th)?.r }.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 7, vm), S_ArgLevelConstraints, Str.valueOf_Object(Object { r: LevelNode.getArgLevelConstraints_v(this, vm, mut th)?.r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 6, vm), vm, mut th)?.keep(sf, 13, vm), S_ArgLevelParams, LevelNode.ALPHashSetToString(LevelNode.getArgLevelParams_v(this, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 12, vm), S_AllParams, LevelNode.HashSetToString(LevelNode.getAllParams_v(this, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 11, vm), S_NonLeibnizParams, LevelNode.HashSetToString(LevelNode.getNonLeibnizParams_v(this, vm, mut th)?.keep(sf, 5, vm), vm, mut th)?.keep(sf, 10, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn LevelNode.HashSetToString(hs: HashSet, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // Converts a HashSet of SymbolNodes to a printable string.             *
-    let rval: Str = S__04a7.keep(sf, vm)
+    let rval: Str = S__04a7
     let first: bool = true
-    let iter: Iterator = HashSet.iterator_v(hs.nn(0x27496a6)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(4, 4, vm)?
+    let iter: Iterator = HashSet.iterator_v(hs.nn(0x27496a6)?, vm, mut th)?.keep(sf, 1, vm)
     while Iterator.hasNext_v(iter.nn(0x608f304)?, vm, mut th)? {
+        th.poll(vm)
         if !first {
-            rval = cat2(rval, S__c683, vm, mut th)?.keep(sf, vm)
+            rval = cat2(rval, S__c683, vm, mut th)?.keep(sf, 0, vm)
         }
-        rval = cat2(rval, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?.nn(0x447a550)?, vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+        rval = cat2(rval, Str.valueOf_Object(Object { r: SymbolNode.getName(SymbolNode.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?.nn(0x447a550)?, vm).r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
         first = false
     }
-    rval = cat2(rval, S__4116, vm, mut th)?.keep(sf, vm)
+    rval = cat2(rval, S__4116, vm, mut th)?.keep(sf, 0, vm)
     return leave(rval, sf, mut th)
 }
 
 pub fn LevelNode.ALPHashSetToString(hs: HashSet, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
     // Converts a HashSet of ArgLevelParam objects to a printable string.   *
-    let rval: Str = S__04a7.keep(sf, vm)
+    let rval: Str = S__04a7
     let first: bool = true
-    let iter: Iterator = HashSet.iterator_v(hs.nn(0x27496a6)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(6, 6, vm)?
+    let iter: Iterator = HashSet.iterator_v(hs.nn(0x27496a6)?, vm, mut th)?.keep(sf, 1, vm)
     while Iterator.hasNext_v(iter.nn(0x608f304)?, vm, mut th)? {
+        th.poll(vm)
         if !first {
-            rval = cat2(rval, S__c683, vm, mut th)?.keep(sf, vm)
+            rval = cat2(rval, S__c683, vm, mut th)?.keep(sf, 0, vm)
         }
-        let alp: ArgLevelParam = ArgLevelParam.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
-        rval = cat8(rval, S__1500, Str.valueOf_Object(Object { r: SymbolNode.getName(alp.nn(0xd9fefb9)?.op_(vm).nn(0xa56635e)?, vm).r }.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), S__c683, Str.valueOf_int(alp.nn(0x66c61ae)?.i_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(alp.nn(0x801cfe0)?.param_(vm).nn(0x79c92d2)?, vm).r }.keep(sf + 4, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S__516f, vm, mut th)?.keep(sf, vm)
+        let alp: ArgLevelParam = ArgLevelParam.cast(Iterator.next_v(iter.nn(0x5a5935b)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
+        rval = cat8(rval, S__1500, Str.valueOf_Object(Object { r: SymbolNode.getName(alp.nn(0xd9fefb9)?.op_(vm).nn(0xa56635e)?, vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S__c683, Str.valueOf_int(alp.nn(0x66c61ae)?.i_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__c683, Str.valueOf_Object(Object { r: SymbolNode.getName(alp.nn(0x801cfe0)?.param_(vm).nn(0x79c92d2)?, vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__516f, vm, mut th)?.keep(sf, 0, vm)
         first = false
     }
-    rval = cat2(rval, S__4116, vm, mut th)?.keep(sf, vm)
+    rval = cat2(rval, S__4116, vm, mut th)?.keep(sf, 0, vm)
     return leave(rval, sf, mut th)
 }
 
-@inline(always) pub fn LevelNode.levelDataToString(this: LevelNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+pub fn LevelNode.levelDataToString(this: LevelNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     // Used to print out level information in debugging mode.  The default  *
     // implementation just prints defaultLevelDataToString().  However,     *
     // some nodes need to print additional level information.               *
     if this.levelChecked_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_levelDataToString_called_before_levelC, vm, mut th)? }).r)
+        LevelNode.levelDataToString_x1(vm, mut th)?
+        return Str.null
     }
     return LevelNode.defaultLevelDataToString_v(this, vm, mut th)?
 }
 
+// A part of levelDataToString that ends with an exception.
+@cold fn LevelNode.levelDataToString_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_levelDataToString_called_before_levelC, vm, mut th)? }).r)
+}
+
 pub fn LevelNode.getSemanticElement(this: LevelNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // T.L. abstract method used to add data from subclasses
-    let e: Element = LevelNode.getLevelElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let e: Element = LevelNode.getLevelElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, 0, vm)
     // SymbolElement.getLevelElement is not supposed to be called
     try {
-        let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(this, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
-        let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf + 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf + 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+        th.more(sf, 1, 3, vm)
+        let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(this, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?
+        let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: l.r }.keep(sf, 2, vm); let t3: Node_java = Node_java.getFirstChild_v(Node_java { r: e.r }.nn(0xb3867dd)?, vm, mut th)?.keep(sf, 1, vm); Node_java.insertBefore_v(t1.nn(0x44edcea)?, t2, t3, vm, mut th)? }
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) {
-            let ee_: RuntimeException = RuntimeException { r: xx2.r }
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if RuntimeException.is(xx1.r, vm) {
+            let ee_: RuntimeException = RuntimeException { r: xx1.r }
             // not sure it is legal for a LevelNode not to have level, debug it!
         } else { fail ee1 }
+        th.sp = sf + 1
     } }
     return leave(e, sf, mut th)
 }
 
 /// T.L. October 2014
 /// Abstract method for subclasses of LevelNode to add their information
-pub fn LevelNode.getLevelElement(this: LevelNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(S_xml_export_is_not_yet_supported_for, Str.valueOf_Object(Object { r: Object.getClass(Object { r: this.r }, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+@cold pub fn LevelNode.getLevelElement(this: LevelNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(S_xml_export_is_not_yet_supported_for, Str.valueOf_Object(Object { r: Object.getClass(Object { r: this.r }, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }

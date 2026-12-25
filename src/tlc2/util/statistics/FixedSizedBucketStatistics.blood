@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FixedSizedBucketStatistics { pub r: u32 }
 pub const FixedSizedBucketStatistics.null: FixedSizedBucketStatistics = FixedSizedBucketStatistics { r: 0 }
 @inline(always) pub fn FixedSizedBucketStatistics.nn(this: FixedSizedBucketStatistics, site: u64) -> FixedSizedBucketStatistics fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FixedSizedBucketStatistics.keep(this: FixedSizedBucketStatistics, at: u32, vm: VM) -> FixedSizedBucketStatistics { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FixedSizedBucketStatistics.keep(this: FixedSizedBucketStatistics, sf: u32, k: u64, vm: VM) -> FixedSizedBucketStatistics { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FixedSizedBucketStatistics.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FixedSizedBucketStatistics || (k >= CLASS_COUNT && vm.isUser(k, C_FixedSizedBucketStatistics)) }
 @inline(always) pub fn FixedSizedBucketStatistics.cast(o: u32, vm: VM) -> FixedSizedBucketStatistics fails { Ex } { if o != 0 && !FixedSizedBucketStatistics.is(o, vm) { fail badCast(o, C_FixedSizedBucketStatistics, vm) }; FixedSizedBucketStatistics { r: o } }
 @inline(always) @overflow(wrap) pub fn FixedSizedBucketStatistics.observations_(this: FixedSizedBucketStatistics, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -54,8 +54,8 @@ pub const FixedSizedBucketStatistics.null: FixedSizedBucketStatistics = FixedSiz
     return ()
 }
 pub fn FixedSizedBucketStatistics.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> FixedSizedBucketStatistics needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FixedSizedBucketStatistics { r: alloc(C_FixedSizedBucketStatistics, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FixedSizedBucketStatistics { r: alloc(C_FixedSizedBucketStatistics, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -65,16 +65,23 @@ pub fn FixedSizedBucketStatistics.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> F
 // @see tlc2.util.statistics.IBucketStatistics#addSample(int)
 @overflow(wrap)
 pub fn FixedSizedBucketStatistics.addSample(this: FixedSizedBucketStatistics, amount: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if amount < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Negative_amount_invalid, vm, mut th)? }).r)
+        FixedSizedBucketStatistics.addSample_x1(vm, mut th)?
+        return ()
     }
     // If the amount exceeds the fixed maximum, increment the overflow
     // bucket. The overflow bucket is the very last bucket.
     let idx: i32 = Math.min_int_int(this.buckets_(vm).len(0x01e2e56, vm)? - 1, amount)
     let t1: LongArr = this.buckets_(vm); t1.set(idx, t1.at(idx, 0x3f5ebab, vm)? + 1i64, 0xb0a9864, vm)?
     this.observations_set(this.observations_(vm) + 1i64, vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of addSample that ends with an exception.
+@cold fn FixedSizedBucketStatistics.addSample_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Negative_amount_invalid, vm, mut th)? }).r)
 }
 
 // (non-Javadoc)
@@ -87,17 +94,20 @@ pub fn FixedSizedBucketStatistics.addSample(this: FixedSizedBucketStatistics, am
 // @see tlc2.util.statistics.IBucketStatistics#getSamples()
 @overflow(wrap)
 pub fn FixedSizedBucketStatistics.getSamples(this: FixedSizedBucketStatistics, vm: VM, mut th: Th) -> NavigableMap needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let res: NavigableMap = NavigableMap { r: TreeMap.new(vm, mut th)?.r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let res: NavigableMap = NavigableMap { r: TreeMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < this.buckets_(vm).len(0x01e2e56, vm)? {
+            th.poll(vm)
             let value: i64 = this.buckets_(vm).at(i, 0x3f5ebab, vm)?
             if value > 0i64 {
-                let _ = { let t1: Map = Map { r: res.r }; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm); let t3: Object = Object { r: Long.valueOf_long(value, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); Map.put_v(t1.nn(0x6bf0ac5)?, t2, t3, vm, mut th)? }
+                let _ = { let t1: Map = Map { r: res.r }; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); let t3: Object = Object { r: Long.valueOf_long(value, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Map.put_v(t1.nn(0x6bf0ac5)?, t2, t3, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(res, sf, mut th)
 }

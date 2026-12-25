@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct OutputFileWriter { pub r: u32 }
 pub const OutputFileWriter.null: OutputFileWriter = OutputFileWriter { r: 0 }
 @inline(always) pub fn OutputFileWriter.nn(this: OutputFileWriter, site: u64) -> OutputFileWriter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn OutputFileWriter.keep(this: OutputFileWriter, at: u32, vm: VM) -> OutputFileWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn OutputFileWriter.keep(this: OutputFileWriter, sf: u32, k: u64, vm: VM) -> OutputFileWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn OutputFileWriter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_OutputFileWriter || (k >= CLASS_COUNT && vm.isUser(k, C_OutputFileWriter)) }
 @inline(always) pub fn OutputFileWriter.cast(o: u32, vm: VM) -> OutputFileWriter fails { Ex } { if o != 0 && !OutputFileWriter.is(o, vm) { fail badCast(o, C_OutputFileWriter, vm) }; OutputFileWriter { r: o } }
 @inline(always) pub fn OutputFileWriter.fileWriter_(this: OutputFileWriter, vm: VM) -> FileWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FileWriter { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -21,26 +21,28 @@ pub const OutputFileWriter.null: OutputFileWriter = OutputFileWriter { r: 0 }
 @inline(always) pub fn OutputFileWriter.name_set(this: OutputFileWriter, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn OutputFileWriter.init(this: OutputFileWriter, fileName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     this.fileWriter_set(FileWriter.null, vm)
     this.name_set(S__0000, vm)
     this.name_set(fileName, vm)
+    let base1: u32 = th.sp
     try {
         this.fileWriter_set(FileWriter.new_Str(fileName, vm, mut th)?, vm)
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            Debug.ReportError(cat3(S_TLATeX_cannot_open_output_file, this.name_(vm).keep(sf + 1, vm), S_Perhaps_the_file_is_write_protected, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        th.sp = base1
+        let sf = th.begin(3, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
+            Debug.ReportError(cat3(S_TLATeX_cannot_open_output_file, this.name_(vm).keep(sf, 1, vm), S_Perhaps_the_file_is_write_protected, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+            th.sp = sf; return ()
         } else { fail ee1 }
+        th.sp = sf
     } }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn OutputFileWriter.new(a0: Str, vm: VM, mut th: Th) -> OutputFileWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = OutputFileWriter { r: alloc(C_OutputFileWriter, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = OutputFileWriter { r: alloc(C_OutputFileWriter, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -48,35 +50,57 @@ pub fn OutputFileWriter.new(a0: Str, vm: VM, mut th: Th) -> OutputFileWriter nee
 
 // Construct an OutputFileWriter from a file name.                     *
 pub fn OutputFileWriter.putLine(this: OutputFileWriter, out: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        { let t1: Writer = Writer { r: this.fileWriter_(vm).r }; let t2: Str = cat2(out, S__2e2a, vm, mut th)?.keep(sf, vm); Writer.write_Str_v(t1.nn(0xc7a78c1)?, t2, vm, mut th)? }
+        let sf = th.enter(1, 1, vm)?
+        { let t1: Writer = Writer { r: this.fileWriter_(vm).r }; let t2: Str = cat2(out, S__2e2a, vm, mut th)?.keep(sf, 0, vm); Writer.write_Str_v(t1.nn(0xc7a78c1)?, t2, vm, mut th)? }
         OutputStreamWriter.flush_v(OutputStreamWriter { r: this.fileWriter_(vm).r }.nn(0x33f0590)?, vm, mut th)?
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            Debug.ReportError(cat3(S_Error_trying_to_write_to_output_file, this.name_(vm), S_Perhaps_there_is_a_file_system_problem, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
-        } else { fail ee1 }
+        th.sp = base1
+        OutputFileWriter.putLine_x1(this, ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of putLine that ends with an exception.
+@cold fn OutputFileWriter.putLine_x1(this: OutputFileWriter, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        Debug.ReportError(cat3(S_Error_trying_to_write_to_output_file, this.name_(vm), S_Perhaps_there_is_a_file_system_problem, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 // Writes the string out followed by '\n'.                             *
 pub fn OutputFileWriter.close(this: OutputFileWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         OutputStreamWriter.close_v(OutputStreamWriter { r: this.fileWriter_(vm).r }.nn(0xc2063ac)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            Debug.ReportError(cat3(S_Error_trying_to_close_output_file, this.name_(vm), S_Perhaps_there_is_a_file_system_problem, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
-        } else { fail ee1 }
+        th.sp = base1
+        OutputFileWriter.close_x1(this, ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of close that ends with an exception.
+@cold fn OutputFileWriter.close_x1(this: OutputFileWriter, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        Debug.ReportError(cat3(S_Error_trying_to_close_output_file, this.name_(vm), S_Perhaps_there_is_a_file_system_problem, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }

@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FileUtil { pub r: u32 }
 pub const FileUtil.null: FileUtil = FileUtil { r: 0 }
 @inline(always) pub fn FileUtil.nn(this: FileUtil, site: u64) -> FileUtil fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FileUtil.keep(this: FileUtil, at: u32, vm: VM) -> FileUtil { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FileUtil.keep(this: FileUtil, sf: u32, k: u64, vm: VM) -> FileUtil { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FileUtil.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FileUtil || (k >= CLASS_COUNT && vm.isUser(k, C_FileUtil)) }
 @inline(always) pub fn FileUtil.cast(o: u32, vm: VM) -> FileUtil fails { Ex } { if o != 0 && !FileUtil.is(o, vm) { fail badCast(o, C_FileUtil, vm) }; FileUtil { r: o } }
 @inline(always) @overflow(wrap) pub fn FileUtil.separatorChar_(vm: VM) -> u16 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3044].load(std.sync.Ordering.Relaxed).to_u16() }
@@ -53,8 +53,8 @@ pub fn FileUtil.parseDirname(filename: Str, vm: VM, mut th: Th) -> Str needs { O
 
 /// Convenience method
 pub fn FileUtil.deleteDir_Str_boolean(filename: Str, recurse: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.doDeleteDir(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), recurse, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.doDeleteDir(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), recurse, vm, mut th)?, sf, mut th)
 }
 
 /// Implementation of the file deletion
@@ -64,27 +64,30 @@ pub fn FileUtil.deleteDir_Str_boolean(filename: Str, recurse: bool, vm: VM, mut 
 /// @return
 @overflow(wrap)
 pub fn FileUtil.doDeleteDir(file: File, recurse: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    if (file.r != 0) && File.exists_v(file.nn(0x73b5afe)?, vm, mut th)? {
-        if File.isFile_v(file.nn(0xe88ab7a)?, vm, mut th)? || !recurse {
-            return leave(File.delete_v(file.nn(0xc91565c)?, vm, mut th)?, sf, mut th)
+    if (file.r != 0) && File.exists_v(file, vm, mut th)? {
+        if File.isFile_v(file, vm, mut th)? || !recurse {
+            return File.delete_v(file, vm, mut th)?
         }
         // must be a directory:
-        let fnames: Arr = File.list_v(file.nn(0xba3eb4c)?, vm, mut th)?.keep(sf, vm)
-        let child: File = File.null.keep(sf + 1, vm)
+        let sf = th.enter(1, 2, vm)?
+        let fnames: Arr = File.list_v(file, vm, mut th)?.keep(sf, 0, vm)
+        let child: File = File.null
         {
             let i: i32 = 0
+            th.more(sf, 1, 2, vm)
             while i < fnames.len(0x4a32bd6, vm)? {
-                child = ({ let _ = File.on(vm, mut th)?; File.new_File_Str(file, Str { r: fnames.at(i, 0x2d2fb50, vm)? }.keep(sf + 2, vm), vm, mut th)? }).keep(sf + 1, vm)
-                if !FileUtil.doDeleteDir(child, recurse, vm, mut th)? {
+                th.poll(vm)
+                child = { let _ = File.on(vm, mut th)?; File.new_File_Str(file, Str { r: fnames.at(i, 0x2d2fb50, vm)? }.keep(sf, 1, vm), vm, mut th)? }
+                if !FileUtil.doDeleteDir(child.keep(sf, 1, vm), recurse, vm, mut th)? {
                     return leave(false, sf, mut th)
                 }
                 i = i + 1
             }
+            th.sp = sf + 1
         }
-        return leave(File.delete_v(file.nn(0xc91565c)?, vm, mut th)?, sf, mut th)
+        return leave(File.delete_v(file, vm, mut th)?, sf, mut th)
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 /// Constructs a input stream from the file
@@ -96,19 +99,20 @@ pub fn FileUtil.doDeleteDir(file: File, recurse: bool, vm: VM, mut th: Th) -> bo
 /// @throws IOException
 /// SZ Feb 20, 2009: FileNotFoundException removed
 pub fn FileUtil.newBZFileInputStream(file: Str, useGzip: bool, useIBuffers: bool, buffersize: i32, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if useGzip {
-        return leave(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream_int(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, vm), buffersize, vm, mut th)? }).r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream_int(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, 0, vm), buffersize, vm, mut th)? }).r }, sf, mut th)
     } else if useIBuffers {
-        return leave(InputStream { r: BufferedInputStream.new_InputStream_int(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, vm), buffersize, vm, mut th)?.r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(InputStream { r: BufferedInputStream.new_InputStream_int(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, 0, vm), buffersize, vm, mut th)?.r }, sf, mut th)
     } else {
-        return leave(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }, sf, mut th)
+        return InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }
     }
 }
 
 pub fn FileUtil.newZFileInputStream(file: Str, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }).r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream(InputStream { r: FileInputStream.new_Str(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 /// Constructs an output stream to a file
@@ -132,13 +136,14 @@ pub fn FileUtil.newZFileInputStream(file: Str, vm: VM, mut th: Th) -> InputStrea
 /// @return
 /// @throws IOException
 pub fn FileUtil.newBZFileOutputStream_Str_boolean_boolean_int_boolean(file: Str, useGzip: bool, useOBuffers: bool, buffersize: i32, app: bool, vm: VM, mut th: Th) -> OutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if useGzip {
-        return leave(OutputStream { r: ({ let _ = GZIPOutputStream.on(vm, mut th)?; GZIPOutputStream.new_OutputStream_int(OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }.keep(sf, vm), buffersize, vm, mut th)? }).r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(OutputStream { r: ({ let _ = GZIPOutputStream.on(vm, mut th)?; GZIPOutputStream.new_OutputStream_int(OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }.keep(sf, 0, vm), buffersize, vm, mut th)? }).r }, sf, mut th)
     } else if useOBuffers {
-        return leave(OutputStream { r: BufferedOutputStream.new_OutputStream_int(OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }.keep(sf, vm), buffersize, vm, mut th)?.r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(OutputStream { r: BufferedOutputStream.new_OutputStream_int(OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }.keep(sf, 0, vm), buffersize, vm, mut th)?.r }, sf, mut th)
     } else {
-        return leave(OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }, sf, mut th)
+        return OutputStream { r: FileOutputStream.new_Str_boolean(file, app, vm, mut th)?.r }
     }
 }
 
@@ -147,41 +152,47 @@ pub fn FileUtil.newBZFileOutputStream_Str_boolean_boolean_int_boolean(file: Str,
 /// @throws IOException
 @overflow(wrap)
 pub fn FileUtil.printArrayOfBigInts(in_: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let v_A: Arr = ByteUtils.readSizeArrayOfSizeBigInts(in_, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let v_A: Arr = ByteUtils.readSizeArrayOfSizeBigInts(in_, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < v_A.len(0xa2eb2cb, vm)? {
-            { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm); let t2: Object = Object { r: BigInt { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf + 1, vm); PrintStream.println_Object_v(t1.nn(0x493cc86)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 2, vm); let t2: Object = Object { r: BigInt { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf, 1, vm); PrintStream.println_Object_v(t1.nn(0x493cc86)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn FileUtil.printSizeArrayOfSizeBigIntegers(in_: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let v_A: Arr = ByteUtils.readSizeArrayOfSizeBigInts(in_, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let v_A: Arr = ByteUtils.readSizeArrayOfSizeBigInts(in_, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < v_A.len(0xa2eb2cb, vm)? {
-            { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm); let t2: Object = Object { r: BigInteger { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf + 1, vm); PrintStream.println_Object_v(t1.nn(0x493cc86)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 2, vm); let t2: Object = Object { r: BigInteger { r: v_A.at(i, 0xd1e7d62, vm)? }.r }.keep(sf, 1, vm); PrintStream.println_Object_v(t1.nn(0x493cc86)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn FileUtil.copyFile_Str_Str(fromName: Str, toName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    FileUtil.copyFile_File_File(({ let _ = File.on(vm, mut th)?; File.new_Str(fromName, vm, mut th)? }).keep(sf + 1, vm), ({ let _ = File.on(vm, mut th)?; File.new_Str(toName, vm, mut th)? }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    FileUtil.copyFile_File_File(({ let _ = File.on(vm, mut th)?; File.new_Str(fromName, vm, mut th)? }).keep(sf, 1, vm), ({ let _ = File.on(vm, mut th)?; File.new_Str(toName, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn FileUtil.copyFile_File_File(source: File, destination: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let _ = Files.copy__Path_Path_CopyOptions(File.toPath_v(source.nn(0xf411a8f)?, vm, mut th)?.keep(sf + 2, vm), File.toPath_v(destination.nn(0x36e7e1a)?, vm, mut th)?.keep(sf + 1, vm), Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf, vm), Files.on(vm, mut th)?, mut th)?
+    let sf = th.enter(3, 3, vm)?
+    let _ = Files.copy__Path_Path_CopyOptions(File.toPath_v(source.nn(0xf411a8f)?, vm, mut th)?.keep(sf, 2, vm), File.toPath_v(destination.nn(0x36e7e1a)?, vm, mut th)?.keep(sf, 1, vm), Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf, 0, vm), Files.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
@@ -190,8 +201,8 @@ pub fn FileUtil.copyFile_File_File(source: File, destination: File, vm: VM, mut 
 /// @param targetName
 /// @throws IOException
 pub fn FileUtil.replaceFile(sourceName: Str, targetName: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let _ = Files.move_(File.toPath_v(({ let _ = File.on(vm, mut th)?; File.new_Str(sourceName, vm, mut th)? }).keep(sf, vm), vm, mut th)?.keep(sf + 4, vm), File.toPath_v(({ let _ = File.on(vm, mut th)?; File.new_Str(targetName, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?
+    let sf = th.enter(5, 5, vm)?
+    let _ = Files.move_(File.toPath_v(({ let _ = File.on(vm, mut th)?; File.new_Str(sourceName, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.keep(sf, 4, vm), File.toPath_v(({ let _ = File.on(vm, mut th)?; File.new_Str(targetName, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), Arr.from([CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf, 2, vm), Files.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
@@ -204,8 +215,8 @@ pub fn FileUtil.replaceFile(sourceName: Str, targetName: Str, vm: VM, mut th: Th
 /// @param fromChkpt path of the checkpoints if recovering, or <code>null</code>
 /// @return <code>fromChkpt</code> if it is not null, otherwise a new empty directory
 pub fn FileUtil.makeMetaDir_Str_Str(specDir: Str, fromChkpt: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.makeMetaDir_Date_Str_Str(Date.new(vm, mut th)?.keep(sf, vm), specDir, fromChkpt, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.makeMetaDir_Date_Str_Str(Date.new(vm, mut th)?.keep(sf, 0, vm), specDir, fromChkpt, vm, mut th)?, sf, mut th)
 }
 
 /// Determine the MetaDir to use.
@@ -238,41 +249,52 @@ pub fn FileUtil.makeMetaDir_Str_Str(specDir: Str, fromChkpt: Str, vm: VM, mut th
 /// @param fromChkpt path of the checkpoints if recovering, or <code>null</code>
 /// @return <code>fromChkpt</code> if it is not null, otherwise a new empty directory
 pub fn FileUtil.makeMetaDir_Date_Str_Str(date: Date, specDir: Str, fromChkpt: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if fromChkpt.r != 0 {
-        return leave(fromChkpt, sf, mut th)
+        return fromChkpt
     }
     let metadir: Path = Path.null
+    let sf = th.enter(3, 3, vm)?
     if TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).r != 0 {
-        metadir = Paths.get_Str_Strs(TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).keep(sf + 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+        metadir = Paths.get_Str_Strs(TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm)
     } else {
         // If not given, use the directory specDir/metaRoot:
-        metadir = Path.resolve_Str(Paths.get_Str_Strs(specDir, Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm).nn(0xe02adcf)?, TLCGlobals.metaRoot, vm, mut th)?.keep(sf, vm)
+        metadir = Path.resolve_Str(Paths.get_Str_Strs(specDir, Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm).nn(0xe02adcf)?, TLCGlobals.metaRoot, vm, mut th)?.keep(sf, 0, vm)
     }
     // MAK 07/2021: Flip the default from low-res time-stamp to high-res time-stamp.
     // The old default causes problems when TLC is invoked on a small spec in
     // scripts or e.g. bash while loops.
     let sdf: SimpleDateFormat = SimpleDateFormat.null
-    let highres: Str = System.getProperty_Str_Str(cat2(Class.getName(classOf(C_FileUtil), vm, mut th)?.keep(sf + 2, vm), S_milliseconds, vm, mut th)?.keep(sf + 3, vm), S_true, System.on(vm, mut th)?, mut th)?
-    if Boolean.booleanValue(Boolean.valueOf_Str(highres.keep(sf + 2, vm), Boolean.on(vm, mut th)?, mut th)?.nn(0x2eef3ba)?, vm) {
-        sdf = SimpleDateFormat.new_Str(S_yy_MM_dd_HH_mm_ss_SSS, vm, mut th)?.keep(sf + 1, vm)
+    let highres: Str = System.getProperty_Str_Str(cat2(Class.getName(classOf(C_FileUtil), vm, mut th)?.keep(sf, 1, vm), S_milliseconds, vm, mut th)?.keep(sf, 2, vm), S_true, System.on(vm, mut th)?, mut th)?
+    if Boolean.booleanValue(Boolean.valueOf_Str(highres.keep(sf, 1, vm), Boolean.on(vm, mut th)?, mut th)?.nn(0x2eef3ba)?, vm) {
+        sdf = SimpleDateFormat.new_Str(S_yy_MM_dd_HH_mm_ss_SSS, vm, mut th)?
     } else {
         // -Dutil.FileUtil.milliseconds=false
-        sdf = SimpleDateFormat.new_Str(S_yy_MM_dd_HH_mm_ss, vm, mut th)?.keep(sf + 1, vm)
+        sdf = SimpleDateFormat.new_Str(S_yy_MM_dd_HH_mm_ss, vm, mut th)?
     }
-    metadir = ({ let t1: Path = metadir; let t2: Str = DateFormat.format(DateFormat { r: sdf.r }.nn(0xb520c6e)?, date, vm, mut th)?.keep(sf + 2, vm); Path.resolve_Str(t1.nn(0x009a1ad)?, t2, vm, mut th)? }).keep(sf, vm)
+    metadir = ({ let t1: Path = metadir; let t2: Str = DateFormat.format(DateFormat { r: sdf.r }.keep(sf, 1, vm).nn(0xb520c6e)?, date, vm, mut th)?.keep(sf, 2, vm); Path.resolve_Str(t1.nn(0x009a1ad)?, t2, vm, mut th)? }).keep(sf, 0, vm)
     try {
-        metadir = FileUtil.createExclusiveDirectoryWithApproximateName(metadir, vm, mut th)?.keep(sf, vm)
+        metadir = FileUtil.createExclusiveDirectoryWithApproximateName(metadir, vm, mut th)?.keep(sf, 0, vm)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf + 2, sf + 4)
-        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }
-            Assert_util.fail__int_Str(EC.SYSTEM_METADIR_CREATION_ERROR, Path.toString(metadir.nn(0x0ea5cd6)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-        } else { fail ee1 }
+        th.sp = sf + 3
+        vm.drop(sf + 1, sf + 3)
+        FileUtil.makeMetaDir_Date_Str_Str_x1(metadir, ee1, vm, mut th)?
+        return leave(Str.null, sf, mut th)
     } }
     return leave(Path.toString(metadir.nn(0x0ea5cd6)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of makeMetaDir_Date_Str_Str that ends with an exception.
+@cold fn FileUtil.makeMetaDir_Date_Str_Str_x1(metadir: Path, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, metadir.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }
+        Assert_util.fail__int_Str(EC.SYSTEM_METADIR_CREATION_ERROR, Path.toString(metadir.nn(0x0ea5cd6)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Create the given directory and all required parent directories.
@@ -284,11 +306,11 @@ pub fn FileUtil.makeMetaDir_Date_Str_Str(date: Date, specDir: Str, fromChkpt: St
 /// @throws IOException if the given directory could not be created due
 ///                     to some other error
 pub fn FileUtil.createExclusiveDirectory(directory: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let directory: Path = directory.keep(sf, vm)
-    directory = Path.toAbsolutePath(directory.nn(0x0fcf7f7)?, vm, mut th)?.keep(sf, vm)
-    let _ = Files.createDirectories(Path.getParent(directory.nn(0x3ee3a7f)?, vm, mut th)?.keep(sf + 2, vm), Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?
-    let _ = Files.createDirectory(directory, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 1, vm), Files.on(vm, mut th)?, mut th)?
+    let directory: Path = directory
+    let sf = th.enter(3, 3, vm)?
+    directory = Path.toAbsolutePath(directory.nn(0x0fcf7f7)?, vm, mut th)?.keep(sf, 0, vm)
+    let _ = Files.createDirectories(Path.getParent(directory.nn(0x3ee3a7f)?, vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?
+    let _ = Files.createDirectory(directory, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
@@ -301,20 +323,21 @@ pub fn FileUtil.createExclusiveDirectory(directory: Path, vm: VM, mut th: Th) ne
 /// @return the newly-created directory
 /// @throws IOException if a new directory could not be created
 pub fn FileUtil.createExclusiveDirectoryWithApproximateName(approximatePath: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let approximatePath: Path = approximatePath.keep(sf, vm)
+    let approximatePath: Path = approximatePath
+    let base1: u32 = th.sp
     try {
         FileUtil.createExclusiveDirectory(approximatePath, vm, mut th)?
-        return leave(approximatePath, sf, mut th)
+        return approximatePath
     } catch { ee1 => {
-        th.sp = sf + 6
-        vm.drop(sf + 1, sf + 6)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if FileAlreadyExistsException.is(xx2.r, vm) {
-            let e: FileAlreadyExistsException = FileAlreadyExistsException { r: xx2.r }
-            approximatePath = Path.toAbsolutePath(approximatePath.nn(0x5378f6d)?, vm, mut th)?.keep(sf, vm)
-            return leave(Files.createTempDirectory_Path_Str_FileAttributes(Path.getParent(approximatePath.nn(0xa03bbd0)?, vm, mut th)?.keep(sf + 5, vm), Path.toString(Path.getFileName(approximatePath.nn(0xabd990b)?, vm, mut th)?.keep(sf + 2, vm).nn(0x864f15e)?, vm, mut th)?.keep(sf + 4, vm), Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 3, vm), Files.on(vm, mut th)?, mut th)?, sf, mut th)
+        th.sp = base1
+        let sf = th.begin(6, vm)
+        let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if FileAlreadyExistsException.is(xx1.r, vm) {
+            let e: FileAlreadyExistsException = FileAlreadyExistsException { r: xx1.r }
+            approximatePath = Path.toAbsolutePath(approximatePath.nn(0x5378f6d)?, vm, mut th)?.keep(sf, 0, vm)
+            return leave(Files.createTempDirectory_Path_Str_FileAttributes(Path.getParent(approximatePath.nn(0xa03bbd0)?, vm, mut th)?.keep(sf, 5, vm), Path.toString(Path.getFileName(approximatePath.nn(0xabd990b)?, vm, mut th)?.keep(sf, 2, vm).nn(0x864f15e)?, vm, mut th)?.keep(sf, 4, vm), Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 3, vm), Files.on(vm, mut th)?, mut th)?, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return Path.null
 }
@@ -325,15 +348,15 @@ pub fn FileUtil.createExclusiveDirectoryWithApproximateName(approximatePath: Pat
 
 @overflow(wrap)
 pub fn FileUtil.createNamedInputStream_Str_FilenameToStream_NamedInputStream(name: Str, resolver: FilenameToStream, rootFileNis: NamedInputStream, vm: VM, mut th: Th) -> NamedInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let name: Str = name.keep(sf, vm)
+    let name: Str = name
     // Strip off one NEWLINE and anything after it, if it is there
     let n: i32 = 0
     n = Str.indexOf_int(name.nn(0x8292ecf)?, 10, vm, mut th)?
+    let sf = th.enter(4, 8, vm)?
     if n >= 0 {
         // SZ Feb 20, 2009: the message adjusted to what is actually done
-        { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 2, vm); let t2: Str = cat3(S_Warning_module_name, name, S_contained_NEWLINE_Only_the_part_before, vm, mut th)?.keep(sf + 1, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
-        name = Str.substring_int_int(name.nn(0xc6b11ea)?, 0, n, vm, mut th)?.keep(sf, vm)
+        { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 2, vm); let t2: Str = cat3(S_Warning_module_name, name, S_contained_NEWLINE_Only_the_part_before, vm, mut th)?.keep(sf, 1, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
+        name = Str.substring_int_int(name.nn(0xc6b11ea)?, 0, n, vm, mut th)?.keep(sf, 0, vm)
         // Strip off the newline
     }
     let sourceFileName: Str = Str.null
@@ -342,44 +365,48 @@ pub fn FileUtil.createNamedInputStream_Str_FilenameToStream_NamedInputStream(nam
     // or name=/frob/bar/somemod
     // Make sure the file name ends with ".tla".
     if Str.endsWith(Str.toLowerCase(name.nn(0xa3689ec)?, vm, mut th)?.nn(0xe0958ce)?, TLAConstants_Files.TLA_EXTENSION, vm)? {
-        name = ({ let t3: Str = name; let t4: i32 = Str.length(name.nn(0xe59d2e6)?, vm)? - Str.length(TLAConstants_Files.TLA_EXTENSION, vm)?; Str.substring_int_int(t3.nn(0xc6b11ea)?, 0, t4, vm, mut th)? }).keep(sf, vm)
+        name = ({ let t3: Str = name; let t4: i32 = Str.length(name.nn(0xe59d2e6)?, vm)? - Str.length(TLAConstants_Files.TLA_EXTENSION, vm)?; Str.substring_int_int(t3.nn(0xc6b11ea)?, 0, t4, vm, mut th)? }).keep(sf, 0, vm)
     }
     // now name=/frob/bar/somemod
     // filename is a path ending with .tla
     // sourceFilename=/frob/bar/somemod
-    sourceFileName = cat2(name, TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf + 1, vm)
+    sourceFileName = cat2(name, TLAConstants_Files.TLA_EXTENSION, vm, mut th)?.keep(sf, 1, vm)
     // module name is =somemod
-    sourceModuleName = ({ let t5: Str = name; let t6: i32 = Str.lastIndexOf_Str(name.nn(0x927b153)?, FileUtil.separator_(vm), vm)? + 1; Str.substring_int(t5.nn(0xd9ca3af)?, t6, vm, mut th)? }).keep(sf + 2, vm)
-    let sourceFile: File = FilenameToStream.resolve_v(resolver.nn(0x8119f2c)?, sourceFileName, true, vm, mut th)?.keep(sf + 3, vm)
-    if (sourceFile.r != 0) && File.exists_v(sourceFile.nn(0x2770e47)?, vm, mut th)? {
+    sourceModuleName = ({ let t5: Str = name; let t6: i32 = Str.lastIndexOf_Str(name.nn(0x927b153)?, FileUtil.separator_(vm), vm)? + 1; Str.substring_int(t5.nn(0xd9ca3af)?, t6, vm, mut th)? }).keep(sf, 2, vm)
+    let sourceFile: File = FilenameToStream.resolve_v(resolver.nn(0x8119f2c)?, sourceFileName, true, vm, mut th)?.keep(sf, 3, vm)
+    if (sourceFile.r != 0) && File.exists_v(sourceFile, vm, mut th)? {
         try {
             let nis: NamedInputStream = NamedInputStream.new(sourceFileName, sourceModuleName, sourceFile, vm, mut th)?
             return leave(nis, sf, mut th)
         } catch { ee1 => {
-            th.sp = sf + 8
-            vm.drop(sf + 4, sf + 8)
-            let xx2: Throwable = caught(ee1, sf + 4, vm, mut th)
-            if FileNotFoundException.is(xx2.r, vm) {
-                let e: FileNotFoundException = FileNotFoundException { r: xx2.r }
-                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 5, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_NamedI, vm, mut th)?
+            th.sp = sf + 4
+            th.more(sf, 4, 5, vm)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if FileNotFoundException.is(xx1.r, vm) {
+                let e: FileNotFoundException = FileNotFoundException { r: xx1.r }
+                th.more(sf, 5, 6, vm)
+                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 5, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_NamedI, vm, mut th)?
+                th.sp = sf + 5
             } else { fail ee1 }
+            th.sp = sf + 4
         } }
     }
     // Fall back and try loading the module from a monolithic spec (one big .tla
     // file consisting of multiple TLA+ modules and TLC configs).
     if rootFileNis.r != 0 {
-        let rootSourceFile: File = NamedInputStream.sourceFile(rootFileNis.nn(0xd1aa093)?, vm)
+        let rootSourceFile: File = NamedInputStream.sourceFile(rootFileNis, vm)
         if rootSourceFile.r != 0 {
             try {
-                let nis: NamedInputStream = MonolithSpecExtractor.module(rootSourceFile.keep(sf + 4, vm), name, vm, mut th)?
+                let nis: NamedInputStream = MonolithSpecExtractor.module(rootSourceFile, name, vm, mut th)?
                 return leave(nis, sf, mut th)
-            } catch { ee3 => {
-                th.sp = sf + 8
-                vm.drop(sf + 4, sf + 8)
-                let xx4: Throwable = caught(ee3, sf + 4, vm, mut th)
-                if IOException.is(xx4.r, vm) {
-                    let e: IOException = IOException { r: xx4.r }
-                } else { fail ee3 }
+            } catch { ee2 => {
+                th.sp = sf + 4
+                th.more(sf, 4, 5, vm)
+                let xx2: Throwable = caught(ee2, sf + 4, vm, mut th)
+                if IOException.is(xx2.r, vm) {
+                    let e: IOException = IOException { r: xx2.r }
+                } else { fail ee2 }
+                th.sp = sf + 4
             } }
         }
     } else if sourceFile.r != 0 {
@@ -388,50 +415,56 @@ pub fn FileUtil.createNamedInputStream_Str_FilenameToStream_NamedInputStream(nam
         // Before it just returned null, no matter, if the file doesn't exist
         // or the file cannot be read and now some printouts into ToolIO.err is being done.
         // Also, information about the actual path it is looking into is being added to the message.
-        { let t7: PrintStream = ToolIO.err_(ToolIO.on(vm, mut th)?).keep(sf + 7, vm); let t8: Str = cat4(S_File_does_not_exist, File.getAbsolutePath_v(sourceFile.nn(0x6b50f47)?, vm, mut th)?.keep(sf + 5, vm), S_while_looking_in_these_directories, FilenameToStream.getFullPath_v(resolver.nn(0x996a767)?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 6, vm); PrintStream.println_Str_v(t7.nn(0xb8f2d18)?, t8, vm, mut th)? }
+        th.more(sf, 4, 8, vm)
+        { let t7: PrintStream = ToolIO.err_(ToolIO.on(vm, mut th)?).keep(sf, 7, vm); let t8: Str = cat4(S_File_does_not_exist, File.getAbsolutePath_v(sourceFile, vm, mut th)?.keep(sf, 5, vm), S_while_looking_in_these_directories, FilenameToStream.getFullPath_v(resolver.nn(0x996a767)?, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 6, vm); PrintStream.println_Str_v(t7.nn(0xb8f2d18)?, t8, vm, mut th)? }
+        th.sp = sf + 4
     } else {
-        { let t9: PrintStream = ToolIO.err_(ToolIO.on(vm, mut th)?).keep(sf + 6, vm); let t10: Str = cat4(S_Cannot_locate, sourceFileName, S_in_path, FilenameToStream.getFullPath_v(resolver.nn(0x996a767)?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm); PrintStream.println_Str_v(t9.nn(0xb8f2d18)?, t10, vm, mut th)? }
+        th.more(sf, 4, 7, vm)
+        { let t9: PrintStream = ToolIO.err_(ToolIO.on(vm, mut th)?).keep(sf, 6, vm); let t10: Str = cat4(S_Cannot_locate, sourceFileName, S_in_path, FilenameToStream.getFullPath_v(resolver.nn(0x996a767)?, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 5, vm); PrintStream.println_Str_v(t9.nn(0xb8f2d18)?, t10, vm, mut th)? }
+        th.sp = sf + 4
     }
     // TL - end of addition
     return leave(NamedInputStream.null, sf, mut th)
 }
 
 pub fn FileUtil.newFIS(file: File, vm: VM, mut th: Th) -> FileInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if (file.r != 0) && File.exists_v(file.nn(0x73b5afe)?, vm, mut th)? {
+    if (file.r != 0) && File.exists_v(file, vm, mut th)? {
+        let base1: u32 = th.sp
         try {
             let fis: FileInputStream = FileInputStream.new_File(file, vm, mut th)?
-            return leave(fis, sf, mut th)
+            return fis
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if FileNotFoundException.is(xx2.r, vm) {
-                let e: FileNotFoundException = FileNotFoundException { r: xx2.r }
-                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 1, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_FileIn, vm, mut th)?
+            th.sp = base1
+            let sf = th.begin(2, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if FileNotFoundException.is(xx1.r, vm) {
+                let e: FileNotFoundException = FileNotFoundException { r: xx1.r }
+                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 1, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_FileIn, vm, mut th)?
             } else { fail ee1 }
+            th.sp = sf
         } }
     }
-    return leave(FileInputStream.null, sf, mut th)
+    return FileInputStream.null
 }
 
 pub fn FileUtil.newFOS(file: File, vm: VM, mut th: Th) -> FileOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if (file.r != 0) && File.exists_v(file.nn(0x73b5afe)?, vm, mut th)? {
+    if (file.r != 0) && File.exists_v(file, vm, mut th)? {
+        let base1: u32 = th.sp
         try {
             let fos: FileOutputStream = FileOutputStream.new_File(file, vm, mut th)?
-            return leave(fos, sf, mut th)
+            return fos
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if FileNotFoundException.is(xx2.r, vm) {
-                let e: FileNotFoundException = FileNotFoundException { r: xx2.r }
-                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 1, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_FileOu, vm, mut th)?
+            th.sp = base1
+            let sf = th.begin(2, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if FileNotFoundException.is(xx1.r, vm) {
+                let e: FileNotFoundException = FileNotFoundException { r: xx1.r }
+                PrintStream.println_Str_v(ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 1, vm).nn(0xfafc669)?, S_Internal_error_Unable_to_create_FileOu, vm, mut th)?
             } else { fail ee1 }
+            th.sp = sf
         } }
     }
-    return leave(FileOutputStream.null, sf, mut th)
+    return FileOutputStream.null
 }
 
 /// retrieves a new buffered file output stream
@@ -439,28 +472,39 @@ pub fn FileUtil.newFOS(file: File, vm: VM, mut th: Th) -> FileOutputStream needs
 /// @return
 /// @throws FileNotFoundException
 pub fn FileUtil.newBFOS(name: Str, vm: VM, mut th: Th) -> OutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(OutputStream { r: FileOutputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(name, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(OutputStream { r: FileOutputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(name, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if FileNotFoundException.is(xx2.r, vm) {
-            let e: FileNotFoundException = FileNotFoundException { r: xx2.r }.keep(sf + 1, vm)
-            { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf + 3, vm); let t2: Str = cat2(S_Error_Unable_to_write_to_file, name, vm, mut th)?.keep(sf + 2, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
-            fail thrown(e.nn(0xaea58cd)?.r)
-        } else { fail ee1 }
+        th.sp = base1
+        FileUtil.newBFOS_x1(name, ee1, vm, mut th)?
+        return OutputStream.null
     } }
     return OutputStream.null
 }
 
+// A part of newBFOS that ends with an exception.
+@cold fn FileUtil.newBFOS_x1(name: Str, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, name.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if FileNotFoundException.is(xx1.r, vm) {
+        let e: FileNotFoundException = FileNotFoundException { r: xx1.r }.keep(sf, 3, vm)
+        { let t1: PrintStream = ToolIO.out_(ToolIO.on(vm, mut th)?).keep(sf, 5, vm); let t2: Str = cat2(S_Error_Unable_to_write_to_file, name, vm, mut th)?.keep(sf, 4, vm); PrintStream.println_Str_v(t1.nn(0xfafc669)?, t2, vm, mut th)? }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee1 }
+}
+
 pub fn FileUtil.newBdFIS_boolean_File(useGZIP: bool, file: File, vm: VM, mut th: Th) -> BufferedDataInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if useGZIP {
-        return leave(BufferedDataInputStream.new_InputStream(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }).r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(2, 2, vm)?
+        return leave(BufferedDataInputStream.new_InputStream(InputStream { r: ({ let _ = GZIPInputStream.on(vm, mut th)?; GZIPInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
     } else {
-        return leave(BufferedDataInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(BufferedDataInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     }
 }
 
@@ -469,8 +513,8 @@ pub fn FileUtil.newBdFIS_boolean_File(useGZIP: bool, file: File, vm: VM, mut th:
 /// @return
 /// @throws IOException
 pub fn FileUtil.newBdFIS_boolean_Str(useGZIP: bool, filename: Str, vm: VM, mut th: Th) -> BufferedDataInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.newBdFIS_boolean_File(useGZIP, ({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.newBdFIS_boolean_File(useGZIP, ({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param b
@@ -479,11 +523,12 @@ pub fn FileUtil.newBdFIS_boolean_Str(useGZIP: bool, filename: Str, vm: VM, mut t
 /// @throws IOException
 /// @throws FileNotFoundException
 pub fn FileUtil.newBdFOS_boolean_File(useGZIP: bool, file: File, vm: VM, mut th: Th) -> BufferedDataOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if useGZIP {
-        return leave(BufferedDataOutputStream.new_OutputStream(OutputStream { r: ({ let _ = GZIPOutputStream.on(vm, mut th)?; GZIPOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)? }).r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(2, 2, vm)?
+        return leave(BufferedDataOutputStream.new_OutputStream(OutputStream { r: ({ let _ = GZIPOutputStream.on(vm, mut th)?; GZIPOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? }).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
     } else {
-        return leave(BufferedDataOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(BufferedDataOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     }
 }
 
@@ -492,13 +537,13 @@ pub fn FileUtil.newBdFOS_boolean_File(useGZIP: bool, file: File, vm: VM, mut th:
 /// @return
 /// @throws IOException
 pub fn FileUtil.newBdFOS_boolean_Str(useGZIP: bool, filename: Str, vm: VM, mut th: Th) -> BufferedDataOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.newBdFOS_boolean_File(useGZIP, ({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.newBdFOS_boolean_File(useGZIP, ({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn FileUtil.newOBFIS_File(file: File, vm: VM, mut th: Th) -> ObjectInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(ObjectInputStream.new(InputStream { r: BufferedInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(ObjectInputStream.new(InputStream { r: BufferedInputStream.new_InputStream(InputStream { r: FileInputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param chkptfile
@@ -506,8 +551,8 @@ pub fn FileUtil.newOBFIS_File(file: File, vm: VM, mut th: Th) -> ObjectInputStre
 /// @throws IOException
 /// @throws FileNotFoundException
 pub fn FileUtil.newOBFIS_Str(filename: Str, vm: VM, mut th: Th) -> ObjectInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.newOBFIS_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.newOBFIS_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param poolFile
@@ -515,8 +560,8 @@ pub fn FileUtil.newOBFIS_Str(filename: Str, vm: VM, mut th: Th) -> ObjectInputSt
 /// @throws IOException
 /// @throws FileNotFoundException
 pub fn FileUtil.newOBFOS_File(file: File, vm: VM, mut th: Th) -> ObjectOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(ObjectOutputStream.new(OutputStream { r: BufferedOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(ObjectOutputStream.new(OutputStream { r: BufferedOutputStream.new_OutputStream(OutputStream { r: FileOutputStream.new_File(file, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param tmpfile
@@ -524,8 +569,8 @@ pub fn FileUtil.newOBFOS_File(file: File, vm: VM, mut th: Th) -> ObjectOutputStr
 /// @throws IOException
 /// @throws FileNotFoundException
 pub fn FileUtil.newOBFOS_Str(filename: Str, vm: VM, mut th: Th) -> ObjectOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FileUtil.newOBFOS_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FileUtil.newOBFOS_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param b
@@ -533,16 +578,16 @@ pub fn FileUtil.newOBFOS_Str(filename: Str, vm: VM, mut th: Th) -> ObjectOutputS
 /// @return
 /// @throws FileNotFoundException
 pub fn FileUtil.newDFIS(filename: Str, vm: VM, mut th: Th) -> DataInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(DataInputStream.new(InputStream { r: FileInputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(DataInputStream.new(InputStream { r: FileInputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 /// @param chkptName
 /// @return
 /// @throws FileNotFoundException
 pub fn FileUtil.newDFOS(filename: Str, vm: VM, mut th: Th) -> DataOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(DataOutputStream.new(OutputStream { r: FileOutputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(DataOutputStream.new(OutputStream { r: FileOutputStream.new_File(({ let _ = File.on(vm, mut th)?; File.new_Str(filename, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Find a safe place to write a temporary file with the given name.  To prevent
@@ -557,18 +602,22 @@ pub fn FileUtil.newDFOS(filename: Str, vm: VM, mut th: Th) -> DataOutputStream n
 /// @param fileName the name of the file to create
 /// @return a {@link File} pointing to a location for the new file
 pub fn FileUtil.createTempFile(fileName: Str, vm: VM, mut th: Th) -> File needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     let parentDirectory: File = File.null
     let file: File = File.null
     // Create the temp file in Java's temp dir unless TLC's metaDir has been set. The
     // latter won't be the case when SANY is invoked directly or during the early
     // startup phase of TLC.
+    let sf = th.enter(2, 7, vm)?
     if TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).r != 0 {
-        parentDirectory = Path.toFile(Files.createTempDirectory_Path_Str_FileAttributes(Paths.get_Str_Strs(TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).keep(sf + 3, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Str.null, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 4, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 6, vm).nn(0xf043d13)?, vm, mut th)?.keep(sf, vm)
+        th.more(sf, 2, 7, vm)
+        parentDirectory = Path.toFile(Files.createTempDirectory_Path_Str_FileAttributes(Paths.get_Str_Strs(TLCGlobals.metaDir_(TLCGlobals.on(vm, mut th)?).keep(sf, 3, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 5, vm), Str.null, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 4, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 6, vm).nn(0xf043d13)?, vm, mut th)?.keep(sf, 0, vm)
+        th.sp = sf + 2
     } else {
-        parentDirectory = Path.toFile(Files.createTempDirectory_Str_FileAttributes(Str.null, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).nn(0xf5913a1)?, vm, mut th)?.keep(sf, vm)
+        th.more(sf, 2, 4, vm)
+        parentDirectory = Path.toFile(Files.createTempDirectory_Str_FileAttributes(Str.null, Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 2, vm), Files.on(vm, mut th)?, mut th)?.keep(sf, 3, vm).nn(0xf5913a1)?, vm, mut th)?.keep(sf, 0, vm)
+        th.sp = sf + 2
     }
-    file = ({ let _ = File.on(vm, mut th)?; File.new_File_Str(parentDirectory, fileName, vm, mut th)? }).keep(sf + 1, vm)
+    file = ({ let _ = File.on(vm, mut th)?; File.new_File_Str(parentDirectory, fileName, vm, mut th)? }).keep(sf, 1, vm)
     // Let's get rid of the file when TLC terminates.
     // Reminder: files will be deleted in the REVERSE of the order they are
     // registered using deleteOnExit().
@@ -583,13 +632,14 @@ pub fn FileUtil.createTempFile(fileName: Str, vm: VM, mut th: Th) -> File needs 
 /// @return the count of bytes copied
 @overflow(wrap)
 pub fn FileUtil.copyStream(is_: InputStream, os: OutputStream, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let buffer: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let buffer: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, 0, vm)
     let byteCount: i64 = 0i64
     let n: i32 = 0
-    let bis: BufferedInputStream = (if BufferedInputStream.is(is_.r, vm) { BufferedInputStream.cast(is_.r, vm)? } else { BufferedInputStream.new_InputStream(is_, vm, mut th)? }).keep(sf + 1, vm)
-    let bos: BufferedOutputStream = (if BufferedOutputStream.is(os.r, vm) { BufferedOutputStream.cast(os.r, vm)? } else { BufferedOutputStream.new_OutputStream(os, vm, mut th)? }).keep(sf + 2, vm)
+    let bis: BufferedInputStream = (if BufferedInputStream.is(is_.r, vm) { BufferedInputStream { r: is_.r } } else { BufferedInputStream.new_InputStream(is_, vm, mut th)? }).keep(sf, 1, vm)
+    let bos: BufferedOutputStream = (if BufferedOutputStream.is(os.r, vm) { BufferedOutputStream { r: os.r } } else { BufferedOutputStream.new_OutputStream(os, vm, mut th)? }).keep(sf, 2, vm)
     while (({ n = FilterInputStream.read_bytes_v(FilterInputStream { r: bis.r }.nn(0x02b81dd)?, buffer, vm, mut th)?; n }) != (-1)) {
+        th.poll(vm)
         BufferedOutputStream.write_bytes_int_int_v(bos.nn(0x87baaa6)?, buffer, 0, n, vm, mut th)?
         byteCount = byteCount + n.to_i64()
     }

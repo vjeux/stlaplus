@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct PumpReader { pub r: u32 }
 pub const PumpReader.null: PumpReader = PumpReader { r: 0 }
 @inline(always) pub fn PumpReader.nn(this: PumpReader, site: u64) -> PumpReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PumpReader.keep(this: PumpReader, at: u32, vm: VM) -> PumpReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PumpReader.keep(this: PumpReader, sf: u32, k: u64, vm: VM) -> PumpReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PumpReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PumpReader || (k >= CLASS_COUNT && vm.isUser(k, C_PumpReader)) }
 @inline(always) pub fn PumpReader.cast(o: u32, vm: VM) -> PumpReader fails { Ex } { if o != 0 && !PumpReader.is(o, vm) { fail badCast(o, C_PumpReader, vm) }; PumpReader { r: o } }
 pub const PumpReader.EOF: i32 = -1
@@ -32,27 +32,27 @@ pub const PumpReader.DEFAULT_BUFFER_SIZE: i32 = 4096
     return ()
 }
 pub fn PumpReader.new(vm: VM, mut th: Th) -> PumpReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PumpReader { r: alloc(C_PumpReader, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PumpReader { r: alloc(C_PumpReader, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn PumpReader.init_int(this: PumpReader, bufferSize: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     Reader.init(Reader { r: this.r }, vm)
-    let buf_: CharArr = CharArr.new(Math.max_int_int(bufferSize, 2), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let buf_: CharArr = CharArr.new(Math.max_int_int(bufferSize, 2), vm, mut th)?.keep(sf, 0, vm)
     this.readBuffer_set(CharBuffer.wrap_chars(buf_, vm, mut th)?, vm)
     this.writeBuffer_set(CharBuffer.wrap_chars(buf_, vm, mut th)?, vm)
     this.writer_set(PumpReader_Writer.new(this, vm, mut th)?, vm)
     // There are no bytes available to read after initialization
-    let _ = CharBuffer.limit_int(this.readBuffer_(vm).keep(sf + 1, vm).nn(0x47d4ec6)?, 0, vm, mut th)?
+    let _ = CharBuffer.limit_int(this.readBuffer_(vm).nn(0x47d4ec6)?, 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn PumpReader.new_int(a0: i32, vm: VM, mut th: Th) -> PumpReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PumpReader { r: alloc(C_PumpReader, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PumpReader { r: alloc(C_PumpReader, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -73,31 +73,47 @@ pub fn PumpReader.new_int(a0: i32, vm: VM, mut th: Th) -> PumpReader needs { Os 
 ///              available and the reader is closed
 /// @throws InterruptedIOException If {@link #wait()} is interrupted
 pub fn PumpReader.waitForMoreInput(this: PumpReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (!Buffer_java.hasRemaining(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0x8fa08d6)?, vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_No_space_in_write_buffer.r }, vm, mut th)? }).r)
+        PumpReader.waitForMoreInput_x1(vm, mut th)?
+        return false
     }
     let oldRemaining: i32 = Buffer_java.remaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x706763e)?, vm)
     loop {
         if this.closed_(vm) {
-            return leave(false, sf, mut th)
+            return false
         }
         // Wake up waiting writers
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        let base1: u32 = th.sp
         try {
             Object.wait(Object { r: this.r }, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if InterruptedException.is(xx2.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx2.r }
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = base1
+            PumpReader.waitForMoreInput_x2(ee1, vm, mut th)?
+            return false
         } }
         if !(Buffer_java.remaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x706763e)?, vm) <= oldRemaining) { break }
     }
-    return leave(true, sf, mut th)
+    return true
+}
+
+// A part of waitForMoreInput that ends with an exception.
+@cold fn PumpReader.waitForMoreInput_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_No_space_in_write_buffer.r }, vm, mut th)? }).r)
+}
+
+// A part of waitForMoreInput that ends with an exception.
+@cold fn PumpReader.waitForMoreInput_x2(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// Waits until {@code buffer.hasRemaining() == true}, or it is false and
@@ -106,26 +122,34 @@ pub fn PumpReader.waitForMoreInput(this: PumpReader, vm: VM, mut th: Th) -> bool
 /// @return true if {@code buffer.hasRemaining() == true}; false otherwise
 ///         when reader is closed
 pub fn PumpReader.wait(this: PumpReader, buffer: CharBuffer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while (!Buffer_java.hasRemaining(Buffer_java { r: buffer.r }.nn(0xf9436e4)?, vm)) {
         if this.closed_(vm) {
-            return leave(false, sf, mut th)
+            return false
         }
         // Wake up waiting readers/writers
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        let base1: u32 = th.sp
         try {
             Object.wait(Object { r: this.r }, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if InterruptedException.is(xx2.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx2.r }
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = base1
+            PumpReader.wait_x1(ee1, vm, mut th)?
+            return false
         } }
     }
-    return leave(true, sf, mut th)
+    return true
+}
+
+// A part of wait that ends with an exception.
+@cold fn PumpReader.wait_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// Blocks until input is available or the reader is closed.
@@ -141,16 +165,23 @@ pub fn PumpReader.wait(this: PumpReader, buffer: CharBuffer, vm: VM, mut th: Th)
 ///
 /// @throws InterruptedIOException If {@link #wait()} is interrupted
 /// @throws ClosedException If the reader was closed
-@inline(always) pub fn PumpReader.waitForBufferSpace(this: PumpReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn PumpReader.waitForBufferSpace(this: PumpReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     // Check `closed` to throw even if writer buffer has space available
     if !PumpReader.wait(this, this.writeBuffer_(vm), vm, mut th)? || this.closed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClosedException.new(vm, mut th)? }).r)
+        PumpReader.waitForBufferSpace_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of waitForBufferSpace that ends with an exception.
+@cold fn PumpReader.waitForBufferSpace_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClosedException.new(vm, mut th)? }).r)
+}
+
 pub fn PumpReader.rewind(buffer: CharBuffer, other: CharBuffer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Extend limit of other buffer if there is additional input/output available
     if (Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x3bfb01e)?, vm) > Buffer_java.position(Buffer_java { r: other.r }.nn(0xaa4394c)?, vm)) {
         let _ = { let t1: CharBuffer = other; let t2: i32 = Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x3bfb01e)?, vm); CharBuffer.limit_int(t1.nn(0x981dd2f)?, t2, vm, mut th)? }
@@ -159,9 +190,9 @@ pub fn PumpReader.rewind(buffer: CharBuffer, other: CharBuffer, vm: VM, mut th: 
     if (Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x3bfb01e)?, vm) == Buffer_java.capacity(Buffer_java { r: buffer.r }.nn(0xdec5fea)?, vm)) {
         let _ = CharBuffer.rewind(buffer.nn(0xf8bfb71)?, vm)
         let _ = { let t3: CharBuffer = buffer; let t4: i32 = Buffer_java.position(Buffer_java { r: other.r }.nn(0xaa4394c)?, vm); CharBuffer.limit_int(t3.nn(0x09688a1)?, t4, vm, mut th)? }
-        return leave(true, sf, mut th)
+        return true
     } else {
-        return leave(false, sf, mut th)
+        return false
     }
 }
 
@@ -184,19 +215,19 @@ pub fn PumpReader.rewind(buffer: CharBuffer, other: CharBuffer, vm: VM, mut th: 
 }
 
 pub fn PumpReader.ready(this: PumpReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: bool = Buffer_java.hasRemaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x7d7864e)?, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -206,10 +237,10 @@ pub fn PumpReader.ready(this: PumpReader, vm: VM, mut th: Th) -> bool needs { Os
 
 @overflow(wrap)
 pub fn PumpReader.available(this: PumpReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let count: i32 = Buffer_java.remaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x706763e)?, vm)
         if (Buffer_java.position(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0xbc7e00c)?, vm) < Buffer_java.position(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x55a091f)?, vm)) {
@@ -218,11 +249,11 @@ pub fn PumpReader.available(this: PumpReader, vm: VM, mut th: Th) -> i32 needs {
         let rr3: i32 = count
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -231,26 +262,26 @@ pub fn PumpReader.available(this: PumpReader, vm: VM, mut th: Th) -> i32 needs {
 }
 
 pub fn PumpReader.read(this: PumpReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if !PumpReader.waitForInput(this, vm, mut th)? {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(PumpReader.EOF, sf, mut th)
+            return PumpReader.EOF
         }
         let b: i32 = CharBuffer.get(this.readBuffer_(vm).nn(0x15c2cb4)?, vm, mut th)?.to_i32()
         let _ = PumpReader.rewindReadBuffer(this, vm, mut th)?
         let rr3: i32 = b
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -259,29 +290,28 @@ pub fn PumpReader.read(this: PumpReader, vm: VM, mut th: Th) -> i32 needs { Os }
 }
 
 pub fn PumpReader.copyFromBuffer(this: PumpReader, cbuf: CharArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let len: i32 = len
     len = Math.min_int_int(len, Buffer_java.remaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x706763e)?, vm))
     let _ = CharBuffer.get_chars_int_int(this.readBuffer_(vm).nn(0x836311d)?, cbuf, off, len, vm, mut th)?
-    return leave(len, sf, mut th)
+    return len
 }
 
 @overflow(wrap)
 pub fn PumpReader.read_chars_int_int(this: PumpReader, cbuf: CharArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if len == 0 {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         }
         if !PumpReader.waitForInput(this, vm, mut th)? {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(PumpReader.EOF, sf, mut th)
+            return PumpReader.EOF
         }
         let count: i32 = PumpReader.copyFromBuffer(this, cbuf, off, len, vm, mut th)?
         if PumpReader.rewindReadBuffer(this, vm, mut th)? && (count < len) {
@@ -291,11 +321,11 @@ pub fn PumpReader.read_chars_int_int(this: PumpReader, cbuf: CharArr, off: i32, 
         let rr3: i32 = count
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -305,20 +335,20 @@ pub fn PumpReader.read_chars_int_int(this: PumpReader, cbuf: CharArr, off: i32, 
 
 @overflow(wrap)
 pub fn PumpReader.read_CharBuffer(this: PumpReader, target: CharBuffer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if (!Buffer_java.hasRemaining(Buffer_java { r: target.r }.nn(0xec07516)?, vm)) {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         }
         if !PumpReader.waitForInput(this, vm, mut th)? {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(PumpReader.EOF, sf, mut th)
+            return PumpReader.EOF
         }
         let count: i32 = CharBuffer.read(this.readBuffer_(vm).nn(0x2e44fbd)?, target, vm, mut th)?
         if (PumpReader.rewindReadBuffer(this, vm, mut th)? && Buffer_java.hasRemaining(Buffer_java { r: target.r }.nn(0xec07516)?, vm)) {
@@ -328,11 +358,11 @@ pub fn PumpReader.read_CharBuffer(this: PumpReader, target: CharBuffer, vm: VM, 
         let rr3: i32 = count
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -342,9 +372,8 @@ pub fn PumpReader.read_CharBuffer(this: PumpReader, target: CharBuffer, vm: VM, 
 
 @overflow(wrap)
 pub fn PumpReader.encodeBytes(this: PumpReader, encoder: CharsetEncoder, output: ByteBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let oldPos: i32 = Buffer_java.position(Buffer_java { r: output.r }.nn(0x36c7fd4)?, vm)
-    let result: CoderResult = CharsetEncoder.encode_CharBuffer_ByteBuffer_boolean(encoder.nn(0x6d87fe6)?, this.readBuffer_(vm), output, false, vm, mut th)?.keep(sf, vm)
+    let result: CoderResult = CharsetEncoder.encode_CharBuffer_ByteBuffer_boolean(encoder.nn(0x6d87fe6)?, this.readBuffer_(vm), output, false, vm, mut th)?
     let encodedCount: i32 = Buffer_java.position(Buffer_java { r: output.r }.nn(0x36c7fd4)?, vm) - oldPos
     if CoderResult.isUnderflow(result.nn(0x974383d)?, vm) {
         let hasMoreInput: bool = PumpReader.rewindReadBuffer(this, vm, mut th)?
@@ -353,37 +382,54 @@ pub fn PumpReader.encodeBytes(this: PumpReader, encoder: CharsetEncoder, output:
         if (encodedCount == 0) && !hasMoreInput {
             reachedEndOfInput = !PumpReader.waitForMoreInput(this, vm, mut th)?
         }
-        result = CharsetEncoder.encode_CharBuffer_ByteBuffer_boolean(encoder.nn(0x6d87fe6)?, this.readBuffer_(vm), output, reachedEndOfInput, vm, mut th)?.keep(sf, vm)
+        result = CharsetEncoder.encode_CharBuffer_ByteBuffer_boolean(encoder.nn(0x6d87fe6)?, this.readBuffer_(vm), output, reachedEndOfInput, vm, mut th)?
         if CoderResult.isError(result.nn(0x9a96d6b)?, vm) {
             CoderResult.throwException(result.nn(0xb36bd00)?, vm, mut th)?
         }
         if (!reachedEndOfInput && ((Buffer_java.position(Buffer_java { r: output.r }.nn(0x36c7fd4)?, vm) - oldPos) == 0)) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Failed_to_encode_any_chars.r }, vm, mut th)? }).r)
+            PumpReader.encodeBytes_x1(vm, mut th)?
+            return ()
         }
         let _ = PumpReader.rewindReadBuffer(this, vm, mut th)?
     } else if CoderResult.isOverflow(result.nn(0xefa8fc6)?, vm) {
         if encodedCount == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Output_buffer_has_not_enough_space.r }, vm, mut th)? }).r)
+            PumpReader.encodeBytes_x2(vm, mut th)?
+            return ()
         }
     } else {
         CoderResult.throwException(result.nn(0xb36bd00)?, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of encodeBytes that ends with an exception.
+@cold fn PumpReader.encodeBytes_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Failed_to_encode_any_chars.r }, vm, mut th)? }).r)
+}
+
+// A part of encodeBytes that ends with an exception.
+@cold fn PumpReader.encodeBytes_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: S_Output_buffer_has_not_enough_space.r }, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn PumpReader.readBytes_CharsetEncoder_bytes_int_int(this: PumpReader, encoder: CharsetEncoder, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if !PumpReader.waitForInput(this, vm, mut th)? {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         }
-        let output: ByteBuffer = ByteBuffer.wrap_bytes_int_int(b, off, len, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let output: ByteBuffer = ByteBuffer.wrap_bytes_int_int(b, off, len, vm, mut th)?.keep(sf, 0, vm)
         PumpReader.encodeBytes(this, encoder, output, vm, mut th)?
         let rr3: i32 = Buffer_java.position(Buffer_java { r: output.r }.nn(0x36c7fd4)?, vm) - off
         ff2 = true
@@ -391,8 +437,8 @@ pub fn PumpReader.readBytes_CharsetEncoder_bytes_int_int(this: PumpReader, encod
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -401,57 +447,58 @@ pub fn PumpReader.readBytes_CharsetEncoder_bytes_int_int(this: PumpReader, encod
 }
 
 pub fn PumpReader.readBytes_CharsetEncoder_ByteBuffer(this: PumpReader, encoder: CharsetEncoder, output: ByteBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if !PumpReader.waitForInput(this, vm, mut th)? {
             ff2 = true
             mm1.exit(vm, mut th)
-            th.sp = sf; return ()
+            return ()
         }
         PumpReader.encodeBytes(this, encoder, output, vm, mut th)?
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn PumpReader.write_char(this: PumpReader, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         PumpReader.waitForBufferSpace(this, vm, mut th)?
         let _ = CharBuffer.put_char(this.writeBuffer_(vm).nn(0xde494d8)?, c, vm, mut th)?
         PumpReader.rewindWriteBuffer(this, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn PumpReader.write_chars_int_int(this: PumpReader, cbuf: CharArr, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let len: i32 = len
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         while len > 0 {
+            th.poll(vm)
             PumpReader.waitForBufferSpace(this, vm, mut th)?
             // Copy as much characters as we can
             let count: i32 = Math.min_int_int(len, Buffer_java.remaining(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0xfa916d7)?, vm))
@@ -462,26 +509,27 @@ pub fn PumpReader.write_chars_int_int(this: PumpReader, cbuf: CharArr, off: i32,
             PumpReader.rewindWriteBuffer(this, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn PumpReader.write_Str_int_int(this: PumpReader, str: Str, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let off: i32 = off
     let len: i32 = len
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let buf_: CharArr = CharBuffer.array(this.writeBuffer_(vm).nn(0xd05f9e2)?, vm, mut th)?.keep(sf, vm)
+        let buf_: CharArr = CharBuffer.array(this.writeBuffer_(vm).nn(0xd05f9e2)?, vm, mut th)?
         while len > 0 {
+            th.poll(vm)
             PumpReader.waitForBufferSpace(this, vm, mut th)?
             // Copy as much characters as we can
             let count: i32 = Math.min_int_int(len, Buffer_java.remaining(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0xfa916d7)?, vm))
@@ -494,20 +542,20 @@ pub fn PumpReader.write_Str_int_int(this: PumpReader, str: Str, off: i32, len: i
             PumpReader.rewindWriteBuffer(this, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        vm.st(sf + 1, ee3.ref())
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn PumpReader.flush(this: PumpReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // Avoid waking up readers when there is nothing to read
         if (Buffer_java.hasRemaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x7d7864e)?, vm)) {
@@ -515,39 +563,39 @@ pub fn PumpReader.flush(this: PumpReader, vm: VM, mut th: Th) needs { Os } fails
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn PumpReader.close(this: PumpReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.closed_set(true, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // class org.jline.utils.PumpReader$Writer extends java.io.Writer
 @derive(Copy, Eq) pub struct PumpReader_Writer { pub r: u32 }
 pub const PumpReader_Writer.null: PumpReader_Writer = PumpReader_Writer { r: 0 }
 @inline(always) pub fn PumpReader_Writer.nn(this: PumpReader_Writer, site: u64) -> PumpReader_Writer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PumpReader_Writer.keep(this: PumpReader_Writer, at: u32, vm: VM) -> PumpReader_Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PumpReader_Writer.keep(this: PumpReader_Writer, sf: u32, k: u64, vm: VM) -> PumpReader_Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PumpReader_Writer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_PumpReader_Writer }
 @inline(always) pub fn PumpReader_Writer.cast(o: u32, vm: VM) -> PumpReader_Writer fails { Ex } { if o != 0 && !PumpReader_Writer.is(o, vm) { fail badCast(o, C_PumpReader_Writer, vm) }; PumpReader_Writer { r: o } }
 @inline(always) pub fn PumpReader_Writer.reader_(this: PumpReader_Writer, vm: VM) -> PumpReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; PumpReader { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -594,7 +642,7 @@ pub fn PumpReader_Writer.new(a0: PumpReader, vm: VM, mut th: Th) -> PumpReader_W
 @derive(Copy, Eq) pub struct PumpReader_InputStream { pub r: u32 }
 pub const PumpReader_InputStream.null: PumpReader_InputStream = PumpReader_InputStream { r: 0 }
 @inline(always) pub fn PumpReader_InputStream.nn(this: PumpReader_InputStream, site: u64) -> PumpReader_InputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PumpReader_InputStream.keep(this: PumpReader_InputStream, at: u32, vm: VM) -> PumpReader_InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PumpReader_InputStream.keep(this: PumpReader_InputStream, sf: u32, k: u64, vm: VM) -> PumpReader_InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PumpReader_InputStream.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_PumpReader_InputStream }
 @inline(always) pub fn PumpReader_InputStream.cast(o: u32, vm: VM) -> PumpReader_InputStream fails { Ex } { if o != 0 && !PumpReader_InputStream.is(o, vm) { fail badCast(o, C_PumpReader_InputStream, vm) }; PumpReader_InputStream { r: o } }
 @inline(always) pub fn PumpReader_InputStream.reader_(this: PumpReader_InputStream, vm: VM) -> PumpReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; PumpReader { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -610,18 +658,18 @@ pub const PumpReader_InputStream.null: PumpReader_InputStream = PumpReader_Input
 // Use this buffer to ensure we always have enough space to encode a character.
 @overflow(wrap)
 pub fn PumpReader_InputStream.init(this: PumpReader_InputStream, reader: PumpReader, charset: Charset, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     InputStream.init(InputStream { r: this.r })
     this.reader_set(reader, vm)
-    this.encoder_set({ let t3: CharsetEncoder = ({ let t1: CharsetEncoder = Charset.newEncoder(charset.nn(0xb84aff3)?, vm, mut th)?.keep(sf, vm); let t2: CodingErrorAction = CodingErrorAction.REPLACE_(CodingErrorAction.on(vm, mut th)?); CharsetEncoder.onUnmappableCharacter(t1.nn(0xedd4837)?, t2, vm, mut th)? }).keep(sf + 1, vm); let t4: CodingErrorAction = CodingErrorAction.REPLACE_(CodingErrorAction.on(vm, mut th)?); CharsetEncoder.onMalformedInput(t3.nn(0x801d46d)?, t4, vm, mut th)? }, vm)
+    let sf = th.enter(2, 2, vm)?
+    this.encoder_set({ let t3: CharsetEncoder = ({ let t1: CharsetEncoder = Charset.newEncoder(charset.nn(0xb84aff3)?, vm, mut th)?.keep(sf, 0, vm); let t2: CodingErrorAction = CodingErrorAction.REPLACE_(CodingErrorAction.on(vm, mut th)?); CharsetEncoder.onUnmappableCharacter(t1.nn(0xedd4837)?, t2, vm, mut th)? }).keep(sf, 1, vm); let t4: CodingErrorAction = CodingErrorAction.REPLACE_(CodingErrorAction.on(vm, mut th)?); CharsetEncoder.onMalformedInput(t3.nn(0x801d46d)?, t4, vm, mut th)? }, vm)
     this.buffer_set(ByteBuffer.allocate(Math.ceil((CharsetEncoder.maxBytesPerChar(this.encoder_(vm).nn(0xf16d67b)?, vm)? * 2.0f32).to_f64()).to_i32(), vm, mut th)?, vm)
     // No input available after initialization
-    let _ = ByteBuffer.limit_int(this.buffer_(vm).keep(sf, vm).nn(0x955d170)?, 0, vm, mut th)?
+    let _ = ByteBuffer.limit_int(this.buffer_(vm).nn(0x955d170)?, 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn PumpReader_InputStream.new(a0: PumpReader, a1: Charset, vm: VM, mut th: Th) -> PumpReader_InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PumpReader_InputStream { r: alloc(C_PumpReader_InputStream, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PumpReader_InputStream { r: alloc(C_PumpReader_InputStream, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -634,20 +682,18 @@ pub fn PumpReader_InputStream.available(this: PumpReader_InputStream, vm: VM, mu
 
 @overflow(wrap)
 pub fn PumpReader_InputStream.read(this: PumpReader_InputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (!Buffer_java.hasRemaining(Buffer_java { r: this.buffer_(vm).r }.nn(0x598d0b9)?, vm) && !PumpReader_InputStream.readUsingBuffer(this, vm, mut th)?) {
-        return leave(PumpReader.EOF, sf, mut th)
+        return PumpReader.EOF
     }
-    return leave(ByteBuffer.get(this.buffer_(vm).nn(0x22f3578)?, vm, mut th)?.to_i32() & 255, sf, mut th)
+    return ByteBuffer.get(this.buffer_(vm).nn(0x22f3578)?, vm, mut th)?.to_i32() & 255
 }
 
 pub fn PumpReader_InputStream.readUsingBuffer(this: PumpReader_InputStream, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = ByteBuffer.clear(this.buffer_(vm).nn(0x7c2aaee)?, vm)
     // Reset buffer
     PumpReader.readBytes_CharsetEncoder_ByteBuffer_v(this.reader_(vm).nn(0x7fc248a)?, this.encoder_(vm), this.buffer_(vm), vm, mut th)?
     let _ = ByteBuffer.flip(this.buffer_(vm).nn(0x8be3961)?, vm)
-    return leave(Buffer_java.hasRemaining(Buffer_java { r: this.buffer_(vm).r }.nn(0x598d0b9)?, vm), sf, mut th)
+    return Buffer_java.hasRemaining(Buffer_java { r: this.buffer_(vm).r }.nn(0x598d0b9)?, vm)
 }
 
 @inline(always) pub fn PumpReader_InputStream.copyFromBuffer(this: PumpReader_InputStream, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -659,17 +705,16 @@ pub fn PumpReader_InputStream.readUsingBuffer(this: PumpReader_InputStream, vm: 
 
 @overflow(wrap)
 pub fn PumpReader_InputStream.read_bytes_int_int(this: PumpReader_InputStream, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let len: i32 = len
     if len == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     let read: i32 = 0
     if (Buffer_java.hasRemaining(Buffer_java { r: this.buffer_(vm).r }.nn(0x598d0b9)?, vm)) {
         read = PumpReader_InputStream.copyFromBuffer(this, b, off, len, vm, mut th)?
         if read == len {
-            return leave(len, sf, mut th)
+            return len
         }
         off = off + read
         len = len - read
@@ -683,7 +728,7 @@ pub fn PumpReader_InputStream.read_bytes_int_int(this: PumpReader_InputStream, b
         read = read + PumpReader_InputStream.copyFromBuffer(this, b, off, len, vm, mut th)?
     }
     // Return EOF if we didn't read any bytes
-    return leave(if read == 0 { PumpReader.EOF } else { read }, sf, mut th)
+    return if read == 0 { PumpReader.EOF } else { read }
 }
 
 @inline(always) pub fn PumpReader_InputStream.close(this: PumpReader_InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {

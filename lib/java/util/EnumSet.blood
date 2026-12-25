@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct EnumSet { pub r: u32 }
 pub const EnumSet.null: EnumSet = EnumSet { r: 0 }
 @inline(always) pub fn EnumSet.nn(this: EnumSet, site: u64) -> EnumSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn EnumSet.keep(this: EnumSet, at: u32, vm: VM) -> EnumSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn EnumSet.keep(this: EnumSet, sf: u32, k: u64, vm: VM) -> EnumSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn EnumSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_EnumSet && k <= 889 }
 @inline(always) pub fn EnumSet.cast(o: u32, vm: VM) -> EnumSet fails { Ex } { if o != 0 && !EnumSet.is(o, vm) { fail badCast(o, C_EnumSet, vm) }; EnumSet { r: o } }
 @inline(always) pub fn EnumSet.type__(this: EnumSet, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -29,12 +29,21 @@ pub fn EnumSet.init(this: EnumSet, c: Class, l: Arr, vm: VM, mut th: Th) needs {
 
 /// Java has two of them, for up to 64 constants and for more.
 pub fn EnumSet.make(c: Class, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: Arr = Arr.cast(Class.getEnumConstants(c.nn(0xca52a88)?, vm, mut th)?.r, C_Enum, vm)?.keep(sf, vm)
+    let l: Arr = Arr.cast(Class.getEnumConstants(c.nn(0xca52a88)?, vm, mut th)?.r, C_Enum, vm)?
     if l.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat2(Str.valueOf_Object(Object { r: c.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_not_an_enum, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        EnumSet.make_x1(c, vm, mut th)?
+        return EnumSet.null
     }
-    return leave(if l.len(0xcddd5e6, vm)? > 64 { EnumSet { r: JumboEnumSet.new(c, l, vm, mut th)?.r } } else { EnumSet { r: RegularEnumSet.new(c, l, vm, mut th)?.r } }, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(if l.len(0xcddd5e6, vm)? > 64 { EnumSet { r: JumboEnumSet.new(c, l.keep(sf, 0, vm), vm, mut th)?.r } } else { EnumSet { r: RegularEnumSet.new(c, l.keep(sf, 1, vm), vm, mut th)?.r } }, sf, mut th)
+}
+
+// A part of make that ends with an exception.
+@cold fn EnumSet.make_x1(c: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, c.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat2(Str.valueOf_Object(Object { r: c.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_not_an_enum, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn EnumSet.noneOf(elementType: Class, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
@@ -43,35 +52,39 @@ pub fn EnumSet.make(c: Class, vm: VM, mut th: Th) -> EnumSet needs { Os } fails 
 
 @overflow(wrap)
 pub fn EnumSet.allOf(elementType: Class, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: EnumSet = EnumSet.make(elementType, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let s: EnumSet = EnumSet.make(elementType, vm, mut th)?.keep(sf, 0, vm)
     {
-        let arr_: Arr = s.nn(0x1c6977c)?.all__(vm).keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let arr_: Arr = s.nn(0x1c6977c)?.all__(vm).keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             let e: Enum = Enum { r: arr_.at(i_, 0x945da69, vm)? }
-            let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e.keep(sf + 2, vm), vm, mut th)?
+            let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e.keep(sf, 2, vm), vm, mut th)?
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(s, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn EnumSet.of_Enum_Enums(first: Enum, rest: Arr, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(first.nn(0xb47da92)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(first.nn(0xb47da92)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, first, vm, mut th)?
     {
-        let arr_: Arr = rest.keep(sf + 1, vm)
+        let arr_: Arr = rest
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i_ < len_ {
             let e: Enum = Enum { r: arr_.at(i_, 0x2471770, vm)? }
-            let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e.keep(sf + 2, vm), vm, mut th)?
+            let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e.keep(sf, 1, vm), vm, mut th)?
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(s, sf, mut th)
 }
@@ -81,52 +94,74 @@ pub fn EnumSet.of_Enum_Enums(first: Enum, rest: Arr, vm: VM, mut th: Th) -> Enum
 }
 
 pub fn EnumSet.copyOf_Collection(c: Collection, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if EnumSet.is(c.r, vm) {
-        return leave(EnumSet.clone_(EnumSet.cast(c.r, vm)?.nn(0x149614a)?, vm, mut th)?, sf, mut th)
+        return EnumSet.clone_(EnumSet { r: c.r }, vm, mut th)?
     }
     if Collection.isEmpty_v(c.nn(0x7538e42)?, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Collection_is_empty, vm, mut th)? }).r)
+        EnumSet.copyOf_Collection_x1(vm, mut th)?
+        return EnumSet.null
     }
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(Enum.cast(Iterator.next_v(Iterable.iterator_v(Iterable { r: c.r }.nn(0x23446d1)?, vm, mut th)?.keep(sf, vm).nn(0x821d8c9)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm).nn(0xdeb581f)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(Enum.cast(Iterator.next_v(Iterable.iterator_v(Iterable { r: c.r }.nn(0x23446d1)?, vm, mut th)?.keep(sf, 0, vm).nn(0x821d8c9)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm).nn(0xdeb581f)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = AbstractCollection.addAll_v(AbstractCollection { r: s.r }.nn(0x032669b)?, c, vm, mut th)?
     return leave(s, sf, mut th)
 }
 
+// A part of copyOf_Collection that ends with an exception.
+@cold fn EnumSet.copyOf_Collection_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Collection_is_empty, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn EnumSet.complementOf(o: EnumSet, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: EnumSet = EnumSet.make(o.nn(0x76cc098)?.type__(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let s: EnumSet = EnumSet.make(o.nn(0x76cc098)?.type__(vm), vm, mut th)?.keep(sf, 0, vm)
     {
-        let arr_: Arr = s.nn(0x1c6977c)?.all__(vm).keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let arr_: Arr = s.nn(0x1c6977c)?.all__(vm).keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let e: Enum = Enum { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf + 2, vm)
+            let e: Enum = Enum { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf, 2, vm)
             if (!EnumSet.contains(o.nn(0x50512f2)?, Object { r: e.r }, vm, mut th)?) {
                 let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e, vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(s, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn EnumSet.range(from_: Enum, to: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if Enum.compareTo_Enum(from_.nn(0x16c6550)?, to, vm)? > 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(Str.valueOf_Object(Object { r: from_.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6b69, Str.valueOf_Object(Object { r: to.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        EnumSet.range_x1(from_, to, vm, mut th)?
+        return EnumSet.null
     }
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(from_.nn(0x91e30b8)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(from_.nn(0x91e30b8)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = Enum.ordinal(from_.nn(0x770816c)?, vm)
+        th.more(sf, 1, 2, vm)
         while i <= Enum.ordinal(to.nn(0x4a6491e)?, vm) {
-            let _ = { let t1: EnumSet = s; let t2: Enum = Enum { r: s.nn(0x1c6977c)?.all__(vm).at(i, 0xb926957, vm)? }.keep(sf + 1, vm); EnumSet.add_Enum(t1.nn(0x8e88fcd)?, t2, vm, mut th)? }
+            let _ = { let t1: EnumSet = s; let t2: Enum = Enum { r: s.nn(0x1c6977c)?.all__(vm).at(i, 0xb926957, vm)? }.keep(sf, 1, vm); EnumSet.add_Enum(t1.nn(0x8e88fcd)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(s, sf, mut th)
+}
+
+// A part of range that ends with an exception.
+@cold fn EnumSet.range_x1(from_: Enum, to: Enum, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, from_.r)
+    vm.st(sf + 1, to.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(Str.valueOf_Object(Object { r: from_.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__6b69, Str.valueOf_Object(Object { r: to.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn EnumSet.size(this: EnumSet, vm: VM) -> i32 {
@@ -134,21 +169,30 @@ pub fn EnumSet.range(from_: Enum, to: Enum, vm: VM, mut th: Th) -> EnumSet needs
 }
 
 @inline(always) pub fn EnumSet.contains(this: EnumSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return (Enum.is(o.r, vm) && (Enum.getDeclaringClass(Enum.cast(o.r, vm)?.nn(0xe919e3f)?, vm, mut th)?.r == this.type__(vm).r)) && this.in__(vm).at(Enum.ordinal(Enum.cast(o.r, vm)?.nn(0xab2face)?, vm), 0x6d5ab97, vm)?
+    return (Enum.is(o.r, vm) && (Enum.getDeclaringClass(Enum { r: o.r }, vm, mut th)?.r == this.type__(vm).r)) && this.in__(vm).at(Enum.ordinal(Enum { r: o.r }, vm), 0x6d5ab97, vm)?
 }
 
 @overflow(wrap)
 pub fn EnumSet.add_Enum(this: EnumSet, e: Enum, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if Enum.getDeclaringClass(e.nn(0x680b3d9)?, vm, mut th)?.r != this.type__(vm).r {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat3(Str.valueOf_Object(Object { r: Object.getClass(Object { r: e.r }.nn(0xddb1395)?, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__683c, Str.valueOf_Object(Object { r: this.type__(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        EnumSet.add_Enum_x1(this, e, vm, mut th)?
+        return false
     }
     if this.in__(vm).at(Enum.ordinal(e.nn(0x2a21069)?, vm), 0x6d5ab97, vm)? {
-        return leave(false, sf, mut th)
+        return false
     }
     this.in__(vm).set(Enum.ordinal(e.nn(0x2a21069)?, vm), true, 0x5c5983e, vm)?
     this.size_set(this.size_(vm) + 1, vm)
-    return leave(true, sf, mut th)
+    return true
+}
+
+// A part of add_Enum that ends with an exception.
+@cold fn EnumSet.add_Enum_x1(this: EnumSet, e: Enum, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, e.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat3(Str.valueOf_Object(Object { r: Object.getClass(Object { r: e.r }.nn(0xddb1395)?, vm, mut th)?.r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__683c, Str.valueOf_Object(Object { r: this.type__(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -172,41 +216,50 @@ pub fn EnumSet.remove(this: EnumSet, o: Object, vm: VM, mut th: Th) -> bool need
 }
 
 pub fn EnumSet.clone_(this: EnumSet, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        let s: EnumSet = EnumSet.cast(Object.clone_(Object { r: AbstractSet { r: this.r }.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
-        let t1: EnumSet = s; let t2: BoolArr = BoolArr.cast(Object { r: this.in__(vm).nn(0x9660642)?.keep(sf + 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0x5409347)?.in__set(t2, vm)
+        let sf = th.enter(2, 2, vm)?
+        let s: EnumSet = EnumSet.cast(Object.clone_(Object { r: AbstractSet { r: this.r }.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+        let t1: EnumSet = s; let t2: BoolArr = BoolArr.cast(Object { r: this.in__(vm).nn(0x9660642)?.keep(sf, 1, vm).clone_(vm, mut th)?.r }.r, vm)?; t1.nn(0x5409347)?.in__set(t2, vm)
         return leave(s, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CloneNotSupportedException.is(xx2.r, vm) {
-            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        EnumSet.clone__x1(ee1, vm, mut th)?
+        return EnumSet.null
     } }
     return EnumSet.null
 }
 
+// A part of clone_ that ends with an exception.
+@cold fn EnumSet.clone__x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if CloneNotSupportedException.is(xx1.r, vm) {
+        let e: CloneNotSupportedException = CloneNotSupportedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn EnumSet.of_Enum(e: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e.nn(0x680b3d9)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e.nn(0x680b3d9)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e, vm, mut th)?
     return leave(s, sf, mut th)
 }
 
 pub fn EnumSet.of_Enum_Enum(e1: Enum, e2: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e1, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e2, vm, mut th)?
     return leave(s, sf, mut th)
 }
 
 pub fn EnumSet.of_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e1, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e2, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e3, vm, mut th)?
@@ -214,8 +267,8 @@ pub fn EnumSet.of_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, vm: VM, mut th: T
 }
 
 pub fn EnumSet.of_Enum_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, e4: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e1, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e2, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e3, vm, mut th)?
@@ -224,8 +277,8 @@ pub fn EnumSet.of_Enum_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, e4: Enum, vm
 }
 
 pub fn EnumSet.of_Enum_Enum_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, e4: Enum, e5: Enum, vm: VM, mut th: Th) -> EnumSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: EnumSet = EnumSet.make(Enum.getDeclaringClass(e1.nn(0x3870649)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e1, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e2, vm, mut th)?
     let _ = EnumSet.add_Enum(s.nn(0x8e88fcd)?, e3, vm, mut th)?
@@ -250,7 +303,7 @@ pub fn EnumSet.of_Enum_Enum_Enum_Enum_Enum(e1: Enum, e2: Enum, e3: Enum, e4: Enu
 @derive(Copy, Eq) pub struct EnumSet_1 { pub r: u32 }
 pub const EnumSet_1.null: EnumSet_1 = EnumSet_1 { r: 0 }
 @inline(always) pub fn EnumSet_1.nn(this: EnumSet_1, site: u64) -> EnumSet_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn EnumSet_1.keep(this: EnumSet_1, at: u32, vm: VM) -> EnumSet_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn EnumSet_1.keep(this: EnumSet_1, sf: u32, k: u64, vm: VM) -> EnumSet_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn EnumSet_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_EnumSet_1 }
 @inline(always) pub fn EnumSet_1.cast(o: u32, vm: VM) -> EnumSet_1 fails { Ex } { if o != 0 && !EnumSet_1.is(o, vm) { fail badCast(o, C_EnumSet_1, vm) }; EnumSet_1 { r: o } }
 @inline(always) pub fn EnumSet_1.this_0_(this: EnumSet_1, vm: VM) -> EnumSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; EnumSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -290,23 +343,38 @@ pub fn EnumSet_1.step(this: EnumSet_1, vm: VM) fails { Ex } {
 }
 
 pub fn EnumSet_1.next(this: EnumSet_1, vm: VM, mut th: Th) -> Enum needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.next__(vm) >= this.this_0_(vm).in__(vm).len(0xcfa1598, vm)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        EnumSet_1.next_x1(vm, mut th)?
+        return Enum.null
     }
     this.last_set(this.next__(vm), vm)
     EnumSet_1.step(this, vm)?
-    return leave(Enum { r: this.this_0_(vm).all__(vm).at(this.last_(vm), 0xa9f8533, vm)? }, sf, mut th)
+    return Enum { r: this.this_0_(vm).all__(vm).at(this.last_(vm), 0xa9f8533, vm)? }
+}
+
+// A part of next that ends with an exception.
+@cold fn EnumSet_1.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 pub fn EnumSet_1.remove(this: EnumSet_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.last_(vm) < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+        EnumSet_1.remove_x1(vm, mut th)?
+        return ()
     }
-    let _ = EnumSet.remove(this.this_0_(vm), Object { r: Enum { r: this.this_0_(vm).all__(vm).at(this.last_(vm), 0xa9f8533, vm)? }.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let _ = EnumSet.remove(this.this_0_(vm), Object { r: Enum { r: this.this_0_(vm).all__(vm).at(this.last_(vm), 0xa9f8533, vm)? }.r }.keep(sf, 0, vm), vm, mut th)?
     this.last_set(-1, vm)
     th.sp = sf; return ()
+}
+
+// A part of remove that ends with an exception.
+@cold fn EnumSet_1.remove_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn EnumSet_1.next_(this: EnumSet_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -317,7 +385,7 @@ pub fn EnumSet_1.remove(this: EnumSet_1, vm: VM, mut th: Th) needs { Os } fails 
 @derive(Copy, Eq) pub struct EnumSet_SerializationProxy { pub r: u32 }
 pub const EnumSet_SerializationProxy.null: EnumSet_SerializationProxy = EnumSet_SerializationProxy { r: 0 }
 @inline(always) pub fn EnumSet_SerializationProxy.nn(this: EnumSet_SerializationProxy, site: u64) -> EnumSet_SerializationProxy fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn EnumSet_SerializationProxy.keep(this: EnumSet_SerializationProxy, at: u32, vm: VM) -> EnumSet_SerializationProxy { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn EnumSet_SerializationProxy.keep(this: EnumSet_SerializationProxy, sf: u32, k: u64, vm: VM) -> EnumSet_SerializationProxy { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn EnumSet_SerializationProxy.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_EnumSet_SerializationProxy }
 @inline(always) pub fn EnumSet_SerializationProxy.cast(o: u32, vm: VM) -> EnumSet_SerializationProxy fails { Ex } { if o != 0 && !EnumSet_SerializationProxy.is(o, vm) { fail badCast(o, C_EnumSet_SerializationProxy, vm) }; EnumSet_SerializationProxy { r: o } }
 @inline(always) pub fn EnumSet_SerializationProxy.elementType_(this: EnumSet_SerializationProxy, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -326,14 +394,14 @@ pub const EnumSet_SerializationProxy.null: EnumSet_SerializationProxy = EnumSet_
 @inline(always) pub fn EnumSet_SerializationProxy.elements_set(this: EnumSet_SerializationProxy, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn EnumSet_SerializationProxy.init(this: EnumSet_SerializationProxy, s: EnumSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.elementType_set(s.nn(0xaa6b7f3)?.type__(vm), vm)
-    this.elements_set(Arr.cast(({ let t1: AbstractCollection = AbstractCollection { r: s.r }; let t2: Arr = Arr.new(0, C_Enum, vm, mut th)?.keep(sf, vm); AbstractCollection.toArray_Objects_v(t1.nn(0x2acbba7)?, t2, vm, mut th)? }).r, C_Enum, vm)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.elements_set(Arr.cast(({ let t1: AbstractCollection = AbstractCollection { r: s.r }; let t2: Arr = Arr.new(0, C_Enum, vm, mut th)?.keep(sf, 0, vm); AbstractCollection.toArray_Objects_v(t1.nn(0x2acbba7)?, t2, vm, mut th)? }).r, C_Enum, vm)?, vm)
     th.sp = sf; return ()
 }
 pub fn EnumSet_SerializationProxy.new(a0: EnumSet, vm: VM, mut th: Th) -> EnumSet_SerializationProxy needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = EnumSet_SerializationProxy { r: alloc(C_EnumSet_SerializationProxy, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = EnumSet_SerializationProxy { r: alloc(C_EnumSet_SerializationProxy, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -341,17 +409,19 @@ pub fn EnumSet_SerializationProxy.new(a0: EnumSet, vm: VM, mut th: Th) -> EnumSe
 
 @overflow(wrap)
 pub fn EnumSet_SerializationProxy.readResolve(this: EnumSet_SerializationProxy, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let r: EnumSet = EnumSet.noneOf(this.elementType_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: EnumSet = EnumSet.noneOf(this.elementType_(vm), vm, mut th)?.keep(sf, 0, vm)
     {
-        let arr_: Arr = this.elements_(vm).keep(sf + 1, vm)
+        let arr_: Arr = this.elements_(vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i_ < len_ {
             let x: Enum = Enum { r: arr_.at(i_, 0x945da69, vm)? }
-            let _ = EnumSet.add_Enum(r.nn(0x81a11f6)?, x.keep(sf + 2, vm), vm, mut th)?
+            let _ = EnumSet.add_Enum(r.nn(0x81a11f6)?, x.keep(sf, 1, vm), vm, mut th)?
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(Object { r: r.r }, sf, mut th)
 }

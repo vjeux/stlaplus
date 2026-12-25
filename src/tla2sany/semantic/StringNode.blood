@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StringNode { pub r: u32 }
 pub const StringNode.null: StringNode = StringNode { r: 0 }
 @inline(always) pub fn StringNode.nn(this: StringNode, site: u64) -> StringNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StringNode.keep(this: StringNode, at: u32, vm: VM) -> StringNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StringNode.keep(this: StringNode, sf: u32, k: u64, vm: VM) -> StringNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StringNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StringNode || (k >= CLASS_COUNT && vm.isUser(k, C_StringNode)) }
 @inline(always) pub fn StringNode.cast(o: u32, vm: VM) -> StringNode fails { Ex } { if o != 0 && !StringNode.is(o, vm) { fail badCast(o, C_StringNode, vm) }; StringNode { r: o } }
 @inline(always) pub fn StringNode.value_(this: StringNode, vm: VM) -> UniqueString { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UniqueString { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
@@ -20,22 +20,23 @@ pub const StringNode.null: StringNode = StringNode { r: 0 }
 
 @overflow(wrap)
 pub fn StringNode.init(this: StringNode, stn: TreeNode, strip: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     ExprNode.init(ExprNode { r: this.r }, ASTConstants.StringKind, stn, vm, mut th)?
     this.value_set(TreeNode.getUS_v(stn.nn(0xd881b20)?, vm, mut th)?, vm)
     if strip {
         // Strip off quote marks from image in stn
-        let str: Str = UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm).keep(sf, vm)
-        str = ({ let t1: Str = str; let t2: i32 = Str.length(str.nn(0x22e196d)?, vm)? - 1; Str.substring_int_int(t1.nn(0x8d3d123)?, 1, t2, vm, mut th)? }).keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let str: Str = UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm).keep(sf, 0, vm)
+        str = ({ let t1: Str = str; let t2: i32 = Str.length(str.nn(0x22e196d)?, vm)? - 1; Str.substring_int_int(t1.nn(0x8d3d123)?, 1, t2, vm, mut th)? }).keep(sf, 0, vm)
         this.value_set(UniqueString.uniqueStringOf(str, UniqueString.on(vm, mut th)?, mut th)?, vm)
         // Setting levelChecked shouldn't be necessary.                       *
         //      this.levelChecked = 99 ;
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn StringNode.new(a0: TreeNode, a1: bool, vm: VM, mut th: Th) -> StringNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StringNode { r: alloc(C_StringNode, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StringNode { r: alloc(C_StringNode, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -76,8 +77,8 @@ pub fn StringNode.new(a0: TreeNode, a1: bool, vm: VM, mut th: Th) -> StringNode 
 //           "ArgLevelParams: "      + this.getArgLevelParams()      + "\n" ;
 //  }
 pub fn StringNode.walkGraph(this: StringNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -89,11 +90,12 @@ pub fn StringNode.walkGraph(this: StringNode, semNodesTable: Hashtable, visitor:
 
 @overflow(wrap)
 pub fn StringNode.PrintVersion(this: StringNode, str: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let buf_: StringBuffer = StringBuffer.new_int(Str.length(str.nn(0x22e196d)?, vm)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(Str.length(str.nn(0x22e196d)?, vm)?, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < Str.length(str.nn(0x22e196d)?, vm)? {
+            th.poll(vm)
             match Str.charAt(str.nn(0xf59cbf3)?, i, vm, mut th)? {
                 '"' => {
                     let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__a565, vm, mut th)?
@@ -126,18 +128,18 @@ pub fn StringNode.PrintVersion(this: StringNode, str: Str, vm: VM, mut th: Th) -
 }
 
 pub fn StringNode.toString(this: StringNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    return leave(cat6(S_StringNode__c2ef, SemanticNode.toString_int_Errors(SemanticNode { r: ExprNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 3, vm), S_Value__5b68, StringNode.PrintVersion(this, UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm).keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), S_Length, Str.valueOf_int(UniqueString.length(this.value_(vm).nn(0x389ac7f)?, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(cat6(S_StringNode__c2ef, SemanticNode.toString_int_Errors(SemanticNode { r: ExprNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 2, vm), S_Value__5b68, StringNode.PrintVersion(this, UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm), vm, mut th)?.keep(sf, 1, vm), S_Length, Str.valueOf_int(UniqueString.length(this.value_(vm).nn(0x389ac7f)?, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn StringNode.getLevelElement(this: StringNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_StringValue, vm, mut th)?.keep(sf, vm)
-    let n: Node_java = Node_java { r: ({ let t1: Document = doc; let t2: Str = UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm).keep(sf + 1, vm); Document.createTextNode_v(t1.nn(0x62ee774)?, t2, vm, mut th)? }).r }
-    let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, n.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_StringValue, vm, mut th)?.keep(sf, 0, vm)
+    let n: Node_java = Node_java { r: ({ let t1: Document = doc; let t2: Str = UniqueString.toString(this.value_(vm).nn(0x111b33d)?, vm); Document.createTextNode_v(t1.nn(0x62ee774)?, t2, vm, mut th)? }).r }
+    let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, n.keep(sf, 1, vm), vm, mut th)?
     return leave(SemanticNode.appendElement_v(SemanticNode { r: this.r }, doc, S_StringNode, e, vm, mut th)?, sf, mut th)
     // return appendText(doc,"StringNode",value.toString());
 }

@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StringConstruct { pub r: u32 }
 pub const StringConstruct.null: StringConstruct = StringConstruct { r: 0 }
 @inline(always) pub fn StringConstruct.nn(this: StringConstruct, site: u64) -> StringConstruct fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StringConstruct.keep(this: StringConstruct, at: u32, vm: VM) -> StringConstruct { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StringConstruct.keep(this: StringConstruct, sf: u32, k: u64, vm: VM) -> StringConstruct { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StringConstruct.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StringConstruct || (k >= CLASS_COUNT && vm.isUser(k, C_StringConstruct)) }
 @inline(always) pub fn StringConstruct.cast(o: u32, vm: VM) -> StringConstruct fails { Ex } { if o != 0 && !StringConstruct.is(o, vm) { fail badCast(o, C_StringConstruct, vm) }; StringConstruct { r: o } }
 
@@ -33,11 +33,11 @@ pub fn StringConstruct.new(vm: VM, mut th: Th) -> StringConstruct needs { Os } f
 }
 
 pub fn StringConstruct.buildDoc(this: StringConstruct, node: TreeNode, context: ConstructContext, indentSize: i32, vm: VM, mut th: Th) -> Doc needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // SANY stores the interpreted string content, so we need to re-escape it
     // to produce valid TLA+ source code
     let content: Str = TreeNode.getImage_v(node.nn(0x933a5fd)?, vm, mut th)?
-    return leave(Doc.text(StringConstruct.escapeString(this, content.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(Doc.text(StringConstruct.escapeString(this, content.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Escape a string for TLA+ output.
@@ -45,21 +45,22 @@ pub fn StringConstruct.buildDoc(this: StringConstruct, node: TreeNode, context: 
 /// The output is a valid TLA+ string literal with proper escaping.
 @overflow(wrap)
 pub fn StringConstruct.escapeString(this: StringConstruct, s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if (s.r == 0) || (Str.length(s.nn(0xe85ccab)?, vm)? < 2) {
-        return leave(s, sf, mut th)
+    if (s.r == 0) || (Str.length(s, vm)? < 2) {
+        return s
     }
     // The string includes surrounding quotes, so we need to process the content
     // between them: "content"
-    if !Str.startsWith_Str(s.nn(0x3c09f1f)?, S__035e, vm)? || !Str.endsWith(s.nn(0xc7b036e)?, S__035e, vm)? {
-        return leave(s, sf, mut th)
+    if !Str.startsWith_Str(s, S__035e, vm)? || !Str.endsWith(s, S__035e, vm)? {
+        return s
     }
-    let content: Str = ({ let t1: Str = s; let t2: i32 = Str.length(s.nn(0xe85ccab)?, vm)? - 1; Str.substring_int_int(t1.nn(0xd329795)?, 1, t2, vm, mut th)? }).keep(sf, vm)
-    let result: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let content: Str = Str.substring_int_int(s, 1, Str.length(s, vm)? - 1, vm, mut th)?.keep(sf, 0, vm)
+    let result: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 1, vm)
     let _ = StringBuilder.append_char(result.nn(0xe0fe480)?, '"', vm, mut th)?
     {
         let i: i32 = 0
         while i < Str.length(content.nn(0x55e1799)?, vm)? {
+            th.poll(vm)
             let c: u16 = Str.charAt(content.nn(0x8bbce4e)?, i, vm, mut th)?
             match c {
                 '\\' => {

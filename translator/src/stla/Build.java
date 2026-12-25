@@ -527,19 +527,109 @@ void images() {
     }
   }
 
-  /** Methods that can call themselves get a frame, so that endless recursion ends in StackOverflowError. */
-  boolean recursion(List<Meth> all) {
-    return cycles(all, m -> true, k -> { if (k.recursive || k.nat) return false; k.recursive = true; k.fx |= Model.GC | Model.VM | Model.TH | Model.THR; return true; });
-  }
-  /** Thin methods go into their callers and have no frame of their own, unless a cycle of calls has only such methods. */
-  boolean frames(List<Meth> all) { return cycles(all, m -> m.thin && m.recursive && !m.framed, k -> k.framed = true); }
+  // ---------------------------------------------------------------- methods that never come back
 
-  /** Finds methods that can call themselves by way of the ones in `in`. */
-  private boolean cycles(List<Meth> all, java.util.function.Predicate<Meth> in, java.util.function.Predicate<Meth> found) {
+  /** The method that a call runs, if it can only be one. */
+  Meth only(Front f, JCMethodInvocation e) {
+    Symbol sym = TreeInfo.symbol(e.meth);
+    if (!(sym instanceof MethodSymbol) || sym instanceof DynamicMethodSymbol || sym.isConstructor() || byHandle(sym) || sym.owner == f.syms.arrayClass) return null;
+    Cls o = w.classes.get(sym.owner.flatName().toString());
+    if (o == null || o.missing) return null;
+    Type x = sym.externalType(f.types);
+    Meth k = w.find(o, Model.key(sym.name.toString(), Model.descs(f, x.getParameterTypes()), Model.desc(f, x.getReturnType())));
+    if (k == null || k.absent || k.nat || k.decl == null || k.decl.body == null) return null;
+    if (k.isStatic) return k;
+    Dispatch d = dispatch(k);
+    if (d == null) return k;
+    return d.open || d.outside || d.targets.size() != 1 ? null : d.targets.keySet().iterator().next();
+  }
+  /** Finds the methods that always end with an exception, such as `Assert.fail`. */
+  void endings() {
+    for (boolean more = true; more; ) {
+      more = false;
+      for (Cls c : w.classes.values()) for (Meth m : c.meths.values()) if (!m.never && !m.ctor && c.lambda == null && m.decl != null && m.decl.body != null && end(c.unit.front, m.decl.body.stats, 0) > 0) more = m.never = true;
+    }
+  }
+  /** Whether a statement always ends with an exception. */
+  boolean dead(Front f, JCStatement s) {
+    if (s instanceof JCThrow) return true;
+    if (s instanceof JCExpressionStatement) {
+      JCExpression e = TreeInfo.skipParens(((JCExpressionStatement) s).expr);
+      Meth k = e instanceof JCMethodInvocation ? only(f, (JCMethodInvocation) e) : null;
+      return k != null && k.never;
+    }
+    if (s instanceof JCBlock) return end(f, ((JCBlock) s).stats, 0) > 0;
+    return s instanceof JCIf && ((JCIf) s).elsepart != null && dead(f, ((JCIf) s).thenpart) && dead(f, ((JCIf) s).elsepart);
+  }
+  /** If the statements from `i` on always end with an exception, the number of the one behind the last that can run. Otherwise `i`. */
+  int end(Front f, List<? extends JCStatement> l, int i) {
+    for (int k = i; k < l.size(); k++) { if (dead(f, l.get(k))) return k + 1; if (leaves(l.get(k))) return i; }
+    return i;
+  }
+  /** Whether the code can get out of a statement by `return`, or by a jump to something around it. */
+  private static boolean leaves(JCStatement s) {
+    boolean[] r = {false};
+    Set<JCTree> in = Collections.newSetFromMap(new IdentityHashMap<>());
+    new TreeScanner() {
+      @Override public void scan(JCTree t) { if (t != null) in.add(t); super.scan(t); }
+      @Override public void visitReturn(JCReturn t) { r[0] = true; }
+      @Override public void visitBreak(JCBreak t) { r[0] |= !in.contains(t.target); }
+      @Override public void visitContinue(JCContinue t) { r[0] |= !in.contains(t.target); }
+    }.scan(s);
+    return r[0];
+  }
+
+  // ---------------------------------------------------------------- frames
+
+  /** Methods by the names that the code calls them by. */
+  private Map<String, Meth> byName;
+  synchronized Map<String, Meth> byName() {
+    if (byName == null) {
+      byName = new HashMap<>();
+      for (Cls c : w.classes.values()) {
+        for (Meth m : c.meths.values()) { byName.put(c.name + "." + m.name, m); if (m.ctor) byName.put(c.name + "." + m.name.replaceFirst("^init", "new"), m); }
+        if (c.clinit != null) byName.put(c.name + ".on", c.clinit);
+      }
+    }
+    return byName;
+  }
+  /** Adds the methods that a line of code calls. */
+  void called(String line, Set<Meth> to) {
+    for (java.util.regex.Matcher x = CALL.matcher(line); x.find(); ) {
+      Meth m = byName().get(x.group(1));
+      if (m != null) to.add(m);
+      else if (x.group(1).endsWith("_v") && (m = byName().get(x.group(1).substring(0, x.group(1).length() - 2))) != null && m.dispatch != null) to.addAll(m.dispatch.targets.keySet());
+    }
+  }
+  private static final java.util.regex.Pattern CALL = java.util.regex.Pattern.compile("\\b(\\w+\\.\\w+)\\(");
+
+  /**
+   * A frame is where a thread looks whether its stacks end. So every cycle of calls gets one, and endless recursion ends in StackOverflowError. Of each group of methods that can
+   * call each other without a frame between, the one with the most such calls gets a frame around all that it does, until there is no such group.
+   */
+  boolean frames(List<Meth> all) {
+    boolean changed = false;
+    while (true) {
+      List<List<Meth>> groups = new ArrayList<>();
+      cycles(all, m -> !m.framed, groups);
+      if (groups.isEmpty()) return changed;
+      for (List<Meth> g : groups) {
+        Set<Meth> in = new HashSet<>(g);
+        Map<Meth, Integer> n = new HashMap<>();
+        for (Meth m : g) for (Meth k : m.bare) if (in.contains(k)) { n.merge(m, 1, Integer::sum); n.merge(k, 1, Integer::sum); }
+        Meth most = Collections.max(g, Comparator.comparing((Meth m) -> n.get(m)).thenComparing(Meth::toString));
+        most.framed = changed = true;
+        most.fx |= Model.GC | Model.VM | Model.TH | Model.THR;
+        most.bare.clear();
+      }
+    }
+  }
+
+  /** Finds groups of methods that can call each other by way of the ones in `in`, while none of them has a frame. */
+  private void cycles(List<Meth> all, java.util.function.Predicate<Meth> in, List<List<Meth>> groups) {
     Map<Meth, int[]> state = new HashMap<>(); // index, low link, on stack
     Deque<Meth> stack = new ArrayDeque<>();
     int[] next = {1};
-    boolean changed = false;
     for (Meth root : all) {
       if (state.containsKey(root) || !in.test(root)) continue;
       Deque<Object[]> work = new ArrayDeque<>(); // method, iterator over callees
@@ -560,22 +650,22 @@ void images() {
         work.pop();
         if (!work.isEmpty()) { int[] up = state.get((Meth) work.peek()[0]); up[1] = Math.min(up[1], me[1]); }
         if (me[1] != me[0]) continue;
-        boolean cycle = stack.peek() != m || m.callees.contains(m);
+        List<Meth> g = new ArrayList<>();
         Meth k;
         do {
           k = stack.pop();
           state.get(k)[2] = 0;
-          if (cycle) changed |= found.test(k);
+          g.add(k);
         } while (k != m);
+        if (g.size() > 1 || m.bare.contains(m)) groups.add(g);
       }
     }
-    return changed;
   }
 
   private static void push(Meth m, Map<Meth, int[]> state, Deque<Meth> stack, Deque<Object[]> work, int[] next) {
     state.put(m, new int[] {next[0], next[0]++, 1});
     stack.push(m);
-    work.push(new Object[] {m, List.copyOf(m.callees).iterator()});
+    work.push(new Object[] {m, List.copyOf(m.bare).iterator()});
   }
 
   /** A virtual call uses whatever one of its targets uses. */

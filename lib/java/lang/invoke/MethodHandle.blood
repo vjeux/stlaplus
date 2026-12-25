@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MethodHandle { pub r: u32 }
 pub const MethodHandle.null: MethodHandle = MethodHandle { r: 0 }
 @inline(always) pub fn MethodHandle.nn(this: MethodHandle, site: u64) -> MethodHandle fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MethodHandle.keep(this: MethodHandle, at: u32, vm: VM) -> MethodHandle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MethodHandle.keep(this: MethodHandle, sf: u32, k: u64, vm: VM) -> MethodHandle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MethodHandle.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MethodHandle }
 @inline(always) pub fn MethodHandle.cast(o: u32, vm: VM) -> MethodHandle fails { Ex } { if o != 0 && !MethodHandle.is(o, vm) { fail badCast(o, C_MethodHandle, vm) }; MethodHandle { r: o } }
 @inline(always) pub fn MethodHandle.m_(this: MethodHandle, vm: VM) -> Method { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Method { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -45,8 +45,8 @@ pub fn MethodHandle.init(this: MethodHandle, m: Method, types: Arr, spread: Clas
     return ()
 }
 pub fn MethodHandle.new(a0: Method, a1: Arr, a2: Class, a3: i32, vm: VM, mut th: Th) -> MethodHandle needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MethodHandle { r: alloc(C_MethodHandle, 9, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MethodHandle { r: alloc(C_MethodHandle, 9, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -54,11 +54,11 @@ pub fn MethodHandle.new(a0: Method, a1: Arr, a2: Class, a3: i32, vm: VM, mut th:
 
 @overflow(wrap)
 pub fn MethodHandle.of(m: Method, vm: VM, mut th: Th) -> MethodHandle needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let t: Arr = Method.getParameterTypes(m.nn(0x09be29a)?, vm, mut th)?.keep(sf, vm)
-    let all_: Arr = t.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let t: Arr = Method.getParameterTypes(m.nn(0x09be29a)?, vm, mut th)?.keep(sf, 0, vm)
+    let all_: Arr = t.keep(sf, 1, vm)
     if !Modifier.isStatic(Method.getModifiers(m.nn(0x0769264)?, vm)) {
-        all_ = Arr.new(t.len(0x351c49d, vm)? + 1, C_Class, vm, mut th)?.keep(sf + 1, vm)
+        all_ = Arr.new(t.len(0x351c49d, vm)? + 1, C_Class, vm, mut th)?.keep(sf, 1, vm)
         all_.set(0, Method.getDeclaringClass(m.nn(0x5cef291)?, vm).r, C_Class, 0x212596f, vm)?
         System.arraycopy(Object { r: t.r }, 0, Object { r: all_.r }, 1, t.len(0x351c49d, vm)?, System.on(vm, mut th)?, mut th)?
     }
@@ -67,22 +67,35 @@ pub fn MethodHandle.of(m: Method, vm: VM, mut th: Th) -> MethodHandle needs { Os
 
 @overflow(wrap)
 pub fn MethodHandle.asSpreader(this: MethodHandle, arrayType: Class, n: i32, vm: VM, mut th: Th) -> MethodHandle needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let from_: i32 = this.types_(vm).len(0xbe27fd7, vm)? - n
-    let t: Arr = Arr.cast(Object { r: this.types_(vm).nn(0x6184d76)?.clone_(vm, mut th)?.r }.r, C_Class, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let t: Arr = Arr.cast(Object { r: this.types_(vm).nn(0x6184d76)?.clone_(vm, mut th)?.r }.r, C_Class, vm)?.keep(sf, 0, vm)
     let ok: bool = true
     {
         let i: i32 = from_
+        th.more(sf, 1, 3, vm)
         while i < t.len(0x351c49d, vm)? {
+            th.poll(vm)
             t.set(i, Class.getComponentType(arrayType.nn(0x6fee9fe)?, vm, mut th)?.r, C_Class, 0xb69fe5b, vm)?
-            ok = band(ok, MethodHandle.fits(Class { r: t.at(i, 0x6418f34, vm)? }.keep(sf + 2, vm), Class { r: this.types_(vm).at(i, 0x642f690, vm)? }.keep(sf + 1, vm), vm, mut th)?)
+            ok = band(ok, MethodHandle.fits(Class { r: t.at(i, 0x6418f34, vm)? }.keep(sf, 2, vm), Class { r: this.types_(vm).at(i, 0x642f690, vm)? }.keep(sf, 1, vm), vm, mut th)?)
             i = i + 1
         }
+        th.sp = sf + 1
     }
     if !ok {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_to__9ad0, MethodHandle.type_(t, Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        MethodHandle.asSpreader_x1(this, t, vm, mut th)?
+        return leave(MethodHandle.null, sf, mut th)
     }
     return leave(MethodHandle.new(this.m_(vm), this.types_(vm), arrayType, from_, vm, mut th)?, sf, mut th)
+}
+
+// A part of asSpreader that ends with an exception.
+@cold fn MethodHandle.asSpreader_x1(this: MethodHandle, t: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, t.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S_to__9ad0, MethodHandle.type_(t, Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn MethodHandle.asFixedArity(this: MethodHandle) -> MethodHandle {
@@ -91,36 +104,38 @@ pub fn MethodHandle.asSpreader(this: MethodHandle, arrayType: Class, n: i32, vm:
 
 /// `invoke` and `invokeExact`. The translator says what the caller gives and wants: see Build.handleCall.
 pub fn MethodHandle.call_Str_Objects(this: MethodHandle, text: Str, a: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let c: MethodHandle_Call = this.last_(vm).keep(sf, vm)
-    if (c.r == 0) || (c.nn(0xbe96302)?.text_(vm).r != text.r) {
-        this.last_set({ c = MethodHandle.allowed(this, text, vm, mut th)?.keep(sf, vm); c }, vm)
+    let c: MethodHandle_Call = this.last_(vm)
+    if (c.r == 0) || (c.text_(vm).r != text.r) {
+        this.last_set({ c = MethodHandle.allowed(this, text, vm, mut th)?; c }, vm)
     }
     // The usual case: every argument is of the class that the method wants, so there is nothing to convert and nothing to refuse.
-    let v: Object = (if this.spread_(vm).r == 0 { Object { r: a.r } } else { Object { r: a.at(0, 0x6ee3840, vm)? } }).keep(sf + 1, vm)
-    return leave({ let t1: MethodHandle_Call = c; let t2: Object = (if ((this.plain_(vm).r != 0) && ((this.spread_(vm).r == 0) || (a.len(0x3fe6da9, vm)? == 1))) && Reflection.fit(this.plain_(vm), v, Reflection.on(vm, mut th)?) { Reflection.straight(this.number_(vm), v, Reflection.on(vm, mut th)?, mut th)? } else { MethodHandle.invokeWithArguments(this, a, vm, mut th)? }).keep(sf + 2, vm); MethodHandle_Call.kept(t1.nn(0x8b8c4b2)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.open(3, 3, vm)?
+    let v: Object = (if this.spread_(vm).r == 0 { Object { r: a.r } } else { Object { r: a.at(0, 0x6ee3840, vm)? } }).keep(sf, 0, vm)
+    return leave({ let t1: MethodHandle_Call = c.keep(sf, 2, vm); let t2: Object = (if ((this.plain_(vm).r != 0) && ((this.spread_(vm).r == 0) || (a.len(0x3fe6da9, vm)? == 1))) && Reflection.fit(this.plain_(vm), v, Reflection.on(vm, mut th)?) { Reflection.straight(this.number_(vm), v, Reflection.on(vm, mut th)?, mut th)? } else { MethodHandle.invokeWithArguments(this, a, vm, mut th)? }).keep(sf, 1, vm); MethodHandle_Call.kept(t1.nn(0x8b8c4b2)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 /// The same with one argument, which is an array that has all arguments of the method: then no other array is needed.
 pub fn MethodHandle.call_Str_Object(this: MethodHandle, text: Str, a: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let c: MethodHandle_Call = this.last_(vm).keep(sf, vm)
-    return leave(if ((((c.r != 0) && (c.nn(0xbe96302)?.text_(vm).r == text.r)) && (this.plain_(vm).r != 0)) && (this.spread_(vm).r != 0)) && Reflection.fit(this.plain_(vm), a, Reflection.on(vm, mut th)?) { { let t1: MethodHandle_Call = c; let t2: Object = Reflection.straight(this.number_(vm), a, Reflection.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); MethodHandle_Call.kept(t1.nn(0x8b8c4b2)?, t2, vm, mut th)? } } else { MethodHandle.call_Str_Objects(this, text, Arr.from([a.r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    let c: MethodHandle_Call = this.last_(vm).keep(sf, 0, vm)
+    return leave(if ((((c.r != 0) && (c.text_(vm).r == text.r)) && (this.plain_(vm).r != 0)) && (this.spread_(vm).r != 0)) && Reflection.fit(this.plain_(vm), a, Reflection.on(vm, mut th)?) { MethodHandle_Call.kept(c, Reflection.straight(this.number_(vm), a, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { MethodHandle.call_Str_Objects(this, text, Arr.from([a.r], C_Object, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }, sf, mut th)
 }
 
 /// Two numbers for each type, which say what fits without any conversion, see `Reflection.within`. Null if they cannot.
 @overflow(wrap)
 pub fn MethodHandle.limits(types: Arr, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: IntArr = IntArr.new(2 * types.len(0x9f129c8, vm)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: IntArr = IntArr.new(2 * types.len(0x9f129c8, vm)?, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < types.len(0x9f129c8, vm)? {
-            if (!Reflection.limits((if (Class.isPrimitive(Class { r: types.at(i, 0x434c51e, vm)? }.nn(0xe206b03)?, vm)) { MethodHandle.box(Class { r: types.at(i, 0x434c51e, vm)? }, vm)? } else { Class { r: types.at(i, 0x434c51e, vm)? } }).keep(sf + 1, vm), r, 2 * i, Reflection.on(vm, mut th)?)?) {
+            if (!Reflection.limits((if (Class.isPrimitive(Class { r: types.at(i, 0x434c51e, vm)? }.nn(0xe206b03)?, vm)) { MethodHandle.box(Class { r: types.at(i, 0x434c51e, vm)? }, vm)? } else { Class { r: types.at(i, 0x434c51e, vm)? } }).keep(sf, 1, vm), r, 2 * i, Reflection.on(vm, mut th)?)?) {
                 return leave(IntArr.null, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
@@ -136,49 +151,76 @@ pub fn MethodHandle.box(t: Class, vm: VM) -> Class fails { Ex } {
 
 @overflow(wrap)
 pub fn MethodHandle.allowed(this: MethodHandle, text: Str, vm: VM, mut th: Th) -> MethodHandle_Call needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let w: Arr = Str.split_Str(Str.trim(Str.substring_int(text.nn(0xb41bf12)?, 2, vm, mut th)?.keep(sf, vm).nn(0x40d6a46)?, vm, mut th)?.keep(sf + 1, vm).nn(0x03bd25a)?, S__c6ef, vm, mut th)?.keep(sf, vm)
-    let given: Arr = Arr.new(w.len(0x5bd3e22, vm)? - 1, C_Class, vm, mut th)?.keep(sf + 1, vm)
-    let own: Arr = MethodHandle.own(this, vm, mut th)?.keep(sf + 2, vm)
+    let sf = th.enter(4, 6, vm)?
+    let w: Arr = Str.split_Str(Str.trim(Str.substring_int(text.nn(0xb41bf12)?, 2, vm, mut th)?.keep(sf, 0, vm).nn(0x40d6a46)?, vm, mut th)?.keep(sf, 1, vm).nn(0x03bd25a)?, S__c6ef, vm, mut th)?.keep(sf, 0, vm)
+    let given: Arr = Arr.new(w.len(0x5bd3e22, vm)? - 1, C_Class, vm, mut th)?.keep(sf, 1, vm)
+    let own: Arr = MethodHandle.own(this, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
+        th.more(sf, 4, 5, vm)
         while i < given.len(0x9f69034, vm)? {
-            given.set(i, (if (Str.equals(Str { r: w.at(i, 0x8ad08b9, vm)? }.keep(sf + 3, vm).nn(0xdd1ce00)?, Object { r: S_N.r }, vm, mut th)?) { classOf(C_Void) } else { Reflection.type_(Str { r: w.at(i, 0x8ad08b9, vm)? }.keep(sf + 4, vm), Reflection.on(vm, mut th)?, mut th)? }).r, C_Class, 0x3b8af31, vm)?
+            th.poll(vm)
+            given.set(i, (if (Str.equals(Str { r: w.at(i, 0x8ad08b9, vm)? }.keep(sf, 3, vm).nn(0xdd1ce00)?, Object { r: S_N.r }, vm, mut th)?) { classOf(C_Void) } else { Reflection.type_(Str { r: w.at(i, 0x8ad08b9, vm)? }.keep(sf, 4, vm), Reflection.on(vm, mut th)?, mut th)? }).r, C_Class, 0x3b8af31, vm)?
             i = i + 1
         }
+        th.sp = sf + 4
     }
-    let wants: Class = Reflection.type_(Str { r: w.at(given.len(0x9f69034, vm)?, 0x8ad08b9, vm)? }.keep(sf + 3, vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf + 3, vm)
-    let result: Class = Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm).keep(sf + 4, vm)
+    let wants: Class = Reflection.type_(Str { r: w.at(given.len(0x9f69034, vm)?, 0x8ad08b9, vm)? }.keep(sf, 3, vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf, 3, vm)
+    let result: Class = Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm)
     if Str.charAt(text.nn(0x4498c78)?, 0, vm, mut th)? == 'x' {
         if (result.r != wants.r) || !Arrays.equals_Objects_Objects(given, own, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_handle_s_method_type, MethodHandle.type_(own, result, vm, mut th)?.keep(sf + 6, vm), S_but_found__9262, MethodHandle.type_(given, wants, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 7, vm), vm, mut th)? }).r)
+            MethodHandle.allowed_x1(own, result, given, wants, vm, mut th)?
+            return leave(MethodHandle_Call.null, sf, mut th)
         }
     } else {
         let ok: bool = (given.len(0x9f69034, vm)? == own.len(0x7e5aa06, vm)?) && MethodHandle.fits(result, wants, vm, mut th)?
         {
             let i: i32 = 0
+            th.more(sf, 4, 6, vm)
             while ok && (i < own.len(0x7e5aa06, vm)?) {
-                ok = MethodHandle.fits(Class { r: given.at(i, 0x43a2b8a, vm)? }.keep(sf + 6, vm), Class { r: own.at(i, 0xe0d28fd, vm)? }.keep(sf + 5, vm), vm, mut th)?
+                ok = MethodHandle.fits(Class { r: given.at(i, 0x43a2b8a, vm)? }.keep(sf, 5, vm), Class { r: own.at(i, 0xe0d28fd, vm)? }.keep(sf, 4, vm), vm, mut th)?
                 i = i + 1
             }
+            th.sp = sf + 4
         }
         if !ok {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S_to__9ad0, MethodHandle.type_(given, wants, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 7, vm), vm, mut th)? }).r)
+            MethodHandle.allowed_x2(this, given, wants, vm, mut th)?
+            return leave(MethodHandle_Call.null, sf, mut th)
         }
     }
     return leave(MethodHandle_Call.new(text, if Class.isPrimitive(wants.nn(0x53eafeb)?, vm) || (wants.r == classOf(C_Object).r) { Class.null } else { wants }, vm, mut th)?, sf, mut th)
 }
 
+// A part of allowed that ends with an exception.
+@cold fn MethodHandle.allowed_x1(own: Arr, result: Class, given: Arr, wants: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, own.r)
+    vm.st(sf + 1, result.r)
+    vm.st(sf + 2, given.r)
+    vm.st(sf + 3, wants.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_handle_s_method_type, MethodHandle.type_(own, result, vm, mut th)?.keep(sf, 5, vm), S_but_found__9262, MethodHandle.type_(given, wants, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
+}
+
+// A part of allowed that ends with an exception.
+@cold fn MethodHandle.allowed_x2(this: MethodHandle, given: Arr, wants: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, given.r)
+    vm.st(sf + 2, wants.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S_to__9ad0, MethodHandle.type_(given, wants, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+}
+
 /// The types of its own arguments.
 @overflow(wrap)
 pub fn MethodHandle.own(this: MethodHandle, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.spread_(vm).r == 0 {
-        return leave(this.types_(vm), sf, mut th)
+        return this.types_(vm)
     }
     let t: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.types_(vm), this.front_(vm) + 1, vm, mut th)?.r, C_Class, vm)?
     t.set(this.front_(vm), this.spread_(vm).r, C_Class, 0xb69fe5b, vm)?
-    return leave(t, sf, mut th)
+    return t
 }
 
 /// Whether something of one type may be given for another one. Among objects that shows only later.
@@ -217,36 +259,37 @@ pub fn MethodHandle.fits(from_: Class, to: Class, vm: VM, mut th: Th) -> bool ne
 
 @overflow(wrap)
 pub fn MethodHandle.invokeWithArguments(this: MethodHandle, arguments: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let arguments: Arr = arguments.keep(sf, vm)
+    let arguments: Arr = arguments
+    let sf = th.enter(3, 3, vm)?
     if this.spread_(vm).r != 0 {
-        let v: Arr = Arr.cast(Object { r: arguments.at(this.front_(vm), 0x6fbe7e4, vm)? }.r, C_Object, vm)?.keep(sf + 1, vm)
+        let v: Arr = Arr.cast(Object { r: arguments.at(this.front_(vm), 0x6fbe7e4, vm)? }.r, C_Object, vm)?.keep(sf, 1, vm)
         if (v.r == 0) && (this.types_(vm).len(0xbe27fd7, vm)? > this.front_(vm)) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_null_array_reference, vm, mut th)? }).r)
+            MethodHandle.invokeWithArguments_x1(vm, mut th)?
+            return leave(Object.null, sf, mut th)
         }
         if ((if v.r == 0 { 0 } else { v.len(0x4eec04b, vm)? }) != (this.types_(vm).len(0xbe27fd7, vm)? - this.front_(vm))) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_array_is_not_of_length, Str.valueOf_int(this.types_(vm).len(0xbe27fd7, vm)? - this.front_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+            MethodHandle.invokeWithArguments_x2(this, vm, mut th)?
+            return leave(Object.null, sf, mut th)
         }
         if this.front_(vm) == 0 {
-            arguments = (if v.r == 0 { Arr.new(0, C_Object, vm, mut th)? } else { v }).keep(sf, vm)
+            arguments = (if v.r == 0 { Arr.new(0, C_Object, vm, mut th)? } else { v }).keep(sf, 0, vm)
         } else {
-            let all_: Arr = Arrays.copyOf_Objects_int_Class(arguments, this.types_(vm).len(0xbe27fd7, vm)?, classOfArray(C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+            let all_: Arr = Arrays.copyOf_Objects_int_Class(arguments, this.types_(vm).len(0xbe27fd7, vm)?, classOfArray(C_Object, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 2, vm)
             System.arraycopy(Object { r: v.r }, 0, Object { r: all_.r }, this.front_(vm), v.len(0x4eec04b, vm)?, System.on(vm, mut th)?, mut th)?
-            arguments = all_.keep(sf, vm)
+            arguments = all_.keep(sf, 0, vm)
         }
     }
     if arguments.len(0x93adbcd, vm)? != this.types_(vm).len(0xbe27fd7, vm)? {
-        let t: Arr = Arr.new(arguments.len(0x93adbcd, vm)?, C_Class, vm, mut th)?.keep(sf + 1, vm)
-        Arrays.fill_Objects_Object(t, Object { r: classOf(C_Object).r }, vm)?
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_to__9ad0, MethodHandle.type_(t, classOf(C_Object), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        MethodHandle.invokeWithArguments_x3(this, arguments, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
     // Java converts the last argument first.
     {
         let i: i32 = arguments.len(0x93adbcd, vm)? - 1
         while i >= 0 {
-            let o: Object = Object { r: arguments.at(i, 0x6fbe7e4, vm)? }.keep(sf + 1, vm)
-            let t: Class = Class { r: this.types_(vm).at(i, 0x642f690, vm)? }.keep(sf + 2, vm)
-            if (o.r != 0) && (Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?.r != t.r) {
+            let o: Object = Object { r: arguments.at(i, 0x6fbe7e4, vm)? }.keep(sf, 1, vm)
+            let t: Class = Class { r: this.types_(vm).at(i, 0x642f690, vm)? }.keep(sf, 2, vm)
+            if (o.r != 0) && (Object.getClass(o, vm, mut th)?.r != t.r) {
                 if Class.isPrimitive(t.nn(0xb350c99)?, vm) {
                     MethodHandle.number(o, t, vm, mut th)?
                 } else {
@@ -260,28 +303,62 @@ pub fn MethodHandle.invokeWithArguments(this: MethodHandle, arguments: Arr, vm: 
         return leave(Reflection.invokeDirect(this.number_(vm), Object.null, arguments, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
     }
     if (Object { r: arguments.at(0, 0x6fbe7e4, vm)? }.r == 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        MethodHandle.invokeWithArguments_x4(vm, mut th)?
+        return leave(Object.null, sf, mut th)
     }
-    return leave(Reflection.invokeDirect(this.number_(vm), Object { r: arguments.at(0, 0x6fbe7e4, vm)? }.keep(sf + 2, vm), Arrays.copyOfRange_Objects_int_int(arguments, 1, arguments.len(0x93adbcd, vm)?, vm, mut th)?.keep(sf + 1, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    return leave(Reflection.invokeDirect(this.number_(vm), Object { r: arguments.at(0, 0x6fbe7e4, vm)? }.keep(sf, 2, vm), Arrays.copyOfRange_Objects_int_int(arguments, 1, arguments.len(0x93adbcd, vm)?, vm, mut th)?.keep(sf, 1, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// A part of invokeWithArguments that ends with an exception.
+@cold fn MethodHandle.invokeWithArguments_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_null_array_reference, vm, mut th)? }).r)
+}
+
+// A part of invokeWithArguments that ends with an exception.
+@cold @overflow(wrap) fn MethodHandle.invokeWithArguments_x2(this: MethodHandle, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_array_is_not_of_length, Str.valueOf_int(this.types_(vm).len(0xbe27fd7, vm)? - this.front_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of invokeWithArguments that ends with an exception.
+@cold fn MethodHandle.invokeWithArguments_x3(this: MethodHandle, arguments: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, arguments.r)
+    th.begun(sf, vm)?
+    let t: Arr = Arr.new(arguments.len(0x93adbcd, vm)?, C_Class, vm, mut th)?.keep(sf, 2, vm)
+    Arrays.fill_Objects_Object(t, Object { r: classOf(C_Object).r }, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongMethodTypeException.new_Str(cat4(S_cannot_convert, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S_to__9ad0, MethodHandle.type_(t, classOf(C_Object), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+}
+
+// A part of invokeWithArguments that ends with an exception.
+@cold fn MethodHandle.invokeWithArguments_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 // Numbers may become longer, but not shorter.
 @overflow(wrap)
 pub fn MethodHandle.number(o: Object, t: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let to: i32 = 0
     let from_: i32 = 0
     while (Class { r: MethodHandle.PRIMITIVES_(vm).at(to, 0x6a9a7ce, vm)? }.r != t.r) {
         to = to + 1
     }
-    while ((from_ < 8) && !Class.isInstance(Class { r: MethodHandle.BOXES_(vm).at(from_, 0xc10ca9e, vm)? }.keep(sf, vm).nn(0x6ddb840)?, o, vm, mut th)?) {
+    let sf = th.enter(1, 1, vm)?
+    while ((from_ < 8) && !Class.isInstance(Class { r: MethodHandle.BOXES_(vm).at(from_, 0xc10ca9e, vm)? }.keep(sf, 0, vm).nn(0x6ddb840)?, o, vm, mut th)?) {
         from_ = from_ + 1
     }
     if (from_ < 8) && MethodHandle.widens(from_, to) {
         th.sp = sf; return ()
     }
     if Number.is(o.r, vm) || (to >= 6) {
-        let _ = Class.cast_(Class { r: MethodHandle.BOXES_(vm).at(to, 0xc10ca9e, vm)? }.keep(sf, vm).nn(0x1393936)?, o, vm, mut th)?
+        let _ = Class.cast_(Class { r: MethodHandle.BOXES_(vm).at(to, 0xc10ca9e, vm)? }.keep(sf, 0, vm).nn(0x1393936)?, o, vm, mut th)?
     } else {
         let n: Number = Number.cast(o.r, vm)?
     }
@@ -290,21 +367,24 @@ pub fn MethodHandle.number(o: Object, t: Class, vm: VM, mut th: Th) needs { Os }
 
 @overflow(wrap)
 pub fn MethodHandle.type_(t: Arr, result: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let s: StringBuilder = StringBuilder.new_Str(S__b8ab, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 3, vm)?
+    let s: StringBuilder = StringBuilder.new_Str(S__b8ab, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < t.len(0x351c49d, vm)? {
-            let _ = { let t1: StringBuilder = StringBuilder.append_Str(s.nn(0x98ac22a)?, if i > 0 { S__3188 } else { S__0000 }, vm, mut th)?.keep(sf + 3, vm); let t2: Str = Class.getSimpleName(Class { r: t.at(i, 0x6418f34, vm)? }.keep(sf + 1, vm).nn(0xbcaa491)?, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: StringBuilder = StringBuilder.append_Str(s.nn(0x98ac22a)?, if i > 0 { S__3188 } else { S__0000 }, vm, mut th)?; let t2: Str = Class.getSimpleName(Class { r: t.at(i, 0x6418f34, vm)? }.keep(sf, 1, vm).nn(0xbcaa491)?, vm, mut th)?.keep(sf, 2, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 2
     }
-    return leave(StringBuilder.toString(({ let t3: StringBuilder = StringBuilder.append_Str(s.nn(0x98ac22a)?, S__56e2, vm, mut th)?.keep(sf + 2, vm); let t4: Str = Class.getSimpleName(result.nn(0xd69de95)?, vm, mut th)?.keep(sf + 1, vm); StringBuilder.append_Str(t3.nn(0xc1d9e6d)?, t4, vm, mut th)? }).keep(sf + 3, vm).nn(0x9fcbba8)?, vm, mut th)?, sf, mut th)
+    return leave(StringBuilder.toString(({ let t3: StringBuilder = StringBuilder.append_Str(s.nn(0x98ac22a)?, S__56e2, vm, mut th)?; let t4: Str = Class.getSimpleName(result.nn(0xd69de95)?, vm, mut th)?.keep(sf, 1, vm); StringBuilder.append_Str(t3.nn(0xc1d9e6d)?, t4, vm, mut th)? }).nn(0x9fcbba8)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn MethodHandle.toString(this: MethodHandle, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(cat2(S_MethodHandle, MethodHandle.type_(MethodHandle.own(this, vm, mut th)?.keep(sf + 1, vm), Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm).keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat2(S_MethodHandle, MethodHandle.type_(MethodHandle.own(this, vm, mut th)?.keep(sf, 0, vm), Method.getReturnType(this.m_(vm).nn(0xf86acd6)?, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 // Static initializers
@@ -327,7 +407,7 @@ pub fn MethodHandle.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct MethodHandle_Call { pub r: u32 }
 pub const MethodHandle_Call.null: MethodHandle_Call = MethodHandle_Call { r: 0 }
 @inline(always) pub fn MethodHandle_Call.nn(this: MethodHandle_Call, site: u64) -> MethodHandle_Call fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MethodHandle_Call.keep(this: MethodHandle_Call, at: u32, vm: VM) -> MethodHandle_Call { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MethodHandle_Call.keep(this: MethodHandle_Call, sf: u32, k: u64, vm: VM) -> MethodHandle_Call { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MethodHandle_Call.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MethodHandle_Call }
 @inline(always) pub fn MethodHandle_Call.cast(o: u32, vm: VM) -> MethodHandle_Call fails { Ex } { if o != 0 && !MethodHandle_Call.is(o, vm) { fail badCast(o, C_MethodHandle_Call, vm) }; MethodHandle_Call { r: o } }
 @inline(always) pub fn MethodHandle_Call.text_(this: MethodHandle_Call, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -340,17 +420,17 @@ pub const MethodHandle_Call.null: MethodHandle_Call = MethodHandle_Call { r: 0 }
 @inline(always) @overflow(wrap) pub fn MethodHandle_Call.to_set(this: MethodHandle_Call, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn MethodHandle_Call.init(this: MethodHandle_Call, text: Str, result: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.text_set(text, vm)
     this.result_set(result, vm)
-    let l: IntArr = if result.r == 0 { IntArr.null } else { MethodHandle.limits(Arr.from([result.r], C_Class, vm, mut th)?.keep(sf, vm), MethodHandle.on(vm, mut th)?, mut th)? }
+    let sf = th.enter(1, 1, vm)?
+    let l: IntArr = if result.r == 0 { IntArr.null } else { MethodHandle.limits(Arr.from([result.r], C_Class, vm, mut th)?.keep(sf, 0, vm), MethodHandle.on(vm, mut th)?, mut th)? }
     this.from__set(if l.r == 0 { Integer.MAX_VALUE } else { l.at(0, 0xc45eb78, vm)? }, vm)
     this.to_set(if l.r == 0 { Integer.MAX_VALUE } else { l.at(1, 0xc45eb78, vm)? }, vm)
     th.sp = sf; return ()
 }
 pub fn MethodHandle_Call.new(a0: Str, a1: Class, vm: VM, mut th: Th) -> MethodHandle_Call needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MethodHandle_Call { r: alloc(C_MethodHandle_Call, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MethodHandle_Call { r: alloc(C_MethodHandle_Call, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)

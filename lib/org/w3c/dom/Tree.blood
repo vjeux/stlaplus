@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Tree { pub r: u32 }
 pub const Tree.null: Tree = Tree { r: 0 }
 @inline(always) pub fn Tree.nn(this: Tree, site: u64) -> Tree fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree.keep(this: Tree, at: u32, vm: VM) -> Tree { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree.keep(this: Tree, sf: u32, k: u64, vm: VM) -> Tree { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Tree && k <= 2144) || (k >= CLASS_COUNT && vm.isUser(k, C_Tree)) }
 @inline(always) pub fn Tree.cast(o: u32, vm: VM) -> Tree fails { Ex } { if o != 0 && !Tree.is(o, vm) { fail badCast(o, C_Tree, vm) }; Tree { r: o } }
 @inline(always) pub fn Tree.doc_(this: Tree, vm: VM) -> Tree_Doc { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tree_Doc { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -85,33 +85,37 @@ pub const Tree.null: Tree = Tree { r: 0 }
 }
 
 pub fn Tree.insertBefore(this: Tree, node: Node_java, ref: Node_java, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let n: Tree = Tree.cast(node.r, vm)?.keep(sf, vm)
-    let r: Tree = Tree.cast(ref.r, vm)?.keep(sf + 1, vm)
-    if (r.r != 0) && (r.nn(0x8ea5b51)?.parent_(vm).r != this.r) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.NOT_FOUND_ERR, S_NOT_FOUND_ERR_An_attempt_is_made_to_re, vm, mut th)? }).r)
+    let n: Tree = Tree.cast(node.r, vm)?
+    let r: Tree = Tree.cast(ref.r, vm)?
+    if (r.r != 0) && (r.parent_(vm).r != this.r) {
+        Tree.insertBefore_x1(vm, mut th)?
+        return Node_java.null
     }
     {
-        let t: Tree = this.keep(sf + 2, vm)
+        let t: Tree = this
         while t.r != 0 {
             if t.r == n.r {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.HIERARCHY_REQUEST_ERR, S_HIERARCHY_REQUEST_ERR_An_attempt_was_m, vm, mut th)? }).r)
+                Tree.insertBefore_x2(vm, mut th)?
+                return Node_java.null
             }
-            t = t.nn(0xa8756ff)?.parent_(vm).keep(sf + 2, vm)
+            t = t.parent_(vm)
         }
     }
-    if ((Tree_Doc.is(this.r, vm) && Tree_Elem.is(n.r, vm)) && (Tree_Doc.getDocumentElement(Tree_Doc.cast(this.r, vm)?, vm)?.r != 0)) && (Tree_Doc.getDocumentElement(Tree_Doc.cast(this.r, vm)?, vm)?.r != n.r) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.HIERARCHY_REQUEST_ERR, S_HIERARCHY_REQUEST_ERR_An_attempt_was_m, vm, mut th)? }).r)
+    if ((Tree_Doc.is(this.r, vm) && Tree_Elem.is(n.r, vm)) && (Tree_Doc.getDocumentElement(Tree_Doc.cast(this.r, vm)?, vm).r != 0)) && (Tree_Doc.getDocumentElement(Tree_Doc.cast(this.r, vm)?, vm).r != n.r) {
+        Tree.insertBefore_x3(vm, mut th)?
+        return Node_java.null
     }
     if r.r == n.r {
-        return leave(Node_java { r: n.r }, sf, mut th)
+        return Node_java { r: n.r }
     }
     if n.nn(0x5b063f6)?.parent_(vm).r != 0 {
-        let _ = Tree.removeChild_v(n.nn(0x5b063f6)?.parent_(vm).keep(sf + 2, vm).nn(0x4d91969)?, Node_java { r: n.r }, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let _ = Tree.removeChild_v(n.nn(0x5b063f6)?.parent_(vm).keep(sf, 0, vm).nn(0x4d91969)?, Node_java { r: n.r }, vm, mut th)?
+        th.sp = sf
     }
     n.nn(0xb8478c7)?.parent_set(this, vm)
     n.nn(0xbd1212a)?.next_set(r, vm)
-    let t1: Tree = n; let t2: Tree = if r.r == 0 { this.last_(vm) } else { r.nn(0xe254164)?.prev_(vm) }; t1.nn(0x7144476)?.prev_set(t2, vm)
+    n.nn(0x7144476)?.prev_set(if r.r == 0 { this.last_(vm) } else { r.prev_(vm) }, vm)
     if n.nn(0xaeb4a08)?.prev_(vm).r == 0 {
         this.first_set(n, vm)
     } else {
@@ -120,9 +124,30 @@ pub fn Tree.insertBefore(this: Tree, node: Node_java, ref: Node_java, vm: VM, mu
     if r.r == 0 {
         this.last_set(n, vm)
     } else {
-        r.nn(0xa4e3bd1)?.prev_set(n, vm)
+        r.prev_set(n, vm)
     }
-    return leave(Node_java { r: n.r }, sf, mut th)
+    return Node_java { r: n.r }
+}
+
+// A part of insertBefore that ends with an exception.
+@cold fn Tree.insertBefore_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.NOT_FOUND_ERR, S_NOT_FOUND_ERR_An_attempt_is_made_to_re, vm, mut th)? }).r)
+}
+
+// A part of insertBefore that ends with an exception.
+@cold fn Tree.insertBefore_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.HIERARCHY_REQUEST_ERR, S_HIERARCHY_REQUEST_ERR_An_attempt_was_m, vm, mut th)? }).r)
+}
+
+// A part of insertBefore that ends with an exception.
+@cold fn Tree.insertBefore_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.HIERARCHY_REQUEST_ERR, S_HIERARCHY_REQUEST_ERR_An_attempt_was_m, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Tree.replaceChild(this: Tree, n: Node_java, old: Node_java, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
@@ -131,66 +156,78 @@ pub fn Tree.insertBefore(this: Tree, node: Node_java, ref: Node_java, vm: VM, mu
 }
 
 pub fn Tree.removeChild(this: Tree, old: Node_java, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let o: Tree = Tree.cast(old.r, vm)?.keep(sf, vm)
-    if (o.r == 0) || (o.nn(0x67ee1cd)?.parent_(vm).r != this.r) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.NOT_FOUND_ERR, S_NOT_FOUND_ERR_An_attempt_is_made_to_re, vm, mut th)? }).r)
+    let o: Tree = Tree.cast(old.r, vm)?
+    if (o.r == 0) || (o.parent_(vm).r != this.r) {
+        Tree.removeChild_x1(vm, mut th)?
+        return Node_java.null
     }
-    if o.nn(0xbb9c7df)?.prev_(vm).r == 0 {
-        this.first_set(o.nn(0x076a493)?.next_(vm), vm)
+    if o.prev_(vm).r == 0 {
+        this.first_set(o.next_(vm), vm)
     } else {
-        let t1: Tree = o.nn(0xbb9c7df)?.prev_(vm); let t2: Tree = o.nn(0x076a493)?.next_(vm); t1.nn(0x7c77fa1)?.next_set(t2, vm)
+        o.prev_(vm).nn(0x7c77fa1)?.next_set(o.next_(vm), vm)
     }
-    if o.nn(0x076a493)?.next_(vm).r == 0 {
-        this.last_set(o.nn(0xbb9c7df)?.prev_(vm), vm)
+    if o.next_(vm).r == 0 {
+        this.last_set(o.prev_(vm), vm)
     } else {
-        let t3: Tree = o.nn(0x076a493)?.next_(vm); let t4: Tree = o.nn(0xbb9c7df)?.prev_(vm); t3.nn(0xaedd689)?.prev_set(t4, vm)
+        o.next_(vm).nn(0xaedd689)?.prev_set(o.prev_(vm), vm)
     }
-    let t7: Tree = o; let t8: Tree = { let t5: Tree = o; let t6: Tree = { o.nn(0xc9f9f00)?.next_set(Tree.null, vm); Tree.null }; t5.nn(0x7e2c24c)?.prev_set(t6, vm); t6 }; t7.nn(0xc52f69e)?.parent_set(t8, vm)
-    return leave(Node_java { r: o.r }, sf, mut th)
+    o.parent_set({ let t1: Tree = { o.next_set(Tree.null, vm); Tree.null }; o.prev_set(t1, vm); t1 }, vm)
+    return Node_java { r: o.r }
+}
+
+// A part of removeChild that ends with an exception.
+@cold fn Tree.removeChild_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.NOT_FOUND_ERR, S_NOT_FOUND_ERR_An_attempt_is_made_to_re, vm, mut th)? }).r)
 }
 
 pub fn Tree.getTextContent(this: Tree, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let t: Tree = this.first_(vm).keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let t: Tree = this.first_(vm).keep(sf, 1, vm)
         while t.r != 0 {
+            th.poll(vm)
             if !Comment.is(t.r, vm) {
-                let _ = { let t1: StringBuilder = b; let t2: Str = Tree.getTextContent_v(t.nn(0xc950b9a)?, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn(0xbd466e4)?, t2, vm, mut th)? }
+                let _ = { let t1: StringBuilder = b; let t2: Str = Tree.getTextContent_v(t, vm, mut th)?.keep(sf, 2, vm); StringBuilder.append_Str(t1.nn(0xbd466e4)?, t2, vm, mut th)? }
             }
-            t = t.nn(0x47f19c6)?.next_(vm).keep(sf + 1, vm)
+            t = t.next_(vm).keep(sf, 1, vm)
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Tree.setTextContent(this: Tree, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     while this.first_(vm).r != 0 {
-        let _ = Tree.removeChild_v(this, Node_java { r: this.first_(vm).r }.keep(sf, vm), vm, mut th)?
+        let _ = Tree.removeChild_v(this, Node_java { r: this.first_(vm).r }.keep(sf, 0, vm), vm, mut th)?
     }
-    if (s.r != 0) && !Str.isEmpty(s.nn(0xb0c9169)?, vm)? {
-        let _ = Tree.appendChild_v(this, Node_java { r: Tree_Doc.createTextNode(this.doc_(vm).nn(0x463ca19)?, s, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    if (s.r != 0) && !Str.isEmpty(s, vm)? {
+        let _ = Tree.appendChild_v(this, Node_java { r: Tree_Doc.createTextNode(this.doc_(vm).nn(0x463ca19)?, s, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     }
     th.sp = sf; return ()
 }
 
 pub fn Tree.named(t: Tree, n: Str, out: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let c: Tree = t.nn(0xb520207)?.first_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let c: Tree = t.nn(0xb520207)?.first_(vm).keep(sf, 0, vm)
         while c.r != 0 {
+            th.poll(vm)
             if Tree_Elem.is(c.r, vm) {
-                if (Str.equals(n.nn(0xb4d73a9)?, Object { r: S__f519.r }, vm, mut th)? || ({ let t1: Str = n; let t2: Object = Object { r: Node_java.getNodeName_v(Node_java { r: c.r }.nn(0x675b1b1)?, vm, mut th)?.r }.keep(sf + 1, vm); Str.equals(t1.nn(0xb4d73a9)?, t2, vm, mut th)? })) {
+                if (Str.equals(n.nn(0xb4d73a9)?, Object { r: S__f519.r }, vm, mut th)? || ({ let t1: Str = n; let t2: Object = Object { r: Node_java.getNodeName_v(Node_java { r: c.r }, vm, mut th)?.r }.keep(sf, 1, vm); Str.equals(t1.nn(0xb4d73a9)?, t2, vm, mut th)? })) {
                     let _ = List_java.add_Object_v(out.nn(0x4871940)?, Object { r: c.r }, vm, mut th)?
                 }
                 Tree.named(c, n, out, vm, mut th)?
             }
-            c = c.nn(0x6c8be80)?.next_(vm).keep(sf, vm)
+            c = c.next_(vm).keep(sf, 0, vm)
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Tree.list(l: List_java, vm: VM, mut th: Th) -> NodeList needs { Os } fails { Ex } {
@@ -198,8 +235,8 @@ pub fn Tree.named(t: Tree, n: Str, out: List_java, vm: VM, mut th: Th) needs { O
 }
 
 pub fn Tree.getElementsByTagName(this: Tree, n: Str, vm: VM, mut th: Th) -> NodeList needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     Tree.named(this, n, l, vm, mut th)?
     return leave(Tree.list(l, vm, mut th)?, sf, mut th)
 }
@@ -208,7 +245,7 @@ pub fn Tree.getElementsByTagName(this: Tree, n: Str, vm: VM, mut th: Th) -> Node
 @derive(Copy, Eq) pub struct Tree_1 { pub r: u32 }
 pub const Tree_1.null: Tree_1 = Tree_1 { r: 0 }
 @inline(always) pub fn Tree_1.nn(this: Tree_1, site: u64) -> Tree_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_1.keep(this: Tree_1, at: u32, vm: VM) -> Tree_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_1.keep(this: Tree_1, sf: u32, k: u64, vm: VM) -> Tree_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_1 }
 @inline(always) pub fn Tree_1.cast(o: u32, vm: VM) -> Tree_1 fails { Ex } { if o != 0 && !Tree_1.is(o, vm) { fail badCast(o, C_Tree_1, vm) }; Tree_1 { r: o } }
 @inline(always) pub fn Tree_1.this_0_(this: Tree_1, vm: VM) -> Tree { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tree { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -226,24 +263,24 @@ pub fn Tree_1.new(a0: Tree, vm: VM, mut th: Th) -> Tree_1 needs { Os } fails { E
 }
 
 @overflow(wrap)
-pub fn Tree_1.getLength(this: Tree_1, vm: VM) -> i32 fails { Ex } {
+pub fn Tree_1.getLength(this: Tree_1, vm: VM) -> i32 {
     let n: i32 = 0
     {
         let t: Tree = this.this_0_(vm).first_(vm)
         while t.r != 0 {
             n = n + 1
-            t = t.nn(0x47f19c6)?.next_(vm)
+            t = t.next_(vm)
         }
     }
     return n
 }
 
 @overflow(wrap)
-pub fn Tree_1.item(this: Tree_1, i: i32, vm: VM) -> Node_java fails { Ex } {
+pub fn Tree_1.item(this: Tree_1, i: i32, vm: VM) -> Node_java {
     let i: i32 = i
     let t: Tree = this.this_0_(vm).first_(vm)
     while ((t.r != 0) && (({ let t1: i32 = i; i = t1 - 1; t1 }) > 0)) {
-        t = t.nn(0x47f19c6)?.next_(vm)
+        t = t.next_(vm)
     }
     return if i < (-1) { Node_java.null } else { Node_java { r: t.r } }
 }
@@ -252,7 +289,7 @@ pub fn Tree_1.item(this: Tree_1, i: i32, vm: VM) -> Node_java fails { Ex } {
 @derive(Copy, Eq) pub struct Tree_2 { pub r: u32 }
 pub const Tree_2.null: Tree_2 = Tree_2 { r: 0 }
 @inline(always) pub fn Tree_2.nn(this: Tree_2, site: u64) -> Tree_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_2.keep(this: Tree_2, at: u32, vm: VM) -> Tree_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_2.keep(this: Tree_2, sf: u32, k: u64, vm: VM) -> Tree_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_2 }
 @inline(always) pub fn Tree_2.cast(o: u32, vm: VM) -> Tree_2 fails { Ex } { if o != 0 && !Tree_2.is(o, vm) { fail badCast(o, C_Tree_2, vm) }; Tree_2 { r: o } }
 @inline(always) pub fn Tree_2.val_l_(this: Tree_2, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -281,7 +318,7 @@ pub fn Tree_2.new(a0: List_java, vm: VM, mut th: Th) -> Tree_2 needs { Os } fail
 @derive(Copy, Eq) pub struct Tree_Doc { pub r: u32 }
 pub const Tree_Doc.null: Tree_Doc = Tree_Doc { r: 0 }
 @inline(always) pub fn Tree_Doc.nn(this: Tree_Doc, site: u64) -> Tree_Doc fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_Doc.keep(this: Tree_Doc, at: u32, vm: VM) -> Tree_Doc { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_Doc.keep(this: Tree_Doc, sf: u32, k: u64, vm: VM) -> Tree_Doc { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_Doc.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_Doc }
 @inline(always) pub fn Tree_Doc.cast(o: u32, vm: VM) -> Tree_Doc fails { Ex } { if o != 0 && !Tree_Doc.is(o, vm) { fail badCast(o, C_Tree_Doc, vm) }; Tree_Doc { r: o } }
 
@@ -304,14 +341,14 @@ pub fn Tree_Doc.new(vm: VM, mut th: Th) -> Tree_Doc needs { Os } fails { Ex } {
     return Node_java.DOCUMENT_NODE
 }
 
-pub fn Tree_Doc.getDocumentElement(this: Tree_Doc, vm: VM) -> Element fails { Ex } {
+pub fn Tree_Doc.getDocumentElement(this: Tree_Doc, vm: VM) -> Element {
     {
         let t: Tree = Tree { r: this.r }.first_(vm)
         while t.r != 0 {
             if Tree_Elem.is(t.r, vm) {
-                return Element.cast(t.r, vm)?
+                return Element { r: t.r }
             }
-            t = t.nn(0x47f19c6)?.next_(vm)
+            t = t.next_(vm)
         }
     }
     return Element.null
@@ -323,15 +360,24 @@ pub fn Tree_Doc.createElement(this: Tree_Doc, n: Str, vm: VM, mut th: Th) -> Ele
     {
         let i: i32 = 0
         while i < Str.length(n.nn(0xa7d5778)?, vm)? {
+            th.poll(vm)
             let c: u16 = Str.charAt(n.nn(0x9412ee6)?, i, vm, mut th)?
             ok = band(ok, ((Character.isLetter_char(c, Character.on(vm, mut th)?, mut th)? || (c == '_')) || (c == ':')) || ((i > 0) && ((Character.isDigit_char(c, Character.on(vm, mut th)?, mut th)? || (c == '-')) || (c == '.'))))
             i = i + 1
         }
     }
     if !ok {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.INVALID_CHARACTER_ERR, S_INVALID_CHARACTER_ERR_An_invalid_or_il, vm, mut th)? }).r)
+        Tree_Doc.createElement_x1(vm, mut th)?
+        return Element.null
     }
     return Element { r: Tree_Elem.new(this, n, vm, mut th)?.r }
+}
+
+// A part of createElement that ends with an exception.
+@cold fn Tree_Doc.createElement_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.INVALID_CHARACTER_ERR, S_INVALID_CHARACTER_ERR_An_invalid_or_il, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Tree_Doc.createTextNode(this: Tree_Doc, s: Str, vm: VM, mut th: Th) -> Text needs { Os } fails { Ex } {
@@ -354,7 +400,7 @@ pub fn Tree_Doc.createElement(this: Tree_Doc, n: Str, vm: VM, mut th: Th) -> Ele
 @derive(Copy, Eq) pub struct Tree_Elem { pub r: u32 }
 pub const Tree_Elem.null: Tree_Elem = Tree_Elem { r: 0 }
 @inline(always) pub fn Tree_Elem.nn(this: Tree_Elem, site: u64) -> Tree_Elem fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_Elem.keep(this: Tree_Elem, at: u32, vm: VM) -> Tree_Elem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_Elem.keep(this: Tree_Elem, sf: u32, k: u64, vm: VM) -> Tree_Elem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_Elem.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_Elem }
 @inline(always) pub fn Tree_Elem.cast(o: u32, vm: VM) -> Tree_Elem fails { Ex } { if o != 0 && !Tree_Elem.is(o, vm) { fail badCast(o, C_Tree_Elem, vm) }; Tree_Elem { r: o } }
 @inline(always) pub fn Tree_Elem.name_(this: Tree_Elem, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
@@ -369,8 +415,8 @@ pub const Tree_Elem.null: Tree_Elem = Tree_Elem { r: 0 }
     return ()
 }
 pub fn Tree_Elem.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Elem needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Tree_Elem { r: alloc(C_Tree_Elem, 9, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Tree_Elem { r: alloc(C_Tree_Elem, 9, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -398,7 +444,7 @@ pub fn Tree_Elem.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Elem nee
 
 @inline(always) pub fn Tree_Elem.getAttribute(this: Tree_Elem, n: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let a: Tree_At = Tree_At.cast(TreeMap.get_v(this.attrs_(vm).nn(0xede2a9f)?, Object { r: n.r }, vm, mut th)?.r, vm)?
-    return if a.r == 0 { S__0000 } else { a.nn(0x900a756)?.value_(vm) }
+    return if a.r == 0 { S__0000 } else { a.value_(vm) }
 }
 
 @inline(always) pub fn Tree_Elem.getAttributeNode(this: Tree_Elem, n: Str, vm: VM, mut th: Th) -> Attr needs { Os } fails { Ex } {
@@ -406,10 +452,10 @@ pub fn Tree_Elem.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Elem nee
 }
 
 pub fn Tree_Elem.setAttribute(this: Tree_Elem, n: Str, v: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let a: Tree_At = Tree_At.cast(TreeMap.get_v(this.attrs_(vm).nn(0xede2a9f)?, Object { r: n.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let a: Tree_At = Tree_At.cast(TreeMap.get_v(this.attrs_(vm).nn(0xede2a9f)?, Object { r: n.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if a.r == 0 {
-        let _ = { let t1: TreeMap = this.attrs_(vm); let t2: Object = Object { r: n.r }; let t3: Object = Object { r: ({ a = Tree_At.new(this, n, vm, mut th)?.keep(sf, vm); a }).r }; TreeMap.put_v(t1.nn(0xb2818fd)?, t2, t3, vm, mut th)? }
+        let _ = { let t1: TreeMap = this.attrs_(vm); let t2: Object = Object { r: n.r }; let t3: Object = Object { r: ({ a = Tree_At.new(this, n, vm, mut th)?.keep(sf, 0, vm); a }).r }; TreeMap.put_v(t1.nn(0xb2818fd)?, t2, t3, vm, mut th)? }
     }
     a.nn(0x1f6fa96)?.value_set(if v.r == 0 { S__0000 } else { v }, vm)
     th.sp = sf; return ()
@@ -430,18 +476,20 @@ pub fn Tree_Elem.setAttribute(this: Tree_Elem, n: Str, v: Str, vm: VM, mut th: T
 
 @overflow(wrap)
 pub fn Tree_Elem.item(this: Tree_Elem, i: i32, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = i
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: AbstractMap.values_v(AbstractMap { r: this.attrs_(vm).r }.nn(0xbe0ffc5)?, vm, mut th)?.r }.keep(sf, vm).nn(0x9cdbe09)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: AbstractMap.values_v(AbstractMap { r: this.attrs_(vm).r }.nn(0xbe0ffc5)?, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x9cdbe09)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let a: Tree_At = Tree_At.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             if (({ let t1: i32 = i; i = t1 - 1; t1 }) == 0) {
                 return leave(Node_java { r: a.r }, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(Node_java.null, sf, mut th)
+    return Node_java.null
 }
 
 @inline(always) pub fn Tree_Elem.getLength(this: Tree_Elem, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -452,7 +500,7 @@ pub fn Tree_Elem.item(this: Tree_Elem, i: i32, vm: VM, mut th: Th) -> Node_java 
 @derive(Copy, Eq) pub struct Tree_At { pub r: u32 }
 pub const Tree_At.null: Tree_At = Tree_At { r: 0 }
 @inline(always) pub fn Tree_At.nn(this: Tree_At, site: u64) -> Tree_At fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_At.keep(this: Tree_At, at: u32, vm: VM) -> Tree_At { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_At.keep(this: Tree_At, sf: u32, k: u64, vm: VM) -> Tree_At { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_At.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_At }
 @inline(always) pub fn Tree_At.cast(o: u32, vm: VM) -> Tree_At fails { Ex } { if o != 0 && !Tree_At.is(o, vm) { fail badCast(o, C_Tree_At, vm) }; Tree_At { r: o } }
 @inline(always) pub fn Tree_At.owner_(this: Tree_At, vm: VM) -> Tree_Elem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tree_Elem { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
@@ -518,7 +566,7 @@ pub fn Tree_At.new(a0: Tree_Elem, a1: Str, vm: VM, mut th: Th) -> Tree_At needs 
 @derive(Copy, Eq) pub struct Tree_Chars { pub r: u32 }
 pub const Tree_Chars.null: Tree_Chars = Tree_Chars { r: 0 }
 @inline(always) pub fn Tree_Chars.nn(this: Tree_Chars, site: u64) -> Tree_Chars fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_Chars.keep(this: Tree_Chars, at: u32, vm: VM) -> Tree_Chars { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_Chars.keep(this: Tree_Chars, sf: u32, k: u64, vm: VM) -> Tree_Chars { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_Chars.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Tree_Chars && k <= 2142) || (k >= CLASS_COUNT && vm.isUser(k, C_Tree_Chars)) }
 @inline(always) pub fn Tree_Chars.cast(o: u32, vm: VM) -> Tree_Chars fails { Ex } { if o != 0 && !Tree_Chars.is(o, vm) { fail badCast(o, C_Tree_Chars, vm) }; Tree_Chars { r: o } }
 @inline(always) pub fn Tree_Chars.s_(this: Tree_Chars, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
@@ -575,7 +623,7 @@ pub fn Tree_Chars.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Chars n
     return ()
 }
 
-@inline(always) pub fn Tree_Chars.insertBefore(this: Tree_Chars, n: Node_java, r: Node_java, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
+@cold pub fn Tree_Chars.insertBefore(this: Tree_Chars, n: Node_java, r: Node_java, vm: VM, mut th: Th) -> Node_java needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; DOMException.new(DOMException.HIERARCHY_REQUEST_ERR, S_HIERARCHY_REQUEST_ERR_An_attempt_was_m, vm, mut th)? }).r)
 }
 
@@ -583,7 +631,7 @@ pub fn Tree_Chars.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Chars n
 @derive(Copy, Eq) pub struct Tree_Section { pub r: u32 }
 pub const Tree_Section.null: Tree_Section = Tree_Section { r: 0 }
 @inline(always) pub fn Tree_Section.nn(this: Tree_Section, site: u64) -> Tree_Section fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_Section.keep(this: Tree_Section, at: u32, vm: VM) -> Tree_Section { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_Section.keep(this: Tree_Section, sf: u32, k: u64, vm: VM) -> Tree_Section { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_Section.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_Section }
 @inline(always) pub fn Tree_Section.cast(o: u32, vm: VM) -> Tree_Section fails { Ex } { if o != 0 && !Tree_Section.is(o, vm) { fail badCast(o, C_Tree_Section, vm) }; Tree_Section { r: o } }
 
@@ -610,7 +658,7 @@ pub fn Tree_Section.new(a0: Tree_Doc, a1: Str, vm: VM, mut th: Th) -> Tree_Secti
 @derive(Copy, Eq) pub struct Tree_Note { pub r: u32 }
 pub const Tree_Note.null: Tree_Note = Tree_Note { r: 0 }
 @inline(always) pub fn Tree_Note.nn(this: Tree_Note, site: u64) -> Tree_Note fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Tree_Note.keep(this: Tree_Note, at: u32, vm: VM) -> Tree_Note { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Tree_Note.keep(this: Tree_Note, sf: u32, k: u64, vm: VM) -> Tree_Note { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Tree_Note.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Tree_Note }
 @inline(always) pub fn Tree_Note.cast(o: u32, vm: VM) -> Tree_Note fails { Ex } { if o != 0 && !Tree_Note.is(o, vm) { fail badCast(o, C_Tree_Note, vm) }; Tree_Note { r: o } }
 

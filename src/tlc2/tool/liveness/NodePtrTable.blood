@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct NodePtrTable { pub r: u32 }
 pub const NodePtrTable.null: NodePtrTable = NodePtrTable { r: 0 }
 @inline(always) pub fn NodePtrTable.nn(this: NodePtrTable, site: u64) -> NodePtrTable fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NodePtrTable.keep(this: NodePtrTable, at: u32, vm: VM) -> NodePtrTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NodePtrTable.keep(this: NodePtrTable, sf: u32, k: u64, vm: VM) -> NodePtrTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NodePtrTable.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_NodePtrTable || (k >= CLASS_COUNT && vm.isUser(k, C_NodePtrTable)) }
 @inline(always) pub fn NodePtrTable.cast(o: u32, vm: VM) -> NodePtrTable fails { Ex } { if o != 0 && !NodePtrTable.is(o, vm) { fail badCast(o, C_NodePtrTable, vm) }; NodePtrTable { r: o } }
 @inline(always) @overflow(wrap) pub fn NodePtrTable.count_(this: NodePtrTable, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -53,8 +53,8 @@ pub fn NodePtrTable.init(this: NodePtrTable, size: i32, vm: VM, mut th: Th) need
     return ()
 }
 pub fn NodePtrTable.new(a0: i32, vm: VM, mut th: Th) -> NodePtrTable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = NodePtrTable { r: alloc(C_NodePtrTable, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = NodePtrTable { r: alloc(C_NodePtrTable, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -64,7 +64,6 @@ pub fn NodePtrTable.new(a0: i32, vm: VM, mut th: Th) -> NodePtrTable needs { Os 
 /// overwrite the old value.
 @overflow(wrap)
 pub fn NodePtrTable.put(this: NodePtrTable, k: i64, elem: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         NodePtrTable.grow(this, vm, mut th)?
     }
@@ -74,11 +73,11 @@ pub fn NodePtrTable.put(this: NodePtrTable, k: i64, elem: i64, vm: VM, mut th: T
             this.keys_(vm).set(loc, k, 0xd16d7e1, vm)?
             this.elems_(vm).set(loc, elem, 0x4c828a9, vm)?
             this.count_set(this.count_(vm) + 1, vm)
-            th.sp = sf; return ()
+            return ()
         }
         if this.keys_(vm).at(loc, 0x32aa1fa, vm)? == k {
             this.elems_(vm).set(loc, elem, 0x4c828a9, vm)?
-            th.sp = sf; return ()
+            return ()
         }
         loc = irem(loc + 1, this.length_(vm))?
     }
@@ -87,17 +86,16 @@ pub fn NodePtrTable.put(this: NodePtrTable, k: i64, elem: i64, vm: VM, mut th: T
 // Return k's location if the table contains k. Otherwise, return -1.
 @overflow(wrap)
 pub fn NodePtrTable.getLoc(this: NodePtrTable, k: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         NodePtrTable.grow(this, vm, mut th)?
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
     loop {
         if this.elems_(vm).at(loc, 0x12da1b0, vm)? == (-1i64) {
-            return leave(-1, sf, mut th)
+            return -1
         }
         if this.keys_(vm).at(loc, 0x32aa1fa, vm)? == k {
-            return leave(loc, sf, mut th)
+            return loc
         }
         loc = irem(loc + 1, this.length_(vm))?
     }
@@ -107,17 +105,16 @@ pub fn NodePtrTable.getLoc(this: NodePtrTable, k: i64, vm: VM, mut th: Th) -> i3
 // Return the value with key k. Otherwise, return -1.
 @overflow(wrap)
 pub fn NodePtrTable.get(this: NodePtrTable, k: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         NodePtrTable.grow(this, vm, mut th)?
     }
     let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
     loop {
         if this.elems_(vm).at(loc, 0x12da1b0, vm)? == (-1i64) {
-            return leave(-1i64, sf, mut th)
+            return -1i64
         }
         if this.keys_(vm).at(loc, 0x32aa1fa, vm)? == k {
-            return leave(this.elems_(vm).at(loc, 0x12da1b0, vm)?, sf, mut th)
+            return this.elems_(vm).at(loc, 0x12da1b0, vm)?
         }
         loc = irem(loc + 1, this.length_(vm))?
     }
@@ -163,10 +160,11 @@ pub fn NodePtrTable.resetElems(this: NodePtrTable, vm: VM) fails { Ex } {
 // @ assignable content;
 @overflow(wrap)
 pub fn NodePtrTable.grow_int(this: NodePtrTable, newLength: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let sf = th.enter(1, 4, vm)?
     try {
-        let oldKeys: LongArr = this.keys_(vm).keep(sf, vm)
-        let oldElems: LongArr = this.elems_(vm).keep(sf + 1, vm)
+        let oldKeys: LongArr = this.keys_(vm).keep(sf, 0, vm)
+        th.more(sf, 1, 2, vm)
+        let oldElems: LongArr = this.elems_(vm).keep(sf, 1, vm)
         this.keys_set(LongArr.new(newLength, vm, mut th)?, vm)
         this.elems_set(LongArr.new(newLength, vm, mut th)?, vm)
         // @ maintaining 0 <= i;
@@ -205,12 +203,14 @@ pub fn NodePtrTable.grow_int(this: NodePtrTable, newLength: i32, vm: VM, mut th:
         }
         this.length_set(newLength, vm)
         this.thresh_set((newLength.to_f64() * 0.75f64).to_i32(), vm)
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if OutOfMemoryError.is(xx2.r, vm) {
-            let t: OutOfMemoryError = OutOfMemoryError { r: xx2.r }.keep(sf + 1, vm)
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            th.more(sf, 1, 2, vm)
+            let t: OutOfMemoryError = OutOfMemoryError { r: xx1.r }.keep(sf, 1, vm)
             // Handle OOM error locally because grow is on the code path of safety checking
             // (LiveCheck#addInit/addNext...).
             System.gc(System.on(vm, mut th)?, mut th)?
@@ -222,16 +222,20 @@ pub fn NodePtrTable.grow_int(this: NodePtrTable, newLength: i32, vm: VM, mut th:
                 // It doesn't buy us much, but - as fallback - do not grow capacity
                 // exponentially.
                 NodePtrTable.grow_int(this, newLength - (newLength >> 2), vm, mut th)?
-            } catch { ee3 => {
-                th.sp = sf + 4
-                vm.drop(sf + 2, sf + 4)
-                let xx4: Throwable = caught(ee3, sf + 2, vm, mut th)
-                if OutOfMemoryError.is(xx4.r, vm) {
-                    let inner: OutOfMemoryError = OutOfMemoryError { r: xx4.r }
-                    let _ = MP.printError_int_Throwable(EC.SYSTEM_OUT_OF_MEMORY, Throwable { r: inner.r }.keep(sf + 3, vm), MP.on(vm, mut th)?, mut th)?
+            } catch { ee2 => {
+                th.sp = sf + 2
+                th.more(sf, 2, 3, vm)
+                let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+                if OutOfMemoryError.is(xx2.r, vm) {
+                    let inner: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+                    th.more(sf, 3, 4, vm)
+                    let _ = MP.printError_int_Throwable(EC.SYSTEM_OUT_OF_MEMORY, Throwable { r: inner.r }.keep(sf, 3, vm), MP.on(vm, mut th)?, mut th)?
                     System.exit_(1, System.on(vm, mut th)?, mut th)?
-                } else { fail ee3 }
+                    th.sp = sf + 3
+                } else { fail ee2 }
+                th.sp = sf + 2
             } }
+            th.sp = sf + 1
         } else { fail ee1 }
     } }
     th.sp = sf; return ()

@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Status { pub r: u32 }
 pub const Status.null: Status = Status { r: 0 }
 @inline(always) pub fn Status.nn(this: Status, site: u64) -> Status fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Status.keep(this: Status, at: u32, vm: VM) -> Status { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Status.keep(this: Status, sf: u32, k: u64, vm: VM) -> Status { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Status.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Status || (k >= CLASS_COUNT && vm.isUser(k, C_Status)) }
 @inline(always) pub fn Status.cast(o: u32, vm: VM) -> Status fails { Ex } { if o != 0 && !Status.is(o, vm) { fail badCast(o, C_Status, vm) }; Status { r: o } }
 @inline(always) pub fn Status.terminal_(this: Status, vm: VM) -> AbstractTerminal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractTerminal { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -41,12 +41,11 @@ pub const Status.null: Status = Status { r: 0 }
 }
 
 @inline(always) pub fn Status.getStatus_Terminal_boolean(terminal: Terminal, create: bool, vm: VM, mut th: Th) -> Status needs { Os } fails { Ex } {
-    return if AbstractTerminal.is(terminal.r, vm) { AbstractTerminal.getStatus_boolean_v(AbstractTerminal.cast(terminal.r, vm)?.nn(0x1e0635c)?, create, vm, mut th)? } else { Status.null }
+    return if AbstractTerminal.is(terminal.r, vm) { AbstractTerminal.getStatus_boolean_v(AbstractTerminal { r: terminal.r }, create, vm, mut th)? } else { Status.null }
 }
 
 @overflow(wrap)
 pub fn Status.init(this: Status, terminal: AbstractTerminal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.oldLines_set(Collections.emptyList(Collections.on(vm, mut th)?), vm)
     this.linesToRestore_set(Collections.emptyList(Collections.on(vm, mut th)?), vm)
     this.suspended_set(false, vm)
@@ -55,22 +54,25 @@ pub fn Status.init(this: Status, terminal: AbstractTerminal, vm: VM, mut th: Th)
     this.supported_set((((({ let t1: AbstractTerminal = terminal; let t2: InfoCmp_Capability = InfoCmp_Capability.change_scroll_region_(InfoCmp_Capability.on(vm, mut th)?); AbstractTerminal.getStringCapability_v(t1.nn(0x3dd7302)?, t2, vm, mut th)? }).r != 0) && (({ let t3: AbstractTerminal = terminal; let t4: InfoCmp_Capability = InfoCmp_Capability.save_cursor_(InfoCmp_Capability.on(vm, mut th)?); AbstractTerminal.getStringCapability_v(t3.nn(0x3dd7302)?, t4, vm, mut th)? }).r != 0)) && (({ let t5: AbstractTerminal = terminal; let t6: InfoCmp_Capability = InfoCmp_Capability.restore_cursor_(InfoCmp_Capability.on(vm, mut th)?); AbstractTerminal.getStringCapability_v(t5.nn(0x3dd7302)?, t6, vm, mut th)? }).r != 0)) && (({ let t7: AbstractTerminal = terminal; let t8: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); AbstractTerminal.getStringCapability_v(t7.nn(0x3dd7302)?, t8, vm, mut th)? }).r != 0), vm)
     if this.supported_(vm) {
         let borderChar: u16 = 9472u16
-        let bb: AttributedStringBuilder = ({ let _ = AttributedCharSequence.on(vm, mut th)?; AttributedStringBuilder.new(vm, mut th)? }).keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let bb: AttributedStringBuilder = ({ let _ = AttributedCharSequence.on(vm, mut th)?; AttributedStringBuilder.new(vm, mut th)? }).keep(sf, 0, vm)
         {
             let i: i32 = 0
             while i < 200 {
+                th.poll(vm)
                 let _ = AttributedStringBuilder.append_char_v(bb.nn(0x2bb5c03)?, borderChar, vm, mut th)?
                 i = i + 1
             }
         }
         this.borderString_set(AttributedCharSequence.toAttributedString_v(AttributedCharSequence { r: bb.r }.nn(0xea199d4)?, vm, mut th)?, vm)
         Status.resize_v(this, vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Status.new(a0: AbstractTerminal, vm: VM, mut th: Th) -> Status needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Status { r: alloc(C_Status, 11, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Status { r: alloc(C_Status, 11, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -82,8 +84,8 @@ pub fn Status.new(a0: AbstractTerminal, vm: VM, mut th: Th) -> Status needs { Os
 }
 
 pub fn Status.resize(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let size: Size = Terminal.getSize_v(Terminal { r: this.terminal_(vm).r }.nn(0x771ec56)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let size: Size = Terminal.getSize_v(Terminal { r: this.terminal_(vm).r }.nn(0x771ec56)?, vm, mut th)?.keep(sf, 0, vm)
     this.rows_set(Size.getRows_v(size.nn(0x6432803)?, vm, mut th)?, vm)
     this.columns_set(Size.getColumns_v(size.nn(0x11b1b7e)?, vm, mut th)?, vm)
     this.force_set(true, vm)
@@ -96,11 +98,11 @@ pub fn Status.resize(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex }
 }
 
 pub fn Status.hardReset(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.suspended_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
-    let lines: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.oldLines_(vm).r }.keep(sf, vm), vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let lines: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.oldLines_(vm).r }.keep(sf, 0, vm), vm, mut th)? }).r }.keep(sf, 0, vm)
     let b: i32 = this.border_(vm)
     Status.update_v(this, List_java.null, vm, mut th)?
     this.border_set(b, vm)
@@ -109,39 +111,42 @@ pub fn Status.hardReset(this: Status, vm: VM, mut th: Th) needs { Os } fails { E
 }
 
 pub fn Status.redraw(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.suspended_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
-    Status.update_v(this, this.oldLines_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Status.update_v(this, this.oldLines_(vm).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Status.clear(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Status.privateClear(this, Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, vm).nn(0x775d938)?, vm, mut th)?, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Status.privateClear(this, Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, 0, vm).nn(0x775d938)?, vm, mut th)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn Status.clearAll(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let b: i32 = this.border_(vm)
     this.border_set(0, vm)
-    Status.privateClear(this, Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, vm).nn(0x775d938)?, vm, mut th)? + b, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Status.privateClear(this, Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, 0, vm).nn(0x775d938)?, vm, mut th)? + b, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn Status.privateClear(this: Status, statusSize: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let as_: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let as_: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < statusSize {
-            let _ = { let t1: List_java = as_; let t2: Object = Object { r: ({ let _ = AttributedString.on(vm, mut th)?; AttributedString.new_CharSequence(CharSequence { r: S__0000.r }, vm, mut th)? }).r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0xcda4a29)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: List_java = as_; let t2: Object = Object { r: ({ let _ = AttributedString.on(vm, mut th)?; AttributedString.new_CharSequence(CharSequence { r: S__0000.r }, vm, mut th)? }).r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0xcda4a29)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     if (!Collection.isEmpty_v(Collection { r: as_.r }.nn(0xa7a120a)?, vm, mut th)?) {
         Status.update_v(this, as_, vm, mut th)?
@@ -151,74 +156,82 @@ pub fn Status.privateClear(this: Status, statusSize: i32, vm: VM, mut th: Th) ne
 
 @overflow(wrap)
 pub fn Status.update(this: Status, lines: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    let lines: List_java = lines.keep(sf, vm)
+    let lines: List_java = lines
     if !this.supported_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
     if lines.r == 0 {
-        lines = Collections.emptyList(Collections.on(vm, mut th)?).keep(sf, vm)
+        lines = Collections.emptyList(Collections.on(vm, mut th)?)
     }
     if this.suspended_(vm) {
         this.linesToRestore_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: lines.r }, vm, mut th)? }).r }, vm)
-        th.sp = sf; return ()
+        return ()
     }
     if (Collection.isEmpty_v(Collection { r: lines.r }.nn(0x7a1a930)?, vm, mut th)?) {
         Status.clearAll(this, vm, mut th)?
     }
-    if (Object.equals_v(Object { r: this.oldLines_(vm).r }.keep(sf + 1, vm).nn(0x24810c9)?, Object { r: lines.r }, vm, mut th)? && !this.force_(vm)) {
+    let sf = th.open(4, 7, vm)?
+    if (Object.equals_v(Object { r: this.oldLines_(vm).r }.keep(sf, 1, vm).nn(0x24810c9)?, Object { r: lines.r }, vm, mut th)? && !this.force_(vm)) {
         th.sp = sf; return ()
     }
     let statusSize: i32 = Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)? + (if (Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)? == 0) { 0 } else { this.border_(vm) })
-    let nb: i32 = (statusSize - Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf + 1, vm).nn(0x775d938)?, vm, mut th)?) - (if (Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf + 2, vm).nn(0x775d938)?, vm, mut th)? == 0) { 0 } else { this.border_(vm) })
+    let nb: i32 = (statusSize - Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, 1, vm).nn(0x775d938)?, vm, mut th)?) - (if (Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, 2, vm).nn(0x775d938)?, vm, mut th)? == 0) { 0 } else { this.border_(vm) })
     if nb > 0 {
         {
             let i: i32 = 0
             while i < nb {
-                let _ = { let t1: AbstractTerminal = this.terminal_(vm); let t2: InfoCmp_Capability = InfoCmp_Capability.cursor_down_(InfoCmp_Capability.on(vm, mut th)?); let t3: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); AbstractTerminal.puts_v(t1.nn(0x84dfc23)?, t2, t3, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t1: AbstractTerminal = this.terminal_(vm); let t2: InfoCmp_Capability = InfoCmp_Capability.cursor_down_(InfoCmp_Capability.on(vm, mut th)?); let t3: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); AbstractTerminal.puts_v(t1.nn(0x84dfc23)?, t2, t3, vm, mut th)? }
                 i = i + 1
             }
         }
         {
             let i: i32 = 0
             while i < nb {
-                let _ = { let t4: AbstractTerminal = this.terminal_(vm); let t5: InfoCmp_Capability = InfoCmp_Capability.cursor_up_(InfoCmp_Capability.on(vm, mut th)?); let t6: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); AbstractTerminal.puts_v(t4.nn(0x84dfc23)?, t5, t6, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t4: AbstractTerminal = this.terminal_(vm); let t5: InfoCmp_Capability = InfoCmp_Capability.cursor_up_(InfoCmp_Capability.on(vm, mut th)?); let t6: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); AbstractTerminal.puts_v(t4.nn(0x84dfc23)?, t5, t6, vm, mut th)? }
                 i = i + 1
             }
         }
     }
-    let _ = { let t7: AbstractTerminal = this.terminal_(vm); let t8: InfoCmp_Capability = InfoCmp_Capability.save_cursor_(InfoCmp_Capability.on(vm, mut th)?); let t9: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); AbstractTerminal.puts_v(t7.nn(0x84dfc23)?, t8, t9, vm, mut th)? }
-    let _ = { let t10: AbstractTerminal = this.terminal_(vm); let t11: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t12: Arr = Arr.from([Object { r: Integer.valueOf_int(this.rows_(vm) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); AbstractTerminal.puts_v(t10.nn(0x84dfc23)?, t11, t12, vm, mut th)? }
-    if (!({ let t13: AbstractTerminal = this.terminal_(vm); let t14: InfoCmp_Capability = InfoCmp_Capability.clr_eos_(InfoCmp_Capability.on(vm, mut th)?); let t15: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); AbstractTerminal.puts_v(t13.nn(0x84dfc23)?, t14, t15, vm, mut th)? })) {
+    let _ = { let t7: AbstractTerminal = this.terminal_(vm); let t8: InfoCmp_Capability = InfoCmp_Capability.save_cursor_(InfoCmp_Capability.on(vm, mut th)?); let t9: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); AbstractTerminal.puts_v(t7.nn(0x84dfc23)?, t8, t9, vm, mut th)? }
+    let _ = { let t10: AbstractTerminal = this.terminal_(vm); let t11: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t12: Arr = Arr.from([Object { r: Integer.valueOf_int(this.rows_(vm) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm); AbstractTerminal.puts_v(t10.nn(0x84dfc23)?, t11, t12, vm, mut th)? }
+    if (!({ let t13: AbstractTerminal = this.terminal_(vm); let t14: InfoCmp_Capability = InfoCmp_Capability.clr_eos_(InfoCmp_Capability.on(vm, mut th)?); let t15: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); AbstractTerminal.puts_v(t13.nn(0x84dfc23)?, t14, t15, vm, mut th)? })) {
         {
             let i: i32 = this.rows_(vm) - statusSize
+            th.more(sf, 4, 5, vm)
             while i < this.rows_(vm) {
-                let _ = { let t16: AbstractTerminal = this.terminal_(vm); let t17: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t18: Arr = Arr.from([Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r], C_Object, vm, mut th)?.keep(sf + 4, vm); AbstractTerminal.puts_v(t16.nn(0x84dfc23)?, t17, t18, vm, mut th)? }
-                let _ = { let t19: AbstractTerminal = this.terminal_(vm); let t20: InfoCmp_Capability = InfoCmp_Capability.clr_eol_(InfoCmp_Capability.on(vm, mut th)?); let t21: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 2, vm); AbstractTerminal.puts_v(t19.nn(0x84dfc23)?, t20, t21, vm, mut th)? }
+                th.poll(vm)
+                let _ = { let t16: AbstractTerminal = this.terminal_(vm); let t17: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t18: Arr = Arr.from([Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r], C_Object, vm, mut th)?.keep(sf, 4, vm); AbstractTerminal.puts_v(t16.nn(0x84dfc23)?, t17, t18, vm, mut th)? }
+                let _ = { let t19: AbstractTerminal = this.terminal_(vm); let t20: InfoCmp_Capability = InfoCmp_Capability.clr_eol_(InfoCmp_Capability.on(vm, mut th)?); let t21: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 2, vm); AbstractTerminal.puts_v(t19.nn(0x84dfc23)?, t20, t21, vm, mut th)? }
                 i = i + 1
             }
+            th.sp = sf + 4
         }
     }
     if ((this.border_(vm) == 1) && (Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)? > 0)) {
-        let _ = { let t22: AbstractTerminal = this.terminal_(vm); let t23: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t24: Arr = Arr.from([Object { r: Integer.valueOf_int(this.rows_(vm) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); AbstractTerminal.puts_v(t22.nn(0x84dfc23)?, t23, t24, vm, mut th)? }
-        AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: this.borderString_(vm).r }.keep(sf + 1, vm).nn(0x81a98eb)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf + 2, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
+        let _ = { let t22: AbstractTerminal = this.terminal_(vm); let t23: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t24: Arr = Arr.from([Object { r: Integer.valueOf_int(this.rows_(vm) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm); AbstractTerminal.puts_v(t22.nn(0x84dfc23)?, t23, t24, vm, mut th)? }
+        AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: this.borderString_(vm).r }.keep(sf, 1, vm).nn(0x81a98eb)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf, 2, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
     }
     {
         let i: i32 = 0
+        th.more(sf, 4, 7, vm)
         while (i < Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)?) {
-            let _ = { let t25: AbstractTerminal = this.terminal_(vm); let t26: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t27: Arr = Arr.from([Object { r: Integer.valueOf_int((this.rows_(vm) - Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)?) + i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); AbstractTerminal.puts_v(t25.nn(0x84dfc23)?, t26, t27, vm, mut th)? }
-            if AttributedString.length_v(AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm).nn(0xf9d0d3a)?, vm, mut th)? > this.columns_(vm) {
-                let asb: AttributedStringBuilder = ({ let _ = AttributedCharSequence.on(vm, mut th)?; AttributedStringBuilder.new(vm, mut th)? }).keep(sf + 2, vm)
-                let _ = { let t30: AttributedStringBuilder = ({ let t28: AttributedStringBuilder = asb; let t29: AttributedString = AttributedCharSequence.substring_v(AttributedCharSequence { r: AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.r }.keep(sf + 3, vm).nn(0x6da910c)?, 0, this.columns_(vm) - 3, vm, mut th)?.keep(sf + 4, vm); AttributedStringBuilder.append_AttributedString_v(t28.nn(0x721309f)?, t29, vm, mut th)? }).keep(sf + 6, vm); let t31: AttributedStyle = ({ let _ = AttributedStyle.on(vm, mut th)?; AttributedStyle.new_AttributedStyle(AttributedStyle.INVERSE_(AttributedStyle.on(vm, mut th)?), vm, mut th)? }).keep(sf + 5, vm); AttributedStringBuilder.append_CharSequence_AttributedStyle_v(t30.nn(0x6eb3966)?, CharSequence { r: S__8e73.r }, t31, vm, mut th)? }
-                AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: AttributedCharSequence.toAttributedString_v(AttributedCharSequence { r: asb.r }.nn(0x8f79f5c)?, vm, mut th)?.r }.keep(sf + 3, vm).nn(0x95cb01d)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf + 4, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
+            th.poll(vm)
+            let _ = { let t25: AbstractTerminal = this.terminal_(vm); let t26: InfoCmp_Capability = InfoCmp_Capability.cursor_address_(InfoCmp_Capability.on(vm, mut th)?); let t27: Arr = Arr.from([Object { r: Integer.valueOf_int((this.rows_(vm) - Collection.size_v(Collection { r: lines.r }.nn(0xe7bfd6f)?, vm, mut th)?) + i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm); AbstractTerminal.puts_v(t25.nn(0x84dfc23)?, t26, t27, vm, mut th)? }
+            if AttributedString.length_v(AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm).nn(0xf9d0d3a)?, vm, mut th)? > this.columns_(vm) {
+                let asb: AttributedStringBuilder = ({ let _ = AttributedCharSequence.on(vm, mut th)?; AttributedStringBuilder.new(vm, mut th)? }).keep(sf, 2, vm)
+                let _ = { let t30: AttributedStringBuilder = ({ let t28: AttributedStringBuilder = asb; let t29: AttributedString = AttributedCharSequence.substring_v(AttributedCharSequence { r: AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.r }.keep(sf, 3, vm).nn(0x6da910c)?, 0, this.columns_(vm) - 3, vm, mut th)?.keep(sf, 4, vm); AttributedStringBuilder.append_AttributedString_v(t28.nn(0x721309f)?, t29, vm, mut th)? }).keep(sf, 6, vm); let t31: AttributedStyle = ({ let _ = AttributedStyle.on(vm, mut th)?; AttributedStyle.new_AttributedStyle(AttributedStyle.INVERSE_(AttributedStyle.on(vm, mut th)?), vm, mut th)? }).keep(sf, 5, vm); AttributedStringBuilder.append_CharSequence_AttributedStyle_v(t30.nn(0x6eb3966)?, CharSequence { r: S__8e73.r }, t31, vm, mut th)? }
+                AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: AttributedCharSequence.toAttributedString_v(AttributedCharSequence { r: asb.r }.nn(0x8f79f5c)?, vm, mut th)?.r }.keep(sf, 3, vm).nn(0x95cb01d)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf, 4, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
             } else {
-                AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.r }.keep(sf + 2, vm).nn(0x9674208)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf + 3, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
+                AttributedCharSequence.print_v(AttributedCharSequence { r: AttributedCharSequence.columnSubSequence_v(AttributedCharSequence { r: AttributedString.cast(List_java.get_v(lines.nn(0xe0af89b)?, i, vm, mut th)?.r, vm)?.r }.keep(sf, 2, vm).nn(0x9674208)?, 0, this.columns_(vm), vm, mut th)?.r }.keep(sf, 3, vm).nn(0xca3b9ff)?, Terminal { r: this.terminal_(vm).r }, vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf + 4
     }
-    let _ = { let t32: AbstractTerminal = this.terminal_(vm); let t33: InfoCmp_Capability = InfoCmp_Capability.change_scroll_region_(InfoCmp_Capability.on(vm, mut th)?); let t34: Arr = Arr.from([Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int((this.rows_(vm) - 1) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm); AbstractTerminal.puts_v(t32.nn(0x84dfc23)?, t33, t34, vm, mut th)? }
-    let _ = { let t35: AbstractTerminal = this.terminal_(vm); let t36: InfoCmp_Capability = InfoCmp_Capability.restore_cursor_(InfoCmp_Capability.on(vm, mut th)?); let t37: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); AbstractTerminal.puts_v(t35.nn(0x84dfc23)?, t36, t37, vm, mut th)? }
+    let _ = { let t32: AbstractTerminal = this.terminal_(vm); let t33: InfoCmp_Capability = InfoCmp_Capability.change_scroll_region_(InfoCmp_Capability.on(vm, mut th)?); let t34: Arr = Arr.from([Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm).r, Object { r: Integer.valueOf_int((this.rows_(vm) - 1) - statusSize, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 3, vm); AbstractTerminal.puts_v(t32.nn(0x84dfc23)?, t33, t34, vm, mut th)? }
+    let _ = { let t35: AbstractTerminal = this.terminal_(vm); let t36: InfoCmp_Capability = InfoCmp_Capability.restore_cursor_(InfoCmp_Capability.on(vm, mut th)?); let t37: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); AbstractTerminal.puts_v(t35.nn(0x84dfc23)?, t36, t37, vm, mut th)? }
     AbstractTerminal.flush_v(this.terminal_(vm).nn(0x4ca7848)?, vm, mut th)?
     this.oldLines_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: lines.r }, vm, mut th)? }).r }, vm)
     this.force_set(false, vm)
@@ -226,11 +239,11 @@ pub fn Status.update(this: Status, lines: List_java, vm: VM, mut th: Th) needs {
 }
 
 pub fn Status.suspend(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.suspended_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
-    this.linesToRestore_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.oldLines_(vm).r }.keep(sf, vm), vm, mut th)? }).r }, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.linesToRestore_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.oldLines_(vm).r }.keep(sf, 0, vm), vm, mut th)? }).r }, vm)
     let b: i32 = this.border_(vm)
     Status.update_v(this, List_java.null, vm, mut th)?
     this.border_set(b, vm)
@@ -239,23 +252,23 @@ pub fn Status.suspend(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex 
 }
 
 pub fn Status.restore(this: Status, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !this.suspended_(vm) {
-        th.sp = sf; return ()
+        return ()
     }
     this.suspended_set(false, vm)
-    Status.update_v(this, this.linesToRestore_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Status.update_v(this, this.linesToRestore_(vm).keep(sf, 0, vm), vm, mut th)?
     this.linesToRestore_set(Collections.emptyList(Collections.on(vm, mut th)?), vm)
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn Status.size(this: Status, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, vm).nn(0x775d938)?, vm, mut th)? + this.border_(vm), sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Collection.size_v(Collection { r: this.oldLines_(vm).r }.keep(sf, 0, vm).nn(0x775d938)?, vm, mut th)? + this.border_(vm), sf, mut th)
 }
 
 pub fn Status.toString(this: Status, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat3(S_Status_supported, ({ let t1: bool = this.supported_(vm); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }).keep(sf + 1, vm), Str.valueOf_char(']', Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(cat3(S_Status_supported, { let t1: bool = this.supported_(vm); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }, Str.valueOf_char(']', Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }

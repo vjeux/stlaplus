@@ -100,8 +100,10 @@ pub fn Th.inside(mut th: Th, vm: VM) needs { Os } {
 /// The rare part of entering a function: another thread wants to collect, or the stack grew by some words.
 @cold @overflow(wrap) pub fn Th.check(mut th: Th, top: u32, vm: VM) needs { Os } fails { Ex } {
     if vm.ldv(G_STOP) != 0 { th.stopped(vm) }
-    if top > th.limit || here() < th.low || !th.room() { fail Ex { v: EX_STACK.to_u64() } }
+    th.look(top)?
 }
+/// Whether the stacks end here.
+@cold pub fn Th.look(mut th: Th, top: u32) needs { Os } fails { Ex } { if top > th.limit || here() < th.low || !th.room() { fail Ex { v: EX_STACK.to_u64() } } }
 
 // ---------------------------------------------------------------- waiting
 
@@ -387,14 +389,12 @@ pub fn initBegin(flag: u32, cls: u32, vm: VM, mut th: Th) -> bool needs { Os } f
 }
 pub fn initEnd(flag: u32, vm: VM) { vm.stv(flag, 1) }
 pub fn initFailed(flag: u32, cls: u32, e: Ex, vm: VM, mut th: Th) -> Ex needs { Os } {
-    let r = try {
-        let sf = th.enter(1, vm)?
-        let t = caught(e, sf, vm, mut th)
-        try { Native.badInit(cls.to_i32(), t, vm, mut th)? } catch { x => {} }
-        let x = if Error.is(t.r, vm) { thrown(t.r) } else { try { thrown(ExceptionInInitializerError.new_Throwable(t, vm, mut th)?.r) } catch { y => y } }
-        th.sp = sf
-        x
-    } catch { x => x }
+    // Nothing else keeps the exception.
+    let sf = th.begin(1, vm)
+    let t = caught(e, sf, vm, mut th)
+    try { Native.badInit(cls.to_i32(), t, vm, mut th)? } catch { x => {} }
+    let r = if Error.is(t.r, vm) { thrown(t.r) } else { try { thrown(ExceptionInInitializerError.new_Throwable(t, vm, mut th)?.r) } catch { y => y } }
+    th.sp = sf
     vm.stv(flag, 3)
     r
 }

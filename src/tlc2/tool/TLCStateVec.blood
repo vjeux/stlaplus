@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TLCStateVec { pub r: u32 }
 pub const TLCStateVec.null: TLCStateVec = TLCStateVec { r: 0 }
 @inline(always) pub fn TLCStateVec.nn(this: TLCStateVec, site: u64) -> TLCStateVec fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLCStateVec.keep(this: TLCStateVec, at: u32, vm: VM) -> TLCStateVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCStateVec.keep(this: TLCStateVec, sf: u32, k: u64, vm: VM) -> TLCStateVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCStateVec.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCStateVec || (k >= CLASS_COUNT && vm.isUser(k, C_TLCStateVec)) }
 @inline(always) pub fn TLCStateVec.cast(o: u32, vm: VM) -> TLCStateVec fails { Ex } { if o != 0 && !TLCStateVec.is(o, vm) { fail badCast(o, C_TLCStateVec, vm) }; TLCStateVec { r: o } }
 @inline(always) pub fn TLCStateVec.elementData_(this: TLCStateVec, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -25,8 +25,8 @@ pub const TLCStateVec.null: TLCStateVec = TLCStateVec { r: 0 }
     return ()
 }
 pub fn TLCStateVec.new(vm: VM, mut th: Th) -> TLCStateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TLCStateVec { r: alloc(C_TLCStateVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TLCStateVec { r: alloc(C_TLCStateVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -38,8 +38,8 @@ pub fn TLCStateVec.new(vm: VM, mut th: Th) -> TLCStateVec needs { Os } fails { E
     return ()
 }
 pub fn TLCStateVec.new_int(a0: i32, vm: VM, mut th: Th) -> TLCStateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TLCStateVec { r: alloc(C_TLCStateVec, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TLCStateVec { r: alloc(C_TLCStateVec, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -47,12 +47,11 @@ pub fn TLCStateVec.new_int(a0: i32, vm: VM, mut th: Th) -> TLCStateVec needs { O
 
 @overflow(wrap)
 pub fn TLCStateVec.addElement(this: TLCStateVec, x: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.elementCount_(vm) == this.elementData_(vm).len(0xcb64dc9, vm)? {
         TLCStateVec.ensureCapacity(this, this.elementCount_(vm) + 1, vm, mut th)?
     }
     this.elementData_(vm).set({ let t1: i32 = this.elementCount_(vm); this.elementCount_set(t1 + 1, vm); t1 }, x.r, C_TLCState, 0x57eb15c, vm)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn TLCStateVec.elementAt(this: TLCStateVec, index: i32, vm: VM) -> TLCState fails { Ex } {
@@ -66,44 +65,49 @@ pub fn TLCStateVec.addElement(this: TLCStateVec, x: TLCState, vm: VM, mut th: Th
 // @ requires 0 <= elementCount && elementCount <= elementData.length;
 @overflow(wrap)
 pub fn TLCStateVec.ensureCapacity(this: TLCStateVec, minCapacity: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.elementData_(vm).len(0xcb64dc9, vm)? < minCapacity {
         let newCapacity: i32 = Math.min_long_long(2i64 * this.elementData_(vm).len(0xcb64dc9, vm)?.to_i64(), 2147483639i64).to_i32()
         if newCapacity < minCapacity {
             newCapacity = minCapacity
         }
-        let oldBuffer: Arr = this.elementData_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let oldBuffer: Arr = this.elementData_(vm).keep(sf, 0, vm)
         this.elementData_set(Arr.new(newCapacity, C_TLCState, vm, mut th)?, vm)
-        System.arraycopy(Object { r: oldBuffer.r }, 0, Object { r: this.elementData_(vm).r }.keep(sf + 1, vm), 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: oldBuffer.r }, 0, Object { r: this.elementData_(vm).r }.keep(sf, 1, vm), 0, this.elementCount_(vm), System.on(vm, mut th)?, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn TLCStateVec.readObject(this: TLCStateVec, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.elementCount_set(ObjectInputStream.readInt_v(ois.nn(0x6c68216)?, vm, mut th)?, vm)
     this.elementData_set(Arr.new(this.elementCount_(vm), C_TLCState, vm, mut th)?, vm)
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.elementCount_(vm) {
-            this.elementData_(vm).keep(sf, vm).set(i, TLCState.cast(ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, vm)?.r, C_TLCState, 0x57eb15c, vm)?
+            th.poll(vm)
+            this.elementData_(vm).keep(sf, 0, vm).set(i, TLCState.cast(ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, vm)?.r, C_TLCState, 0x57eb15c, vm)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn TLCStateVec.writeObject(this: TLCStateVec, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     ObjectOutputStream.writeInt_v(oos.nn(0xba1a070)?, this.elementCount_(vm), vm, mut th)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.elementCount_(vm) {
-            { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: TLCState { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, vm); ObjectOutputStream.writeObject(t1.nn(0x72d652a)?, t2, vm, mut th)? }
+            th.poll(vm)
+            { let t1: ObjectOutputStream = oos; let t2: Object = Object { r: TLCState { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, 0, vm); ObjectOutputStream.writeObject(t1.nn(0x72d652a)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }

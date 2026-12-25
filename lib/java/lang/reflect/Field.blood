@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Field { pub r: u32 }
 pub const Field.null: Field = Field { r: 0 }
 @inline(always) pub fn Field.nn(this: Field, site: u64) -> Field fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Field.keep(this: Field, at: u32, vm: VM) -> Field { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Field.keep(this: Field, sf: u32, k: u64, vm: VM) -> Field { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Field.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Field }
 @inline(always) pub fn Field.cast(o: u32, vm: VM) -> Field fails { Ex } { if o != 0 && !Field.is(o, vm) { fail badCast(o, C_Field, vm) }; Field { r: o } }
 @inline(always) pub fn Field.owner_(this: Field, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -27,7 +27,6 @@ pub const Field.null: Field = Field { r: 0 }
 
 // the letter of its type, L for all references
 pub fn Field.init(this: Field, owner: Class, number: i32, name: Str, modifiers: i32, type_: Class, notes: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AccessibleObject.init(AccessibleObject { r: this.r })
     this.owner_set(owner, vm)
     this.number_set(number, vm)
@@ -36,11 +35,11 @@ pub fn Field.init(this: Field, owner: Class, number: i32, name: Str, modifiers: 
     this.type__set(type_, vm)
     this.notes_set(notes, vm)
     this.kind_set(Reflection.letter_Class(type_, Reflection.on(vm, mut th)?, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Field.new(a0: Class, a1: i32, a2: Str, a3: i32, a4: Class, a5: Str, vm: VM, mut th: Th) -> Field needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Field { r: alloc(C_Field, 9, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Field { r: alloc(C_Field, 9, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, a5, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -75,8 +74,8 @@ pub fn Field.new(a0: Class, a1: i32, a2: Str, a3: i32, a4: Class, a5: Str, vm: V
 }
 
 pub fn Field.words(this: Field, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(cat7(if Field.single(this, vm) { S_static__9a66 } else { S__0000 }, if Modifier.isFinal(this.modifiers_(vm)) { S_final__dd01 } else { S__0000 }, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf + 1, vm), S_field__f16a, Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, vm), S__6df7, this.name_(vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(cat7(if Field.single(this, vm) { S_static__9a66 } else { S__0000 }, if Modifier.isFinal(this.modifiers_(vm)) { S_final__dd01 } else { S__0000 }, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf, 1, vm), S_field__f16a, Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, 0, vm), S__6df7, this.name_(vm), vm, mut th)?, sf, mut th)
 }
 
 /// A final field can be written after setAccessible(true), but never one of a class or of a record.
@@ -86,42 +85,80 @@ pub fn Field.words(this: Field, vm: VM, mut th: Th) -> Str needs { Os } fails { 
 
 /// Whether the caller may use this field comes before everything else, and the class of the object counts there.
 pub fn Field.look(this: Field, obj: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (!AccessibleObject.isAccessible_v(AccessibleObject { r: this.r }, vm, mut th)?) {
-        AccessibleObject.check(AccessibleObject { r: this.r }, by, (if Field.single(this, vm) { Class.null } else { Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        AccessibleObject.check(AccessibleObject { r: this.r }, by, (if Field.single(this, vm) { Class.null } else { Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn Field.instance(this: Field, o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if !Class.isInstance(this.owner_(vm).nn(0x8f92f3b)?, o, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf + 2, vm), S_to__9ad0, Class.getName(Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?.keep(sf, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Field.instance_x1(this, o, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of instance that ends with an exception.
+@cold fn Field.instance_x1(this: Field, o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, o.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf, 4, vm), S_to__9ad0, Class.getName(Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?.keep(sf, 2, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
 }
 
 pub fn Field.read_Object(this: Field, obj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let obj: Object = obj.keep(sf, vm)
+    let obj: Object = obj
     if Field.single(this, vm) {
-        obj = Object.null.keep(sf, vm)
+        obj = Object.null
     } else if obj.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Field.read_Object_x1(vm, mut th)?
+        return Object.null
     } else if !Class.isInstance(this.owner_(vm).nn(0x8f92f3b)?, obj, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_get, Field.words(this, vm, mut th)?.keep(sf + 3, vm), S_on__cad9, Class.getName(Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.keep(sf + 1, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Field.read_Object_x2(this, obj, vm, mut th)?
+        return Object.null
     }
-    return leave(Reflection.invokeDirect(this.number_(vm), obj, Arr.null, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    return Reflection.invokeDirect(this.number_(vm), obj, Arr.null, Reflection.on(vm, mut th)?, mut th)?
+}
+
+// A part of read_Object that ends with an exception.
+@cold fn Field.read_Object_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of read_Object that ends with an exception.
+@cold fn Field.read_Object_x2(this: Field, obj: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, obj.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_get, Field.words(this, vm, mut th)?.keep(sf, 4, vm), S_on__cad9, Class.getName(Object.getClass(obj, vm, mut th)?.keep(sf, 2, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
 }
 
 pub fn Field.read_Object_char_Str(this: Field, obj: Object, to: u16, what: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     Field.look(this, obj, vm, mut th)?
     if !Reflection.widens(this.kind_(vm), to, Reflection.on(vm, mut th)?, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat8(S_Attempt_to_get, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf + 1, vm), S_field__3f4a, Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, vm), S__6df7, this.name_(vm), S_with_illegal_data_type_conversion_to, what, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Field.read_Object_char_Str_x1(this, what, vm, mut th)?
+        return Object.null
     }
-    return leave(Reflection.as_(Field.read_Object(this, obj, vm, mut th)?.keep(sf, vm), to, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Reflection.as_(Field.read_Object(this, obj, vm, mut th)?.keep(sf, 0, vm), to, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+// A part of read_Object_char_Str that ends with an exception.
+@cold fn Field.read_Object_char_Str_x1(this: Field, what: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, what.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat8(S_Attempt_to_get, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf, 3, vm), S_field__3f4a, Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, 2, vm), S__6df7, this.name_(vm), S_with_illegal_data_type_conversion_to, what, vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Field.get(this: Field, obj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -162,117 +199,160 @@ pub fn Field.read_Object_char_Str(this: Field, obj: Object, to: u16, what: Str, 
 }
 
 pub fn Field.write_Object_Object(this: Field, obj: Object, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let _ = Reflection.invokeDirect(this.number_(vm), if Field.single(this, vm) { Object.null } else { obj }, Arr.from([value.r], C_Object, vm, mut th)?.keep(sf, vm), Reflection.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let _ = Reflection.invokeDirect(this.number_(vm), if Field.single(this, vm) { Object.null } else { obj }, Arr.from([value.r], C_Object, vm, mut th)?.keep(sf, 0, vm), Reflection.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.set(this: Field, obj: Object, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     Field.look(this, obj, vm, mut th)?
     if !Field.single(this, vm) {
         Field.instance(this, obj, vm, mut th)?
     }
     let ok: bool = if this.kind_(vm) == 'L' { (value.r == 0) || Class.isInstance(this.type__(vm).nn(0x358e082)?, value, vm, mut th)? } else { (value.r != 0) && Reflection.widens(Reflection.letter_Object(value, Reflection.on(vm, mut th)?), this.kind_(vm), Reflection.on(vm, mut th)?, mut th)? }
     if !ok || Field.locked(this, vm, mut th)? {
-        let s: Str = cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf + 2, vm), S_to__9ad0, (if value.r == 0 { S_null_value } else { Class.getName(Object.getClass(value.nn(0xa4f2a20)?, vm, mut th)?.keep(sf, vm).nn(0x76bb91e)?, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
-        if Field.locked(this, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalAccessException.new_Str(s, vm, mut th)? }).r)
-        }
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(s, vm, mut th)? }).r)
+        Field.set_x1(this, value, vm, mut th)?
+        return ()
     }
-    Field.write_Object_Object(this, obj, (if this.kind_(vm) == 'L' { value } else { Reflection.as_(value, this.kind_(vm), Reflection.on(vm, mut th)?, mut th)? }).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object(this, obj, (if this.kind_(vm) == 'L' { value } else { Reflection.as_(value, this.kind_(vm), Reflection.on(vm, mut th)?, mut th)? }).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
+// A part of set that ends with an exception.
+@cold fn Field.set_x1(this: Field, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, value.r)
+    th.begun(sf, vm)?
+    let s: Str = cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf, 4, vm), S_to__9ad0, (if value.r == 0 { S_null_value } else { Class.getName(Object.getClass(value, vm, mut th)?.keep(sf, 2, vm).nn(0x76bb91e)?, vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
+    if Field.locked(this, vm, mut th)? {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalAccessException.new_Str(s, vm, mut th)? }).r)
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(s, vm, mut th)? }).r)
+}
+
 pub fn Field.write_Object_Object_char_Str(this: Field, obj: Object, value: Object, from_: u16, what: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     Field.look(this, obj, vm, mut th)?
     if !Reflection.widens(from_, this.kind_(vm), Reflection.on(vm, mut th)?, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat6(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf + 1, vm), S_to__77e7, what, S__56e2, Str.valueOf_Object(value, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Field.write_Object_Object_char_Str_x1(this, what, value, vm, mut th)?
+        return ()
     }
-    let v: Object = Reflection.as_(value, this.kind_(vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let v: Object = Reflection.as_(value, this.kind_(vm), Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if Field.locked(this, vm, mut th)? {
-        if !Field.single(this, vm) {
-            Field.instance(this, obj, vm, mut th)?
-        }
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalAccessException.new_Str(cat6(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf + 3, vm), S_to__77e7, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf + 2, vm), S__56e2, Str.valueOf_Object(v, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Field.write_Object_Object_char_Str_x2(this, obj, v, vm, mut th)?
+        th.sp = sf; return ()
     }
     if !Field.single(this, vm) && !Class.isInstance(this.owner_(vm).nn(0x8f92f3b)?, obj, vm, mut th)? {
-        if obj.r == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
-        }
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf + 3, vm), S_on__cad9, Class.getName(Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.keep(sf + 1, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Field.write_Object_Object_char_Str_x3(this, obj, vm, mut th)?
+        th.sp = sf; return ()
     }
     Field.write_Object_Object(this, obj, v, vm, mut th)?
     th.sp = sf; return ()
 }
 
-pub fn Field.setBoolean(this: Field, obj: Object, z: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Boolean.valueOf_boolean(z, Boolean.on(vm, mut th)?).r }.keep(sf, vm), 'Z', S_boolean, vm, mut th)?
-    th.sp = sf; return ()
+// A part of write_Object_Object_char_Str that ends with an exception.
+@cold fn Field.write_Object_Object_char_Str_x1(this: Field, what: Str, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, what.r)
+    vm.st(sf + 2, value.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat6(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf, 4, vm), S_to__77e7, what, S__56e2, Str.valueOf_Object(value, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+}
+
+// A part of write_Object_Object_char_Str that ends with an exception.
+@cold fn Field.write_Object_Object_char_Str_x2(this: Field, obj: Object, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, obj.r)
+    vm.st(sf + 2, v.r)
+    th.begun(sf, vm)?
+    if !Field.single(this, vm) {
+        Field.instance(this, obj, vm, mut th)?
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalAccessException.new_Str(cat6(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf, 5, vm), S_to__77e7, Class.getName(this.type__(vm).nn(0xdf295b3)?, vm, mut th)?.keep(sf, 4, vm), S__56e2, Str.valueOf_Object(v, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 6, vm), vm, mut th)? }).r)
+}
+
+// A part of write_Object_Object_char_Str that ends with an exception.
+@cold fn Field.write_Object_Object_char_Str_x3(this: Field, obj: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, obj.r)
+    th.begun(sf, vm)?
+    if obj.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat4(S_Can_not_set, Field.words(this, vm, mut th)?.keep(sf, 4, vm), S_on__cad9, Class.getName(Object.getClass(obj, vm, mut th)?.keep(sf, 2, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+}
+
+@inline(always) pub fn Field.setBoolean(this: Field, obj: Object, z: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Boolean.valueOf_boolean(z, Boolean.on(vm, mut th)?).r }, 'Z', S_boolean, vm, mut th)?
+    return ()
 }
 
 pub fn Field.setByte(this: Field, obj: Object, b: i8, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Byte.valueOf(b, Byte.on(vm, mut th)?)?.r }.keep(sf, vm), 'B', S_byte, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Byte.valueOf(b, Byte.on(vm, mut th)?)?.r }.keep(sf, 0, vm), 'B', S_byte, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setChar(this: Field, obj: Object, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Character.valueOf(c, Character.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'C', S_char, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Character.valueOf(c, Character.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'C', S_char, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setShort(this: Field, obj: Object, s: i16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Short.valueOf(s, Short.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'S', S_short, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Short.valueOf(s, Short.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'S', S_short, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setInt(this: Field, obj: Object, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'I', S_int, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'I', S_int, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setLong(this: Field, obj: Object, l: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'J', S_long, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Long.valueOf_long(l, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'J', S_long, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setFloat(this: Field, obj: Object, f: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Float.valueOf_float(f, Float.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'F', S_float, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Float.valueOf_float(f, Float.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'F', S_float, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.setDouble(this: Field, obj: Object, d: f64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Field.write_Object_Object_char_Str(this, obj, Object { r: Double.valueOf_double(d, Double.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), 'D', S_double, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Field.write_Object_Object_char_Str(this, obj, Object { r: Double.valueOf_double(d, Double.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), 'D', S_double, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Field.getAnnotation(this: Field, annotationClass: Class, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.annotations(this.notes_(vm), Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).nn(0x7a44a34)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.annotations(this.notes_(vm), Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).nn(0x7a44a34)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let a: Annotation = Annotation.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let a: Annotation = Annotation.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             if (Class.isInstance(annotationClass.nn(0x22ff1db)?, Object { r: a.r }, vm, mut th)?) {
                 return leave(a, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(Annotation.null, sf, mut th)
+    return Annotation.null
 }
 
 pub fn Field.getDeclaredAnnotations(this: Field, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.annotations(this.notes_(vm), Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t2: Arr = Arr.new(0, C_Annotation, vm, mut th)?.keep(sf, vm); Collection.toArray_Objects_v(t1.nn(0xa62d442)?, t2, vm, mut th)? }).r, C_Annotation, vm)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.annotations(this.notes_(vm), Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t2: Arr = Arr.new(0, C_Annotation, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0xa62d442)?, t2, vm, mut th)? }).r, C_Annotation, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn Field.getAnnotations(this: Field, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
@@ -283,20 +363,19 @@ pub fn Field.getDeclaredAnnotations(this: Field, vm: VM, mut th: Th) -> Arr need
     return Field.getAnnotation(this, c, vm, mut th)?.r != 0
 }
 
-pub fn Field.equals(this: Field, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(((Field.is(obj.r, vm) && (this.owner_(vm).r == Field.cast(obj.r, vm)?.nn(0xf9610f8)?.owner_(vm).r)) && ({ let t1: Str = this.name_(vm); let t2: Object = Object { r: Field.cast(obj.r, vm)?.nn(0x6b3fc31)?.name_(vm).r }; Str.equals(t1.nn(0x2cb038d)?, t2, vm, mut th)? })) && (this.type__(vm).r == Field.cast(obj.r, vm)?.nn(0x49d8b03)?.type__(vm).r), sf, mut th)
+@inline(always) pub fn Field.equals(this: Field, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return ((Field.is(obj.r, vm) && (this.owner_(vm).r == Field { r: obj.r }.owner_(vm).r)) && Str.equals(this.name_(vm).nn(0x2cb038d)?, Object { r: Field { r: obj.r }.name_(vm).r }, vm, mut th)?) && (this.type__(vm).r == Field { r: obj.r }.type__(vm).r)
 }
 
 @overflow(wrap)
 pub fn Field.hashCode(this: Field, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.hashCode(Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, vm).nn(0x49ba77f)?, vm, mut th)? ^ Str.hashCode(this.name_(vm).nn(0xd97bce0)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.hashCode(Class.getName(this.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, 0, vm).nn(0x49ba77f)?, vm, mut th)? ^ Str.hashCode(this.name_(vm).nn(0xd97bce0)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Field.toString(this: Field, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let m: Str = Modifier.toString(this.modifiers_(vm) & 223, vm, mut th)?
-    return leave(cat7(m.keep(sf + 2, vm), if Str.isEmpty(m.nn(0x6359e5f)?, vm)? { S__0000 } else { S__c6ef }, Class.getTypeName(this.type__(vm).nn(0x39ee204)?, vm, mut th)?.keep(sf + 1, vm), S__c6ef, Class.getTypeName(this.owner_(vm).nn(0x1735de7)?, vm, mut th)?.keep(sf, vm), S__6df7, this.name_(vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(3, 3, vm)?
+    return leave(cat7(m.keep(sf, 2, vm), if Str.isEmpty(m.nn(0x6359e5f)?, vm)? { S__0000 } else { S__c6ef }, Class.getTypeName(this.type__(vm).nn(0x39ee204)?, vm, mut th)?.keep(sf, 1, vm), S__c6ef, Class.getTypeName(this.owner_(vm).nn(0x1735de7)?, vm, mut th)?.keep(sf, 0, vm), S__6df7, this.name_(vm), vm, mut th)?, sf, mut th)
 }

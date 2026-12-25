@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ReentrantLock { pub r: u32 }
 pub const ReentrantLock.null: ReentrantLock = ReentrantLock { r: 0 }
 @inline(always) pub fn ReentrantLock.nn(this: ReentrantLock, site: u64) -> ReentrantLock fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantLock.keep(this: ReentrantLock, at: u32, vm: VM) -> ReentrantLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantLock.keep(this: ReentrantLock, sf: u32, k: u64, vm: VM) -> ReentrantLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ReentrantLock || (k >= CLASS_COUNT && vm.isUser(k, C_ReentrantLock)) }
 @inline(always) pub fn ReentrantLock.cast(o: u32, vm: VM) -> ReentrantLock fails { Ex } { if o != 0 && !ReentrantLock.is(o, vm) { fail badCast(o, C_ReentrantLock, vm) }; ReentrantLock { r: o } }
 @inline(always) pub fn ReentrantLock.state_(this: ReentrantLock, vm: VM) -> AtomicInteger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AtomicInteger { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -22,8 +22,8 @@ pub const ReentrantLock.null: ReentrantLock = ReentrantLock { r: 0 }
     return ()
 }
 pub fn ReentrantLock.new(vm: VM, mut th: Th) -> ReentrantLock needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ReentrantLock { r: alloc(C_ReentrantLock, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ReentrantLock { r: alloc(C_ReentrantLock, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -34,8 +34,8 @@ pub fn ReentrantLock.new(vm: VM, mut th: Th) -> ReentrantLock needs { Os } fails
     return ()
 }
 pub fn ReentrantLock.new_boolean(a0: bool, vm: VM, mut th: Th) -> ReentrantLock needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ReentrantLock { r: alloc(C_ReentrantLock, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ReentrantLock { r: alloc(C_ReentrantLock, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init_boolean(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -57,14 +57,13 @@ pub fn ReentrantLock.attempt(this: ReentrantLock, t: Thread, vm: VM) -> bool fai
 
 @overflow(wrap)
 pub fn ReentrantLock.await(this: ReentrantLock, t: Thread, limit: i64, stop: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let end: i64 = if limit > 0i64 { System.nanoTime(System.on(vm, mut th)?, mut th) + limit } else { 0i64 }
     {
         let i: i32 = 0
         while i < 60 {
             th.poll(vm)
             if ReentrantLock.attempt(this, t, vm)? {
-                return leave(true, sf, mut th)
+                return true
             }
             i = i + 1
         }
@@ -73,9 +72,12 @@ pub fn ReentrantLock.await(this: ReentrantLock, t: Thread, limit: i64, stop: boo
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
+            let sf = th.open(1, 1, vm)?
             while AtomicInteger.getAndSet(this.state_(vm).nn(0xc035ed8)?, 2, vm) != 0 {
+                th.poll(vm)
                 let left: i64 = 0i64
                 if limit > 0i64 {
                     left = end - System.nanoTime(System.on(vm, mut th)?, mut th)
@@ -91,9 +93,9 @@ pub fn ReentrantLock.await(this: ReentrantLock, t: Thread, limit: i64, stop: boo
                 } catch { ee3 => {
                     th.sp = sf + 1
                     vm.drop(sf, sf + 1)
-                    let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                    if InterruptedException.is(xx4.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx4.r }
+                    let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                    if InterruptedException.is(xx3.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx3.r }
                         if stop {
                             Object.notify(Object { r: this.r }, vm, mut th)?
                             fail thrown(e.nn(0xaea58cd)?.r)
@@ -102,14 +104,15 @@ pub fn ReentrantLock.await(this: ReentrantLock, t: Thread, limit: i64, stop: boo
                     } else { fail ee3 }
                 } }
             }
+            th.sp = sf
         }
-    } catch { ee5 => {
-        if ff2 { fail ee5 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        vm.st(sf, ee5.ref())
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee4
     } }
     mm1.exit(vm, mut th)
     this.owner_set(t, vm)
@@ -117,39 +120,58 @@ pub fn ReentrantLock.await(this: ReentrantLock, t: Thread, limit: i64, stop: boo
     if stopped {
         Thread.interrupt_v(t.nn(0x03edaca)?, vm, mut th)?
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 pub fn ReentrantLock.lock(this: ReentrantLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let t: Thread = Thread.currentThread(vm, mut th)
     if ReentrantLock.attempt(this, t, vm)? {
-        th.sp = sf; return ()
+        return ()
     }
+    let base1: u32 = th.sp
     try {
-        let _ = ReentrantLock.await(this, t.keep(sf, vm), 0i64, false, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let _ = ReentrantLock.await(this, t.keep(sf, 0, vm), 0i64, false, vm, mut th)?
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if InterruptedException.is(xx2.r, vm) {
-            let e: InterruptedException = InterruptedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        ReentrantLock.lock_x1(ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lock that ends with an exception.
+@cold fn ReentrantLock.lock_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; Error.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn ReentrantLock.lockInterruptibly(this: ReentrantLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Thread.interrupted(vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+        ReentrantLock.lockInterruptibly_x1(vm, mut th)?
+        return ()
     }
     let t: Thread = Thread.currentThread(vm, mut th)
     if !ReentrantLock.attempt(this, t, vm)? {
-        let _ = ReentrantLock.await(this, t.keep(sf, vm), 0i64, true, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let _ = ReentrantLock.await(this, t.keep(sf, 0, vm), 0i64, true, vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lockInterruptibly that ends with an exception.
+@cold fn ReentrantLock.lockInterruptibly_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ReentrantLock.tryLock(this: ReentrantLock, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -157,27 +179,35 @@ pub fn ReentrantLock.lockInterruptibly(this: ReentrantLock, vm: VM, mut th: Th) 
 }
 
 pub fn ReentrantLock.tryLock_long_TimeUnit(this: ReentrantLock, n: i64, unit: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Thread.interrupted(vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+        ReentrantLock.tryLock_long_TimeUnit_x1(vm, mut th)?
+        return false
     }
     let t: Thread = Thread.currentThread(vm, mut th)
     let limit: i64 = TimeUnit.toNanos(unit.nn(0x9bdcf68)?, n, vm)?
-    return leave(ReentrantLock.attempt(this, t, vm)? || ((limit > 0i64) && ReentrantLock.await(this, t.keep(sf, vm), limit, true, vm, mut th)?), sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(ReentrantLock.attempt(this, t, vm)? || ((limit > 0i64) && ReentrantLock.await(this, t.keep(sf, 0, vm), limit, true, vm, mut th)?), sf, mut th)
+}
+
+// A part of tryLock_long_TimeUnit that ends with an exception.
+@cold fn ReentrantLock.tryLock_long_TimeUnit_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 /// The monitor first: if that fails, nothing has happened yet.
 pub fn ReentrantLock.free(this: ReentrantLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if AtomicInteger.get(this.state_(vm).nn(0x2b5c2d1)?, vm) == 1 {
         this.owner_set(Thread.null, vm)
         if AtomicInteger.compareAndSet(this.state_(vm).nn(0xccaf404)?, 1, 0, vm) {
-            th.sp = sf; return ()
+            return ()
         }
         this.owner_set(Thread.currentThread(vm, mut th), vm)
     }
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             this.owner_set(Thread.null, vm)
@@ -185,28 +215,35 @@ pub fn ReentrantLock.free(this: ReentrantLock, vm: VM, mut th: Th) needs { Os } 
             Object.notify(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn ReentrantLock.unlock(this: ReentrantLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.owner_(vm).r != Thread.currentThread(vm, mut th).r {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+        ReentrantLock.unlock_x1(vm, mut th)?
+        return ()
     }
     if this.holds_(vm) == 1 {
         ReentrantLock.free(this, vm, mut th)?
     } else {
         this.holds_set(this.holds_(vm) - 1, vm)
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of unlock that ends with an exception.
+@cold fn ReentrantLock.unlock_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn ReentrantLock.isLocked(this: ReentrantLock, vm: VM) -> bool fails { Ex } {
@@ -222,9 +259,9 @@ pub fn ReentrantLock.unlock(this: ReentrantLock, vm: VM, mut th: Th) needs { Os 
 }
 
 pub fn ReentrantLock.toString(this: ReentrantLock, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let o: Thread = this.owner_(vm).keep(sf, vm)
-    return leave(cat2(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf + 3, vm), (if o.r == 0 { S_Unlocked } else { cat3(S_Locked_by_thread, Thread.getName(o.nn(0x01f762c)?, vm).keep(sf + 1, vm), S__7a27, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    let o: Thread = this.owner_(vm).keep(sf, 0, vm)
+    return leave(cat2(Object.toString(Object { r: this.r }, vm, mut th)?.keep(sf, 3, vm), (if o.r == 0 { S_Unlocked } else { cat3(S_Locked_by_thread, Thread.getName(o, vm).keep(sf, 1, vm), S__7a27, vm, mut th)? }).keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn ReentrantLock.newCondition(this: ReentrantLock, vm: VM, mut th: Th) -> Condition needs { Os } fails { Ex } {
@@ -235,7 +272,7 @@ pub fn ReentrantLock.toString(this: ReentrantLock, vm: VM, mut th: Th) -> Str ne
 @derive(Copy, Eq) pub struct ReentrantLock_Cond { pub r: u32 }
 pub const ReentrantLock_Cond.null: ReentrantLock_Cond = ReentrantLock_Cond { r: 0 }
 @inline(always) pub fn ReentrantLock_Cond.nn(this: ReentrantLock_Cond, site: u64) -> ReentrantLock_Cond fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReentrantLock_Cond.keep(this: ReentrantLock_Cond, at: u32, vm: VM) -> ReentrantLock_Cond { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReentrantLock_Cond.keep(this: ReentrantLock_Cond, sf: u32, k: u64, vm: VM) -> ReentrantLock_Cond { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReentrantLock_Cond.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ReentrantLock_Cond }
 @inline(always) pub fn ReentrantLock_Cond.cast(o: u32, vm: VM) -> ReentrantLock_Cond fails { Ex } { if o != 0 && !ReentrantLock_Cond.is(o, vm) { fail badCast(o, C_ReentrantLock_Cond, vm) }; ReentrantLock_Cond { r: o } }
 @inline(always) pub fn ReentrantLock_Cond.l_(this: ReentrantLock_Cond, vm: VM) -> ReentrantLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ReentrantLock { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -268,23 +305,26 @@ pub fn ReentrantLock_Cond.new(a0: ReentrantLock, vm: VM, mut th: Th) -> Reentran
 
 @overflow(wrap)
 pub fn ReentrantLock_Cond.awaitNanos(this: ReentrantLock_Cond, n: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !ReentrantLock.isHeldByCurrentThread_v(this.l_(vm).nn(0x52e770b)?, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+        ReentrantLock_Cond.awaitNanos_x1(vm, mut th)?
+        return 0
     }
     let start: i64 = System.nanoTime(System.on(vm, mut th)?, mut th)
     let left: i64 = n
     let holds: i32 = 0
     holds = this.l_(vm).nn(0x1ab09b5)?.holds_(vm)
     // Who is interrupted gets the lock back, too, before that shows.
+    let base1: u32 = th.sp
     try {
         {
             let mm2: Object = Object { r: this.r }
             mm2.enter(vm, mut th)?
+            let base2: u32 = th.sp
             try {
                 {
                     let me: i64 = { let t1: i64 = this.waits_(vm); this.waits_set(t1 + 1i64, vm); t1 }
                     ReentrantLock.free(this.l_(vm).nn(0x0578512)?, vm, mut th)?
+                    let base3: u32 = th.sp
                     try {
                         {
                             while (this.signals_(vm) <= me) && (left > 0i64) {
@@ -293,8 +333,8 @@ pub fn ReentrantLock_Cond.awaitNanos(this: ReentrantLock_Cond, n: i64, vm: VM, m
                             }
                         }
                     } catch { ee5 => {
-                        th.sp = sf + 1
-                        vm.drop(sf, sf + 1)
+                        th.sp = base3
+                        let sf = th.begin(1, vm)
                         vm.st(sf, ee5.ref())
                         {
                             if this.signals_(vm) <= me {
@@ -310,8 +350,8 @@ pub fn ReentrantLock_Cond.awaitNanos(this: ReentrantLock_Cond, n: i64, vm: VM, m
                     }
                 }
             } catch { ee6 => {
-                th.sp = sf + 1
-                vm.drop(sf, sf + 1)
+                th.sp = base2
+                let sf = th.begin(1, vm)
                 vm.st(sf, ee6.ref())
                 mm2.exit(vm, mut th)
                 fail ee6
@@ -319,8 +359,8 @@ pub fn ReentrantLock_Cond.awaitNanos(this: ReentrantLock_Cond, n: i64, vm: VM, m
             mm2.exit(vm, mut th)
         }
     } catch { ee7 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee7.ref())
         {
             ReentrantLock.lock_v(this.l_(vm).nn(0x1ff34db)?, vm, mut th)?
@@ -332,50 +372,73 @@ pub fn ReentrantLock_Cond.awaitNanos(this: ReentrantLock_Cond, n: i64, vm: VM, m
         ReentrantLock.lock_v(this.l_(vm).nn(0x1ff34db)?, vm, mut th)?
         this.l_(vm).nn(0x2dc784f)?.holds_set(holds, vm)
     }
-    return leave(left, sf, mut th)
+    return left
+}
+
+// A part of awaitNanos that ends with an exception.
+@cold fn ReentrantLock_Cond.awaitNanos_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn ReentrantLock_Cond.signal(this: ReentrantLock_Cond, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if !ReentrantLock.isHeldByCurrentThread_v(this.l_(vm).nn(0x52e770b)?, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+            ReentrantLock_Cond.signal_x1(vm, mut th)?
+            return ()
         }
         if this.signals_(vm) < this.waits_(vm) {
             this.signals_set(this.signals_(vm) + 1i64, vm)
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of signal that ends with an exception.
+@cold fn ReentrantLock_Cond.signal_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
 }
 
 pub fn ReentrantLock_Cond.signalAll(this: ReentrantLock_Cond, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if !ReentrantLock.isHeldByCurrentThread_v(this.l_(vm).nn(0x52e770b)?, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
+            ReentrantLock_Cond.signalAll_x1(vm, mut th)?
+            return ()
         }
         this.signals_set(this.waits_(vm), vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of signalAll that ends with an exception.
+@cold fn ReentrantLock_Cond.signalAll_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalMonitorStateException.new(vm, mut th)? }).r)
 }

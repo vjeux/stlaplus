@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Executors { pub r: u32 }
 pub const Executors.null: Executors = Executors { r: 0 }
 @inline(always) pub fn Executors.nn(this: Executors, site: u64) -> Executors fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Executors.keep(this: Executors, at: u32, vm: VM) -> Executors { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Executors.keep(this: Executors, sf: u32, k: u64, vm: VM) -> Executors { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Executors.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Executors || (k >= CLASS_COUNT && vm.isUser(k, C_Executors)) }
 @inline(always) pub fn Executors.cast(o: u32, vm: VM) -> Executors fails { Ex } { if o != 0 && !Executors.is(o, vm) { fail badCast(o, C_Executors, vm) }; Executors { r: o } }
 @inline(always) pub fn Executors.POOLS_(vm: VM) -> AtomicInteger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AtomicInteger { r: m[355].load(std.sync.Ordering.Relaxed) } }
@@ -23,23 +23,30 @@ pub fn Executors.new(vm: VM, mut th: Th) -> Executors needs { Os } fails { Ex } 
 }
 
 pub fn Executors.defaultThreadFactory(vm: VM, mut th: Th) -> ThreadFactory needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let p: i32 = AtomicInteger.getAndIncrement(Executors.POOLS_(vm).nn(0x88ccb07)?, vm)
     let n: AtomicInteger = AtomicInteger.new_int(1, vm, mut th)?
-    return leave(ThreadFactory { r: Executors_L1.new(p, n.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(ThreadFactory { r: Executors_L1.new(p, n.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn Executors.newFixedThreadPool_int(n: i32, vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Executors.newFixedThreadPool_int_ThreadFactory(n, Executors.defaultThreadFactory(vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Executors.newFixedThreadPool_int_ThreadFactory(n, Executors.defaultThreadFactory(vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Executors.newFixedThreadPool_int_ThreadFactory(n: i32, threadFactory: ThreadFactory, vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if n <= 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        Executors.newFixedThreadPool_int_ThreadFactory_x1(vm, mut th)?
+        return ExecutorService.null
     }
-    return leave(ExecutorService { r: ThreadPoolExecutor.new_int_int_long_TimeUnit_BlockingQueue_ThreadFactory(n, n, 0i64, TimeUnit.MILLISECONDS_(TimeUnit.on(vm, mut th)?), BlockingQueue.null, threadFactory, vm, mut th)?.r }, sf, mut th)
+    return ExecutorService { r: ThreadPoolExecutor.new_int_int_long_TimeUnit_BlockingQueue_ThreadFactory(n, n, 0i64, TimeUnit.MILLISECONDS_(TimeUnit.on(vm, mut th)?), BlockingQueue.null, threadFactory, vm, mut th)?.r }
+}
+
+// A part of newFixedThreadPool_int_ThreadFactory that ends with an exception.
+@cold fn Executors.newFixedThreadPool_int_ThreadFactory_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Executors.newSingleThreadExecutor(vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
@@ -51,17 +58,16 @@ pub fn Executors.newFixedThreadPool_int_ThreadFactory(n: i32, threadFactory: Thr
 }
 
 pub fn Executors.newCachedThreadPool(vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Executors.newCachedThreadPool_ThreadFactory(Executors.defaultThreadFactory(vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Executors.newCachedThreadPool_ThreadFactory(Executors.defaultThreadFactory(vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Executors.newCachedThreadPool_ThreadFactory(threadFactory: ThreadFactory, vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
     return ExecutorService { r: ThreadPoolExecutor.new_int_int_long_TimeUnit_BlockingQueue_ThreadFactory(0, Integer.MAX_VALUE, 60i64, TimeUnit.SECONDS_(TimeUnit.on(vm, mut th)?), BlockingQueue.null, threadFactory, vm, mut th)?.r }
 }
 
-pub fn Executors.newWorkStealingPool(vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Executors.newFixedThreadPool_int(Runtime.availableProcessors_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x3b82465)?, vm, mut th)?, vm, mut th)?, sf, mut th)
+@inline(always) pub fn Executors.newWorkStealingPool(vm: VM, mut th: Th) -> ExecutorService needs { Os } fails { Ex } {
+    return Executors.newFixedThreadPool_int(Runtime.availableProcessors_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x3b82465)?, vm, mut th)?, vm, mut th)?
 }
 
 @inline(always) pub fn Executors.callable(task: Runnable, result: Object, vm: VM, mut th: Th) -> Callable needs { Os } fails { Ex } {
@@ -74,8 +80,8 @@ pub fn Executors.newWorkStealingPool(vm: VM, mut th: Th) -> ExecutorService need
 }
 
 pub fn Executors.lambda_defaultThreadFactory_0(p: i32, n: AtomicInteger, r: Runnable, vm: VM, mut th: Th) -> Thread needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let t: Thread = Thread.new_Runnable_Str(r, cat4(S_pool, Str.valueOf_int(p, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_thread__c814, Str.valueOf_int(AtomicInteger.getAndIncrement(n.nn(0xcb4ec30)?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let t: Thread = Thread.new_Runnable_Str(r, cat4(S_pool, Str.valueOf_int(p, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_thread__c814, Str.valueOf_int(AtomicInteger.getAndIncrement(n.nn(0xcb4ec30)?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
     if Thread.isDaemon(t.nn(0x2c25831)?, vm) {
         Thread.setDaemon(t.nn(0xea7a764)?, false, vm, mut th)?
     }
@@ -100,7 +106,7 @@ pub fn Executors.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct Executors_L1 { pub r: u32 }
 pub const Executors_L1.null: Executors_L1 = Executors_L1 { r: 0 }
 @inline(always) pub fn Executors_L1.nn(this: Executors_L1, site: u64) -> Executors_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Executors_L1.keep(this: Executors_L1, at: u32, vm: VM) -> Executors_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Executors_L1.keep(this: Executors_L1, sf: u32, k: u64, vm: VM) -> Executors_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Executors_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Executors_L1 }
 @inline(always) pub fn Executors_L1.cast(o: u32, vm: VM) -> Executors_L1 fails { Ex } { if o != 0 && !Executors_L1.is(o, vm) { fail badCast(o, C_Executors_L1, vm) }; Executors_L1 { r: o } }
 @inline(always) @overflow(wrap) pub fn Executors_L1.c0_(this: Executors_L1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -113,15 +119,14 @@ pub fn Executors_L1.new(c0: i32, c1: AtomicInteger, vm: VM, mut th: Th) -> Execu
     return this
 }
 pub fn Executors_L1.newThread(this: Executors_L1, a0: Runnable, vm: VM, mut th: Th) -> Thread needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Executors.lambda_defaultThreadFactory_0(this.c0_(vm), this.c1_(vm), a0, Executors.on(vm, mut th)?, mut th)?, sf, mut th)
+    return Executors.lambda_defaultThreadFactory_0(this.c0_(vm), this.c1_(vm), a0, Executors.on(vm, mut th)?, mut th)?
 }
 
 // java.util.concurrent.Callable for java.util.concurrent.Executors.lambda$callable$1(Ljava.lang.Runnable;Ljava.lang.Object;)Ljava.lang.Object;
 @derive(Copy, Eq) pub struct Executors_L2 { pub r: u32 }
 pub const Executors_L2.null: Executors_L2 = Executors_L2 { r: 0 }
 @inline(always) pub fn Executors_L2.nn(this: Executors_L2, site: u64) -> Executors_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Executors_L2.keep(this: Executors_L2, at: u32, vm: VM) -> Executors_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Executors_L2.keep(this: Executors_L2, sf: u32, k: u64, vm: VM) -> Executors_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Executors_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Executors_L2 }
 @inline(always) pub fn Executors_L2.cast(o: u32, vm: VM) -> Executors_L2 fails { Ex } { if o != 0 && !Executors_L2.is(o, vm) { fail badCast(o, C_Executors_L2, vm) }; Executors_L2 { r: o } }
 @inline(always) pub fn Executors_L2.c0_(this: Executors_L2, vm: VM) -> Runnable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Runnable { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -134,6 +139,5 @@ pub fn Executors_L2.new(c0: Runnable, c1: Object, vm: VM, mut th: Th) -> Executo
     return this
 }
 pub fn Executors_L2.call(this: Executors_L2, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Executors.lambda_callable_1(this.c0_(vm), this.c1_(vm), Executors.on(vm, mut th)?, mut th)?, sf, mut th)
+    return Executors.lambda_callable_1(this.c0_(vm), this.c1_(vm), Executors.on(vm, mut th)?, mut th)?
 }

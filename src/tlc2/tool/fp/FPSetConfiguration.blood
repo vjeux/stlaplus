@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FPSetConfiguration { pub r: u32 }
 pub const FPSetConfiguration.null: FPSetConfiguration = FPSetConfiguration { r: 0 }
 @inline(always) pub fn FPSetConfiguration.nn(this: FPSetConfiguration, site: u64) -> FPSetConfiguration fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FPSetConfiguration.keep(this: FPSetConfiguration, at: u32, vm: VM) -> FPSetConfiguration { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FPSetConfiguration.keep(this: FPSetConfiguration, sf: u32, k: u64, vm: VM) -> FPSetConfiguration { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FPSetConfiguration.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_FPSetConfiguration && k <= 2911) || (k >= CLASS_COUNT && vm.isUser(k, C_FPSetConfiguration)) }
 @inline(always) pub fn FPSetConfiguration.cast(o: u32, vm: VM) -> FPSetConfiguration fails { Ex } { if o != 0 && !FPSetConfiguration.is(o, vm) { fail badCast(o, C_FPSetConfiguration, vm) }; FPSetConfiguration { r: o } }
 @inline(always) @overflow(wrap) pub fn FPSetConfiguration.fpBits_(this: FPSetConfiguration, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -21,30 +21,30 @@ pub const FPSetConfiguration.null: FPSetConfiguration = FPSetConfiguration { r: 
 
 // N most significant bits used as address bits by a MultiFPSet.
 pub fn FPSetConfiguration.init(this: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // By default allocate 25% of memory for fingerprint storage
-    FPSetConfiguration.init_Double(this, Double.valueOf_double(0.25f64, Double.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    FPSetConfiguration.init_Double(this, Double.valueOf_double(0.25f64, Double.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn FPSetConfiguration.new(vm: VM, mut th: Th) -> FPSetConfiguration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FPSetConfiguration { r: alloc(C_FPSetConfiguration, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FPSetConfiguration { r: alloc(C_FPSetConfiguration, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn FPSetConfiguration.init_Double(this: FPSetConfiguration, aRatio: Double, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Read the implementation class from the System properties instead of
     // the cmd line. Right now I'm reluctant to expose the impl class as a
     // cmd line parameter and carry it forth forever.
-    FPSetConfiguration.init_Double_Str(this, aRatio, System.getProperty_Str_Str(FPSetFactory.IMPL_PROPERTY_(FPSetFactory.on(vm, mut th)?), FPSetFactory.getImplementationDefault(FPSetFactory.on(vm, mut th)?, mut th)?.keep(sf, vm), System.on(vm, mut th)?, mut th)?, vm)?
+    let sf = th.enter(1, 1, vm)?
+    FPSetConfiguration.init_Double_Str(this, aRatio, System.getProperty_Str_Str(FPSetFactory.IMPL_PROPERTY_(FPSetFactory.on(vm, mut th)?), FPSetFactory.getImplementationDefault(FPSetFactory.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), System.on(vm, mut th)?, mut th)?, vm)?
     th.sp = sf; return ()
 }
 pub fn FPSetConfiguration.new_Double(a0: Double, vm: VM, mut th: Th) -> FPSetConfiguration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FPSetConfiguration { r: alloc(C_FPSetConfiguration, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FPSetConfiguration { r: alloc(C_FPSetConfiguration, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Double(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -75,8 +75,8 @@ pub fn FPSetConfiguration.new_Double_Str(a0: Double, a1: Str, vm: VM, mut th: Th
 ///         fixed (always either zero or one for all fingerprints that the
 ///         {@link FPSet} sees).
 pub fn FPSetConfiguration.getFpBits(this: FPSetConfiguration, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if (this.fpBits_(vm) == 0) && FPSetFactory.isDiskFPSet_Str(this.implementation_(vm).keep(sf, vm), FPSetFactory.on(vm, mut th)?, mut th)? {
+    let sf = th.enter(1, 1, vm)?
+    if (this.fpBits_(vm) == 0) && FPSetFactory.isDiskFPSet_Str(this.implementation_(vm).keep(sf, 0, vm), FPSetFactory.on(vm, mut th)?, mut th)? {
         // DiskFPSets always require two instances. A single DiskFPSet
         // essentially only uses 63. fingerprint bits and thus increases the
         // likelihood of hash collisions.
@@ -93,11 +93,11 @@ pub fn FPSetConfiguration.getFpBits(this: FPSetConfiguration, vm: VM, mut th: Th
 
 @overflow(wrap)
 pub fn FPSetConfiguration.getMemoryInBytes(this: FPSetConfiguration, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let instance: TLCRuntime = TLCRuntime.getInstance(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let instance: TLCRuntime = TLCRuntime.getInstance(vm, mut th)?.keep(sf, 0, vm)
     // Here the user has given a ratio of available memory to
     // use for fingerprint storage
-    if FPSetFactory.allocatesOnHeap_Str(this.implementation_(vm).keep(sf + 1, vm), FPSetFactory.on(vm, mut th)?, mut th)? {
+    if FPSetFactory.allocatesOnHeap_Str(this.implementation_(vm).keep(sf, 1, vm), FPSetFactory.on(vm, mut th)?, mut th)? {
         // If a user has set memory explicitly, we pass this value to
         // getFPMemSize(double) which sanitizes the value.
         if this.memoryInBytes_(vm) > 0i64 {
@@ -116,6 +116,7 @@ pub fn FPSetConfiguration.getMemoryInBytes(this: FPSetConfiguration, vm: VM, mut
         return leave(TLCRuntime.getNonHeapPhysicalMemory_v(instance.nn(0x1b7e1fa)?, vm, mut th)?, sf, mut th)
         // ratio
     }
+    th.sp = sf
 }
 
 @inline(always) @overflow(wrap) pub fn FPSetConfiguration.getMemoryInFingerprintCnt(this: FPSetConfiguration, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {

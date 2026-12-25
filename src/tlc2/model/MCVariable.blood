@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MCVariable { pub r: u32 }
 pub const MCVariable.null: MCVariable = MCVariable { r: 0 }
 @inline(always) pub fn MCVariable.nn(this: MCVariable, site: u64) -> MCVariable fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MCVariable.keep(this: MCVariable, at: u32, vm: VM) -> MCVariable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MCVariable.keep(this: MCVariable, sf: u32, k: u64, vm: VM) -> MCVariable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MCVariable.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MCVariable || (k >= CLASS_COUNT && vm.isUser(k, C_MCVariable)) }
 @inline(always) pub fn MCVariable.cast(o: u32, vm: VM) -> MCVariable fails { Ex } { if o != 0 && !MCVariable.is(o, vm) { fail badCast(o, C_MCVariable, vm) }; MCVariable { r: o } }
 @inline(always) pub fn MCVariable.name_(this: MCVariable, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -30,27 +30,25 @@ pub fn MCVariable.init_Str_Str(this: MCVariable, varName: Str, value: Str, vm: V
     return ()
 }
 pub fn MCVariable.new_Str_Str(a0: Str, a1: Str, vm: VM, mut th: Th) -> MCVariable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MCVariable { r: alloc(C_MCVariable, 5, vm, mut th)? }.keep(sf, vm)
+    let this = MCVariable { r: alloc(C_MCVariable, 5, vm, mut th)? }
     this.init_Str_Str(a0, a1, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
 /// @param varName  name of the variable
 /// @param tlcValue Original TLC representation of the value
 pub fn MCVariable.init_Str_IValue(this: MCVariable, varName: Str, tlcValue: IValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Assert_util.check_boolean_int(varName.r != 0, EC.GENERAL, vm, mut th)?
     this.name_set(varName, vm)
-    this.valueAsString_set(if tlcValue.r != 0 { IValue.toString_v(tlcValue.nn(0x884bd02)?, vm, mut th)? } else { S__0000 }, vm)
+    this.valueAsString_set(if tlcValue.r != 0 { IValue.toString_v(tlcValue, vm, mut th)? } else { S__0000 }, vm)
     this.traceExpression_set(Str.null, vm)
     this.tlcValue_set(tlcValue, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn MCVariable.new_Str_IValue(a0: Str, a1: IValue, vm: VM, mut th: Th) -> MCVariable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MCVariable { r: alloc(C_MCVariable, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MCVariable { r: alloc(C_MCVariable, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_IValue(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -69,9 +67,9 @@ pub fn MCVariable.new_Str_IValue(a0: Str, a1: IValue, vm: VM, mut th: Th) -> MCV
 ///         in a single line String; the name could be multiple lines if this
 ///         represents a trace explorer expression.
 pub fn MCVariable.getSingleLineDisplayName(this: MCVariable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let s: Str = if MCVariable.isTraceExplorerExpression_v(this, vm, mut th)? { this.traceExpression_(vm) } else { this.name_(vm) }
-    return leave(Str.replaceAll(Str.replaceAll(s.keep(sf, vm).nn(0x1353b85)?, S_n__9dde, S__0000, vm, mut th)?.keep(sf + 1, vm).nn(0x5f4d57e)?, S_r__16bb, S__0000, vm, mut th)?, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(Str.replaceAll(Str.replaceAll(s.keep(sf, 0, vm).nn(0x1353b85)?, S_n__9dde, S__0000, vm, mut th)?.keep(sf, 1, vm).nn(0x5f4d57e)?, S_r__16bb, S__0000, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn MCVariable.getValueAsString(this: MCVariable, vm: VM) -> Str {
@@ -80,18 +78,21 @@ pub fn MCVariable.getSingleLineDisplayName(this: MCVariable, vm: VM, mut th: Th)
 
 @overflow(wrap)
 pub fn MCVariable.getValueAsStringReIndentedAs(this: MCVariable, indent: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let split: Arr = Str.split_Str(this.valueAsString_(vm).nn(0x1bb4b9a)?, S_r_n_r_n, vm, mut th)?.keep(sf, vm)
-    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 3, vm)?
+    let split: Arr = Str.split_Str(this.valueAsString_(vm).nn(0x1bb4b9a)?, S_r_n_r_n, vm, mut th)?.keep(sf, 0, vm)
+    let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < split.len(0x0375fd5, vm)? {
-            let _ = { let t1: StringBuilder = StringBuilder.append_Str(sb.nn(0x944d83a)?, indent, vm, mut th)?.keep(sf + 3, vm); let t2: Str = Str { r: split.at(i, 0xa7afb2b, vm)? }.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: StringBuilder = StringBuilder.append_Str(sb.nn(0x944d83a)?, indent, vm, mut th)?; let t2: Str = Str { r: split.at(i, 0xa7afb2b, vm)? }.keep(sf, 2, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }
             if i < (split.len(0x0375fd5, vm)? - 1) {
                 let _ = StringBuilder.append_Str(sb.nn(0x944d83a)?, S__2e2a, vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(StringBuilder.toString(sb.nn(0xa7f50c6)?, vm, mut th)?, sf, mut th)
 }

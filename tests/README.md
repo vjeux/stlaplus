@@ -77,6 +77,7 @@ The port of the tools is only right if Java's own rules arrive.
 - Reflection, each with right and wrong objects, values and callers: `lang/Fields.java` reads and writes fields of all types, `lang/FinalFields.java` those that are final or belong to records, enums and interfaces, `lang/Invocations.java` calls methods and constructors with arguments of all types, `lang/Construction.java` makes objects where something is in the way and looks for methods, `lang/ArrayMethods.java` goes through `java.lang.reflect.Array`, and `lang/Access.java` asks who may use what.
 - `lang/Subclasses.java`: classes below those of the library, and which of their methods the library calls.
 - `lang/Clones.java`: what `clone()` gives for each class of the library, and for a class below it.
+- `lang/Nested.java`: values of TLC, streams, lists and comparators that lie in each other 300,000 times. Whatever the tools do with them ends in a `StackOverflowError`, and the program goes on. Its comment says how to compile and run it.
 - `lang/OwnLists.java`: lists that only say how to get at an element, and what the abstract classes above them make of that.
 - `memory.c` tests `runtime/native/memory.c`.
 - `lang/options/Lines.java` runs some 1,300 command lines with Java and with the port: options, files with options, variables, class paths, jars that are damaged or have odd manifests, sizes of memory, assertions, classes that cannot be started, and what happens when the memory is full.
@@ -89,11 +90,13 @@ The port of the tools is only right if Java's own rules arrive.
 
 ```
 blood test --release runtime/gc_tests.blood                    # the collector itself, on a heap of a few blocks
+java -Xss64m tests/Roots.java .                                # whether it finds every reference
 cd tests/model && blood test --release --skip-tag huge          # its rules as a model, for every order in which threads can act
 ```
 
 - `runtime/gc_tests.blood` runs all 59,049 programs of five steps (take memory of six sizes, drop something, collect), and long random ones with one to eight threads. After each step the objects in use must be whole, new memory must be clean, and if there is no memory, a plain list of what is in use must say so too.
 - `tests/model` has the steps in which threads take memory and stop for a collection, one access to shared memory at a time. Blood's model checker goes through all states: no memory is given out twice, no thread runs during a collection, none goes on with what it knew before. Nine mistakes that are put in on purpose are found.
+- `Roots.java` reads the code that the translator wrote and follows each reference on every way through every function: where something can collect, all that is needed later must be in a place that the collector knows. It works out by itself which functions collect. With `-Dwithout=1000` it takes away single places and says whether it notices. With `-Dprogram=./stla` (built with `--symbols`) it also says how much the native stack can grow before a thread looks whether it ends: less than half a megabyte, and there are 1.5 behind the end.
 - `-Xstress=200` makes any run of the tools collect after every 200 objects and overwrites what is free.
 
 ## Languages and encodings

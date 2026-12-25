@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AtomicLongArray { pub r: u32 }
 pub const AtomicLongArray.null: AtomicLongArray = AtomicLongArray { r: 0 }
 @inline(always) pub fn AtomicLongArray.nn(this: AtomicLongArray, site: u64) -> AtomicLongArray fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AtomicLongArray.keep(this: AtomicLongArray, at: u32, vm: VM) -> AtomicLongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicLongArray.keep(this: AtomicLongArray, sf: u32, k: u64, vm: VM) -> AtomicLongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AtomicLongArray.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicLongArray || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicLongArray)) }
 @inline(always) pub fn AtomicLongArray.cast(o: u32, vm: VM) -> AtomicLongArray fails { Ex } { if o != 0 && !AtomicLongArray.is(o, vm) { fail badCast(o, C_AtomicLongArray, vm) }; AtomicLongArray { r: o } }
 @inline(always) pub fn AtomicLongArray.array_(this: AtomicLongArray, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -17,8 +17,8 @@ pub const AtomicLongArray.null: AtomicLongArray = AtomicLongArray { r: 0 }
     return ()
 }
 pub fn AtomicLongArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicLongArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicLongArray { r: alloc(C_AtomicLongArray, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AtomicLongArray { r: alloc(C_AtomicLongArray, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -29,8 +29,8 @@ pub fn AtomicLongArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicLongArray n
     return ()
 }
 pub fn AtomicLongArray.new_longs(a0: LongArr, vm: VM, mut th: Th) -> AtomicLongArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicLongArray { r: alloc(C_AtomicLongArray, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AtomicLongArray { r: alloc(C_AtomicLongArray, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init_longs(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -39,11 +39,19 @@ pub fn AtomicLongArray.new_longs(a0: LongArr, vm: VM, mut th: Th) -> AtomicLongA
 /// The word of an element.
 @overflow(wrap)
 pub fn AtomicLongArray.at(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (i < 0) || (i >= this.array_(vm).len(0x4528959, vm)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(this.array_(vm).len(0x4528959, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        AtomicLongArray.at_x1(this, i, vm, mut th)?
+        return 0
     }
-    return leave(2 + (2 * i), sf, mut th)
+    return 2 + (2 * i)
+}
+
+// A part of at that ends with an exception.
+@cold fn AtomicLongArray.at_x1(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(this.array_(vm).len(0x4528959, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn AtomicLongArray.length(this: AtomicLongArray, vm: VM) -> i32 fails { Ex } {
@@ -70,11 +78,11 @@ pub fn AtomicLongArray.at(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> 
 
 @overflow(wrap)
 pub fn AtomicLongArray.getAndAdd(this: AtomicLongArray, i: i32, d: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, o + d, vm, mut th)? {
-            return leave(o, sf, mut th)
+            return o
         }
     }
     return 0
@@ -86,6 +94,7 @@ pub fn AtomicLongArray.getAndAdd(this: AtomicLongArray, i: i32, d: i64, vm: VM, 
 
 pub fn AtomicLongArray.getAndSet(this: AtomicLongArray, i: i32, v: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, v, vm, mut th)? {
             return o
@@ -112,6 +121,7 @@ pub fn AtomicLongArray.getAndSet(this: AtomicLongArray, i: i32, v: i64, vm: VM, 
 
 pub fn AtomicLongArray.getAndUpdate(this: AtomicLongArray, i: i32, updateFunction: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, LongUnaryOperator.applyAsLong_v(updateFunction.nn(0x415a3de)?, o, vm, mut th)?, vm, mut th)? {
             return o
@@ -122,6 +132,7 @@ pub fn AtomicLongArray.getAndUpdate(this: AtomicLongArray, i: i32, updateFunctio
 
 pub fn AtomicLongArray.updateAndGet(this: AtomicLongArray, i: i32, updateFunction: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         let n: i64 = LongUnaryOperator.applyAsLong_v(updateFunction.nn(0x415a3de)?, o, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, n, vm, mut th)? {
@@ -133,6 +144,7 @@ pub fn AtomicLongArray.updateAndGet(this: AtomicLongArray, i: i32, updateFunctio
 
 pub fn AtomicLongArray.getAndAccumulate(this: AtomicLongArray, i: i32, x: i64, accumulatorFunction: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, LongBinaryOperator.applyAsLong_v(accumulatorFunction.nn(0xea2b8fe)?, o, x, vm, mut th)?, vm, mut th)? {
             return o
@@ -143,6 +155,7 @@ pub fn AtomicLongArray.getAndAccumulate(this: AtomicLongArray, i: i32, x: i64, a
 
 pub fn AtomicLongArray.accumulateAndGet(this: AtomicLongArray, i: i32, x: i64, accumulatorFunction: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
         let n: i64 = LongBinaryOperator.applyAsLong_v(accumulatorFunction.nn(0xea2b8fe)?, o, x, vm, mut th)?
         if AtomicLongArray.compareAndSet(this, i, o, n, vm, mut th)? {
@@ -154,14 +167,15 @@ pub fn AtomicLongArray.accumulateAndGet(this: AtomicLongArray, i: i32, x: i64, a
 
 @overflow(wrap)
 pub fn AtomicLongArray.toString(this: AtomicLongArray, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: StringBuilder = StringBuilder.new_Str(S__3db8, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: StringBuilder = StringBuilder.new_Str(S__3db8, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < this.array_(vm).len(0x4528959, vm)? {
-            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__c683 } else { S__0000 }, vm, mut th)?.keep(sf + 1, vm); let t2: i64 = AtomicLongArray.get(this, i, vm, mut th)?; StringBuilder.append_long(t1.nn(0x1cab14d)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__c683 } else { S__0000 }, vm, mut th)?; let t2: i64 = AtomicLongArray.get(this, i, vm, mut th)?; StringBuilder.append_long(t1.nn(0x1cab14d)?, t2, vm, mut th)? }
             i = i + 1
         }
     }
-    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.keep(sf + 1, vm).nn(0x6869c21)?, vm, mut th)?, sf, mut th)
+    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.nn(0x6869c21)?, vm, mut th)?, sf, mut th)
 }

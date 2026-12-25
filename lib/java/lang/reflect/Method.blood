@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Method { pub r: u32 }
 pub const Method.null: Method = Method { r: 0 }
 @inline(always) pub fn Method.nn(this: Method, site: u64) -> Method fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Method.keep(this: Method, at: u32, vm: VM) -> Method { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Method.keep(this: Method, sf: u32, k: u64, vm: VM) -> Method { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Method.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Method }
 @inline(always) pub fn Method.cast(o: u32, vm: VM) -> Method fails { Ex } { if o != 0 && !Method.is(o, vm) { fail badCast(o, C_Method, vm) }; Method { r: o } }
 @inline(always) pub fn Method.result_(this: Method, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed) } }
@@ -56,41 +56,47 @@ pub fn Method.new(a0: Class, a1: i32, a2: Str, a3: i32, a4: Arr, a5: Class, a6: 
 }
 
 pub fn Method.invoke_(this: Method, obj: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     let alone: bool = Modifier.isStatic(Executable { r: this.r }.modifiers_(vm))
     if (!AccessibleObject.isAccessible_v(AccessibleObject { r: this.r }, vm, mut th)?) {
-        AccessibleObject.check(AccessibleObject { r: this.r }, by, (if alone { Class.null } else { Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?
+        AccessibleObject.check(AccessibleObject { r: this.r }, by, (if alone { Class.null } else { Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?
     }
     if alone {
         Reflection.begin(Executable { r: this.r }.owner_(vm), Reflection.on(vm, mut th)?, mut th)?
     } else {
         Method.receiver(this, obj, vm, mut th)?
     }
-    return leave(Reflection.invoke_(Executable { r: this.r }.number_(vm), obj, Reflection.arguments(Executable { r: this.r }.types_(vm), args, false, Reflection.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    return leave(Reflection.invoke_(Executable { r: this.r }.number_(vm), obj, Reflection.arguments(Executable { r: this.r }.types_(vm), args, false, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Method.receiver(this: Method, o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?
     if (!Class.isInstance(Executable { r: this.r }.owner_(vm).nn(0x8f92f3b)?, o, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_object_is_not_an_instance_of_declaring, vm, mut th)? }).r)
+        Method.receiver_x1(vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of receiver that ends with an exception.
+@cold fn Method.receiver_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_object_is_not_an_instance_of_declaring, vm, mut th)? }).r)
 }
 
 pub fn Method.equals(this: Method, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((((Method.is(obj.r, vm) && (Executable { r: this.r }.owner_(vm).r == Executable { r: Method.cast(obj.r, vm)?.r }.nn(0xf9610f8)?.owner_(vm).r)) && ({ let t1: Str = this.name_(vm); let t2: Object = Object { r: Method.cast(obj.r, vm)?.nn(0x6b3fc31)?.name_(vm).r }; Str.equals(t1.nn(0x2cb038d)?, t2, vm, mut th)? })) && (this.result_(vm).r == Method.cast(obj.r, vm)?.nn(0x551672a)?.result_(vm).r)) && Arrays.equals_Objects_Objects(Executable { r: this.r }.types_(vm), Executable { r: Method.cast(obj.r, vm)?.r }.nn(0x2a4418e)?.types_(vm), vm, mut th)?, sf, mut th)
+    return (((Method.is(obj.r, vm) && (Executable { r: this.r }.owner_(vm).r == Executable { r: Method { r: obj.r }.r }.owner_(vm).r)) && Str.equals(this.name_(vm).nn(0x2cb038d)?, Object { r: Method { r: obj.r }.name_(vm).r }, vm, mut th)?) && (this.result_(vm).r == Method { r: obj.r }.result_(vm).r)) && Arrays.equals_Objects_Objects(Executable { r: this.r }.types_(vm), Executable { r: Method { r: obj.r }.r }.types_(vm), vm, mut th)?
 }
 
 @overflow(wrap)
 pub fn Method.hashCode(this: Method, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.hashCode(Class.getName(Executable { r: this.r }.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, vm).nn(0x49ba77f)?, vm, mut th)? ^ Str.hashCode(this.name_(vm).nn(0xd97bce0)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.hashCode(Class.getName(Executable { r: this.r }.owner_(vm).nn(0x196202c)?, vm, mut th)?.keep(sf, 0, vm).nn(0x49ba77f)?, vm, mut th)? ^ Str.hashCode(this.name_(vm).nn(0xd97bce0)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Method.toString(this: Method, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(Executable.text(Executable { r: this.r }, 3391, Method.isDefault(this, vm)?, cat5(Class.getTypeName(this.result_(vm).nn(0x3055b9f)?, vm, mut th)?.keep(sf + 1, vm), S__c6ef, Class.getTypeName(Executable { r: this.r }.owner_(vm).nn(0x1735de7)?, vm, mut th)?.keep(sf, vm), S__6df7, this.name_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(Executable.text(Executable { r: this.r }, 3391, Method.isDefault(this, vm)?, cat5(Class.getTypeName(this.result_(vm).nn(0x3055b9f)?, vm, mut th)?.keep(sf, 1, vm), S__c6ef, Class.getTypeName(Executable { r: this.r }.owner_(vm).nn(0x1735de7)?, vm, mut th)?.keep(sf, 0, vm), S__6df7, this.name_(vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }

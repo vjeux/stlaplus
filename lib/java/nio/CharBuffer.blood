@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CharBuffer { pub r: u32 }
 pub const CharBuffer.null: CharBuffer = CharBuffer { r: 0 }
 @inline(always) pub fn CharBuffer.nn(this: CharBuffer, site: u64) -> CharBuffer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CharBuffer.keep(this: CharBuffer, at: u32, vm: VM) -> CharBuffer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CharBuffer.keep(this: CharBuffer, sf: u32, k: u64, vm: VM) -> CharBuffer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CharBuffer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CharBuffer }
 @inline(always) pub fn CharBuffer.cast(o: u32, vm: VM) -> CharBuffer fails { Ex } { if o != 0 && !CharBuffer.is(o, vm) { fail badCast(o, C_CharBuffer, vm) }; CharBuffer { r: o } }
 @inline(always) pub fn CharBuffer.b_(this: CharBuffer, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -28,54 +28,95 @@ pub fn CharBuffer.new(a0: CharArr, a1: i32, a2: i32, a3: bool, vm: VM, mut th: T
     return this
 }
 
-@inline(always) pub fn CharBuffer.open(this: CharBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn CharBuffer.open(this: CharBuffer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.fixed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ReadOnlyBufferException.new(vm, mut th)? }).r)
+        CharBuffer.open_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of open that ends with an exception.
+@cold fn CharBuffer.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ReadOnlyBufferException.new(vm, mut th)? }).r)
+}
+
 pub fn CharBuffer.allocate(n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if n < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_capacity_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_0__7b24, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        CharBuffer.allocate_x1(n, vm, mut th)?
+        return CharBuffer.null
     }
-    return leave(CharBuffer.new(CharArr.new(n, vm, mut th)?.keep(sf, vm), 0, n, false, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(CharBuffer.new(CharArr.new(n, vm, mut th)?.keep(sf, 0, vm), 0, n, false, vm, mut th)?, sf, mut th)
+}
+
+// A part of allocate that ends with an exception.
+@cold fn CharBuffer.allocate_x1(n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(S_capacity_0, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S_0__7b24, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn CharBuffer.wrap_CharSequence(csq: CharSequence, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let c: CharArr = Str.toCharArray(CharSequence.toString_v(csq.nn(0x0cc6f45)?, vm, mut th)?.keep(sf, vm).nn(0x4c986ca)?, vm, mut th)?
-    return leave(CharBuffer.new(c.keep(sf, vm), 0, c.len(0x59b6957, vm)?, true, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = Str.toCharArray(CharSequence.toString_v(csq.nn(0x0cc6f45)?, vm, mut th)?.keep(sf, 0, vm).nn(0x4c986ca)?, vm, mut th)?
+    return leave(CharBuffer.new(c.keep(sf, 0, vm), 0, c.len(0x59b6957, vm)?, true, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn CharBuffer.wrap_chars(array: CharArr, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
     return CharBuffer.new(array, 0, array.len(0x261334a, vm)?, false, vm, mut th)?
 }
 
-@inline(always) @overflow(wrap) pub fn CharBuffer.wrap_chars_int_int(array: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
+@overflow(wrap)
+pub fn CharBuffer.wrap_chars_int_int(array: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
     if ((off < 0) || (n < 0)) || (n > (array.len(0x261334a, vm)? - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        CharBuffer.wrap_chars_int_int_x1(vm, mut th)?
+        return CharBuffer.null
     }
     return CharBuffer.new(array, off, off + n, false, vm, mut th)?
+}
+
+// A part of wrap_chars_int_int that ends with an exception.
+@cold fn CharBuffer.wrap_chars_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn CharBuffer.hasArray(this: CharBuffer, vm: VM) -> bool {
     return !this.fixed_(vm)
 }
 
-@inline(always) pub fn CharBuffer.array(this: CharBuffer, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
+pub fn CharBuffer.array(this: CharBuffer, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
     if this.fixed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+        CharBuffer.array_x1(vm, mut th)?
+        return CharArr.null
     }
     return this.b_(vm)
 }
 
-@inline(always) pub fn CharBuffer.arrayOffset(this: CharBuffer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+// A part of array that ends with an exception.
+@cold fn CharBuffer.array_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+}
+
+pub fn CharBuffer.arrayOffset(this: CharBuffer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     if this.fixed_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
+        CharBuffer.arrayOffset_x1(vm, mut th)?
+        return 0
     }
     return 0
+}
+
+// A part of arrayOffset that ends with an exception.
+@cold fn CharBuffer.arrayOffset_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn CharBuffer.flip(this: CharBuffer, vm: VM) -> CharBuffer {
@@ -100,11 +141,18 @@ pub fn CharBuffer.wrap_CharSequence(csq: CharSequence, vm: VM, mut th: Th) -> Ch
 
 @overflow(wrap)
 pub fn CharBuffer.get(this: CharBuffer, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (Buffer_java { r: this.r }.pos_(vm) >= Buffer_java { r: this.r }.limit_(vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferUnderflowException.new(vm, mut th)? }).r)
+        CharBuffer.get_x1(vm, mut th)?
+        return 0
     }
-    return leave(this.b_(vm).at({ let t1: Buffer_java = Buffer_java { r: this.r }; let t2: i32 = t1.pos_(vm); t1.pos_set(t2 + 1, vm); t2 }, 0x7ce9658, vm)?, sf, mut th)
+    return this.b_(vm).at({ let t1: Buffer_java = Buffer_java { r: this.r }; let t2: i32 = t1.pos_(vm); t1.pos_set(t2 + 1, vm); t2 }, 0x7ce9658, vm)?
+}
+
+// A part of get that ends with an exception.
+@cold fn CharBuffer.get_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferUnderflowException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn CharBuffer.get_int(this: CharBuffer, i: i32, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
@@ -127,36 +175,57 @@ pub fn CharBuffer.compact(this: CharBuffer, vm: VM, mut th: Th) -> CharBuffer ne
 
 @overflow(wrap)
 pub fn CharBuffer.get_chars_int_int(this: CharBuffer, dst: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (n > Buffer_java.remaining(Buffer_java { r: this.r }, vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferUnderflowException.new(vm, mut th)? }).r)
+        CharBuffer.get_chars_int_int_x1(vm, mut th)?
+        return CharBuffer.null
     }
     System.arraycopy(Object { r: this.b_(vm).r }, Buffer_java { r: this.r }.pos_(vm), Object { r: dst.r }, off, n, System.on(vm, mut th)?, mut th)?
     let t1: Buffer_java = Buffer_java { r: this.r }; t1.pos_set(t1.pos_(vm) + n, vm)
-    return leave(this, sf, mut th)
+    return this
+}
+
+// A part of get_chars_int_int that ends with an exception.
+@cold fn CharBuffer.get_chars_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferUnderflowException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn CharBuffer.put_char(this: CharBuffer, c: u16, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     CharBuffer.open(this, vm, mut th)?
     if (Buffer_java { r: this.r }.pos_(vm) >= Buffer_java { r: this.r }.limit_(vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
+        CharBuffer.put_char_x1(vm, mut th)?
+        return CharBuffer.null
     }
     this.b_(vm).set({ let t1: Buffer_java = Buffer_java { r: this.r }; let t2: i32 = t1.pos_(vm); t1.pos_set(t2 + 1, vm); t2 }, c, 0x42d81d1, vm)?
-    return leave(this, sf, mut th)
+    return this
+}
+
+// A part of put_char that ends with an exception.
+@cold fn CharBuffer.put_char_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn CharBuffer.put_chars_int_int(this: CharBuffer, src: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     CharBuffer.open(this, vm, mut th)?
     if (n > Buffer_java.remaining(Buffer_java { r: this.r }, vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
+        CharBuffer.put_chars_int_int_x1(vm, mut th)?
+        return CharBuffer.null
     }
     System.arraycopy(Object { r: src.r }, off, Object { r: this.b_(vm).r }, Buffer_java { r: this.r }.pos_(vm), n, System.on(vm, mut th)?, mut th)?
     let t1: Buffer_java = Buffer_java { r: this.r }; t1.pos_set(t1.pos_(vm) + n, vm)
-    return leave(this, sf, mut th)
+    return this
+}
+
+// A part of put_chars_int_int that ends with an exception.
+@cold fn CharBuffer.put_chars_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BufferOverflowException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -176,20 +245,34 @@ pub fn CharBuffer.read(this: CharBuffer, target: CharBuffer, vm: VM, mut th: Th)
 
 @overflow(wrap)
 pub fn CharBuffer.charAt(this: CharBuffer, i: i32, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ((i < 0) || (i >= Buffer_java.remaining(Buffer_java { r: this.r }, vm))) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        CharBuffer.charAt_x1(vm, mut th)?
+        return 0
     }
-    return leave(this.b_(vm).at(Buffer_java { r: this.r }.pos_(vm) + i, 0x7ce9658, vm)?, sf, mut th)
+    return this.b_(vm).at(Buffer_java { r: this.r }.pos_(vm) + i, 0x7ce9658, vm)?
+}
+
+// A part of charAt that ends with an exception.
+@cold fn CharBuffer.charAt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn CharBuffer.subSequence(this: CharBuffer, from_: i32, to: i32, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (((from_ < 0) || (to < from_)) || (to > Buffer_java.remaining(Buffer_java { r: this.r }, vm))) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        CharBuffer.subSequence_x1(vm, mut th)?
+        return CharSequence.null
     }
-    return leave(CharSequence { r: CharBuffer.new(this.b_(vm), Buffer_java { r: this.r }.pos_(vm) + from_, Buffer_java { r: this.r }.pos_(vm) + to, this.fixed_(vm), vm, mut th)?.r }, sf, mut th)
+    return CharSequence { r: CharBuffer.new(this.b_(vm), Buffer_java { r: this.r }.pos_(vm) + from_, Buffer_java { r: this.r }.pos_(vm) + to, this.fixed_(vm), vm, mut th)?.r }
+}
+
+// A part of subSequence that ends with an exception.
+@cold fn CharBuffer.subSequence_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn CharBuffer.toString(this: CharBuffer, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {

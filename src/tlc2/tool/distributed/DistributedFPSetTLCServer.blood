@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DistributedFPSetTLCServer { pub r: u32 }
 pub const DistributedFPSetTLCServer.null: DistributedFPSetTLCServer = DistributedFPSetTLCServer { r: 0 }
 @inline(always) pub fn DistributedFPSetTLCServer.nn(this: DistributedFPSetTLCServer, site: u64) -> DistributedFPSetTLCServer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DistributedFPSetTLCServer.keep(this: DistributedFPSetTLCServer, at: u32, vm: VM) -> DistributedFPSetTLCServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DistributedFPSetTLCServer.keep(this: DistributedFPSetTLCServer, sf: u32, k: u64, vm: VM) -> DistributedFPSetTLCServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DistributedFPSetTLCServer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DistributedFPSetTLCServer || (k >= CLASS_COUNT && vm.isUser(k, C_DistributedFPSetTLCServer)) }
 @inline(always) pub fn DistributedFPSetTLCServer.cast(o: u32, vm: VM) -> DistributedFPSetTLCServer fails { Ex } { if o != 0 && !DistributedFPSetTLCServer.is(o, vm) { fail badCast(o, C_DistributedFPSetTLCServer, vm) }; DistributedFPSetTLCServer { r: o } }
 @inline(always) pub fn DistributedFPSetTLCServer.latch_(this: DistributedFPSetTLCServer, vm: VM) -> CountDownLatch { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CountDownLatch { r: m[this.r.to_u64() + 21].load(std.sync.Ordering.Relaxed) } }
@@ -22,8 +22,8 @@ pub const DistributedFPSetTLCServer.null: DistributedFPSetTLCServer = Distribute
     return ()
 }
 pub fn DistributedFPSetTLCServer.new(a0: TLCApp, a1: i32, vm: VM, mut th: Th) -> DistributedFPSetTLCServer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DistributedFPSetTLCServer { r: alloc(C_DistributedFPSetTLCServer, 23, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DistributedFPSetTLCServer { r: alloc(C_DistributedFPSetTLCServer, 23, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -38,27 +38,28 @@ pub fn DistributedFPSetTLCServer.new(a0: TLCApp, a1: i32, vm: VM, mut th: Th) ->
 // (non-Javadoc)
 // @see tlc2.tool.distributed.TLCServerRMI#getFPSetManager()
 pub fn DistributedFPSetTLCServer.getFPSetManager(this: DistributedFPSetTLCServer, vm: VM, mut th: Th) -> IFPSetManager needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         CountDownLatch.await_v(this.latch_(vm).nn(0x4ed0a3a)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if InterruptedException.is(xx2.r, vm) {
-            let e: InterruptedException = InterruptedException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if InterruptedException.is(xx1.r, vm) {
+            let e: InterruptedException = InterruptedException { r: xx1.r }
             // not expected to happen
-            let _ = MP.printError_int_Throwable(EC.GENERAL, Throwable { r: e.r }.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
+            let _ = MP.printError_int_Throwable(EC.GENERAL, Throwable { r: e.r }.keep(sf, 1, vm), MP.on(vm, mut th)?, mut th)?
         } else { fail ee1 }
+        th.sp = sf
     } }
-    return leave(TLCServer { r: this.r }.fpSetManager_(vm), sf, mut th)
+    return TLCServer { r: this.r }.fpSetManager_(vm)
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.distributed.TLCServer#waitForFPSetManager()
 pub fn DistributedFPSetTLCServer.waitForFPSetManager(this: DistributedFPSetTLCServer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    MP.printMessage_int_Str(EC.TLC_DISTRIBUTED_SERVER_FPSET_WAITING, Integer.toString_int(this.expectedFPSetCount_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    MP.printMessage_int_Str(EC.TLC_DISTRIBUTED_SERVER_FPSET_WAITING, Integer.toString_int(this.expectedFPSetCount_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), MP.on(vm, mut th)?, mut th)?
     CountDownLatch.await_v(this.latch_(vm).nn(0x4ed0a3a)?, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -67,21 +68,23 @@ pub fn DistributedFPSetTLCServer.waitForFPSetManager(this: DistributedFPSetTLCSe
 // @see tlc2.tool.distributed.TLCServer#registerFPSet(tlc2.tool.distributed.fp.FPSetRMI, java.lang.String)
 @overflow(wrap)
 pub fn DistributedFPSetTLCServer.registerFPSet(this: DistributedFPSetTLCServer, fpSet: FPSetRMI, hostname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         IFPSetManager.register_v(TLCServer { r: this.r }.fpSetManager_(vm).nn(0x9c7bc25)?, fpSet, hostname, vm, mut th)?
         CountDownLatch.countDown_v(this.latch_(vm).nn(0x53c205b)?, vm, mut th)?
         let diff: i64 = this.expectedFPSetCount_(vm).to_i64() - CountDownLatch.getCount_v(this.latch_(vm).nn(0x0136a97)?, vm, mut th)?
-        MP.printMessage_int_Strs(EC.TLC_DISTRIBUTED_SERVER_FPSET_REGISTERED, Arr.from([Long.toString_long(diff, Long.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r, Integer.toString_int(this.expectedFPSetCount_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm).r], C_Str, vm, mut th)?.keep(sf + 2, vm), MP.on(vm, mut th)?, mut th)?
+        let sf = th.open(3, 3, vm)?
+        MP.printMessage_int_Strs(EC.TLC_DISTRIBUTED_SERVER_FPSET_REGISTERED, Arr.from([Long.toString_long(diff, Long.on(vm, mut th)?, mut th)?.keep(sf, 1, vm).r, Integer.toString_int(this.expectedFPSetCount_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).r], C_Str, vm, mut th)?.keep(sf, 2, vm), MP.on(vm, mut th)?, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }

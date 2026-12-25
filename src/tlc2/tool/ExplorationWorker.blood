@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ExplorationWorker { pub r: u32 }
 pub const ExplorationWorker.null: ExplorationWorker = ExplorationWorker { r: 0 }
 @inline(always) pub fn ExplorationWorker.nn(this: ExplorationWorker, site: u64) -> ExplorationWorker fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ExplorationWorker.keep(this: ExplorationWorker, at: u32, vm: VM) -> ExplorationWorker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ExplorationWorker.keep(this: ExplorationWorker, sf: u32, k: u64, vm: VM) -> ExplorationWorker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ExplorationWorker.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ExplorationWorker || (k >= CLASS_COUNT && vm.isUser(k, C_ExplorationWorker)) }
 @inline(always) pub fn ExplorationWorker.cast(o: u32, vm: VM) -> ExplorationWorker fails { Ex } { if o != 0 && !ExplorationWorker.is(o, vm) { fail badCast(o, C_ExplorationWorker, vm) }; ExplorationWorker { r: o } }
 @inline(always) pub fn ExplorationWorker.halted_(this: ExplorationWorker, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 36].load(std.sync.Ordering.SeqCst) != 0 }
@@ -41,8 +41,8 @@ pub fn ExplorationWorker.init(this: ExplorationWorker, id: i32, tool: ITool, res
     return ()
 }
 pub fn ExplorationWorker.new(a0: i32, a1: ITool, a2: BlockingQueue, a3: i64, a4: i32, a5: i64, a6: Str, a7: bool, a8: Str, a9: ILiveCheck, a10: LongAdder, a11: AtomicLong, a12: AtomicLong, vm: VM, mut th: Th) -> ExplorationWorker needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ExplorationWorker { r: alloc(C_ExplorationWorker, 37, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ExplorationWorker { r: alloc(C_ExplorationWorker, 37, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -50,24 +50,26 @@ pub fn ExplorationWorker.new(a0: i32, a1: ITool, a2: BlockingQueue, a3: i64, a4:
 
 @overflow(wrap)
 pub fn ExplorationWorker.simulateRandomTrace(this: ExplorationWorker, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // Compared to SimulationWorker, this method is a de-optimization; Instead of
     // generating all successor states (Next), SW randomly select a subaction of
     // Next and generates only the successor states of that subaction. It then
     // randomly selects one of those successor states.
-    { let t1: ITool = SimulationWorker { r: this.r }.tool_(vm); let t2: IStateFunctor = IStateFunctor { r: ExplorationWorker_1.new(this, vm, mut th)?.r }.keep(sf, vm); ITool.getInitStates_IStateFunctor_v(t1.nn(0x265518b)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 3, vm)?
+    { let t1: ITool = SimulationWorker { r: this.r }.tool_(vm); let t2: IStateFunctor = IStateFunctor { r: ExplorationWorker_1.new(this, vm, mut th)?.r }.keep(sf, 0, vm); ITool.getInitStates_IStateFunctor_v(t1.nn(0x265518b)?, t2, vm, mut th)? }
     // Cannot use this (ExplorationWorker) directly as it overlaps with EW also
     // serving as the INextStateFunctor. Thus, IStateFunctor#getStates returns the
     // next states, and not the initial states.
     // There is no need to verify the state again as this is already done
     // during tlc2.tool.Simulator.simulate().
     // a) Randomly select a state from the (remaining) set of init states.
-    SimulationWorker { r: this.r }.curState_set(SimulationWorker.randomState(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.localRng_(vm), SimulationWorker { r: this.r }.initStates_(vm).keep(sf, vm), vm, mut th)?, vm)
-    IdThread.setCurrentState(SimulationWorker { r: this.r }.curState_(vm).keep(sf, vm), vm, mut th)?
+    SimulationWorker { r: this.r }.curState_set(SimulationWorker.randomState(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.localRng_(vm), SimulationWorker { r: this.r }.initStates_(vm).keep(sf, 0, vm), vm, mut th)?, vm)
+    IdThread.setCurrentState(SimulationWorker { r: this.r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?
     // Simulate a trace up to the maximum specified length.
     {
         let traceIdx: i32 = 0
+        th.more(sf, 2, 3, vm)
         while (traceIdx < SimulationWorker { r: this.r }.maxTraceDepth_(vm)) {
+            th.poll(vm)
             // We don't want this thread to run for too long without checking for
             // interruption, so we do so on every iteration of the main trace generation
             // loop.
@@ -75,16 +77,16 @@ pub fn ExplorationWorker.simulateRandomTrace(this: ExplorationWorker, vm: VM, mu
             // b) Get the current state's successor states.
             StateVec.clear(SimulationWorker { r: this.r }.nextStates_(vm).nn(0x716c2d0)?, vm)
             try {
-                let _ = ITool.getNextStates_INextStateFunctor_TLCState_v(SimulationWorker { r: this.r }.tool_(vm).nn(0xe6b90f0)?, INextStateFunctor { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, vm), vm, mut th)?
+                let _ = ITool.getNextStates_INextStateFunctor_TLCState_v(SimulationWorker { r: this.r }.tool_(vm).nn(0xe6b90f0)?, INextStateFunctor { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?
             } catch { ee1 => {
                 th.sp = sf + 3
                 vm.drop(sf, sf + 3)
-                let xx2: Throwable = caught(ee1, sf, vm, mut th)
-                if SimulationWorker_SimulationWorkerError.is(xx2.r, vm) {
-                    let swe: SimulationWorker_SimulationWorkerError = SimulationWorker_SimulationWorkerError { r: xx2.r }
+                let xx1: Throwable = caught(ee1, sf, vm, mut th)
+                if SimulationWorker_SimulationWorkerError.is(xx1.r, vm) {
+                    let swe: SimulationWorker_SimulationWorkerError = SimulationWorker_SimulationWorkerError { r: xx1.r }
                     // getNextState doesn't throw SWE unless SimulationWorker#addElement above
                     // throws it.
-                    return leave(Optional.of(Object { r: swe.r }.keep(sf + 1, vm), Optional.on(vm, mut th)?, mut th)?, sf, mut th)
+                    return leave(Optional.of(Object { r: swe.r }.keep(sf, 1, vm), Optional.on(vm, mut th)?, mut th)?, sf, mut th)
                 } else { fail ee1 }
             } }
             if this.halted_(vm) {
@@ -94,7 +96,7 @@ pub fn ExplorationWorker.simulateRandomTrace(this: ExplorationWorker, vm: VM, mu
             if (StateVec.isEmpty(SimulationWorker { r: this.r }.nextStates_(vm).nn(0xd48fbe7)?, vm)) {
                 if (SimulationWorker { r: this.r }.checkDeadlock_(vm)) {
                     // We get here because of deadlock.
-                    return leave(Optional.of(Object { r: ({ let _ = Throwable.on(vm, mut th)?; SimulationWorker_SimulationWorkerError.new_SimulationWorker_int_Strs_StateVec_Exception(SimulationWorker { r: this.r }, EC.TLC_DEADLOCK_REACHED, Arr.null, SimulationWorker.getTrace(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Exception.null, vm, mut th)? }).r }.keep(sf + 2, vm), Optional.on(vm, mut th)?, mut th)?, sf, mut th)
+                    return leave(Optional.of(Object { r: ({ let _ = Throwable.on(vm, mut th)?; SimulationWorker_SimulationWorkerError.new_SimulationWorker_int_Strs_StateVec_Exception(SimulationWorker { r: this.r }, EC.TLC_DEADLOCK_REACHED, Arr.null, SimulationWorker.getTrace(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), Exception.null, vm, mut th)? }).r }.keep(sf, 2, vm), Optional.on(vm, mut th)?, mut th)?, sf, mut th)
                 }
                 break
             }
@@ -102,25 +104,26 @@ pub fn ExplorationWorker.simulateRandomTrace(this: ExplorationWorker, vm: VM, mu
             // their respective validity (isGood/isValid/impliedActions/...).
             // d) Randomly select one of them and make it the current state for the next
             // iteration of the loop.
-            let s1: TLCState = SimulationWorker.randomState(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.localRng_(vm), SimulationWorker { r: this.r }.nextStates_(vm), vm, mut th)?.keep(sf, vm)
+            let s1: TLCState = SimulationWorker.randomState(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.localRng_(vm), SimulationWorker { r: this.r }.nextStates_(vm), vm, mut th)?.keep(sf, 0, vm)
             // Execute callable on the state that was selected from the set of successor
             // states. See TLCExt!TLCDefer operator for context.
             let _ = TLCState.execCallable_v(s1.nn(0xee7b1f5)?, vm, mut th)?
-            { let t3: SimulationWorker_SimulationWorkerStatistics = SimulationWorker { r: this.r }.statistics_(vm); let t4: TLCState = SimulationWorker { r: this.r }.curState_(vm).keep(sf + 2, vm); let t5: Action = TLCState.getAction_v(s1.nn(0x5114b3a)?, vm, mut th)?.keep(sf + 1, vm); let t6: TLCState = s1; SimulationWorker_SimulationWorkerStatistics.collectPostSuccessor_v(t3.nn(0x8782783)?, t4, t5, t6, vm, mut th)? }
+            { let t3: SimulationWorker_SimulationWorkerStatistics = SimulationWorker { r: this.r }.statistics_(vm); let t4: TLCState = SimulationWorker { r: this.r }.curState_(vm).keep(sf, 2, vm); let t5: Action = TLCState.getAction_v(s1.nn(0x5114b3a)?, vm, mut th)?.keep(sf, 1, vm); let t6: TLCState = s1; SimulationWorker_SimulationWorkerStatistics.collectPostSuccessor_v(t3.nn(0x8782783)?, t4, t5, t6, vm, mut th)? }
             SimulationWorker { r: this.r }.curState_set(s1, vm)
-            IdThread.setCurrentState(SimulationWorker { r: this.r }.curState_(vm).keep(sf + 1, vm), vm, mut th)?
+            IdThread.setCurrentState(SimulationWorker { r: this.r }.curState_(vm).keep(sf, 1, vm), vm, mut th)?
             traceIdx = traceIdx + 1
         }
+        th.sp = sf + 2
     }
     // Check for interruption once more before entering liveness checking.
     SimulationWorker.checkForInterrupt(SimulationWorker { r: this.r }, vm, mut th)?
     // Check if the current trace satisfies liveness properties.
-    { let t7: ILiveCheck = SimulationWorker { r: this.r }.liveCheck_(vm); let t8: ITool = ITool.noDebug_v(SimulationWorker { r: this.r }.tool_(vm).nn(0x42f8eb1)?, vm, mut th)?.keep(sf + 1, vm); let t9: Supplier = Supplier { r: ExplorationWorker_2.new(this, vm, mut th)?.r }.keep(sf, vm); ILiveCheck.checkTrace_v(t7.nn(0x7ce0939)?, t8, t9, vm, mut th)? }
+    { let t7: ILiveCheck = SimulationWorker { r: this.r }.liveCheck_(vm); let t8: ITool = ITool.noDebug_v(SimulationWorker { r: this.r }.tool_(vm).nn(0x42f8eb1)?, vm, mut th)?.keep(sf, 1, vm); let t9: Supplier = Supplier { r: ExplorationWorker_2.new(this, vm, mut th)?.r }.keep(sf, 0, vm); ILiveCheck.checkTrace_v(t7.nn(0x7ce0939)?, t8, t9, vm, mut th)? }
     // Pass a supplier instead of the trace directly to convert
     // the linked list TLCStateMutExt <- TLCStateMutExt to an array
     // iff liveness checking is enabled.
-    SimulationWorker_SimulationWorkerStatistics.collectPostTrace_v(SimulationWorker { r: this.r }.statistics_(vm).nn(0x166cbae)?, SimulationWorker { r: this.r }.curState_(vm).keep(sf, vm), vm, mut th)?
-    let _ = SimulationWorker.postTrace_v(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, vm), vm, mut th)?
+    SimulationWorker_SimulationWorkerStatistics.collectPostTrace_v(SimulationWorker { r: this.r }.statistics_(vm).nn(0x166cbae)?, SimulationWorker { r: this.r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?
+    let _ = SimulationWorker.postTrace_v(SimulationWorker { r: this.r }, SimulationWorker { r: this.r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?
     // Finished trace generation without any errors.
     return leave(Optional.empty(Optional.on(vm, mut th)?), sf, mut th)
 }
@@ -135,7 +138,7 @@ pub fn ExplorationWorker.simulateRandomTrace(this: ExplorationWorker, vm: VM, mu
 @derive(Copy, Eq) pub struct ExplorationWorker_1 { pub r: u32 }
 pub const ExplorationWorker_1.null: ExplorationWorker_1 = ExplorationWorker_1 { r: 0 }
 @inline(always) pub fn ExplorationWorker_1.nn(this: ExplorationWorker_1, site: u64) -> ExplorationWorker_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ExplorationWorker_1.keep(this: ExplorationWorker_1, at: u32, vm: VM) -> ExplorationWorker_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ExplorationWorker_1.keep(this: ExplorationWorker_1, sf: u32, k: u64, vm: VM) -> ExplorationWorker_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ExplorationWorker_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExplorationWorker_1 }
 @inline(always) pub fn ExplorationWorker_1.cast(o: u32, vm: VM) -> ExplorationWorker_1 fails { Ex } { if o != 0 && !ExplorationWorker_1.is(o, vm) { fail badCast(o, C_ExplorationWorker_1, vm) }; ExplorationWorker_1 { r: o } }
 @inline(always) pub fn ExplorationWorker_1.this_0_(this: ExplorationWorker_1, vm: VM) -> ExplorationWorker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ExplorationWorker { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -153,32 +156,33 @@ pub fn ExplorationWorker_1.new(a0: ExplorationWorker, vm: VM, mut th: Th) -> Exp
 }
 
 pub fn ExplorationWorker_1.addElement(this: ExplorationWorker_1, state: TLCState, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // There is no need to verify the state again as this is already done
     // during tlc2.tool.Simulator.simulate().
     if (ITool.isInModel_TLCState_v(SimulationWorker { r: this.this_0_(vm).r }.tool_(vm).nn(0xce6de41)?, state, vm, mut th)?) {
-        let _ = StateVec.addElement_TLCState(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, vm).nn(0xa24c9dc)?, state, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        let _ = StateVec.addElement_TLCState(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, 0, vm).nn(0xa24c9dc)?, state, vm, mut th)?
+        th.sp = sf
     }
-    return leave(Object { r: state.r }, sf, mut th)
+    return Object { r: state.r }
 }
 
 pub fn ExplorationWorker_1.setElement(this: ExplorationWorker_1, state: TLCState, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     StateVec.clear(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).nn(0x5960aef)?, vm)
-    let _ = StateVec.addElement_TLCState(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, vm).nn(0xa24c9dc)?, state, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let _ = StateVec.addElement_TLCState(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, 0, vm).nn(0xa24c9dc)?, state, vm, mut th)?
     return leave(Object { r: state.r }, sf, mut th)
 }
 
 pub fn ExplorationWorker_1.getStates(this: ExplorationWorker_1, vm: VM, mut th: Th) -> SetOfStates needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(SetOfStates.new_StateVec(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(SetOfStates.new_StateVec(SimulationWorker { r: this.this_0_(vm).r }.initStates_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // class tlc2.tool.ExplorationWorker$2 implements java.util.function.Supplier
 @derive(Copy, Eq) pub struct ExplorationWorker_2 { pub r: u32 }
 pub const ExplorationWorker_2.null: ExplorationWorker_2 = ExplorationWorker_2 { r: 0 }
 @inline(always) pub fn ExplorationWorker_2.nn(this: ExplorationWorker_2, site: u64) -> ExplorationWorker_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ExplorationWorker_2.keep(this: ExplorationWorker_2, at: u32, vm: VM) -> ExplorationWorker_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ExplorationWorker_2.keep(this: ExplorationWorker_2, sf: u32, k: u64, vm: VM) -> ExplorationWorker_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ExplorationWorker_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ExplorationWorker_2 }
 @inline(always) pub fn ExplorationWorker_2.cast(o: u32, vm: VM) -> ExplorationWorker_2 fails { Ex } { if o != 0 && !ExplorationWorker_2.is(o, vm) { fail badCast(o, C_ExplorationWorker_2, vm) }; ExplorationWorker_2 { r: o } }
 @inline(always) pub fn ExplorationWorker_2.this_0_(this: ExplorationWorker_2, vm: VM) -> ExplorationWorker { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ExplorationWorker { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -196,11 +200,11 @@ pub fn ExplorationWorker_2.new(a0: ExplorationWorker, vm: VM, mut th: Th) -> Exp
 }
 
 pub fn ExplorationWorker_2.get(this: ExplorationWorker_2, vm: VM, mut th: Th) -> StateVec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Pass a supplier instead of the trace directly to convert
     // the linked list TLCStateMutExt <- TLCStateMutExt to an array
     // iff liveness checking is enabled.
-    return leave(SimulationWorker.getTrace(SimulationWorker { r: this.this_0_(vm).r }, SimulationWorker { r: this.this_0_(vm).r }.curState_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(SimulationWorker.getTrace(SimulationWorker { r: this.this_0_(vm).r }, SimulationWorker { r: this.this_0_(vm).r }.curState_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn ExplorationWorker_2.get_(this: ExplorationWorker_2, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {

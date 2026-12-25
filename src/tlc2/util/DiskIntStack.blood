@@ -16,7 +16,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DiskIntStack { pub r: u32 }
 pub const DiskIntStack.null: DiskIntStack = DiskIntStack { r: 0 }
 @inline(always) pub fn DiskIntStack.nn(this: DiskIntStack, site: u64) -> DiskIntStack fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DiskIntStack.keep(this: DiskIntStack, at: u32, vm: VM) -> DiskIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DiskIntStack.keep(this: DiskIntStack, sf: u32, k: u64, vm: VM) -> DiskIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DiskIntStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DiskIntStack }
 @inline(always) pub fn DiskIntStack.cast(o: u32, vm: VM) -> DiskIntStack fails { Ex } { if o != 0 && !DiskIntStack.is(o, vm) { fail badCast(o, C_DiskIntStack, vm) }; DiskIntStack { r: o } }
 pub const DiskIntStack.BufSize: i32 = 16384
@@ -46,7 +46,6 @@ pub const DiskIntStack.BufSize: i32 = 16384
 @inline(always) pub fn DiskIntStack.writer_set(this: DiskIntStack, v: DiskIntStack_Writer, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn DiskIntStack.init(this: DiskIntStack, diskdir: Str, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.size_set(0i64, vm)
     this.buf1_set(IntArr.new(DiskIntStack.BufSize, vm, mut th)?, vm)
     this.buf2_set(IntArr.new(DiskIntStack.BufSize, vm, mut th)?, vm)
@@ -59,13 +58,14 @@ pub fn DiskIntStack.init(this: DiskIntStack, diskdir: Str, name: Str, vm: VM, mu
     this.poolFile_set(File.null, vm)
     this.reader_set(DiskIntStack_Reader.new(this, vm, mut th)?, vm)
     this.writer_set(DiskIntStack_Writer.new(this, vm, mut th)?, vm)
-    Thread.start__v(Thread { r: this.reader_(vm).r }.keep(sf, vm).nn(0x72b46d8)?, vm, mut th)?
-    Thread.start__v(Thread { r: this.writer_(vm).r }.keep(sf, vm).nn(0x8014c42)?, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Thread.start__v(Thread { r: this.reader_(vm).r }.keep(sf, 0, vm).nn(0x72b46d8)?, vm, mut th)?
+    Thread.start__v(Thread { r: this.writer_(vm).r }.keep(sf, 0, vm).nn(0x8014c42)?, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn DiskIntStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> DiskIntStack needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DiskIntStack { r: alloc(C_DiskIntStack, 14, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DiskIntStack { r: alloc(C_DiskIntStack, 14, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -79,77 +79,90 @@ pub fn DiskIntStack.new(a0: Str, a1: Str, vm: VM, mut th: Th) -> DiskIntStack ne
 // Push an integer onto the stack.
 @overflow(wrap)
 pub fn DiskIntStack.pushInt(this: DiskIntStack, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if (this.index_(vm) == DiskIntStack.BufSize) && (this.buf__(vm).r == this.buf2_(vm).r) {
             // need to flush buf1 to disk
+            let base2: u32 = th.sp
             try {
                 while !this.isIdle_(vm) {
                     Object.wait(Object { r: this.r }, vm, mut th)?
                 }
                 this.buf__set(this.rwbuf_(vm), vm)
                 this.rwbuf_set(this.buf1_(vm), vm)
-                this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int({ let t1: i32 = this.hiPool_(vm); this.hiPool_set(t1 + 1, vm); t1 }, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }, vm)
+                let sf = th.open(2, 2, vm)?
+                this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int({ let t1: i32 = this.hiPool_(vm); this.hiPool_set(t1 + 1, vm); t1 }, Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }, vm)
                 this.isIdle_set(false, vm)
                 Object.notify(Object { r: this.writer_(vm).r }.nn(0xd732fde)?, vm, mut th)?
                 this.buf1_set(this.buf2_(vm), vm)
                 this.buf2_set(this.buf__(vm), vm)
                 this.index_set(0, vm)
+                th.sp = sf
             } catch { ee3 => {
-                th.sp = sf + 4
-                vm.drop(sf, sf + 4)
-                let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                if Exception.is(xx4.r, vm) {
-                    let e: Exception = Exception { r: xx4.r }
-                    Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_WRITING_STATES, Arr.from([S_stack.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 1, vm).nn(0x15cf0f8)?, vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-                } else { fail ee3 }
+                th.sp = base2
+                DiskIntStack.pushInt_x1(ee3, vm, mut th)?
+                return ()
             } }
         }
         this.buf__(vm).set({ let t2: i32 = this.index_(vm); this.index_set(t2 + 1, vm); t2 }, x, 0x5345212, vm)?
         this.size_set(this.size_(vm) + 1i64, vm)
-    } catch { ee5 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        vm.st(sf, ee5.ref())
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee4
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of pushInt that ends with an exception.
+@cold fn DiskIntStack.pushInt_x1(ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 1, vm, mut th)
+    if Exception.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }
+        Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_WRITING_STATES, Arr.from([S_stack.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0x15cf0f8)?, vm, mut th)?.keep(sf, 3, vm).r], C_Str, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee3 }
 }
 
 // Push a long integer onto the stack.
 @overflow(wrap)
 pub fn DiskIntStack.pushLong(this: DiskIntStack, x: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         DiskIntStack.pushInt(this, (x & 4294967295i64).to_i32(), vm, mut th)?
         DiskIntStack.pushInt(this, (x.to_u64() >> 32i64.to_u64()).to_i64().to_i32(), vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Pop the integer on top of the stack.
 @overflow(wrap)
 pub fn DiskIntStack.popInt(this: DiskIntStack, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if ((this.buf__(vm).r == this.buf1_(vm).r) && (this.index_(vm) < 8192)) && (this.hiPool_(vm) != 0) {
             // need to fill buf1 from disk
+            let base2: u32 = th.sp
             try {
                 while !this.isIdle_(vm) {
                     Object.wait(Object { r: this.r }, vm, mut th)?
@@ -158,57 +171,68 @@ pub fn DiskIntStack.popInt(this: DiskIntStack, vm: VM, mut th: Th) -> i32 needs 
                 this.rwbuf_set(this.buf2_(vm), vm)
                 this.hiPool_set(this.hiPool_(vm) - 1, vm)
                 if this.hiPool_(vm) > 0 {
-                    this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int(this.hiPool_(vm) - 1, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }, vm)
+                    let sf = th.open(2, 2, vm)?
+                    this.poolFile_set({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(this.filePrefix_(vm), Integer.toString_int(this.hiPool_(vm) - 1, Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }, vm)
                     this.isIdle_set(false, vm)
                     Object.notify(Object { r: this.reader_(vm).r }.nn(0x2ede3c9)?, vm, mut th)?
+                    th.sp = sf
                 }
                 this.buf2_set(this.buf1_(vm), vm)
                 this.buf1_set(this.buf__(vm), vm)
                 this.buf__set(this.buf2_(vm), vm)
             } catch { ee3 => {
-                th.sp = sf + 4
-                vm.drop(sf, sf + 4)
-                let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                if Exception.is(xx4.r, vm) {
-                    let e: Exception = Exception { r: xx4.r }
-                    Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_READING_STATES, Arr.from([S_stack.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf + 1, vm).nn(0x15cf0f8)?, vm, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-                } else { fail ee3 }
+                th.sp = base2
+                DiskIntStack.popInt_x1(ee3, vm, mut th)?
+                return 0
             } }
         }
         this.size_set(this.size_(vm) - 1i64, vm)
-        let rr5: i32 = this.buf__(vm).at({ let t1: i32 = this.index_(vm) - 1; this.index_set(t1, vm); t1 }, 0x5b5ce6b, vm)?
+        let rr4: i32 = this.buf__(vm).at({ let t1: i32 = this.index_(vm) - 1; this.index_set(t1, vm); t1 }, 0x5b5ce6b, vm)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr5, sf, mut th)
-    } catch { ee6 => {
-        if ff2 { fail ee6 }
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        vm.st(sf, ee6.ref())
+        return rr4
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
-        fail ee6
+        fail ee5
     } }
     return 0
+}
+
+// A part of popInt that ends with an exception.
+@cold fn DiskIntStack.popInt_x1(ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 1, vm, mut th)
+    if Exception.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }
+        Assert_util.fail__int_Strs(EC.SYSTEM_ERROR_READING_STATES, Arr.from([S_stack.r, Throwable.getMessage_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0x15cf0f8)?, vm, mut th)?.keep(sf, 3, vm).r], C_Str, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee3 }
 }
 
 // Pop the long integer on top of the stack.
 @overflow(wrap)
 pub fn DiskIntStack.popLong(this: DiskIntStack, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let high: i64 = DiskIntStack.popInt(this, vm, mut th)?.to_i64()
         let low: i64 = DiskIntStack.popInt(this, vm, mut th)?.to_i64()
         let rr3: i64 = (high << 32i64) | (low & 4294967295i64)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -227,7 +251,7 @@ pub fn DiskIntStack.popLong(this: DiskIntStack, vm: VM, mut th: Th) -> i64 needs
 @derive(Copy, Eq) pub struct DiskIntStack_Reader { pub r: u32 }
 pub const DiskIntStack_Reader.null: DiskIntStack_Reader = DiskIntStack_Reader { r: 0 }
 @inline(always) pub fn DiskIntStack_Reader.nn(this: DiskIntStack_Reader, site: u64) -> DiskIntStack_Reader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DiskIntStack_Reader.keep(this: DiskIntStack_Reader, at: u32, vm: VM) -> DiskIntStack_Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DiskIntStack_Reader.keep(this: DiskIntStack_Reader, sf: u32, k: u64, vm: VM) -> DiskIntStack_Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DiskIntStack_Reader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DiskIntStack_Reader || (k >= CLASS_COUNT && vm.isUser(k, C_DiskIntStack_Reader)) }
 @inline(always) pub fn DiskIntStack_Reader.cast(o: u32, vm: VM) -> DiskIntStack_Reader fails { Ex } { if o != 0 && !DiskIntStack_Reader.is(o, vm) { fail badCast(o, C_DiskIntStack_Reader, vm) }; DiskIntStack_Reader { r: o } }
 @inline(always) pub fn DiskIntStack_Reader.this_0_(this: DiskIntStack_Reader, vm: VM) -> DiskIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DiskIntStack { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
@@ -239,8 +263,8 @@ pub const DiskIntStack_Reader.null: DiskIntStack_Reader = DiskIntStack_Reader { 
     return ()
 }
 pub fn DiskIntStack_Reader.new(a0: DiskIntStack, vm: VM, mut th: Th) -> DiskIntStack_Reader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DiskIntStack_Reader { r: alloc(C_DiskIntStack_Reader, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DiskIntStack_Reader { r: alloc(C_DiskIntStack_Reader, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -248,22 +272,26 @@ pub fn DiskIntStack_Reader.new(a0: DiskIntStack, vm: VM, mut th: Th) -> DiskIntS
 
 @overflow(wrap)
 pub fn DiskIntStack_Reader.run(this: DiskIntStack_Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         let mm1: Object = Object { r: this.r }
         mm1.enter(vm, mut th)?
+        let base2: u32 = th.sp
         try {
             {
+                let sf = th.open(2, 2, vm)?
                 while true {
+                    th.poll(vm)
                     while this.this_0_(vm).poolFile_(vm).r == 0 {
                         Object.wait(Object { r: this.r }, vm, mut th)?
                     }
-                    let bdis: BufferedDataInputStream = FileUtil.newBdFIS_boolean_File(false, this.this_0_(vm).poolFile_(vm).keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                    let bdis: BufferedDataInputStream = FileUtil.newBdFIS_boolean_File(false, this.this_0_(vm).poolFile_(vm).keep(sf, 0, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
                     let len: i32 = this.this_0_(vm).rwbuf_(vm).len(0xba3dcad, vm)?
                     {
                         let i: i32 = 0
                         while i < len {
-                            this.this_0_(vm).rwbuf_(vm).keep(sf + 1, vm).set(i, BufferedDataInputStream.readInt(bdis.nn(0xad47b25)?, vm, mut th)?, 0x86fe9b8, vm)?
+                            th.poll(vm)
+                            this.this_0_(vm).rwbuf_(vm).keep(sf, 1, vm).set(i, BufferedDataInputStream.readInt(bdis.nn(0xad47b25)?, vm, mut th)?, 0x86fe9b8, vm)?
                             i = i + 1
                         }
                     }
@@ -272,31 +300,41 @@ pub fn DiskIntStack_Reader.run(this: DiskIntStack_Reader, vm: VM, mut th: Th) ne
                     this.this_0_(vm).isIdle_set(true, vm)
                     Object.notify(Object { r: this.this_0_(vm).r }, vm, mut th)?
                 }
+                th.sp = sf
             }
         } catch { ee3 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
+            th.sp = base2
+            let sf = th.begin(1, vm)
             vm.st(sf, ee3.ref())
             mm1.exit(vm, mut th)
             fail ee3
         } }
     } catch { ee4 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx5: Throwable = caught(ee4, sf, vm, mut th)
-        if Exception.is(xx5.r, vm) {
-            let e: Exception = Exception { r: xx5.r }
-            Assert_util.fail__int_Throwable(EC.SYSTEM_DISK_IO_ERROR_FOR_FILE, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
-        } else { fail ee4 }
+        th.sp = base1
+        DiskIntStack_Reader.run_x1(ee4, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of run that ends with an exception.
+@cold fn DiskIntStack_Reader.run_x1(ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 1, vm, mut th)
+    if Exception.is(xx4.r, vm) {
+        let e: Exception = Exception { r: xx4.r }
+        Assert_util.fail__int_Throwable(EC.SYSTEM_DISK_IO_ERROR_FOR_FILE, Throwable { r: e.r }.keep(sf, 2, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee4 }
 }
 
 // class tlc2.util.DiskIntStack$Writer extends java.lang.Thread
 @derive(Copy, Eq) pub struct DiskIntStack_Writer { pub r: u32 }
 pub const DiskIntStack_Writer.null: DiskIntStack_Writer = DiskIntStack_Writer { r: 0 }
 @inline(always) pub fn DiskIntStack_Writer.nn(this: DiskIntStack_Writer, site: u64) -> DiskIntStack_Writer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DiskIntStack_Writer.keep(this: DiskIntStack_Writer, at: u32, vm: VM) -> DiskIntStack_Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DiskIntStack_Writer.keep(this: DiskIntStack_Writer, sf: u32, k: u64, vm: VM) -> DiskIntStack_Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DiskIntStack_Writer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DiskIntStack_Writer || (k >= CLASS_COUNT && vm.isUser(k, C_DiskIntStack_Writer)) }
 @inline(always) pub fn DiskIntStack_Writer.cast(o: u32, vm: VM) -> DiskIntStack_Writer fails { Ex } { if o != 0 && !DiskIntStack_Writer.is(o, vm) { fail badCast(o, C_DiskIntStack_Writer, vm) }; DiskIntStack_Writer { r: o } }
 @inline(always) pub fn DiskIntStack_Writer.this_0_(this: DiskIntStack_Writer, vm: VM) -> DiskIntStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DiskIntStack { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
@@ -308,8 +346,8 @@ pub const DiskIntStack_Writer.null: DiskIntStack_Writer = DiskIntStack_Writer { 
     return ()
 }
 pub fn DiskIntStack_Writer.new(a0: DiskIntStack, vm: VM, mut th: Th) -> DiskIntStack_Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = DiskIntStack_Writer { r: alloc(C_DiskIntStack_Writer, 16, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = DiskIntStack_Writer { r: alloc(C_DiskIntStack_Writer, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -317,21 +355,25 @@ pub fn DiskIntStack_Writer.new(a0: DiskIntStack, vm: VM, mut th: Th) -> DiskIntS
 
 @overflow(wrap)
 pub fn DiskIntStack_Writer.run(this: DiskIntStack_Writer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         let mm1: Object = Object { r: this.r }
         mm1.enter(vm, mut th)?
+        let base2: u32 = th.sp
         try {
             {
+                let sf = th.open(1, 1, vm)?
                 while true {
+                    th.poll(vm)
                     while this.this_0_(vm).poolFile_(vm).r == 0 {
                         Object.wait(Object { r: this.r }, vm, mut th)?
                     }
-                    let bdos: BufferedDataOutputStream = FileUtil.newBdFOS_boolean_File(false, this.this_0_(vm).poolFile_(vm).keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
+                    let bdos: BufferedDataOutputStream = FileUtil.newBdFOS_boolean_File(false, this.this_0_(vm).poolFile_(vm).keep(sf, 0, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
                     let len: i32 = this.this_0_(vm).buf__(vm).len(0x3f5da0e, vm)?
                     {
                         let i: i32 = 0
                         while i < len {
+                            th.poll(vm)
                             { let t1: BufferedDataOutputStream = bdos; let t2: i32 = this.this_0_(vm).buf__(vm).at(i, 0xdea0ff8, vm)?; BufferedDataOutputStream.writeInt(t1.nn(0xa150713)?, t2, vm, mut th)? }
                             i = i + 1
                         }
@@ -341,22 +383,32 @@ pub fn DiskIntStack_Writer.run(this: DiskIntStack_Writer, vm: VM, mut th: Th) ne
                     this.this_0_(vm).isIdle_set(true, vm)
                     Object.notify(Object { r: this.this_0_(vm).r }, vm, mut th)?
                 }
+                th.sp = sf
             }
         } catch { ee3 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
+            th.sp = base2
+            let sf = th.begin(1, vm)
             vm.st(sf, ee3.ref())
             mm1.exit(vm, mut th)
             fail ee3
         } }
     } catch { ee4 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx5: Throwable = caught(ee4, sf, vm, mut th)
-        if Exception.is(xx5.r, vm) {
-            let e: Exception = Exception { r: xx5.r }
-            Assert_util.fail__int_Throwable(EC.SYSTEM_DISK_IO_ERROR_FOR_FILE, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
-        } else { fail ee4 }
+        th.sp = base1
+        DiskIntStack_Writer.run_x1(ee4, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of run that ends with an exception.
+@cold fn DiskIntStack_Writer.run_x1(ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 1, vm, mut th)
+    if Exception.is(xx4.r, vm) {
+        let e: Exception = Exception { r: xx4.r }
+        Assert_util.fail__int_Throwable(EC.SYSTEM_DISK_IO_ERROR_FOR_FILE, Throwable { r: e.r }.keep(sf, 2, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee4 }
 }

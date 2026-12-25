@@ -28,7 +28,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MemFPSet2 { pub r: u32 }
 pub const MemFPSet2.null: MemFPSet2 = MemFPSet2 { r: 0 }
 @inline(always) pub fn MemFPSet2.nn(this: MemFPSet2, site: u64) -> MemFPSet2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MemFPSet2.keep(this: MemFPSet2, at: u32, vm: VM) -> MemFPSet2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MemFPSet2.keep(this: MemFPSet2, sf: u32, k: u64, vm: VM) -> MemFPSet2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemFPSet2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemFPSet2 }
 @inline(always) pub fn MemFPSet2.cast(o: u32, vm: VM) -> MemFPSet2 fails { Ex } { if o != 0 && !MemFPSet2.is(o, vm) { fail badCast(o, C_MemFPSet2, vm) }; MemFPSet2 { r: o } }
 @inline(always) pub fn MemFPSet2.metadir_(this: MemFPSet2, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -68,8 +68,8 @@ pub fn MemFPSet2.init(this: MemFPSet2, fpSetConfig: FPSetConfiguration, vm: VM, 
     return ()
 }
 pub fn MemFPSet2.new(a0: FPSetConfiguration, vm: VM, mut th: Th) -> MemFPSet2 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MemFPSet2 { r: alloc(C_MemFPSet2, 11, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MemFPSet2 { r: alloc(C_MemFPSet2, 11, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -96,13 +96,14 @@ pub fn MemFPSet2.size(this: MemFPSet2, vm: VM, mut th: Th) -> i64 needs { Os } f
 
 @overflow(wrap)
 pub fn MemFPSet2.put(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
-        let bucket: ByteArr = ByteArr { r: this.table_(vm).at(index, 0xe5515be, vm)? }.keep(sf, vm)
+        let sf = th.open(2, 2, vm)?
+        let bucket: ByteArr = ByteArr { r: this.table_(vm).at(index, 0xe5515be, vm)? }.keep(sf, 0, vm)
         let b1: i8 = ((fp.to_u64() >> 24i64.to_u64()).to_i64() & 255i64).to_i8()
         let b2: i8 = ((fp.to_u64() >> 32i64.to_u64()).to_i64() & 255i64).to_i8()
         let b3: i8 = ((fp.to_u64() >> 40i64.to_u64()).to_i64() & 255i64).to_i8()
@@ -122,7 +123,7 @@ pub fn MemFPSet2.put(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs
             }
         }
         // bucket is full
-        let newBucket: ByteArr = ByteArr.new(len + 5, vm, mut th)?.keep(sf + 1, vm)
+        let newBucket: ByteArr = ByteArr.new(len + 5, vm, mut th)?.keep(sf, 1, vm)
         if bucket.r != 0 {
             System.arraycopy(Object { r: bucket.r }, 0, Object { r: newBucket.r }, 0, len, System.on(vm, mut th)?, mut th)?
         }
@@ -138,8 +139,8 @@ pub fn MemFPSet2.put(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs
         return leave(false, sf, mut th)
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 3
-        vm.drop(sf + 2, sf + 3)
+        th.sp = base1
+        let sf = th.begin(3, vm)
         vm.st(sf + 2, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -149,10 +150,10 @@ pub fn MemFPSet2.put(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs
 
 @overflow(wrap)
 pub fn MemFPSet2.contains(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let index: i32 = (fp & this.mask_(vm).to_i64()).to_i32()
         let bucket: ByteArr = ByteArr { r: this.table_(vm).at(index, 0xe5515be, vm)? }
@@ -169,18 +170,18 @@ pub fn MemFPSet2.contains(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool 
                 if ((((bucket.at(i, 0x0c09d77, vm)? == b1) && (bucket.at(i + 1, 0x0c09d77, vm)? == b2)) && (bucket.at(i + 2, 0x0c09d77, vm)? == b3)) && (bucket.at(i + 3, 0x0c09d77, vm)? == b4)) && (bucket.at(i + 4, 0x0c09d77, vm)? == b5) {
                     ff2 = true
                     mm1.exit(vm, mut th)
-                    return leave(true, sf, mut th)
+                    return true
                 }
                 i = i + 5
             }
         }
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(false, sf, mut th)
+        return false
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -189,14 +190,16 @@ pub fn MemFPSet2.contains(this: MemFPSet2, fp: i64, vm: VM, mut th: Th) -> bool 
 }
 
 pub fn MemFPSet2.exit_(this: MemFPSet2, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     FPSet.exit_(FPSet { r: this.r }, cleanup, vm, mut th)?
     if cleanup {
         // Delete the metadata directory:
-        let _ = FileUtil.deleteDir_Str_boolean(this.metadir_(vm).keep(sf, vm), true, FileUtil.on(vm, mut th)?, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        let _ = FileUtil.deleteDir_Str_boolean(this.metadir_(vm).keep(sf, 0, vm), true, FileUtil.on(vm, mut th)?, mut th)?
+        th.sp = sf
     }
-    let hostname: Str = InetAddress.getHostName(InetAddress.getLocalHost(vm, mut th)?.keep(sf, vm).nn(0xeaff2ba)?, vm, mut th)?
-    MP.printMessage_int_Str(EC.TLC_FP_COMPLETED, hostname.keep(sf, vm), MP.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let hostname: Str = InetAddress.getHostName(InetAddress.getLocalHost(vm, mut th)?.keep(sf, 0, vm).nn(0xeaff2ba)?, vm, mut th)?
+    MP.printMessage_int_Str(EC.TLC_FP_COMPLETED, hostname.keep(sf, 0, vm), MP.on(vm, mut th)?, mut th)?
     System.exit_(0, System.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
@@ -264,16 +267,19 @@ pub fn MemFPSet2.checkFPs(this: MemFPSet2, vm: VM) -> i64 fails { Ex } {
 
 @overflow(wrap)
 pub fn MemFPSet2.beginChkpt_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let dos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(MemFPSet2.chkptName(this, fname, S_tmp, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let dos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(MemFPSet2.chkptName(this, fname, S_tmp, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.table_(vm).len(0x3f49f05, vm)? {
+            th.poll(vm)
             let low: i64 = i.to_i64() & 16777215i64
-            let bucket: ByteArr = ByteArr { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf + 1, vm)
+            let bucket: ByteArr = ByteArr { r: this.table_(vm).at(i, 0xe5515be, vm)? }.keep(sf, 1, vm)
             if bucket.r != 0 {
                 let j: i32 = 0
                 while j < bucket.len(0x241f31a, vm)? {
+                    th.poll(vm)
                     let b1: i64 = (bucket.at({ let t1: i32 = j; j = t1 + 1; t1 }, 0x0c09d77, vm)?.to_i64() & 255i64) << 24i64
                     let b2: i64 = (bucket.at({ let t2: i32 = j; j = t2 + 1; t2 }, 0x0c09d77, vm)?.to_i64() & 255i64) << 32i64
                     let b3: i64 = (bucket.at({ let t3: i32 = j; j = t3 + 1; t3 }, 0x0c09d77, vm)?.to_i64() & 255i64) << 40i64
@@ -285,56 +291,75 @@ pub fn MemFPSet2.beginChkpt_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th)
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     BufferedDataOutputStream.close(dos.nn(0x40b9f44)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn MemFPSet2.commitChkpt_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf, vm)
-    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_tmp, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 0, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(MemFPSet2.chkptName(this, fname, S_tmp, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).keep(sf, 1, vm)
     if (File.exists_v(oldChkpt.nn(0xa6203f2)?, vm, mut th)? && !File.delete_v(oldChkpt.nn(0x36e3ed8)?, vm, mut th)?) || !File.renameTo_v(newChkpt.nn(0xf69d186)?, oldChkpt, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemFPSet2_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        MemFPSet2.commitChkpt_Str_x1(oldChkpt, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
 }
 
+// A part of commitChkpt_Str that ends with an exception.
+@cold fn MemFPSet2.commitChkpt_Str_x1(oldChkpt: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, oldChkpt.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemFPSet2_commitChkpt_cannot_delete, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 pub fn MemFPSet2.recover_Str(this: MemFPSet2, fname: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let dis: BufferedDataInputStream = BufferedDataInputStream.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let dis: BufferedDataInputStream = BufferedDataInputStream.new_Str(MemFPSet2.chkptName(this, fname, S_chkpt, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     try {
         while !BufferedDataInputStream.atEOF(dis.nn(0xb27bfa2)?, vm) {
+            th.poll(vm)
             Assert_util.check_boolean_int(!MemFPSet2.put(this, BufferedDataInputStream.readLong(dis.nn(0x5b8721e)?, vm, mut th)?, vm, mut th)?, EC.TLC_FP_NOT_IN_SET, vm, mut th)?
         }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if EOFException.is(xx2.r, vm) {
-            let e: EOFException = EOFException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_MemFPSet2_recover_failed, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        MemFPSet2.recover_Str_x1(ee1, vm, mut th)?
+        th.sp = sf; return ()
     } }
     BufferedDataInputStream.close(dis.nn(0xccb9b18)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
+// A part of recover_Str that ends with an exception.
+@cold fn MemFPSet2.recover_Str_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if EOFException.is(xx1.r, vm) {
+        let e: EOFException = EOFException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_MemFPSet2_recover_failed, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn MemFPSet2.beginChkpt(this: MemFPSet2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    MemFPSet2.beginChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    MemFPSet2.beginChkpt_Str(this, this.filename_(vm).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn MemFPSet2.commitChkpt(this: MemFPSet2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    MemFPSet2.commitChkpt_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    MemFPSet2.commitChkpt_Str(this, this.filename_(vm).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn MemFPSet2.recover_TLCTrace(this: MemFPSet2, trace: TLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    MemFPSet2.recover_Str(this, this.filename_(vm).keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    MemFPSet2.recover_Str(this, this.filename_(vm).keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -344,6 +369,6 @@ pub fn MemFPSet2.recover_TLCTrace(this: MemFPSet2, trace: TLCTrace, vm: VM, mut 
 }
 
 pub fn MemFPSet2.chkptName(this: MemFPSet2, fname: Str, ext: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(cat5(this.metadir_(vm).keep(sf, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, S_fp__4b44, ext, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(cat5(this.metadir_(vm).keep(sf, 0, vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), fname, S_fp__4b44, ext, vm, mut th)?, sf, mut th)
 }

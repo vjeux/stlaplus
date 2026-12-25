@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StringJoiner { pub r: u32 }
 pub const StringJoiner.null: StringJoiner = StringJoiner { r: 0 }
 @inline(always) pub fn StringJoiner.nn(this: StringJoiner, site: u64) -> StringJoiner fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StringJoiner.keep(this: StringJoiner, at: u32, vm: VM) -> StringJoiner { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StringJoiner.keep(this: StringJoiner, sf: u32, k: u64, vm: VM) -> StringJoiner { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StringJoiner.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_StringJoiner }
 @inline(always) pub fn StringJoiner.cast(o: u32, vm: VM) -> StringJoiner fails { Ex } { if o != 0 && !StringJoiner.is(o, vm) { fail badCast(o, C_StringJoiner, vm) }; StringJoiner { r: o } }
 @inline(always) pub fn StringJoiner.sep_(this: StringJoiner, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -25,23 +25,22 @@ pub const StringJoiner.null: StringJoiner = StringJoiner { r: 0 }
     return ()
 }
 pub fn StringJoiner.new_CharSequence(a0: CharSequence, vm: VM, mut th: Th) -> StringJoiner needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StringJoiner { r: alloc(C_StringJoiner, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StringJoiner { r: alloc(C_StringJoiner, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_CharSequence(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn StringJoiner.init_CharSequence_CharSequence_CharSequence(this: StringJoiner, delimiter: CharSequence, prefix: CharSequence, suffix: CharSequence, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.sep_set(CharSequence.toString_v(delimiter.nn(0xd1c3543)?, vm, mut th)?, vm)
     this.before_set(CharSequence.toString_v(prefix.nn(0x30e5d4d)?, vm, mut th)?, vm)
     this.after_set(CharSequence.toString_v(suffix.nn(0xb85c86a)?, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn StringJoiner.new_CharSequence_CharSequence_CharSequence(a0: CharSequence, a1: CharSequence, a2: CharSequence, vm: VM, mut th: Th) -> StringJoiner needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StringJoiner { r: alloc(C_StringJoiner, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = StringJoiner { r: alloc(C_StringJoiner, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_CharSequence_CharSequence_CharSequence(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -53,25 +52,36 @@ pub fn StringJoiner.new_CharSequence_CharSequence_CharSequence(a0: CharSequence,
 }
 
 pub fn StringJoiner.add(this: StringJoiner, newElement: CharSequence, vm: VM, mut th: Th) -> StringJoiner needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.b_(vm).r == 0 {
         this.b_set(StringBuilder.new(vm, mut th)?, vm)
     } else {
-        let _ = StringBuilder.append_Str(this.b_(vm).keep(sf, vm).nn(0x80c5f1b)?, this.sep_(vm), vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        let _ = StringBuilder.append_Str(this.b_(vm).keep(sf, 0, vm).nn(0x80c5f1b)?, this.sep_(vm), vm, mut th)?
+        th.sp = sf
     }
-    let _ = { let t1: StringBuilder = this.b_(vm).keep(sf + 1, vm); let t2: Str = Str.valueOf_Object(Object { r: newElement.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm); StringBuilder.append_Str(t1.nn(0x80c5f1b)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    let _ = { let t1: StringBuilder = this.b_(vm).keep(sf, 1, vm); let t2: Str = Str.valueOf_Object(Object { r: newElement.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm); StringBuilder.append_Str(t1.nn(0x80c5f1b)?, t2, vm, mut th)? }
     return leave(this, sf, mut th)
 }
 
 pub fn StringJoiner.merge(this: StringJoiner, other: StringJoiner, vm: VM, mut th: Th) -> StringJoiner needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if other.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        StringJoiner.merge_x1(vm, mut th)?
+        return StringJoiner.null
     }
-    if other.nn(0xc7b2234)?.b_(vm).r != 0 {
-        let _ = StringJoiner.add(this, CharSequence { r: StringBuilder.toString(other.nn(0xc7b2234)?.b_(vm).keep(sf, vm).nn(0x2437a8f)?, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    if other.b_(vm).r != 0 {
+        let sf = th.enter(2, 2, vm)?
+        let _ = StringJoiner.add(this, CharSequence { r: StringBuilder.toString(other.b_(vm).keep(sf, 0, vm).nn(0x2437a8f)?, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
+        th.sp = sf
     }
-    return leave(this, sf, mut th)
+    return this
+}
+
+// A part of merge that ends with an exception.
+@cold fn StringJoiner.merge_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn StringJoiner.length(this: StringJoiner, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -79,6 +89,6 @@ pub fn StringJoiner.merge(this: StringJoiner, other: StringJoiner, vm: VM, mut t
 }
 
 pub fn StringJoiner.toString(this: StringJoiner, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if this.b_(vm).r == 0 { if this.empty_(vm).r != 0 { this.empty_(vm) } else { cat2(this.before_(vm), this.after_(vm), vm, mut th)? } } else { cat3(this.before_(vm), Str.valueOf_Object(Object { r: this.b_(vm).r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), this.after_(vm), vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if this.b_(vm).r == 0 { if this.empty_(vm).r != 0 { this.empty_(vm) } else { cat2(this.before_(vm), this.after_(vm), vm, mut th)? } } else { cat3(this.before_(vm), Str.valueOf_Object(Object { r: this.b_(vm).r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), this.after_(vm), vm, mut th)? }, sf, mut th)
 }

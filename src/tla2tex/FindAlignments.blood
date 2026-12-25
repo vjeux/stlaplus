@@ -229,7 +229,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FindAlignments { pub r: u32 }
 pub const FindAlignments.null: FindAlignments = FindAlignments { r: 0 }
 @inline(always) pub fn FindAlignments.nn(this: FindAlignments, site: u64) -> FindAlignments fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FindAlignments.keep(this: FindAlignments, at: u32, vm: VM) -> FindAlignments { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FindAlignments.keep(this: FindAlignments, sf: u32, k: u64, vm: VM) -> FindAlignments { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FindAlignments.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FindAlignments || (k >= CLASS_COUNT && vm.isUser(k, C_FindAlignments)) }
 @inline(always) pub fn FindAlignments.cast(o: u32, vm: VM) -> FindAlignments fails { Ex } { if o != 0 && !FindAlignments.is(o, vm) { fail badCast(o, C_FindAlignments, vm) }; FindAlignments { r: o } }
 
@@ -245,7 +245,6 @@ pub fn FindAlignments.new(vm: VM, mut th: Th) -> FindAlignments needs { Os } fai
 
 @overflow(wrap)
 pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     FindAlignments.setSubscriptField(spec, vm, mut th)?
     // Set the subscript fields of the tokens.                          *
     let line: i32 = 0
@@ -261,15 +260,18 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
         }
     }
     // Set aboveAlign and belowAlign "pointers".                          *
+    let sf = th.enter(6, 6, vm)?
     while line < spec.len(0xa95e780, vm)? {
+        th.poll(vm)
         let item: i32 = 0
         let prevInfixInner: bool = false
         // True iff the previous item on the line was InfixInner         *
         // aligned.                                                      *
         while (item < Arr { r: spec.at(line, 0x95e4759, vm)? }.len(0xa54957b, vm)?) {
+            th.poll(vm)
             // Set token, pos to the current token and its position.        *
-            let pos: Position = Position.new_int_int(line, item, vm, mut th)?.keep(sf, vm)
-            let token: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf + 1, vm)
+            let pos: Position = Position.new_int_int(line, item, vm, mut th)?.keep(sf, 0, vm)
+            let token: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf, 1, vm)
             if !token.nn(0xde36069)?.subscript_(vm) {
                 // Do not align subscript tokens.                             *
                 if FindAlignments.isRightComment(spec, pos, vm)? {
@@ -278,16 +280,16 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                     // FirstNonLeftComment aligned.                             *
                     // Set btoken, bpos to the blocking token of `token' and    *
                     // its position.                                            *
-                    let bpos: Position = FindAlignments.blockingPosition(spec, pos, vm, mut th)?.keep(sf + 2, vm)
-                    let btoken: Token_tla2tex = Token_tla2tex.null.keep(sf + 3, vm)
+                    let bpos: Position = FindAlignments.blockingPosition(spec, pos, vm, mut th)?.keep(sf, 2, vm)
+                    let btoken: Token_tla2tex = Token_tla2tex.null
                     if bpos.nn(0x2a708fe)?.line_(vm) != (-1) {
-                        btoken = Position.toToken_v(bpos.nn(0x66bb303)?, spec, vm, mut th)?.keep(sf + 3, vm)
+                        btoken = Position.toToken_v(bpos.nn(0x66bb303)?, spec, vm, mut th)?.keep(sf, 3, vm)
                     }
                     // Set ctok to be a CommentToken alias for token.           *
                     let ctok: CommentToken = CommentToken.cast(token.r, vm)?
                     if (ctok.nn(0x94e5936)?.subtype_(vm) == CommentToken.MULTI) || (ctok.nn(0x94e5936)?.subtype_(vm) == CommentToken.NULL) {
                         // This is the continuation of a multi-column comment.   *
-                        Debug.Assert_boolean_Str((btoken.r != 0) && (btoken.nn(0x03c8449)?.type__(vm) == Token_tla2tex.COMMENT), S_Bad_blocking_token_for_a_MULTI_or_NULL, vm, mut th)?
+                        Debug.Assert_boolean_Str((btoken.r != 0) && (btoken.type__(vm) == Token_tla2tex.COMMENT), S_Bad_blocking_token_for_a_MULTI_or_NULL, vm, mut th)?
                         // Set token's aboveAlign to point to the BEGIN_MULTI    *
                         // token beginning the commnet.                          *
                         if CommentToken.cast(btoken.r, vm)?.nn(0x63ae00b)?.subtype_(vm) == CommentToken.BEGIN_MULTI {
@@ -302,7 +304,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                         // END then OF if  if ((ctok.subtype == .. ))
                         // This is not the continuation of a multi-line          *
                         // comment.  Try to CommentInner align it.               *
-                        if (((bpos.nn(0x2a708fe)?.line_(vm) != (-1)) && FindAlignments.isRightComment(spec, bpos, vm)?) && (btoken.nn(0x86b8a13)?.column_(vm) == token.nn(0x60122db)?.column_(vm))) && (((btoken.nn(0xeaa247a)?.aboveAlign_(vm).nn(0xf0f7bdb)?.line_(vm) == (-1)) && (bpos.nn(0x16220a5)?.item_(vm) > 0)) || ((btoken.nn(0xeaa247a)?.aboveAlign_(vm).nn(0xf0f7bdb)?.line_(vm) != (-1)) && (Position.toToken_v(btoken.nn(0xeaa247a)?.aboveAlign_(vm).keep(sf + 4, vm).nn(0x921de90)?, spec, vm, mut th)?.nn(0x610e30f)?.belowAlign_(vm).nn(0xe48faa8)?.line_(vm) != (-1)))) {
+                        if (((bpos.nn(0x2a708fe)?.line_(vm) != (-1)) && FindAlignments.isRightComment(spec, bpos, vm)?) && (btoken.nn(0x86b8a13)?.column_(vm) == token.nn(0x60122db)?.column_(vm))) && (((btoken.nn(0xeaa247a)?.aboveAlign_(vm).nn(0xf0f7bdb)?.line_(vm) == (-1)) && (bpos.nn(0x16220a5)?.item_(vm) > 0)) || ((btoken.nn(0xeaa247a)?.aboveAlign_(vm).nn(0xf0f7bdb)?.line_(vm) != (-1)) && (Position.toToken_v(btoken.nn(0xeaa247a)?.aboveAlign_(vm).keep(sf, 4, vm).nn(0x921de90)?, spec, vm, mut th)?.nn(0x610e30f)?.belowAlign_(vm).nn(0xe48faa8)?.line_(vm) != (-1)))) {
                             // Asserts that bpos is aboveAligned with a    *
                             // token that is belowAligned with something,  *
                             // which is possible only if bpos is           *
@@ -319,7 +321,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                             // FirstNonLeftComment align iff it is the first        *
                             // non-left comment.                                    *
                             if ((item == 0) || ((item == 1) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(0, 0x4b50c34, vm)? }.nn(0xf3735b3)?.type__(vm) == Token_tla2tex.COMMENT))) {
-                                let t5: Token_tla2tex = Position.toToken_v(pos.nn(0x7543064)?, spec, vm, mut th)?.keep(sf + 5, vm); let t6: Position = FindAlignments.coveringPosition(spec, pos, true, vm, mut th)?; t5.nn(0x1b7275f)?.aboveAlign_set(t6, vm)
+                                let t5: Token_tla2tex = Position.toToken_v(pos.nn(0x7543064)?, spec, vm, mut th)?.keep(sf, 5, vm); let t6: Position = FindAlignments.coveringPosition(spec, pos, true, vm, mut th)?; t5.nn(0x1b7275f)?.aboveAlign_set(t6, vm)
                             }
                         }
                         // END else OF if ((bpos.line != -1)...)
@@ -341,13 +343,13 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                         //                              |                        *
                         //                             lPos --- pos              *
                         Debug.Assert_boolean_Str(pos.nn(0x72a9706)?.item_(vm) > 0, S_prevInfixInner_true_for_first_item_on_l, vm, mut th)?
-                        let lPos: Position = Position.new_int_int(pos.nn(0x9c9b74b)?.line_(vm), pos.nn(0x72a9706)?.item_(vm) - 1, vm, mut th)?.keep(sf + 2, vm)
+                        let lPos: Position = Position.new_int_int(pos.nn(0x9c9b74b)?.line_(vm), pos.nn(0x72a9706)?.item_(vm) - 1, vm, mut th)?.keep(sf, 2, vm)
                         Debug.Assert_boolean_Str(Position.toToken_v(lPos.nn(0xa1c22c4)?, spec, vm, mut th)?.nn(0xa1d64a9)?.aboveAlign_(vm).nn(0xd20b0b2)?.line_(vm) != (-1), S_prevInfixInner_true_but_token_to_left_n, vm, mut th)?
-                        let alPos: Position = Position.toToken_v(lPos.nn(0xa1c22c4)?, spec, vm, mut th)?.nn(0xa1d64a9)?.aboveAlign_(vm).keep(sf + 3, vm)
+                        let alPos: Position = Position.toToken_v(lPos.nn(0xa1c22c4)?, spec, vm, mut th)?.nn(0xa1d64a9)?.aboveAlign_(vm).keep(sf, 3, vm)
                         let alToken: Token_tla2tex = Position.toToken_v(alPos.nn(0x6d81b31)?, spec, vm, mut th)?
                         if ((alPos.nn(0xaaf61cb)?.item_(vm) + 1) < Arr { r: spec.at(alPos.nn(0x2078494)?.line_(vm), 0x95e4759, vm)? }.len(0x968d6d4, vm)?) {
-                            let aPos: Position = Position.new_int_int(alPos.nn(0x2078494)?.line_(vm), alPos.nn(0xaaf61cb)?.item_(vm) + 1, vm, mut th)?.keep(sf + 4, vm)
-                            let atoken: Token_tla2tex = Position.toToken_v(aPos.nn(0x3f92022)?, spec, vm, mut th)?.keep(sf + 5, vm)
+                            let aPos: Position = Position.new_int_int(alPos.nn(0x2078494)?.line_(vm), alPos.nn(0xaaf61cb)?.item_(vm) + 1, vm, mut th)?.keep(sf, 4, vm)
+                            let atoken: Token_tla2tex = Position.toToken_v(aPos.nn(0x3f92022)?, spec, vm, mut th)?.keep(sf, 5, vm)
                             let cPos: Position = FindAlignments.coveringPosition(spec, pos, true, vm, mut th)?
                             if (((cPos.nn(0xb80a523)?.line_(vm) == aPos.nn(0x034761d)?.line_(vm)) && (cPos.nn(0xa3bbcca)?.item_(vm) == aPos.nn(0xeef8dc4)?.item_(vm))) && (token.nn(0x60122db)?.column_(vm) == atoken.nn(0xbed4714)?.column_(vm))) && (atoken.nn(0x3be414a)?.type__(vm) != Token_tla2tex.COMMENT) {
                                 // AfterInfixInner aligned.                       *
@@ -373,37 +375,37 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                                 let t9: Token_tla2tex = token; let t10: Position = FindAlignments.coveringPosition(spec, pos, false, vm, mut th)?; t9.nn(0xadcb372)?.aboveAlign_set(t10, vm)
                             } else {
                                 // Next, check if InfixInner aligned.             *
-                                let cpos: Position = FindAlignments.coveringPosition(spec, pos, true, vm, mut th)?.keep(sf + 2, vm)
-                                let ctoken: Token_tla2tex = Token_tla2tex.null.keep(sf + 3, vm)
+                                let cpos: Position = FindAlignments.coveringPosition(spec, pos, true, vm, mut th)?.keep(sf, 2, vm)
+                                let ctoken: Token_tla2tex = Token_tla2tex.null
                                 // cpos and ctoken are the covering position    *
                                 // and covering token of the current token.     *
                                 if cpos.nn(0x04d2081)?.line_(vm) != (-1) {
-                                    ctoken = Position.toToken_v(cpos.nn(0x411ca86)?, spec, vm, mut th)?.keep(sf + 3, vm)
+                                    ctoken = Position.toToken_v(cpos.nn(0x411ca86)?, spec, vm, mut th)?.keep(sf, 3, vm)
                                 }
                                 let alignClass: i32 = 0
                                 // The alignment classes
                                 let calignClass: i32 = 0
                                 //   of pos and cpos.
                                 if token.nn(0x328e8dd)?.type__(vm) == Token_tla2tex.BUILTIN {
-                                    alignClass = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(token.nn(0x831ad7d)?.string_(vm).keep(sf + 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0x00f5c7c)?.alignmentType_(vm)
+                                    alignClass = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(token.nn(0x831ad7d)?.string_(vm).keep(sf, 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0x00f5c7c)?.alignmentType_(vm)
                                 }
-                                if (ctoken.r != 0) && (ctoken.nn(0xcbac748)?.type__(vm) == Token_tla2tex.BUILTIN) {
-                                    calignClass = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ctoken.nn(0x8ca969a)?.string_(vm).keep(sf + 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0x00f5c7c)?.alignmentType_(vm)
+                                if (ctoken.r != 0) && (ctoken.type__(vm) == Token_tla2tex.BUILTIN) {
+                                    calignClass = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(ctoken.string_(vm).keep(sf, 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0x00f5c7c)?.alignmentType_(vm)
                                 }
-                                if (((ctoken.r != 0) && (token.nn(0x60122db)?.column_(vm) == ctoken.nn(0x4e9cd12)?.column_(vm))) && (alignClass != 0)) && (alignClass == calignClass) {
+                                if (((ctoken.r != 0) && (token.nn(0x60122db)?.column_(vm) == ctoken.column_(vm))) && (alignClass != 0)) && (alignClass == calignClass) {
                                     // InfixInner alignment.                       *
-                                    ctoken.nn(0x9950678)?.belowAlign_set(pos, vm)
-                                    if ctoken.nn(0xb286779)?.aboveAlign_(vm).nn(0xee2cdd2)?.line_(vm) == (-1) {
+                                    ctoken.belowAlign_set(pos, vm)
+                                    if ctoken.aboveAlign_(vm).nn(0xee2cdd2)?.line_(vm) == (-1) {
                                         token.nn(0xadcb372)?.aboveAlign_set(cpos, vm)
                                     } else {
-                                        let t11: Token_tla2tex = token; let t12: Position = ctoken.nn(0xb286779)?.aboveAlign_(vm); t11.nn(0xadcb372)?.aboveAlign_set(t12, vm)
+                                        token.nn(0xadcb372)?.aboveAlign_set(ctoken.aboveAlign_(vm), vm)
                                     }
                                     prevInfixInner = true
                                 } else {
                                     // END then OF if ((token.column == ...))
                                     // Not InfixInner alignment.  Check last       *
                                     // possibility, which is InfixArg alignment.   *
-                                    if (((((((item == 1) || ((item == 2) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(0, 0x4b50c34, vm)? }.nn(0xf3735b3)?.type__(vm) == Token_tla2tex.COMMENT))) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0x989d7cc)?.type__(vm) == Token_tla2tex.BUILTIN)) && (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0xb394638)?.string_(vm).keep(sf + 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm) == Symbol.INFIX)) && (ctoken.r != 0)) && (token.nn(0x60122db)?.column_(vm) == ctoken.nn(0x4e9cd12)?.column_(vm))) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0xff5b098)?.aboveAlign_(vm).nn(0x2185d1f)?.line_(vm) != (-1))) {
+                                    if (((((((item == 1) || ((item == 2) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(0, 0x4b50c34, vm)? }.nn(0xf3735b3)?.type__(vm) == Token_tla2tex.COMMENT))) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0x989d7cc)?.type__(vm) == Token_tla2tex.BUILTIN)) && (BuiltInSymbols.GetBuiltInSymbol_Str_boolean(Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0xb394638)?.string_(vm).keep(sf, 4, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm) == Symbol.INFIX)) && (ctoken.r != 0)) && (token.nn(0x60122db)?.column_(vm) == ctoken.column_(vm))) && (Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }.nn(0xff5b098)?.aboveAlign_(vm).nn(0x2185d1f)?.line_(vm) != (-1))) {
                                         // Correction made 7 Nov 2001.             *
                                         // The conjunct above replaced the         *
                                         // following.                              *
@@ -424,7 +426,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                                         let lTok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item - 1, 0x4b50c34, vm)? }
                                         // The token to the left of the current  *
                                         // token.                                *
-                                        let alPos: Position = lTok.nn(0x747c292)?.aboveAlign_(vm).keep(sf + 5, vm)
+                                        let alPos: Position = lTok.nn(0x747c292)?.aboveAlign_(vm).keep(sf, 5, vm)
                                         let alTok: Token_tla2tex = Position.toToken_v(alPos.nn(0x6d81b31)?, spec, vm, mut th)?
                                         // The token with which lTok is aligned   *
                                         // above.                                 *
@@ -461,7 +463,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                                                 // I hope this doesn't cause              *
                                                 // problems.                              *
                                                 token.nn(0xadcb372)?.aboveAlign_set(cpos, vm)
-                                                ctoken.nn(0x9950678)?.belowAlign_set(pos, vm)
+                                                ctoken.belowAlign_set(pos, vm)
                                             }
                                         }
                                     }
@@ -500,7 +502,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
     while line < spec.len(0xa95e780, vm)? {
         let item: i32 = 0
         while (item < Arr { r: spec.at(line, 0x95e4759, vm)? }.len(0xa54957b, vm)?) {
-            let token: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf, vm)
+            let token: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf, 0, vm)
             if token.nn(0x3a00f10)?.aboveAlign_(vm).nn(0x575c046)?.line_(vm) != (-1) {
                 if item > 0 {
                     token.nn(0x7361dce)?.isAlignmentPoint_set(true, vm)
@@ -508,7 +510,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                 if token.nn(0x3a00f10)?.aboveAlign_(vm).nn(0x1d76505)?.item_(vm) != 0 {
                     // Corrected apparent bug on 16 Jan 00: This if          *
                     // condition was: token.aboveAlign.line != 0.            *
-                    Position.toToken_v(token.nn(0x3a00f10)?.aboveAlign_(vm).keep(sf + 1, vm).nn(0xd02bb33)?, spec, vm, mut th)?.nn(0x5f90387)?.isAlignmentPoint_set(true, vm)
+                    Position.toToken_v(token.nn(0x3a00f10)?.aboveAlign_(vm).keep(sf, 1, vm).nn(0xd02bb33)?, spec, vm, mut th)?.nn(0x5f90387)?.isAlignmentPoint_set(true, vm)
                 }
             }
             if token.nn(0xbd24685)?.belowAlign_(vm).nn(0x69e0a3b)?.line_(vm) != (-1) {
@@ -516,7 +518,7 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
                     token.nn(0x7361dce)?.isAlignmentPoint_set(true, vm)
                 }
                 if token.nn(0xbd24685)?.belowAlign_(vm).nn(0x69e0a3b)?.line_(vm) != 0 {
-                    Position.toToken_v(token.nn(0xbd24685)?.belowAlign_(vm).keep(sf + 1, vm).nn(0xe2b0529)?, spec, vm, mut th)?.nn(0x5f90387)?.isAlignmentPoint_set(true, vm)
+                    Position.toToken_v(token.nn(0xbd24685)?.belowAlign_(vm).keep(sf, 1, vm).nn(0xe2b0529)?, spec, vm, mut th)?.nn(0x5f90387)?.isAlignmentPoint_set(true, vm)
                 }
             }
             item = item + 1
@@ -558,10 +560,9 @@ pub fn FindAlignments.FindAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os }
 /// @param spec
 @overflow(wrap)
 pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
     // Do nothing if there is no PlusCal algorithm.
     if !TokenizeSpec.hasPcal_(TokenizeSpec.on(vm, mut th)?) {
-        th.sp = sf; return ()
+        return ()
     }
     // We get the first and last line that may begin with a label or a
     // PlusCal statement.  Since the algorithm begins with --algorithm
@@ -593,11 +594,13 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
     //          then tok's aboveAlign field must be set to point to its
     //          covering token.
     let curLabelLine: i32 = pcalStartLine
+    let sf = th.enter(8, 8, vm)?
     while (curLabelLine <= pcalEndLine) && (curLabelLine < spec.len(0xa95e780, vm)?) {
+        th.poll(vm)
         // set curLabelLine to the first line at or below its current
         // position that begins with a label.
         if ((Arr { r: spec.at(curLabelLine, 0x95e4759, vm)? }.len(0x3b4b762, vm)? > 1) && (Token_tla2tex { r: Arr { r: spec.at(curLabelLine, 0x95e4759, vm)? }.at(0, 0x8d59c9c, vm)? }.nn(0xe9a9683)?.type__(vm) == Token_tla2tex.PCAL_LABEL)) {
-            let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLabelLine, 0x95e4759, vm)? }.at(1, 0x8d59c9c, vm)? }.keep(sf, vm)
+            let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLabelLine, 0x95e4759, vm)? }.at(1, 0x8d59c9c, vm)? }.keep(sf, 0, vm)
             let alignCol: i32 = tok.nn(0x84b3a0b)?.column_(vm)
             // Perform step 1 for token tok
             let curLine: i32 = curLabelLine + 1
@@ -635,8 +638,8 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
                         if (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(curItem, 0xb05203d, vm)? }.nn(0x53b4c6f)?.column_(vm) < alignCol) {
                             notDone = false
                         } else if (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(curItem, 0xb05203d, vm)? }.nn(0x53b4c6f)?.column_(vm) == alignCol) {
-                            let t1: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf + 1, vm); let t2: Position = Position.new_int_int(curLine, curItem, vm, mut th)?; t1.nn(0xf12647c)?.belowAlign_set(t2, vm)
-                            let t3: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(curItem, 0xb05203d, vm)? }.keep(sf + 1, vm); let t4: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t3.nn(0xbd9d143)?.aboveAlign_set(t4, vm)
+                            let t1: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf, 1, vm); let t2: Position = Position.new_int_int(curLine, curItem, vm, mut th)?; t1.nn(0xf12647c)?.belowAlign_set(t2, vm)
+                            let t3: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(curItem, 0xb05203d, vm)? }.keep(sf, 1, vm); let t4: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t3.nn(0xbd9d143)?.aboveAlign_set(t4, vm)
                             alignLine = curLine
                             alignItem = curItem
                         }
@@ -648,7 +651,7 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
                 }
             }
             // Perform step 2 for token tok
-            if ((tok.nn(0xc276df8)?.aboveAlign_(vm).nn(0xe454135)?.line_(vm) != (-1)) && ({ let t5: Position = Position.toToken_v(tok.nn(0xc276df8)?.aboveAlign_(vm).keep(sf + 1, vm).nn(0xd833426)?, spec, vm, mut th)?.nn(0x610e30f)?.belowAlign_(vm).keep(sf + 3, vm); let t6: Position = Position.new_int_int(curLabelLine, 1, vm, mut th)?.keep(sf + 2, vm); Position.equals_v(t5.nn(0xbc86286)?, t6, vm, mut th)? })) {
+            if ((tok.nn(0xc276df8)?.aboveAlign_(vm).nn(0xe454135)?.line_(vm) != (-1)) && ({ let t5: Position = Position.toToken_v(tok.nn(0xc276df8)?.aboveAlign_(vm).keep(sf, 1, vm).nn(0xd833426)?, spec, vm, mut th)?.nn(0x610e30f)?.belowAlign_(vm).keep(sf, 3, vm); let t6: Position = Position.new_int_int(curLabelLine, 1, vm, mut th)?.keep(sf, 2, vm); Position.equals_v(t5.nn(0xbc86286)?, t6, vm, mut th)? })) {
                 // already aligned with above tokens so do nothing
             } else {
                 curLine = curLabelLine - 1
@@ -656,6 +659,7 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
                 alignItem = 1
                 notDone = true
                 while notDone {
+                    th.poll(vm)
                     if (((Arr { r: spec.at(curLine, 0x95e4759, vm)? }.len(0xb6d0367, vm)? > 0) && (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(0, 0xb05203d, vm)? }.nn(0x9c5fcf2)?.column_(vm) <= alignCol)) && ((Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(0, 0xb05203d, vm)? }.nn(0x19d5858)?.type__(vm) != Token_tla2tex.PCAL_LABEL) || ((Arr { r: spec.at(curLine, 0x95e4759, vm)? }.len(0xb6d0367, vm)? > 1) && (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(1, 0xb05203d, vm)? }.nn(0x2c739f9)?.column_(vm) <= alignCol)))) {
                         // the conjunct above causes the line to be skipped
                         // if the only token to the left of tok on this
@@ -664,8 +668,8 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
                         if (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(0, 0xb05203d, vm)? }.nn(0x9c5fcf2)?.column_(vm) == alignCol) {
                             //  spec[curLine][0] is to be aligned with
                             //  spec[alignLine][alignItem]
-                            let t7: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf + 4, vm); let t8: Position = Position.new_int_int(curLine, 0, vm, mut th)?; t7.nn(0xc2c8229)?.aboveAlign_set(t8, vm)
-                            let t9: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(0, 0xb05203d, vm)? }.keep(sf + 4, vm); let t10: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t9.nn(0x4c13d0d)?.belowAlign_set(t10, vm)
+                            let t7: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf, 4, vm); let t8: Position = Position.new_int_int(curLine, 0, vm, mut th)?; t7.nn(0xc2c8229)?.aboveAlign_set(t8, vm)
+                            let t9: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(0, 0xb05203d, vm)? }.keep(sf, 4, vm); let t10: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t9.nn(0x4c13d0d)?.belowAlign_set(t10, vm)
                             alignLine = curLine
                             alignItem = 0
                         } else if (Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.nn(0x6d46e45)?.aboveAlign_(vm).nn(0xd17dd62)?.line_(vm) == (-1)) {
@@ -686,14 +690,14 @@ pub fn FindAlignments.FindLabelAlignments(spec: Arr, vm: VM, mut th: Th) needs {
                             // spec[curLine][item] if that token is in the same column
                             // as spec[alignLine][alignItem].
                             //
-                            let altok: Token_tla2tex = Token_tla2tex.null.keep(sf + 4, vm)
+                            let altok: Token_tla2tex = Token_tla2tex.null
                             if item > 0 {
-                                altok = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(item - 1, 0xb05203d, vm)? }.keep(sf + 4, vm)
+                                altok = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(item - 1, 0xb05203d, vm)? }.keep(sf, 4, vm)
                             }
-                            if (altok.r != 0) && ((altok.nn(0xb0cf53c)?.type__(vm) == Token_tla2tex.PCAL_LABEL) || (((altok.nn(0xb0cf53c)?.type__(vm) == Token_tla2tex.BUILTIN) && BuiltInSymbols.IsBuiltInSymbol_Str_boolean(altok.nn(0x015b9dc)?.string_(vm).keep(sf + 5, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?) && !BuiltInSymbols.IsBuiltInSymbol_Str_boolean(altok.nn(0x015b9dc)?.string_(vm).keep(sf + 6, vm), false, BuiltInSymbols.on(vm, mut th)?, mut th)?)) {
-                                let t11: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf + 7, vm); let t12: Position = Position.new_int_int(curLine, item, vm, mut th)?; t11.nn(0xc2c8229)?.aboveAlign_set(t12, vm)
+                            if (altok.r != 0) && ((altok.type__(vm) == Token_tla2tex.PCAL_LABEL) || (((altok.type__(vm) == Token_tla2tex.BUILTIN) && BuiltInSymbols.IsBuiltInSymbol_Str_boolean(altok.string_(vm).keep(sf, 5, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?) && !BuiltInSymbols.IsBuiltInSymbol_Str_boolean(altok.string_(vm).keep(sf, 6, vm), false, BuiltInSymbols.on(vm, mut th)?, mut th)?)) {
+                                let t11: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(alignLine, 0x95e4759, vm)? }.at(alignItem, 0x5ddf461, vm)? }.keep(sf, 7, vm); let t12: Position = Position.new_int_int(curLine, item, vm, mut th)?; t11.nn(0xc2c8229)?.aboveAlign_set(t12, vm)
                                 if (Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(item, 0xb05203d, vm)? }.nn(0xac87478)?.column_(vm) == alignCol) {
-                                    let t13: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(item, 0xb05203d, vm)? }.keep(sf + 7, vm); let t14: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t13.nn(0x7113908)?.belowAlign_set(t14, vm)
+                                    let t13: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(curLine, 0x95e4759, vm)? }.at(item, 0xb05203d, vm)? }.keep(sf, 7, vm); let t14: Position = Position.new_int_int(alignLine, alignItem, vm, mut th)?; t13.nn(0x7113908)?.belowAlign_set(t14, vm)
                                 }
                             }
                             // This ends step 2
@@ -732,10 +736,10 @@ pub fn FindAlignments.isRightComment(spec: Arr, p: Position, vm: VM) -> bool fai
 // is a right-comment.                                                  *
 @overflow(wrap)
 pub fn FindAlignments.coveringPosition(spec: Arr, p: Position, ignore: bool, vm: VM, mut th: Th) -> Position needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Find covering line.                                                *
     let line: i32 = p.nn(0x01ffe09)?.line_(vm) - 1
-    let tok: Token_tla2tex = Position.toToken_v(p.nn(0x732c89e)?, spec, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let tok: Token_tla2tex = Position.toToken_v(p.nn(0x732c89e)?, spec, vm, mut th)?.keep(sf, 0, vm)
     let notDone: bool = true
     while (line >= 0) && notDone {
         if (Arr { r: spec.at(line, 0x95e4759, vm)? }.len(0xa54957b, vm)? > 0) {
@@ -795,10 +799,10 @@ pub fn FindAlignments.coveringPosition(spec: Arr, p: Position, ignore: bool, vm:
 // left-comments are ignored iff the ignore parameter is true.          *
 @overflow(wrap)
 pub fn FindAlignments.blockingPosition(spec: Arr, p: Position, vm: VM, mut th: Th) -> Position needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let line: i32 = p.nn(0x01ffe09)?.line_(vm) - 1
     let item: i32 = 0
-    let tok: Token_tla2tex = Position.toToken_v(p.nn(0x732c89e)?, spec, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let tok: Token_tla2tex = Position.toToken_v(p.nn(0x732c89e)?, spec, vm, mut th)?.keep(sf, 0, vm)
     let notDone: bool = true
     while (line >= 0) && notDone {
         if (Arr { r: spec.at(line, 0x95e4759, vm)? }.len(0xa54957b, vm)? > 0) {
@@ -838,9 +842,10 @@ pub fn FindAlignments.blockingPosition(spec: Arr, p: Position, vm: VM, mut th: T
 // a subscript token.                                                   *
 @overflow(wrap)
 pub fn FindAlignments.setSubscriptField(spec: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let line: i32 = 0
+    let sf = th.enter(3, 3, vm)?
     while line < spec.len(0xa95e780, vm)? {
+        th.poll(vm)
         let item: i32 = 0
         let startSub: i32 = -1
         // If a subscript has begun, then this is its first item;        *
@@ -849,11 +854,12 @@ pub fn FindAlignments.setSubscriptField(spec: Arr, vm: VM, mut th: Th) needs { O
         // The current parenthesis nesting level inside a subscript, or  *
         // 0 if not in a subscript.                                      *
         while (item < Arr { r: spec.at(line, 0x95e4759, vm)? }.len(0xa54957b, vm)?) {
-            let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf, vm)
+            th.poll(vm)
+            let tok: Token_tla2tex = Token_tla2tex { r: Arr { r: spec.at(line, 0x95e4759, vm)? }.at(item, 0x4b50c34, vm)? }.keep(sf, 0, vm)
             // tok is the current token.                                  *
             if startSub == (-1) {
                 // A subscript has not yet begun.                            *
-                if ((tok.nn(0xe3c157d)?.type__(vm) == Token_tla2tex.BUILTIN) && ((BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn(0x0899cc0)?.string_(vm).keep(sf + 1, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm) == Symbol.SUBSCRIPTED) || Str.equals(tok.nn(0x0899cc0)?.string_(vm).keep(sf + 2, vm).nn(0xab9c6fb)?, Object { r: S__185e.r }, vm, mut th)?)) {
+                if ((tok.nn(0xe3c157d)?.type__(vm) == Token_tla2tex.BUILTIN) && ((BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn(0x0899cc0)?.string_(vm).keep(sf, 1, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm) == Symbol.SUBSCRIPTED) || Str.equals(tok.nn(0x0899cc0)?.string_(vm).keep(sf, 2, vm).nn(0xab9c6fb)?, Object { r: S__185e.r }, vm, mut th)?)) {
                     startSub = item + 1
                 } else {
                     // END then OF if ((tok.type == Token.BUILTIN) ...)
@@ -868,7 +874,7 @@ pub fn FindAlignments.setSubscriptField(spec: Arr, vm: VM, mut th: Th) needs { O
                 // NOT_A_SYMBOL if it isn't a symbol.                        *
                 let symType: i32 = Symbol.NOT_A_SYMBOL
                 if tok.nn(0xe3c157d)?.type__(vm) == Token_tla2tex.BUILTIN {
-                    symType = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn(0x0899cc0)?.string_(vm).keep(sf + 1, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm)
+                    symType = BuiltInSymbols.GetBuiltInSymbol_Str_boolean(tok.nn(0x0899cc0)?.string_(vm).keep(sf, 1, vm), true, BuiltInSymbols.on(vm, mut th)?, mut th)?.nn(0xd5e18f8)?.symbolType_(vm)
                 }
                 if ((nestingDepth == 0) && (symType != Symbol.LEFT_PAREN)) || ((nestingDepth == 1) && (symType == Symbol.RIGHT_PAREN)) {
                     // This ends the subscript.  Set the subscript field of   *

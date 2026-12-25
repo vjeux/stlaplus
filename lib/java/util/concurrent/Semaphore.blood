@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Semaphore { pub r: u32 }
 pub const Semaphore.null: Semaphore = Semaphore { r: 0 }
 @inline(always) pub fn Semaphore.nn(this: Semaphore, site: u64) -> Semaphore fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Semaphore.keep(this: Semaphore, at: u32, vm: VM) -> Semaphore { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Semaphore.keep(this: Semaphore, sf: u32, k: u64, vm: VM) -> Semaphore { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Semaphore.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Semaphore || (k >= CLASS_COUNT && vm.isUser(k, C_Semaphore)) }
 @inline(always) pub fn Semaphore.cast(o: u32, vm: VM) -> Semaphore fails { Ex } { if o != 0 && !Semaphore.is(o, vm) { fail badCast(o, C_Semaphore, vm) }; Semaphore { r: o } }
 @inline(always) @overflow(wrap) pub fn Semaphore.n_(this: Semaphore, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -41,61 +41,71 @@ pub fn Semaphore.new_int_boolean(a0: i32, a1: bool, vm: VM, mut th: Th) -> Semap
 
 @overflow(wrap)
 pub fn Semaphore.acquire_int(this: Semaphore, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if Thread.interrupted(vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+            Semaphore.acquire_int_x1(vm, mut th)?
+            return ()
         }
         while this.n_(vm) < k {
             Object.wait(Object { r: this.r }, vm, mut th)?
         }
         this.n_set(this.n_(vm) - k, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of acquire_int that ends with an exception.
+@cold fn Semaphore.acquire_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Semaphore.acquireUninterruptibly(this: Semaphore, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         let stopped: bool = false
+        let sf = th.open(1, 1, vm)?
         while this.n_(vm) < 1 {
             try {
                 Object.wait(Object { r: this.r }, vm, mut th)?
             } catch { ee3 => {
                 th.sp = sf + 1
                 vm.drop(sf, sf + 1)
-                let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                if InterruptedException.is(xx4.r, vm) {
-                    let e: InterruptedException = InterruptedException { r: xx4.r }
+                let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                if InterruptedException.is(xx3.r, vm) {
+                    let e: InterruptedException = InterruptedException { r: xx3.r }
                     stopped = true
                 } else { fail ee3 }
             } }
         }
         this.n_set(this.n_(vm) - 1, vm)
         if stopped {
-            Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf, vm).nn(0xecaa2d5)?, vm, mut th)?
+            Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf, 0, vm).nn(0xecaa2d5)?, vm, mut th)?
         }
-    } catch { ee5 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        vm.st(sf, ee5.ref())
+        th.sp = sf
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee4
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
@@ -119,10 +129,10 @@ pub fn Semaphore.tryAcquire(this: Semaphore, vm: VM, mut th: Th) -> bool needs {
 
 @overflow(wrap)
 pub fn Semaphore.tryAcquire_long_TimeUnit(this: Semaphore, d: i64, unit: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let end: i64 = System.nanoTime(System.on(vm, mut th)?, mut th) + TimeUnit.toNanos(unit.nn(0x9bdcf68)?, d, vm)?
         while this.n_(vm) < 1 {
@@ -130,18 +140,18 @@ pub fn Semaphore.tryAcquire_long_TimeUnit(this: Semaphore, d: i64, unit: TimeUni
             if left <= 0i64 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(false, sf, mut th)
+                return false
             }
             Object.wait_long(Object { r: this.r }, (left / 1000000i64) + 1i64, vm, mut th)?
         }
         this.n_set(this.n_(vm) - 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(true, sf, mut th)
+        return true
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -156,21 +166,21 @@ pub fn Semaphore.tryAcquire_long_TimeUnit(this: Semaphore, d: i64, unit: TimeUni
 
 @overflow(wrap)
 pub fn Semaphore.release_int(this: Semaphore, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.n_set(this.n_(vm) + k, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Semaphore.availablePermits(this: Semaphore, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {

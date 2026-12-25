@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct DataInputStream { pub r: u32 }
 pub const DataInputStream.null: DataInputStream = DataInputStream { r: 0 }
 @inline(always) pub fn DataInputStream.nn(this: DataInputStream, site: u64) -> DataInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn DataInputStream.keep(this: DataInputStream, at: u32, vm: VM) -> DataInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DataInputStream.keep(this: DataInputStream, sf: u32, k: u64, vm: VM) -> DataInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn DataInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DataInputStream || (k >= CLASS_COUNT && vm.isUser(k, C_DataInputStream)) }
 @inline(always) pub fn DataInputStream.cast(o: u32, vm: VM) -> DataInputStream fails { Ex } { if o != 0 && !DataInputStream.is(o, vm) { fail badCast(o, C_DataInputStream, vm) }; DataInputStream { r: o } }
 
@@ -22,13 +22,13 @@ pub fn DataInputStream.new(a0: InputStream, vm: VM, mut th: Th) -> DataInputStre
 }
 
 pub fn DataInputStream.read_bytes(this: DataInputStream, b: ByteArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: InputStream = FilterInputStream { r: this.r }.in__(vm).keep(sf, vm); let t2: ByteArr = b; let t3: i32 = b.len(0x4cceb80, vm)?; InputStream.read_bytes_int_int_v(t1.nn(0xce14193)?, t2, 0, t3, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: InputStream = FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm); let t2: ByteArr = b; let t3: i32 = b.len(0x4cceb80, vm)?; InputStream.read_bytes_int_int_v(t1.nn(0xce14193)?, t2, 0, t3, vm, mut th)? }, sf, mut th)
 }
 
 pub fn DataInputStream.read_bytes_int_int(this: DataInputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0xce14193)?, b, off, n, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0xce14193)?, b, off, n, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn DataInputStream.readFully_bytes(this: DataInputStream, b: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -38,41 +38,61 @@ pub fn DataInputStream.read_bytes_int_int(this: DataInputStream, b: ByteArr, off
 
 @overflow(wrap)
 pub fn DataInputStream.readFully_bytes_int_int(this: DataInputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     InputStream.check(off, n, b.len(0x4cceb80, vm)?, vm, mut th)?
     {
         let r: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while r < n {
-            let k: i32 = InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0xce14193)?, b, off + r, n - r, vm, mut th)?
+            th.poll(vm)
+            let k: i32 = InputStream.read_bytes_int_int_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0xce14193)?, b, off + r, n - r, vm, mut th)?
             if k < 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
+                DataInputStream.readFully_bytes_int_int_x1(vm, mut th)?
+                th.sp = sf; return ()
             }
             r = r + k
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of readFully_bytes_int_int that ends with an exception.
+@cold fn DataInputStream.readFully_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn DataInputStream.skipBytes(this: DataInputStream, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let t: i32 = 0
     {
         let k: i32 = 0
-        while ((t < n) && (({ k = InputStream.skip_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0xfe224cc)?, (n - t).to_i64(), vm, mut th)?.to_i32(); k }) > 0)) {
+        let sf = th.enter(1, 1, vm)?
+        while ((t < n) && (({ k = InputStream.skip_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0xfe224cc)?, (n - t).to_i64(), vm, mut th)?.to_i32(); k }) > 0)) {
+            th.poll(vm)
             t = t + k
         }
+        th.sp = sf
     }
-    return leave(t, sf, mut th)
+    return t
 }
 
 pub fn DataInputStream.one(this: DataInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let c: i32 = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, vm).nn(0x476d1a8)?, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    let c: i32 = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 0, vm).nn(0x476d1a8)?, vm, mut th)?
     if c < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
+        DataInputStream.one_x1(vm, mut th)?
+        return leave(0, sf, mut th)
     }
     return leave(c, sf, mut th)
+}
+
+// A part of one that ends with an exception.
+@cold fn DataInputStream.one_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EOFException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn DataInputStream.readBoolean(this: DataInputStream, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -103,8 +123,8 @@ pub fn DataInputStream.one(this: DataInputStream, vm: VM, mut th: Th) -> i32 nee
 /// All bytes at once, as Java reads them: a stream below sees one call.
 @overflow(wrap)
 pub fn DataInputStream.number(this: DataInputStream, n: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let b: ByteArr = ByteArr.new(n, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(n, vm, mut th)?.keep(sf, 0, vm)
     DataInputStream.readFully_bytes_int_int(this, b, 0, n, vm, mut th)?
     let v: i64 = 0i64
     {
@@ -137,17 +157,18 @@ pub fn DataInputStream.number(this: DataInputStream, n: i32, vm: VM, mut th: Th)
 }
 
 pub fn DataInputStream.readLine(this: DataInputStream, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
-    let c: i32 = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf + 1, vm).nn(0x476d1a8)?, vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
+    let c: i32 = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 1, vm).nn(0x476d1a8)?, vm, mut th)?
     if c < 0 {
         return leave(Str.null, sf, mut th)
     }
     while (c >= 0) && (c != 10) {
+        th.poll(vm)
         if c != 13 {
             let _ = StringBuilder.append_char(b.nn(0x030dbde)?, c.to_u16(), vm, mut th)?
         }
-        c = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf + 1, vm).nn(0x476d1a8)?, vm, mut th)?
+        c = InputStream.read_v(FilterInputStream { r: this.r }.in__(vm).keep(sf, 1, vm).nn(0x476d1a8)?, vm, mut th)?
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
@@ -158,20 +179,21 @@ pub fn DataInputStream.readLine(this: DataInputStream, vm: VM, mut th: Th) -> St
 
 /// Java's own form of UTF-8: surrogates one by one, zero as two bytes.
 pub fn DataInputStream.readUTF_DataInput(in_: DataInput, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = DataInput.readUnsignedShort_v(in_.nn(0x1c666d7)?, vm, mut th)?
-    let b: ByteArr = ByteArr.new(n, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: ByteArr = ByteArr.new(n, vm, mut th)?.keep(sf, 0, vm)
     DataInput.readFully_bytes_v(in_.nn(0x35332ef)?, b, vm, mut th)?
     return leave(DataInputStream.utf(b, n, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn DataInputStream.utf(b: ByteArr, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: StringBuilder = StringBuilder.new_int(n, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: StringBuilder = StringBuilder.new_int(n, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < n {
+            th.poll(vm)
             let c: i32 = b.at({ let t1: i32 = i; i = t1 + 1; t1 }, 0xecfd447, vm)?.to_i32() & 255
             if c < 128 {
                 let _ = StringBuilder.append_char(s.nn(0xde73724)?, c.to_u16(), vm, mut th)?
@@ -179,16 +201,19 @@ pub fn DataInputStream.utf(b: ByteArr, n: i32, vm: VM, mut th: Th) -> Str needs 
             }
             let more: i32 = if (c >> 5) == 6 { 1 } else { if (c >> 4) == 14 { 2i32 } else { 0 } }
             if more == 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(cat2(S_malformed_input_around_byte, Str.valueOf_int(i - 1, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+                DataInputStream.utf_x1(i, vm, mut th)?
+                return leave(Str.null, sf, mut th)
             }
             if (i + more) > n {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(S_malformed_input_partial_character_at_e, vm, mut th)? }).r)
+                DataInputStream.utf_x2(vm, mut th)?
+                return leave(Str.null, sf, mut th)
             }
             let v: i32 = if more == 1 { c & 31 } else { c & 15 }
             while more > 0 {
                 let d: i32 = b.at({ let t2: i32 = i; i = t2 + 1; t2 }, 0xecfd447, vm)?.to_i32()
                 if (d & 192) != 128 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(cat2(S_malformed_input_around_byte, Str.valueOf_int(i - 1, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+                    DataInputStream.utf_x3(i, vm, mut th)?
+                    return leave(Str.null, sf, mut th)
                 }
                 v = (v << 6) | (d & 63)
                 more = more - 1
@@ -197,4 +222,25 @@ pub fn DataInputStream.utf(b: ByteArr, n: i32, vm: VM, mut th: Th) -> Str needs 
         }
     }
     return leave(StringBuilder.toString(s.nn(0xfc67379)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of utf that ends with an exception.
+@cold @overflow(wrap) fn DataInputStream.utf_x1(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(cat2(S_malformed_input_around_byte, Str.valueOf_int(i - 1, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of utf that ends with an exception.
+@cold fn DataInputStream.utf_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(S_malformed_input_partial_character_at_e, vm, mut th)? }).r)
+}
+
+// A part of utf that ends with an exception.
+@cold @overflow(wrap) fn DataInputStream.utf_x3(i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(cat2(S_malformed_input_around_byte, Str.valueOf_int(i - 1, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }

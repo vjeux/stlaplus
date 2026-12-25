@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AbstractPty { pub r: u32 }
 pub const AbstractPty.null: AbstractPty = AbstractPty { r: 0 }
 @inline(always) pub fn AbstractPty.nn(this: AbstractPty, site: u64) -> AbstractPty fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty.keep(this: AbstractPty, at: u32, vm: VM) -> AbstractPty { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty.keep(this: AbstractPty, sf: u32, k: u64, vm: VM) -> AbstractPty { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_AbstractPty && k <= 2042) || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractPty)) }
 @inline(always) pub fn AbstractPty.cast(o: u32, vm: VM) -> AbstractPty fails { Ex } { if o != 0 && !AbstractPty.is(o, vm) { fail badCast(o, C_AbstractPty, vm) }; AbstractPty { r: o } }
 @inline(always) pub fn AbstractPty.provider_(this: AbstractPty, vm: VM) -> TerminalProvider { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TerminalProvider { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -39,25 +39,34 @@ pub const AbstractPty.null: AbstractPty = AbstractPty { r: 0 }
 }
 
 pub fn AbstractPty.getSlaveInput(this: AbstractPty, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let si: InputStream = AbstractPty.doGetSlaveInput_v(this, vm, mut th)?
-    let nsi: InputStream = InputStream { r: AbstractPty_1.new(this, si.keep(sf, vm), vm, mut th)?.r }.keep(sf, vm)
-    if Boolean.parseBoolean(System.getProperty_Str_Str(TerminalBuilder.PROP_NON_BLOCKING_READS, S_true, System.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), Boolean.on(vm, mut th)?, mut th)? {
+    let sf = th.open(2, 2, vm)?
+    let nsi: InputStream = InputStream { r: AbstractPty_1.new(this, si.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 0, vm)
+    if Boolean.parseBoolean(System.getProperty_Str_Str(TerminalBuilder.PROP_NON_BLOCKING_READS, S_true, System.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), Boolean.on(vm, mut th)?, mut th)? {
         return leave(InputStream { r: AbstractPty_PtyInputStream.new(this, nsi, vm, mut th)?.r }, sf, mut th)
     } else {
         return leave(nsi, sf, mut th)
     }
+    th.sp = sf
 }
 
 // abstract doSetAttr(Lorg.jline.terminal.Attributes;)V
 
 // abstract doGetSlaveInput()Ljava.io.InputStream;
 
-@inline(always) pub fn AbstractPty.checkInterrupted(this: AbstractPty, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn AbstractPty.checkInterrupted(this: AbstractPty, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if Thread.interrupted(vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
+        AbstractPty.checkInterrupted_x1(vm, mut th)?
+        return ()
     }
     return ()
+}
+
+// A part of checkInterrupted that ends with an exception.
+@cold fn AbstractPty.checkInterrupted_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn AbstractPty.getProvider(this: AbstractPty, vm: VM) -> TerminalProvider {
@@ -70,21 +79,23 @@ pub fn AbstractPty.getSlaveInput(this: AbstractPty, vm: VM, mut th: Th) -> Input
 
 @overflow(wrap)
 pub fn AbstractPty.newDescriptor(fd: i32, vm: VM, mut th: Th) -> FileDescriptor needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if AbstractPty.fileDescriptorCreator_(vm).r == 0 {
         let str: Str = System.getProperty_Str_Str(TerminalBuilder.PROP_FILE_DESCRIPTOR_CREATION_MODE, TerminalBuilder.PROP_FILE_DESCRIPTOR_CREATION_MODE_DEFAULT_(TerminalBuilder.on(vm, mut th)?), System.on(vm, mut th)?, mut th)?
-        let modes: Arr = Str.split_Str(str.keep(sf, vm).nn(0xe32c0b9)?, S__3188, vm, mut th)?.keep(sf, vm)
-        let ise: IllegalStateException = ({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Unable_to_create_FileDescriptor, vm, mut th)? }).keep(sf + 1, vm)
+        let sf = th.open(2, 5, vm)?
+        let modes: Arr = Str.split_Str(str.keep(sf, 0, vm).nn(0xe32c0b9)?, S__3188, vm, mut th)?.keep(sf, 0, vm)
+        let ise: IllegalStateException = ({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Unable_to_create_FileDescriptor, vm, mut th)? }).keep(sf, 1, vm)
         {
-            let arr_: Arr = modes.keep(sf + 2, vm)
+            th.more(sf, 2, 5, vm)
+            let arr_: Arr = modes.keep(sf, 2, vm)
             let len_: i32 = arr_.len(0x9ce7d5e, vm)?
             let i_: i32 = 0
             while i_ < len_ {
+                th.poll(vm)
                 let mode: Str = Str { r: arr_.at(i_, 0xb485477, vm)? }
                 {
                     try {
                         {
-                            let s5697_: Str = mode.keep(sf + 3, vm)
+                            let s5697_: Str = mode.keep(sf, 3, vm)
                             let tmp5697_: i32 = -1
                             match Str.hashCode(s5697_.nn(0xdd38a64)?, vm, mut th)? {
                                 -1052618729 => {
@@ -112,11 +123,11 @@ pub fn AbstractPty.newDescriptor(fd: i32, vm: VM, mut th: Th) -> FileDescriptor 
                     } catch { ee1 => {
                         th.sp = sf + 5
                         vm.drop(sf + 3, sf + 5)
-                        let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
-                        if Throwable.is(xx2.r, vm) {
-                            let t: Throwable = xx2
+                        let xx1: Throwable = caught(ee1, sf + 3, vm, mut th)
+                        if Throwable.is(xx1.r, vm) {
+                            let t: Throwable = xx1
                             // ignore
-                            Throwable.addSuppressed(Throwable { r: ise.r }.nn(0x9851aa8)?, t.keep(sf + 4, vm), vm, mut th)?
+                            Throwable.addSuppressed(Throwable { r: ise.r }.nn(0x9851aa8)?, t.keep(sf, 4, vm), vm, mut th)?
                         } else { fail ee1 }
                     } }
                     if AbstractPty.fileDescriptorCreator_(vm).r != 0 {
@@ -125,19 +136,22 @@ pub fn AbstractPty.newDescriptor(fd: i32, vm: VM, mut th: Th) -> FileDescriptor 
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf + 2
         }
         if AbstractPty.fileDescriptorCreator_(vm).r == 0 {
             fail thrown(ise.nn(0x0bc13c6)?.r)
         }
+        th.sp = sf
     }
-    return leave(AbstractPty_FileDescriptorCreator.newDescriptor_v(AbstractPty.fileDescriptorCreator_(vm).keep(sf, vm).nn(0x3e99e10)?, fd, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(AbstractPty_FileDescriptorCreator.newDescriptor_v(AbstractPty.fileDescriptorCreator_(vm).keep(sf, 0, vm).nn(0x3e99e10)?, fd, vm, mut th)?, sf, mut th)
 }
 
 // class org.jline.terminal.impl.AbstractPty$1 extends java.io.FilterInputStream
 @derive(Copy, Eq) pub struct AbstractPty_1 { pub r: u32 }
 pub const AbstractPty_1.null: AbstractPty_1 = AbstractPty_1 { r: 0 }
 @inline(always) pub fn AbstractPty_1.nn(this: AbstractPty_1, site: u64) -> AbstractPty_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty_1.keep(this: AbstractPty_1, at: u32, vm: VM) -> AbstractPty_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty_1.keep(this: AbstractPty_1, sf: u32, k: u64, vm: VM) -> AbstractPty_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AbstractPty_1 }
 @inline(always) pub fn AbstractPty_1.cast(o: u32, vm: VM) -> AbstractPty_1 fails { Ex } { if o != 0 && !AbstractPty_1.is(o, vm) { fail badCast(o, C_AbstractPty_1, vm) }; AbstractPty_1 { r: o } }
 @inline(always) pub fn AbstractPty_1.this_0_(this: AbstractPty_1, vm: VM) -> AbstractPty { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractPty { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -156,10 +170,11 @@ pub fn AbstractPty_1.new(a0: AbstractPty, a1: InputStream, vm: VM, mut th: Th) -
 }
 
 pub fn AbstractPty_1.read(this: AbstractPty_1, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     loop {
+        th.poll(vm)
         let c: i32 = FilterInputStream.read(FilterInputStream { r: this.r }, vm, mut th)?
-        if ({ let t1: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf, vm); let t2: Attributes_InputFlag = Attributes_InputFlag.INORMEOL_(Attributes_InputFlag.on(vm, mut th)?); Attributes_java__.getInputFlag_v(t1.nn(0x052fc66)?, t2, vm, mut th)? }) {
+        if ({ let t1: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf, 0, vm); let t2: Attributes_InputFlag = Attributes_InputFlag.INORMEOL_(Attributes_InputFlag.on(vm, mut th)?); Attributes_java__.getInputFlag_v(t1.nn(0x052fc66)?, t2, vm, mut th)? }) {
             if c == 13 {
                 this.this_0_(vm).skipNextLf_set(true, vm)
                 c = 10
@@ -181,7 +196,7 @@ pub fn AbstractPty_1.read(this: AbstractPty_1, vm: VM, mut th: Th) -> i32 needs 
 @derive(Copy, Eq) pub struct AbstractPty_PtyInputStream { pub r: u32 }
 pub const AbstractPty_PtyInputStream.null: AbstractPty_PtyInputStream = AbstractPty_PtyInputStream { r: 0 }
 @inline(always) pub fn AbstractPty_PtyInputStream.nn(this: AbstractPty_PtyInputStream, site: u64) -> AbstractPty_PtyInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty_PtyInputStream.keep(this: AbstractPty_PtyInputStream, at: u32, vm: VM) -> AbstractPty_PtyInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty_PtyInputStream.keep(this: AbstractPty_PtyInputStream, sf: u32, k: u64, vm: VM) -> AbstractPty_PtyInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty_PtyInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AbstractPty_PtyInputStream || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractPty_PtyInputStream)) }
 @inline(always) pub fn AbstractPty_PtyInputStream.cast(o: u32, vm: VM) -> AbstractPty_PtyInputStream fails { Ex } { if o != 0 && !AbstractPty_PtyInputStream.is(o, vm) { fail badCast(o, C_AbstractPty_PtyInputStream, vm) }; AbstractPty_PtyInputStream { r: o } }
 @inline(always) pub fn AbstractPty_PtyInputStream.this_0_(this: AbstractPty_PtyInputStream, vm: VM) -> AbstractPty { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractPty { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -207,29 +222,29 @@ pub fn AbstractPty_PtyInputStream.new(a0: AbstractPty, a1: InputStream, vm: VM, 
 
 @overflow(wrap)
 pub fn AbstractPty_PtyInputStream.read(this: AbstractPty_PtyInputStream, timeout: i64, isPeek: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     AbstractPty.checkInterrupted_v(this.this_0_(vm), vm, mut th)?
     if this.c_(vm) != 0 {
         let r: i32 = this.c_(vm)
         if !isPeek {
             this.c_set(0, vm)
         }
-        return leave(r, sf, mut th)
+        return r
     } else {
         AbstractPty_PtyInputStream.setNonBlocking(this, vm, mut th)?
         let start: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
         loop {
+            th.poll(vm)
             let r: i32 = InputStream.read_v(this.in__(vm).nn(0x476d1a8)?, vm, mut th)?
             if r >= 0 {
                 if isPeek {
                     this.c_set(r, vm)
                 }
-                return leave(r, sf, mut th)
+                return r
             }
             AbstractPty.checkInterrupted_v(this.this_0_(vm), vm, mut th)?
             let cur: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
             if (timeout > 0i64) && ((cur - start) > timeout) {
-                return leave(NonBlockingInputStream.READ_EXPIRED, sf, mut th)
+                return NonBlockingInputStream.READ_EXPIRED
             }
         }
     }
@@ -237,31 +252,41 @@ pub fn AbstractPty_PtyInputStream.read(this: AbstractPty_PtyInputStream, timeout
 }
 
 pub fn AbstractPty_PtyInputStream.setNonBlocking(this: AbstractPty_PtyInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    if (((this.this_0_(vm).current_(vm).r == 0) || (({ let t1: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf, vm); let t2: Attributes_ControlChar = Attributes_ControlChar.VMIN_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.getControlChar_v(t1.nn(0xb0500bc)?, t2, vm, mut th)? }) != 0)) || (({ let t3: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf + 1, vm); let t4: Attributes_ControlChar = Attributes_ControlChar.VTIME_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.getControlChar_v(t3.nn(0xb0500bc)?, t4, vm, mut th)? }) != 1)) {
+    let sf = th.enter(2, 3, vm)?
+    if (((this.this_0_(vm).current_(vm).r == 0) || (({ let t1: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf, 0, vm); let t2: Attributes_ControlChar = Attributes_ControlChar.VMIN_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.getControlChar_v(t1.nn(0xb0500bc)?, t2, vm, mut th)? }) != 0)) || (({ let t3: Attributes_java__ = this.this_0_(vm).current_(vm).keep(sf, 1, vm); let t4: Attributes_ControlChar = Attributes_ControlChar.VTIME_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.getControlChar_v(t3.nn(0xb0500bc)?, t4, vm, mut th)? }) != 1)) {
         try {
-            let attr: Attributes_java__ = Pty.getAttr_v(Pty { r: this.this_0_(vm).r }, vm, mut th)?.keep(sf + 2, vm)
+            th.more(sf, 2, 3, vm)
+            let attr: Attributes_java__ = Pty.getAttr_v(Pty { r: this.this_0_(vm).r }, vm, mut th)?.keep(sf, 2, vm)
             { let t5: Attributes_java__ = attr; let t6: Attributes_ControlChar = Attributes_ControlChar.VMIN_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.setControlChar_v(t5.nn(0xcff0741)?, t6, 0, vm, mut th)? }
             { let t7: Attributes_java__ = attr; let t8: Attributes_ControlChar = Attributes_ControlChar.VTIME_(Attributes_ControlChar.on(vm, mut th)?); Attributes_java__.setControlChar_v(t7.nn(0xcff0741)?, t8, 1, vm, mut th)? }
             AbstractPty.setAttr_v(this.this_0_(vm), attr, vm, mut th)?
+            th.sp = sf + 2
         } catch { ee1 => {
-            th.sp = sf + 4
-            vm.drop(sf + 2, sf + 4)
-            let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-            if IOException.is(xx2.r, vm) {
-                let e: IOException = IOException { r: xx2.r }.keep(sf + 3, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOError.new(Throwable { r: e.r }, vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = sf + 2
+            AbstractPty_PtyInputStream.setNonBlocking_x1(ee1, vm, mut th)?
+            th.sp = sf; return ()
         } }
     }
     th.sp = sf; return ()
+}
+
+// A part of setNonBlocking that ends with an exception.
+@cold fn AbstractPty_PtyInputStream.setNonBlocking_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOError.new(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // interface org.jline.terminal.impl.AbstractPty$FileDescriptorCreator
 @derive(Copy, Eq) pub struct AbstractPty_FileDescriptorCreator { pub r: u32 }
 pub const AbstractPty_FileDescriptorCreator.null: AbstractPty_FileDescriptorCreator = AbstractPty_FileDescriptorCreator { r: 0 }
 @inline(always) pub fn AbstractPty_FileDescriptorCreator.nn(this: AbstractPty_FileDescriptorCreator, site: u64) -> AbstractPty_FileDescriptorCreator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty_FileDescriptorCreator.keep(this: AbstractPty_FileDescriptorCreator, at: u32, vm: VM) -> AbstractPty_FileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty_FileDescriptorCreator.keep(this: AbstractPty_FileDescriptorCreator, sf: u32, k: u64, vm: VM) -> AbstractPty_FileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty_FileDescriptorCreator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= 2043 && k <= 2044) || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractPty_FileDescriptorCreator)) }
 @inline(always) pub fn AbstractPty_FileDescriptorCreator.cast(o: u32, vm: VM) -> AbstractPty_FileDescriptorCreator fails { Ex } { if o != 0 && !AbstractPty_FileDescriptorCreator.is(o, vm) { fail badCast(o, C_AbstractPty_FileDescriptorCreator, vm) }; AbstractPty_FileDescriptorCreator { r: o } }
 
@@ -295,50 +320,60 @@ pub const AbstractPty_FileDescriptorCreator.null: AbstractPty_FileDescriptorCrea
 @derive(Copy, Eq) pub struct AbstractPty_ReflectionFileDescriptorCreator { pub r: u32 }
 pub const AbstractPty_ReflectionFileDescriptorCreator.null: AbstractPty_ReflectionFileDescriptorCreator = AbstractPty_ReflectionFileDescriptorCreator { r: 0 }
 @inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.nn(this: AbstractPty_ReflectionFileDescriptorCreator, site: u64) -> AbstractPty_ReflectionFileDescriptorCreator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.keep(this: AbstractPty_ReflectionFileDescriptorCreator, at: u32, vm: VM) -> AbstractPty_ReflectionFileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.keep(this: AbstractPty_ReflectionFileDescriptorCreator, sf: u32, k: u64, vm: VM) -> AbstractPty_ReflectionFileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AbstractPty_ReflectionFileDescriptorCreator || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractPty_ReflectionFileDescriptorCreator)) }
 @inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.cast(o: u32, vm: VM) -> AbstractPty_ReflectionFileDescriptorCreator fails { Ex } { if o != 0 && !AbstractPty_ReflectionFileDescriptorCreator.is(o, vm) { fail badCast(o, C_AbstractPty_ReflectionFileDescriptorCreator, vm) }; AbstractPty_ReflectionFileDescriptorCreator { r: o } }
 @inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.fileDescriptorField_(this: AbstractPty_ReflectionFileDescriptorCreator, vm: VM) -> Field { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Field { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn AbstractPty_ReflectionFileDescriptorCreator.fileDescriptorField_set(this: AbstractPty_ReflectionFileDescriptorCreator, v: Field, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn AbstractPty_ReflectionFileDescriptorCreator.init(this: AbstractPty_ReflectionFileDescriptorCreator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let field: Field = Class.getDeclaredField(classOf(C_FileDescriptor), S_fd, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let field: Field = Class.getDeclaredField(classOf(C_FileDescriptor), S_fd, vm, mut th)?.keep(sf, 0, vm)
     AccessibleObject.setAccessible_boolean_v(AccessibleObject { r: field.r }.nn(0x6af440e)?, true, vm, mut th)?
     this.fileDescriptorField_set(field, vm)
     th.sp = sf; return ()
 }
 pub fn AbstractPty_ReflectionFileDescriptorCreator.new(vm: VM, mut th: Th) -> AbstractPty_ReflectionFileDescriptorCreator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AbstractPty_ReflectionFileDescriptorCreator { r: alloc(C_AbstractPty_ReflectionFileDescriptorCreator, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AbstractPty_ReflectionFileDescriptorCreator { r: alloc(C_AbstractPty_ReflectionFileDescriptorCreator, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn AbstractPty_ReflectionFileDescriptorCreator.newDescriptor(this: AbstractPty_ReflectionFileDescriptorCreator, fd: i32, vm: VM, mut th: Th) -> FileDescriptor needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let descriptor: FileDescriptor = ({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new(vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let descriptor: FileDescriptor = ({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new(vm, mut th)? }).keep(sf, 0, vm)
     try {
-        { let t1: Field = this.fileDescriptorField_(vm); let t2: Object = Object { r: descriptor.r }; let t3: Object = Object { r: Integer.valueOf_int(fd, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); Field.set(t1.nn(0xc79bfc4)?, t2, t3, vm, mut th)? }
+        th.more(sf, 1, 2, vm)
+        { let t1: Field = this.fileDescriptorField_(vm); let t2: Object = Object { r: descriptor.r }; let t3: Object = Object { r: Integer.valueOf_int(fd, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Field.set(t1.nn(0xc79bfc4)?, t2, t3, vm, mut th)? }
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IllegalAccessException.is(xx2.r, vm) {
-            let e: IllegalAccessException = IllegalAccessException { r: xx2.r }.keep(sf + 2, vm)
-            // This should not happen as the field has been set accessible
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        AbstractPty_ReflectionFileDescriptorCreator.newDescriptor_x1(ee1, vm, mut th)?
+        return leave(FileDescriptor.null, sf, mut th)
     } }
     return leave(descriptor, sf, mut th)
+}
+
+// A part of newDescriptor that ends with an exception.
+@cold fn AbstractPty_ReflectionFileDescriptorCreator.newDescriptor_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IllegalAccessException.is(xx1.r, vm) {
+        let e: IllegalAccessException = IllegalAccessException { r: xx1.r }.keep(sf, 2, vm)
+        // This should not happen as the field has been set accessible
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // class org.jline.terminal.impl.AbstractPty$NativeFileDescriptorCreator implements org.jline.terminal.impl.AbstractPty$FileDescriptorCreator
 @derive(Copy, Eq) pub struct AbstractPty_NativeFileDescriptorCreator { pub r: u32 }
 pub const AbstractPty_NativeFileDescriptorCreator.null: AbstractPty_NativeFileDescriptorCreator = AbstractPty_NativeFileDescriptorCreator { r: 0 }
 @inline(always) pub fn AbstractPty_NativeFileDescriptorCreator.nn(this: AbstractPty_NativeFileDescriptorCreator, site: u64) -> AbstractPty_NativeFileDescriptorCreator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AbstractPty_NativeFileDescriptorCreator.keep(this: AbstractPty_NativeFileDescriptorCreator, at: u32, vm: VM) -> AbstractPty_NativeFileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractPty_NativeFileDescriptorCreator.keep(this: AbstractPty_NativeFileDescriptorCreator, sf: u32, k: u64, vm: VM) -> AbstractPty_NativeFileDescriptorCreator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AbstractPty_NativeFileDescriptorCreator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AbstractPty_NativeFileDescriptorCreator || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractPty_NativeFileDescriptorCreator)) }
 @inline(always) pub fn AbstractPty_NativeFileDescriptorCreator.cast(o: u32, vm: VM) -> AbstractPty_NativeFileDescriptorCreator fails { Ex } { if o != 0 && !AbstractPty_NativeFileDescriptorCreator.is(o, vm) { fail badCast(o, C_AbstractPty_NativeFileDescriptorCreator, vm) }; AbstractPty_NativeFileDescriptorCreator { r: o } }
 
@@ -348,8 +383,8 @@ pub const AbstractPty_NativeFileDescriptorCreator.null: AbstractPty_NativeFileDe
     return ()
 }
 pub fn AbstractPty_NativeFileDescriptorCreator.new(vm: VM, mut th: Th) -> AbstractPty_NativeFileDescriptorCreator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AbstractPty_NativeFileDescriptorCreator { r: alloc(C_AbstractPty_NativeFileDescriptorCreator, 1, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AbstractPty_NativeFileDescriptorCreator { r: alloc(C_AbstractPty_NativeFileDescriptorCreator, 1, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)

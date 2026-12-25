@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct NumberFormat { pub r: u32 }
 pub const NumberFormat.null: NumberFormat = NumberFormat { r: 0 }
 @inline(always) pub fn NumberFormat.nn(this: NumberFormat, site: u64) -> NumberFormat fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NumberFormat.keep(this: NumberFormat, at: u32, vm: VM) -> NumberFormat { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NumberFormat.keep(this: NumberFormat, sf: u32, k: u64, vm: VM) -> NumberFormat { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NumberFormat.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_NumberFormat && k <= 850) || (k >= CLASS_COUNT && vm.isUser(k, C_NumberFormat)) }
 @inline(always) pub fn NumberFormat.cast(o: u32, vm: VM) -> NumberFormat fails { Ex } { if o != 0 && !NumberFormat.is(o, vm) { fail badCast(o, C_NumberFormat, vm) }; NumberFormat { r: o } }
 @inline(always) @overflow(wrap) pub fn NumberFormat.minInt_(this: NumberFormat, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -49,39 +49,56 @@ pub fn NumberFormat.init(this: NumberFormat, vm: VM) {
 }
 
 pub fn NumberFormat.big_BigInteger(this: NumberFormat, v: BigInteger, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(NumberFormat.big_BigDecimal_v(this, ({ let _ = BigDecimal.on(vm, mut th)?; BigDecimal.new_BigInteger(v, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(NumberFormat.big_BigDecimal_v(this, ({ let _ = BigDecimal.on(vm, mut th)?; BigDecimal.new_BigInteger(v, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn NumberFormat.text(this: NumberFormat, o: Object, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if (((((Long.is(o.r, vm) || Integer.is(o.r, vm)) || Short.is(o.r, vm)) || Byte.is(o.r, vm)) || AtomicInteger.is(o.r, vm)) || AtomicLong.is(o.r, vm)) || (BigInteger.is(o.r, vm) && (BigInteger.bitLength_v(BigInteger.cast(o.r, vm)?.nn(0xbea240b)?, vm, mut th)? < 64)) {
-        return leave(NumberFormat.integer_v(this, Number.longValue_v(Number.cast(o.r, vm)?.nn(0x7012093)?, vm, mut th)?, vm, mut th)?, sf, mut th)
+    if ((((((Long.is(o.r, vm) || Integer.is(o.r, vm)) || Short.is(o.r, vm)) || Byte.is(o.r, vm)) || AtomicInteger.is(o.r, vm)) || AtomicLong.is(o.r, vm)) || (BigInteger.is(o.r, vm) && (BigInteger.bitLength_v(BigInteger { r: o.r }, vm, mut th)? < 64))) {
+        return NumberFormat.integer_v(this, Number.longValue_v(Number.cast(o.r, vm)?.nn(0x7012093)?, vm, mut th)?, vm, mut th)?
     }
     if BigDecimal.is(o.r, vm) {
-        return leave(NumberFormat.big_BigDecimal_v(this, BigDecimal.cast(o.r, vm)?, vm, mut th)?, sf, mut th)
+        return NumberFormat.big_BigDecimal_v(this, BigDecimal { r: o.r }, vm, mut th)?
     }
     if BigInteger.is(o.r, vm) {
-        return leave(NumberFormat.big_BigInteger_v(this, BigInteger.cast(o.r, vm)?, vm, mut th)?, sf, mut th)
+        return NumberFormat.big_BigInteger_v(this, BigInteger { r: o.r }, vm, mut th)?
     }
     if Number.is(o.r, vm) {
-        return leave(NumberFormat.number_v(this, Number.doubleValue_v(Number.cast(o.r, vm)?.nn(0x94fece0)?, vm, mut th)?, false, vm, mut th)?, sf, mut th)
+        return NumberFormat.number_v(this, Number.doubleValue_v(Number { r: o.r }, vm, mut th)?, false, vm, mut th)?
     }
+    NumberFormat.text_x1(vm, mut th)?
+    return Str.null
+}
+
+// A part of text that ends with an exception.
+@cold fn NumberFormat.text_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Cannot_format_given_Object_as_a_Number, vm, mut th)? }).r)
 }
 
-@inline(always) pub fn NumberFormat.parse_Str_ParsePosition(this: NumberFormat, s: Str, p: ParsePosition, vm: VM, mut th: Th) -> Number needs { Os } fails { Ex } {
+@cold pub fn NumberFormat.parse_Str_ParsePosition(this: NumberFormat, s: Str, p: ParsePosition, vm: VM, mut th: Th) -> Number needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
 pub fn NumberFormat.parse_Str(this: NumberFormat, source: Str, vm: VM, mut th: Th) -> Number needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let p: ParsePosition = ParsePosition.new(0, vm, mut th)?.keep(sf, vm)
-    let n: Number = NumberFormat.parse_Str_ParsePosition_v(this, source, p, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(1, 1, vm)?
+    let p: ParsePosition = ParsePosition.new(0, vm, mut th)?.keep(sf, 0, vm)
+    let n: Number = NumberFormat.parse_Str_ParsePosition_v(this, source, p, vm, mut th)?
     if p.nn(0xf887307)?.index_(vm) == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_java.new(cat3(S_Unparseable_number, source, S__035e, vm, mut th)?.keep(sf + 2, vm), p.nn(0xdd99bec)?.errorIndex_(vm), vm, mut th)? }).r)
+        NumberFormat.parse_Str_x1(source, p, vm, mut th)?
+        return leave(Number.null, sf, mut th)
     }
     return leave(n, sf, mut th)
+}
+
+// A part of parse_Str that ends with an exception.
+@cold fn NumberFormat.parse_Str_x1(source: Str, p: ParsePosition, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, source.r)
+    vm.st(sf + 1, p.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ParseException_java.new(cat3(S_Unparseable_number, source, S__035e, vm, mut th)?.keep(sf, 2, vm), p.nn(0xdd99bec)?.errorIndex_(vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn NumberFormat.parseObject(this: NumberFormat, source: Str, pos: ParsePosition, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -154,11 +171,11 @@ pub fn NumberFormat.setMinimumFractionDigits(this: NumberFormat, n: i32, vm: VM)
     return ()
 }
 
-@inline(always) pub fn NumberFormat.getRoundingMode(this: NumberFormat, vm: VM, mut th: Th) -> RoundingMode needs { Os } fails { Ex } {
+@cold pub fn NumberFormat.getRoundingMode(this: NumberFormat, vm: VM, mut th: Th) -> RoundingMode needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
-@inline(always) pub fn NumberFormat.setRoundingMode(this: NumberFormat, roundingMode: RoundingMode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn NumberFormat.setRoundingMode(this: NumberFormat, roundingMode: RoundingMode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
@@ -167,13 +184,13 @@ pub fn NumberFormat.setMinimumFractionDigits(this: NumberFormat, n: i32, vm: VM)
 }
 
 pub fn NumberFormat.of(l: Locale, pattern: i32, vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(NumberFormat { r: DecimalFormat.new_Str_DecimalFormatSymbols(LocaleData.pattern(LocaleData.of(l, LocaleData.on(vm, mut th)?, mut th)?.nn(0x76a7c2f)?, pattern, vm)?.keep(sf + 1, vm), DecimalFormatSymbols.new_Locale(l, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(NumberFormat { r: DecimalFormat.new_Str_DecimalFormatSymbols(LocaleData.pattern(LocaleData.of(l, LocaleData.on(vm, mut th)?, mut th)?.nn(0x76a7c2f)?, pattern, vm)?.keep(sf, 1, vm), DecimalFormatSymbols.new_Locale(l, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn NumberFormat.getInstance(vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, vm), 0, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, 0, vm), 0, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn NumberFormat.getInstance_Locale(inLocale: Locale, vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
@@ -181,8 +198,8 @@ pub fn NumberFormat.getInstance(vm: VM, mut th: Th) -> NumberFormat needs { Os }
 }
 
 pub fn NumberFormat.getNumberInstance(vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, vm), 0, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, 0, vm), 0, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn NumberFormat.getNumberInstance_Locale(inLocale: Locale, vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
@@ -190,21 +207,21 @@ pub fn NumberFormat.getNumberInstance(vm: VM, mut th: Th) -> NumberFormat needs 
 }
 
 pub fn NumberFormat.getIntegerInstance(vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(NumberFormat.getIntegerInstance_Locale(NumberFormat.here(vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(NumberFormat.getIntegerInstance_Locale(NumberFormat.here(vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn NumberFormat.getIntegerInstance_Locale(inLocale: Locale, vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let f: NumberFormat = NumberFormat.of(inLocale, 0, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let f: NumberFormat = NumberFormat.of(inLocale, 0, vm, mut th)?.keep(sf, 0, vm)
     NumberFormat.setMaximumFractionDigits_v(f.nn(0xe56a565)?, 0, vm, mut th)?
     f.nn(0x68a21ce)?.wholeOnly_set(true, vm)
     return leave(f, sf, mut th)
 }
 
 pub fn NumberFormat.getPercentInstance(vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, vm), 1, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(NumberFormat.of(NumberFormat.here(vm, mut th)?.keep(sf, 0, vm), 1, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn NumberFormat.getPercentInstance_Locale(inLocale: Locale, vm: VM, mut th: Th) -> NumberFormat needs { Os } fails { Ex } {
@@ -216,8 +233,8 @@ pub fn NumberFormat.getPercentInstance(vm: VM, mut th: Th) -> NumberFormat needs
 }
 
 pub fn NumberFormat.equals(this: NumberFormat, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if ((obj.r == 0) || (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r != Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.r)) {
+    let sf = th.enter(1, 1, vm)?
+    if ((obj.r == 0) || (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r != Object.getClass(obj, vm, mut th)?.r)) {
         return leave(false, sf, mut th)
     }
     let f: NumberFormat = NumberFormat.cast(obj.r, vm)?

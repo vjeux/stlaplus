@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Date { pub r: u32 }
 pub const Date.null: Date = Date { r: 0 }
 @inline(always) pub fn Date.nn(this: Date, site: u64) -> Date fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Date.keep(this: Date, at: u32, vm: VM) -> Date { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Date.keep(this: Date, sf: u32, k: u64, vm: VM) -> Date { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Date.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Date || (k >= CLASS_COUNT && vm.isUser(k, C_Date)) }
 @inline(always) pub fn Date.cast(o: u32, vm: VM) -> Date fails { Ex } { if o != 0 && !Date.is(o, vm) { fail badCast(o, C_Date, vm) }; Date { r: o } }
 @inline(always) @overflow(wrap) pub fn Date.time_(this: Date, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -17,8 +17,8 @@ pub const Date.null: Date = Date { r: 0 }
     return ()
 }
 pub fn Date.new(vm: VM, mut th: Th) -> Date needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Date { r: alloc(C_Date, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Date { r: alloc(C_Date, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -56,8 +56,8 @@ pub fn Date.new_long(a0: i64, vm: VM, mut th: Th) -> Date needs { Os } fails { E
     return { let t1: i64 = this.time_(vm); let t2: i64 = anotherDate.nn(0xfc4bbc3)?.time_(vm); let _ = Long.on(vm, mut th)?; Long.compare(t1, t2) }
 }
 
-@inline(always) pub fn Date.equals(this: Date, obj: Object, vm: VM) -> bool fails { Ex } {
-    return Date.is(obj.r, vm) && (this.time_(vm) == Date.cast(obj.r, vm)?.nn(0x4d81953)?.time_(vm))
+@inline(always) pub fn Date.equals(this: Date, obj: Object, vm: VM) -> bool {
+    return Date.is(obj.r, vm) && (this.time_(vm) == Date { r: obj.r }.time_(vm))
 }
 
 @inline(always) pub fn Date.hashCode(this: Date, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -65,26 +65,34 @@ pub fn Date.new_long(a0: i64, vm: VM, mut th: Th) -> Date needs { Os } fails { E
 }
 
 pub fn Date.clone_(this: Date, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(Object.clone_(Object { r: this.r }, vm, mut th)?, sf, mut th)
+        return Object.clone_(Object { r: this.r }, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CloneNotSupportedException.is(xx2.r, vm) {
-            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        Date.clone__x1(ee1, vm, mut th)?
+        return Object.null
     } }
     return Object.null
 }
 
+// A part of clone_ that ends with an exception.
+@cold fn Date.clone__x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if CloneNotSupportedException.is(xx1.r, vm) {
+        let e: CloneNotSupportedException = CloneNotSupportedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn Date.toString(this: Date, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let z: TimeZone = TimeZone.getDefault(vm, mut th)?.keep(sf, vm)
-    let t: DateText = ({ let _ = DateText.on(vm, mut th)?; DateText.new_long_TimeZone(this.time_(vm), z, vm, mut th)? }).keep(sf + 1, vm)
-    return leave(cat2(({ let t1: DateText = t; let t2: TimeZone = z; let t3: Locale = Locale.US_(Locale.on(vm, mut th)?); DateText.format(t1.nn(0x5b3adf7)?, S_EEE_MMM_dd_HH_mm_ss_zzz, t2, t3, vm, mut th)? }).keep(sf + 3, vm), Str.valueOf_int(t.nn(0x9d65607)?.year_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    let z: TimeZone = TimeZone.getDefault(vm, mut th)?.keep(sf, 0, vm)
+    let t: DateText = ({ let _ = DateText.on(vm, mut th)?; DateText.new_long_TimeZone(this.time_(vm), z, vm, mut th)? }).keep(sf, 1, vm)
+    return leave(cat2(({ let t1: DateText = t; let t2: TimeZone = z; let t3: Locale = Locale.US_(Locale.on(vm, mut th)?); DateText.format(t1.nn(0x5b3adf7)?, S_EEE_MMM_dd_HH_mm_ss_zzz, t2, t3, vm, mut th)? }).keep(sf, 3, vm), Str.valueOf_int(t.nn(0x9d65607)?.year_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Date.toInstant(this: Date, vm: VM, mut th: Th) -> Instant needs { Os } fails { Ex } {

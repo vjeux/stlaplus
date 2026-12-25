@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ConstructRegistry { pub r: u32 }
 pub const ConstructRegistry.null: ConstructRegistry = ConstructRegistry { r: 0 }
 @inline(always) pub fn ConstructRegistry.nn(this: ConstructRegistry, site: u64) -> ConstructRegistry fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ConstructRegistry.keep(this: ConstructRegistry, at: u32, vm: VM) -> ConstructRegistry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ConstructRegistry.keep(this: ConstructRegistry, sf: u32, k: u64, vm: VM) -> ConstructRegistry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ConstructRegistry.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ConstructRegistry || (k >= CLASS_COUNT && vm.isUser(k, C_ConstructRegistry)) }
 @inline(always) pub fn ConstructRegistry.cast(o: u32, vm: VM) -> ConstructRegistry fails { Ex } { if o != 0 && !ConstructRegistry.is(o, vm) { fail badCast(o, C_ConstructRegistry, vm) }; ConstructRegistry { r: o } }
 @inline(always) pub fn ConstructRegistry.handlersByNodeKind_(this: ConstructRegistry, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -19,8 +19,8 @@ pub const ConstructRegistry.null: ConstructRegistry = ConstructRegistry { r: 0 }
     return ()
 }
 pub fn ConstructRegistry.new(vm: VM, mut th: Th) -> ConstructRegistry needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = ConstructRegistry { r: alloc(C_ConstructRegistry, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = ConstructRegistry { r: alloc(C_ConstructRegistry, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -30,25 +30,35 @@ pub fn ConstructRegistry.new(vm: VM, mut th: Th) -> ConstructRegistry needs { Os
 ///
 /// @param construct The construct to register
 pub fn ConstructRegistry.register(this: ConstructRegistry, construct: TlaConstruct, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if construct.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Construct_cannot_be_null, vm, mut th)? }).r)
+        ConstructRegistry.register_x1(vm, mut th)?
+        return ()
     }
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
-            let _ = { let t1: Map = this.handlersByNodeKind_(vm); let t2: Object = Object { r: Integer.valueOf_int(TlaConstruct.getSupportedNodeKind_v(construct.nn(0xb7dec3f)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); let t3: Object = Object { r: construct.r }; Map.put_v(t1.nn(0x9e79766)?, t2, t3, vm, mut th)? }
+            let sf = th.open(1, 1, vm)?
+            let _ = { let t1: Map = this.handlersByNodeKind_(vm); let t2: Object = Object { r: Integer.valueOf_int(TlaConstruct.getSupportedNodeKind_v(construct, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); let t3: Object = Object { r: construct.r }; Map.put_v(t1.nn(0x9e79766)?, t2, t3, vm, mut th)? }
+            th.sp = sf
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of register that ends with an exception.
+@cold fn ConstructRegistry.register_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Construct_cannot_be_null, vm, mut th)? }).r)
 }
 
 /// Find a construct handler for the given tree node.
@@ -56,9 +66,9 @@ pub fn ConstructRegistry.register(this: ConstructRegistry, construct: TlaConstru
 /// @param node The tree node to find a handler for
 /// @return The best matching construct handler, or null if none found
 pub fn ConstructRegistry.findHandler(this: ConstructRegistry, node: TreeNode, vm: VM, mut th: Th) -> TlaConstruct needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if node.r == 0 {
-        return leave(TlaConstruct.null, sf, mut th)
+        return TlaConstruct.null
     }
-    return leave(TlaConstruct.cast(({ let t1: Map = this.handlersByNodeKind_(vm); let t2: Object = Object { r: Integer.valueOf_int(TreeNode.getKind_v(node.nn(0xc121518)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); Map.get_v(t1.nn(0xe8aed89)?, t2, vm, mut th)? }).r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(TlaConstruct.cast(({ let t1: Map = this.handlersByNodeKind_(vm); let t2: Object = Object { r: Integer.valueOf_int(TreeNode.getKind_v(node, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.get_v(t1.nn(0xe8aed89)?, t2, vm, mut th)? }).r, vm)?, sf, mut th)
 }

@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Held { pub r: u32 }
 pub const Held.null: Held = Held { r: 0 }
 @inline(always) pub fn Held.nn(this: Held, site: u64) -> Held fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Held.keep(this: Held, at: u32, vm: VM) -> Held { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Held.keep(this: Held, sf: u32, k: u64, vm: VM) -> Held { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Held.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Held }
 @inline(always) pub fn Held.cast(o: u32, vm: VM) -> Held fails { Ex } { if o != 0 && !Held.is(o, vm) { fail badCast(o, C_Held, vm) }; Held { r: o } }
 @inline(always) pub fn Held.locks_(this: Held, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -23,17 +23,16 @@ pub const Held.null: Held = Held { r: 0 }
     return ()
 }
 pub fn Held.new(vm: VM, mut th: Th) -> Held needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Held { r: alloc(C_Held, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Held { r: alloc(C_Held, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
-pub fn Held.of(t: Thread, vm: VM, mut th: Th) -> Held needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let h: Held = t.nn(0x7050320)?.held_(vm).keep(sf, vm)
-    return leave(if h.r == 0 { { let t1: Thread = t; let t2: Held = Held.new(vm, mut th)?; t1.nn(0x32dfd8d)?.held_set(t2, vm); t2 } } else { h }, sf, mut th)
+@inline(always) pub fn Held.of(t: Thread, vm: VM, mut th: Th) -> Held needs { Os } fails { Ex } {
+    let h: Held = t.nn(0x7050320)?.held_(vm)
+    return if h.r == 0 { { let t1: Thread = t; let t2: Held = Held.new(vm, mut th)?; t1.nn(0x32dfd8d)?.held_set(t2, vm); t2 } } else { h }
 }
 
 @overflow(wrap)
@@ -53,13 +52,14 @@ pub fn Held.find(this: Held, l: Object, vm: VM) -> i32 fails { Ex } {
 /// Makes room for one more, so that `add` cannot fail.
 @overflow(wrap)
 pub fn Held.room(this: Held, vm: VM, mut th: Th) -> Held needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.count_(vm) == this.locks_(vm).len(0x39329cd, vm)? {
-        let l: Arr = Arrays.copyOf_Objects_int(this.locks_(vm).keep(sf, vm), 2 * this.count_(vm), vm, mut th)?.keep(sf, vm)
-        this.times_set(Arrays.copyOf_ints_int(this.times_(vm).keep(sf + 1, vm), 2 * this.count_(vm), vm, mut th)?, vm)
+        let sf = th.enter(2, 2, vm)?
+        let l: Arr = Arrays.copyOf_Objects_int(this.locks_(vm).keep(sf, 0, vm), 2 * this.count_(vm), vm, mut th)?.keep(sf, 0, vm)
+        this.times_set(Arrays.copyOf_ints_int(this.times_(vm).keep(sf, 1, vm), 2 * this.count_(vm), vm, mut th)?, vm)
         this.locks_set(l, vm)
+        th.sp = sf
     }
-    return leave(this, sf, mut th)
+    return this
 }
 
 @overflow(wrap)

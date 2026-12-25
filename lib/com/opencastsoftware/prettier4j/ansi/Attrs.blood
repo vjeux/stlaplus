@@ -32,7 +32,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Attrs { pub r: u32 }
 pub const Attrs.null: Attrs = Attrs { r: 0 }
 @inline(always) pub fn Attrs.nn(this: Attrs, site: u64) -> Attrs fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Attrs.keep(this: Attrs, at: u32, vm: VM) -> Attrs { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Attrs.keep(this: Attrs, sf: u32, k: u64, vm: VM) -> Attrs { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Attrs.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Attrs }
 @inline(always) pub fn Attrs.cast(o: u32, vm: VM) -> Attrs fails { Ex } { if o != 0 && !Attrs.is(o, vm) { fail badCast(o, C_Attrs, vm) }; Attrs { r: o } }
 pub const Attrs.MAX_SGR_PARAMS: i32 = 16
@@ -57,33 +57,34 @@ pub fn Attrs.new(vm: VM, mut th: Th) -> Attrs needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn Attrs.withStyles(attrs: i64, styles: Arr, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let attrs: i64 = attrs
     {
-        let arr_: Arr = styles.keep(sf, vm)
+        let arr_: Arr = styles
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
         while i_ < len_ {
             let style: Styles_StylesOperator = Styles_StylesOperator { r: arr_.at(i_, 0x2471770, vm)? }
             {
-                attrs = LongUnaryOperator.applyAsLong_v(LongUnaryOperator { r: style.r }.keep(sf + 1, vm).nn(0x81bc74e)?, attrs, vm, mut th)?
+                attrs = LongUnaryOperator.applyAsLong_v(LongUnaryOperator { r: style.r }.keep(sf, 0, vm).nn(0x81bc74e)?, attrs, vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    return leave(attrs, sf, mut th)
+    return attrs
 }
 
 @overflow(wrap)
 pub fn Attrs.transition(output: Appendable, prev: i64, next: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if next <= Attrs.EMPTY {
         if !Attrs.isEmpty(prev) {
             let _ = Appendable.append_CharSequence_v(output.nn(0x96e7888)?, CharSequence { r: AnsiConstants.RESET.r }, vm, mut th)?
         }
-        th.sp = sf; return ()
+        return ()
     }
-    let sgrParams: IntArr = IntArr.new(Attrs.MAX_SGR_PARAMS, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(5, 6, vm)?
+    let sgrParams: IntArr = IntArr.new(Attrs.MAX_SGR_PARAMS, vm, mut th)?.keep(sf, 0, vm)
     let sgrParamsCount: i32 = 0
     // Bold & faint are both reset by the same SGR code
     if (Attrs.isBold(next) || Attrs.isFaint(next)) != (Attrs.isBold(prev) || Attrs.isFaint(prev)) {
@@ -110,11 +111,11 @@ pub fn Attrs.transition(output: Appendable, prev: i64, next: i64, vm: VM, mut th
     if Attrs.isStrikethrough(next) != Attrs.isStrikethrough(prev) {
         sgrParams.set({ let t8: i32 = sgrParamsCount; sgrParamsCount = t8 + 1; t8 }, if Attrs.isStrikethrough(next) { DisplayStyle.code(DisplayStyle.STRIKETHROUGH_(DisplayStyle.on(vm, mut th)?).nn(0x3f125f8)?, vm) } else { DisplayStyle.code(DisplayStyle.STRIKETHROUGH_OFF_(DisplayStyle.on(vm, mut th)?).nn(0x4acf04f)?, vm) }, 0xed516f4, vm)?
     }
-    let nextFgColor: Color = Attrs.fgColor(next, vm, mut th)?.keep(sf + 1, vm)
-    let prevFgColor: Color = Attrs.fgColor(prev, vm, mut th)?.keep(sf + 2, vm)
-    if ((nextFgColor.r != 0) && !Object.equals_v(Object { r: nextFgColor.r }.nn(0x3187985)?, Object { r: prevFgColor.r }, vm, mut th)?) {
+    let nextFgColor: Color = Attrs.fgColor(next, vm, mut th)?.keep(sf, 1, vm)
+    let prevFgColor: Color = Attrs.fgColor(prev, vm, mut th)?.keep(sf, 2, vm)
+    if ((nextFgColor.r != 0) && !Object.equals_v(Object { r: nextFgColor.r }, Object { r: prevFgColor.r }, vm, mut th)?) {
         {
-            let arr_: IntArr = Color.fgParams_v(nextFgColor.nn(0xccbacaf)?, vm, mut th)?
+            let arr_: IntArr = Color.fgParams_v(nextFgColor, vm, mut th)?
             let len_: i32 = arr_.len(0x6d4ae81, vm)?
             let i_: i32 = 0
             while i_ < len_ {
@@ -128,11 +129,11 @@ pub fn Attrs.transition(output: Appendable, prev: i64, next: i64, vm: VM, mut th
     } else if (nextFgColor.r == 0) && (prevFgColor.r != 0) {
         sgrParams.set({ let t10: i32 = sgrParamsCount; sgrParamsCount = t10 + 1; t10 }, Color16.fgCode(Color16.DEFAULT_(Color16.on(vm, mut th)?).nn(0xe704e76)?, vm), 0xed516f4, vm)?
     }
-    let nextBgColor: Color = Attrs.bgColor(next, vm, mut th)?.keep(sf + 3, vm)
-    let prevBgColor: Color = Attrs.bgColor(prev, vm, mut th)?.keep(sf + 4, vm)
-    if ((nextBgColor.r != 0) && !Object.equals_v(Object { r: nextBgColor.r }.nn(0x5f005f9)?, Object { r: prevBgColor.r }, vm, mut th)?) {
+    let nextBgColor: Color = Attrs.bgColor(next, vm, mut th)?.keep(sf, 3, vm)
+    let prevBgColor: Color = Attrs.bgColor(prev, vm, mut th)?.keep(sf, 4, vm)
+    if ((nextBgColor.r != 0) && !Object.equals_v(Object { r: nextBgColor.r }, Object { r: prevBgColor.r }, vm, mut th)?) {
         {
-            let arr_: IntArr = Color.bgParams_v(nextBgColor.nn(0xd112bf7)?, vm, mut th)?
+            let arr_: IntArr = Color.bgParams_v(nextBgColor, vm, mut th)?
             let len_: i32 = arr_.len(0x9eb8c51, vm)?
             let i_: i32 = 0
             while i_ < len_ {
@@ -152,13 +153,16 @@ pub fn Attrs.transition(output: Appendable, prev: i64, next: i64, vm: VM, mut th
     let _ = Appendable.append_CharSequence_v(output.nn(0x96e7888)?, CharSequence { r: AnsiConstants.CSI.r }, vm, mut th)?
     {
         let i: i32 = 0
+        th.more(sf, 5, 6, vm)
         while i < sgrParamsCount {
+            th.poll(vm)
             if i > 0 {
                 let _ = Appendable.append_char_v(output.nn(0xb399688)?, ';', vm, mut th)?
             }
-            let _ = { let t13: Appendable = output; let t14: CharSequence = CharSequence { r: Integer.toString_int(sgrParams.at(i, 0xe8325bb, vm)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm); Appendable.append_CharSequence_v(t13.nn(0x96e7888)?, t14, vm, mut th)? }
+            let _ = { let t13: Appendable = output; let t14: CharSequence = CharSequence { r: Integer.toString_int(sgrParams.at(i, 0xe8325bb, vm)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 5, vm); Appendable.append_CharSequence_v(t13.nn(0x96e7888)?, t14, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 5
     }
     let _ = Appendable.append_char_v(output.nn(0xb399688)?, 'm', vm, mut th)?
     th.sp = sf; return ()
@@ -193,7 +197,7 @@ pub fn Attrs.color(attrs: i64, colorType: ColorType, shiftValue: i64, vm: VM, mu
         return Color.null
     }
     let colorBits: i32 = (attrs.to_u64() >> shiftValue.to_u64()).to_i64().to_i32() & 16777215
-    match (Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(Attrs_1.on(vm, mut th)?).at(Enum.ordinal(Enum { r: colorType.r }.nn(0x314fce3)?, vm), 0xdb35041, vm)?) {
+    match (Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(Attrs_1.on(vm, mut th)?).at(Enum.ordinal(Enum { r: colorType.r }, vm), 0xdb35041, vm)?) {
         1 => {
             return Color { r: Color16.withCode(colorBits, Color16.on(vm, mut th)?, mut th)?.r }
         }
@@ -209,21 +213,21 @@ pub fn Attrs.color(attrs: i64, colorType: ColorType, shiftValue: i64, vm: VM, mu
 }
 
 pub fn Attrs.fgColor(attrs: i64, vm: VM, mut th: Th) -> Color needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if attrs == Attrs.NULL {
-        return leave(Color.null, sf, mut th)
+        return Color.null
     }
     let colorType: ColorType = Attrs.fgColorType(attrs, vm, mut th)?
-    return leave(Attrs.color(attrs, colorType.keep(sf, vm), Attrs.FG_COLOR_SHIFT, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Attrs.color(attrs, colorType.keep(sf, 0, vm), Attrs.FG_COLOR_SHIFT, vm, mut th)?, sf, mut th)
 }
 
 pub fn Attrs.bgColor(attrs: i64, vm: VM, mut th: Th) -> Color needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if attrs == Attrs.NULL {
-        return leave(Color.null, sf, mut th)
+        return Color.null
     }
     let colorType: ColorType = Attrs.bgColorType(attrs, vm, mut th)?
-    return leave(Attrs.color(attrs, colorType.keep(sf, vm), Attrs.BG_COLOR_SHIFT, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Attrs.color(attrs, colorType.keep(sf, 0, vm), Attrs.BG_COLOR_SHIFT, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) @overflow(wrap) pub fn Attrs.isBold(attrs: i64) -> bool {
@@ -262,7 +266,7 @@ pub fn Attrs.bgColor(attrs: i64, vm: VM, mut th: Th) -> Color needs { Os } fails
 @derive(Copy, Eq) pub struct Attrs_1 { pub r: u32 }
 pub const Attrs_1.null: Attrs_1 = Attrs_1 { r: 0 }
 @inline(always) pub fn Attrs_1.nn(this: Attrs_1, site: u64) -> Attrs_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Attrs_1.keep(this: Attrs_1, at: u32, vm: VM) -> Attrs_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Attrs_1.keep(this: Attrs_1, sf: u32, k: u64, vm: VM) -> Attrs_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Attrs_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Attrs_1 }
 @inline(always) pub fn Attrs_1.cast(o: u32, vm: VM) -> Attrs_1 fails { Ex } { if o != 0 && !Attrs_1.is(o, vm) { fail badCast(o, C_Attrs_1, vm) }; Attrs_1 { r: o } }
 @inline(always) pub fn Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[477].load(std.sync.Ordering.Relaxed) } }
@@ -270,41 +274,46 @@ pub const Attrs_1.null: Attrs_1 = Attrs_1 { r: 0 }
 
 // Static initializers
 pub fn Attrs_1.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_set(IntArr.new(ColorType.values(ColorType.on(vm, mut th)?, mut th)?.len(0x4e09532, vm)?, vm, mut th)?, vm)
     {
+        let base1: u32 = th.sp
         try {
             Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(vm).set(Enum.ordinal(Enum { r: ColorType.COLOR_16_(ColorType.on(vm, mut th)?).r }.nn(0x89a2f1e)?, vm), 1, 0x5667da8, vm)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if NoSuchFieldError.is(xx2.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx2.r }
+            th.sp = base1
+            let sf = th.begin(1, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if NoSuchFieldError.is(xx1.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx1.r }
             } else { fail ee1 }
+            th.sp = sf
         } }
+        let base2: u32 = th.sp
         try {
             Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(vm).set(Enum.ordinal(Enum { r: ColorType.COLOR_XTERM_(ColorType.on(vm, mut th)?).r }.nn(0xcf0bc41)?, vm), 2, 0x5667da8, vm)?
-        } catch { ee3 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx4: Throwable = caught(ee3, sf, vm, mut th)
-            if NoSuchFieldError.is(xx4.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx4.r }
-            } else { fail ee3 }
+        } catch { ee2 => {
+            th.sp = base2
+            let sf = th.begin(1, vm)
+            let xx2: Throwable = caught(ee2, sf, vm, mut th)
+            if NoSuchFieldError.is(xx2.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx2.r }
+            } else { fail ee2 }
+            th.sp = sf
         } }
+        let base3: u32 = th.sp
         try {
             Attrs_1._SwitchMap_com_opencastsoftware_prettier4j_ansi_ColorType_(vm).set(Enum.ordinal(Enum { r: ColorType.COLOR_RGB_(ColorType.on(vm, mut th)?).r }.nn(0x75b3b9d)?, vm), 3, 0x5667da8, vm)?
-        } catch { ee5 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx6: Throwable = caught(ee5, sf, vm, mut th)
-            if NoSuchFieldError.is(xx6.r, vm) {
-                let ex: NoSuchFieldError = NoSuchFieldError { r: xx6.r }
-            } else { fail ee5 }
+        } catch { ee3 => {
+            th.sp = base3
+            let sf = th.begin(1, vm)
+            let xx3: Throwable = caught(ee3, sf, vm, mut th)
+            if NoSuchFieldError.is(xx3.r, vm) {
+                let ex: NoSuchFieldError = NoSuchFieldError { r: xx3.r }
+            } else { fail ee3 }
+            th.sp = sf
         } }
     }
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn Attrs_1.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(476) { return vm }; Attrs_1.start(vm, mut th)?; vm }
 @cold pub fn Attrs_1.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {

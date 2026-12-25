@@ -20,7 +20,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Streams { pub r: u32 }
 pub const Streams.null: Streams = Streams { r: 0 }
 @inline(always) pub fn Streams.nn(this: Streams, site: u64) -> Streams fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Streams.keep(this: Streams, at: u32, vm: VM) -> Streams { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Streams.keep(this: Streams, sf: u32, k: u64, vm: VM) -> Streams { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Streams.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Streams }
 @inline(always) pub fn Streams.cast(o: u32, vm: VM) -> Streams fails { Ex } { if o != 0 && !Streams.is(o, vm) { fail badCast(o, C_Streams, vm) }; Streams { r: o } }
 
@@ -28,8 +28,8 @@ pub const Streams.null: Streams = Streams { r: 0 }
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 pub fn Streams.new(vm: VM, mut th: Th) -> Streams needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Streams { r: alloc(C_Streams, 1, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Streams { r: alloc(C_Streams, 1, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -37,37 +37,74 @@ pub fn Streams.new(vm: VM, mut th: Th) -> Streams needs { Os } fails { Ex } {
 
 /// Takes a reader in any state and returns the next value as a JsonElement.
 pub fn Streams.parse(reader: JsonReader, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let isEmpty: bool = true
+    let base1: u32 = th.sp
     try {
         let unused: JsonToken = JsonReader.peek_v(reader.nn(0xa0a843c)?, vm, mut th)?
         isEmpty = false
-        return leave(JsonElementTypeAdapter.read_JsonReader(JsonElementTypeAdapter.ADAPTER_(JsonElementTypeAdapter.on(vm, mut th)?).nn(0xc7a15ff)?, reader, vm, mut th)?, sf, mut th)
+        return JsonElementTypeAdapter.read_JsonReader(JsonElementTypeAdapter.ADAPTER_(JsonElementTypeAdapter.on(vm, mut th)?).nn(0xc7a15ff)?, reader, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if EOFException.is(xx2.r, vm) {
-            let e: EOFException = EOFException { r: xx2.r }.keep(sf + 1, vm)
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if EOFException.is(xx1.r, vm) {
+            let e: EOFException = EOFException { r: xx1.r }
             // For compatibility with JSON 1.5 and earlier, we return a JsonNull for
             // empty documents instead of throwing.
             if isEmpty {
                 return leave(JsonElement { r: JsonNull.INSTANCE_(JsonNull.on(vm, mut th)?).r }, sf, mut th)
             }
             // The stream ended prematurely so it is likely a syntax error.
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else if MalformedJsonException.is(xx2.r, vm) {
-            let e: MalformedJsonException = MalformedJsonException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else if NumberFormatException.is(xx2.r, vm) {
-            let e: NumberFormatException = NumberFormatException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+            Streams.parse_x1(e, vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
+        } else if MalformedJsonException.is(xx1.r, vm) {
+            let e: MalformedJsonException = MalformedJsonException { r: xx1.r }
+            Streams.parse_x2(e, vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
+        } else if IOException.is(xx1.r, vm) {
+            let e: IOException = IOException { r: xx1.r }
+            Streams.parse_x3(e, vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
+        } else if NumberFormatException.is(xx1.r, vm) {
+            let e: NumberFormatException = NumberFormatException { r: xx1.r }
+            Streams.parse_x4(e, vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return JsonElement.null
+}
+
+// A part of parse that ends with an exception.
+@cold fn Streams.parse_x1(e: EOFException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, e.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn Streams.parse_x2(e: MalformedJsonException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, e.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn Streams.parse_x3(e: IOException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, e.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+}
+
+// A part of parse that ends with an exception.
+@cold fn Streams.parse_x4(e: NumberFormatException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, e.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
 }
 
 /// Writes the JSON element to the writer, recursively.
@@ -77,7 +114,7 @@ pub fn Streams.parse(reader: JsonReader, vm: VM, mut th: Th) -> JsonElement need
 }
 
 @inline(always) pub fn Streams.writerForAppendable(appendable: Appendable, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    return if Writer.is(appendable.r, vm) { Writer.cast(appendable.r, vm)? } else { Writer { r: Streams_AppendableWriter.new(appendable, vm, mut th)?.r } }
+    return if Writer.is(appendable.r, vm) { Writer { r: appendable.r } } else { Writer { r: Streams_AppendableWriter.new(appendable, vm, mut th)?.r } }
 }
 
 // Adapts an {@link Appendable} so it can be passed anywhere a {@link Writer} is used.
@@ -85,7 +122,7 @@ pub fn Streams.parse(reader: JsonReader, vm: VM, mut th: Th) -> JsonElement need
 @derive(Copy, Eq) pub struct Streams_AppendableWriter { pub r: u32 }
 pub const Streams_AppendableWriter.null: Streams_AppendableWriter = Streams_AppendableWriter { r: 0 }
 @inline(always) pub fn Streams_AppendableWriter.nn(this: Streams_AppendableWriter, site: u64) -> Streams_AppendableWriter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Streams_AppendableWriter.keep(this: Streams_AppendableWriter, at: u32, vm: VM) -> Streams_AppendableWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Streams_AppendableWriter.keep(this: Streams_AppendableWriter, sf: u32, k: u64, vm: VM) -> Streams_AppendableWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Streams_AppendableWriter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Streams_AppendableWriter }
 @inline(always) pub fn Streams_AppendableWriter.cast(o: u32, vm: VM) -> Streams_AppendableWriter fails { Ex } { if o != 0 && !Streams_AppendableWriter.is(o, vm) { fail badCast(o, C_Streams_AppendableWriter, vm) }; Streams_AppendableWriter { r: o } }
 @inline(always) pub fn Streams_AppendableWriter.appendable_(this: Streams_AppendableWriter, vm: VM) -> Appendable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Appendable { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -100,8 +137,8 @@ pub const Streams_AppendableWriter.null: Streams_AppendableWriter = Streams_Appe
     return ()
 }
 pub fn Streams_AppendableWriter.new(a0: Appendable, vm: VM, mut th: Th) -> Streams_AppendableWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Streams_AppendableWriter { r: alloc(C_Streams_AppendableWriter, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Streams_AppendableWriter { r: alloc(C_Streams_AppendableWriter, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -109,15 +146,14 @@ pub fn Streams_AppendableWriter.new(a0: Appendable, vm: VM, mut th: Th) -> Strea
 
 @overflow(wrap)
 pub fn Streams_AppendableWriter.write_chars_int_int(this: Streams_AppendableWriter, chars: CharArr, offset: i32, length: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Streams_AppendableWriter_CurrentWrite.setChars(this.currentWrite_(vm).nn(0xf2b14e5)?, chars, vm)
     let _ = Appendable.append_CharSequence_int_int_v(this.appendable_(vm).nn(0xf517d30)?, CharSequence { r: this.currentWrite_(vm).r }, offset, offset + length, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // this is intentionally ungrouped, see comment below
 pub fn Streams_AppendableWriter.flush(this: Streams_AppendableWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     if Flushable.is(this.appendable_(vm).r, vm) {
         Flushable.flush_v(Flushable.cast(this.appendable_(vm).r, vm)?.nn(0x99db8c7)?, vm, mut th)?
     }
@@ -125,7 +161,7 @@ pub fn Streams_AppendableWriter.flush(this: Streams_AppendableWriter, vm: VM, mu
 }
 
 pub fn Streams_AppendableWriter.close(this: Streams_AppendableWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     if Closeable.is(this.appendable_(vm).r, vm) {
         Closeable.close_v(Closeable.cast(this.appendable_(vm).r, vm)?.nn(0x8720810)?, vm, mut th)?
     }
@@ -134,10 +170,9 @@ pub fn Streams_AppendableWriter.close(this: Streams_AppendableWriter, vm: VM, mu
 
 // Override these methods for better performance
 // They would otherwise unnecessarily create Strings or char arrays
-pub fn Streams_AppendableWriter.write_int(this: Streams_AppendableWriter, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+@inline(always) pub fn Streams_AppendableWriter.write_int(this: Streams_AppendableWriter, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let _ = Appendable.append_char_v(this.appendable_(vm).nn(0x5412664)?, i.to_u16(), vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) @overflow(wrap) pub fn Streams_AppendableWriter.write_Str_int_int(this: Streams_AppendableWriter, str: Str, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -148,25 +183,23 @@ pub fn Streams_AppendableWriter.write_int(this: Streams_AppendableWriter, i: i32
 }
 
 pub fn Streams_AppendableWriter.append_CharSequence(this: Streams_AppendableWriter, csq: CharSequence, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let _ = Appendable.append_CharSequence_v(this.appendable_(vm).nn(0xb13910a)?, csq, vm, mut th)?
     return leave(Writer { r: this.r }, sf, mut th)
 }
 
 pub fn Streams_AppendableWriter.append_CharSequence_int_int(this: Streams_AppendableWriter, csq: CharSequence, start: i32, end: i32, vm: VM, mut th: Th) -> Writer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let _ = Appendable.append_CharSequence_int_int_v(this.appendable_(vm).nn(0xf517d30)?, csq, start, end, vm, mut th)?
     return leave(Writer { r: this.r }, sf, mut th)
 }
 
-pub fn Streams_AppendableWriter.append_CharSequence_int_int_(this: Streams_AppendableWriter, csq: CharSequence, start: i32, end: i32, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Appendable { r: Streams_AppendableWriter.append_CharSequence_int_int(this, csq, start, end, vm, mut th)?.r }, sf, mut th)
+@inline(always) pub fn Streams_AppendableWriter.append_CharSequence_int_int_(this: Streams_AppendableWriter, csq: CharSequence, start: i32, end: i32, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
+    return Appendable { r: Streams_AppendableWriter.append_CharSequence_int_int(this, csq, start, end, vm, mut th)?.r }
 }
 
-pub fn Streams_AppendableWriter.append_CharSequence_(this: Streams_AppendableWriter, csq: CharSequence, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Appendable { r: Streams_AppendableWriter.append_CharSequence(this, csq, vm, mut th)?.r }, sf, mut th)
+@inline(always) pub fn Streams_AppendableWriter.append_CharSequence_(this: Streams_AppendableWriter, csq: CharSequence, vm: VM, mut th: Th) -> Appendable needs { Os } fails { Ex } {
+    return Appendable { r: Streams_AppendableWriter.append_CharSequence(this, csq, vm, mut th)?.r }
 }
 
 // A mutable char sequence pointing at a single char[].
@@ -174,7 +207,7 @@ pub fn Streams_AppendableWriter.append_CharSequence_(this: Streams_AppendableWri
 @derive(Copy, Eq) pub struct Streams_AppendableWriter_CurrentWrite { pub r: u32 }
 pub const Streams_AppendableWriter_CurrentWrite.null: Streams_AppendableWriter_CurrentWrite = Streams_AppendableWriter_CurrentWrite { r: 0 }
 @inline(always) pub fn Streams_AppendableWriter_CurrentWrite.nn(this: Streams_AppendableWriter_CurrentWrite, site: u64) -> Streams_AppendableWriter_CurrentWrite fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Streams_AppendableWriter_CurrentWrite.keep(this: Streams_AppendableWriter_CurrentWrite, at: u32, vm: VM) -> Streams_AppendableWriter_CurrentWrite { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Streams_AppendableWriter_CurrentWrite.keep(this: Streams_AppendableWriter_CurrentWrite, sf: u32, k: u64, vm: VM) -> Streams_AppendableWriter_CurrentWrite { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Streams_AppendableWriter_CurrentWrite.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Streams_AppendableWriter_CurrentWrite }
 @inline(always) pub fn Streams_AppendableWriter_CurrentWrite.cast(o: u32, vm: VM) -> Streams_AppendableWriter_CurrentWrite fails { Ex } { if o != 0 && !Streams_AppendableWriter_CurrentWrite.is(o, vm) { fail badCast(o, C_Streams_AppendableWriter_CurrentWrite, vm) }; Streams_AppendableWriter_CurrentWrite { r: o } }
 @inline(always) pub fn Streams_AppendableWriter_CurrentWrite.chars_(this: Streams_AppendableWriter_CurrentWrite, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -208,15 +241,16 @@ pub fn Streams_AppendableWriter_CurrentWrite.new(vm: VM, mut th: Th) -> Streams_
 
 @overflow(wrap)
 pub fn Streams_AppendableWriter_CurrentWrite.subSequence(this: Streams_AppendableWriter_CurrentWrite, start: i32, end: i32, vm: VM, mut th: Th) -> CharSequence needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(CharSequence { r: ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.chars_(vm).keep(sf, vm), start, end - start, vm, mut th)? }).r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(CharSequence { r: ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.chars_(vm).keep(sf, 0, vm), start, end - start, vm, mut th)? }).r }, sf, mut th)
 }
 
 // Must return string representation to satisfy toString() contract
 pub fn Streams_AppendableWriter_CurrentWrite.toString(this: Streams_AppendableWriter_CurrentWrite, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.cachedString_(vm).r == 0 {
-        this.cachedString_set({ let _ = Str.on(vm, mut th)?; Str.new_chars(this.chars_(vm).keep(sf, vm), vm, mut th)? }, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.cachedString_set({ let _ = Str.on(vm, mut th)?; Str.new_chars(this.chars_(vm).keep(sf, 0, vm), vm, mut th)? }, vm)
+        th.sp = sf
     }
-    return leave(this.cachedString_(vm), sf, mut th)
+    return this.cachedString_(vm)
 }

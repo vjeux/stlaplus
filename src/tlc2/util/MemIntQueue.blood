@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MemIntQueue { pub r: u32 }
 pub const MemIntQueue.null: MemIntQueue = MemIntQueue { r: 0 }
 @inline(always) pub fn MemIntQueue.nn(this: MemIntQueue, site: u64) -> MemIntQueue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MemIntQueue.keep(this: MemIntQueue, at: u32, vm: VM) -> MemIntQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MemIntQueue.keep(this: MemIntQueue, sf: u32, k: u64, vm: VM) -> MemIntQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemIntQueue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemIntQueue }
 @inline(always) pub fn MemIntQueue.cast(o: u32, vm: VM) -> MemIntQueue fails { Ex } { if o != 0 && !MemIntQueue.is(o, vm) { fail badCast(o, C_MemIntQueue, vm) }; MemIntQueue { r: o } }
 pub const MemIntQueue.InitialSize: i32 = 4096
@@ -26,8 +26,8 @@ pub const MemIntQueue.InitialSize: i32 = 4096
     return ()
 }
 pub fn MemIntQueue.new_Str_Str(a0: Str, a1: Str, vm: VM, mut th: Th) -> MemIntQueue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MemIntQueue { r: alloc(C_MemIntQueue, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MemIntQueue { r: alloc(C_MemIntQueue, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_Str(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -41,8 +41,8 @@ pub fn MemIntQueue.init_Str_Str_int(this: MemIntQueue, metadir: Str, filename: S
     return ()
 }
 pub fn MemIntQueue.new_Str_Str_int(a0: Str, a1: Str, a2: i32, vm: VM, mut th: Th) -> MemIntQueue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MemIntQueue { r: alloc(C_MemIntQueue, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MemIntQueue { r: alloc(C_MemIntQueue, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Str_Str_int(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -50,21 +50,22 @@ pub fn MemIntQueue.new_Str_Str_int(a0: Str, a1: Str, a2: i32, vm: VM, mut th: Th
 
 @overflow(wrap)
 pub fn MemIntQueue.enqueueInt(this: MemIntQueue, elem: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (MemBasedSet { r: this.r }.size_(vm) == MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)?) {
         // grow the array
-        let newElems: IntArr = MemBasedSet.ensureCapacity_v(MemBasedSet { r: this.r }, MemIntQueue.InitialSize, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let newElems: IntArr = MemBasedSet.ensureCapacity_v(MemBasedSet { r: this.r }, MemIntQueue.InitialSize, vm, mut th)?.keep(sf, 0, vm)
         // copy old content to new array
         let copyLen: i32 = MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)? - this.start_(vm)
-        System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf + 1, vm), this.start_(vm), Object { r: newElems.r }, 0, copyLen, System.on(vm, mut th)?, mut th)?
-        System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf + 1, vm), 0, Object { r: newElems.r }, copyLen, this.start_(vm), System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf, 1, vm), this.start_(vm), Object { r: newElems.r }, 0, copyLen, System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf, 1, vm), 0, Object { r: newElems.r }, copyLen, this.start_(vm), System.on(vm, mut th)?, mut th)?
         MemBasedSet { r: this.r }.elems_set(newElems, vm)
         this.start_set(0, vm)
+        th.sp = sf
     }
     let last: i32 = irem(this.start_(vm) + MemBasedSet { r: this.r }.size_(vm), MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)?)?
     MemBasedSet { r: this.r }.elems_(vm).set(last, elem, 0xc7005f0, vm)?
     let t1: MemBasedSet = MemBasedSet { r: this.r }; t1.size_set(t1.size_(vm) + 1, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) @overflow(wrap) pub fn MemIntQueue.enqueueLong(this: MemIntQueue, elem: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -75,15 +76,22 @@ pub fn MemIntQueue.enqueueInt(this: MemIntQueue, elem: i32, vm: VM, mut th: Th) 
 
 @overflow(wrap)
 pub fn MemIntQueue.dequeueInt(this: MemIntQueue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Assert.check(this.len > 0);
     if (MemBasedSet { r: this.r }.size_(vm) < 1) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        MemIntQueue.dequeueInt_x1(vm, mut th)?
+        return 0
     }
     let res: i32 = MemBasedSet { r: this.r }.elems_(vm).at(this.start_(vm), 0x283d009, vm)?
     let t1: MemBasedSet = MemBasedSet { r: this.r }; t1.size_set(t1.size_(vm) - 1, vm)
     this.start_set(irem(this.start_(vm) + 1, MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)?)?, vm)
-    return leave(res, sf, mut th)
+    return res
+}
+
+// A part of dequeueInt that ends with an exception.
+@cold fn MemIntQueue.dequeueInt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn MemIntQueue.dequeueLong(this: MemIntQueue, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
@@ -96,9 +104,17 @@ pub fn MemIntQueue.dequeueInt(this: MemIntQueue, vm: VM, mut th: Th) -> i32 need
 pub fn MemIntQueue.popInt(this: MemIntQueue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     // Assert.check(this.len > 0);
     if (MemBasedSet { r: this.r }.size_(vm) < 1) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        MemIntQueue.popInt_x1(vm, mut th)?
+        return 0
     }
     return MemBasedSet { r: this.r }.elems_(vm).at({ let t1: MemBasedSet = MemBasedSet { r: this.r }; let t2: i32 = t1.size_(vm) - 1; t1.size_set(t2, vm); t2 }, 0x283d009, vm)?
+}
+
+// A part of popInt that ends with an exception.
+@cold fn MemIntQueue.popInt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn MemIntQueue.popLong(this: MemIntQueue, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
@@ -110,14 +126,15 @@ pub fn MemIntQueue.popInt(this: MemIntQueue, vm: VM, mut th: Th) -> i32 needs { 
 // Checkpoint.
 @overflow(wrap)
 pub fn MemIntQueue.beginChkpt(this: MemIntQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let tmpName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_tmp__a2e8, vm, mut th)?
-    let bos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(tmpName.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.open(1, 1, vm)?
+    let bos: BufferedDataOutputStream = BufferedDataOutputStream.new_Str(tmpName.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     BufferedDataOutputStream.writeInt(bos.nn(0xac2a9fa)?, MemBasedSet { r: this.r }.size_(vm), vm, mut th)?
     let index: i32 = this.start_(vm)
     {
         let i: i32 = 0
         while (i < MemBasedSet { r: this.r }.size_(vm)) {
+            th.poll(vm)
             { let t2: BufferedDataOutputStream = bos; let t3: i32 = MemBasedSet { r: this.r }.elems_(vm).at({ let t1: i32 = index; index = t1 + 1; t1 }, 0x283d009, vm)?; BufferedDataOutputStream.writeInt(t2.nn(0xac2a9fa)?, t3, vm, mut th)? }
             if (index == MemBasedSet { r: this.r }.elems_(vm).len(0x92636ef, vm)?) {
                 index = 0
@@ -130,29 +147,41 @@ pub fn MemIntQueue.beginChkpt(this: MemIntQueue, vm: VM, mut th: Th) needs { Os 
 }
 
 pub fn MemIntQueue.commitChkpt(this: MemIntQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let oldName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, vm)
-    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
-    let newName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf + 2, vm)
-    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }).keep(sf + 3, vm)
+    let sf = th.enter(4, 4, vm)?
+    let oldName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_chkpt__ec01, vm, mut th)?.keep(sf, 0, vm)
+    let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf, 1, vm)
+    let newName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf, 2, vm)
+    let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }).keep(sf, 3, vm)
     if (File.exists_v(oldChkpt.nn(0xa6203f2)?, vm, mut th)? && !File.delete_v(oldChkpt.nn(0x36e3ed8)?, vm, mut th)?) || !File.renameTo_v(newChkpt.nn(0xf69d186)?, oldChkpt, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemStateQueue_commitChkpt_cannot_delet, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+        MemIntQueue.commitChkpt_x1(oldChkpt, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
 }
 
+// A part of commitChkpt that ends with an exception.
+@cold fn MemIntQueue.commitChkpt_x1(oldChkpt: File, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, oldChkpt.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemStateQueue_commitChkpt_cannot_delet, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn MemIntQueue.recover(this: MemIntQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let chkptName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_chkpt__ec01, vm, mut th)?
-    let bis: BufferedDataInputStream = BufferedDataInputStream.new_Str(chkptName.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.open(1, 2, vm)?
+    let bis: BufferedDataInputStream = BufferedDataInputStream.new_Str(chkptName.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     MemBasedSet { r: this.r }.size_set(BufferedDataInputStream.readInt(bis.nn(0x80bf8c9)?, vm, mut th)?, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while (i < MemBasedSet { r: this.r }.size_(vm)) {
-            MemBasedSet { r: this.r }.elems_(vm).keep(sf + 1, vm).set(i, BufferedDataInputStream.readInt(bis.nn(0x80bf8c9)?, vm, mut th)?, 0xc7005f0, vm)?
+            th.poll(vm)
+            MemBasedSet { r: this.r }.elems_(vm).keep(sf, 1, vm).set(i, BufferedDataInputStream.readInt(bis.nn(0x80bf8c9)?, vm, mut th)?, 0xc7005f0, vm)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     BufferedDataInputStream.close(bis.nn(0xe7ed362)?, vm, mut th)?
     th.sp = sf; return ()
@@ -165,7 +194,7 @@ pub fn MemIntQueue.recover(this: MemIntQueue, vm: VM, mut th: Th) needs { Os } f
 @derive(Copy, Eq) pub struct MemIntQueue_DetailedFormatter { pub r: u32 }
 pub const MemIntQueue_DetailedFormatter.null: MemIntQueue_DetailedFormatter = MemIntQueue_DetailedFormatter { r: 0 }
 @inline(always) pub fn MemIntQueue_DetailedFormatter.nn(this: MemIntQueue_DetailedFormatter, site: u64) -> MemIntQueue_DetailedFormatter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MemIntQueue_DetailedFormatter.keep(this: MemIntQueue_DetailedFormatter, at: u32, vm: VM) -> MemIntQueue_DetailedFormatter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MemIntQueue_DetailedFormatter.keep(this: MemIntQueue_DetailedFormatter, sf: u32, k: u64, vm: VM) -> MemIntQueue_DetailedFormatter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemIntQueue_DetailedFormatter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MemIntQueue_DetailedFormatter || (k >= CLASS_COUNT && vm.isUser(k, C_MemIntQueue_DetailedFormatter)) }
 @inline(always) pub fn MemIntQueue_DetailedFormatter.cast(o: u32, vm: VM) -> MemIntQueue_DetailedFormatter fails { Ex } { if o != 0 && !MemIntQueue_DetailedFormatter.is(o, vm) { fail badCast(o, C_MemIntQueue_DetailedFormatter, vm) }; MemIntQueue_DetailedFormatter { r: o } }
 
@@ -183,17 +212,20 @@ pub fn MemIntQueue_DetailedFormatter.new(vm: VM, mut th: Th) -> MemIntQueue_Deta
 // (fp) and int (tableau idx)
 @overflow(wrap)
 pub fn MemIntQueue_DetailedFormatter.fpAndtidx(aQueue: MemIntQueue, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let buf_: StringBuffer = StringBuffer.new_int(MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm) / 3, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm) / 3, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while (i < MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm)) {
+            th.poll(vm)
             let fp: i64 = (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i, 0x72ac9f2, vm)?.to_i64() << 32i64) | (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 1, 0x72ac9f2, vm)?.to_i64() & 4294967295i64)
-            let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp__fcbc, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
-            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(S_tidx__34bc, Str.valueOf_int(MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 2, 0x72ac9f2, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+            let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp__fcbc, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(S_tidx__34bc, Str.valueOf_int(MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 2, 0x72ac9f2, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
             i = i + 3
         }
+        th.sp = sf + 1
     }
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }
@@ -202,19 +234,22 @@ pub fn MemIntQueue_DetailedFormatter.fpAndtidx(aQueue: MemIntQueue, vm: VM, mut 
 // (fp), int (tableau idx) and long (disk graph pointer).
 @overflow(wrap)
 pub fn MemIntQueue_DetailedFormatter.fpAndtidxAndptr(aQueue: MemIntQueue, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let buf_: StringBuffer = StringBuffer.new_int(MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm) / 5, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let buf_: StringBuffer = StringBuffer.new_int(MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm) / 5, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while (i < MemBasedSet { r: aQueue.r }.nn(0x30f8140)?.size_(vm)) {
+            th.poll(vm)
             let fp: i64 = (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i, 0x72ac9f2, vm)?.to_i64() << 32i64) | (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 1, 0x72ac9f2, vm)?.to_i64() & 4294967295i64)
-            let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp__fcbc, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
-            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(S_tidx__34bc, Str.valueOf_int(MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 2, 0x72ac9f2, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
+            let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(S_fp__fcbc, Str.valueOf_long(fp, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+            let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(S_tidx__34bc, Str.valueOf_int(MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 2, 0x72ac9f2, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t3.nn(0x125d557)?, t4, vm, mut th)? }
             let ptr: i64 = (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 3, 0x72ac9f2, vm)?.to_i64() << 32i64) | (MemBasedSet { r: aQueue.r }.nn(0xeacd983)?.elems_(vm).at(i + 4, 0x72ac9f2, vm)?.to_i64() & 4294967295i64)
-            let _ = { let t5: StringBuffer = buf_; let t6: Str = cat2(S_ptr__43b3, Str.valueOf_long(ptr, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); StringBuffer.append_Str(t5.nn(0x125d557)?, t6, vm, mut th)? }
+            let _ = { let t5: StringBuffer = buf_; let t6: Str = cat2(S_ptr__43b3, Str.valueOf_long(ptr, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); StringBuffer.append_Str(t5.nn(0x125d557)?, t6, vm, mut th)? }
             let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__2e2a, vm, mut th)?
             i = i + 5
         }
+        th.sp = sf + 1
     }
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }

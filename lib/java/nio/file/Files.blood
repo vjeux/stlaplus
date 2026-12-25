@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Files { pub r: u32 }
 pub const Files.null: Files = Files { r: 0 }
 @inline(always) pub fn Files.nn(this: Files, site: u64) -> Files fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Files.keep(this: Files, at: u32, vm: VM) -> Files { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Files.keep(this: Files, sf: u32, k: u64, vm: VM) -> Files { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Files.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Files }
 @inline(always) pub fn Files.cast(o: u32, vm: VM) -> Files fails { Ex } { if o != 0 && !Files.is(o, vm) { fail badCast(o, C_Files, vm) }; Files { r: o } }
 @inline(always) pub fn Files.RANDOM_(vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Random { r: m[217].load(std.sync.Ordering.Relaxed) } }
@@ -30,12 +30,21 @@ pub fn Files.new(vm: VM, mut th: Th) -> Files needs { Os } fails { Ex } {
 }
 
 pub fn Files.check(p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: LongArr = Files.look(p, true, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), p, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.check_x1(s, p, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of check that ends with an exception.
+@cold fn Files.check_x1(s: LongArr, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), p, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 @inline(always) pub fn Files.error_int_Path(e: i32, p: Path, vm: VM, mut th: Th) -> IOException needs { Os } fails { Ex } {
@@ -44,9 +53,9 @@ pub fn Files.check(p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn Files.error_int_Path_Path(e: i32, p: Path, other: Path, vm: VM, mut th: Th) -> IOException needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let a: Str = Path.toString(p.nn(0xb6a62e2)?, vm, mut th)?.keep(sf, vm)
-    let b: Str = (if other.r == 0 { Str.null } else { Path.toString(other.nn(0x6f4e9a0)?, vm, mut th)? }).keep(sf + 1, vm)
+    let sf = th.enter(2, 4, vm)?
+    let a: Str = Path.toString(p.nn(0xb6a62e2)?, vm, mut th)?.keep(sf, 0, vm)
+    let b: Str = (if other.r == 0 { Str.null } else { Path.toString(other, vm, mut th)? }).keep(sf, 1, vm)
     match -e {
         2 => {
             return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; NoSuchFileException.new_Str_Str_Str(a, b, Str.null, vm, mut th)? }).r }, sf, mut th)
@@ -58,10 +67,12 @@ pub fn Files.error_int_Path_Path(e: i32, p: Path, other: Path, vm: VM, mut th: T
             return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; AccessDeniedException.new_Str_Str_Str(a, b, Str.null, vm, mut th)? }).r }, sf, mut th)
         }
         40 => {
-            return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(a, b, cat2(Sys.error(e, vm, mut th)?.keep(sf + 2, vm), S_or_unable_to_access_attributes_of_symb, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r }, sf, mut th)
+            th.more(sf, 2, 4, vm)
+            return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(a, b, cat2(Sys.error(e, vm, mut th)?.keep(sf, 2, vm), S_or_unable_to_access_attributes_of_symb, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r }, sf, mut th)
         }
         _ => {
-            return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(a, b, Sys.error(e, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r }, sf, mut th)
+            th.more(sf, 2, 3, vm)
+            return leave(IOException { r: ({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(a, b, Sys.error(e, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r }, sf, mut th)
         }
     }
     return IOException.null
@@ -69,78 +80,119 @@ pub fn Files.error_int_Path_Path(e: i32, p: Path, other: Path, vm: VM, mut th: T
 
 // ---------------------------------------------------------------- opening
 pub fn Files.open(p: Path, flags: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let fd: i32 = Sys.open(Files.zero(p, vm, mut th)?, flags, 438, vm)
     if fd < 0 {
-        fail thrown(Files.error_int_Path(fd, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.open_x1(fd, p, vm, mut th)?
+        return 0
     }
-    return leave(fd, sf, mut th)
+    return fd
+}
+
+// A part of open that ends with an exception.
+@cold fn Files.open_x1(fd: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(fd, p, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 @overflow(wrap)
 pub fn Files.newInputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let f: i32 = 0
     {
-        let arr_: Arr = options.keep(sf, vm)
+        let arr_: Arr = options
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
         while i_ < len_ {
-            let x: OpenOption = OpenOption { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf + 1, vm)
+            let x: OpenOption = OpenOption { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 0, vm)
             {
                 if x.r == 0 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+                    Files.newInputStream_x1(vm, mut th)?
+                    return leave(InputStream.null, sf, mut th)
                 }
                 if (x.r == StandardOpenOption.APPEND_(StandardOpenOption.on(vm, mut th)?).r) || (x.r == StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r) {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S__1a73, Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_not_allowed, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+                    Files.newInputStream_x2(x, vm, mut th)?
+                    return leave(InputStream.null, sf, mut th)
                 }
                 if x.r == LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r {
                     f = f | Files.NOFOLLOW
                 } else if !StandardOpenOption.is(x.r, vm) {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_not_supported, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+                    Files.newInputStream_x3(x, vm, mut th)?
+                    return leave(InputStream.null, sf, mut th)
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
     let fd: i32 = Files.open(path, f, vm, mut th)?
     {
-        let arr_: Arr = options.keep(sf, vm)
+        let arr_: Arr = options
         let len_: i32 = arr_.len(0x9ce7d5e, vm)?
         let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
         while i_ < len_ {
+            th.poll(vm)
             let x: OpenOption = OpenOption { r: arr_.at(i_, 0xb485477, vm)? }
-            if x.keep(sf + 1, vm).r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
+            if x.keep(sf, 0, vm).r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
                 let _ = Sys.unlink(Files.zero(path, vm, mut th)?, vm)
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    return leave(InputStream { r: FileInputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(InputStream { r: FileInputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+// A part of newInputStream that ends with an exception.
+@cold fn Files.newInputStream_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of newInputStream that ends with an exception.
+@cold fn Files.newInputStream_x2(x: OpenOption, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, x.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S__1a73, Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_not_allowed, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of newInputStream that ends with an exception.
+@cold fn Files.newInputStream_x3(x: OpenOption, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, x.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_not_supported, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Files.newOutputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> OutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let options: Arr = options.keep(sf, vm)
+    let options: Arr = options
     if options.len(0x08cf935, vm)? == 0 {
-        options = Arr.from([OpenOption { r: StandardOpenOption.CREATE_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.TRUNCATE_EXISTING_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf, vm)
+        options = Arr.from([OpenOption { r: StandardOpenOption.CREATE_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.TRUNCATE_EXISTING_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?
     }
     let f: i32 = Sys.O_WRONLY
     let fresh: bool = false
     let away: bool = false
     {
-        let arr_: Arr = options.keep(sf + 1, vm)
+        let sf = th.open(2, 2, vm)?
+        let arr_: Arr = options.keep(sf, 0, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let x: OpenOption = OpenOption { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 2, vm)
+            let x: OpenOption = OpenOption { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 1, vm)
             {
                 if x.r == 0 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+                    Files.newOutputStream_x1(vm, mut th)?
+                    return leave(OutputStream.null, sf, mut th)
                 }
                 if x.r == StandardOpenOption.READ_(StandardOpenOption.on(vm, mut th)?).r {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_READ_not_allowed, vm, mut th)? }).r)
+                    Files.newOutputStream_x2(vm, mut th)?
+                    return leave(OutputStream.null, sf, mut th)
                 }
                 if x.r == StandardOpenOption.APPEND_(StandardOpenOption.on(vm, mut th)?).r {
                     f = f | Sys.O_APPEND
@@ -159,20 +211,53 @@ pub fn Files.newOutputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> Ou
                 } else if x.r == LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r {
                     f = f | Files.NOFOLLOW
                 } else if !StandardOpenOption.is(x.r, vm) {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_not_supported, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+                    Files.newOutputStream_x3(x, vm, mut th)?
+                    return leave(OutputStream.null, sf, mut th)
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
     if ((f & Sys.O_APPEND) != 0) && ((f & Sys.O_TRUNC) != 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_APPEND_TRUNCATE_EXISTING_not_allowed, vm, mut th)? }).r)
+        Files.newOutputStream_x4(vm, mut th)?
+        return OutputStream.null
     }
     let fd: i32 = Files.open(path, if fresh { ((f & (-513)) | Sys.O_CREAT) | Sys.O_EXCL } else { f }, vm, mut th)?
     if away {
         let _ = Sys.unlink(Files.zero(path, vm, mut th)?, vm)
     }
-    return leave(OutputStream { r: FileOutputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(OutputStream { r: FileOutputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+// A part of newOutputStream that ends with an exception.
+@cold fn Files.newOutputStream_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of newOutputStream that ends with an exception.
+@cold fn Files.newOutputStream_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_READ_not_allowed, vm, mut th)? }).r)
+}
+
+// A part of newOutputStream that ends with an exception.
+@cold fn Files.newOutputStream_x3(x: OpenOption, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, x.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: x.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_not_supported, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of newOutputStream that ends with an exception.
+@cold fn Files.newOutputStream_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_APPEND_TRUNCATE_EXISTING_not_allowed, vm, mut th)? }).r)
 }
 
 // ---------------------------------------------------------------- text. What is not valid in a character set is an error here, unlike with the readers and writers of java.io.
@@ -181,9 +266,9 @@ pub fn Files.newOutputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> Ou
 }
 
 pub fn Files.newBufferedReader_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: Th) -> BufferedReader needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let d: CharsetDecoder = Charset.newDecoder(cs.nn(0x81c595c)?, vm, mut th)?.keep(sf, vm)
-    return leave(BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream_CharsetDecoder(Files.newInputStream(path, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), d, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    let d: CharsetDecoder = Charset.newDecoder(cs.nn(0x81c595c)?, vm, mut th)?.keep(sf, 0, vm)
+    return leave(BufferedReader.new_Reader(Reader { r: InputStreamReader_java.new_InputStream_CharsetDecoder(Files.newInputStream(path, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), d, vm, mut th)?.r }.keep(sf, 3, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Files.newBufferedWriter_Path_OpenOptions(path: Path, options: Arr, vm: VM, mut th: Th) -> BufferedWriter needs { Os } fails { Ex } {
@@ -191,50 +276,61 @@ pub fn Files.newBufferedReader_Path_Charset(path: Path, cs: Charset, vm: VM, mut
 }
 
 pub fn Files.newBufferedWriter_Path_Charset_OpenOptions(path: Path, cs: Charset, options: Arr, vm: VM, mut th: Th) -> BufferedWriter needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let e: CharsetEncoder = Charset.newEncoder(cs.nn(0xe44e132)?, vm, mut th)?.keep(sf, vm)
-    return leave(BufferedWriter.new_Writer(Writer { r: OutputStreamWriter.new_OutputStream_CharsetEncoder(Files.newOutputStream(path, options, vm, mut th)?.keep(sf + 1, vm), e, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    let e: CharsetEncoder = Charset.newEncoder(cs.nn(0xe44e132)?, vm, mut th)?.keep(sf, 0, vm)
+    return leave(BufferedWriter.new_Writer(Writer { r: OutputStreamWriter.new_OutputStream_CharsetEncoder(Files.newOutputStream(path, options, vm, mut th)?.keep(sf, 1, vm), e, vm, mut th)?.r }.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Files.readAllBytes(path: Path, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     {
-        let in_: InputStream = Files.newInputStream(path, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 2, vm)?
+        let in_: InputStream = Files.newInputStream(path, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
         let ff1: bool = false
         try {
-            let rr2: ByteArr = InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 2, vm)
+            let rr2: ByteArr = InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf, 1, vm)
             ff1 = true
             {
                 if in_.r != 0 {
-                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                    InputStream.close_v(in_, vm, mut th)?
                 }
             }
             return leave(rr2, sf, mut th)
         } catch { ee3 => {
             if ff1 { fail ee3 }
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if Throwable.is(xx4.r, vm) {
-                let t_: Throwable = xx4.keep(sf + 2, vm)
-                if in_.r != 0 {
-                    try {
-                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                    } catch { ee5 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
-                        if Throwable.is(xx6.r, vm) {
-                            let x2: Throwable = xx6
-                            Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee5 }
-                    } }
-                }
-                fail thrown(t_.nn(0x9ffabba)?.r)
-            } else { fail ee3 }
+            th.sp = sf + 1
+            Files.readAllBytes_x1(in_, ee3, vm, mut th)?
+            return leave(ByteArr.null, sf, mut th)
         } }
+        th.sp = sf
     }
     return ByteArr.null
+}
+
+// A part of readAllBytes that ends with an exception.
+@cold fn Files.readAllBytes_x1(in_: InputStream, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Throwable.is(xx3.r, vm) {
+        let t_: Throwable = xx3.keep(sf, 3, vm)
+        if in_.r != 0 {
+            try {
+                InputStream.close_v(in_, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x9ffabba)?.r)
+    } else { fail ee3 }
 }
 
 @inline(always) pub fn Files.readString_Path(path: Path, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -242,10 +338,10 @@ pub fn Files.readAllBytes(path: Path, vm: VM, mut th: Th) -> ByteArr needs { Os 
 }
 
 pub fn Files.readString_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: path.r }, vm, mut th)?
     let _ = Objects.requireNonNull_Object(Object { r: cs.r }, vm, mut th)?
-    return leave({ let t1: Charset = cs; let t2: ByteArr = Files.readAllBytes(path, vm, mut th)?.keep(sf, vm); Charset.strict_bytes(t1.nn(0x02e08d7)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: Charset = cs; let t2: ByteArr = Files.readAllBytes(path, vm, mut th)?.keep(sf, 0, vm); Charset.strict_bytes(t1.nn(0x02e08d7)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Files.readAllLines_Path(path: Path, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
@@ -253,46 +349,60 @@ pub fn Files.readString_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: Th
 }
 
 pub fn Files.readAllLines_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let r: BufferedReader = Files.newBufferedReader_Path_Charset(path, cs, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let r: BufferedReader = Files.newBufferedReader_Path_Charset(path, cs, vm, mut th)?.keep(sf, 1, vm)
         try {
             {
                 let s: Str = Str.null
-                while (({ s = BufferedReader.readLine_v(r.nn(0x0fc6412)?, vm, mut th)?.keep(sf + 2, vm); s }).r != 0) {
+                th.more(sf, 2, 3, vm)
+                while (({ s = BufferedReader.readLine_v(r.nn(0x0fc6412)?, vm, mut th)?.keep(sf, 2, vm); s }).r != 0) {
+                    th.poll(vm)
                     let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: s.r }, vm, mut th)?
                 }
+                th.sp = sf + 2
             }
         } catch { ee2 => {
-            th.sp = sf + 6
-            vm.drop(sf + 2, sf + 6)
-            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 3, vm)
-                if r.r != 0 {
-                    try {
-                        BufferedReader.close_v(r.nn(0x6d2a37a)?, vm, mut th)?
-                    } catch { ee4 => {
-                        th.sp = sf + 6
-                        vm.drop(sf + 4, sf + 6)
-                        let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
-                        if Throwable.is(xx5.r, vm) {
-                            let x2: Throwable = xx5
-                            Throwable.addSuppressed(t_.nn(0x945750d)?, x2.keep(sf + 5, vm), vm, mut th)?
-                        } else { fail ee4 }
-                    } }
-                }
-                fail thrown(t_.nn(0xc0225c8)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 2
+            Files.readAllLines_Path_Charset_x1(r, ee2, vm, mut th)?
+            return leave(List_java.null, sf, mut th)
         } }
         {
             if r.r != 0 {
-                BufferedReader.close_v(r.nn(0x6d2a37a)?, vm, mut th)?
+                BufferedReader.close_v(r, vm, mut th)?
             }
         }
+        th.sp = sf + 1
     }
     return leave(l, sf, mut th)
+}
+
+// A part of readAllLines_Path_Charset that ends with an exception.
+@cold fn Files.readAllLines_Path_Charset_x1(r: BufferedReader, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, r.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if r.r != 0 {
+            try {
+                BufferedReader.close_v(r, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x945750d)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0xc0225c8)?.r)
+    } else { fail ee2 }
 }
 
 @inline(always) pub fn Files.lines_Path(path: Path, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
@@ -300,47 +410,57 @@ pub fn Files.readAllLines_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: 
 }
 
 pub fn Files.lines_Path_Charset(path: Path, cs: Charset, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let r: BufferedReader = Files.newBufferedReader_Path_Charset(path, cs, vm, mut th)?
-    return leave(Stream.over(Iterator { r: Files_1.new(r.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(2, 2, vm)?
+    return leave(Stream.over(Iterator { r: Files_1.new(r.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Files.write_Path_bytes_OpenOptions(path: Path, bytes: ByteArr, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: bytes.r }, vm, mut th)?
     {
-        let s: OutputStream = Files.newOutputStream(path, options, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let s: OutputStream = Files.newOutputStream(path, options, vm, mut th)?.keep(sf, 0, vm)
         try {
             OutputStream.write_bytes_v(s.nn(0x227aaef)?, bytes, vm, mut th)?
         } catch { ee2 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 2, vm)
-                if s.r != 0 {
-                    try {
-                        OutputStream.close_v(s.nn(0x2aa5f50)?, vm, mut th)?
-                    } catch { ee4 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
-                        if Throwable.is(xx5.r, vm) {
-                            let x2: Throwable = xx5
-                            Throwable.addSuppressed(t_.nn(0x945750d)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee4 }
-                    } }
-                }
-                fail thrown(t_.nn(0xc0225c8)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 1
+            Files.write_Path_bytes_OpenOptions_x1(s, ee2, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         } }
         {
             if s.r != 0 {
-                OutputStream.close_v(s.nn(0x2aa5f50)?, vm, mut th)?
+                OutputStream.close_v(s, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    return leave(path, sf, mut th)
+    return path
+}
+
+// A part of write_Path_bytes_OpenOptions that ends with an exception.
+@cold fn Files.write_Path_bytes_OpenOptions_x1(s: OutputStream, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if s.r != 0 {
+            try {
+                OutputStream.close_v(s, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x945750d)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0xc0225c8)?.r)
+    } else { fail ee2 }
 }
 
 @inline(always) pub fn Files.write_Path_Iterable_OpenOptions(path: Path, lines: Iterable, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
@@ -348,50 +468,63 @@ pub fn Files.write_Path_bytes_OpenOptions(path: Path, bytes: ByteArr, options: A
 }
 
 pub fn Files.write_Path_Iterable_Charset_OpenOptions(path: Path, lines: Iterable, cs: Charset, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: lines.r }, vm, mut th)?
     {
-        let w: BufferedWriter = Files.newBufferedWriter_Path_Charset_OpenOptions(path, cs, options, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 3, vm)?
+        let w: BufferedWriter = Files.newBufferedWriter_Path_Charset_OpenOptions(path, cs, options, vm, mut th)?.keep(sf, 0, vm)
         try {
             {
-                let i_: Iterator = Iterable.iterator_v(lines.nn(0x090f246)?, vm, mut th)?.keep(sf + 1, vm)
+                th.more(sf, 1, 3, vm)
+                let i_: Iterator = Iterable.iterator_v(lines.nn(0x090f246)?, vm, mut th)?.keep(sf, 1, vm)
                 while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+                    th.poll(vm)
                     let s: CharSequence = CharSequence.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
                     {
-                        let _ = Writer.append_CharSequence_v(Writer { r: w.r }.nn(0x40ef1e6)?, s.keep(sf + 2, vm), vm, mut th)?
+                        let _ = Writer.append_CharSequence_v(Writer { r: w.r }.nn(0x40ef1e6)?, s.keep(sf, 2, vm), vm, mut th)?
                         BufferedWriter.newLine_v(w.nn(0x6d2dd96)?, vm, mut th)?
                     }
                 }
+                th.sp = sf + 1
             }
         } catch { ee2 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
-            if Throwable.is(xx3.r, vm) {
-                let t_: Throwable = xx3.keep(sf + 2, vm)
-                if w.r != 0 {
-                    try {
-                        BufferedWriter.close_v(w.nn(0x24e8842)?, vm, mut th)?
-                    } catch { ee4 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
-                        if Throwable.is(xx5.r, vm) {
-                            let x2: Throwable = xx5
-                            Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee4 }
-                    } }
-                }
-                fail thrown(t_.nn(0x50362cf)?.r)
-            } else { fail ee2 }
+            th.sp = sf + 1
+            Files.write_Path_Iterable_Charset_OpenOptions_x1(w, ee2, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         } }
         {
             if w.r != 0 {
-                BufferedWriter.close_v(w.nn(0x24e8842)?, vm, mut th)?
+                BufferedWriter.close_v(w, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    return leave(path, sf, mut th)
+    return path
+}
+
+// A part of write_Path_Iterable_Charset_OpenOptions that ends with an exception.
+@cold fn Files.write_Path_Iterable_Charset_OpenOptions_x1(w: BufferedWriter, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, w.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if Throwable.is(xx2.r, vm) {
+        let t_: Throwable = xx2.keep(sf, 3, vm)
+        if w.r != 0 {
+            try {
+                BufferedWriter.close_v(w, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee2 }
 }
 
 @inline(always) pub fn Files.writeString_Path_CharSequence_OpenOptions(path: Path, csq: CharSequence, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
@@ -399,18 +532,18 @@ pub fn Files.write_Path_Iterable_Charset_OpenOptions(path: Path, lines: Iterable
 }
 
 pub fn Files.writeString_Path_CharSequence_Charset_OpenOptions(path: Path, csq: CharSequence, cs: Charset, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: path.r }, vm, mut th)?
     let _ = Objects.requireNonNull_Object(Object { r: csq.r }, vm, mut th)?
     let _ = Objects.requireNonNull_Object(Object { r: cs.r }, vm, mut th)?
-    return leave(Files.write_Path_bytes_OpenOptions(path, ({ let t1: Charset = cs; let t2: Str = Str.valueOf_Object(Object { r: csq.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm); Charset.strict_Str(t1.nn(0xe8b06a0)?, t2, vm, mut th)? }).keep(sf + 1, vm), options, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Files.write_Path_bytes_OpenOptions(path, ({ let t1: Charset = cs; let t2: Str = Str.valueOf_Object(Object { r: csq.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm); Charset.strict_Str(t1.nn(0xe8b06a0)?, t2, vm, mut th)? }).keep(sf, 1, vm), options, vm, mut th)?, sf, mut th)
 }
 
 // ---------------------------------------------------------------- what a file is
 /// What `Sys.stat` tells. s[8] is its error.
 pub fn Files.look(p: Path, follow: bool, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: LongArr = LongArr.new(9, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: LongArr = LongArr.new(9, vm, mut th)?.keep(sf, 0, vm)
     s.set(8, Sys.stat(Files.zero(p, vm, mut th)?, s, follow, vm).to_i64(), 0x00e9c67, vm)?
     return leave(s, sf, mut th)
 }
@@ -430,23 +563,30 @@ pub fn Files.look(p: Path, follow: bool, vm: VM, mut th: Th) -> LongArr needs { 
 
 @overflow(wrap)
 pub fn Files.follow(o: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let f: bool = true
     {
-        let arr_: Arr = o.keep(sf, vm)
+        let arr_: Arr = o
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             let x: LinkOption = LinkOption { r: arr_.at(i_, 0x945da69, vm)? }
             if x.r == 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+                Files.follow_x1(vm, mut th)?
+                return false
             } else {
                 f = false
             }
             i_ = i_ + 1
         }
     }
-    return leave(f, sf, mut th)
+    return f
+}
+
+// A part of follow that ends with an exception.
+@cold fn Files.follow_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Files.exists(path: Path, options: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -482,12 +622,21 @@ pub fn Files.follow(o: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex 
 }
 
 pub fn Files.size(path: Path, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: LongArr = Files.look(path, true, vm, mut th)?.keep(sf, vm)
+    let s: LongArr = Files.look(path, true, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.size_x1(s, path, vm, mut th)?
+        return 0
     }
-    return leave(s.at(1, 0xd168f80, vm)?, sf, mut th)
+    return s.at(1, 0xd168f80, vm)?
+}
+
+// A part of size that ends with an exception.
+@cold fn Files.size_x1(s: LongArr, path: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, path.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 // ---------------------------------------------------------------- directories
@@ -499,77 +648,127 @@ pub fn Files.size(path: Path, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex
 pub fn Files.createDirectory(dir: Path, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
     let e: i32 = Sys.mkdir(Files.zero(dir, vm, mut th)?, 511, vm)
     if e < 0 {
-        fail thrown(Files.error_int_Path(e, dir, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.createDirectory_x1(e, dir, vm, mut th)?
+        return Path.null
     }
     return dir
 }
 
+// A part of createDirectory that ends with an exception.
+@cold fn Files.createDirectory_x1(e: i32, dir: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, dir.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, dir, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 /// 0, or the error; a directory that is there already is fine.
 pub fn Files.directory_Path(p: Path, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let e: i32 = Sys.mkdir(Files.zero(p, vm, mut th)?, 511, vm)
     if e == (-17) {
-        if Files.isDirectory(p, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, vm), vm, mut th)? {
+        let sf = th.enter(1, 1, vm)?
+        if Files.isDirectory(p, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? {
             return leave(0, sf, mut th)
         }
-        fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.directory_Path_x1(e, p, vm, mut th)?
+        return leave(0, sf, mut th)
     }
-    return leave(e, sf, mut th)
+    return e
+}
+
+// A part of directory_Path that ends with an exception.
+@cold fn Files.directory_Path_x1(e: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 pub fn Files.createDirectories(dir: Path, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let first: i32 = Files.directory_Path(dir, vm, mut th)?
     if first == 0 {
-        return leave(dir, sf, mut th)
+        return dir
     }
     // From the first parent that is there.
-    let to: Path = Path.toAbsolutePath(dir.nn(0xcca9785)?, vm, mut th)?.keep(sf, vm)
-    let up: Path = Path.getParent(to.nn(0xd1c82ba)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 4, vm)?
+    let to: Path = Path.toAbsolutePath(dir.nn(0xcca9785)?, vm, mut th)?.keep(sf, 0, vm)
+    let up: Path = Path.getParent(to.nn(0xd1c82ba)?, vm, mut th)?.keep(sf, 1, vm)
     {
         let e: i32 = 0
         while ((up.r != 0) && (({ e = Sys.access(Files.zero(up, vm, mut th)?, 0, vm); e }) != 0)) {
+            th.poll(vm)
             if e != (-2) {
-                fail thrown(Files.error_int_Path(e, up, vm, mut th)?.nn(0x70ec0c0)?.r)
+                Files.createDirectories_x1(e, up, vm, mut th)?
+                return leave(Path.null, sf, mut th)
             }
-            up = Path.getParent(up.nn(0x6ec3d98)?, vm, mut th)?.keep(sf + 1, vm)
+            up = Path.getParent(up, vm, mut th)?.keep(sf, 1, vm)
         }
     }
     if up.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(Path.toString(dir.nn(0xf6baf9f)?, vm, mut th)?.keep(sf + 2, vm), Str.null, S_Unable_to_determine_if_root_directory_e, vm, mut th)? }).r)
+        Files.createDirectories_x2(dir, vm, mut th)?
+        return leave(Path.null, sf, mut th)
     }
     {
-        let i_: Iterator = Path.iterator(Path.relativize(up.nn(0xd3de929)?, to, vm, mut th)?.keep(sf + 2, vm).nn(0x711126c)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 4, vm)
+        let i_: Iterator = Path.iterator(Path.relativize(up, to, vm, mut th)?.keep(sf, 2, vm).nn(0x711126c)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+            th.poll(vm)
             let n: Path = Path.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
             {
-                up = Path.resolve_Path(up.nn(0x82a7ddf)?, n.keep(sf + 3, vm), vm, mut th)?.keep(sf + 1, vm)
+                up = Path.resolve_Path(up.nn(0x82a7ddf)?, n.keep(sf, 3, vm), vm, mut th)?.keep(sf, 1, vm)
                 let e: i32 = Files.directory_Path(up, vm, mut th)?
                 if e < 0 {
-                    fail thrown(Files.error_int_Path(e, up, vm, mut th)?.nn(0x70ec0c0)?.r)
+                    Files.createDirectories_x3(e, up, vm, mut th)?
+                    return leave(Path.null, sf, mut th)
                 }
             }
         }
+        th.sp = sf + 2
     }
     return leave(dir, sf, mut th)
 }
 
+// A part of createDirectories that ends with an exception.
+@cold fn Files.createDirectories_x1(e: i32, up: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, up.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, up, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of createDirectories that ends with an exception.
+@cold fn Files.createDirectories_x2(dir: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, dir.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileSystemException.new_Str_Str_Str(Path.toString(dir.nn(0xf6baf9f)?, vm, mut th)?.keep(sf, 1, vm), Str.null, S_Unable_to_determine_if_root_directory_e, vm, mut th)? }).r)
+}
+
+// A part of createDirectories that ends with an exception.
+@cold fn Files.createDirectories_x3(e: i32, up: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, up.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, up, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 pub fn Files.unique(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: Files.RANDOM_(vm).r }.nn(0xed21c3f)?
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
-            let rr3: Str = Long.toUnsignedString(Random.nextLong_v(Files.RANDOM_(vm).nn(0x1ed2e56)?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.keep(sf, vm)
+            let sf = th.open(1, 1, vm)?
+            let rr3: Str = Long.toUnsignedString(Random.nextLong_v(Files.RANDOM_(vm).nn(0x1ed2e56)?, vm, mut th)?, Long.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -578,100 +777,154 @@ pub fn Files.unique(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
 }
 
 pub fn Files.unique_Path_Str_Str(dir: Path, prefix: Str, suffix: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let name: Path = Path.of_Str_Strs(cat3(if prefix.r == 0 { S__0000 } else { prefix }, Files.unique(vm, mut th)?.keep(sf, vm), suffix, vm, mut th)?.keep(sf + 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(4, 4, vm)?
+    let name: Path = Path.of_Str_Strs(cat3(if prefix.r == 0 { S__0000 } else { prefix }, Files.unique(vm, mut th)?.keep(sf, 0, vm), suffix, vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm)
     if Path.getParent(name.nn(0x66c74a5)?, vm, mut th)?.r != 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Invalid_prefix_or_suffix, vm, mut th)? }).r)
+        Files.unique_Path_Str_Str_x1(vm, mut th)?
+        return leave(Path.null, sf, mut th)
     }
-    return leave(if dir.r == 0 { Path.resolve_Path(Path.of_Str_Strs(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm).nn(0x85b755c)?, name, vm, mut th)? } else { Path.resolve_Path(dir.nn(0x2ef23c0)?, name, vm, mut th)? }, sf, mut th)
+    return leave(if dir.r == 0 { Path.resolve_Path(Path.of_Str_Strs(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm).nn(0x85b755c)?, name, vm, mut th)? } else { Path.resolve_Path(dir, name, vm, mut th)? }, sf, mut th)
+}
+
+// A part of unique_Path_Str_Str that ends with an exception.
+@cold fn Files.unique_Path_Str_Str_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Invalid_prefix_or_suffix, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Files.createTempDirectory_Str_FileAttributes(prefix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
     return Files.temp_Path_Str(Path.null, prefix, vm, mut th)?
 }
 
-pub fn Files.createTempDirectory_Path_Str_FileAttributes(dir: Path, prefix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Files.temp_Path_Str(Path.cast(Objects.requireNonNull_Object(Object { r: dir.r }, vm, mut th)?.r, vm)?.keep(sf, vm), prefix, vm, mut th)?, sf, mut th)
+@inline(always) pub fn Files.createTempDirectory_Path_Str_FileAttributes(dir: Path, prefix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    return Files.temp_Path_Str(Path.cast(Objects.requireNonNull_Object(Object { r: dir.r }, vm, mut th)?.r, vm)?, prefix, vm, mut th)?
 }
 
 pub fn Files.temp_Path_Str(dir: Path, prefix: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     loop {
-        let p: Path = Files.unique_Path_Str_Str(dir, prefix, S__0000, vm, mut th)?.keep(sf, vm)
+        th.poll(vm)
+        let p: Path = Files.unique_Path_Str_Str(dir, prefix, S__0000, vm, mut th)?.keep(sf, 0, vm)
         let e: i32 = Sys.mkdir(Files.zero(p, vm, mut th)?, 448, vm)
         if e == 0 {
             return leave(p, sf, mut th)
         }
         if e != (-17) {
-            fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+            Files.temp_Path_Str_x1(e, p, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         }
     }
     return Path.null
+}
+
+// A part of temp_Path_Str that ends with an exception.
+@cold fn Files.temp_Path_Str_x1(e: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 @inline(always) pub fn Files.createTempFile_Str_Str_FileAttributes(prefix: Str, suffix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
     return Files.temp_Path_Str_Str(Path.null, prefix, suffix, vm, mut th)?
 }
 
-pub fn Files.createTempFile_Path_Str_Str_FileAttributes(dir: Path, prefix: Str, suffix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Files.temp_Path_Str_Str(Path.cast(Objects.requireNonNull_Object(Object { r: dir.r }, vm, mut th)?.r, vm)?.keep(sf, vm), prefix, suffix, vm, mut th)?, sf, mut th)
+@inline(always) pub fn Files.createTempFile_Path_Str_Str_FileAttributes(dir: Path, prefix: Str, suffix: Str, attrs: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    return Files.temp_Path_Str_Str(Path.cast(Objects.requireNonNull_Object(Object { r: dir.r }, vm, mut th)?.r, vm)?, prefix, suffix, vm, mut th)?
 }
 
 pub fn Files.temp_Path_Str_Str(dir: Path, prefix: Str, suffix: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     loop {
-        let p: Path = Files.unique_Path_Str_Str(dir, prefix, if suffix.r == 0 { S_tmp__a2e8 } else { suffix }, vm, mut th)?.keep(sf, vm)
+        th.poll(vm)
+        let p: Path = Files.unique_Path_Str_Str(dir, prefix, if suffix.r == 0 { S_tmp__a2e8 } else { suffix }, vm, mut th)?.keep(sf, 0, vm)
         let fd: i32 = Sys.open(Files.zero(p, vm, mut th)?, 194, 384, vm)
         if fd >= 0 {
             let _ = Sys.close(fd, vm)
             return leave(p, sf, mut th)
         }
         if fd != (-17) {
-            fail thrown(Files.error_int_Path(fd, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+            Files.temp_Path_Str_Str_x1(fd, p, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         }
     }
     return Path.null
 }
 
+// A part of temp_Path_Str_Str that ends with an exception.
+@cold fn Files.temp_Path_Str_Str_x1(fd: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(fd, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 /// Removes what `s` tells about.
 pub fn Files.delete_Path_longs(p: Path, s: LongArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let dir: bool = Files.directory_longs(s, vm)?
     let e: i32 = if dir { Sys.rmdir(Files.zero(p, vm, mut th)?, vm) } else { Sys.unlink(Files.zero(p, vm, mut th)?, vm) }
     if dir && ((e == (-17)) || (e == (-39))) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; DirectoryNotEmptyException.new(Path.toString(p.nn(0xb6a62e2)?, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        Files.delete_Path_longs_x1(p, vm, mut th)?
+        return ()
     }
     if e < 0 {
-        fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.delete_Path_longs_x2(e, p, vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of delete_Path_longs that ends with an exception.
+@cold fn Files.delete_Path_longs_x1(p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; DirectoryNotEmptyException.new(Path.toString(p.nn(0xb6a62e2)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of delete_Path_longs that ends with an exception.
+@cold fn Files.delete_Path_longs_x2(e: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, p.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, p, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 pub fn Files.delete_Path(path: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: LongArr = Files.look(path, false, vm, mut th)?.keep(sf, vm)
+    let s: LongArr = Files.look(path, false, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.delete_Path_x1(s, path, vm, mut th)?
+        return ()
     }
-    Files.delete_Path_longs(path, s, vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    Files.delete_Path_longs(path, s.keep(sf, 0, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
+// A part of delete_Path that ends with an exception.
+@cold fn Files.delete_Path_x1(s: LongArr, path: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, path.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 pub fn Files.deleteIfExists(path: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let base1: u32 = th.sp
     try {
         Files.delete_Path(path, vm, mut th)?
-        return leave(true, sf, mut th)
+        return true
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if NoSuchFileException.is(xx2.r, vm) {
-            let e: NoSuchFileException = NoSuchFileException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if NoSuchFileException.is(xx1.r, vm) {
+            let e: NoSuchFileException = NoSuchFileException { r: xx1.r }
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return false
 }
@@ -679,27 +932,44 @@ pub fn Files.deleteIfExists(path: Path, vm: VM, mut th: Th) -> bool needs { Os }
 // ---------------------------------------------------------------- copy and move
 @overflow(wrap)
 pub fn Files.has(o: Arr, x: CopyOption, not: CopyOption, text: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let r: bool = false
     {
-        let arr_: Arr = o.keep(sf, vm)
+        let arr_: Arr = o
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let y: CopyOption = CopyOption { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 1, vm)
+            let y: CopyOption = CopyOption { r: arr_.at(i_, 0x449917e, vm)? }
             {
                 if y.r == 0 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+                    Files.has_x1(vm, mut th)?
+                    return false
                 }
                 if y.r == not.r {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(text, Str.valueOf_Object(Object { r: y.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+                    Files.has_x2(text, y, vm, mut th)?
+                    return false
                 }
                 r = bor(r, y.r == x.r)
             }
             i_ = i_ + 1
         }
     }
-    return leave(r, sf, mut th)
+    return r
+}
+
+// A part of has that ends with an exception.
+@cold fn Files.has_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of has that ends with an exception.
+@cold fn Files.has_x2(text: Str, y: CopyOption, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, text.r)
+    vm.st(sf + 1, y.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(text, Str.valueOf_Object(Object { r: y.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Files.same(a: LongArr, b: LongArr, vm: VM) -> bool fails { Ex } {
@@ -707,336 +977,542 @@ pub fn Files.has(o: Arr, x: CopyOption, not: CopyOption, text: Str, vm: VM, mut 
 }
 
 pub fn Files.copy__Path_Path_CopyOptions(source: Path, target: Path, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let replace: bool = Files.has(options, CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption { r: StandardCopyOption.ATOMIC_MOVE_(StandardCopyOption.on(vm, mut th)?).r }, S_Unsupported_copy_option, vm, mut th)?
-    Files.copy__Path_Path_longs_boolean_boolean(source, target, Files.look(source, true, vm, mut th)?.keep(sf, vm), replace, Files.has(options, CopyOption { r: StandardCopyOption.COPY_ATTRIBUTES_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption.null, S__0000, vm, mut th)?, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Files.copy__Path_Path_longs_boolean_boolean(source, target, Files.look(source, true, vm, mut th)?.keep(sf, 0, vm), replace, Files.has(options, CopyOption { r: StandardCopyOption.COPY_ATTRIBUTES_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption.null, S__0000, vm, mut th)?, vm, mut th)?
     return leave(target, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Files.copy__Path_Path_longs_boolean_boolean(a: Path, b: Path, s: LongArr, replace: bool, all_: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), a, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.copy__Path_Path_longs_boolean_boolean_x1(s, a, vm, mut th)?
+        return ()
     }
-    let t: LongArr = Files.stat(b, false, vm, mut th)?.keep(sf, vm)
+    let t: LongArr = Files.stat(b, false, vm, mut th)?
     if t.r != 0 {
         if Files.same(s, t, vm)? {
-            th.sp = sf; return ()
+            return ()
         }
         if !replace {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileAlreadyExistsException.new_Str(Path.toString(b.nn(0x01f8121)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+            Files.copy__Path_Path_longs_boolean_boolean_x2(b, vm, mut th)?
+            return ()
         }
-        Files.delete_Path_longs(b, t, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Files.delete_Path_longs(b, t.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
     let mode: i32 = s.at(0, 0xd168f80, vm)?.to_i32() & 4095
     let e: i32 = 0
     if Files.directory_longs(s, vm)? {
         e = Sys.mkdir(Files.zero(b, vm, mut th)?, mode, vm)
         if e < 0 {
-            fail thrown(Files.error_int_Path(e, b, vm, mut th)?.nn(0x70ec0c0)?.r)
+            Files.copy__Path_Path_longs_boolean_boolean_x3(e, b, vm, mut th)?
+            return ()
         }
     } else {
-        let in_: InputStream = Files.newInputStream(a, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(1, 2, vm)?
+        let in_: InputStream = Files.newInputStream(a, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
         try {
             let fd: i32 = Sys.open(Files.zero(b, vm, mut th)?, 193, mode, vm)
             if fd < 0 {
-                fail thrown(Files.error_int_Path(fd, b, vm, mut th)?.nn(0x70ec0c0)?.r)
+                Files.copy__Path_Path_longs_boolean_boolean_x4(fd, b, vm, mut th)?
+                th.sp = sf; return ()
             }
             {
-                let out: OutputStream = OutputStream { r: FileOutputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 2, vm)
+                th.more(sf, 1, 2, vm)
+                let out: OutputStream = OutputStream { r: FileOutputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 1, vm)
                 try {
                     let _ = InputStream.transferTo_v(in_.nn(0x9daa9bc)?, out, vm, mut th)?
                 } catch { ee3 => {
-                    th.sp = sf + 7
-                    vm.drop(sf + 3, sf + 7)
-                    let xx4: Throwable = caught(ee3, sf + 3, vm, mut th)
-                    if Throwable.is(xx4.r, vm) {
-                        let t_: Throwable = xx4.keep(sf + 4, vm)
-                        try {
-                            OutputStream.close_v(out.nn(0xd7d3fa3)?, vm, mut th)?
-                        } catch { ee5 => {
-                            th.sp = sf + 7
-                            vm.drop(sf + 5, sf + 7)
-                            let xx6: Throwable = caught(ee5, sf + 5, vm, mut th)
-                            if Throwable.is(xx6.r, vm) {
-                                let x2: Throwable = xx6
-                                Throwable.addSuppressed(t_.nn(0x9538a82)?, x2.keep(sf + 6, vm), vm, mut th)?
-                            } else { fail ee5 }
-                        } }
-                        fail thrown(t_.nn(0xe2cf129)?.r)
-                    } else { fail ee3 }
+                    th.sp = sf + 2
+                    Files.copy__Path_Path_longs_boolean_boolean_x5(out, ee3, vm, mut th)?
+                    th.sp = sf; return ()
                 } }
                 {
                     OutputStream.close_v(out.nn(0xd7d3fa3)?, vm, mut th)?
                 }
+                th.sp = sf + 1
             }
-        } catch { ee7 => {
-            th.sp = sf + 7
-            vm.drop(sf + 2, sf + 7)
-            let xx8: Throwable = caught(ee7, sf + 2, vm, mut th)
-            if Throwable.is(xx8.r, vm) {
-                let t_: Throwable = xx8.keep(sf + 3, vm)
-                if in_.r != 0 {
-                    try {
-                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                    } catch { ee9 => {
-                        th.sp = sf + 7
-                        vm.drop(sf + 4, sf + 7)
-                        let xx10: Throwable = caught(ee9, sf + 4, vm, mut th)
-                        if Throwable.is(xx10.r, vm) {
-                            let x2: Throwable = xx10
-                            Throwable.addSuppressed(t_.nn(0x64ba630)?, x2.keep(sf + 5, vm), vm, mut th)?
-                        } else { fail ee9 }
-                    } }
-                }
-                fail thrown(t_.nn(0x90856eb)?.r)
-            } else { fail ee7 }
+        } catch { ee4 => {
+            th.sp = sf + 1
+            Files.copy__Path_Path_longs_boolean_boolean_x6(in_, ee4, vm, mut th)?
+            th.sp = sf; return ()
         } }
         {
             if in_.r != 0 {
-                InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                InputStream.close_v(in_, vm, mut th)?
             }
         }
+        th.sp = sf
     }
     if all_ {
         let _ = Sys.chmod(Files.zero(b, vm, mut th)?, mode, vm)
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x1(s: LongArr, a: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, a.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), a, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x2(b: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileAlreadyExistsException.new_Str(Path.toString(b.nn(0x01f8121)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x3(e: i32, b: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(e, b, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x4(fd: i32, b: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(fd, b, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x5(out: OutputStream, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, out.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Throwable.is(xx3.r, vm) {
+        let t_: Throwable = xx3.keep(sf, 3, vm)
+        try {
+            OutputStream.close_v(out.nn(0xd7d3fa3)?, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 6
+            vm.drop(sf + 4, sf + 6)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let x2: Throwable = xx1
+                Throwable.addSuppressed(t_.nn(0x9538a82)?, x2.keep(sf, 5, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+        fail thrown(t_.nn(0xe2cf129)?.r)
+    } else { fail ee3 }
+}
+
+// A part of copy__Path_Path_longs_boolean_boolean that ends with an exception.
+@cold fn Files.copy__Path_Path_longs_boolean_boolean_x6(in_: InputStream, ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 2, vm, mut th)
+    if Throwable.is(xx4.r, vm) {
+        let t_: Throwable = xx4.keep(sf, 3, vm)
+        if in_.r != 0 {
+            try {
+                InputStream.close_v(in_, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x64ba630)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x90856eb)?.r)
+    } else { fail ee4 }
 }
 
 @overflow(wrap)
 pub fn Files.copy__InputStream_Path_CopyOptions(in_: InputStream, target: Path, options: Arr, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: in_.r }, vm, mut th)?
     let replace: bool = false
     {
-        let arr_: Arr = options.keep(sf, vm)
+        let arr_: Arr = options
         let len_: i32 = arr_.len(0x9ce7d5e, vm)?
         let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
         while i_ < len_ {
-            let y: CopyOption = CopyOption { r: arr_.at(i_, 0xb485477, vm)? }.keep(sf + 1, vm)
+            let y: CopyOption = CopyOption { r: arr_.at(i_, 0xb485477, vm)? }.keep(sf, 0, vm)
             if y.r == StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r {
                 replace = true
             } else if y.r == 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_options_contains_null, vm, mut th)? }).r)
+                Files.copy__InputStream_Path_CopyOptions_x1(vm, mut th)?
+                return leave(0, sf, mut th)
             } else {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: y.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_not_supported, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+                Files.copy__InputStream_Path_CopyOptions_x2(y, vm, mut th)?
+                return leave(0, sf, mut th)
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
     if replace {
         let _ = Files.deleteIfExists(target, vm, mut th)?
     }
     {
-        let out: OutputStream = Files.newOutputStream(target, Arr.from([OpenOption { r: StandardOpenOption.CREATE_NEW_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let out: OutputStream = Files.newOutputStream(target, Arr.from([OpenOption { r: StandardOpenOption.CREATE_NEW_(StandardOpenOption.on(vm, mut th)?).r }.r, OpenOption { r: StandardOpenOption.WRITE_(StandardOpenOption.on(vm, mut th)?).r }.r], C_OpenOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
         let ff1: bool = false
         try {
             let rr2: i64 = InputStream.transferTo_v(in_.nn(0x9daa9bc)?, out, vm, mut th)?
             ff1 = true
             {
                 if out.r != 0 {
-                    OutputStream.close_v(out.nn(0xd7d3fa3)?, vm, mut th)?
+                    OutputStream.close_v(out, vm, mut th)?
                 }
             }
             return leave(rr2, sf, mut th)
         } catch { ee3 => {
             if ff1 { fail ee3 }
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if Throwable.is(xx4.r, vm) {
-                let t_: Throwable = xx4.keep(sf + 2, vm)
-                if out.r != 0 {
-                    try {
-                        OutputStream.close_v(out.nn(0xd7d3fa3)?, vm, mut th)?
-                    } catch { ee5 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
-                        if Throwable.is(xx6.r, vm) {
-                            let x2: Throwable = xx6
-                            Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee5 }
-                    } }
-                }
-                fail thrown(t_.nn(0x50362cf)?.r)
-            } else { fail ee3 }
+            th.sp = sf + 1
+            Files.copy__InputStream_Path_CopyOptions_x3(out, ee3, vm, mut th)?
+            return leave(0, sf, mut th)
         } }
+        th.sp = sf
     }
     return 0
+}
+
+// A part of copy__InputStream_Path_CopyOptions that ends with an exception.
+@cold fn Files.copy__InputStream_Path_CopyOptions_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_options_contains_null, vm, mut th)? }).r)
+}
+
+// A part of copy__InputStream_Path_CopyOptions that ends with an exception.
+@cold fn Files.copy__InputStream_Path_CopyOptions_x2(y: CopyOption, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, y.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(Str.valueOf_Object(Object { r: y.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_not_supported, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of copy__InputStream_Path_CopyOptions that ends with an exception.
+@cold fn Files.copy__InputStream_Path_CopyOptions_x3(out: OutputStream, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, out.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Throwable.is(xx3.r, vm) {
+        let t_: Throwable = xx3.keep(sf, 3, vm)
+        if out.r != 0 {
+            try {
+                OutputStream.close_v(out, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee3 }
 }
 
 pub fn Files.copy__Path_OutputStream(source: Path, out: OutputStream, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: out.r }, vm, mut th)?
     {
-        let in_: InputStream = Files.newInputStream(source, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let in_: InputStream = Files.newInputStream(source, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
         let ff1: bool = false
         try {
             let rr2: i64 = InputStream.transferTo_v(in_.nn(0x9daa9bc)?, out, vm, mut th)?
             ff1 = true
             {
                 if in_.r != 0 {
-                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                    InputStream.close_v(in_, vm, mut th)?
                 }
             }
             return leave(rr2, sf, mut th)
         } catch { ee3 => {
             if ff1 { fail ee3 }
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if Throwable.is(xx4.r, vm) {
-                let t_: Throwable = xx4.keep(sf + 2, vm)
-                if in_.r != 0 {
-                    try {
-                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                    } catch { ee5 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 3, sf + 5)
-                        let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
-                        if Throwable.is(xx6.r, vm) {
-                            let x2: Throwable = xx6
-                            Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf + 4, vm), vm, mut th)?
-                        } else { fail ee5 }
-                    } }
-                }
-                fail thrown(t_.nn(0x300e8c1)?.r)
-            } else { fail ee3 }
+            th.sp = sf + 1
+            Files.copy__Path_OutputStream_x1(in_, ee3, vm, mut th)?
+            return leave(0, sf, mut th)
         } }
+        th.sp = sf
     }
     return 0
 }
 
+// A part of copy__Path_OutputStream that ends with an exception.
+@cold fn Files.copy__Path_OutputStream_x1(in_: InputStream, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Throwable.is(xx3.r, vm) {
+        let t_: Throwable = xx3.keep(sf, 3, vm)
+        if in_.r != 0 {
+            try {
+                InputStream.close_v(in_, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x0443806)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x300e8c1)?.r)
+    } else { fail ee3 }
+}
+
 pub fn Files.move_(source: Path, target: Path, options: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let replace: bool = Files.has(options, CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption { r: StandardCopyOption.COPY_ATTRIBUTES_(StandardCopyOption.on(vm, mut th)?).r }, S_Unsupported_option, vm, mut th)?
     if (Files.has(options, CopyOption { r: StandardCopyOption.ATOMIC_MOVE_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption.null, S__0000, vm, mut th)?) {
-        let e: i32 = Sys.rename(Files.zero(source, vm, mut th)?.keep(sf, vm), Files.zero(target, vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        let e: i32 = Sys.rename(Files.zero(source, vm, mut th)?.keep(sf, 0, vm), Files.zero(target, vm, mut th)?, vm)
         if e == (-18) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; AtomicMoveNotSupportedException.new(Path.toString(source.nn(0x14398f9)?, vm, mut th)?.keep(sf + 2, vm), Path.toString(target.nn(0x0b1487c)?, vm, mut th)?.keep(sf + 1, vm), Sys.error(e, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+            Files.move__x1(source, target, e, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         }
         if e < 0 {
-            fail thrown(Files.error_int_Path_Path(e, source, target, vm, mut th)?.nn(0xc9c678f)?.r)
+            Files.move__x2(e, source, target, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         }
         return leave(target, sf, mut th)
     }
-    let s: LongArr = Files.look(source, false, vm, mut th)?.keep(sf, vm)
-    let t: LongArr = Files.stat(target, false, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let s: LongArr = Files.look(source, false, vm, mut th)?.keep(sf, 0, vm)
+    let t: LongArr = Files.stat(target, false, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), source, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.move__x3(s, source, vm, mut th)?
+        return leave(Path.null, sf, mut th)
     }
     if t.r != 0 {
         if Files.same(s, t, vm)? {
             return leave(target, sf, mut th)
         }
         if !replace {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileAlreadyExistsException.new_Str(Path.toString(target.nn(0x0b1487c)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            Files.move__x4(target, vm, mut th)?
+            return leave(Path.null, sf, mut th)
         }
-        Files.delete_Path_longs(target, t, vm, mut th)?
+        Files.delete_Path_longs(target, t.keep(sf, 1, vm), vm, mut th)?
     }
-    let e: i32 = Sys.rename(Files.zero(source, vm, mut th)?.keep(sf + 2, vm), Files.zero(target, vm, mut th)?, vm)
+    let e: i32 = Sys.rename(Files.zero(source, vm, mut th)?.keep(sf, 1, vm), Files.zero(target, vm, mut th)?, vm)
     if (e == (-18)) || (e == (-21)) {
         Files.copy__Path_Path_longs_boolean_boolean(source, target, s, true, true, vm, mut th)?
         Files.delete_Path_longs(source, s, vm, mut th)?
         return leave(target, sf, mut th)
     }
     if e < 0 {
-        fail thrown(Files.error_int_Path_Path(e, source, target, vm, mut th)?.nn(0xc9c678f)?.r)
+        Files.move__x5(e, source, target, vm, mut th)?
+        return leave(Path.null, sf, mut th)
     }
     return leave(target, sf, mut th)
 }
 
+// A part of move_ that ends with an exception.
+@cold fn Files.move__x1(source: Path, target: Path, e: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, source.r)
+    vm.st(sf + 1, target.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AtomicMoveNotSupportedException.new(Path.toString(source.nn(0x14398f9)?, vm, mut th)?.keep(sf, 4, vm), Path.toString(target.nn(0x0b1487c)?, vm, mut th)?.keep(sf, 3, vm), Sys.error(e, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of move_ that ends with an exception.
+@cold fn Files.move__x2(e: i32, source: Path, target: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, source.r)
+    vm.st(sf + 1, target.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path_Path(e, source, target, vm, mut th)?.nn(0xc9c678f)?.r)
+}
+
+// A part of move_ that ends with an exception.
+@cold fn Files.move__x3(s: LongArr, source: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, source.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), source, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of move_ that ends with an exception.
+@cold fn Files.move__x4(target: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, target.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; FileAlreadyExistsException.new_Str(Path.toString(target.nn(0x0b1487c)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of move_ that ends with an exception.
+@cold fn Files.move__x5(e: i32, source: Path, target: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, source.r)
+    vm.st(sf + 1, target.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path_Path(e, source, target, vm, mut th)?.nn(0xc9c678f)?.r)
+}
+
 pub fn Files.isSameFile(path: Path, path2: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (Path.equals(path.nn(0x223a96c)?, Object { r: path2.r }, vm, mut th)?) {
-        return leave(true, sf, mut th)
+        return true
     }
-    let s: LongArr = Files.look(path, true, vm, mut th)?.keep(sf, vm)
-    let t: LongArr = Files.look(path2, true, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: LongArr = Files.look(path, true, vm, mut th)?.keep(sf, 0, vm)
+    let t: LongArr = Files.look(path2, true, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.isSameFile_x1(s, path, vm, mut th)?
+        return leave(false, sf, mut th)
     }
     if t.at(8, 0xde50d57, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(t.at(8, 0xde50d57, vm)?.to_i32(), path2, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.isSameFile_x2(t, path2, vm, mut th)?
+        return leave(false, sf, mut th)
     }
     return leave(Files.same(s, t, vm)?, sf, mut th)
 }
 
+// A part of isSameFile that ends with an exception.
+@cold fn Files.isSameFile_x1(s: LongArr, path: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, path.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), path, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
+// A part of isSameFile that ends with an exception.
+@cold fn Files.isSameFile_x2(t: LongArr, path2: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, t.r)
+    vm.st(sf + 1, path2.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(t.at(8, 0xde50d57, vm)?.to_i32(), path2, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 pub fn Files.isHidden(path: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: Path = Path.getFileName(path.nn(0x3a2e044)?, vm, mut th)?
-    return leave((n.r != 0) && Str.startsWith_Str(Path.toString(n.keep(sf, vm).nn(0x9cd6734)?, vm, mut th)?.nn(0xff1bd82)?, S__6df7, vm)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave((n.r != 0) && Str.startsWith_Str(Path.toString(n.keep(sf, 0, vm), vm, mut th)?.nn(0xff1bd82)?, S__6df7, vm)?, sf, mut th)
 }
 
 pub fn Files.newDirectoryStream_Path(dir: Path, vm: VM, mut th: Th) -> DirectoryStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Files.newDirectoryStream_Path_DirectoryStream_Filter(dir, DirectoryStream_Filter { r: Files_L1.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Files.newDirectoryStream_Path_DirectoryStream_Filter(dir, DirectoryStream_Filter { r: Files_L1.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Files.newDirectoryStream_Path_DirectoryStream_Filter(dir: Path, filter: DirectoryStream_Filter, vm: VM, mut th: Th) -> DirectoryStream needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let i: Iterator = Stream.iterator(Files.list(dir, vm, mut th)?.keep(sf + 1, vm).nn(0x1b1da3d)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let i: Iterator = Stream.iterator(Files.list(dir, vm, mut th)?.nn(0x1b1da3d)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i.nn(0x92dd73a)?, vm, mut th)? {
-            let x: Path = Path.cast(Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let x: Path = Path.cast(Iterator.next_v(i.nn(0x10f6213)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             if (DirectoryStream_Filter.accept_v(filter.nn(0xa54c753)?, Object { r: x.r }, vm, mut th)?) {
                 let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: x.r }, vm, mut th)?
             }
         }
+        th.sp = sf + 1
     }
     return leave(DirectoryStream { r: Files_2.new(l, vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn Files.list(dir: Path, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let fd: i32 = Sys.open(Files.zero(dir, vm, mut th)?, 65536, 0, vm)
     if fd == (-20) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotDirectoryException.new_Str(Path.toString(dir.nn(0xf6baf9f)?, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        Files.list_x1(dir, vm, mut th)?
+        return Stream.null
     }
     if fd < 0 {
-        fail thrown(Files.error_int_Path(fd, dir, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.list_x2(fd, dir, vm, mut th)?
+        return Stream.null
     }
     let _ = Sys.close(fd, vm)
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 5, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Host.names(Files.zero(dir, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm).nn(0xd7213db)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 5, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Host.names(Files.zero(dir, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm).nn(0xd7213db)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+            th.poll(vm)
             let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-            let _ = { let t3: List_java = l; let t4: Object = Object { r: ({ let t1: Path = dir; let t2: Path = Path.new(s.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm); Path.resolve_Path(t1.nn(0x2ef23c0)?, t2, vm, mut th)? }).r }.keep(sf + 4, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
+            let _ = { let t3: List_java = l; let t4: Object = Object { r: ({ let t1: Path = dir; let t2: Path = Path.new(s.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); Path.resolve_Path(t1.nn(0x2ef23c0)?, t2, vm, mut th)? }).r }.keep(sf, 4, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
         }
+        th.sp = sf + 1
     }
     return leave(Collection.stream_v(Collection { r: l.r }.nn(0x7674f55)?, vm, mut th)?, sf, mut th)
 }
 
+// A part of list that ends with an exception.
+@cold fn Files.list_x1(dir: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, dir.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NotDirectoryException.new_Str(Path.toString(dir.nn(0xf6baf9f)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of list that ends with an exception.
+@cold fn Files.list_x2(fd: i32, dir: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, dir.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(fd, dir, vm, mut th)?.nn(0x70ec0c0)?.r)
+}
+
 pub fn Files.walk_Path_List_java(p: Path, l: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: p.r }, vm, mut th)?
-    let a: List_java = if Files.isDirectory(p, Arr.from([LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r], C_LinkOption, vm, mut th)?.keep(sf, vm), vm, mut th)? { Host.names(Files.zero(p, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? } else { List_java.null }
+    let sf = th.enter(2, 4, vm)?
+    let a: List_java = if Files.isDirectory(p, Arr.from([LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r], C_LinkOption, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? { Host.names(Files.zero(p, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { List_java.null }
     if a.r != 0 {
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: a.r }.keep(sf, vm).nn(0xac7ecd8)?, vm, mut th)?.keep(sf, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: a.r }.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
+            th.more(sf, 2, 4, vm)
             while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+                th.poll(vm)
                 let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-                Files.walk_Path_List_java(({ let t1: Path = p; let t2: Path = Path.new(s.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); Path.resolve_Path(t1.nn(0x17f08f7)?, t2, vm, mut th)? }).keep(sf + 3, vm), l, vm, mut th)?
+                Files.walk_Path_List_java(({ let t1: Path = p; let t2: Path = Path.new(s.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); Path.resolve_Path(t1.nn(0x17f08f7)?, t2, vm, mut th)? }).keep(sf, 3, vm), l, vm, mut th)?
             }
+            th.sp = sf + 2
         }
     }
     th.sp = sf; return ()
 }
 
 pub fn Files.walk_Path_FileVisitOptions(start: Path, options: Arr, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: LongArr = Files.look(start, true, vm, mut th)?
     if s.at(8, 0xd168f80, vm)? != 0i64 {
-        fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), start, vm, mut th)?.nn(0x70ec0c0)?.r)
+        Files.walk_Path_FileVisitOptions_x1(s, start, vm, mut th)?
+        return Stream.null
     }
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.open(1, 1, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     Files.walk_Path_List_java(start, l, vm, mut th)?
     return leave(Collection.stream_v(Collection { r: l.r }.nn(0x7674f55)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of walk_Path_FileVisitOptions that ends with an exception.
+@cold fn Files.walk_Path_FileVisitOptions_x1(s: LongArr, start: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, start.r)
+    th.begun(sf, vm)?
+    fail thrown(Files.error_int_Path(s.at(8, 0xd168f80, vm)?.to_i32(), start, vm, mut th)?.nn(0x70ec0c0)?.r)
 }
 
 @inline(always) pub fn Files.lambda_newDirectoryStream_0(x: Path) -> bool {
@@ -1045,9 +1521,8 @@ pub fn Files.walk_Path_FileVisitOptions(start: Path, options: Arr, vm: VM, mut t
 
 // Static initializers
 pub fn Files.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Files.RANDOM_set(Random.new(vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn Files.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(216) { return vm }; Files.start(vm, mut th)?; vm }
 @cold pub fn Files.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -1062,7 +1537,7 @@ pub fn Files.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct Files_L1 { pub r: u32 }
 pub const Files_L1.null: Files_L1 = Files_L1 { r: 0 }
 @inline(always) pub fn Files_L1.nn(this: Files_L1, site: u64) -> Files_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Files_L1.keep(this: Files_L1, at: u32, vm: VM) -> Files_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Files_L1.keep(this: Files_L1, sf: u32, k: u64, vm: VM) -> Files_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Files_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Files_L1 }
 @inline(always) pub fn Files_L1.cast(o: u32, vm: VM) -> Files_L1 fails { Ex } { if o != 0 && !Files_L1.is(o, vm) { fail badCast(o, C_Files_L1, vm) }; Files_L1 { r: o } }
 pub fn Files_L1.new(vm: VM, mut th: Th) -> Files_L1 needs { Os } fails { Ex } {
@@ -1071,15 +1546,14 @@ pub fn Files_L1.new(vm: VM, mut th: Th) -> Files_L1 needs { Os } fails { Ex } {
     return this
 }
 pub fn Files_L1.accept(this: Files_L1, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: Path = Path.cast(a0.r, vm)?; let _ = Files.on(vm, mut th)?; Files.lambda_newDirectoryStream_0(t1) }, sf, mut th)
+    return { let t1: Path = Path.cast(a0.r, vm)?; let _ = Files.on(vm, mut th)?; Files.lambda_newDirectoryStream_0(t1) }
 }
 
 // class java.nio.file.Files$1 implements java.util.Iterator
 @derive(Copy, Eq) pub struct Files_1 { pub r: u32 }
 pub const Files_1.null: Files_1 = Files_1 { r: 0 }
 @inline(always) pub fn Files_1.nn(this: Files_1, site: u64) -> Files_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Files_1.keep(this: Files_1, at: u32, vm: VM) -> Files_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Files_1.keep(this: Files_1, sf: u32, k: u64, vm: VM) -> Files_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Files_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Files_1 }
 @inline(always) pub fn Files_1.cast(o: u32, vm: VM) -> Files_1 fails { Ex } { if o != 0 && !Files_1.is(o, vm) { fail badCast(o, C_Files_1, vm) }; Files_1 { r: o } }
 @inline(always) pub fn Files_1.val_r_(this: Files_1, vm: VM) -> BufferedReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BufferedReader { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1101,8 +1575,8 @@ pub fn Files_1.new(a0: BufferedReader, vm: VM, mut th: Th) -> Files_1 needs { Os
 }
 
 pub fn Files_1.hasNext(this: Files_1, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (this.next__(vm).r == 0) && !this.ended_(vm) {
+        let base1: u32 = th.sp
         try {
             this.next__set(BufferedReader.readLine_v(this.val_r_(vm).nn(0x2002fb5)?, vm, mut th)?, vm)
             if this.next__(vm).r == 0 {
@@ -1110,26 +1584,41 @@ pub fn Files_1.hasNext(this: Files_1, vm: VM, mut th: Th) -> bool needs { Os } f
                 BufferedReader.close_v(this.val_r_(vm).nn(0xaa92195)?, vm, mut th)?
             }
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if IOException.is(xx2.r, vm) {
-                let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = base1
+            Files_1.hasNext_x1(ee1, vm, mut th)?
+            return false
         } }
     }
-    return leave(this.next__(vm).r != 0, sf, mut th)
+    return this.next__(vm).r != 0
+}
+
+// A part of hasNext that ends with an exception.
+@cold fn Files_1.hasNext_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn Files_1.next(this: Files_1, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !Files_1.hasNext(this, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        Files_1.next_x1(vm, mut th)?
+        return Str.null
     }
     let s: Str = this.next__(vm)
     this.next__set(Str.null, vm)
-    return leave(s, sf, mut th)
+    return s
+}
+
+// A part of next that ends with an exception.
+@cold fn Files_1.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Files_1.next_(this: Files_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -1140,7 +1629,7 @@ pub fn Files_1.next(this: Files_1, vm: VM, mut th: Th) -> Str needs { Os } fails
 @derive(Copy, Eq) pub struct Files_2 { pub r: u32 }
 pub const Files_2.null: Files_2 = Files_2 { r: 0 }
 @inline(always) pub fn Files_2.nn(this: Files_2, site: u64) -> Files_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Files_2.keep(this: Files_2, at: u32, vm: VM) -> Files_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Files_2.keep(this: Files_2, sf: u32, k: u64, vm: VM) -> Files_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Files_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Files_2 }
 @inline(always) pub fn Files_2.cast(o: u32, vm: VM) -> Files_2 fails { Ex } { if o != 0 && !Files_2.is(o, vm) { fail badCast(o, C_Files_2, vm) }; Files_2 { r: o } }
 @inline(always) pub fn Files_2.val_l_(this: Files_2, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1158,7 +1647,7 @@ pub fn Files_2.new(a0: List_java, vm: VM, mut th: Th) -> Files_2 needs { Os } fa
 }
 
 pub fn Files_2.iterator(this: Files_2, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(Iterable.iterator_v(Iterable { r: this.val_l_(vm).r }.nn(0x5e6c9d8)?, vm, mut th)?, sf, mut th)
 }
 

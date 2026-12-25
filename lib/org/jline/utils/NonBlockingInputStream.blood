@@ -13,7 +13,7 @@ namespace stla
 @derive(Copy, Eq) pub struct NonBlockingInputStream { pub r: u32 }
 pub const NonBlockingInputStream.null: NonBlockingInputStream = NonBlockingInputStream { r: 0 }
 @inline(always) pub fn NonBlockingInputStream.nn(this: NonBlockingInputStream, site: u64) -> NonBlockingInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NonBlockingInputStream.keep(this: NonBlockingInputStream, at: u32, vm: VM) -> NonBlockingInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NonBlockingInputStream.keep(this: NonBlockingInputStream, sf: u32, k: u64, vm: VM) -> NonBlockingInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NonBlockingInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_NonBlockingInputStream && k <= 239) || (k >= CLASS_COUNT && vm.isUser(k, C_NonBlockingInputStream)) }
 @inline(always) pub fn NonBlockingInputStream.cast(o: u32, vm: VM) -> NonBlockingInputStream fails { Ex } { if o != 0 && !NonBlockingInputStream.is(o, vm) { fail badCast(o, C_NonBlockingInputStream, vm) }; NonBlockingInputStream { r: o } }
 pub const NonBlockingInputStream.EOF: i32 = -1
@@ -34,8 +34,9 @@ pub const NonBlockingInputStream.READ_EXPIRED: i32 = -2
 /// @return     the next byte of data, or <code>-1</code> if the end of the
 ///             stream is reached.
 /// @exception  IOException  if an I/O error occurs.
-@inline(always) pub fn NonBlockingInputStream.read(this: NonBlockingInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return NonBlockingInputStream.read_long_boolean_v(this, 0i64, false, vm, mut th)?
+pub fn NonBlockingInputStream.read(this: NonBlockingInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(NonBlockingInputStream.read_long_boolean_v(this, 0i64, false, vm, mut th)?, sf, mut th)
 }
 
 /// Peeks to see if there is a byte waiting in the input stream without
@@ -62,20 +63,35 @@ pub const NonBlockingInputStream.READ_EXPIRED: i32 = -2
 
 @overflow(wrap)
 pub fn NonBlockingInputStream.read_bytes_int_int(this: NonBlockingInputStream, b: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if b.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        NonBlockingInputStream.read_bytes_int_int_x1(vm, mut th)?
+        return 0
     } else if ((off < 0) || (len < 0)) || (len > (b.len(0x4cceb80, vm)? - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        NonBlockingInputStream.read_bytes_int_int_x2(vm, mut th)?
+        return 0
     } else if len == 0 {
-        return leave(0, sf, mut th)
+        return 0
     }
     let c: i32 = NonBlockingInputStream.read_v(this, vm, mut th)?
     if c == NonBlockingInputStream.EOF {
-        return leave(NonBlockingInputStream.EOF, sf, mut th)
+        return NonBlockingInputStream.EOF
     }
     b.set(off, c.to_i8(), 0x8bc0a2e, vm)?
-    return leave(1, sf, mut th)
+    return 1
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn NonBlockingInputStream.read_bytes_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of read_bytes_int_int that ends with an exception.
+@cold fn NonBlockingInputStream.read_bytes_int_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn NonBlockingInputStream.readBuffered_bytes(this: NonBlockingInputStream, b: ByteArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -88,17 +104,20 @@ pub fn NonBlockingInputStream.read_bytes_int_int(this: NonBlockingInputStream, b
 
 @overflow(wrap)
 pub fn NonBlockingInputStream.readBuffered_bytes_int_int_long(this: NonBlockingInputStream, b: ByteArr, off: i32, len: i32, timeout: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if b.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        NonBlockingInputStream.readBuffered_bytes_int_int_long_x1(vm, mut th)?
+        return 0
     } else if ((off < 0) || (len < 0)) || ((off + len) < b.len(0x4cceb80, vm)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        NonBlockingInputStream.readBuffered_bytes_int_int_long_x2(vm, mut th)?
+        return 0
     } else if len == 0 {
-        return leave(0, sf, mut th)
+        return 0
     } else {
-        let t: Timeout = Timeout.new(timeout, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let t: Timeout = Timeout.new(timeout, vm, mut th)?.keep(sf, 0, vm)
         let nb: i32 = 0
         while !Timeout.elapsed_v(t.nn(0x2990f4a)?, vm, mut th)? {
+            th.poll(vm)
             let r: i32 = NonBlockingInputStream.read_long_v(this, if nb > 0 { 1i64 } else { Timeout.timeout_v(t.nn(0x54703ea)?, vm, mut th)? }, vm, mut th)?
             if r < 0 {
                 return leave(if nb > 0 { nb } else { r }, sf, mut th)
@@ -110,6 +129,20 @@ pub fn NonBlockingInputStream.readBuffered_bytes_int_int_long(this: NonBlockingI
         }
         return leave(nb, sf, mut th)
     }
+}
+
+// A part of readBuffered_bytes_int_int_long that ends with an exception.
+@cold fn NonBlockingInputStream.readBuffered_bytes_int_int_long_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of readBuffered_bytes_int_int_long that ends with an exception.
+@cold fn NonBlockingInputStream.readBuffered_bytes_int_int_long_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 /// Shuts down the thread that is handling blocking I/O if any. Note that if the

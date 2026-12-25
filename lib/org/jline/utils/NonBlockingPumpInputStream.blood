@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct NonBlockingPumpInputStream { pub r: u32 }
 pub const NonBlockingPumpInputStream.null: NonBlockingPumpInputStream = NonBlockingPumpInputStream { r: 0 }
 @inline(always) pub fn NonBlockingPumpInputStream.nn(this: NonBlockingPumpInputStream, site: u64) -> NonBlockingPumpInputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NonBlockingPumpInputStream.keep(this: NonBlockingPumpInputStream, at: u32, vm: VM) -> NonBlockingPumpInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NonBlockingPumpInputStream.keep(this: NonBlockingPumpInputStream, sf: u32, k: u64, vm: VM) -> NonBlockingPumpInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NonBlockingPumpInputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_NonBlockingPumpInputStream || (k >= CLASS_COUNT && vm.isUser(k, C_NonBlockingPumpInputStream)) }
 @inline(always) pub fn NonBlockingPumpInputStream.cast(o: u32, vm: VM) -> NonBlockingPumpInputStream fails { Ex } { if o != 0 && !NonBlockingPumpInputStream.is(o, vm) { fail badCast(o, C_NonBlockingPumpInputStream, vm) }; NonBlockingPumpInputStream { r: o } }
 pub const NonBlockingPumpInputStream.DEFAULT_BUFFER_SIZE: i32 = 4096
@@ -33,27 +33,27 @@ pub const NonBlockingPumpInputStream.DEFAULT_BUFFER_SIZE: i32 = 4096
     return ()
 }
 pub fn NonBlockingPumpInputStream.new(vm: VM, mut th: Th) -> NonBlockingPumpInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = NonBlockingPumpInputStream { r: alloc(C_NonBlockingPumpInputStream, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = NonBlockingPumpInputStream { r: alloc(C_NonBlockingPumpInputStream, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn NonBlockingPumpInputStream.init_int(this: NonBlockingPumpInputStream, bufferSize: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     NonBlockingInputStream.init(NonBlockingInputStream { r: this.r })
-    let buf_: ByteArr = ByteArr.new(bufferSize, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let buf_: ByteArr = ByteArr.new(bufferSize, vm, mut th)?.keep(sf, 0, vm)
     this.readBuffer_set(ByteBuffer.wrap_bytes(buf_, vm, mut th)?, vm)
     this.writeBuffer_set(ByteBuffer.wrap_bytes(buf_, vm, mut th)?, vm)
     this.output_set(OutputStream { r: NonBlockingPumpInputStream_NbpOutputStream.new(this, vm, mut th)?.r }, vm)
     // There are no bytes available to read after initialization
-    let _ = ByteBuffer.limit_int(this.readBuffer_(vm).keep(sf + 1, vm).nn(0x8bb0c17)?, 0, vm, mut th)?
+    let _ = ByteBuffer.limit_int(this.readBuffer_(vm).nn(0x8bb0c17)?, 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn NonBlockingPumpInputStream.new_int(a0: i32, vm: VM, mut th: Th) -> NonBlockingPumpInputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = NonBlockingPumpInputStream { r: alloc(C_NonBlockingPumpInputStream, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = NonBlockingPumpInputStream { r: alloc(C_NonBlockingPumpInputStream, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -64,30 +64,39 @@ pub fn NonBlockingPumpInputStream.new_int(a0: i32, vm: VM, mut th: Th) -> NonBlo
 }
 
 pub fn NonBlockingPumpInputStream.wait(this: NonBlockingPumpInputStream, buffer: ByteBuffer, timeout: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let t: Timeout = Timeout.new(timeout, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: Timeout = Timeout.new(timeout, vm, mut th)?.keep(sf, 0, vm)
     while ((!this.closed_(vm) && !Buffer_java.hasRemaining(Buffer_java { r: buffer.r }.nn(0xce9735f)?, vm)) && !Timeout.elapsed_v(t.nn(0x2990f4a)?, vm, mut th)?) {
+        th.poll(vm)
         // Wake up waiting readers/writers
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
         try {
             Object.wait_long(Object { r: this.r }, Timeout.timeout_v(t.nn(0x54703ea)?, vm, mut th)?, vm, mut th)?
             NonBlockingPumpInputStream.checkIoException_v(this, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf + 1, sf + 2)
-            let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-            if InterruptedException.is(xx2.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx2.r }
-                NonBlockingPumpInputStream.checkIoException_v(this, vm, mut th)?
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = sf + 1
+            NonBlockingPumpInputStream.wait_x1(this, ee1, vm, mut th)?
+            return leave(0, sf, mut th)
         } }
     }
     return leave(if (Buffer_java.hasRemaining(Buffer_java { r: buffer.r }.nn(0xce9735f)?, vm)) { 0 } else { if this.closed_(vm) { NonBlockingInputStream.EOF } else { NonBlockingInputStream.READ_EXPIRED } }, sf, mut th)
 }
 
+// A part of wait that ends with an exception.
+@cold fn NonBlockingPumpInputStream.wait_x1(this: NonBlockingPumpInputStream, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }
+        NonBlockingPumpInputStream.checkIoException_v(this, vm, mut th)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedIOException.new(vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn NonBlockingPumpInputStream.rewind(buffer: ByteBuffer, other: ByteBuffer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Extend limit of other buffer if there is additional input/output available
     if (Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x8bd1d09)?, vm) > Buffer_java.position(Buffer_java { r: other.r }.nn(0xd621385)?, vm)) {
         let _ = { let t1: ByteBuffer = other; let t2: i32 = Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x8bd1d09)?, vm); ByteBuffer.limit_int(t1.nn(0xc3fb768)?, t2, vm, mut th)? }
@@ -96,18 +105,18 @@ pub fn NonBlockingPumpInputStream.rewind(buffer: ByteBuffer, other: ByteBuffer, 
     if (Buffer_java.position(Buffer_java { r: buffer.r }.nn(0x8bd1d09)?, vm) == Buffer_java.capacity(Buffer_java { r: buffer.r }.nn(0x2e9ccd5)?, vm)) {
         let _ = ByteBuffer.rewind(buffer.nn(0x2bb6594)?, vm)
         let _ = { let t3: ByteBuffer = buffer; let t4: i32 = Buffer_java.position(Buffer_java { r: other.r }.nn(0xd621385)?, vm); ByteBuffer.limit_int(t3.nn(0x593f58c)?, t4, vm, mut th)? }
-        return leave(true, sf, mut th)
+        return true
     } else {
-        return leave(false, sf, mut th)
+        return false
     }
 }
 
 @overflow(wrap)
 pub fn NonBlockingPumpInputStream.available(this: NonBlockingPumpInputStream, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let count: i32 = Buffer_java.remaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0xa806311)?, vm)
         if (Buffer_java.position(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0xf41ccdf)?, vm) < Buffer_java.position(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x997c670)?, vm)) {
@@ -116,11 +125,11 @@ pub fn NonBlockingPumpInputStream.available(this: NonBlockingPumpInputStream, vm
         let rr3: i32 = count
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -130,10 +139,10 @@ pub fn NonBlockingPumpInputStream.available(this: NonBlockingPumpInputStream, vm
 
 @overflow(wrap)
 pub fn NonBlockingPumpInputStream.read(this: NonBlockingPumpInputStream, timeout: i64, isPeek: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         NonBlockingPumpInputStream.checkIoException_v(this, vm, mut th)?
         // Blocks until more input is available or the reader is closed.
@@ -145,11 +154,11 @@ pub fn NonBlockingPumpInputStream.read(this: NonBlockingPumpInputStream, timeout
         let rr3: i32 = res
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -159,19 +168,21 @@ pub fn NonBlockingPumpInputStream.read(this: NonBlockingPumpInputStream, timeout
 
 @overflow(wrap)
 pub fn NonBlockingPumpInputStream.readBuffered(this: NonBlockingPumpInputStream, b: ByteArr, off: i32, len: i32, timeout: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if b.r == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+            NonBlockingPumpInputStream.readBuffered_x1(vm, mut th)?
+            return 0
         } else if ((off < 0) || (len < 0)) || ((off + len) < b.len(0x4cceb80, vm)?) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+            NonBlockingPumpInputStream.readBuffered_x2(vm, mut th)?
+            return 0
         } else if len == 0 {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         } else {
             NonBlockingPumpInputStream.checkIoException_v(this, vm, mut th)?
             let res: i32 = NonBlockingPumpInputStream.wait(this, this.readBuffer_(vm), timeout, vm, mut th)?
@@ -185,12 +196,12 @@ pub fn NonBlockingPumpInputStream.readBuffered(this: NonBlockingPumpInputStream,
             let rr3: i32 = res
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(rr3, sf, mut th)
+            return rr3
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -198,56 +209,72 @@ pub fn NonBlockingPumpInputStream.readBuffered(this: NonBlockingPumpInputStream,
     return 0
 }
 
+// A part of readBuffered that ends with an exception.
+@cold fn NonBlockingPumpInputStream.readBuffered_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of readBuffered that ends with an exception.
+@cold fn NonBlockingPumpInputStream.readBuffered_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
 pub fn NonBlockingPumpInputStream.setIoException(this: NonBlockingPumpInputStream, exception: IOException, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.ioException_set(exception, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn NonBlockingPumpInputStream.checkIoException(this: NonBlockingPumpInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if this.ioException_(vm).r != 0 {
             fail thrown(this.ioException_(vm).nn(0xdcb6118)?.r)
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn NonBlockingPumpInputStream.write(this: NonBlockingPumpInputStream, cbuf: ByteArr, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let off: i32 = off
     let len: i32 = len
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         while len > 0 {
+            th.poll(vm)
             // Blocks until there is new space available for buffering or the
             // reader is closed.
             if NonBlockingPumpInputStream.wait(this, this.writeBuffer_(vm), 0i64, vm, mut th)? == NonBlockingInputStream.EOF {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClosedException.new(vm, mut th)? }).r)
+                NonBlockingPumpInputStream.write_x1(vm, mut th)?
+                return ()
             }
             // Copy as much characters as we can
             let count: i32 = Math.min_int_int(len, Buffer_java.remaining(Buffer_java { r: this.writeBuffer_(vm).r }.nn(0xb6cc460)?, vm))
@@ -258,20 +285,27 @@ pub fn NonBlockingPumpInputStream.write(this: NonBlockingPumpInputStream, cbuf: 
             let _ = NonBlockingPumpInputStream.rewind(this.writeBuffer_(vm), this.readBuffer_(vm), vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of write that ends with an exception.
+@cold fn NonBlockingPumpInputStream.write_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClosedException.new(vm, mut th)? }).r)
 }
 
 pub fn NonBlockingPumpInputStream.flush(this: NonBlockingPumpInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         // Avoid waking up readers when there is nothing to read
         if (Buffer_java.hasRemaining(Buffer_java { r: this.readBuffer_(vm).r }.nn(0x165f60f)?, vm)) {
@@ -279,39 +313,39 @@ pub fn NonBlockingPumpInputStream.flush(this: NonBlockingPumpInputStream, vm: VM
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn NonBlockingPumpInputStream.close(this: NonBlockingPumpInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.closed_set(true, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // class org.jline.utils.NonBlockingPumpInputStream$NbpOutputStream extends java.io.OutputStream
 @derive(Copy, Eq) pub struct NonBlockingPumpInputStream_NbpOutputStream { pub r: u32 }
 pub const NonBlockingPumpInputStream_NbpOutputStream.null: NonBlockingPumpInputStream_NbpOutputStream = NonBlockingPumpInputStream_NbpOutputStream { r: 0 }
 @inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.nn(this: NonBlockingPumpInputStream_NbpOutputStream, site: u64) -> NonBlockingPumpInputStream_NbpOutputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.keep(this: NonBlockingPumpInputStream_NbpOutputStream, at: u32, vm: VM) -> NonBlockingPumpInputStream_NbpOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.keep(this: NonBlockingPumpInputStream_NbpOutputStream, sf: u32, k: u64, vm: VM) -> NonBlockingPumpInputStream_NbpOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_NonBlockingPumpInputStream_NbpOutputStream }
 @inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.cast(o: u32, vm: VM) -> NonBlockingPumpInputStream_NbpOutputStream fails { Ex } { if o != 0 && !NonBlockingPumpInputStream_NbpOutputStream.is(o, vm) { fail badCast(o, C_NonBlockingPumpInputStream_NbpOutputStream, vm) }; NonBlockingPumpInputStream_NbpOutputStream { r: o } }
 @inline(always) pub fn NonBlockingPumpInputStream_NbpOutputStream.this_0_(this: NonBlockingPumpInputStream_NbpOutputStream, vm: VM) -> NonBlockingPumpInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; NonBlockingPumpInputStream { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -330,8 +364,8 @@ pub fn NonBlockingPumpInputStream_NbpOutputStream.new(a0: NonBlockingPumpInputSt
 }
 
 pub fn NonBlockingPumpInputStream_NbpOutputStream.write_int(this: NonBlockingPumpInputStream_NbpOutputStream, b: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    NonBlockingPumpInputStream.write_v(this.this_0_(vm), ByteArr.from([b.to_i8()], vm, mut th)?.keep(sf, vm), 0, 1, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    NonBlockingPumpInputStream.write_v(this.this_0_(vm), ByteArr.from([b.to_i8()], vm, mut th)?.keep(sf, 0, vm), 0, 1, vm, mut th)?
     th.sp = sf; return ()
 }
 

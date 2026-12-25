@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Pack { pub r: u32 }
 pub const Pack.null: Pack = Pack { r: 0 }
 @inline(always) pub fn Pack.nn(this: Pack, site: u64) -> Pack fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Pack.keep(this: Pack, at: u32, vm: VM) -> Pack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Pack.keep(this: Pack, sf: u32, k: u64, vm: VM) -> Pack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Pack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Pack }
 @inline(always) pub fn Pack.cast(o: u32, vm: VM) -> Pack fails { Ex } { if o != 0 && !Pack.is(o, vm) { fail badCast(o, C_Pack, vm) }; Pack { r: o } }
 @inline(always) pub fn Pack.word_(this: Pack, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -57,8 +57,8 @@ pub fn Pack.init(this: Pack, bits: IntArr, low: LongArr, group: IntArr, more: Bo
     return ()
 }
 pub fn Pack.new(a0: IntArr, a1: LongArr, a2: IntArr, a3: BoolArr, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Pack { r: alloc(C_Pack, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Pack { r: alloc(C_Pack, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -67,78 +67,84 @@ pub fn Pack.new(a0: IntArr, a1: LongArr, a2: IntArr, a3: BoolArr, vm: VM, mut th
 /// Bits that a word needs whatever happens, or 0 for numbers, where nobody knows.
 @overflow(wrap)
 pub fn Pack.fixed(s: Shape, at: IntArr, bits: IntArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if s.r == 0 {
-        th.sp = sf; return ()
+        return ()
     }
-    match s.nn(0x53e1934)?.kind_(vm) {
+    match s.kind_(vm) {
         Shape.BOOL => {
             bits.set({ let t1: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t1 + 1, 0xc5e1f5d, vm)?; t1 }, 1, 0xb0ad1a1, vm)?
-            th.sp = sf; return ()
+            return ()
         }
         Shape.SET => {
-            bits.set({ let t2: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t2 + 1, 0xc5e1f5d, vm)?; t2 }, Math.max_int_int(1, s.nn(0xbf9ea39)?.list_(vm).len(0x83fa27e, vm)?), 0xb0ad1a1, vm)?
-            th.sp = sf; return ()
+            bits.set({ let t2: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t2 + 1, 0xc5e1f5d, vm)?; t2 }, Math.max_int_int(1, s.list_(vm).len(0x83fa27e, vm)?), 0xb0ad1a1, vm)?
+            return ()
         }
         Shape.SEQ => {
-            bits.set({ let t3: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t3 + 1, 0xc5e1f5d, vm)?; t3 }, Pack.need(s.nn(0xcb1b47d)?.parts_(vm).len(0x6fea125, vm)?.to_i64(), vm, mut th)?, 0xb0ad1a1, vm)?
+            bits.set({ let t3: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t3 + 1, 0xc5e1f5d, vm)?; t3 }, Pack.need(s.parts_(vm).len(0x6fea125, vm)?.to_i64(), vm, mut th)?, 0xb0ad1a1, vm)?
             {
-                let arr_: Arr = s.nn(0xcb1b47d)?.parts_(vm).keep(sf, vm)
+                let sf = th.enter(2, 2, vm)?
+                let arr_: Arr = s.parts_(vm).keep(sf, 0, vm)
                 let len_: i32 = arr_.len(0x0cd4057, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let p: Shape = Shape { r: arr_.at(i_, 0x2471770, vm)? }
-                    Pack.fixed(p.keep(sf + 1, vm), at, bits, vm, mut th)?
+                    Pack.fixed(p.keep(sf, 1, vm), at, bits, vm, mut th)?
                     i_ = i_ + 1
                 }
+                th.sp = sf
             }
-            th.sp = sf; return ()
+            return ()
         }
         Shape.FCN => {
             {
-                let arr_: Arr = s.nn(0xcb1b47d)?.parts_(vm).keep(sf, vm)
+                let sf = th.open(2, 2, vm)?
+                let arr_: Arr = s.parts_(vm).keep(sf, 0, vm)
                 let len_: i32 = arr_.len(0x0cd4057, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
                     let p: Shape = Shape { r: arr_.at(i_, 0x2471770, vm)? }
-                    Pack.fixed(p.keep(sf + 1, vm), at, bits, vm, mut th)?
+                    Pack.fixed(p.keep(sf, 1, vm), at, bits, vm, mut th)?
                     i_ = i_ + 1
                 }
+                th.sp = sf
             }
-            th.sp = sf; return ()
+            return ()
         }
         _ => {
-            at.set(0, at.at(0, 0x9661276, vm)? + Shape.words(s.nn(0x032886f)?, vm, mut th)?, 0xc5e1f5d, vm)?
+            at.set(0, at.at(0, 0x9661276, vm)? + Shape.words(s, vm, mut th)?, 0xc5e1f5d, vm)?
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Pack.alike(s: Shape, k: Pack_Kind, at: IntArr, group: IntArr, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let n: i32 = n
     if s.r == 0 {
-        return leave(n, sf, mut th)
+        return n
     }
-    if s.nn(0x53e1934)?.kind_(vm) == Shape.SEQ {
+    if s.kind_(vm) == Shape.SEQ {
         group.set({ let t2: i32 = at.at(0, 0x9661276, vm)?; at.set(0, t2 + 1, 0xc5e1f5d, vm)?; t2 }, { let t1: i32 = n; n = t1 + 1; t1 }, 0xfbb300d, vm)?
     }
-    if (s.nn(0x53e1934)?.kind_(vm) == Shape.SEQ) || (s.nn(0x53e1934)?.kind_(vm) == Shape.FCN) {
-        let own: bool = (s.nn(0x53e1934)?.kind_(vm) == Shape.FCN) && ((s.nn(0x592e7f1)?.form_(vm) == V.RECORD) || ((s.nn(0x592e7f1)?.form_(vm) == V.TUPLE) && (s.nn(0xcb1b47d)?.parts_(vm).len(0x6fea125, vm)? <= 8)))
+    if (s.kind_(vm) == Shape.SEQ) || (s.kind_(vm) == Shape.FCN) {
+        let own: bool = (s.kind_(vm) == Shape.FCN) && ((s.form_(vm) == V.RECORD) || ((s.form_(vm) == V.TUPLE) && (s.parts_(vm).len(0x6fea125, vm)? <= 8)))
         {
             let i: i32 = 0
-            while i < s.nn(0xcb1b47d)?.parts_(vm).len(0x6fea125, vm)? {
-                n = Pack.alike(Shape { r: s.nn(0xcb1b47d)?.parts_(vm).at(i, 0xec8c0dc, vm)? }.keep(sf + 1, vm), (if own { Pack_Kind.part(k.nn(0xcd5f7c9)?, i, vm, mut th)? } else { Pack_Kind.each(k.nn(0x710f91c)?, vm, mut th)? }).keep(sf, vm), at, group, n, vm, mut th)?
+            let sf = th.enter(2, 2, vm)?
+            while i < s.parts_(vm).len(0x6fea125, vm)? {
+                th.poll(vm)
+                n = Pack.alike(Shape { r: s.parts_(vm).at(i, 0xec8c0dc, vm)? }.keep(sf, 1, vm), (if own { Pack_Kind.part(k.nn(0xcd5f7c9)?, i, vm, mut th)? } else { Pack_Kind.each(k.nn(0x710f91c)?, vm, mut th)? }).keep(sf, 0, vm), at, group, n, vm, mut th)?
                 i = i + 1
             }
+            th.sp = sf
         }
-        return leave(n, sf, mut th)
+        return n
     }
     {
         let i: i32 = 0
-        while i < Shape.words(s.nn(0x032886f)?, vm, mut th)? {
-            let x: Pack_Kind = if Shape.words(s.nn(0x032886f)?, vm, mut th)? == 1 { k } else { Pack_Kind.part(k.nn(0xcd5f7c9)?, (-1) - i, vm, mut th)? }
+        while i < Shape.words(s, vm, mut th)? {
+            th.poll(vm)
+            let x: Pack_Kind = if Shape.words(s, vm, mut th)? == 1 { k } else { Pack_Kind.part(k.nn(0xcd5f7c9)?, (-1) - i, vm, mut th)? }
             if x.nn(0x87e11a2)?.number_(vm) < 0 {
                 let t4: Pack_Kind = x; let t5: i32 = { let t3: i32 = n; n = t3 + 1; t3 }; t4.nn(0xe522674)?.number_set(t5, vm)
             }
@@ -146,7 +152,7 @@ pub fn Pack.alike(s: Shape, k: Pack_Kind, at: IntArr, group: IntArr, n: i32, vm:
             i = i + 1
         }
     }
-    return leave(n, sf, mut th)
+    return n
 }
 
 @inline(always) @overflow(wrap) pub fn Pack.need(n: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -156,26 +162,27 @@ pub fn Pack.alike(s: Shape, k: Pack_Kind, at: IntArr, group: IntArr, n: i32, vm:
 /// A layout for these forms with room for what was seen, and for more where that costs no word.
 @overflow(wrap)
 pub fn Pack.of(shapes: Arr, seen: Pack_Seen, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
     let n: i32 = seen.nn(0xb558b2e)?.min_(vm).len(0xfb9b9b9, vm)?
-    let bits: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, vm)
-    let low: LongArr = LongArr.new(n, vm, mut th)?.keep(sf + 1, vm)
-    let room: LongArr = LongArr.new(n, vm, mut th)?.keep(sf + 2, vm)
-    let at: IntArr = IntArr.from([0], vm, mut th)?.keep(sf + 3, vm)
+    let sf = th.enter(8, 9, vm)?
+    let bits: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 0, vm)
+    let low: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 1, vm)
+    let room: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 2, vm)
+    let at: IntArr = IntArr.from([0], vm, mut th)?.keep(sf, 3, vm)
     {
-        let arr_: Arr = shapes.keep(sf + 4, vm)
+        let arr_: Arr = shapes
         let len_: i32 = arr_.len(0x4d23473, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             let s: Shape = Shape { r: arr_.at(i_, 0x64c0b8d, vm)? }
-            Pack.fixed(s.keep(sf + 5, vm), at, bits, vm, mut th)?
+            Pack.fixed(s.keep(sf, 4, vm), at, bits, vm, mut th)?
             i_ = i_ + 1
         }
     }
     if at.at(0, 0x9661276, vm)? != n {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_words_of_a_state, vm, mut th)? }).r)
+        Pack.of_x1(vm, mut th)?
+        return leave(Pack.null, sf, mut th)
     }
-    let all_: IntArr = IntArr.cast(Object { r: bits.nn(0x406f250)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf + 4, vm)
+    let all_: IntArr = IntArr.cast(Object { r: bits.nn(0x406f250)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 4, vm)
     {
         let i: i32 = 0
         while i < n {
@@ -187,23 +194,27 @@ pub fn Pack.of(shapes: Arr, seen: Pack_Seen, vm: VM, mut th: Th) -> Pack needs {
             i = i + 1
         }
     }
-    let group: IntArr = IntArr.new(n, vm, mut th)?.keep(sf + 5, vm)
+    let group: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 5, vm)
     at.set(0, 0, 0xc5e1f5d, vm)?
     let k: i32 = 0
-    let top: Pack_Kind = Pack_Kind.new(vm, mut th)?.keep(sf + 6, vm)
+    let top: Pack_Kind = Pack_Kind.new(vm, mut th)?.keep(sf, 6, vm)
     {
         let i: i32 = 0
+        th.more(sf, 8, 9, vm)
         while i < shapes.len(0x1d2a921, vm)? {
-            k = Pack.alike(Shape { r: shapes.at(i, 0x002789b, vm)? }.keep(sf + 8, vm), Pack_Kind.part(top.nn(0xed648d0)?, i, vm, mut th)?.keep(sf + 7, vm), at, group, k, vm, mut th)?
+            th.poll(vm)
+            k = Pack.alike(Shape { r: shapes.at(i, 0x002789b, vm)? }.keep(sf, 8, vm), Pack_Kind.part(top.nn(0xed648d0)?, i, vm, mut th)?.keep(sf, 7, vm), at, group, k, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 8
     }
-    let p: Pack = Pack.new(all_, low, group, BoolArr.new(k, vm, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 7, vm)
+    let p: Pack = Pack.new(all_, low, group, BoolArr.new(k, vm, mut th)?.keep(sf, 7, vm), vm, mut th)?.keep(sf, 7, vm)
     // One bit more for each number, as long as the rows do not become longer.
     {
         let more: i32 = 1
+        th.more(sf, 8, 9, vm)
         while more < 32 {
-            let b: IntArr = IntArr.cast(Object { r: all_.nn(0x657a072)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf + 8, vm)
+            let b: IntArr = IntArr.cast(Object { r: all_.nn(0x657a072)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 8, vm)
             let any: bool = false
             {
                 let i: i32 = 0
@@ -222,19 +233,27 @@ pub fn Pack.of(shapes: Arr, seen: Pack_Seen, vm: VM, mut th: Th) -> Pack needs {
             if q.nn(0x947485b)?.width_(vm) > p.nn(0x878ca84)?.width_(vm) {
                 break
             }
-            p = q.keep(sf + 7, vm)
-            all_ = b.keep(sf + 4, vm)
+            p = q.keep(sf, 7, vm)
+            all_ = b.keep(sf, 4, vm)
             more = more + 1
         }
+        th.sp = sf + 8
     }
     return leave(p, sf, mut th)
+}
+
+// A part of of that ends with an exception.
+@cold fn Pack.of_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_words_of_a_state, vm, mut th)? }).r)
 }
 
 /// For tests: some numbers get fewer bits.
 @overflow(wrap)
 pub fn Pack.squeeze(this: Pack, r: Random, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: IntArr = IntArr.cast(Object { r: this.bits_(vm).nn(0x336d86d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let b: IntArr = IntArr.cast(Object { r: this.bits_(vm).nn(0x336d86d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < b.len(0x4cceb80, vm)? {
@@ -244,18 +263,18 @@ pub fn Pack.squeeze(this: Pack, r: Random, vm: VM, mut th: Th) -> Pack needs { O
             i = i + 1
         }
     }
-    return leave(Pack.new(b, LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf + 1, vm), this.group_(vm), this.more_(vm), vm, mut th)?, sf, mut th)
+    return leave(Pack.new(b, LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 1, vm), this.group_(vm), this.more_(vm), vm, mut th)?, sf, mut th)
 }
 
 /// A layout in which this state has a place, too. When a second one of some words that are alike needs more bits, all of them get them: else each could come on its own, and all rows
 ///  would be written again each time.
 @overflow(wrap)
 pub fn Pack.with(this: Pack, w: LongArr, from_: i32, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let b: IntArr = IntArr.cast(Object { r: this.bits_(vm).nn(0x336d86d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, vm)
-    let l: LongArr = LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf + 1, vm)
-    let m: BoolArr = BoolArr.cast(Object { r: this.more_(vm).nn(0x7262e5f)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf + 2, vm)
-    let all_: BoolArr = BoolArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf + 3, vm)
+    let sf = th.enter(4, 6, vm)?
+    let b: IntArr = IntArr.cast(Object { r: this.bits_(vm).nn(0x336d86d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 0, vm)
+    let l: LongArr = LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 1, vm)
+    let m: BoolArr = BoolArr.cast(Object { r: this.more_(vm).nn(0x7262e5f)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 2, vm)
+    let all_: BoolArr = BoolArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf, 3, vm)
     let any: bool = false
     {
         let i: i32 = 0
@@ -276,8 +295,9 @@ pub fn Pack.with(this: Pack, w: LongArr, from_: i32, vm: VM, mut th: Th) -> Pack
         }
     }
     if any {
-        let lo: LongArr = LongArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf + 4, vm)
-        let hi: LongArr = LongArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf + 5, vm)
+        th.more(sf, 4, 6, vm)
+        let lo: LongArr = LongArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf, 4, vm)
+        let hi: LongArr = LongArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?.keep(sf, 5, vm)
         let some: BoolArr = BoolArr.new(m.len(0xdac53bd, vm)?, vm, mut th)?
         {
             let i: i32 = 0
@@ -307,6 +327,7 @@ pub fn Pack.with(this: Pack, w: LongArr, from_: i32, vm: VM, mut th: Th) -> Pack
                 i = i + 1
             }
         }
+        th.sp = sf + 4
     }
     return leave(Pack.new(b, l, this.group_(vm), m, vm, mut th)?, sf, mut th)
 }
@@ -387,7 +408,7 @@ pub fn Pack.hash(this: Pack, row: LongArr, at: i32, vm: VM) -> i64 fails { Ex } 
 @derive(Copy, Eq) pub struct Pack_Seen { pub r: u32 }
 pub const Pack_Seen.null: Pack_Seen = Pack_Seen { r: 0 }
 @inline(always) pub fn Pack_Seen.nn(this: Pack_Seen, site: u64) -> Pack_Seen fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Pack_Seen.keep(this: Pack_Seen, at: u32, vm: VM) -> Pack_Seen { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Pack_Seen.keep(this: Pack_Seen, sf: u32, k: u64, vm: VM) -> Pack_Seen { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Pack_Seen.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Pack_Seen }
 @inline(always) pub fn Pack_Seen.cast(o: u32, vm: VM) -> Pack_Seen fails { Ex } { if o != 0 && !Pack_Seen.is(o, vm) { fail badCast(o, C_Pack_Seen, vm) }; Pack_Seen { r: o } }
 @inline(always) pub fn Pack_Seen.min_(this: Pack_Seen, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -403,8 +424,8 @@ pub const Pack_Seen.null: Pack_Seen = Pack_Seen { r: 0 }
     return ()
 }
 pub fn Pack_Seen.new(a0: i32, vm: VM, mut th: Th) -> Pack_Seen needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Pack_Seen { r: alloc(C_Pack_Seen, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Pack_Seen { r: alloc(C_Pack_Seen, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -434,7 +455,7 @@ pub fn Pack_Seen.add(this: Pack_Seen, w: LongArr, from_: i32, vm: VM) fails { Ex
 @derive(Copy, Eq) pub struct Pack_Kind { pub r: u32 }
 pub const Pack_Kind.null: Pack_Kind = Pack_Kind { r: 0 }
 @inline(always) pub fn Pack_Kind.nn(this: Pack_Kind, site: u64) -> Pack_Kind fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Pack_Kind.keep(this: Pack_Kind, at: u32, vm: VM) -> Pack_Kind { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Pack_Kind.keep(this: Pack_Kind, sf: u32, k: u64, vm: VM) -> Pack_Kind { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Pack_Kind.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Pack_Kind }
 @inline(always) pub fn Pack_Kind.cast(o: u32, vm: VM) -> Pack_Kind fails { Ex } { if o != 0 && !Pack_Kind.is(o, vm) { fail badCast(o, C_Pack_Kind, vm) }; Pack_Kind { r: o } }
 @inline(always) @overflow(wrap) pub fn Pack_Kind.number_(this: Pack_Kind, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -450,8 +471,8 @@ pub const Pack_Kind.null: Pack_Kind = Pack_Kind { r: 0 }
     return ()
 }
 pub fn Pack_Kind.new(vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Pack_Kind { r: alloc(C_Pack_Kind, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Pack_Kind { r: alloc(C_Pack_Kind, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -462,8 +483,8 @@ pub fn Pack_Kind.new(vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } 
 }
 
 pub fn Pack_Kind.part(this: Pack_Kind, i: i32, vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Pack_Kind.cast(({ let t1: Map = this.parts_(vm); let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t3: Function = Function { r: Pack_Kind_L1.new(vm, mut th)?.r }.keep(sf, vm); Map.computeIfAbsent_v(t1.nn(0x8411bf6)?, t2, t3, vm, mut th)? }).r, vm)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Pack_Kind.cast(({ let t1: Map = this.parts_(vm); let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Function = Function { r: Pack_Kind_L1.new(vm, mut th)?.r }.keep(sf, 0, vm); Map.computeIfAbsent_v(t1.nn(0x8411bf6)?, t2, t3, vm, mut th)? }).r, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn Pack_Kind.lambda_part_0(x: Integer, vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } {
@@ -474,7 +495,7 @@ pub fn Pack_Kind.part(this: Pack_Kind, i: i32, vm: VM, mut th: Th) -> Pack_Kind 
 @derive(Copy, Eq) pub struct Pack_Kind_L1 { pub r: u32 }
 pub const Pack_Kind_L1.null: Pack_Kind_L1 = Pack_Kind_L1 { r: 0 }
 @inline(always) pub fn Pack_Kind_L1.nn(this: Pack_Kind_L1, site: u64) -> Pack_Kind_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Pack_Kind_L1.keep(this: Pack_Kind_L1, at: u32, vm: VM) -> Pack_Kind_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Pack_Kind_L1.keep(this: Pack_Kind_L1, sf: u32, k: u64, vm: VM) -> Pack_Kind_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Pack_Kind_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Pack_Kind_L1 }
 @inline(always) pub fn Pack_Kind_L1.cast(o: u32, vm: VM) -> Pack_Kind_L1 fails { Ex } { if o != 0 && !Pack_Kind_L1.is(o, vm) { fail badCast(o, C_Pack_Kind_L1, vm) }; Pack_Kind_L1 { r: o } }
 pub fn Pack_Kind_L1.new(vm: VM, mut th: Th) -> Pack_Kind_L1 needs { Os } fails { Ex } {

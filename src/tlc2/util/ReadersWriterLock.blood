@@ -34,7 +34,7 @@ namespace stla
 @derive(Copy, Eq) pub struct ReadersWriterLock { pub r: u32 }
 pub const ReadersWriterLock.null: ReadersWriterLock = ReadersWriterLock { r: 0 }
 @inline(always) pub fn ReadersWriterLock.nn(this: ReadersWriterLock, site: u64) -> ReadersWriterLock fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn ReadersWriterLock.keep(this: ReadersWriterLock, at: u32, vm: VM) -> ReadersWriterLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ReadersWriterLock.keep(this: ReadersWriterLock, sf: u32, k: u64, vm: VM) -> ReadersWriterLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ReadersWriterLock.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ReadersWriterLock && k <= 3093) || (k >= CLASS_COUNT && vm.isUser(k, C_ReadersWriterLock)) }
 @inline(always) pub fn ReadersWriterLock.cast(o: u32, vm: VM) -> ReadersWriterLock fails { Ex } { if o != 0 && !ReadersWriterLock.is(o, vm) { fail badCast(o, C_ReadersWriterLock, vm) }; ReadersWriterLock { r: o } }
 @inline(always) @overflow(wrap) pub fn ReadersWriterLock.numReaders_(this: ReadersWriterLock, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -63,22 +63,31 @@ pub fn ReadersWriterLock.new(vm: VM, mut th: Th) -> ReadersWriterLock needs { Os
 ///        REQUIRES LL = SELF.
 @overflow(wrap)
 pub fn ReadersWriterLock.BeginRead(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while this.hasWriter_(vm) || (this.waitingWriters_(vm) > 0) {
+        let base1: u32 = th.sp
         try {
             Object.wait(Object { r: this.r }, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if InterruptedException.is(xx2.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx2.r }
-                Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
-            } else { fail ee1 }
+            th.sp = base1
+            ReadersWriterLock.BeginRead_x1(ee1, vm, mut th)?
+            return ()
         } }
     }
     this.numReaders_set(this.numReaders_(vm) + 1, vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of BeginRead that ends with an exception.
+@cold fn ReadersWriterLock.BeginRead_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }
+        Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Release the calling thread's portion of this object's
@@ -99,24 +108,33 @@ pub fn ReadersWriterLock.EndRead(this: ReadersWriterLock, vm: VM, mut th: Th) ne
 ///        REQUIRES LL = SELF.
 @overflow(wrap)
 pub fn ReadersWriterLock.BeginWrite(this: ReadersWriterLock, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while (this.numReaders_(vm) > 0) || this.hasWriter_(vm) {
         this.waitingWriters_set(this.waitingWriters_(vm) + 1, vm)
+        let base1: u32 = th.sp
         try {
             Object.wait(Object { r: this.r }, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if InterruptedException.is(xx2.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx2.r }
-                Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
-            } else { fail ee1 }
+            th.sp = base1
+            ReadersWriterLock.BeginWrite_x1(ee1, vm, mut th)?
+            return ()
         } }
         this.waitingWriters_set(this.waitingWriters_(vm) - 1, vm)
     }
     this.hasWriter_set(true, vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of BeginWrite that ends with an exception.
+@cold fn ReadersWriterLock.BeginWrite_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if InterruptedException.is(xx1.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx1.r }
+        Assert_util.fail__int(EC.SYSTEM_INTERRUPTED, vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Release this object's write lock.<p>

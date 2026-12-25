@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct SetOfLong { pub r: u32 }
 pub const SetOfLong.null: SetOfLong = SetOfLong { r: 0 }
 @inline(always) pub fn SetOfLong.nn(this: SetOfLong, site: u64) -> SetOfLong fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SetOfLong.keep(this: SetOfLong, at: u32, vm: VM) -> SetOfLong { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SetOfLong.keep(this: SetOfLong, sf: u32, k: u64, vm: VM) -> SetOfLong { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SetOfLong.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetOfLong }
 @inline(always) pub fn SetOfLong.cast(o: u32, vm: VM) -> SetOfLong fails { Ex } { if o != 0 && !SetOfLong.is(o, vm) { fail badCast(o, C_SetOfLong, vm) }; SetOfLong { r: o } }
 @inline(always) @overflow(wrap) pub fn SetOfLong.count_(this: SetOfLong, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -45,8 +45,8 @@ pub fn SetOfLong.init_int(this: SetOfLong, size: i32, vm: VM, mut th: Th) needs 
     return ()
 }
 pub fn SetOfLong.new_int(a0: i32, vm: VM, mut th: Th) -> SetOfLong needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SetOfLong { r: alloc(C_SetOfLong, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SetOfLong { r: alloc(C_SetOfLong, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -57,8 +57,8 @@ pub fn SetOfLong.new_int(a0: i32, vm: VM, mut th: Th) -> SetOfLong needs { Os } 
     return ()
 }
 pub fn SetOfLong.new_int_float(a0: i32, a1: f32, vm: VM, mut th: Th) -> SetOfLong needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SetOfLong { r: alloc(C_SetOfLong, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SetOfLong { r: alloc(C_SetOfLong, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int_float(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -67,8 +67,8 @@ pub fn SetOfLong.new_int_float(a0: i32, a1: f32, vm: VM, mut th: Th) -> SetOfLon
 // @ requires 0 <= length;
 @overflow(wrap)
 pub fn SetOfLong.grow(this: SetOfLong, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let old: LongArr = this.table_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let old: LongArr = this.table_(vm).keep(sf, 0, vm)
     this.count_set(0, vm)
     this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
     this.thresh_set(this.length_(vm) / 2, vm)
@@ -93,28 +93,27 @@ pub fn SetOfLong.grow(this: SetOfLong, vm: VM, mut th: Th) needs { Os } fails { 
 // @ assignable content;
 @overflow(wrap)
 pub fn SetOfLong.put(this: SetOfLong, k: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         SetOfLong.grow(this, vm, mut th)?
     }
     if k == 0i64 {
         if this.hasZero_(vm) {
-            return leave(true, sf, mut th)
+            return true
         }
         this.hasZero_set(true, vm)
         this.count_set(this.count_(vm) + 1, vm)
-        return leave(false, sf, mut th)
+        return false
     } else {
         let loc: i32 = irem(k.to_i32() & 2147483647, this.length_(vm))?
         loop {
             let ent: i64 = this.table_(vm).at(loc, 0xbfc09c5, vm)?
             if ent == k {
-                return leave(true, sf, mut th)
+                return true
             }
             if ent == 0i64 {
                 this.table_(vm).set(loc, k, 0xf9690be, vm)?
                 this.count_set(this.count_(vm) + 1, vm)
-                return leave(false, sf, mut th)
+                return false
             }
             loc = irem(loc + 1, this.length_(vm))?
         }
@@ -153,7 +152,6 @@ pub fn SetOfLong.contains(this: SetOfLong, k: i64, vm: VM) -> bool fails { Ex } 
 
 @overflow(wrap)
 pub fn SetOfLong.checkFPs(this: SetOfLong, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let cnt: i32 = 0
     {
         let i: i32 = 0
@@ -165,7 +163,8 @@ pub fn SetOfLong.checkFPs(this: SetOfLong, vm: VM, mut th: Th) -> i64 needs { Os
             i = i + 1
         }
     }
-    Arrays.sort_longs_int_int(this.table_(vm).keep(sf, vm), 0, cnt, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Arrays.sort_longs_int_int(this.table_(vm).keep(sf, 0, vm), 0, cnt, vm, mut th)?
     let dis: i64 = Long.MAX_VALUE
     let x: i64 = 0i64
     let i: i32 = 0
@@ -183,7 +182,6 @@ pub fn SetOfLong.checkFPs(this: SetOfLong, vm: VM, mut th: Th) -> i64 needs { Os
 
 @overflow(wrap)
 pub fn SetOfLong.beginChkpt(this: SetOfLong, dos: DataOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     DataOutputStream.writeInt(dos.nn(0x92cbdc2)?, this.count_(vm), vm, mut th)?
     DataOutputStream.writeInt(dos.nn(0x92cbdc2)?, this.length_(vm), vm, mut th)?
     DataOutputStream.writeInt(dos.nn(0x92cbdc2)?, this.thresh_(vm), vm, mut th)?
@@ -191,6 +189,7 @@ pub fn SetOfLong.beginChkpt(this: SetOfLong, dos: DataOutputStream, vm: VM, mut 
     {
         let i: i32 = 0
         while i < this.length_(vm) {
+            th.poll(vm)
             let k: i64 = this.table_(vm).at(i, 0xbfc09c5, vm)?
             if k != 0i64 {
                 DataOutputStream.writeLong(dos.nn(0x45941cc)?, k, vm, mut th)?
@@ -198,12 +197,11 @@ pub fn SetOfLong.beginChkpt(this: SetOfLong, dos: DataOutputStream, vm: VM, mut 
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn SetOfLong.recover(this: SetOfLong, dis: DataInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.count_set(DataInputStream.readInt(dis.nn(0x3a3d8c2)?, vm, mut th)?, vm)
     this.length_set(DataInputStream.readInt(dis.nn(0x3a3d8c2)?, vm, mut th)?, vm)
     this.thresh_set(DataInputStream.readInt(dis.nn(0x3a3d8c2)?, vm, mut th)?, vm)
@@ -213,9 +211,10 @@ pub fn SetOfLong.recover(this: SetOfLong, dis: DataInputStream, vm: VM, mut th: 
     {
         let i: i32 = 0
         while i < num {
+            th.poll(vm)
             let _ = SetOfLong.put(this, DataInputStream.readLong(dis.nn(0x1d06239)?, vm, mut th)?, vm, mut th)?
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }

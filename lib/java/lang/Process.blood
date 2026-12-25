@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Process { pub r: u32 }
 pub const Process.null: Process = Process { r: 0 }
 @inline(always) pub fn Process.nn(this: Process, site: u64) -> Process fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Process.keep(this: Process, at: u32, vm: VM) -> Process { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Process.keep(this: Process, sf: u32, k: u64, vm: VM) -> Process { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Process.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Process }
 @inline(always) pub fn Process.cast(o: u32, vm: VM) -> Process fails { Ex } { if o != 0 && !Process.is(o, vm) { fail badCast(o, C_Process, vm) }; Process { r: o } }
 @inline(always) @overflow(wrap) pub fn Process.pid_(this: Process, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -50,31 +50,31 @@ pub fn Process.new(a0: i32, a1: OutputStream, a2: InputStream, a3: InputStream, 
 }
 
 pub fn Process.check(this: Process, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if this.done_(vm) {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(true, sf, mut th)
+            return true
         }
         let r: i32 = Sys.waitpid(this.pid_(vm), false, vm, mut th)?
         if r < 0 {
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(false, sf, mut th)
+            return false
         }
         this.code_set(r, vm)
         let rr3: bool = { this.done_set(true, vm); true }
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -83,17 +83,18 @@ pub fn Process.check(this: Process, vm: VM, mut th: Th) -> bool needs { Os } fai
 }
 
 pub fn Process.waitFor(this: Process, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     while !Process.check(this, vm, mut th)? {
+        th.poll(vm)
         Thread.sleep_long(5i64, vm, mut th)?
     }
-    return leave(this.code_(vm), sf, mut th)
+    return this.code_(vm)
 }
 
 @overflow(wrap)
 pub fn Process.waitFor_long_TimeUnit(this: Process, n: i64, unit: TimeUnit, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let end: i64 = System.nanoTime(System.on(vm, mut th)?, mut th) + TimeUnit.toNanos(unit.nn(0x9bdcf68)?, n, vm)?
     while !Process.check(this, vm, mut th)? {
+        th.poll(vm)
         if System.nanoTime(System.on(vm, mut th)?, mut th) >= end {
             return false
         }
@@ -102,11 +103,19 @@ pub fn Process.waitFor_long_TimeUnit(this: Process, n: i64, unit: TimeUnit, vm: 
     return true
 }
 
-@inline(always) pub fn Process.exitValue(this: Process, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+pub fn Process.exitValue(this: Process, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     if !Process.check(this, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalThreadStateException.new_Str(S_process_hasn_t_exited, vm, mut th)? }).r)
+        Process.exitValue_x1(vm, mut th)?
+        return 0
     }
     return this.code_(vm)
+}
+
+// A part of exitValue that ends with an exception.
+@cold fn Process.exitValue_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalThreadStateException.new_Str(S_process_hasn_t_exited, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Process.isAlive(this: Process, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {

@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BufferedReader { pub r: u32 }
 pub const BufferedReader.null: BufferedReader = BufferedReader { r: 0 }
 @inline(always) pub fn BufferedReader.nn(this: BufferedReader, site: u64) -> BufferedReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BufferedReader.keep(this: BufferedReader, at: u32, vm: VM) -> BufferedReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BufferedReader.keep(this: BufferedReader, sf: u32, k: u64, vm: VM) -> BufferedReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BufferedReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BufferedReader || (k >= CLASS_COUNT && vm.isUser(k, C_BufferedReader)) }
 @inline(always) pub fn BufferedReader.cast(o: u32, vm: VM) -> BufferedReader fails { Ex } { if o != 0 && !BufferedReader.is(o, vm) { fail badCast(o, C_BufferedReader, vm) }; BufferedReader { r: o } }
 @inline(always) pub fn BufferedReader.in__(this: BufferedReader, vm: VM) -> Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Reader { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -31,15 +31,14 @@ pub const BufferedReader.null: BufferedReader = BufferedReader { r: 0 }
     return ()
 }
 pub fn BufferedReader.new_Reader(a0: Reader, vm: VM, mut th: Th) -> BufferedReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedReader { r: alloc(C_BufferedReader, 10, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedReader { r: alloc(C_BufferedReader, 10, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Reader(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn BufferedReader.init_Reader_int(this: BufferedReader, in_: Reader, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Reader.init_Object(Reader { r: this.r }, if (Object.getClass(Object { r: in_.r }.nn(0xcb18e57)?, vm, mut th)?.r == 0) { Object.null } else { Object { r: in_.r } }, vm, mut th)?
     this.mark_set(-1, vm)
     if size <= 0 {
@@ -47,26 +46,33 @@ pub fn BufferedReader.init_Reader_int(this: BufferedReader, in_: Reader, size: i
     }
     this.in__set(in_, vm)
     this.c_set(CharArr.new(size, vm, mut th)?, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn BufferedReader.new_Reader_int(a0: Reader, a1: i32, vm: VM, mut th: Th) -> BufferedReader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BufferedReader { r: alloc(C_BufferedReader, 10, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BufferedReader { r: alloc(C_BufferedReader, 10, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Reader_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
-@inline(always) pub fn BufferedReader.open(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn BufferedReader.open(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.in__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+        BufferedReader.open_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of open that ends with an exception.
+@cold fn BufferedReader.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_closed, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn BufferedReader.fill(this: BufferedReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let to: i32 = 0
     if this.mark_(vm) >= 0 {
         if (this.at_(vm) - this.mark_(vm)) >= this.limit_(vm) {
@@ -75,19 +81,25 @@ pub fn BufferedReader.fill(this: BufferedReader, vm: VM, mut th: Th) -> bool nee
         } else {
             to = this.at_(vm) - this.mark_(vm)
             if this.limit_(vm) <= this.c_(vm).len(0x4c8d9d6, vm)? {
-                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf + 1, vm), this.mark_(vm), Object { r: this.c_(vm).r }.keep(sf, vm), 0, to, System.on(vm, mut th)?, mut th)?
+                let sf = th.enter(2, 2, vm)?
+                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf, 1, vm), this.mark_(vm), Object { r: this.c_(vm).r }.keep(sf, 0, vm), 0, to, System.on(vm, mut th)?, mut th)?
+                th.sp = sf
             } else {
-                let d: CharArr = CharArr.new(Math.min_int_int(Math.max_int_int(this.c_(vm).len(0x4c8d9d6, vm)? * 2, 16), this.limit_(vm)), vm, mut th)?.keep(sf, vm)
-                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf + 1, vm), this.mark_(vm), Object { r: d.r }, 0, to, System.on(vm, mut th)?, mut th)?
+                let sf = th.enter(2, 2, vm)?
+                let d: CharArr = CharArr.new(Math.min_int_int(Math.max_int_int(this.c_(vm).len(0x4c8d9d6, vm)? * 2, 16), this.limit_(vm)), vm, mut th)?.keep(sf, 0, vm)
+                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf, 1, vm), this.mark_(vm), Object { r: d.r }, 0, to, System.on(vm, mut th)?, mut th)?
                 this.c_set(d, vm)
+                th.sp = sf
             }
             this.mark_set(0, vm)
             this.at_set({ let t1: i32 = to; this.n_set(t1, vm); t1 }, vm)
         }
     }
     let k: i32 = 0
+    let sf = th.open(2, 2, vm)?
     loop {
-        k = { let t2: Reader = this.in__(vm).keep(sf + 1, vm); let t3: CharArr = this.c_(vm).keep(sf, vm); let t4: i32 = to; let t5: i32 = this.c_(vm).len(0x4c8d9d6, vm)? - to; Reader.read_chars_int_int_v(t2.nn(0x362ae80)?, t3, t4, t5, vm, mut th)? }
+        th.poll(vm)
+        k = { let t2: Reader = this.in__(vm).keep(sf, 1, vm); let t3: CharArr = this.c_(vm).keep(sf, 0, vm); let t4: i32 = to; let t5: i32 = this.c_(vm).len(0x4c8d9d6, vm)? - to; Reader.read_chars_int_int_v(t2.nn(0x362ae80)?, t3, t4, t5, vm, mut th)? }
         if !(k == 0) { break }
     }
     if k <= 0 {
@@ -100,14 +112,15 @@ pub fn BufferedReader.fill(this: BufferedReader, vm: VM, mut th: Th) -> bool nee
 
 @overflow(wrap)
 pub fn BufferedReader.read(this: BufferedReader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
         {
             BufferedReader.open(this, vm, mut th)?
             loop {
+                th.poll(vm)
                 if (this.at_(vm) >= this.n_(vm)) && !BufferedReader.fill(this, vm, mut th)? {
                     ff2 = true
                     mm1.exit(vm, mut th)
@@ -128,8 +141,8 @@ pub fn BufferedReader.read(this: BufferedReader, vm: VM, mut th: Th) -> i32 need
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -139,8 +152,8 @@ pub fn BufferedReader.read(this: BufferedReader, vm: VM, mut th: Th) -> i32 need
 
 @overflow(wrap)
 pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, off: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
@@ -153,9 +166,11 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
                 return leave(0, sf, mut th)
             }
             let t: i32 = 0
+            th.more(sf, 1, 2, vm)
             while t < len {
+                th.poll(vm)
                 if this.at_(vm) >= this.n_(vm) {
-                    if (t > 0) && !Reader.ready_v(this.in__(vm).keep(sf + 1, vm).nn(0x7650978)?, vm, mut th)? {
+                    if (t > 0) && !Reader.ready_v(this.in__(vm).keep(sf, 1, vm).nn(0x7650978)?, vm, mut th)? {
                         break
                     }
                     if !BufferedReader.fill(this, vm, mut th)? {
@@ -173,7 +188,7 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
                     }
                 }
                 let k: i32 = Math.min_int_int(len - t, this.n_(vm) - this.at_(vm))
-                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf + 1, vm), this.at_(vm), Object { r: cbuf.r }, off + t, k, System.on(vm, mut th)?, mut th)?
+                System.arraycopy(Object { r: this.c_(vm).r }.keep(sf, 1, vm), this.at_(vm), Object { r: cbuf.r }, off + t, k, System.on(vm, mut th)?, mut th)?
                 this.at_set(this.at_(vm) + k, vm)
                 t = t + k
             }
@@ -184,8 +199,8 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
         }
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -195,17 +210,19 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
 
 @overflow(wrap)
 pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 4, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
         {
             BufferedReader.open(this, vm, mut th)?
-            let b: StringBuilder = StringBuilder.null.keep(sf + 1, vm)
+            let b: StringBuilder = StringBuilder.null
+            th.more(sf, 1, 4, vm)
             loop {
+                th.poll(vm)
                 if (this.at_(vm) >= this.n_(vm)) && !BufferedReader.fill(this, vm, mut th)? {
-                    let rr3: Str = (if ((b.r != 0) && (AbstractStringBuilder.length_v(AbstractStringBuilder { r: b.r }.nn(0x18c703e)?, vm, mut th)? > 0)) { StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)? } else { Str.null }).keep(sf + 2, vm)
+                    let rr3: Str = (if ((b.r != 0) && (AbstractStringBuilder.length_v(AbstractStringBuilder { r: b.r }, vm, mut th)? > 0)) { StringBuilder.toString(b, vm, mut th)? } else { Str.null }).keep(sf, 2, vm)
                     ff2 = true
                     mm1.exit(vm, mut th)
                     return leave(rr3, sf, mut th)
@@ -225,26 +242,27 @@ pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str 
                 let from_: i32 = this.at_(vm)
                 this.at_set(i, vm)
                 if i < this.n_(vm) {
-                    let s: Str = if b.r == 0 { { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.c_(vm).keep(sf + 2, vm), from_, i - from_, vm, mut th)? } } else { StringBuilder.toString(StringBuilder.append_chars_int_int(b.nn(0xab896e0)?, this.c_(vm).keep(sf + 3, vm), from_, i - from_, vm, mut th)?.keep(sf + 4, vm).nn(0x97e0723)?, vm, mut th)? }
+                    let s: Str = if b.r == 0 { { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.c_(vm).keep(sf, 2, vm), from_, i - from_, vm, mut th)? } } else { StringBuilder.toString(StringBuilder.append_chars_int_int(b, this.c_(vm).keep(sf, 3, vm), from_, i - from_, vm, mut th)?.nn(0x97e0723)?, vm, mut th)? }
                     this.at_set(this.at_(vm) + 1, vm)
                     if this.c_(vm).at(i, 0x89d142f, vm)? == '\r' {
                         this.skipLF_set(true, vm)
                     }
-                    let rr4: Str = s.keep(sf + 2, vm)
+                    let rr4: Str = s.keep(sf, 2, vm)
                     ff2 = true
                     mm1.exit(vm, mut th)
                     return leave(rr4, sf, mut th)
                 }
                 if b.r == 0 {
-                    b = StringBuilder.new_int(80, vm, mut th)?.keep(sf + 1, vm)
+                    b = StringBuilder.new_int(80, vm, mut th)?.keep(sf, 1, vm)
                 }
-                let _ = StringBuilder.append_chars_int_int(b.nn(0xab896e0)?, this.c_(vm).keep(sf + 2, vm), from_, i - from_, vm, mut th)?
+                let _ = StringBuilder.append_chars_int_int(b.nn(0xab896e0)?, this.c_(vm).keep(sf, 2, vm), from_, i - from_, vm, mut th)?
             }
+            th.sp = sf + 1
         }
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 5
-        vm.drop(sf + 1, sf + 5)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -254,15 +272,16 @@ pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str 
 
 @overflow(wrap)
 pub fn BufferedReader.ready(this: BufferedReader, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
         {
             BufferedReader.open(this, vm, mut th)?
             if this.skipLF_(vm) {
-                if (this.at_(vm) >= this.n_(vm)) && Reader.ready_v(this.in__(vm).keep(sf + 1, vm).nn(0x7650978)?, vm, mut th)? {
+                th.more(sf, 1, 2, vm)
+                if (this.at_(vm) >= this.n_(vm)) && Reader.ready_v(this.in__(vm).keep(sf, 1, vm).nn(0x7650978)?, vm, mut th)? {
                     let _ = BufferedReader.fill(this, vm, mut th)?
                 }
                 if this.at_(vm) < this.n_(vm) {
@@ -271,16 +290,18 @@ pub fn BufferedReader.ready(this: BufferedReader, vm: VM, mut th: Th) -> bool ne
                     }
                     this.skipLF_set(false, vm)
                 }
+                th.sp = sf + 1
             }
-            let rr3: bool = (this.at_(vm) < this.n_(vm)) || Reader.ready_v(this.in__(vm).keep(sf + 1, vm).nn(0x7650978)?, vm, mut th)?
+            th.more(sf, 1, 2, vm)
+            let rr3: bool = (this.at_(vm) < this.n_(vm)) || Reader.ready_v(this.in__(vm).keep(sf, 1, vm).nn(0x7650978)?, vm, mut th)?
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -293,11 +314,12 @@ pub fn BufferedReader.ready(this: BufferedReader, vm: VM, mut th: Th) -> bool ne
 }
 
 pub fn BufferedReader.mark(this: BufferedReader, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if k < 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Read_ahead_limit_0, vm, mut th)? }).r)
+        BufferedReader.mark_x1(vm, mut th)?
+        return ()
     }
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     try {
         {
@@ -307,8 +329,8 @@ pub fn BufferedReader.mark(this: BufferedReader, k: i32, vm: VM, mut th: Th) nee
             this.markedSkipLF_set(this.skipLF_(vm), vm)
         }
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -317,22 +339,30 @@ pub fn BufferedReader.mark(this: BufferedReader, k: i32, vm: VM, mut th: Th) nee
     th.sp = sf; return ()
 }
 
+// A part of mark that ends with an exception.
+@cold fn BufferedReader.mark_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Read_ahead_limit_0, vm, mut th)? }).r)
+}
+
 pub fn BufferedReader.reset(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     try {
         {
             BufferedReader.open(this, vm, mut th)?
             if this.mark_(vm) < 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_not_marked, vm, mut th)? }).r)
+                BufferedReader.reset_x1(vm, mut th)?
+                th.sp = sf; return ()
             }
             this.at_set(this.mark_(vm), vm)
             this.skipLF_set(this.markedSkipLF_(vm), vm)
         }
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -341,9 +371,16 @@ pub fn BufferedReader.reset(this: BufferedReader, vm: VM, mut th: Th) needs { Os
     th.sp = sf; return ()
 }
 
+// A part of reset that ends with an exception.
+@cold fn BufferedReader.reset_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_not_marked, vm, mut th)? }).r)
+}
+
 pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
@@ -355,11 +392,13 @@ pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os
             }
             try {
                 {
-                    Reader.close_v(this.in__(vm).keep(sf + 1, vm).nn(0x5cc25de)?, vm, mut th)?
+                    th.more(sf, 1, 2, vm)
+                    Reader.close_v(this.in__(vm).keep(sf, 1, vm).nn(0x5cc25de)?, vm, mut th)?
+                    th.sp = sf + 1
                 }
             } catch { ee4 => {
-                th.sp = sf + 2
-                vm.drop(sf + 1, sf + 2)
+                th.sp = sf + 1
+                th.more(sf, 1, 2, vm)
                 vm.st(sf + 1, ee4.ref())
                 {
                     this.in__set(Reader.null, vm)
@@ -372,8 +411,8 @@ pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os
         }
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -383,15 +422,15 @@ pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os
 }
 
 pub fn BufferedReader.lines(this: BufferedReader, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Stream.over(Iterator { r: BufferedReader_1.new(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Stream.over(Iterator { r: BufferedReader_1.new(this, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // class java.io.BufferedReader$1 implements java.util.Iterator
 @derive(Copy, Eq) pub struct BufferedReader_1 { pub r: u32 }
 pub const BufferedReader_1.null: BufferedReader_1 = BufferedReader_1 { r: 0 }
 @inline(always) pub fn BufferedReader_1.nn(this: BufferedReader_1, site: u64) -> BufferedReader_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BufferedReader_1.keep(this: BufferedReader_1, at: u32, vm: VM) -> BufferedReader_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BufferedReader_1.keep(this: BufferedReader_1, sf: u32, k: u64, vm: VM) -> BufferedReader_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BufferedReader_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BufferedReader_1 }
 @inline(always) pub fn BufferedReader_1.cast(o: u32, vm: VM) -> BufferedReader_1 fails { Ex } { if o != 0 && !BufferedReader_1.is(o, vm) { fail badCast(o, C_BufferedReader_1, vm) }; BufferedReader_1 { r: o } }
 @inline(always) pub fn BufferedReader_1.this_0_(this: BufferedReader_1, vm: VM) -> BufferedReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BufferedReader { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -411,31 +450,46 @@ pub fn BufferedReader_1.new(a0: BufferedReader, vm: VM, mut th: Th) -> BufferedR
 }
 
 pub fn BufferedReader_1.hasNext(this: BufferedReader_1, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.next__(vm).r == 0 {
+        let base1: u32 = th.sp
         try {
             this.next__set(BufferedReader.readLine_v(this.this_0_(vm), vm, mut th)?, vm)
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if IOException.is(xx2.r, vm) {
-                let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
-            } else { fail ee1 }
+            th.sp = base1
+            BufferedReader_1.hasNext_x1(ee1, vm, mut th)?
+            return false
         } }
     }
-    return leave(this.next__(vm).r != 0, sf, mut th)
+    return this.next__(vm).r != 0
+}
+
+// A part of hasNext that ends with an exception.
+@cold fn BufferedReader_1.hasNext_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn BufferedReader_1.next(this: BufferedReader_1, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !BufferedReader_1.hasNext(this, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+        BufferedReader_1.next_x1(vm, mut th)?
+        return Str.null
     }
     let s: Str = this.next__(vm)
     this.next__set(Str.null, vm)
-    return leave(s, sf, mut th)
+    return s
+}
+
+// A part of next that ends with an exception.
+@cold fn BufferedReader_1.next_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn BufferedReader_1.next_(this: BufferedReader_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {

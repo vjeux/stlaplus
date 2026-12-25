@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Host { pub r: u32 }
 pub const Host.null: Host = Host { r: 0 }
 @inline(always) pub fn Host.nn(this: Host, site: u64) -> Host fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Host.keep(this: Host, at: u32, vm: VM) -> Host { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Host.keep(this: Host, sf: u32, k: u64, vm: VM) -> Host { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Host.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Host }
 @inline(always) pub fn Host.cast(o: u32, vm: VM) -> Host fails { Ex } { if o != 0 && !Host.is(o, vm) { fail badCast(o, C_Host, vm) }; Host { r: o } }
 @inline(always) pub fn Host.messages_(vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[48].load(std.sync.Ordering.Relaxed) } }
@@ -45,26 +45,28 @@ pub fn Host.new(vm: VM, mut th: Th) -> Host needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn Host.load(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let mm1: Object = Object { r: classOf(C_Host).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if Host.code_(vm).r != 0 {
             ff2 = true
             mm1.exit(vm, mut th)
-            th.sp = sf; return ()
+            return ()
         }
-        let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(3, 3, vm)?
+        let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, 0, vm)
         let n: i32 = Sys.locale(b, vm)
         let at: i32 = 0
-        let s: Arr = Arr.from([S_en_US_UTF_8.r, S_en_US_UTF_8.r, S_UTF_8.r], C_Str, vm, mut th)?.keep(sf + 1, vm)
+        let s: Arr = Arr.from([S_en_US_UTF_8.r, S_en_US_UTF_8.r, S_UTF_8.r], C_Str, vm, mut th)?.keep(sf, 1, vm)
         {
             let i: i32 = 0
             let k: i32 = 0
             while i < n {
+                th.poll(vm)
                 if b.at(i, 0xecfd447, vm)? == 0 {
-                    let c: CharArr = CharArr.new(i - at, vm, mut th)?.keep(sf + 2, vm)
+                    let c: CharArr = CharArr.new(i - at, vm, mut th)?.keep(sf, 2, vm)
                     {
                         let j: i32 = 0
                         while j < c.len(0x59b6957, vm)? {
@@ -80,64 +82,63 @@ pub fn Host.load(vm: VM, mut th: Th) needs { Os } fails { Ex } {
         }
         Host.messages_set(Str { r: s.at(0, 0x573115d, vm)? }, vm)
         Host.letters_set(Str { r: s.at(1, 0x573115d, vm)? }, vm)
-        let c: Str = (if (Str.equals(Str { r: s.at(2, 0x573115d, vm)? }.keep(sf + 2, vm).nn(0x7f5536f)?, Object { r: S_EUC_JP.r }, vm, mut th)?) { S_EUC_JP_LINUX } else { Str { r: s.at(2, 0x573115d, vm)? } }).keep(sf + 2, vm)
+        let c: Str = (if (Str.equals(Str { r: s.at(2, 0x573115d, vm)? }.keep(sf, 2, vm).nn(0x7f5536f)?, Object { r: S_EUC_JP.r }, vm, mut th)?) { S_EUC_JP_LINUX } else { Str { r: s.at(2, 0x573115d, vm)? } }).keep(sf, 2, vm)
         Host.names_set(Charset.early(c, Charset.on(vm, mut th)?, mut th)?, vm)
         if Host.names_(vm).r == 0 {
             Host.names_set(StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?), vm)
             Host.missing_set(c, vm)
         }
         Host.code_set(c, vm)
+        th.sp = sf
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 4
-        vm.drop(sf + 3, sf + 4)
+        th.sp = base1
+        let sf = th.begin(4, vm)
         vm.st(sf + 3, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // ---------------------------------------------------------------- names of files, arguments and variables
 @overflow(wrap)
 pub fn Host.simple(s: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     {
         let i: i32 = 0
         while i < Str.length(s.nn(0xe85ccab)?, vm)? {
             if Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)? >= 128u16 {
-                return leave(false, sf, mut th)
+                return false
             }
             i = i + 1
         }
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 /// The text for bytes that come from the system.
 pub fn Host.text(b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Host.start_(vm, mut th)?
-    return leave({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, off, n, Host.names_(vm).keep(sf, vm), vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, off, n, Host.names_(vm).keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
 }
 
 /// The bytes for the system. A `?` takes the place of a character that the encoding does not have.
 pub fn Host.bytes(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Host.start_(vm, mut th)?
-    return leave(Str.getBytes_Charset(s.nn(0x98fc3fd)?, Host.names_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.getBytes_Charset(s.nn(0x98fc3fd)?, Host.names_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// The same for `java.io.File`: in Latin-1 it makes two of them for a pair of surrogates.
 @overflow(wrap)
 pub fn Host.name(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Host.start_(vm, mut th)?
     if !Charset.latin1(Host.names_(vm).nn(0x5bf4642)?, vm) || Host.simple(s, vm, mut th)? {
-        return leave(Host.bytes(s, vm, mut th)?, sf, mut th)
+        return Host.bytes(s, vm, mut th)?
     }
-    let b: ByteArr = ByteArr.new(Str.length(s.nn(0xe85ccab)?, vm)?, vm, mut th)?.keep(sf, vm)
+    let b: ByteArr = ByteArr.new(Str.length(s.nn(0xe85ccab)?, vm)?, vm, mut th)?
     {
         let i: i32 = 0
         while i < b.len(0x4cceb80, vm)? {
@@ -145,26 +146,28 @@ pub fn Host.name(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex 
             i = i + 1
         }
     }
-    return leave(b, sf, mut th)
+    return b
 }
 
 /// The same, or null if there is such a character.
 pub fn Host.exact(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Host.start_(vm, mut th)?
     if Host.simple(s, vm, mut th)? {
-        return leave({ let t1: Str = s; let t2: Charset = StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?); Str.getBytes_Charset(t1.nn(0x98fc3fd)?, t2, vm, mut th)? }, sf, mut th)
+        return { let t1: Str = s; let t2: Charset = StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?); Str.getBytes_Charset(t1.nn(0x98fc3fd)?, t2, vm, mut th)? }
     }
+    let base1: u32 = th.sp
     try {
-        return leave(Charset.strict_Str(Host.names_(vm).keep(sf, vm).nn(0xdc7304b)?, s, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Charset.strict_Str(Host.names_(vm).keep(sf, 0, vm).nn(0xdc7304b)?, s, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CharacterCodingException.is(xx2.r, vm) {
-            let e: CharacterCodingException = CharacterCodingException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if CharacterCodingException.is(xx1.r, vm) {
+            let e: CharacterCodingException = CharacterCodingException { r: xx1.r }
             return leave(ByteArr.null, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return ByteArr.null
 }
@@ -184,44 +187,47 @@ pub fn Host.exact(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex
 }
 
 pub fn Host.textOf(b: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Host.simple(b, vm, mut th)? {
-        return leave(b, sf, mut th)
+        return b
     }
     let x: ByteArr = Host.bytesOf(b, vm, mut th)?
-    return leave(Host.text(x.keep(sf, vm), 0, x.len(0x68bbbf9, vm)?, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Host.text(x.keep(sf, 0, vm), 0, x.len(0x68bbbf9, vm)?, vm, mut th)?, sf, mut th)
 }
 
 /// The bytes of the working directory, or null.
 pub fn Host.directory(vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let b: ByteArr = ByteArr.new(4096, vm, mut th)?
     let n: i32 = Sys.getcwd(b, vm)
-    return leave(if n < 0 { ByteArr.null } else { Arrays.copyOf_bytes_int(b.keep(sf, vm), n, vm, mut th)? }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(if n < 0 { ByteArr.null } else { Arrays.copyOf_bytes_int(b.keep(sf, 0, vm), n, vm, mut th)? }, sf, mut th)
 }
 
 /// The names in a directory, each character a byte, or null if there is no such directory.
 @overflow(wrap)
 pub fn Host.names(path: ByteArr, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let fd: i32 = Sys.open(path, 65536, 0, vm)
     if fd < 0 {
-        return leave(List_java.null, sf, mut th)
+        return List_java.null
     }
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
-    let b: ByteArr = ByteArr.new(32768, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+    let b: ByteArr = ByteArr.new(32768, vm, mut th)?.keep(sf, 1, vm)
     {
         let n: i32 = 0
+        th.more(sf, 2, 3, vm)
         while (({ n = Sys.getdents(fd, b, vm); n }) > 0) {
+            th.poll(vm)
             {
                 let i: i32 = 0
                 while i < n {
+                    th.poll(vm)
                     let size: i32 = (b.at(i + 16, 0xecfd447, vm)?.to_i32() & 255) | ((b.at(i + 17, 0xecfd447, vm)?.to_i32() & 255) << 8)
                     let e: i32 = i + 19
                     while b.at(e, 0xecfd447, vm)? != 0 {
                         e = e + 1
                     }
-                    let s: Str = ({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, i + 19, (e - i) - 19, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf + 2, vm)
+                    let s: Str = ({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, i + 19, (e - i) - 19, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 2, vm)
                     if (!Str.equals(s.nn(0xf55e8db)?, Object { r: S__6df7.r }, vm, mut th)? && !Str.equals(s.nn(0xf55e8db)?, Object { r: S__befb.r }, vm, mut th)?) {
                         let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: s.r }, vm, mut th)?
                     }
@@ -229,6 +235,7 @@ pub fn Host.names(path: ByteArr, vm: VM, mut th: Th) -> List_java needs { Os } f
                 }
             }
         }
+        th.sp = sf + 2
     }
     let _ = Sys.close(fd, vm)
     return leave(l, sf, mut th)
@@ -237,39 +244,42 @@ pub fn Host.names(path: ByteArr, vm: VM, mut th: Th) -> List_java needs { Os } f
 /// An absolute path without `.`, `..` and symbolic links, as far as it exists. Each character is a byte.
 @overflow(wrap)
 pub fn Host.real(path: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let todo: Deque = Deque { r: ArrayDeque.new_Collection(Collection { r: Arrays.asList(Str.split_Str(path.nn(0xfaa68c9)?, S__0c2f, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf, vm)
-    let at: Str = S__0000.keep(sf + 1, vm)
-    let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf + 2, vm)
+    let sf = th.enter(3, 6, vm)?
+    let todo: Deque = Deque { r: ArrayDeque.new_Collection(Collection { r: Arrays.asList(Str.split_Str(path.nn(0xfaa68c9)?, S__0c2f, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 0, vm)
+    let at: Str = S__0000
+    let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, 2, vm)
     {
         let links: i32 = 0
+        th.more(sf, 3, 6, vm)
         while (!Collection.isEmpty_v(Collection { r: todo.r }.nn(0xfe49380)?, vm, mut th)?) {
-            let s: Str = Str.cast(Deque.pop_v(todo.nn(0x69d7bfb)?, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            th.poll(vm)
+            let s: Str = Str.cast(Deque.pop_v(todo.nn(0x69d7bfb)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
             if (Str.isEmpty(s.nn(0xb0c9169)?, vm)? || Str.equals(s.nn(0xf55e8db)?, Object { r: S__6df7.r }, vm, mut th)?) {
                 continue
             }
             if (Str.equals(s.nn(0xf55e8db)?, Object { r: S__befb.r }, vm, mut th)?) {
-                at = ({ let t1: Str = at; let t2: i32 = Math.max_int_int(Str.lastIndexOf_int(at.nn(0xbca6536)?, 47, vm, mut th)?, 0); Str.substring_int_int(t1.nn(0x7063ec0)?, 0, t2, vm, mut th)? }).keep(sf + 1, vm)
+                at = ({ let t1: Str = at; let t2: i32 = Math.max_int_int(Str.lastIndexOf_int(at.nn(0xbca6536)?, 47, vm, mut th)?, 0); Str.substring_int_int(t1.nn(0x7063ec0)?, 0, t2, vm, mut th)? }).keep(sf, 1, vm)
                 continue
             }
-            let n: i32 = Sys.readlink(Host.bytesOf(cat4(at, S__0c2f, s, S__00000, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?, b, vm)
+            let n: i32 = Sys.readlink(Host.bytesOf(cat4(at, S__0c2f, s, S__00000, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?, b, vm)
             if ((n <= 0) || (({ let t3: i32 = links + 1; links = t3; t3 }) > 40)) {
-                at = cat2(at, cat2(S__0c2f, s, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 1, vm)
+                at = cat2(at, cat2(S__0c2f, s, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 1, vm)
                 continue
             }
             let to: Str = { let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, 0, n, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }
             if Str.startsWith_Str(to.nn(0x9483acf)?, S__0c2f, vm)? {
-                at = S__0000.keep(sf + 1, vm)
+                at = S__0000
             }
-            let parts: Arr = Str.split_Str(to.keep(sf + 4, vm).nn(0x47337c5)?, S__0c2f, vm, mut th)?.keep(sf + 4, vm)
+            let parts: Arr = Str.split_Str(to.keep(sf, 4, vm).nn(0x47337c5)?, S__0c2f, vm, mut th)?.keep(sf, 4, vm)
             {
                 let i: i32 = parts.len(0xb4aed23, vm)? - 1
                 while i >= 0 {
-                    { let t4: Deque = todo; let t5: Object = Object { r: Str { r: parts.at(i, 0x58e8879, vm)? }.r }.keep(sf + 5, vm); Deque.push_v(t4.nn(0x7dc616b)?, t5, vm, mut th)? }
+                    { let t4: Deque = todo; let t5: Object = Object { r: Str { r: parts.at(i, 0x58e8879, vm)? }.r }.keep(sf, 5, vm); Deque.push_v(t4.nn(0x7dc616b)?, t5, vm, mut th)? }
                     i = i - 1
                 }
             }
         }
+        th.sp = sf + 3
     }
     return leave(if Str.isEmpty(at.nn(0x46b7f70)?, vm)? { S__0c2f } else { at }, sf, mut th)
 }
@@ -278,43 +288,49 @@ pub fn Host.real(path: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex }
 /// Adds what the system says about language and encoding to the options of the program.
 @overflow(wrap)
 pub fn Host.properties(p: Properties, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
     Host.start_(vm, mut th)?
-    let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_native_encoding, Host.code_(vm).keep(sf, vm), vm, mut th)?
-    let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_sun_jnu_encoding, (if Host.missing_(vm).r == 0 { Host.code_(vm) } else { S_UTF_8 }).keep(sf, vm), vm, mut th)?
-    let f: Str = Properties.getProperty_Str_v(p.nn(0xecd2c60)?, S_file_encoding, vm, mut th)?.keep(sf, vm)
-    let _ = { let t1: Properties = p; let t2: Str = (if f.r == 0 { S_UTF_8 } else { if (Str.equals(f.nn(0x4d984f1)?, Object { r: S_COMPAT.r }, vm, mut th)?) { Host.code_(vm) } else { f } }).keep(sf + 1, vm); Properties.setProperty_v(t1.nn(0xb443598)?, S_file_encoding, t2, vm, mut th)? }
+    let sf = th.enter(3, 8, vm)?
+    let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_native_encoding, Host.code_(vm).keep(sf, 0, vm), vm, mut th)?
+    let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_sun_jnu_encoding, (if Host.missing_(vm).r == 0 { Host.code_(vm) } else { S_UTF_8 }).keep(sf, 0, vm), vm, mut th)?
+    let f: Str = Properties.getProperty_Str_v(p.nn(0xecd2c60)?, S_file_encoding, vm, mut th)?.keep(sf, 0, vm)
+    let _ = { let t1: Properties = p; let t2: Str = (if f.r == 0 { S_UTF_8 } else { if (Str.equals(f, Object { r: S_COMPAT.r }, vm, mut th)?) { Host.code_(vm) } else { f } }).keep(sf, 1, vm); Properties.setProperty_v(t1.nn(0xb443598)?, S_file_encoding, t2, vm, mut th)? }
     {
-        let arr_: Arr = Arr.from([S_stdout_encoding.r, S_stderr_encoding.r], C_Str, vm, mut th)?.keep(sf + 1, vm)
+        let arr_: Arr = Arr.from([S_stdout_encoding.r, S_stderr_encoding.r], C_Str, vm, mut th)?.keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
+        th.more(sf, 3, 6, vm)
         while i_ < len_ {
-            let k: Str = Str { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf + 2, vm)
+            th.poll(vm)
+            let k: Str = Str { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf, 2, vm)
             if Properties.getProperty_Str_v(p.nn(0xecd2c60)?, k, vm, mut th)?.r == 0 {
-                let _ = { let t6: Properties = p; let t7: Str = k; let t8: Str = ({ let t3: Properties = p; let t4: Str = cat2(S_sun__9ecd, k, vm, mut th)?.keep(sf + 4, vm); let t5: Str = Host.code_(vm).keep(sf + 3, vm); Properties.getProperty_Str_Str_v(t3.nn(0xfe037f5)?, t4, t5, vm, mut th)? }).keep(sf + 5, vm); Properties.setProperty_v(t6.nn(0xb443598)?, t7, t8, vm, mut th)? }
+                let _ = { let t6: Properties = p; let t7: Str = k; let t8: Str = ({ let t3: Properties = p; let t4: Str = cat2(S_sun__9ecd, k, vm, mut th)?.keep(sf, 4, vm); let t5: Str = Host.code_(vm).keep(sf, 3, vm); Properties.getProperty_Str_Str_v(t3.nn(0xfe037f5)?, t4, t5, vm, mut th)? }).keep(sf, 5, vm); Properties.setProperty_v(t6.nn(0xb443598)?, t7, t8, vm, mut th)? }
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 3
     }
-    let a: Arr = Host.parts(Host.messages_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
-    let b: Arr = Host.parts(Host.letters_(vm).keep(sf + 2, vm), vm, mut th)?.keep(sf + 2, vm)
+    let a: Arr = Host.parts(Host.messages_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 1, vm)
+    let b: Arr = Host.parts(Host.letters_(vm).keep(sf, 2, vm), vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
+        th.more(sf, 3, 8, vm)
         while i < 4 {
-            let k: Str = (if i == 0 { S_user_language } else { if i == 1 { S_user_script } else { if i == 2 { S_user_country } else { S_user_variant } } }).keep(sf + 3, vm)
+            th.poll(vm)
+            let k: Str = if i == 0 { S_user_language } else { if i == 1 { S_user_script } else { if i == 2 { S_user_country } else { S_user_variant } } }
             // One that is given stands for both kinds.
             if Properties.getProperty_Str_v(p.nn(0xecd2c60)?, k, vm, mut th)?.r != 0 {
                 i = i + 1
                 continue
             }
             if (Str { r: a.at(i, 0x6ee3840, vm)? }.r != 0) {
-                let _ = { let t9: Properties = p; let t10: Str = k; let t11: Str = Str { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 4, vm); Properties.setProperty_v(t9.nn(0xb443598)?, t10, t11, vm, mut th)? }
+                let _ = { let t9: Properties = p; let t10: Str = k; let t11: Str = Str { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 3, vm); Properties.setProperty_v(t9.nn(0xb443598)?, t10, t11, vm, mut th)? }
             }
-            if (((Str { r: b.at(i, 0x7bcb617, vm)? }.r != 0) && !({ let t12: Str = Str { r: b.at(i, 0x7bcb617, vm)? }.keep(sf + 5, vm); let t13: Object = Object { r: Str { r: a.at(i, 0x6ee3840, vm)? }.r }.keep(sf + 4, vm); Str.equals(t12.nn(0xf31e03f)?, t13, vm, mut th)? })) && (({ let t14: Properties = p; let t15: Str = cat2(k, S_format__f5c0, vm, mut th)?.keep(sf + 6, vm); Properties.getProperty_Str_v(t14.nn(0xecd2c60)?, t15, vm, mut th)? }).r == 0)) {
-                let _ = { let t16: Properties = p; let t17: Str = cat2(k, S_format__f5c0, vm, mut th)?.keep(sf + 8, vm); let t18: Str = Str { r: b.at(i, 0x7bcb617, vm)? }.keep(sf + 7, vm); Properties.setProperty_v(t16.nn(0xb443598)?, t17, t18, vm, mut th)? }
+            if (((Str { r: b.at(i, 0x7bcb617, vm)? }.r != 0) && !({ let t12: Str = Str { r: b.at(i, 0x7bcb617, vm)? }.keep(sf, 4, vm); let t13: Object = Object { r: Str { r: a.at(i, 0x6ee3840, vm)? }.r }.keep(sf, 3, vm); Str.equals(t12.nn(0xf31e03f)?, t13, vm, mut th)? })) && (({ let t14: Properties = p; let t15: Str = cat2(k, S_format__f5c0, vm, mut th)?.keep(sf, 5, vm); Properties.getProperty_Str_v(t14.nn(0xecd2c60)?, t15, vm, mut th)? }).r == 0)) {
+                let _ = { let t16: Properties = p; let t17: Str = cat2(k, S_format__f5c0, vm, mut th)?.keep(sf, 7, vm); let t18: Str = Str { r: b.at(i, 0x7bcb617, vm)? }.keep(sf, 6, vm); Properties.setProperty_v(t16.nn(0xb443598)?, t17, t18, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 3
     }
     th.sp = sf; return ()
 }
@@ -322,23 +338,30 @@ pub fn Host.properties(p: Properties, vm: VM, mut th: Th) needs { Os } fails { E
 /// Java says this at the start.
 @overflow(wrap)
 pub fn Host.warn(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let b: ByteArr = ByteArr.null
     let given: bool = false
     {
         let i: i32 = 0
-        while (({ b = Sys.option(i, vm, mut th)?.keep(sf, vm); b }).r != 0) {
-            if (Str.startsWith_Str(Host.raw(b, vm, mut th)?.nn(0x437ec04)?, S_java_io_tmpdir__00d1, vm)? || Str.equals(Host.raw(b, vm, mut th)?.keep(sf + 1, vm).nn(0x77e18e4)?, Object { r: S_java_io_tmpdir__d0f4.r }, vm, mut th)?) {
+        let sf = th.enter(2, 2, vm)?
+        while (({ b = Sys.option(i, vm, mut th)?.keep(sf, 0, vm); b }).r != 0) {
+            th.poll(vm)
+            if (Str.startsWith_Str(Host.raw(b, vm, mut th)?.nn(0x437ec04)?, S_java_io_tmpdir__00d1, vm)? || Str.equals(Host.raw(b, vm, mut th)?.keep(sf, 1, vm).nn(0x77e18e4)?, Object { r: S_java_io_tmpdir__d0f4.r }, vm, mut th)?) {
                 given = true
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    if (given && !File.isDirectory_v(({ let _ = File.on(vm, mut th)?; File.new_Str(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?) {
-        PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 3, vm).nn(0x81c6378)?, S_WARNING_java_io_tmpdir_directory_does_n, vm, mut th)?
+    let sf = th.enter(3, 4, vm)?
+    if (given && !File.isDirectory_v(({ let _ = File.on(vm, mut th)?; File.new_Str(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)? }).keep(sf, 2, vm), vm, mut th)?) {
+        th.more(sf, 3, 4, vm)
+        PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf, 3, vm).nn(0x81c6378)?, S_WARNING_java_io_tmpdir_directory_does_n, vm, mut th)?
+        th.sp = sf + 3
     }
     if Host.missing_(vm).r != 0 {
-        { let t1: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 3, vm); let t2: Str = cat2(S_WARNING_The_encoding_of_the_underlying, Host.missing_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); PrintStream.println_Str_v(t1.nn(0x81c6378)?, t2, vm, mut th)? }
+        th.more(sf, 3, 4, vm)
+        { let t1: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf, 3, vm); let t2: Str = cat2(S_WARNING_The_encoding_of_the_underlying, Host.missing_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); PrintStream.println_Str_v(t1.nn(0x81c6378)?, t2, vm, mut th)? }
+        th.sp = sf + 3
     }
     th.sp = sf; return ()
 }
@@ -347,51 +370,50 @@ pub fn Host.warn(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 // The country of a language that comes without one.
 @overflow(wrap)
 pub fn Host.find(list: Str, k: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = { let t1: Str = list; let t2: Str = cat3(S__c6ef, k, S__b337, vm, mut th)?; Str.indexOf_Str(t1.nn(0x20beda0)?, t2, vm)? }
     if Str.isEmpty(k.nn(0x498a2b2)?, vm)? || (i < 0) {
-        return leave(Str.null, sf, mut th)
+        return Str.null
     }
     i = i + (Str.length(k.nn(0x811ddf4)?, vm)? + 2)
-    return leave({ let t3: Str = list; let t4: i32 = i; let t5: i32 = Str.indexOf_int_int(list.nn(0x27aa4ad)?, 32, i, vm, mut th)?; Str.substring_int_int(t3.nn(0xc72cf7e)?, t4, t5, vm, mut th)? }, sf, mut th)
+    return { let t3: Str = list; let t4: i32 = i; let t5: i32 = Str.indexOf_int_int(list.nn(0x27aa4ad)?, 32, i, vm, mut th)?; Str.substring_int_int(t3.nn(0xc72cf7e)?, t4, t5, vm, mut th)? }
 }
 
 /// Language, script, country and variant of a name like `sr_RS.utf8@latin`; null for what it does not say.
 @overflow(wrap)
 pub fn Host.parts(s: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let s: Str = s.keep(sf, vm)
+    let s: Str = s
     if (Str.equals(s.nn(0xf55e8db)?, Object { r: S_C.r }, vm, mut th)? || Str.equals(s.nn(0xf55e8db)?, Object { r: S_POSIX.r }, vm, mut th)?) {
-        s = S_en_US.keep(sf, vm)
+        s = S_en_US
     }
-    let mod: Str = Str.null.keep(sf + 1, vm)
-    let c: Str = Str.null.keep(sf + 2, vm)
+    let mod: Str = Str.null
+    let c: Str = Str.null
     let i: i32 = Str.indexOf_int(s.nn(0x0fa7e56)?, 64, vm, mut th)?
+    let sf = th.open(5, 5, vm)?
     if i >= 0 {
-        mod = Str.substring_int(s.nn(0x860c1a6)?, i + 1, vm, mut th)?.keep(sf + 1, vm)
-        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, vm)
+        mod = Str.substring_int(s.nn(0x860c1a6)?, i + 1, vm, mut th)?.keep(sf, 1, vm)
+        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, 0, vm)
     }
     i = Str.indexOf_int(s.nn(0x0fa7e56)?, 46, vm, mut th)?
     if i >= 0 {
-        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, vm)
+        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, 0, vm)
     }
     if Host.find(Host.WHOLE, s, vm, mut th)?.r != 0 {
-        s = Host.find(Host.WHOLE, s, vm, mut th)?.keep(sf, vm)
+        s = Host.find(Host.WHOLE, s, vm, mut th)?.keep(sf, 0, vm)
     }
     i = Str.indexOf_int(s.nn(0x0fa7e56)?, 95, vm, mut th)?
     if i >= 0 {
-        c = Str.substring_int(s.nn(0x860c1a6)?, i + 1, vm, mut th)?.keep(sf + 2, vm)
-        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, vm)
+        c = Str.substring_int(s.nn(0x860c1a6)?, i + 1, vm, mut th)?.keep(sf, 2, vm)
+        s = Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)?.keep(sf, 0, vm)
     }
-    let l: Str = Host.find(Host.LANGUAGES, s, vm, mut th)?.keep(sf + 3, vm)
+    let l: Str = Host.find(Host.LANGUAGES, s, vm, mut th)?.keep(sf, 3, vm)
     if l.r == 0 {
-        l = s.keep(sf + 3, vm)
+        l = s.keep(sf, 3, vm)
     }
     if ((((c.r == 0) && !Str.equals(s.nn(0xf55e8db)?, Object { r: S_sh.r }, vm, mut th)?) && !Str.equals(s.nn(0xf55e8db)?, Object { r: S_C.r }, vm, mut th)?) && !Str.equals(s.nn(0xf55e8db)?, Object { r: S_POSIX.r }, vm, mut th)?) {
-        c = Host.find(Host.COUNTRIES, l, vm, mut th)?.keep(sf + 2, vm)
+        c = Host.find(Host.COUNTRIES, l, vm, mut th)?.keep(sf, 2, vm)
     }
     if c.r != 0 {
-        c = (if (Str.equals(c.nn(0x26e0b6c)?, Object { r: S_YU.r }, vm, mut th)?) { S_CS } else { if (Str.equals(c.nn(0x26e0b6c)?, Object { r: S_RN.r }, vm, mut th)?) { S_US } else { c } }).keep(sf + 2, vm)
+        c = (if (Str.equals(c, Object { r: S_YU.r }, vm, mut th)?) { S_CS } else { if (Str.equals(c, Object { r: S_RN.r }, vm, mut th)?) { S_US } else { c } }).keep(sf, 2, vm)
     }
-    return leave(Arr.from([l.r, (if mod.r == 0 { Str.null } else { Host.find(Host.SCRIPTS, mod, vm, mut th)? }).keep(sf + 4, vm).r, c.r, (if (Str.equals(S_nynorsk, Object { r: mod.r }, vm, mut th)?) { S_NY } else { Str.null }).r], C_Str, vm, mut th)?, sf, mut th)
+    return leave(Arr.from([l.r, (if mod.r == 0 { Str.null } else { Host.find(Host.SCRIPTS, mod, vm, mut th)? }).keep(sf, 4, vm).r, c.r, (if (Str.equals(S_nynorsk, Object { r: mod.r }, vm, mut th)?) { S_NY } else { Str.null }).r], C_Str, vm, mut th)?, sf, mut th)
 }

@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Table_spec { pub r: u32 }
 pub const Table_spec.null: Table_spec = Table_spec { r: 0 }
 @inline(always) pub fn Table_spec.nn(this: Table_spec, site: u64) -> Table_spec fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Table_spec.keep(this: Table_spec, at: u32, vm: VM) -> Table_spec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Table_spec.keep(this: Table_spec, sf: u32, k: u64, vm: VM) -> Table_spec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Table_spec.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Table_spec }
 @inline(always) pub fn Table_spec.cast(o: u32, vm: VM) -> Table_spec fails { Ex } { if o != 0 && !Table_spec.is(o, vm) { fail badCast(o, C_Table_spec, vm) }; Table_spec { r: o } }
 @inline(always) pub fn Table_spec.t_(this: Table_spec, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -29,8 +29,8 @@ pub const Table_spec.null: Table_spec = Table_spec { r: 0 }
     return ()
 }
 pub fn Table_spec.new(a0: i64, vm: VM, mut th: Th) -> Table_spec needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Table_spec { r: alloc(C_Table_spec, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Table_spec { r: alloc(C_Table_spec, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -83,21 +83,21 @@ pub fn Table_spec.add(this: Table_spec, fp: i64, vm: VM) -> bool fails { Ex } {
 /// Makes room for `k` more, so that at least half of the places stay empty; false if that is not possible.
 @overflow(wrap)
 pub fn Table_spec.room(this: Table_spec, k: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(2, 2, vm)?
     while (this.n_(vm).to_i64() + k.to_i64()) > (this.t_(vm).len(0x27f351c, vm)? / 2).to_i64() {
         if ((this.t_(vm).len(0x27f351c, vm)?.to_i64() * 2i64) > this.most_(vm)) || (this.t_(vm).len(0x27f351c, vm)? > 536870912) {
             return leave(false, sf, mut th)
         }
-        let old: LongArr = this.t_(vm).keep(sf, vm)
+        let old: LongArr = this.t_(vm).keep(sf, 0, vm)
         let x: LongArr = LongArr.null
         try {
-            x = LongArr.new(old.len(0xcc72053, vm)? * 2, vm, mut th)?.keep(sf + 1, vm)
+            x = LongArr.new(old.len(0xcc72053, vm)? * 2, vm, mut th)?
         } catch { ee1 => {
-            th.sp = sf + 3
-            vm.drop(sf + 2, sf + 3)
-            let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-            if OutOfMemoryError.is(xx2.r, vm) {
-                let e: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+            th.sp = sf + 2
+            vm.drop(sf + 1, sf + 2)
+            let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+            if OutOfMemoryError.is(xx1.r, vm) {
+                let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
                 return leave(false, sf, mut th)
             } else { fail ee1 }
         } }
@@ -147,7 +147,6 @@ pub fn Table_spec.all_(this: Table_spec, vm: VM, mut th: Th) -> LongArr needs { 
 /// The answer is the smallest distance of two neighbors in one of them.
 @overflow(wrap)
 pub fn Table_spec.distance(a: LongArr, bits: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Table_spec.sort(a, vm, mut th)?
     let d: i64 = Long.MAX_VALUE
     {
@@ -161,17 +160,17 @@ pub fn Table_spec.distance(a: LongArr, bits: i32, vm: VM, mut th: Th) -> i64 nee
             i = i + 1
         }
     }
-    return leave(d, sf, mut th)
+    return d
 }
 
 /// Sorts numbers without a sign that are spread evenly: first by the upper bits, so that few of them share a place, and then the neighbors.
 @overflow(wrap)
 pub fn Table_spec.sort(a: LongArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let n: i32 = a.len(0x3fe6da9, vm)?
     let b: i32 = 64 - Math.max_int_int(1, 31 - ({ let _ = Integer.on(vm, mut th)?; Integer.numberOfLeadingZeros(n | 2) }))
-    let c: IntArr = IntArr.new((1 << (64 - b)) + 1, vm, mut th)?.keep(sf, vm)
-    let r: LongArr = LongArr.new(n, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 2, vm)?
+    let c: IntArr = IntArr.new((1 << (64 - b)) + 1, vm, mut th)?.keep(sf, 0, vm)
+    let r: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 1, vm)
     {
         let arr_: LongArr = a
         let len_: i32 = arr_.len(0x2cfba65, vm)?

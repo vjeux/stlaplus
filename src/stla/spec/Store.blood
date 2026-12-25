@@ -15,7 +15,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Store { pub r: u32 }
 pub const Store.null: Store = Store { r: 0 }
 @inline(always) pub fn Store.nn(this: Store, site: u64) -> Store fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store.keep(this: Store, at: u32, vm: VM) -> Store { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store.keep(this: Store, sf: u32, k: u64, vm: VM) -> Store { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store }
 @inline(always) pub fn Store.cast(o: u32, vm: VM) -> Store fails { Ex } { if o != 0 && !Store.is(o, vm) { fail badCast(o, C_Store, vm) }; Store { r: o } }
 pub const Store.BITS: i32 = 14
@@ -199,7 +199,6 @@ pub const Store.LATER: i64 = 0i64
 // Temporal properties, and what their predicates say; null if there are none.
 @overflow(wrap)
 pub fn Store.init(this: Store, r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, t: Store_Trace, bytes: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.rows_set(Arr.new(16, 2, vm, mut th)?, vm)
     this.parents_set(Arr.new(16, 1, vm, mut th)?, vm)
     this.rootAt_set(LongArr.new(64, vm, mut th)?, vm)
@@ -218,7 +217,8 @@ pub fn Store.init(this: Store, r: Run, e: Engine, h: Worker, s: Store_Set, q: St
     this.told_set(ByteArr.new(0, vm, mut th)?, vm)
     this.freshRow_set(LongArr.new(0, vm, mut th)?, vm)
     this.live_set(r.nn(0x615d12f)?.live_(vm), vm)
-    this.said_set(if this.live_(vm).r == 0 { Tests.null } else { { let _ = Tests.on(vm, mut th)?; Tests.new(this.live_(vm).keep(sf, vm), e, vm, mut th)? } }, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.said_set(if this.live_(vm).r == 0 { Tests.null } else { { let _ = Tests.on(vm, mut th)?; Tests.new(this.live_(vm).keep(sf, 0, vm), e, vm, mut th)? } }, vm)
     this.run_set(r, vm)
     this.engine_set(e, vm)
     this.host_set(h, vm)
@@ -229,8 +229,8 @@ pub fn Store.init(this: Store, r: Run, e: Engine, h: Worker, s: Store_Set, q: St
     th.sp = sf; return ()
 }
 pub fn Store.new(a0: Run, a1: Engine, a2: Worker, a3: Store_Set, a4: Store_Queue, a5: Store_Trace, a6: i64, vm: VM, mut th: Th) -> Store needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Store { r: alloc(C_Store, 78, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Store { r: alloc(C_Store, 78, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, a5, a6, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -293,7 +293,6 @@ pub fn Store.enter_longs_int_long(t: LongArr, shift: i32, x: i64, vm: VM) fails 
 /// Adds a row that is not there. There has to be room for it.
 @overflow(wrap)
 pub fn Store.put(this: Store, w: LongArr, at: i32, h: i64, parent: i32, level: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let k: i32 = this.size_(vm)
     let p: i32 = k >> Store.BITS
     let i: i32 = k & 16383
@@ -311,7 +310,9 @@ pub fn Store.put(this: Store, w: LongArr, at: i32, h: i64, parent: i32, level: i
     Store.enter_longs_int_long(this.table_(vm), this.shift_(vm), (h & (-4294967296i64)) | (k + 1).to_i64(), vm)?
     if (this.steps_(vm) == 0) || (this.levels_(vm).at(this.steps_(vm) - 1, 0x2998dfc, vm)? != level) {
         if (this.steps_(vm) + 2) > this.levels_(vm).len(0x04403e2, vm)? {
-            this.levels_set(Arrays.copyOf_ints_int(this.levels_(vm).keep(sf, vm), this.steps_(vm) * 2, vm, mut th)?, vm)
+            let sf = th.open(1, 1, vm)?
+            this.levels_set(Arrays.copyOf_ints_int(this.levels_(vm).keep(sf, 0, vm), this.steps_(vm) * 2, vm, mut th)?, vm)
+            th.sp = sf
         }
         this.levels_(vm).set({ let t1: i32 = this.steps_(vm); this.steps_set(t1 + 1, vm); t1 }, k, 0x63414f5, vm)?
         this.levels_(vm).set({ let t2: i32 = this.steps_(vm); this.steps_set(t2 + 1, vm); t2 }, level, 0x63414f5, vm)?
@@ -320,7 +321,7 @@ pub fn Store.put(this: Store, w: LongArr, at: i32, h: i64, parent: i32, level: i
         this.ghosts_set(this.ghosts_(vm) + 1, vm)
     }
     this.size_set(k + 1, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Makes room for `n` more rows; false if there is none.
@@ -330,30 +331,33 @@ pub fn Store.put(this: Store, w: LongArr, at: i32, h: i64, parent: i32, level: i
 
 @overflow(wrap)
 pub fn Store.space(this: Store, n: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (this.size_(vm).to_i64() + n.to_i64()) > 1073741824i64 {
-        return leave(false, sf, mut th)
+        return false
     }
+    let base1: u32 = th.sp
     try {
+        let sf = th.enter(2, 2, vm)?
         while (this.parts_(vm).to_i64() << Store.BITS.to_i64()) < (this.size_(vm).to_i64() + n.to_i64()) {
+            th.poll(vm)
             // Also for the places in the file that `leave` needs.
             let need: i64 = (16384i64 * this.width_(vm).to_i64()) + 40960i64
             if this.left_(vm) < need {
                 return leave(false, sf, mut th)
             }
             if this.parts_(vm) == this.rows_(vm).len(0xd9dd0a5, vm)? {
-                let a: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.rows_(vm).keep(sf, vm), this.parts_(vm) * 2, vm, mut th)?.r, 2, vm)?.keep(sf, vm)
-                let b: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.parents_(vm).keep(sf + 1, vm), this.parts_(vm) * 2, vm, mut th)?.r, 1, vm)?
+                let a: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.rows_(vm).keep(sf, 0, vm), this.parts_(vm) * 2, vm, mut th)?.r, 2, vm)?.keep(sf, 0, vm)
+                let b: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.parents_(vm).keep(sf, 1, vm), this.parts_(vm) * 2, vm, mut th)?.r, 1, vm)?
                 this.rows_set(a, vm)
                 this.parents_set(b, vm)
             }
-            let a: LongArr = LongArr.new(Store.PART * this.width_(vm), vm, mut th)?.keep(sf, vm)
+            let a: LongArr = LongArr.new(Store.PART * this.width_(vm), vm, mut th)?.keep(sf, 0, vm)
             let b: IntArr = IntArr.new(Store.PART, vm, mut th)?
             this.rows_(vm).set(this.parts_(vm), a.r, 2, 0xb1534e2, vm)?
             this.parents_(vm).set({ let t1: i32 = this.parts_(vm); this.parts_set(t1 + 1, vm); t1 }, b.r, 1, 0x62e4254, vm)?
             this.left_set(this.left_(vm) - need, vm)
         }
         while ((this.size_(vm).to_i64() + n.to_i64()) * 2i64) > this.table_(vm).len(0x3f49f05, vm)?.to_i64() {
+            th.poll(vm)
             let need: i64 = this.table_(vm).len(0x3f49f05, vm)?.to_i64() * 2i64
             if (this.left_(vm) < need) || (need > 1073741824i64) {
                 return leave(false, sf, mut th)
@@ -375,16 +379,18 @@ pub fn Store.space(this: Store, n: i32, vm: VM, mut th: Th) -> bool needs { Os }
             this.table_set(t, vm)
             this.shift_set(this.shift_(vm) - 1, vm)
         }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if OutOfMemoryError.is(xx2.r, vm) {
-            let e: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
-    return leave(true, sf, mut th)
+    return true
 }
 
 /// The level of a row that is not in front of the last one that was asked for.
@@ -433,23 +439,26 @@ pub fn Store.free(this: Store, vm: VM) needs { Os } fails { Ex } {
 /// Makes the code for the present layout; false if that is not possible.
 @overflow(wrap)
 pub fn Store.make(this: Store, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     Store.free(this, vm)?
+    let base1: u32 = th.sp
     try {
         if this.engine_(vm).nn(0xa2477de)?.codes_(vm).r == 0 {
             Engine.compile(this.engine_(vm).nn(0x1ddea8a)?, vm, mut th)?
             if (Run.MACHINE_(Run.on(vm, mut th)?) == 2) && !Engine.machine(this.engine_(vm).nn(0x3298275)?, vm, mut th)? {
-                return leave(false, sf, mut th)
+                return false
             }
         }
         if this.codes_(vm).r != this.engine_(vm).nn(0xa2477de)?.codes_(vm).r {
             this.codes_set(this.engine_(vm).nn(0xa2477de)?.codes_(vm), vm)
-            System.arraycopy(Object { r: Engine.tests(this.engine_(vm).nn(0x872cab5)?, vm, mut th)?.r }.keep(sf, vm), 0, Object { r: this.plain_(vm).r }, 0, 4, System.on(vm, mut th)?, mut th)?
+            let sf = th.enter(1, 1, vm)?
+            System.arraycopy(Object { r: Engine.tests(this.engine_(vm).nn(0x872cab5)?, vm, mut th)?.r }.keep(sf, 0, vm), 0, Object { r: this.plain_(vm).r }, 0, 4, System.on(vm, mut th)?, mut th)?
+            th.sp = sf
         }
         Collection.clear_v(Collection { r: this.actions_(vm).r }.nn(0x317982e)?, vm, mut th)?
-        this.whole_set(Whole.next(this.engine_(vm).nn(0xa2477de)?.codes_(vm).keep(sf + 2, vm), this.engine_(vm).nn(0x43f58bf)?.shapes_(vm).keep(sf + 1, vm), this.pack_(vm).keep(sf, vm), this.engine_(vm).nn(0x8a455c8)?.kept_(vm), this.actions_(vm), vm, mut th)?, vm)
-        this.mach_set({ let _ = Mach.on(vm, mut th)?; Mach.new_Code_boolean(this.whole_(vm).keep(sf, vm), false, vm, mut th)? }, vm)
-        this.code_set(Machine.code(Mach.code(this.mach_(vm).keep(sf, vm).nn(0x47dd41b)?, vm, mut th)?, vm), vm)
+        let sf = th.enter(3, 3, vm)?
+        this.whole_set(Whole.next(this.engine_(vm).nn(0xa2477de)?.codes_(vm).keep(sf, 2, vm), this.engine_(vm).nn(0x43f58bf)?.shapes_(vm).keep(sf, 1, vm), this.pack_(vm).keep(sf, 0, vm), this.engine_(vm).nn(0x8a455c8)?.kept_(vm), this.actions_(vm), vm, mut th)?, vm)
+        this.mach_set({ let _ = Mach.on(vm, mut th)?; Mach.new_Code_boolean(this.whole_(vm).keep(sf, 0, vm), false, vm, mut th)? }, vm)
+        this.code_set(Machine.code(Mach.code(this.mach_(vm).keep(sf, 0, vm).nn(0x47dd41b)?, vm, mut th)?, vm), vm)
         if this.code_(vm) == 0i64 {
             return leave(false, sf, mut th)
         }
@@ -457,11 +466,12 @@ pub fn Store.make(this: Store, vm: VM, mut th: Th) -> bool needs { Os } fails { 
         {
             let i: i32 = 0
             while i < 4 {
+                th.poll(vm)
                 if (Code { r: this.plain_(vm).at(i, 0xd1d0682, vm)? }.r != 0) {
-                    this.test__(vm).set(i, Whole.test__Code_Pack_int(Code { r: this.plain_(vm).at(i, 0xd1d0682, vm)? }.keep(sf + 1, vm), this.pack_(vm).keep(sf, vm), if (i == Store.STEP) || (i == Store.IMPLIED) { 2i32 } else { 1 }, vm, mut th)?.r, C_Code, 0xbab0716, vm)?
-                    let m: Mach = { let _ = Mach.on(vm, mut th)?; Mach.new_Code_boolean(Code { r: this.test__(vm).at(i, 0xbf4aeef, vm)? }.keep(sf, vm), false, vm, mut th)? }
+                    this.test__(vm).set(i, Whole.test__Code_Pack_int(Code { r: this.plain_(vm).at(i, 0xd1d0682, vm)? }.keep(sf, 1, vm), this.pack_(vm).keep(sf, 0, vm), if (i == Store.STEP) || (i == Store.IMPLIED) { 2i32 } else { 1 }, vm, mut th)?.r, C_Code, 0xbab0716, vm)?
+                    let m: Mach = { let _ = Mach.on(vm, mut th)?; Mach.new_Code_boolean(Code { r: this.test__(vm).at(i, 0xbf4aeef, vm)? }.keep(sf, 0, vm), false, vm, mut th)? }
                     this.testSize_(vm).set(i, m.nn(0x95faf24)?.n_(vm), 0xb403691, vm)?
-                    this.testAt_(vm).set(i, Machine.code(Mach.code(m.keep(sf, vm).nn(0xbe70005)?, vm, mut th)?, vm), 0xcb93249, vm)?
+                    this.testAt_(vm).set(i, Machine.code(Mach.code(m.keep(sf, 0, vm).nn(0xbe70005)?, vm, mut th)?, vm), 0xcb93249, vm)?
                     if this.testAt_(vm).at(i, 0xd02da22, vm)? == 0i64 {
                         return leave(false, sf, mut th)
                     }
@@ -473,30 +483,32 @@ pub fn Store.make(this: Store, vm: VM, mut th: Th) -> bool needs { Os } fails { 
         this.regs_set(LongArr.new(Math.max_int_int(this.mach_(vm).nn(0x29b397f)?.slots_(vm), this.whole_(vm).nn(0x5dc21a8)?.inputs_(vm)), vm, mut th)?, vm)
         this.now_set(LongArr.new(this.width_(vm) + 1, vm, mut th)?, vm)
         this.tregs_set(LongArr.new(most, vm, mut th)?, vm)
-        this.sure_set((Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.r == 0) || !Code.asks(Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.nn(0x303cf83)?.all__(vm).keep(sf, vm), vm, mut th)?, vm)
-        this.before_set(((Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.r != 0) || (Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.r != 0)) && (((!this.sure_(vm) || ((Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.r != 0) && Code.asks(Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.nn(0xc050c8a)?.all__(vm).keep(sf, vm), vm, mut th)?)) || (Code { r: this.test__(vm).at(Store.IMPLIED, 0xbf4aeef, vm)? }.r != 0)) || (Code { r: this.test__(vm).at(Store.VALID, 0xbf4aeef, vm)? }.r != 0)), vm)
-        if (this.said_(vm).r != 0) && !Tests.make_Pack(this.said_(vm).nn(0x0dd7487)?, this.pack_(vm).keep(sf, vm), vm, mut th)? {
+        this.sure_set((Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.r == 0) || !Code.asks(Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.nn(0x303cf83)?.all__(vm).keep(sf, 0, vm), vm, mut th)?, vm)
+        this.before_set(((Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.r != 0) || (Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.r != 0)) && (((!this.sure_(vm) || ((Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.r != 0) && Code.asks(Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.nn(0xc050c8a)?.all__(vm).keep(sf, 0, vm), vm, mut th)?)) || (Code { r: this.test__(vm).at(Store.IMPLIED, 0xbf4aeef, vm)? }.r != 0)) || (Code { r: this.test__(vm).at(Store.VALID, 0xbf4aeef, vm)? }.r != 0)), vm)
+        if (this.said_(vm).r != 0) && !Tests.make_Pack(this.said_(vm).nn(0x0dd7487)?, this.pack_(vm).keep(sf, 0, vm), vm, mut th)? {
             return leave(false, sf, mut th)
         }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if Code_TooLong.is(xx2.r, vm) || StackOverflowError.is(xx2.r, vm) {
-            let e: Throwable = xx2
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if Code_TooLong.is(xx1.r, vm) || StackOverflowError.is(xx1.r, vm) {
+            let e: Throwable = xx1
             return leave(false, sf, mut th)
-        } else if OutOfMemoryError.is(xx2.r, vm) {
-            let e: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+        } else if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
             this.made_set(Pack.null, vm)
             this.whole_set(Code.null, vm)
             this.mach_set(Mach.null, vm)
             Engine.drop(this.engine_(vm).nn(0x6ddf603)?, vm, mut th)?
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     this.made_set(this.pack_(vm), vm)
     this.lists_set(0, vm)
-    return leave(true, sf, mut th)
+    return true
 }
 
 // Next states are made for some states ahead, because most of the time goes into waiting for memory, and the processor can wait for many places at
@@ -504,19 +516,20 @@ pub fn Store.make(this: Store, vm: VM, mut th: Th) -> bool needs { Os } fails { 
 // below `lists`, stand in `out` from `at[i]` to `at[i + 1]`.
 @overflow(wrap)
 pub fn Store.expand(this: Store, me: i32, count: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let count: i32 = count
     let n: i32 = this.width_(vm)
     this.out_(vm).set(0, 2i64, 0x57ae3ae, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < count {
+            th.poll(vm)
             if this.out_(vm).len(0x44d6f49, vm)?.to_i64() < (this.out_(vm).at(0, 0x528f275, vm)? + this.mach_(vm).nn(0x2cdfa72)?.most_(vm).to_i64()) {
                 if (i > 0) && ((this.out_(vm).len(0x44d6f49, vm)?.to_i64() * 2i64) > Engine.WORDS_(Engine.on(vm, mut th)?).to_i64()) {
                     count = i
                     break
                 }
-                this.out_set(Arrays.copyOf_longs_int(this.out_(vm).keep(sf, vm), Math.max_int_int(this.out_(vm).len(0x44d6f49, vm)? * 2, this.out_(vm).at(0, 0x528f275, vm)?.to_i32() + this.mach_(vm).nn(0x2cdfa72)?.most_(vm)), vm, mut th)?, vm)
+                this.out_set(Arrays.copyOf_longs_int(this.out_(vm).keep(sf, 0, vm), Math.max_int_int(this.out_(vm).len(0x44d6f49, vm)? * 2, this.out_(vm).at(0, 0x528f275, vm)?.to_i32() + this.mach_(vm).nn(0x2cdfa72)?.most_(vm)), vm, mut th)?, vm)
             }
             this.out_(vm).set(1, (this.out_(vm).len(0x44d6f49, vm)? - this.mach_(vm).nn(0x2cdfa72)?.most_(vm)).to_i64(), 0x57ae3ae, vm)?
             this.at_(vm).set(i, this.out_(vm).at(0, 0x528f275, vm)?.to_i32(), 0x21376dd, vm)?
@@ -535,7 +548,8 @@ pub fn Store.expand(this: Store, me: i32, count: i32, vm: VM, mut th: Th) needs 
                 continue
             }
             if k != 2 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_the_code_for_a_whole_state_asks, vm, mut th)? }).r)
+                Store.expand_x1(vm, mut th)?
+                th.sp = sf; return ()
             }
             // Too many for the lists: fewer states ahead. If those of one state are too many, TLC does it, one after the other.
             if (this.out_(vm).len(0x44d6f49, vm)?.to_i64() * 2i64) > Engine.WORDS_(Engine.on(vm, mut th)?).to_i64() {
@@ -543,8 +557,9 @@ pub fn Store.expand(this: Store, me: i32, count: i32, vm: VM, mut th: Th) needs 
                 count = i
                 break
             }
-            this.out_set(Arrays.copyOf_longs_int(this.out_(vm).keep(sf, vm), this.out_(vm).len(0x44d6f49, vm)? * 2, vm, mut th)?, vm)
+            this.out_set(Arrays.copyOf_longs_int(this.out_(vm).keep(sf, 0, vm), this.out_(vm).len(0x44d6f49, vm)? * 2, vm, mut th)?, vm)
         }
+        th.sp = sf
     }
     let end: i32 = this.out_(vm).at(0, 0x528f275, vm)?.to_i32()
     let x: i32 = 0
@@ -581,7 +596,14 @@ pub fn Store.expand(this: Store, me: i32, count: i32, vm: VM, mut th: Th) needs 
         }
     }
     this.touched_set(x, vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of expand that ends with an exception.
+@cold fn Store.expand_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_the_code_for_a_whole_state_asks, vm, mut th)? }).r)
 }
 
 /// What a test says about the row at `p`: 1, 0, or 2 if TLC has to look itself.
@@ -617,19 +639,20 @@ pub fn Store.look(this: Store, i: i32, w: LongArr, p: i32, vm: VM) -> i32 needs 
 // present state, `told[p - toldAt]` is 1 or 0 for inside or outside, and 3 if TLC does the whole action; without `before`, nothing is told.
 @overflow(wrap)
 pub fn Store.tell(this: Store, from_: i32, end: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.toldAt_set(from_, vm)
     if !this.before_(vm) || (from_ >= end) {
-        th.sp = sf; return ()
+        return ()
     }
     if this.told_(vm).len(0x9c300c5, vm)? < (end - from_) {
         this.told_set(ByteArr.new((end - from_) * 2, vm, mut th)?, vm)
     }
-    let l: LongArr = this.out_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let l: LongArr = this.out_(vm).keep(sf, 0, vm)
     let n: i32 = this.made_(vm).nn(0x524a4f7)?.width_(vm)
     {
         let p: i32 = from_
         while p < end {
+            th.poll(vm)
             if l.at(p, 0x7711e9f, vm)? < 0i64 {
                 p = p + 2
                 continue
@@ -638,6 +661,7 @@ pub fn Store.tell(this: Store, from_: i32, end: i32, vm: VM, mut th: Th) needs {
             let q: i32 = p
             let clear: bool = true
             while (((q < end) && (l.at(q, 0x7711e9f, vm)? >= 0i64)) && (Integer.intValue(Integer.cast(({ let t3: List_java = this.actions_(vm); let t4: i32 = l.at(q, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t3.nn(0xc99e815)?, t4, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) == a)) {
+                th.poll(vm)
                 if clear {
                     let in_: i32 = if (Code { r: this.test__(vm).at(Store.STATE, 0xbf4aeef, vm)? }.r == 0) { 1 } else { Store.look(this, Store.STATE, l, q + 1, vm)? }
                     if ((in_ == 1) && (Code { r: this.test__(vm).at(Store.STEP, 0xbf4aeef, vm)? }.r != 0)) {
@@ -677,8 +701,8 @@ pub fn Store.tell(this: Store, from_: i32, end: i32, vm: VM, mut th: Th) needs {
 /// The next entry behind the one at `p`; behind all of its action, if TLC does that.
 @overflow(wrap)
 pub fn Store.behind(this: Store, p: i32, end: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let l: LongArr = this.out_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let l: LongArr = this.out_(vm).keep(sf, 0, vm)
     if l.at(p, 0x7711e9f, vm)? < 0i64 {
         return leave(p + 2, sf, mut th)
     }
@@ -687,6 +711,7 @@ pub fn Store.behind(this: Store, p: i32, end: i32, vm: VM, mut th: Th) -> i32 ne
     if Store.whole(this, p, vm)? {
         let a: i32 = Integer.intValue(Integer.cast(({ let t1: List_java = this.actions_(vm); let t2: i32 = l.at(p, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t1.nn(0xc99e815)?, t2, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm)
         while (((q < end) && (l.at(q, 0x7711e9f, vm)? >= 0i64)) && (Integer.intValue(Integer.cast(({ let t3: List_java = this.actions_(vm); let t4: i32 = l.at(q, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t3.nn(0xc99e815)?, t4, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) == a)) {
+            th.poll(vm)
             q = q + n
         }
     }
@@ -699,9 +724,8 @@ pub fn Store.behind(this: Store, p: i32, end: i32, vm: VM, mut th: Th) -> i32 ne
 /// another row, it is 1, and nothing has happened.
 @overflow(wrap)
 pub fn Store.one(this: Store, w: LongArr, p: i32, r: LongArr, q: i32, h: i64, me: i32, level: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (((this.size_(vm) >> Store.BITS) >= this.parts_(vm)) || (((this.size_(vm) + 1).to_i64() * 2i64) > this.table_(vm).len(0x3f49f05, vm)?.to_i64())) && !Store.room(this, 1, vm, mut th)? {
-        return leave(1, sf, mut th)
+        return 1
     }
     let k: i32 = Store.find(this, r, q, h, vm)?
     let in_: i32 = 1
@@ -715,11 +739,13 @@ pub fn Store.one(this: Store, w: LongArr, p: i32, r: LongArr, q: i32, h: i64, me
             in_ = Store.look(this, Store.STEP, w, p, vm)?
         }
         if in_ == 2 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_constraint_that_asks, vm, mut th)? }).r)
+            Store.one_x1(vm, mut th)?
+            return 0
         }
     }
     let holds: bool = (Code { r: this.test__(vm).at(Store.IMPLIED, 0xbf4aeef, vm)? }.r == 0) || (Store.look(this, Store.IMPLIED, w, p, vm)? == 1)
-    if ((((in_ == 1) && (k < 0)) && (this.old_(vm).r != 0)) && ({ let t1: Table_spec = this.old_(vm).keep(sf, vm); let t2: i64 = Store.print(this, w, p, vm, mut th)?; Table_spec.contains(t1.nn(0xc591a37)?, t2, vm)? })) {
+    let sf = th.enter(1, 1, vm)?
+    if ((((in_ == 1) && (k < 0)) && (this.old_(vm).r != 0)) && ({ let t1: Table_spec = this.old_(vm).keep(sf, 0, vm); let t2: i64 = Store.print(this, w, p, vm, mut th)?; Table_spec.contains(t1.nn(0xc591a37)?, t2, vm)? })) {
         Store.put(this, r, q, h, -2, level + 1, vm, mut th)?
         k = 0
     }
@@ -751,6 +777,13 @@ pub fn Store.one(this: Store, w: LongArr, p: i32, r: LongArr, q: i32, h: i64, me
     return leave(0, sf, mut th)
 }
 
+// A part of one that ends with an exception.
+@cold fn Store.one_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_constraint_that_asks, vm, mut th)? }).r)
+}
+
 // What TLC does itself at the moment: a state and its row. `given`: it still has to take it from the queue. `alone`: it does all of it. Else it
 // goes on in `out` at `place`, up to `last`.
 // The place in the file of a state that will be written when somebody needs the file. TLC must not take it for one that nobody writes.
@@ -758,18 +791,20 @@ pub fn Store.one(this: Store, w: LongArr, p: i32, r: LongArr, q: i32, h: i64, me
 /// Goes on until TLC has to do something: the next state from the queue, or nothing more, because all states are done.
 @overflow(wrap)
 pub fn Store.run(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.given_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_TLC_has_not_taken_a_state, vm, mut th)? }).r)
+        Store.run_x1(vm, mut th)?
+        return ()
     }
     if this.fresh_(vm).r != 0 {
         Store.leave_(this, vm, mut th)?
-        th.sp = sf; return ()
+        return ()
     }
     // after an error
     let count: i32 = 0
     this.mine_set(TLCState.null, vm)
+    let sf = th.enter(1, 1, vm)?
     while this.head_(vm) < this.size_(vm) {
+        th.poll(vm)
         if this.queue_(vm).nn(0x43c865c)?.suspended_(vm) {
             Store_Queue.pause(this.queue_(vm).nn(0xe8ce0b4)?, vm, mut th)?
             if !Store.used(this, vm)? {
@@ -824,7 +859,7 @@ pub fn Store.run(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             p = this.at_(vm).at(me - this.ahead_(vm), 0x5b48b64, vm)?
             end = this.at_(vm).at((me - this.ahead_(vm)) + 1, 0x5b48b64, vm)?
         }
-        let l: LongArr = this.out_(vm).keep(sf, vm)
+        let l: LongArr = this.out_(vm).keep(sf, 0, vm)
         if (Run.MACHINE_(Run.on(vm, mut th)?) == 2) && !this.alone_(vm) {
             Store.check(this, me, level, p, end, vm, mut th)?
         }
@@ -838,6 +873,7 @@ pub fn Store.run(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             this.refused_set(false, vm)
         }
         while ((p < end) && !Store.whole(this, p, vm)?) && (Store.one(this, l, p + 1, l, p + 1, l.at((p + n) + 1, 0x7711e9f, vm)?, me, level, vm, mut th)? == 0) {
+            th.poll(vm)
             p = p + (n + 2)
         }
         if ((((p < end) || this.alone_(vm)) || ((this.generated_(vm) == 0) && Worker.checksDeadlock(this.host_(vm).nn(0xe379112)?, vm))) || ((this.live_(vm).r != 0) && ({ let t3: bool = !Store.live(this, me, TLCState.null, vm, mut th)?; this.refused_set(t3, vm); t3 }))) {
@@ -862,6 +898,13 @@ pub fn Store.run(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.sp = sf; return ()
 }
 
+// A part of run that ends with an exception.
+@cold fn Store.run_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_TLC_has_not_taken_a_state, vm, mut th)? }).r)
+}
+
 // ---------------------------------------------------------------- temporal properties
 /// All next states of a state have been found: it goes into the behavior graph. False if TLC has to do that.
 @inline(always) pub fn Store.live(this: Store, me: i32, s: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -870,8 +913,8 @@ pub fn Store.run(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 
 /// TLC's worker has found all next states of its state. False if it also has to put the state into the graph; then it has all states again.
 pub fn Store.lived(this: Store, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if !this.refused_(vm) && Store.live(this, this.mineRow_(vm), this.mine_(vm).keep(sf, vm), vm, mut th)? {
+    let sf = th.enter(1, 1, vm)?
+    if !this.refused_(vm) && Store.live(this, this.mineRow_(vm), this.mine_(vm).keep(sf, 0, vm), vm, mut th)? {
         return leave(true, sf, mut th)
     }
     Store.leave_(this, vm, mut th)?
@@ -920,8 +963,8 @@ pub fn Store.words(this: Store, k: i32, vm: VM, mut th: Th) -> LongArr needs { O
 }
 
 pub fn Store.next_TLCState_int(this: Store, s: TLCState, k: i32, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave({ let t1: Engine = this.engine_(vm); let t2: TLCState = s; let t3: LongArr = Store.words(this, k, vm, mut th)?.keep(sf, vm); Engine.next(t1.nn(0x7863d0b)?, t2, Action.null, t3, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let t1: Engine = this.engine_(vm); let t2: TLCState = s; let t3: LongArr = Store.words(this, k, vm, mut th)?.keep(sf, 0, vm); Engine.next(t1.nn(0x7863d0b)?, t2, Action.null, t3, vm, mut th)? }, sf, mut th)
 }
 
 // States that TLC does before the code is made again. Changes come one soon after the other, and each time everything has to be made again.
@@ -942,39 +985,40 @@ pub fn Store.take(this: Store, vm: VM) -> TLCState {
 /// TLC's worker does what is left of its state. False if that is none of the store.
 @overflow(wrap)
 pub fn Store.next_Tool_Worker_TLCState(this: Store, tool: Tool, to: Worker, s: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
     if s.r != this.mine_(vm).r {
-        return leave(false, sf, mut th)
+        return false
     }
     if this.alone_(vm) {
         let _ = Tool.getNextStates_INextStateFunctor_TLCState_v(tool.nn(0x5cf298a)?, INextStateFunctor { r: to.r }, s, vm, mut th)?
         this.rest_set(List_java.null, vm)
-        return leave(true, sf, mut th)
+        return true
     }
     Worker.some(to.nn(0x66126f0)?, this.generated_(vm).to_i64(), this.unseen_(vm), this.mineLevel_(vm) + 1, vm)
-    let l: LongArr = this.out_(vm).keep(sf, vm)
-    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(6, 7, vm)?
+    let l: LongArr = this.out_(vm).keep(sf, 0, vm)
+    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, 1, vm)
     let end: i32 = this.last_(vm)
-    let q: Pack = this.made_(vm).keep(sf + 2, vm)
-    let a: Arr = Tool.getActions(tool.nn(0xe46459c)?, vm).keep(sf + 3, vm)
+    let q: Pack = this.made_(vm).keep(sf, 2, vm)
+    let a: Arr = Tool.getActions(tool.nn(0xe46459c)?, vm)
     this.rest_set(List_java.null, vm)
     while (this.place_(vm) < end) && (this.rest_(vm).r == 0) {
+        th.poll(vm)
         let p: i32 = this.place_(vm)
         if Store.whole(this, p, vm)? {
             this.place_set(Store.behind(this, p, end, vm, mut th)?, vm)
-            let _ = { let t3: Tool = tool; let t4: INextStateFunctor = INextStateFunctor { r: to.r }; let t5: TLCState = s; let t6: Action = Action { r: a.at(if l.at(p, 0x7711e9f, vm)? < 0i64 { ((-1i64) - l.at(p, 0x7711e9f, vm)?).to_i32() } else { Integer.intValue(Integer.cast(({ let t1: List_java = this.actions_(vm); let t2: i32 = l.at(p, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t1.nn(0xc99e815)?, t2, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) }, 0x6ee3840, vm)? }.keep(sf + 4, vm); Tool.getNextStates_INextStateFunctor_TLCState_Action_v(t3.nn(0xf3fbd5c)?, t4, t5, t6, vm, mut th)? }
+            let _ = { let t3: Tool = tool; let t4: INextStateFunctor = INextStateFunctor { r: to.r }; let t5: TLCState = s; let t6: Action = Action { r: a.at(if l.at(p, 0x7711e9f, vm)? < 0i64 { ((-1i64) - l.at(p, 0x7711e9f, vm)?).to_i32() } else { Integer.intValue(Integer.cast(({ let t1: List_java = this.actions_(vm); let t2: i32 = l.at(p, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t1.nn(0xc99e815)?, t2, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) }, 0x6ee3840, vm)? }.keep(sf, 3, vm); Tool.getNextStates_INextStateFunctor_TLCState_Action_v(t3.nn(0xf3fbd5c)?, t4, t5, t6, vm, mut th)? }
             continue
         }
         this.place_set(this.place_(vm) + (q.nn(0x947485b)?.width_(vm) + 2), vm)
         let k: i32 = 1
         let i: i32 = Integer.intValue(Integer.cast(({ let t7: List_java = this.actions_(vm); let t8: i32 = l.at(p, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t7.nn(0xc99e815)?, t8, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm)
-        let r: LongArr = l.keep(sf + 4, vm)
+        let r: LongArr = l.keep(sf, 3, vm)
         let o: i32 = p + 1
         let h: i64 = l.at((p + q.nn(0x947485b)?.width_(vm)) + 1, 0x7711e9f, vm)?
         if Store.used(this, vm)? {
             if this.pack_(vm).r != q.r {
                 Pack.unpack(q.nn(0x2838f50)?, l, p + 1, w, 1, vm)?
-                r = LongArr.new(this.width_(vm), vm, mut th)?.keep(sf + 4, vm)
+                r = LongArr.new(this.width_(vm), vm, mut th)?.keep(sf, 3, vm)
                 o = 0
                 let _ = Pack.pack(this.pack_(vm).nn(0x0896f43)?, w, 1, r, 0, vm)?
                 h = Pack.hash(this.pack_(vm).nn(0xb86adb6)?, r, 0, vm)?
@@ -986,13 +1030,10 @@ pub fn Store.next_Tool_Worker_TLCState(this: Store, tool: Tool, to: Worker, s: T
                 try {
                     Store.leave_(this, vm, mut th)?
                 } catch { ee1 => {
-                    th.sp = sf + 8
-                    vm.drop(sf + 5, sf + 8)
-                    let xx2: Throwable = caught(ee1, sf + 5, vm, mut th)
-                    if IOException.is(xx2.r, vm) {
-                        let e: IOException = IOException { r: xx2.r }.keep(sf + 6, vm)
-                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
-                    } else { fail ee1 }
+                    th.sp = sf + 6
+                    vm.drop(sf + 4, sf + 6)
+                    Store.next_Tool_Worker_TLCState_x1(ee1, vm, mut th)?
+                    return leave(false, sf, mut th)
                 } }
             }
         }
@@ -1000,58 +1041,75 @@ pub fn Store.next_Tool_Worker_TLCState(this: Store, tool: Tool, to: Worker, s: T
             Worker.some(to.nn(0x66126f0)?, this.generated_(vm).to_i64(), this.unseen_(vm), this.mineLevel_(vm) + 1, vm)
         } else {
             Pack.unpack(q.nn(0x2838f50)?, l, p + 1, w, 1, vm)?
-            let t: TLCState = ({ let t9: Engine = this.engine_(vm); let t10: TLCState = s; let t11: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 5, vm); let t12: LongArr = w; Engine.next(t9.nn(0x7863d0b)?, t10, t11, t12, vm, mut th)? }).keep(sf + 5, vm)
+            let t: TLCState = ({ let t9: Engine = this.engine_(vm); let t10: TLCState = s; let t11: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 4, vm); let t12: LongArr = w; Engine.next(t9.nn(0x7863d0b)?, t10, t11, t12, vm, mut th)? }).keep(sf, 4, vm)
             if k == 1 {
-                let _ = { let t13: Worker = to; let t14: TLCState = s; let t15: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 6, vm); let t16: TLCState = t; Worker.addElement_TLCState_Action_TLCState(t13.nn(0xcff8f5f)?, t14, t15, t16, vm, mut th)? }
+                let _ = { let t13: Worker = to; let t14: TLCState = s; let t15: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 5, vm); let t16: TLCState = t; Worker.addElement_TLCState_Action_TLCState(t13.nn(0xcff8f5f)?, t14, t15, t16, vm, mut th)? }
             } else {
                 this.fresh_set(t, vm)
                 this.counts_set(false, vm)
                 this.fresh_(vm).nn(0x8310e50)?.uid_set(Store.LATER, vm)
                 this.freshRow_set(Arrays.copyOfRange_longs_int_int(r, o, o + this.width_(vm), vm, mut th)?, vm)
                 this.freshHash_set(h, vm)
-                { let t17: Worker = to; let t18: TLCState = s; let t19: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf + 6, vm); let t20: TLCState = t; Worker.finish(t17.nn(0x22088af)?, t18, t19, t20, vm, mut th)? }
+                { let t17: Worker = to; let t18: TLCState = s; let t19: Action = Action { r: a.at(i, 0x6ee3840, vm)? }.keep(sf, 5, vm); let t20: TLCState = t; Worker.finish(t17.nn(0x22088af)?, t18, t19, t20, vm, mut th)? }
             }
         }
     }
     if this.rest_(vm).r != 0 {
-        let n: List_java = this.rest_(vm).keep(sf + 4, vm)
+        let n: List_java = this.rest_(vm).keep(sf, 3, vm)
         this.place_set(end, vm)
         {
             let j: i32 = 0
+            th.more(sf, 6, 7, vm)
             while (j < Collection.size_v(Collection { r: n.r }.nn(0xec19a0a)?, vm, mut th)?) {
+                th.poll(vm)
                 if List_java.get_v(n.nn(0x5a0b1e5)?, j, vm, mut th)?.r == 0 {
-                    let _ = { let t21: Tool = tool; let t22: INextStateFunctor = INextStateFunctor { r: to.r }; let t23: TLCState = s; let t24: Action = Action { r: a.at(Integer.intValue(Integer.cast(List_java.get_v(this.restOf_(vm).keep(sf + 5, vm).nn(0x8ca7731)?, j, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x6ee3840, vm)? }.keep(sf + 6, vm); Tool.getNextStates_INextStateFunctor_TLCState_Action_v(t21.nn(0xf3fbd5c)?, t22, t23, t24, vm, mut th)? }
+                    let _ = { let t21: Tool = tool; let t22: INextStateFunctor = INextStateFunctor { r: to.r }; let t23: TLCState = s; let t24: Action = Action { r: a.at(Integer.intValue(Integer.cast(List_java.get_v(this.restOf_(vm).keep(sf, 4, vm).nn(0x8ca7731)?, j, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x6ee3840, vm)? }.keep(sf, 5, vm); Tool.getNextStates_INextStateFunctor_TLCState_Action_v(t21.nn(0xf3fbd5c)?, t22, t23, t24, vm, mut th)? }
                 } else {
-                    let _ = { let t25: Worker = to; let t26: TLCState = s; let t27: Action = Action { r: a.at(Integer.intValue(Integer.cast(List_java.get_v(this.restOf_(vm).keep(sf + 5, vm).nn(0x8ca7731)?, j, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x6ee3840, vm)? }.keep(sf + 7, vm); let t28: TLCState = TLCState.cast(List_java.get_v(n.nn(0x5a0b1e5)?, j, vm, mut th)?.r, vm)?.keep(sf + 6, vm); Worker.addElement_TLCState_Action_TLCState(t25.nn(0xcff8f5f)?, t26, t27, t28, vm, mut th)? }
+                    let _ = { let t25: Worker = to; let t26: TLCState = s; let t27: Action = Action { r: a.at(Integer.intValue(Integer.cast(List_java.get_v(this.restOf_(vm).keep(sf, 4, vm).nn(0x8ca7731)?, j, vm, mut th)?.r, vm)?.nn(0x6e06c91)?, vm), 0x6ee3840, vm)? }.keep(sf, 6, vm); let t28: TLCState = TLCState.cast(List_java.get_v(n.nn(0x5a0b1e5)?, j, vm, mut th)?.r, vm)?.keep(sf, 5, vm); Worker.addElement_TLCState_Action_TLCState(t25.nn(0xcff8f5f)?, t26, t27, t28, vm, mut th)? }
                 }
                 j = j + 1
             }
+            th.sp = sf + 6
         }
         this.rest_set(List_java.null, vm)
     }
     return leave(true, sf, mut th)
 }
 
+// A part of next_Tool_Worker_TLCState that ends with an exception.
+@cold fn Store.next_Tool_Worker_TLCState_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 // When the forms change in the middle of a state: what was left of it, as states; null for an action that TLC does; and the actions.
 /// TLC asks whether it has seen a state. `fp` is its fingerprint.
 @overflow(wrap)
 pub fn Store.seen(this: Store, fp: i64, s: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if (this.fresh_(vm).r != 0) || (this.mine_(vm).r == 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_that_nobody_has_asked_for, vm, mut th)? }).r)
+        Store.seen_x1(vm, mut th)?
+        return false
     }
-    let w: LongArr = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, s, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let w: LongArr = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, s, vm, mut th)?.keep(sf, 0, vm)
     if (w.r == 0) && Store.reform(this, s, vm, mut th)? {
-        w = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, s, vm, mut th)?.keep(sf, vm)
+        w = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, s, vm, mut th)?.keep(sf, 0, vm)
     }
     if ((w.r == 0) || (!Pack.fits(this.pack_(vm).nn(0x218de3a)?, w, 1, vm)? && !Store.widen(this, w, vm, mut th)?)) || !Store.room(this, 1, vm, mut th)? {
         Store.leave_(this, vm, mut th)?
         return leave(FPSet.put_v(this.set_(vm).nn(0x64e87a2)?.tlc_(vm).nn(0xf5a6018)?, fp, vm, mut th)?, sf, mut th)
     }
-    if ((Run.MACHINE_(Run.on(vm, mut th)?) == 2) && (({ let t1: Print = Engine.print(this.engine_(vm).nn(0x0336441)?, vm, mut th)?.keep(sf + 1, vm); let t2: LongArr = w; let t3: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Print.of(t1.nn(0xf1e8bfc)?, t2, 1, t3, vm, mut th)? }) != fp)) {
-        fail thrown(Store.wrong(cat2(S_another_fingerprint_from_the_words_of, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+    if ((Run.MACHINE_(Run.on(vm, mut th)?) == 2) && (({ let t1: Print = Engine.print(this.engine_(vm).nn(0x0336441)?, vm, mut th)?.keep(sf, 1, vm); let t2: LongArr = w; let t3: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Print.of(t1.nn(0xf1e8bfc)?, t2, 1, t3, vm, mut th)? }) != fp)) {
+        Store.seen_x2(s, vm, mut th)?
+        return leave(false, sf, mut th)
     }
-    let r: LongArr = LongArr.new(this.width_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let r: LongArr = LongArr.new(this.width_(vm), vm, mut th)?.keep(sf, 1, vm)
     let _ = Pack.pack(this.pack_(vm).nn(0x0896f43)?, w, 1, r, 0, vm)?
     let h: i64 = Pack.hash(this.pack_(vm).nn(0xb86adb6)?, r, 0, vm)?
     let k: i32 = Store.find(this, r, 0, h, vm)?
@@ -1077,52 +1135,83 @@ pub fn Store.seen(this: Store, fp: i64, s: TLCState, vm: VM, mut th: Th) -> bool
     return leave(false, sf, mut th)
 }
 
+// A part of seen that ends with an exception.
+@cold fn Store.seen_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_that_nobody_has_asked_for, vm, mut th)? }).r)
+}
+
+// A part of seen that ends with an exception.
+@cold fn Store.seen_x2(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_another_fingerprint_from_the_words_of, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
 /// TLC would write into its file now that `s` comes from the state that it does.
 @overflow(wrap)
 pub fn Store.wrote(this: Store, s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if s.r != this.fresh_(vm).r {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_new_state_that_nobody_has_looked_for, vm, mut th)? }).r)
+        Store.wrote_x1(vm, mut th)?
+        return ()
     }
     if ((Store.HAND_(vm) > 0) && (irem({ let t1: i32 = this.hands_(vm) + 1; this.hands_set(t1, vm); t1 }, Store.HAND_(vm))? == 0)) {
         Store.leave_(this, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of wrote that ends with an exception.
+@cold fn Store.wrote_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_new_state_that_nobody_has_looked_for, vm, mut th)? }).r)
 }
 
 /// TLC puts it into the queue.
 @overflow(wrap)
 pub fn Store.append(this: Store, s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if s.r != this.fresh_(vm).r {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_in_the_queue_that_nobody_has_f, vm, mut th)? }).r)
+        Store.append_x1(vm, mut th)?
+        return ()
     }
     if !Store.room(this, 1, vm, mut th)? {
         Store.leave_(this, vm, mut th)?
         IStateQueue.sEnqueue_TLCState_v(this.queue_(vm).nn(0xa20b9c9)?.tlc_(vm).nn(0x3d8526e)?, s, vm, mut th)?
-        th.sp = sf; return ()
+        return ()
     }
     this.fresh_set(TLCState.null, vm)
-    Store.put(this, this.freshRow_(vm).keep(sf, vm), 0, this.freshHash_(vm), this.mineRow_(vm), this.mineLevel_(vm) + 1, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Store.put(this, this.freshRow_(vm).keep(sf, 0, vm), 0, this.freshHash_(vm), this.mineRow_(vm), this.mineLevel_(vm) + 1, vm, mut th)?
     th.sp = sf; return ()
+}
+
+// A part of append that ends with an exception.
+@cold fn Store.append_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_in_the_queue_that_nobody_has_f, vm, mut th)? }).r)
 }
 
 /// Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is.
 @overflow(wrap)
 pub fn Store.widen(this: Store, w: LongArr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if Store.dear(this, vm)? {
-        return leave(false, sf, mut th)
+        return false
     }
-    let p: Pack = Pack.with(this.pack_(vm).keep(sf, vm).nn(0x66d94ba)?, w, 1, vm, mut th)?.keep(sf, vm)
-    let q: Pack = this.pack_(vm).keep(sf + 1, vm)
+    let sf = th.enter(2, 5, vm)?
+    let p: Pack = Pack.with(this.pack_(vm).keep(sf, 0, vm).nn(0x66d94ba)?, w, 1, vm, mut th)?.keep(sf, 0, vm)
+    let q: Pack = this.pack_(vm).keep(sf, 1, vm)
     let need: i64 = ((this.parts_(vm).to_i64() * Store.PART.to_i64()) * (p.nn(0x878ca84)?.width_(vm) - q.nn(0x947485b)?.width_(vm)).to_i64()) + this.table_(vm).len(0x3f49f05, vm)?.to_i64()
     if this.left_(vm) < need {
         this.full_set(true, vm)
         return leave(false, sf, mut th)
     }
     try {
-        let a: Arr = Arr.new(this.rows_(vm).len(0xd9dd0a5, vm)?, 2, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 5, vm)
+        let a: Arr = Arr.new(this.rows_(vm).len(0xd9dd0a5, vm)?, 2, vm, mut th)?.keep(sf, 2, vm)
         {
             let i: i32 = 0
             while i < this.parts_(vm) {
@@ -1130,17 +1219,19 @@ pub fn Store.widen(this: Store, w: LongArr, vm: VM, mut th: Th) -> bool needs { 
                 i = i + 1
             }
         }
-        let t: LongArr = LongArr.new(this.table_(vm).len(0x3f49f05, vm)?, vm, mut th)?.keep(sf + 3, vm)
-        let u: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf + 4, vm)
+        let t: LongArr = LongArr.new(this.table_(vm).len(0x3f49f05, vm)?, vm, mut th)?.keep(sf, 3, vm)
+        let u: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, 4, vm)
         this.full_set(false, vm)
         {
             let k: i32 = 0
             while k < this.size_(vm) {
-                let r: LongArr = LongArr { r: a.at(k >> Store.BITS, 0x6ee3840, vm)? }.keep(sf + 5, vm)
+                th.poll(vm)
+                let r: LongArr = LongArr { r: a.at(k >> Store.BITS, 0x6ee3840, vm)? }
                 let i: i32 = k & 16383
                 { let t1: Pack = q; let t2: LongArr = LongArr { r: this.rows_(vm).at(k >> Store.BITS, 0xb5edcbb, vm)? }; let t3: i32 = i * q.nn(0x947485b)?.width_(vm); let t4: LongArr = u; Pack.unpack(t1.nn(0x2838f50)?, t2, t3, t4, 1, vm)? }
                 if (!({ let t5: Pack = p; let t6: LongArr = u; let t7: LongArr = r; let t8: i32 = i * p.nn(0x878ca84)?.width_(vm); Pack.pack(t5.nn(0xa720ea4)?, t6, 1, t7, t8, vm)? })) {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_row_without_a_place_in_a_wider_layou, vm, mut th)? }).r)
+                    Store.widen_x1(vm, mut th)?
+                    return leave(false, sf, mut th)
                 }
                 Store.enter_longs_int_long(t, this.shift_(vm), (({ let t9: Pack = p; let t10: LongArr = r; let t11: i32 = i * p.nn(0x878ca84)?.width_(vm); Pack.hash(t9.nn(0x406ddf7)?, t10, t11, vm)? }) & (-4294967296i64)) | (k + 1).to_i64(), vm)?
                 k = k + 1
@@ -1154,16 +1245,24 @@ pub fn Store.widen(this: Store, w: LongArr, vm: VM, mut th: Th) -> bool needs { 
         Store.learn(this, vm)?
         return leave(true, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 6
-        vm.drop(sf + 2, sf + 6)
-        let xx2: Throwable = caught(ee1, sf + 2, vm, mut th)
-        if OutOfMemoryError.is(xx2.r, vm) {
-            let e: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
+        let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
             this.full_set(true, vm)
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf + 2
     } }
     return false
+}
+
+// A part of widen that ends with an exception.
+@cold fn Store.widen_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_row_without_a_place_in_a_wider_layou, vm, mut th)? }).r)
 }
 
 // How many words of rows were written again, for wider layouts and for new forms.
@@ -1176,52 +1275,57 @@ pub fn Store.widen(this: Store, w: LongArr, vm: VM, mut th: Th) -> bool needs { 
 /// Gives all rows forms that have room for `s`, too. False if that is not possible; then nothing has changed.
 @overflow(wrap)
 pub fn Store.reform(this: Store, s: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(15, vm)?
-    let to: Arr = Engine.wider(this.engine_(vm).nn(0xf553186)?, s, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(8, 15, vm)?
+    let to: Arr = Engine.wider(this.engine_(vm).nn(0xf553186)?, s, vm, mut th)?.keep(sf, 0, vm)
     if to.r == 0 {
         return leave(false, sf, mut th)
     }
-    let f: Fit = Fit.of_Vs_Shapes_Kept(this.engine_(vm).nn(0x64c86bc)?.old_(vm).keep(sf + 1, vm), to, this.engine_(vm).nn(0x8a455c8)?.kept_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let f: Fit = Fit.of_Vs_Shapes_Kept(this.engine_(vm).nn(0x64c86bc)?.old_(vm).keep(sf, 1, vm), to, this.engine_(vm).nn(0x8a455c8)?.kept_(vm), vm, mut th)?.keep(sf, 1, vm)
     if f.r == 0 {
         return leave(false, sf, mut th)
     }
     if Store.dear(this, vm)? {
         return leave(false, sf, mut th)
     }
-    let u: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf + 2, vm)
-    let w: LongArr = LongArr.new(f.nn(0xeec5f3d)?.words_(vm) + 1, vm, mut th)?.keep(sf + 3, vm)
-    let at: IntArr = IntArr.from([1], vm, mut th)?.keep(sf + 4, vm)
-    let seen: Pack_Seen = Pack_Seen.new(f.nn(0xeec5f3d)?.words_(vm), vm, mut th)?.keep(sf + 5, vm)
-    let q: Pack = this.pack_(vm).keep(sf + 6, vm)
+    let u: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, 2, vm)
+    let w: LongArr = LongArr.new(f.words_(vm) + 1, vm, mut th)?.keep(sf, 3, vm)
+    let at: IntArr = IntArr.from([1], vm, mut th)?.keep(sf, 4, vm)
+    let seen: Pack_Seen = Pack_Seen.new(f.words_(vm), vm, mut th)?.keep(sf, 5, vm)
+    let q: Pack = this.pack_(vm).keep(sf, 6, vm)
     {
         let i: i32 = 0
+        th.more(sf, 8, 9, vm)
         while i < to.len(0x2da8810, vm)? {
-            if (!({ let t1: Shape = Shape { r: to.at(i, 0xde41049, vm)? }.keep(sf + 8, vm); let t2: Value = Engine.value(s, i, Engine.on(vm, mut th)?, mut th)?.keep(sf + 7, vm); let t3: LongArr = w; let t4: IntArr = at; let t5: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Shape.write(t1.nn(0x7b9834f)?, t2, t3, t4, t5, vm, mut th)? })) {
+            th.poll(vm)
+            if (!({ let t1: Shape = Shape { r: to.at(i, 0xde41049, vm)? }.keep(sf, 8, vm); let t2: Value = Engine.value(s, i, Engine.on(vm, mut th)?, mut th)?.keep(sf, 7, vm); let t3: LongArr = w; let t4: IntArr = at; let t5: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Shape.write(t1.nn(0x7b9834f)?, t2, t3, t4, t5, vm, mut th)? })) {
                 return leave(false, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf + 8
     }
     Pack_Seen.add(seen.nn(0xb507069)?, w, 1, vm)?
     {
         let k: i32 = 0
         while k < this.size_(vm) {
+            th.poll(vm)
             { let t6: Pack = q; let t7: LongArr = LongArr { r: this.rows_(vm).at(k >> Store.BITS, 0xb5edcbb, vm)? }; let t8: i32 = (k & 16383) * q.nn(0x947485b)?.width_(vm); let t9: LongArr = u; Pack.unpack(t6.nn(0x2838f50)?, t7, t8, t9, 1, vm)? }
-            if !Fit.of_longs_int_longs_int(f.nn(0x79483e2)?, u, 1, w, 1, vm, mut th)? {
+            if !Fit.of_longs_int_longs_int(f, u, 1, w, 1, vm, mut th)? {
                 return leave(false, sf, mut th)
             }
             Pack_Seen.add(seen.nn(0xb507069)?, w, 1, vm)?
             k = k + 1
         }
     }
-    let p: Pack = Pack.of(to, seen, vm, mut th)?.keep(sf + 7, vm)
+    let p: Pack = Pack.of(to, seen, vm, mut th)?.keep(sf, 7, vm)
     let need: i64 = ((this.parts_(vm).to_i64() * Store.PART.to_i64()) * (p.nn(0x878ca84)?.width_(vm) - q.nn(0x947485b)?.width_(vm)).to_i64()) + this.table_(vm).len(0x3f49f05, vm)?.to_i64()
     if this.left_(vm) < need {
         this.full_set(true, vm)
         return leave(false, sf, mut th)
     }
     try {
-        let a: Arr = Arr.new(this.rows_(vm).len(0xd9dd0a5, vm)?, 2, vm, mut th)?.keep(sf + 8, vm)
+        th.more(sf, 8, 12, vm)
+        let a: Arr = Arr.new(this.rows_(vm).len(0xd9dd0a5, vm)?, 2, vm, mut th)?.keep(sf, 8, vm)
         {
             let i: i32 = 0
             while i < this.parts_(vm) {
@@ -1229,40 +1333,45 @@ pub fn Store.reform(this: Store, s: TLCState, vm: VM, mut th: Th) -> bool needs 
                 i = i + 1
             }
         }
-        let t: LongArr = LongArr.new(this.table_(vm).len(0x3f49f05, vm)?, vm, mut th)?.keep(sf + 9, vm)
+        let t: LongArr = LongArr.new(this.table_(vm).len(0x3f49f05, vm)?, vm, mut th)?.keep(sf, 9, vm)
         {
             let k: i32 = 0
             while k < this.size_(vm) {
-                let r: LongArr = LongArr { r: a.at(k >> Store.BITS, 0x6ee3840, vm)? }.keep(sf + 10, vm)
+                th.poll(vm)
+                let r: LongArr = LongArr { r: a.at(k >> Store.BITS, 0x6ee3840, vm)? }.keep(sf, 10, vm)
                 let i: i32 = k & 16383
                 { let t10: Pack = q; let t11: LongArr = LongArr { r: this.rows_(vm).at(k >> Store.BITS, 0xb5edcbb, vm)? }; let t12: i32 = i * q.nn(0x947485b)?.width_(vm); let t13: LongArr = u; Pack.unpack(t10.nn(0x2838f50)?, t11, t12, t13, 1, vm)? }
-                let _ = Fit.of_longs_int_longs_int(f.nn(0x79483e2)?, u, 1, w, 1, vm, mut th)?
+                let _ = Fit.of_longs_int_longs_int(f, u, 1, w, 1, vm, mut th)?
                 if (!({ let t14: Pack = p; let t15: LongArr = w; let t16: LongArr = r; let t17: i32 = i * p.nn(0x878ca84)?.width_(vm); Pack.pack(t14.nn(0xa720ea4)?, t15, 1, t16, t17, vm)? })) {
-                    fail thrown(Store.wrong(S_a_row_without_a_place_in_other_forms, vm, mut th)?.nn(0x0bb2464)?.r)
+                    Store.reform_x1(vm, mut th)?
+                    return leave(false, sf, mut th)
                 }
                 Store.enter_longs_int_long(t, this.shift_(vm), (({ let t18: Pack = p; let t19: LongArr = r; let t20: i32 = i * p.nn(0x878ca84)?.width_(vm); Pack.hash(t18.nn(0x406ddf7)?, t19, t20, vm)? }) & (-4294967296i64)) | (k + 1).to_i64(), vm)?
                 k = k + 1
             }
         }
-        let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 10, vm)
-        let of: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 11, vm)
+        let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 10, vm)
+        let of: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 11, vm)
         if !this.alone_(vm) && (this.rest_(vm).r == 0) {
             {
                 let i: i32 = this.place_(vm)
                 let end: i32 = this.last_(vm)
+                th.more(sf, 12, 15, vm)
                 while i < end {
+                    th.poll(vm)
                     if Store.whole(this, i, vm)? {
                         let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object.null, vm, mut th)?
-                        let _ = { let t23: List_java = of; let t24: Object = Object { r: Integer.valueOf_int(if this.out_(vm).at(i, 0x528f275, vm)? < 0i64 { ((-1i64) - this.out_(vm).at(i, 0x528f275, vm)?).to_i32() } else { Integer.intValue(Integer.cast(({ let t21: List_java = this.actions_(vm); let t22: i32 = this.out_(vm).at(i, 0x528f275, vm)?.to_i32(); List_java.get_v(t21.nn(0xc99e815)?, t22, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 12, vm); List_java.add_Object_v(t23.nn(0x06f3ca2)?, t24, vm, mut th)? }
+                        let _ = { let t23: List_java = of; let t24: Object = Object { r: Integer.valueOf_int(if this.out_(vm).at(i, 0x528f275, vm)? < 0i64 { ((-1i64) - this.out_(vm).at(i, 0x528f275, vm)?).to_i32() } else { Integer.intValue(Integer.cast(({ let t21: List_java = this.actions_(vm); let t22: i32 = this.out_(vm).at(i, 0x528f275, vm)?.to_i32(); List_java.get_v(t21.nn(0xc99e815)?, t22, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 12, vm); List_java.add_Object_v(t23.nn(0x06f3ca2)?, t24, vm, mut th)? }
                         i = Store.behind(this, i, end, vm, mut th)?
                     } else {
                         Pack.unpack(this.made_(vm).nn(0x6b0c11d)?, this.out_(vm), i + 1, u, 1, vm)?
                         let x: i32 = Integer.intValue(Integer.cast(({ let t25: List_java = this.actions_(vm); let t26: i32 = this.out_(vm).at(i, 0x528f275, vm)?.to_i32(); List_java.get_v(t25.nn(0xc99e815)?, t26, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm)
-                        let _ = { let t31: List_java = l; let t32: Object = Object { r: ({ let t27: Engine = this.engine_(vm); let t28: TLCState = this.mine_(vm).keep(sf + 13, vm); let t29: Action = Action { r: this.engine_(vm).nn(0x2044719)?.actions_(vm).at(x, 0x7e160d8, vm)? }.keep(sf + 12, vm); let t30: LongArr = u; Engine.next(t27.nn(0x7863d0b)?, t28, t29, t30, vm, mut th)? }).r }.keep(sf + 14, vm); List_java.add_Object_v(t31.nn(0x08a22e0)?, t32, vm, mut th)? }
-                        let _ = { let t33: List_java = of; let t34: Object = Object { r: Integer.valueOf_int(x, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 12, vm); List_java.add_Object_v(t33.nn(0x06f3ca2)?, t34, vm, mut th)? }
+                        let _ = { let t31: List_java = l; let t32: Object = Object { r: ({ let t27: Engine = this.engine_(vm); let t28: TLCState = this.mine_(vm).keep(sf, 13, vm); let t29: Action = Action { r: this.engine_(vm).nn(0x2044719)?.actions_(vm).at(x, 0x7e160d8, vm)? }.keep(sf, 12, vm); let t30: LongArr = u; Engine.next(t27.nn(0x7863d0b)?, t28, t29, t30, vm, mut th)? }).r }.keep(sf, 14, vm); List_java.add_Object_v(t31.nn(0x08a22e0)?, t32, vm, mut th)? }
+                        let _ = { let t33: List_java = of; let t34: Object = Object { r: Integer.valueOf_int(x, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 12, vm); List_java.add_Object_v(t33.nn(0x06f3ca2)?, t34, vm, mut th)? }
                         i = i + (this.made_(vm).nn(0x524a4f7)?.width_(vm) + 2)
                     }
                 }
+                th.sp = sf + 12
             }
         }
         if this.rest_(vm).r == 0 {
@@ -1281,15 +1390,23 @@ pub fn Store.reform(this: Store, s: TLCState, vm: VM, mut th: Th) -> bool needs 
         Store.learn(this, vm)?
         return leave(true, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 15
-        vm.drop(sf + 8, sf + 15)
-        let xx2: Throwable = caught(ee1, sf + 8, vm, mut th)
-        if OutOfMemoryError.is(xx2.r, vm) {
-            let e: OutOfMemoryError = OutOfMemoryError { r: xx2.r }
+        th.sp = sf + 8
+        th.more(sf, 8, 9, vm)
+        let xx1: Throwable = caught(ee1, sf + 8, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf + 8
     } }
     return false
+}
+
+// A part of reform that ends with an exception.
+@cold fn Store.reform_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(S_a_row_without_a_place_in_other_forms, vm, mut th)?.nn(0x0bb2464)?.r)
 }
 
 // ---------------------------------------------------------------- from TLC and back
@@ -1299,11 +1416,11 @@ pub fn Store.reform(this: Store, s: TLCState, vm: VM, mut th: Th) -> bool needs 
 
 @overflow(wrap)
 pub fn Store.state_int_long_int(this: Store, k: i32, at: i64, by: i32, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?
     { let t1: Pack = this.pack_(vm); let t2: LongArr = LongArr { r: this.rows_(vm).at(k >> Store.BITS, 0xb5edcbb, vm)? }; let t3: i32 = (k & 16383) * this.width_(vm); let t4: LongArr = w; Pack.unpack(t1.nn(0xb78bda9)?, t2, t3, t4, 1, vm)? }
     w.set(0, Store.levelOf(this, k, vm)?.to_i64(), 0x34893c2, vm)?
-    let s: TLCState = Engine.state_longs_int(this.engine_(vm).nn(0xe7429fd)?, w.keep(sf, vm), 0, vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    let s: TLCState = Engine.state_longs_int(this.engine_(vm).nn(0xe7429fd)?, w.keep(sf, 0, vm), 0, vm, mut th)?
     s.nn(0x400b456)?.uid_set(at, vm)
     s.nn(0xb20fa52)?.workerId_set(by.to_i16(), vm)
     return leave(s, sf, mut th)
@@ -1331,22 +1448,23 @@ pub fn Store.levelOf(this: Store, k: i32, vm: VM) -> i32 fails { Ex } {
 /// Takes over what TLC has. Null if it can't: then TLC still has everything, in the same order. `done` has the states that are not in the queue
 ///  any more, or is null if nobody knows them.
 pub fn Store.enter_Run_Engine_Worker_Store_Set_Store_Queue_Store_Trace_List_java(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f: Store_Trace, done: List_java, vm: VM, mut th: Th) -> Store needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Whoever wants to stop the workers waits here until the store has all states or none.
     let mm1: Object = Object { r: q.r }.nn(0xd919453)?
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
-            let rr3: Store = Store.begin(r, e, h, s, q, f, done, vm, mut th)?.keep(sf, vm)
+            let sf = th.open(1, 1, vm)?
+            let rr3: Store = Store.begin(r, e, h, s, q, f, done, vm, mut th)?.keep(sf, 0, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -1356,45 +1474,50 @@ pub fn Store.enter_Run_Engine_Worker_Store_Set_Store_Queue_Store_Trace_List_java
 
 @overflow(wrap)
 pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f: Store_Trace, done: List_java, vm: VM, mut th: Th) -> Store needs { Os } fails { Ex } {
-    let sf = th.enter(11, vm)?
     if !Engine.ready(e.nn(0x29f3673)?, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_no_code_for_these_forms, vm, mut th)? }).r)
+        Store.begin_x1(vm, mut th)?
+        return Store.null
     }
     {
-        let arr_: Arr = e.nn(0x111d4db)?.shapes_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let arr_: Arr = e.nn(0x111d4db)?.shapes_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0x4d23473, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             let x: Shape = Shape { r: arr_.at(i_, 0x64c0b8d, vm)? }
-            if Shape.holds(x.keep(sf + 1, vm).nn(0x922c224)?, vm, mut th)? {
+            if Shape.holds(x.keep(sf, 1, vm).nn(0x922c224)?, vm, mut th)? {
                 return leave(Store.null, sf, mut th)
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
     let all_: i64 = IStateQueue.size_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0xcf8ae54)?, vm, mut th)?
     if (Store_Queue.wanted(q.nn(0x70c34a3)?, vm) || (all_ == 0i64)) || (all_ > 268435456i64) {
-        return leave(Store.null, sf, mut th)
+        return Store.null
     }
-    let most: i64 = Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0x7c6ec36)?, vm, mut th)? / 4i64
+    let most: i64 = Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x7c6ec36)?, vm, mut th)? / 4i64
     // All that is needed on the way, before the first state leaves TLC's queue: the words of each state twice, its place in the table and in the file, and the table with
     // the fingerprints of the others.
-    if (((FPSet.size_v(s.nn(0xdcc351d)?.tlc_(vm).nn(0xecae59b)?, vm, mut th)? * 32i64) + ((all_ + (if done.r == 0 { 0 } else { Collection.size_v(Collection { r: done.r }.nn(0x6761122)?, vm, mut th)? }).to_i64()) * (80i64 + (16i64 * e.nn(0xe1de166)?.words_(vm).to_i64())))) > (most / 2i64)) {
+    if (((FPSet.size_v(s.nn(0xdcc351d)?.tlc_(vm).nn(0xecae59b)?, vm, mut th)? * 32i64) + ((all_ + (if done.r == 0 { 0 } else { Collection.size_v(Collection { r: done.r }, vm, mut th)? }).to_i64()) * (80i64 + (16i64 * e.nn(0xe1de166)?.words_(vm).to_i64())))) > (most / 2i64)) {
         r.nn(0xb9f11b0)?.full_set(true, vm)
-        return leave(Store.null, sf, mut th)
+        return Store.null
     }
-    let t: Store = Store.new(r, e, h, s, q, f, most, vm, mut th)?.keep(sf, vm)
+    let sf = th.open(4, 7, vm)?
+    let t: Store = Store.new(r, e, h, s, q, f, most, vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = e.nn(0xe1de166)?.words_(vm) + 1
-    let w: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 1, vm)
-    let seen: Pack_Seen = Pack_Seen.new(e.nn(0xe1de166)?.words_(vm), vm, mut th)?.keep(sf + 2, vm)
+    let w: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 1, vm)
+    let seen: Pack_Seen = Pack_Seen.new(e.nn(0xe1de166)?.words_(vm), vm, mut th)?.keep(sf, 2, vm)
     // the words of the states, and their levels in front of them
-    if ((done.r != 0) && ((Collection.size_v(Collection { r: done.r }.nn(0x6761122)?, vm, mut th)?.to_i64() + all_) == FPSet.size_v(s.nn(0xdcc351d)?.tlc_(vm).nn(0xecae59b)?, vm, mut th)?)) {
+    if ((done.r != 0) && ((Collection.size_v(Collection { r: done.r }, vm, mut th)?.to_i64() + all_) == FPSet.size_v(s.nn(0xdcc351d)?.tlc_(vm).nn(0xecae59b)?, vm, mut th)?)) {
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: done.r }.nn(0xbc3553c)?, vm, mut th)?.keep(sf + 3, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: done.r }, vm, mut th)?.keep(sf, 3, vm)
+            th.more(sf, 4, 6, vm)
             while Iterator.hasNext_v(i_.nn(0x1a52e06)?, vm, mut th)? {
-                let x: TLCState = TLCState.cast(Iterator.next_v(i_.nn(0x03c985f)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+                th.poll(vm)
+                let x: TLCState = TLCState.cast(Iterator.next_v(i_.nn(0x03c985f)?, vm, mut th)?.r, vm)?.keep(sf, 4, vm)
                 {
-                    let a: LongArr = Engine.read_TLCState(e.nn(0x193f112)?, x, vm, mut th)?.keep(sf + 5, vm)
+                    let a: LongArr = Engine.read_TLCState(e.nn(0x193f112)?, x, vm, mut th)?.keep(sf, 5, vm)
                     if a.r == 0 {
                         break
                     }
@@ -1403,6 +1526,7 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
                     Pack_Seen.add(seen.nn(0xb507069)?, a, 1, vm)?
                 }
             }
+            th.sp = sf + 4
         }
     }
     let first: i32 = Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?
@@ -1416,15 +1540,17 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
         first = 0
         Worker.flush(h.nn(0x0653620)?, vm, mut th)?
         let t1: Store = t; let t2: Table_spec = Table_spec.new(t.nn(0x656fe20)?.left_(vm), vm, mut th)?; t1.nn(0xd5ef149)?.old_set(t2, vm)
-        let known: TLCTrace_Enumerator = ConcurrentTLCTrace.elements_v(ConcurrentTLCTrace { r: f.r }.nn(0xe5bf521)?, vm, mut th)?.keep(sf + 3, vm)
+        let known: TLCTrace_Enumerator = ConcurrentTLCTrace.elements_v(ConcurrentTLCTrace { r: f.r }.nn(0xe5bf521)?, vm, mut th)?.keep(sf, 3, vm)
         let ff1: bool = false
         try {
             {
                 let k: i64 = 0i64
+                th.more(sf, 4, 5, vm)
                 while TLCTrace_Enumerator.nextPos_v(known.nn(0x04a8c0e)?, vm, mut th)? != (-1i64) {
+                    th.poll(vm)
                     let fp: i64 = TLCTrace_Enumerator.nextFP_v(known.nn(0xf3f62b8)?, vm, mut th)?
                     k = k + 1i64
-                    if !Table_spec.room(t.nn(0xd7ea724)?.old_(vm).keep(sf + 4, vm).nn(0x56b7a37)?, 1, vm, mut th)? {
+                    if !Table_spec.room(t.nn(0xd7ea724)?.old_(vm).keep(sf, 4, vm).nn(0x56b7a37)?, 1, vm, mut th)? {
                         r.nn(0xb9f11b0)?.full_set(true, vm)
                         let rr2: Store = Store.null
                         ff1 = true
@@ -1450,11 +1576,12 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
                     }
                     return leave(rr4, sf, mut th)
                 }
+                th.sp = sf + 4
             }
         } catch { ee5 => {
             if ff1 { fail ee5 }
-            th.sp = sf + 11
-            vm.drop(sf + 4, sf + 11)
+            th.sp = sf + 4
+            th.more(sf, 4, 5, vm)
             vm.st(sf + 4, ee5.ref())
             {
                 TLCTrace_Enumerator.close_v(known.nn(0xf21d9ba)?, vm, mut th)?
@@ -1473,24 +1600,27 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
     let t5: Store = t; let t6: IntArr = IntArr.new(first + all_.to_i32(), vm, mut th)?; t5.nn(0x4dd08af)?.rootBy_set(t6, vm)
     {
         let i: i64 = 0i64
+        th.more(sf, 4, 6, vm)
         while i < all_ {
-            let x: TLCState = IStateQueue.sDequeue_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x38d4b14)?, vm, mut th)?.keep(sf + 3, vm)
+            th.poll(vm)
+            let x: TLCState = IStateQueue.sDequeue_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x38d4b14)?, vm, mut th)?.keep(sf, 3, vm)
             if x.r == 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_the_queue_has_fewer_states_than_it_say, vm, mut th)? }).r)
+                Store.begin_x2(vm, mut th)?
+                return leave(Store.null, sf, mut th)
             }
-            let a: LongArr = LongArr.null.keep(sf + 4, vm)
+            let a: LongArr = LongArr.null
             try {
-                a = (if TLCState.getLevel(x.nn(0x47d6472)?, vm) >= Store.DEEP { LongArr.null } else { Engine.read_TLCState(e.nn(0x193f112)?, x, vm, mut th)? }).keep(sf + 4, vm)
+                a = (if TLCState.getLevel(x, vm) >= Store.DEEP { LongArr.null } else { Engine.read_TLCState(e.nn(0x193f112)?, x, vm, mut th)? }).keep(sf, 4, vm)
                 if a.r != 0 {
                     Pack_Seen.add(seen.nn(0xb507069)?, a, 1, vm)?
                 }
             } catch { ee6 => {
-                th.sp = sf + 11
-                vm.drop(sf + 5, sf + 11)
-                let xx7: Throwable = caught(ee6, sf + 5, vm, mut th)
-                if OutOfMemoryError.is(xx7.r, vm) {
-                    let y: OutOfMemoryError = OutOfMemoryError { r: xx7.r }
-                    a = LongArr.null.keep(sf + 4, vm)
+                th.sp = sf + 6
+                vm.drop(sf + 5, sf + 6)
+                let xx6: Throwable = caught(ee6, sf + 5, vm, mut th)
+                if OutOfMemoryError.is(xx6.r, vm) {
+                    let y: OutOfMemoryError = OutOfMemoryError { r: xx6.r }
+                    a = LongArr.null
                     r.nn(0xb9f11b0)?.full_set(true, vm)
                 } else { fail ee6 }
             } }
@@ -1499,10 +1629,11 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
                 {
                     let k: i32 = first
                     while (k < Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?) {
-                        let y: TLCState = { let t7: Engine = e; let t8: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, k, vm, mut th)?.r, vm)?.keep(sf + 5, vm); Engine.state_longs_int(t7.nn(0x8a932e9)?, t8, 0, vm, mut th)? }
+                        th.poll(vm)
+                        let y: TLCState = { let t7: Engine = e; let t8: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, k, vm, mut th)?.r, vm)?.keep(sf, 5, vm); Engine.state_longs_int(t7.nn(0x8a932e9)?, t8, 0, vm, mut th)? }
                         let t9: TLCState = y; let t10: i64 = t.nn(0xeeb8a44)?.rootAt_(vm).at(k, 0x106e4a5, vm)?; t9.nn(0x8d7a760)?.uid_set(t10, vm)
                         let t11: TLCState = y; let t12: i16 = t.nn(0xf08f3dd)?.rootBy_(vm).at(k, 0x6db66b4, vm)?.to_i16(); t11.nn(0xff7ed5b)?.workerId_set(t12, vm)
-                        IStateQueue.sEnqueue_TLCState_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x77613c7)?, y.keep(sf + 5, vm), vm, mut th)?
+                        IStateQueue.sEnqueue_TLCState_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x77613c7)?, y.keep(sf, 5, vm), vm, mut th)?
                         k = k + 1
                     }
                 }
@@ -1510,31 +1641,38 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
                 {
                     i = i + 1i64
                     while i < all_ {
-                        { let t13: IStateQueue = q.nn(0xc2f396f)?.tlc_(vm); let t14: TLCState = IStateQueue.sDequeue_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x38d4b14)?, vm, mut th)?.keep(sf + 5, vm); IStateQueue.sEnqueue_TLCState_v(t13.nn(0x77613c7)?, t14, vm, mut th)? }
+                        th.poll(vm)
+                        { let t13: IStateQueue = q.nn(0xc2f396f)?.tlc_(vm); let t14: TLCState = IStateQueue.sDequeue_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x38d4b14)?, vm, mut th)?.keep(sf, 5, vm); IStateQueue.sEnqueue_TLCState_v(t13.nn(0x77613c7)?, t14, vm, mut th)? }
                         i = i + 1i64
                     }
                 }
                 return leave(Store.null, sf, mut th)
             }
-            t.nn(0xeeb8a44)?.rootAt_(vm).keep(sf + 5, vm).set(Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?, x.nn(0x828df65)?.uid_(vm), 0x158d5de, vm)?
-            t.nn(0xf08f3dd)?.rootBy_(vm).keep(sf + 5, vm).set(Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?, x.nn(0xe07494f)?.workerId_(vm).to_i32(), 0x659ea5b, vm)?
-            a.set(0, TLCState.getLevel(x.nn(0x47d6472)?, vm).to_i64(), 0x189c34a, vm)?
+            t.nn(0xeeb8a44)?.rootAt_(vm).keep(sf, 5, vm).set(Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?, x.uid_(vm), 0x158d5de, vm)?
+            t.nn(0xf08f3dd)?.rootBy_(vm).keep(sf, 5, vm).set(Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?, x.workerId_(vm).to_i32(), 0x659ea5b, vm)?
+            a.set(0, TLCState.getLevel(x, vm).to_i64(), 0x189c34a, vm)?
             let _ = List_java.add_Object_v(w.nn(0x9698b1c)?, Object { r: a.r }, vm, mut th)?
             i = i + 1i64
         }
+        th.sp = sf + 4
     }
-    let t15: Store = t; let t16: Pack = Pack.of(e.nn(0x111d4db)?.shapes_(vm).keep(sf + 3, vm), seen, vm, mut th)?; t15.nn(0x236af3b)?.pack_set(t16, vm)
+    let t15: Store = t; let t16: Pack = Pack.of(e.nn(0x111d4db)?.shapes_(vm).keep(sf, 3, vm), seen, vm, mut th)?; t15.nn(0x236af3b)?.pack_set(t16, vm)
     if Store.NARROW_(vm) > 0 {
-        let t19: Store = t; let t20: Pack = { let t17: Pack = t.nn(0x60db4cd)?.pack_(vm).keep(sf + 4, vm); let t18: Random = Random.new_long(Store.NARROW_(vm).to_i64(), vm, mut th)?.keep(sf + 3, vm); Pack.squeeze(t17.nn(0xcbf3e6a)?, t18, vm, mut th)? }; t19.nn(0x236af3b)?.pack_set(t20, vm)
+        th.more(sf, 4, 5, vm)
+        let t19: Store = t; let t20: Pack = { let t17: Pack = t.nn(0x60db4cd)?.pack_(vm).keep(sf, 4, vm); let t18: Random = Random.new_long(Store.NARROW_(vm).to_i64(), vm, mut th)?.keep(sf, 3, vm); Pack.squeeze(t17.nn(0xcbf3e6a)?, t18, vm, mut th)? }; t19.nn(0x236af3b)?.pack_set(t20, vm)
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: w.r }.nn(0xc86bd50)?, vm, mut th)?.keep(sf + 3, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: w.r }.nn(0xc86bd50)?, vm, mut th)?.keep(sf, 3, vm)
+            th.more(sf, 5, 6, vm)
             while Iterator.hasNext_v(i_.nn(0xaa66b0d)?, vm, mut th)? {
+                th.poll(vm)
                 let a: LongArr = LongArr.cast(Iterator.next_v(i_.nn(0x93dd566)?, vm, mut th)?.r, vm)?
                 if !Pack.fits(t.nn(0x60db4cd)?.pack_(vm).nn(0xf3be19e)?, a, 1, vm)? {
-                    let t21: Store = t; let t22: Pack = Pack.with(t.nn(0x60db4cd)?.pack_(vm).keep(sf + 5, vm).nn(0x6c97505)?, a.keep(sf + 4, vm), 1, vm, mut th)?; t21.nn(0x236af3b)?.pack_set(t22, vm)
+                    let t21: Store = t; let t22: Pack = Pack.with(t.nn(0x60db4cd)?.pack_(vm).keep(sf, 5, vm).nn(0x6c97505)?, a.keep(sf, 4, vm), 1, vm, mut th)?; t21.nn(0x236af3b)?.pack_set(t22, vm)
                 }
             }
+            th.sp = sf + 5
         }
+        th.sp = sf + 4
     }
     let t23: Store = t; let t24: i32 = t.nn(0x60db4cd)?.pack_(vm).nn(0x9587ec4)?.width_(vm); t23.nn(0x4a91520)?.width_set(t24, vm)
     if (!({ let t25: Store = t; let t26: i32 = Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?; Store.room(t25.nn(0x9d13c3b)?, t26, vm, mut th)? })) {
@@ -1542,53 +1680,69 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
         {
             let k: i32 = first
             while (k < Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?) {
-                let y: TLCState = { let t27: Engine = e; let t28: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, k, vm, mut th)?.r, vm)?.keep(sf + 3, vm); Engine.state_longs_int(t27.nn(0x8a932e9)?, t28, 0, vm, mut th)? }
+                th.poll(vm)
+                let y: TLCState = { let t27: Engine = e; let t28: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, k, vm, mut th)?.r, vm)?.keep(sf, 3, vm); Engine.state_longs_int(t27.nn(0x8a932e9)?, t28, 0, vm, mut th)? }
                 let t29: TLCState = y; let t30: i64 = t.nn(0xeeb8a44)?.rootAt_(vm).at(k, 0x106e4a5, vm)?; t29.nn(0x8d7a760)?.uid_set(t30, vm)
                 let t31: TLCState = y; let t32: i16 = t.nn(0xf08f3dd)?.rootBy_(vm).at(k, 0x6db66b4, vm)?.to_i16(); t31.nn(0xff7ed5b)?.workerId_set(t32, vm)
-                IStateQueue.sEnqueue_TLCState_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x77613c7)?, y.keep(sf + 3, vm), vm, mut th)?
+                IStateQueue.sEnqueue_TLCState_v(q.nn(0xc2f396f)?.tlc_(vm).nn(0x77613c7)?, y.keep(sf, 3, vm), vm, mut th)?
                 k = k + 1
             }
         }
         return leave(Store.null, sf, mut th)
     }
-    let row: LongArr = LongArr.new(t.nn(0xbb2c1df)?.width_(vm), vm, mut th)?.keep(sf + 3, vm)
+    let row: LongArr = LongArr.new(t.nn(0xbb2c1df)?.width_(vm), vm, mut th)?.keep(sf, 3, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: w.r }.nn(0xc86bd50)?, vm, mut th)?.keep(sf + 4, vm)
+        th.more(sf, 4, 5, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: w.r }.nn(0xc86bd50)?, vm, mut th)?.keep(sf, 4, vm)
         while Iterator.hasNext_v(i_.nn(0x3a7a814)?, vm, mut th)? {
-            let a: LongArr = LongArr.cast(Iterator.next_v(i_.nn(0x23f126d)?, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
+            th.poll(vm)
+            let a: LongArr = LongArr.cast(Iterator.next_v(i_.nn(0x23f126d)?, vm, mut th)?.r, vm)?
             {
                 if !Pack.pack(t.nn(0x60db4cd)?.pack_(vm).nn(0xbc89fe0)?, a, 1, row, 0, vm)? {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_without_a_place, vm, mut th)? }).r)
+                    Store.begin_x3(vm, mut th)?
+                    return leave(Store.null, sf, mut th)
                 }
                 let k: i64 = Pack.hash(t.nn(0x60db4cd)?.pack_(vm).nn(0x748d159)?, row, 0, vm)?
                 if Store.find(t.nn(0x5c47cff)?, row, 0, k, vm)? >= 0 {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_that_is_there_twice, vm, mut th)? }).r)
+                    Store.begin_x4(vm, mut th)?
+                    return leave(Store.null, sf, mut th)
                 }
                 { let t33: Store = t; let t34: LongArr = row; let t35: i64 = k; let t36: i32 = a.at(0, 0xe91b663, vm)?.to_i32(); Store.put(t33.nn(0xe6f4dc5)?, t34, 0, t35, -1, t36, vm, mut th)? }
             }
         }
+        th.sp = sf + 4
     }
     if Run.MACHINE_(Run.on(vm, mut th)?) == 2 {
-        let x: LongArr = Store.prints(t.nn(0x2d4a2d5)?, 0, vm, mut th)?.keep(sf + 4, vm)
+        th.more(sf, 4, 5, vm)
+        let x: LongArr = Store.prints(t.nn(0x2d4a2d5)?, 0, vm, mut th)?.keep(sf, 4, vm)
         {
             let i: i32 = 0
+            th.more(sf, 5, 7, vm)
             while i < x.len(0x68bbbf9, vm)? {
-                if ((TLCState.fingerPrint_v(({ let t37: Engine = e; let t38: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, i, vm, mut th)?.r, vm)?.keep(sf + 5, vm); Engine.state_longs_int(t37.nn(0x8a932e9)?, t38, 0, vm, mut th)? }).keep(sf + 6, vm).nn(0x3923a4c)?, vm, mut th)? != x.at(i, 0x11f04b2, vm)?) || !({ let t39: FPSet = s.nn(0xdcc351d)?.tlc_(vm); let t40: i64 = x.at(i, 0x11f04b2, vm)?; FPSet.contains_v(t39.nn(0x9326de7)?, t40, vm, mut th)? })) {
-                    fail thrown(Store.wrong(cat2(S_a_state_that_TLC_does_not_know, Str.valueOf_Object(Object { r: ({ let t41: Engine = e; let t42: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, i, vm, mut th)?.r, vm)?.keep(sf + 7, vm); Engine.state_longs_int(t41.nn(0x8a932e9)?, t42, 0, vm, mut th)? }).r }.keep(sf + 8, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                th.poll(vm)
+                if ((TLCState.fingerPrint_v(({ let t37: Engine = e; let t38: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, i, vm, mut th)?.r, vm)?.keep(sf, 5, vm); Engine.state_longs_int(t37.nn(0x8a932e9)?, t38, 0, vm, mut th)? }).keep(sf, 6, vm).nn(0x3923a4c)?, vm, mut th)? != x.at(i, 0x11f04b2, vm)?) || !({ let t39: FPSet = s.nn(0xdcc351d)?.tlc_(vm); let t40: i64 = x.at(i, 0x11f04b2, vm)?; FPSet.contains_v(t39.nn(0x9326de7)?, t40, vm, mut th)? })) {
+                    Store.begin_x5(e, w, i, vm, mut th)?
+                    return leave(Store.null, sf, mut th)
                 }
                 i = i + 1
             }
+            th.sp = sf + 5
         }
+        th.sp = sf + 4
     }
-    let t43: Store = t; let t44: i32 = Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?; t43.nn(0xe35e084)?.roots_set(t44, vm)
+    let t41: Store = t; let t42: i32 = Collection.size_v(Collection { r: w.r }.nn(0x6040698)?, vm, mut th)?; t41.nn(0xe35e084)?.roots_set(t42, vm)
     t.nn(0x933d547)?.head_set(first, vm)
     if r.nn(0x615d12f)?.live_(vm).r != 0 {
-        if ((Run.MACHINE_(Run.on(vm, mut th)?) == 2) && !({ let t45: Live = r.nn(0x615d12f)?.live_(vm).keep(sf + 5, vm); let t46: LongArr = Store.prints(t.nn(0x2d4a2d5)?, 0, vm, mut th)?.keep(sf + 4, vm); Live.same(t45.nn(0x8a207b0)?, t46, vm, mut th)? })) {
-            fail thrown(Store.wrong(S_other_states_than_those_of_the_behavio, vm, mut th)?.nn(0x0bb2464)?.r)
+        th.more(sf, 4, 6, vm)
+        if ((Run.MACHINE_(Run.on(vm, mut th)?) == 2) && !({ let t43: Live = r.nn(0x615d12f)?.live_(vm).keep(sf, 5, vm); let t44: LongArr = Store.prints(t.nn(0x2d4a2d5)?, 0, vm, mut th)?.keep(sf, 4, vm); Live.same(t43.nn(0x8a207b0)?, t44, vm, mut th)? })) {
+            Store.begin_x6(vm, mut th)?
+            return leave(Store.null, sf, mut th)
         }
-        if (!({ let t47: Live = r.nn(0x615d12f)?.live_(vm); let t48: States = States { r: t.r }; let t49: i32 = first; let t50: i32 = t.nn(0x52ff887)?.size_(vm); Live.take_States_int_int(t47.nn(0x1f0dec4)?, t48, t49, t50, vm) })) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_behavior_graph_of_other_states, vm, mut th)? }).r)
+        if (!({ let t45: Live = r.nn(0x615d12f)?.live_(vm); let t46: States = States { r: t.r }; let t47: i32 = first; let t48: i32 = t.nn(0x52ff887)?.size_(vm); Live.take_States_int_int(t45.nn(0x1f0dec4)?, t46, t47, t48, vm) })) {
+            Store.begin_x7(vm, mut th)?
+            return leave(Store.null, sf, mut th)
         }
+        th.sp = sf + 4
     }
     s.nn(0xf7b5ecc)?.store_set(t, vm)
     f.nn(0x4fefae2)?.store_set(t, vm)
@@ -1596,17 +1750,68 @@ pub fn Store.begin(r: Run, e: Engine, h: Worker, s: Store_Set, q: Store_Queue, f
     return leave(t, sf, mut th)
 }
 
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_no_code_for_these_forms, vm, mut th)? }).r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_the_queue_has_fewer_states_than_it_say, vm, mut th)? }).r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_without_a_place, vm, mut th)? }).r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_state_that_is_there_twice, vm, mut th)? }).r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x5(e: Engine, w: List_java, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, e.r)
+    vm.st(sf + 1, w.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_a_state_that_TLC_does_not_know, Str.valueOf_Object(Object { r: ({ let t1: Engine = e; let t2: LongArr = LongArr.cast(List_java.get_v(w.nn(0xce31e73)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm); Engine.state_longs_int(t1.nn(0x8a932e9)?, t2, 0, vm, mut th)? }).r }.keep(sf, 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x6(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(S_other_states_than_those_of_the_behavio, vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of begin that ends with an exception.
+@cold fn Store.begin_x7(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_behavior_graph_of_other_states, vm, mut th)? }).r)
+}
+
 /// Gives everything to TLC: fingerprints, where each state came from, and the states that are still to be done, in order. The records in the
 /// file are the same ones, at the same places, as if TLC had written them itself.
 pub fn Store.leave_(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let base1: u32 = th.sp
     try {
         {
             Store.give(this, vm, mut th)?
         }
     } catch { ee2 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee2.ref())
         {
             this.set_(vm).nn(0x857237d)?.store_set(Store.null, vm)
@@ -1622,21 +1827,22 @@ pub fn Store.leave_(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         Store.free(this, vm)?
         Store_Queue.left(this.queue_(vm).nn(0x478870e)?, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // once, also if the disk is full
 @overflow(wrap)
 pub fn Store.give(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let a: i32 = if this.live_(vm).r != 0 { 0 } else { this.roots_(vm) }
     let me: i32 = IdThread.myGetId(IdThread { r: this.host_(vm).r }.nn(0x30fc7b6)?, vm)
-    let at: LongArr = Arrays.copyOf_longs_int(this.rootAt_(vm).keep(sf, vm), this.size_(vm), vm, mut th)?.keep(sf, vm)
-    let fp: LongArr = Store.prints(this, a, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 5, vm)?
+    let at: LongArr = Arrays.copyOf_longs_int(this.rootAt_(vm).keep(sf, 0, vm), this.size_(vm), vm, mut th)?.keep(sf, 0, vm)
+    let fp: LongArr = Store.prints(this, a, vm, mut th)?.keep(sf, 1, vm)
     let x: i64 = 0i64
     {
         let i: i32 = this.roots_(vm)
         while i < this.size_(vm) {
+            th.poll(vm)
             let from_: i32 = Store.parent(this, i, vm)?
             if from_ == (-2) {
                 i = i + 1
@@ -1652,16 +1858,17 @@ pub fn Store.give(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         let t9: TLCState = this.mine_(vm); let t10: i16 = (if this.mineRow_(vm) < this.roots_(vm) { this.rootBy_(vm).at(this.mineRow_(vm), 0xb07bdcb, vm)? } else { me }).to_i16(); t9.nn(0x2a82cff)?.workerId_set(t10, vm)
     }
     if this.fresh_(vm).r != 0 {
-        x = TLCState.fingerPrint_v(this.fresh_(vm).keep(sf + 2, vm).nn(0x342a677)?, vm, mut th)?
+        x = TLCState.fingerPrint_v(this.fresh_(vm).keep(sf, 2, vm).nn(0x342a677)?, vm, mut th)?
         let _ = FPSet.put_v(this.set_(vm).nn(0x64e87a2)?.tlc_(vm).nn(0xf5a6018)?, x, vm, mut th)?
-        let t15: TLCState = this.fresh_(vm).keep(sf + 2, vm); let t16: i64 = { let t11: Worker = this.host_(vm); let t12: i64 = this.mine_(vm).nn(0x4a9bcdf)?.uid_(vm); let t13: i32 = this.mine_(vm).nn(0x8031b39)?.workerId_(vm).to_i32(); let t14: i64 = x; Worker.record(t11.nn(0x2c033b6)?, t12, t13, t14, vm, mut th)? }; t15.nn(0x8310e50)?.uid_set(t16, vm)
+        let t15: TLCState = this.fresh_(vm).keep(sf, 2, vm); let t16: i64 = { let t11: Worker = this.host_(vm); let t12: i64 = this.mine_(vm).nn(0x4a9bcdf)?.uid_(vm); let t13: i32 = this.mine_(vm).nn(0x8031b39)?.workerId_(vm).to_i32(); let t14: i64 = x; Worker.record(t11.nn(0x2c033b6)?, t12, t13, t14, vm, mut th)? }; t15.nn(0x8310e50)?.uid_set(t16, vm)
         this.fresh_(vm).nn(0xf707433)?.workerId_set(me.to_i16(), vm)
     }
     {
         let i: i32 = this.head_(vm)
         while i < this.size_(vm) {
+            th.poll(vm)
             if !Store.ghost(this, i, vm)? {
-                { let t17: IStateQueue = this.queue_(vm).nn(0xa20b9c9)?.tlc_(vm); let t18: TLCState = Store.state_int_long_int(this, i, at.at(i, 0x3a1442d, vm)?, if i < this.roots_(vm) { this.rootBy_(vm).at(i, 0xb07bdcb, vm)? } else { me }, vm, mut th)?.keep(sf + 2, vm); IStateQueue.sEnqueue_TLCState_v(t17.nn(0x3d8526e)?, t18, vm, mut th)? }
+                { let t17: IStateQueue = this.queue_(vm).nn(0xa20b9c9)?.tlc_(vm); let t18: TLCState = Store.state_int_long_int(this, i, at.at(i, 0x3a1442d, vm)?, if i < this.roots_(vm) { this.rootBy_(vm).at(i, 0xb07bdcb, vm)? } else { me }, vm, mut th)?.keep(sf, 2, vm); IStateQueue.sEnqueue_TLCState_v(t17.nn(0x3d8526e)?, t18, vm, mut th)? }
             }
             i = i + 1
         }
@@ -1670,7 +1877,7 @@ pub fn Store.give(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         th.sp = sf; return ()
     }
     if this.fresh_(vm).r != 0 {
-        fp = Arrays.copyOf_longs_int(fp, this.size_(vm) + 1, vm, mut th)?.keep(sf + 1, vm)
+        fp = Arrays.copyOf_longs_int(fp, this.size_(vm) + 1, vm, mut th)?.keep(sf, 1, vm)
         fp.set(this.size_(vm), x, 0x9770ded, vm)?
     }
     Live.back(this.live_(vm).nn(0x0c136bc)?, fp, vm, mut th)?
@@ -1679,18 +1886,21 @@ pub fn Store.give(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         th.sp = sf; return ()
     }
     // In the middle of a state: TLC gets the next states that were found so far.
-    let l: SetOfStates = SetOfStates.new_int(Live.places(this.live_(vm).nn(0xf312ab1)?, vm) * 16, vm, mut th)?.keep(sf + 2, vm)
+    let l: SetOfStates = SetOfStates.new_int(Live.places(this.live_(vm).nn(0xf312ab1)?, vm) * 16, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
+        th.more(sf, 3, 5, vm)
         while i < Live.found(this.live_(vm).nn(0xf4582a9)?, vm) {
+            th.poll(vm)
             let k: i32 = this.live_(vm).nn(0x857325c)?.list_(vm).at(i, 0x4386aeb, vm)?
             if k < this.size_(vm) {
-                let _ = { let t21: SetOfStates = l; let t22: i64 = fp.at(k, 0xd6d7df4, vm)?; let t23: TLCState = Store.next_TLCState_int(this, this.mine_(vm).keep(sf + 3, vm), k, vm, mut th)?.keep(sf + 4, vm); SetOfStates.put_long_TLCState(t21.nn(0x3124eb3)?, t22, t23, vm, mut th)? }
+                let _ = { let t21: SetOfStates = l; let t22: i64 = fp.at(k, 0xd6d7df4, vm)?; let t23: TLCState = Store.next_TLCState_int(this, this.mine_(vm).keep(sf, 3, vm), k, vm, mut th)?.keep(sf, 4, vm); SetOfStates.put_long_TLCState(t21.nn(0x3124eb3)?, t22, t23, vm, mut th)? }
             } else if this.counts_(vm) {
-                let _ = SetOfStates.put_long_TLCState(l.nn(0x3124eb3)?, x, this.fresh_(vm).keep(sf + 3, vm), vm, mut th)?
+                let _ = SetOfStates.put_long_TLCState(l.nn(0x3124eb3)?, x, this.fresh_(vm).keep(sf, 3, vm), vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf + 3
     }
     Worker.successors(this.host_(vm).nn(0xaf29be9)?, l, vm)
     th.sp = sf; return ()
@@ -1699,76 +1909,92 @@ pub fn Store.give(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 /// TLC's fingerprint of a row for the code.
 @overflow(wrap)
 pub fn Store.print(this: Store, w: LongArr, p: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.printer_(vm).r == 0 {
         this.printer_set(Engine.print(this.engine_(vm).nn(0x0336441)?, vm, mut th)?, vm)
         this.printed_set(LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?, vm)
     }
     Pack.unpack(this.made_(vm).nn(0x6b0c11d)?, w, p, this.printed_(vm), 1, vm)?
-    return leave({ let t1: Print = this.printer_(vm).keep(sf + 1, vm); let t2: LongArr = this.printed_(vm).keep(sf, vm); let t3: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Print.of(t1.nn(0x107d170)?, t2, 1, t3, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave({ let t1: Print = this.printer_(vm).keep(sf, 1, vm); let t2: LongArr = this.printed_(vm).keep(sf, 0, vm); let t3: Kept = this.engine_(vm).nn(0x8a455c8)?.kept_(vm); Print.of(t1.nn(0x107d170)?, t2, 1, t3, vm, mut th)? }, sf, mut th)
 }
 
 /// Those of all rows from `from` on; 0 for the ones that count for nothing. Many of them are made by several threads.
 @overflow(wrap)
 pub fn Store.prints(this: Store, from_: i32, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    let r: LongArr = LongArr.new(this.size_(vm) - from_, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 6, vm)?
+    let r: LongArr = LongArr.new(this.size_(vm) - from_, vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = r.len(0x1b4c8ef, vm)?
-    let k: i32 = if n < 20000 { 1 } else { Math.max_int_int(1, Math.min_int_int(8, Runtime.availableProcessors_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf + 1, vm).nn(0x3b82465)?, vm, mut th)?)) }
-    let t: Arr = Arr.new(k, C_Thread, vm, mut th)?.keep(sf + 1, vm)
-    let bad: Arr = Arr.new(1, C_Throwable, vm, mut th)?.keep(sf + 2, vm)
+    let k: i32 = if n < 20000 { 1 } else { Math.max_int_int(1, Math.min_int_int(8, Runtime.availableProcessors_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x3b82465)?, vm, mut th)?)) }
+    let t: Arr = Arr.new(k, C_Thread, vm, mut th)?.keep(sf, 1, vm)
+    let bad: Arr = Arr.new(1, C_Throwable, vm, mut th)?.keep(sf, 2, vm)
     {
         let j: i32 = 0
+        th.more(sf, 3, 5, vm)
         while j < k {
+            th.poll(vm)
             let a: i32 = ldiv(n.to_i64() * j.to_i64(), k.to_i64())?.to_i32()
             let z: i32 = ldiv(n.to_i64() * (j + 1).to_i64(), k.to_i64())?.to_i32()
             let p: Print = Engine.print(this.engine_(vm).nn(0x0336441)?, vm, mut th)?
-            let x: Runnable = Runnable { r: Store_L1.new(this, a, z, from_, r, p.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 3, vm)
+            let x: Runnable = Runnable { r: Store_L1.new(this, a, z, from_, r, p.keep(sf, 3, vm), vm, mut th)?.r }
             if k == 1 {
-                Runnable.run_v(x.nn(0xec1c603)?, vm, mut th)?
+                Runnable.run_v(x.keep(sf, 3, vm).nn(0xec1c603)?, vm, mut th)?
                 return leave(r, sf, mut th)
             }
-            t.set(j, Thread.new_Runnable_Str(x, S_fingerprints, vm, mut th)?.r, C_Thread, 0xb69fe5b, vm)?
-            { let t1: Thread = Thread { r: t.at(j, 0x6418f34, vm)? }.keep(sf + 5, vm); let t2: Thread_UncaughtExceptionHandler = Thread_UncaughtExceptionHandler { r: Store_L2.new(bad, vm, mut th)?.r }.keep(sf + 4, vm); Thread.setUncaughtExceptionHandler_v(t1.nn(0xd9dcbce)?, t2, vm, mut th)? }
-            Thread.start__v(Thread { r: t.at(j, 0x6418f34, vm)? }.keep(sf + 4, vm).nn(0x6b088ff)?, vm, mut th)?
+            t.set(j, Thread.new_Runnable_Str(x.keep(sf, 3, vm), S_fingerprints, vm, mut th)?.r, C_Thread, 0xb69fe5b, vm)?
+            { let t1: Thread = Thread { r: t.at(j, 0x6418f34, vm)? }.keep(sf, 4, vm); let t2: Thread_UncaughtExceptionHandler = Thread_UncaughtExceptionHandler { r: Store_L2.new(bad, vm, mut th)?.r }.keep(sf, 3, vm); Thread.setUncaughtExceptionHandler_v(t1.nn(0xd9dcbce)?, t2, vm, mut th)? }
+            Thread.start__v(Thread { r: t.at(j, 0x6418f34, vm)? }.keep(sf, 3, vm).nn(0x6b088ff)?, vm, mut th)?
             j = j + 1
         }
+        th.sp = sf + 3
     }
     {
-        let arr_: Arr = t.keep(sf + 3, vm)
+        th.more(sf, 3, 6, vm)
+        let arr_: Arr = t.keep(sf, 3, vm)
         let len_: i32 = arr_.len(0x4d23473, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let x: Thread = Thread { r: arr_.at(i_, 0x64c0b8d, vm)? }.keep(sf + 4, vm)
+            th.poll(vm)
+            let x: Thread = Thread { r: arr_.at(i_, 0x64c0b8d, vm)? }.keep(sf, 4, vm)
             while Thread.isAlive(x.nn(0xfd3aeb4)?, vm) {
+                th.poll(vm)
                 try {
                     Thread.join(x.nn(0xec9d94b)?, vm, mut th)?
                 } catch { ee1 => {
                     th.sp = sf + 6
                     vm.drop(sf + 5, sf + 6)
-                    let xx2: Throwable = caught(ee1, sf + 5, vm, mut th)
-                    if InterruptedException.is(xx2.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx2.r }
+                    let xx1: Throwable = caught(ee1, sf + 5, vm, mut th)
+                    if InterruptedException.is(xx1.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx1.r }
                     } else { fail ee1 }
                 } }
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 3
     }
     if (Throwable { r: bad.at(0, 0x2ededde, vm)? }.r != 0) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str_Throwable(S_a_fingerprint_that_can_t_be_made, Throwable { r: bad.at(0, 0x2ededde, vm)? }.keep(sf + 3, vm), vm, mut th)? }).r)
+        Store.prints_x1(bad, vm, mut th)?
+        return leave(LongArr.null, sf, mut th)
     }
     return leave(r, sf, mut th)
+}
+
+// A part of prints that ends with an exception.
+@cold fn Store.prints_x1(bad: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, bad.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str_Throwable(S_a_fingerprint_that_can_t_be_made, Throwable { r: bad.at(0, 0x2ededde, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 /// What TLC's set says about its fingerprints at the end.
 @overflow(wrap)
 pub fn Store.distance(this: Store, bits: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let a: LongArr = (if this.old_(vm).r != 0 { Table_spec.all_(this.old_(vm).keep(sf, vm).nn(0x6fa383e)?, vm, mut th)? } else { LongArr.new(0, vm, mut th)? }).keep(sf, vm)
-    let b: LongArr = Store.prints(this, if this.old_(vm).r != 0 { this.roots_(vm) } else { 0 }, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 3, vm)?
+    let a: LongArr = (if this.old_(vm).r != 0 { Table_spec.all_(this.old_(vm).keep(sf, 0, vm).nn(0x6fa383e)?, vm, mut th)? } else { LongArr.new(0, vm, mut th)? }).keep(sf, 0, vm)
+    let b: LongArr = Store.prints(this, if this.old_(vm).r != 0 { this.roots_(vm) } else { 0 }, vm, mut th)?.keep(sf, 1, vm)
     let n: i32 = a.len(0x3fe6da9, vm)?
-    a = Arrays.copyOf_longs_int(a, n + b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf, vm)
+    a = Arrays.copyOf_longs_int(a, n + b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < b.len(0x4cceb80, vm)? {
@@ -1778,7 +2004,7 @@ pub fn Store.distance(this: Store, bits: i32, vm: VM, mut th: Th) -> i64 needs {
             i = i + 1
         }
     }
-    return leave(Table_spec.distance(Arrays.copyOf_longs_int(a, n, vm, mut th)?.keep(sf + 2, vm), bits, vm, mut th)?, sf, mut th)
+    return leave(Table_spec.distance(Arrays.copyOf_longs_int(a, n, vm, mut th)?.keep(sf, 2, vm), bits, vm, mut th)?, sf, mut th)
 }
 
 // ---------------------------------------------------------------- checks
@@ -1789,34 +2015,40 @@ pub fn Store.distance(this: Store, bits: i32, vm: VM, mut th: Th) -> i64 needs {
 /// Compares what stands in `out` with the interpreter, with the code of the single actions, and with TLC.
 @overflow(wrap)
 pub fn Store.check(this: Store, me: i32, level: i32, p: i32, end: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(15, vm)?
     let p: i32 = p
-    let l: LongArr = this.out_(vm).keep(sf, vm)
+    let sf = th.enter(7, 13, vm)?
+    let l: LongArr = this.out_(vm).keep(sf, 0, vm)
     let n: i32 = this.width_(vm)
-    let s: TLCState = Store.state_int_long_int(this, me, 0i64, 0, vm, mut th)?.keep(sf + 1, vm)
+    let s: TLCState = Store.state_int_long_int(this, me, 0i64, 0, vm, mut th)?.keep(sf, 1, vm)
     if TLCState.getLevel(s.nn(0x074ef3f)?, vm) != level {
-        fail thrown(Store.wrong(S_another_level, vm, mut th)?.nn(0x0bb2464)?.r)
+        Store.check_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
-    let o: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 2, vm)
-    let g: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf + 3, vm)
-    if !Code.run(this.whole_(vm).nn(0x80cacbe)?.all__(vm).keep(sf + 6, vm), Arrays.copyOf_longs_int(this.now_(vm).keep(sf + 4, vm), this.whole_(vm).nn(0x1639db5)?.regs_(vm), vm, mut th)?.keep(sf + 5, vm), o, g, vm, mut th)? {
-        fail thrown(Store.wrong(cat2(S_the_interpreter_asks_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+    let o: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 2, vm)
+    let g: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 3, vm)
+    if !Code.run(this.whole_(vm).nn(0x80cacbe)?.all__(vm).keep(sf, 6, vm), Arrays.copyOf_longs_int(this.now_(vm).keep(sf, 4, vm), this.whole_(vm).nn(0x1639db5)?.regs_(vm), vm, mut th)?.keep(sf, 5, vm), o, g, vm, mut th)? {
+        Store.check_x2(s, vm, mut th)?
+        th.sp = sf; return ()
     }
-    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf + 4, vm)
+    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, 4, vm)
     Pack.unpack(this.pack_(vm).nn(0xb78bda9)?, this.now_(vm), 1, w, 1, vm)?
     let i: i32 = 0
     {
         let a: i32 = 0
+        th.more(sf, 7, 13, vm)
         while a < this.engine_(vm).nn(0xa2477de)?.codes_(vm).len(0x5210212, vm)? {
-            System.arraycopy(Object { r: w.r }, 1, Object { r: this.engine_(vm).nn(0x7268473)?.regs_(vm).r }.keep(sf + 5, vm), 1, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
+            th.poll(vm)
+            System.arraycopy(Object { r: w.r }, 1, Object { r: this.engine_(vm).nn(0x7268473)?.regs_(vm).r }.keep(sf, 5, vm), 1, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
             let ok: bool = Engine.go(this.engine_(vm).nn(0x5ac80a6)?, a, vm, mut th)?
             Run.verify(this.run_(vm).nn(0xf8c4bd4)?, a, s, w, vm, mut th)?
             if (p < end) && (l.at(p, 0x7711e9f, vm)? == ((-1) - a).to_i64()) {
                 if ((((i >= Collection.size_v(Collection { r: o.r }.nn(0xf9017e0)?, vm, mut th)?) || (List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r != 0)) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.at(0, 0xaa34b4c, vm)? != a.to_i64())) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.at(1, 0xaa34b4c, vm)? != l.at(p + 1, 0x7711e9f, vm)?)) {
-                    fail thrown(Store.wrong(cat2(S_a_mark_that_the_interpreter_does_not_m, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                    Store.check_x3(s, vm, mut th)?
+                    th.sp = sf; return ()
                 }
                 if ok && (l.at(p + 1, 0x7711e9f, vm)? >= Whole.OWN.to_i64()) {
-                    fail thrown(Store.wrong(cat2(S_a_mark_for_an_action_that_does_not_ask, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                    Store.check_x4(s, vm, mut th)?
+                    th.sp = sf; return ()
                 }
                 i = i + 1
                 p = p + 2
@@ -1824,39 +2056,48 @@ pub fn Store.check(this: Store, me: i32, level: i32, p: i32, end: i32, vm: VM, m
                 continue
             }
             if !ok {
-                fail thrown(Store.wrong(cat2(S_no_mark_for_an_action_that_asks_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                Store.check_x5(s, vm, mut th)?
+                th.sp = sf; return ()
             }
             {
                 let q: i32 = 2
                 while q.to_i64() < this.engine_(vm).nn(0x6a4191f)?.out_(vm).at(0, 0xf12f119, vm)? {
-                    let t: TLCState = Engine.state_int_TLCState_int(this.engine_(vm).nn(0x2e3f488)?, a, s, q, vm, mut th)?.keep(sf + 5, vm)
-                    let u: LongArr = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, t, vm, mut th)?.keep(sf + 6, vm)
-                    let r: LongArr = LongArr.new(n, vm, mut th)?.keep(sf + 7, vm)
+                    th.poll(vm)
+                    let t: TLCState = Engine.state_int_TLCState_int(this.engine_(vm).nn(0x2e3f488)?, a, s, q, vm, mut th)?.keep(sf, 5, vm)
+                    let u: LongArr = Engine.read_TLCState(this.engine_(vm).nn(0x9785412)?, t, vm, mut th)?.keep(sf, 6, vm)
+                    let r: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 7, vm)
                     if (((((((p >= end) || (l.at(p, 0x7711e9f, vm)? < 0i64)) || (Integer.intValue(Integer.cast(({ let t1: List_java = this.actions_(vm); let t2: i32 = l.at(p, 0x7711e9f, vm)?.to_i32(); List_java.get_v(t1.nn(0xc99e815)?, t2, vm, mut th)? }).r, vm)?.nn(0x6e06c91)?, vm) != a)) || (u.r == 0)) || !Pack.pack(this.pack_(vm).nn(0x0896f43)?, u, 1, r, 0, vm)?) || (i >= Collection.size_v(Collection { r: o.r }.nn(0xf9017e0)?, vm, mut th)?)) || (List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r == 0)) {
-                        fail thrown(Store.wrong(cat4(S_a_next_state_is_missing_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), S__2e2a, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 10, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                        Store.check_x6(s, t, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                     {
                         let j: i32 = 0
                         while j < n {
-                            if ((r.at(j, 0xc4811a9, vm)? != l.at((p + 1) + j, 0x7711e9f, vm)?) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm).at(V_Int.cast(V { r: Arr.cast(List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r, C_V, vm)?.at(j, 0xd476dad, vm)? }.r, vm)?.nn(0x6e44f70)?.r_(vm), 0xaa34b4c, vm)? != r.at(j, 0xc4811a9, vm)?)) {
-                                fail thrown(Store.wrong(cat2(S_another_row_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                            th.poll(vm)
+                            if ((r.at(j, 0xc4811a9, vm)? != l.at((p + 1) + j, 0x7711e9f, vm)?) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.keep(sf, 8, vm).at(V_Int.cast(V { r: Arr.cast(List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r, C_V, vm)?.at(j, 0xd476dad, vm)? }.r, vm)?.nn(0x6e44f70)?.r_(vm), 0xaa34b4c, vm)? != r.at(j, 0xc4811a9, vm)?)) {
+                                Store.check_x7(t, vm, mut th)?
+                                th.sp = sf; return ()
                             }
                             j = j + 1
                         }
                     }
                     let h: i64 = Pack.hash(this.pack_(vm).nn(0xb86adb6)?, r, 0, vm)?
-                    if ((h != l.at((p + 1) + n, 0x7711e9f, vm)?) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.keep(sf + 8, vm).at(V_Int.cast(V { r: Arr.cast(List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r, C_V, vm)?.at(n, 0xd476dad, vm)? }.r, vm)?.nn(0xae9438c)?.r_(vm), 0xaa34b4c, vm)? != h)) {
-                        fail thrown(Store.wrong(cat2(S_another_hash_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), vm, mut th)?.keep(sf + 10, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                    if ((h != l.at((p + 1) + n, 0x7711e9f, vm)?) || (LongArr.cast(List_java.get_v(g.nn(0xffb4104)?, i, vm, mut th)?.r, vm)?.keep(sf, 8, vm).at(V_Int.cast(V { r: Arr.cast(List_java.get_v(o.nn(0x66f2fbc)?, i, vm, mut th)?.r, C_V, vm)?.at(n, 0xd476dad, vm)? }.r, vm)?.nn(0xae9438c)?.r_(vm), 0xaa34b4c, vm)? != h)) {
+                        Store.check_x8(t, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                     if Store.print(this, l, p + 1, vm, mut th)? != TLCState.fingerPrint_v(t.nn(0xffa82c1)?, vm, mut th)? {
-                        fail thrown(Store.wrong(cat2(S_another_fingerprint_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)?.keep(sf + 9, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                        Store.check_x9(t, vm, mut th)?
+                        th.sp = sf; return ()
                     }
-                    if (!({ let t7: Str = TLCState.toString_v(({ let t3: Engine = this.engine_(vm); let t4: TLCState = s; let t5: Action = Action { r: this.engine_(vm).nn(0x2044719)?.actions_(vm).at(a, 0x7e160d8, vm)? }.keep(sf + 9, vm); let t6: LongArr = Store.unpacked(this, l, p + 1, vm, mut th)?.keep(sf + 8, vm); Engine.next(t3.nn(0x7863d0b)?, t4, t5, t6, vm, mut th)? }).keep(sf + 10, vm).nn(0x2d75c83)?, vm, mut th)?.keep(sf + 12, vm); let t8: Object = Object { r: TLCState.toString_v(t.nn(0x46b7e06)?, vm, mut th)?.r }.keep(sf + 11, vm); Str.equals(t7.nn(0xb9c1727)?, t8, vm, mut th)? })) {
-                        fail thrown(Store.wrong(cat2(S_another_state_from_the_row_of, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 13, vm), vm, mut th)?.keep(sf + 14, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+                    if (!({ let t7: Str = TLCState.toString_v(({ let t3: Engine = this.engine_(vm); let t4: TLCState = s; let t5: Action = Action { r: this.engine_(vm).nn(0x2044719)?.actions_(vm).at(a, 0x7e160d8, vm)? }.keep(sf, 9, vm); let t6: LongArr = Store.unpacked(this, l, p + 1, vm, mut th)?.keep(sf, 8, vm); Engine.next(t3.nn(0x7863d0b)?, t4, t5, t6, vm, mut th)? }).keep(sf, 10, vm).nn(0x2d75c83)?, vm, mut th)?.keep(sf, 12, vm); let t8: Object = Object { r: TLCState.toString_v(t.nn(0x46b7e06)?, vm, mut th)?.r }.keep(sf, 11, vm); Str.equals(t7.nn(0xb9c1727)?, t8, vm, mut th)? })) {
+                        Store.check_x10(t, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                     {
                         let k: i32 = 0
                         while k < 4 {
+                            th.poll(vm)
                             if (Code { r: this.plain_(vm).at(k, 0xd1d0682, vm)? }.r != 0) {
                                 Store.test_(this, k, s, t, l, p + 1, vm, mut th)?
                             }
@@ -1870,11 +2111,101 @@ pub fn Store.check(this: Store, me: i32, level: i32, p: i32, end: i32, vm: VM, m
             }
             a = a + 1
         }
+        th.sp = sf + 7
     }
     if ((p != end) || (i != Collection.size_v(Collection { r: o.r }.nn(0xf9017e0)?, vm, mut th)?)) {
-        fail thrown(Store.wrong(cat2(S_too_many_next_states_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+        Store.check_x11(s, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(S_another_level, vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x2(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_the_interpreter_asks_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x3(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_a_mark_that_the_interpreter_does_not_m, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x4(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_a_mark_for_an_action_that_does_not_ask, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x5(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_no_mark_for_an_action_that_asks_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x6(s: TLCState, t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, s.r)
+    vm.st(sf + 1, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat4(S_a_next_state_is_missing_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__2e2a, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x7(t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_another_row_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x8(t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_another_hash_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x9(t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_another_fingerprint_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x10(t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_another_state_from_the_row_of, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of check that ends with an exception.
+@cold fn Store.check_x11(s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat2(S_too_many_next_states_for, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x0bb2464)?.r)
 }
 
 @inline(always) @overflow(wrap) pub fn Store.unpacked(this: Store, w: LongArr, p: i32, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
@@ -1885,30 +2216,50 @@ pub fn Store.check(this: Store, me: i32, level: i32, p: i32, end: i32, vm: VM, m
 
 @overflow(wrap)
 pub fn Store.test_(this: Store, k: i32, s: TLCState, t: TLCState, w: LongArr, p: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
     let a: i32 = Store.look(this, k, w, p, vm)?
     let b: i32 = 0
-    let r: LongArr = LongArr.new(Code { r: this.test__(vm).at(k, 0xbf4aeef, vm)? }.nn(0x5ab722b)?.regs_(vm), vm, mut th)?.keep(sf, vm)
-    let u: LongArr = LongArr.new(Code { r: this.plain_(vm).at(k, 0xd1d0682, vm)? }.nn(0xc334f50)?.regs_(vm), vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(3, 4, vm)?
+    let r: LongArr = LongArr.new(Code { r: this.test__(vm).at(k, 0xbf4aeef, vm)? }.nn(0x5ab722b)?.regs_(vm), vm, mut th)?.keep(sf, 0, vm)
+    let u: LongArr = LongArr.new(Code { r: this.plain_(vm).at(k, 0xd1d0682, vm)? }.nn(0xc334f50)?.regs_(vm), vm, mut th)?.keep(sf, 1, vm)
     let o: i32 = 1
     let v: i32 = 1
     if (k == Store.STEP) || (k == Store.IMPLIED) {
-        System.arraycopy(Object { r: this.now_(vm).r }.keep(sf + 2, vm), 1, Object { r: r.r }, 1, this.width_(vm), System.on(vm, mut th)?, mut th)?
-        System.arraycopy(Object { r: Store.unpacked(this, this.now_(vm).keep(sf + 2, vm), 1, vm, mut th)?.r }.keep(sf + 3, vm), 1, Object { r: u.r }, 1, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
+        System.arraycopy(Object { r: this.now_(vm).r }.keep(sf, 2, vm), 1, Object { r: r.r }, 1, this.width_(vm), System.on(vm, mut th)?, mut th)?
+        th.more(sf, 3, 4, vm)
+        System.arraycopy(Object { r: Store.unpacked(this, this.now_(vm).keep(sf, 2, vm), 1, vm, mut th)?.r }.keep(sf, 3, vm), 1, Object { r: u.r }, 1, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
         o = o + this.width_(vm)
         v = v + this.engine_(vm).nn(0x3fd81be)?.words_(vm)
+        th.sp = sf + 3
     }
     System.arraycopy(Object { r: w.r }, p, Object { r: r.r }, o, this.width_(vm), System.on(vm, mut th)?, mut th)?
-    System.arraycopy(Object { r: Store.unpacked(this, w, p, vm, mut th)?.r }.keep(sf + 2, vm), 1, Object { r: u.r }, v, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
-    b = if (Code.run(Code { r: this.test__(vm).at(k, 0xbf4aeef, vm)? }.nn(0x64ce023)?.all__(vm).keep(sf + 2, vm), r, List_java.null, List_java.null, vm, mut th)?) { r.at(0, 0xc4811a9, vm)?.to_i32() } else { 2 }
-    let c: i32 = if (Code.run(Code { r: this.plain_(vm).at(k, 0xd1d0682, vm)? }.nn(0xfbfa060)?.all__(vm).keep(sf + 2, vm), u, List_java.null, List_java.null, vm, mut th)?) { u.at(0, 0xeb38b2e, vm)?.to_i32() } else { 2 }
+    System.arraycopy(Object { r: Store.unpacked(this, w, p, vm, mut th)?.r }.keep(sf, 2, vm), 1, Object { r: u.r }, v, this.engine_(vm).nn(0x3fd81be)?.words_(vm), System.on(vm, mut th)?, mut th)?
+    b = if (Code.run(Code { r: this.test__(vm).at(k, 0xbf4aeef, vm)? }.nn(0x64ce023)?.all__(vm).keep(sf, 2, vm), r, List_java.null, List_java.null, vm, mut th)?) { r.at(0, 0xc4811a9, vm)?.to_i32() } else { 2 }
+    let c: i32 = if (Code.run(Code { r: this.plain_(vm).at(k, 0xd1d0682, vm)? }.nn(0xfbfa060)?.all__(vm).keep(sf, 2, vm), u, List_java.null, List_java.null, vm, mut th)?) { u.at(0, 0xeb38b2e, vm)?.to_i32() } else { 2 }
     if (a != b) || (b != c) {
-        fail thrown(Store.wrong(cat3(cat8(S_test__8d30, Str.valueOf_int(k, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S__008f, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(c, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 7, vm), S_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 8, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+        Store.test__x1(k, a, b, c, t, vm, mut th)?
+        th.sp = sf; return ()
     }
     if ((a != 2) && (a != (if Engine.holds(this.engine_(vm).nn(0x223293d)?, k, s, t, vm, mut th)? { 1i32 } else { 0 }))) {
-        fail thrown(Store.wrong(cat6(S_test__8d30, Str.valueOf_int(k, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__008f, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+        Store.test__x2(k, a, t, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
+}
+
+// A part of test_ that ends with an exception.
+@cold fn Store.test__x1(k: i32, a: i32, b: i32, c: i32, t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(8, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat3(cat8(S_test__8d30, Str.valueOf_int(k, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__008f, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__c683, Str.valueOf_int(b, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__c683, Str.valueOf_int(c, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 6, vm), S_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), vm, mut th)?.keep(sf, 7, vm), vm, mut th)?.nn(0x0bb2464)?.r)
+}
+
+// A part of test_ that ends with an exception.
+@cold fn Store.test__x2(k: i32, a: i32, t: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Store.wrong(cat6(S_test__8d30, Str.valueOf_int(k, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__008f, Str.valueOf_int(a, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_for, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.nn(0x0bb2464)?.r)
 }
 
 @inline(always) pub fn Store.lambda_prints_1(bad: Arr, q: Thread, e: Throwable, vm: VM) fails { Ex } {
@@ -1918,11 +2269,12 @@ pub fn Store.test_(this: Store, k: i32, s: TLCState, t: TLCState, w: LongArr, p:
 
 @overflow(wrap)
 pub fn Store.lambda_prints_0(this: Store, a: i32, z: i32, from_: i32, r: LongArr, p: Print, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let w: LongArr = LongArr.new(this.engine_(vm).nn(0x3fd81be)?.words_(vm) + 1, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = a
         while i < z {
+            th.poll(vm)
             let q: i32 = from_ + i
             if Store.ghost(this, q, vm)? {
                 i = i + 1
@@ -1938,14 +2290,13 @@ pub fn Store.lambda_prints_0(this: Store, a: i32, z: i32, from_: i32, r: LongArr
 
 // Static initializers
 pub fn Store.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Store.LEAVE_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_leave, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Store.EVERY_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_every, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Store.HAND_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_hand, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Store.NARROW_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_narrow, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Store.TEST_set((Store.LEAVE_(vm) > 0) || (Store.HAND_(vm) > 0), vm)
     Store.AHEAD_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_ahead, 64, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
-    th.sp = sf; return ()
+    return ()
 }
 @inline(always) pub fn Store.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2072) { return vm }; Store.start(vm, mut th)?; vm }
 @cold pub fn Store.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -1960,7 +2311,7 @@ pub fn Store.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct Store_L1 { pub r: u32 }
 pub const Store_L1.null: Store_L1 = Store_L1 { r: 0 }
 @inline(always) pub fn Store_L1.nn(this: Store_L1, site: u64) -> Store_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store_L1.keep(this: Store_L1, at: u32, vm: VM) -> Store_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store_L1.keep(this: Store_L1, sf: u32, k: u64, vm: VM) -> Store_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store_L1 }
 @inline(always) pub fn Store_L1.cast(o: u32, vm: VM) -> Store_L1 fails { Ex } { if o != 0 && !Store_L1.is(o, vm) { fail badCast(o, C_Store_L1, vm) }; Store_L1 { r: o } }
 @inline(always) pub fn Store_L1.c0_(this: Store_L1, vm: VM) -> Store { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Store { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1981,16 +2332,15 @@ pub fn Store_L1.new(c0: Store, c1: i32, c2: i32, c3: i32, c4: LongArr, c5: Print
     return this
 }
 pub fn Store_L1.run(this: Store_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Store.lambda_prints_0(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), this.c3_(vm), this.c4_(vm), this.c5_(vm), vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.lang.Thread$UncaughtExceptionHandler for stla.spec.Store.lambda$prints$1([Ljava.lang.Throwable;Ljava.lang.Thread;Ljava.lang.Throwable;)V
 @derive(Copy, Eq) pub struct Store_L2 { pub r: u32 }
 pub const Store_L2.null: Store_L2 = Store_L2 { r: 0 }
 @inline(always) pub fn Store_L2.nn(this: Store_L2, site: u64) -> Store_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store_L2.keep(this: Store_L2, at: u32, vm: VM) -> Store_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store_L2.keep(this: Store_L2, sf: u32, k: u64, vm: VM) -> Store_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store_L2 }
 @inline(always) pub fn Store_L2.cast(o: u32, vm: VM) -> Store_L2 fails { Ex } { if o != 0 && !Store_L2.is(o, vm) { fail badCast(o, C_Store_L2, vm) }; Store_L2 { r: o } }
 @inline(always) pub fn Store_L2.c0_(this: Store_L2, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -2001,9 +2351,8 @@ pub fn Store_L2.new(c0: Arr, vm: VM, mut th: Th) -> Store_L2 needs { Os } fails 
     return this
 }
 pub fn Store_L2.uncaughtException(this: Store_L2, a0: Thread, a1: Throwable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Store.lambda_prints_1(this.c0_(vm), a0, a1, Store.on(vm, mut th)?)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // TLC's usual set, and what the rest of TLC sees of it: the table while the store is in use, and at the end.
@@ -2011,7 +2360,7 @@ pub fn Store_L2.uncaughtException(this: Store_L2, a0: Thread, a1: Throwable, vm:
 @derive(Copy, Eq) pub struct Store_Set { pub r: u32 }
 pub const Store_Set.null: Store_Set = Store_Set { r: 0 }
 @inline(always) pub fn Store_Set.nn(this: Store_Set, site: u64) -> Store_Set fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store_Set.keep(this: Store_Set, at: u32, vm: VM) -> Store_Set { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store_Set.keep(this: Store_Set, sf: u32, k: u64, vm: VM) -> Store_Set { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store_Set.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store_Set }
 @inline(always) pub fn Store_Set.cast(o: u32, vm: VM) -> Store_Set fails { Ex } { if o != 0 && !Store_Set.is(o, vm) { fail badCast(o, C_Store_Set, vm) }; Store_Set { r: o } }
 @inline(always) pub fn Store_Set.tlc_(this: Store_Set, vm: VM) -> FPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FPSet { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
@@ -2022,15 +2371,15 @@ pub const Store_Set.null: Store_Set = Store_Set { r: 0 }
 @inline(always) pub fn Store_Set.store_set(this: Store_Set, v: Store, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.SeqCst) }
 
 pub fn Store_Set.init(this: Store_Set, s: FPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     FPSet.init(FPSet { r: this.r }, FPSet.getConfiguration_v(s.nn(0x5869a61)?, vm, mut th)?, vm)
     this.tlc_set(s, vm)
-    this.bits_set(FPSetConfiguration.getFpBits_v(FPSet.getConfiguration_v(s.nn(0x5869a61)?, vm, mut th)?.keep(sf, vm).nn(0xb9e6d6f)?, vm, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.bits_set(FPSetConfiguration.getFpBits_v(FPSet.getConfiguration_v(s.nn(0x5869a61)?, vm, mut th)?.keep(sf, 0, vm).nn(0xb9e6d6f)?, vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 pub fn Store_Set.new(a0: FPSet, vm: VM, mut th: Th) -> Store_Set needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Store_Set { r: alloc(C_Store_Set, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Store_Set { r: alloc(C_Store_Set, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -2042,7 +2391,7 @@ pub fn Store_Set.of(s: FPSet, vm: VM, mut th: Th) -> FPSet needs { Os } fails { 
         return s
     }
     {
-        let arr_: Arr = MultiFPSet.getFPSets_v(MultiFPSet.cast(s.r, vm)?.nn(0xa9620a6)?, vm, mut th)?
+        let arr_: Arr = MultiFPSet.getFPSets_v(MultiFPSet { r: s.r }, vm, mut th)?
         let len_: i32 = arr_.len(0xecac649, vm)?
         let i_: i32 = 0
         while i_ < len_ {
@@ -2057,124 +2406,125 @@ pub fn Store_Set.of(s: FPSet, vm: VM, mut th: Th) -> FPSet needs { Os } fails { 
 }
 
 pub fn Store_Set.init_(this: Store_Set, n: i32, dir: Str, file: Str, vm: VM, mut th: Th) -> FPSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let _ = FPSet.init__v(this.tlc_(vm).nn(0xb3f1524)?, n, dir, file, vm, mut th)?
     return leave(FPSet { r: this.r }, sf, mut th)
 }
 
 pub fn Store_Set.incWorkers(this: Store_Set, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.incWorkers_v(this.tlc_(vm).nn(0x3042db6)?, n, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.size(this: Store_Set, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let s: Store = this.store_(vm)
-    return leave(if s.r != 0 { Store.distinct(s.nn(0x09e924b)?, vm)? } else { FPSet.size_v(this.tlc_(vm).nn(0x2828853)?, vm, mut th)? }, sf, mut th)
+    return leave(if s.r != 0 { Store.distinct(s, vm)? } else { FPSet.size_v(this.tlc_(vm).nn(0x2828853)?, vm, mut th)? }, sf, mut th)
 }
 
 // The store looks for states, not for fingerprints, see `seen`. Nobody else asks in the middle of a search but operators that talk to the user.
 pub fn Store_Set.complete(this: Store_Set, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: Store = this.store_(vm)
     if s.r != 0 {
-        Store.leave_(s.keep(sf, vm).nn(0x30fc6a4)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Store.leave_(s.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Store_Set.put(this: Store_Set, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Store_Set.complete(this, vm, mut th)?
     return leave(FPSet.put_v(this.tlc_(vm).nn(0xa050223)?, fp, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Set.contains(this: Store_Set, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Store_Set.complete(this, vm, mut th)?
     return leave(FPSet.contains_v(this.tlc_(vm).nn(0x8b07dfb)?, fp, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Set.close(this: Store_Set, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.close_v(this.tlc_(vm).nn(0xee6c914)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.addThread(this: Store_Set, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.addThread_v(this.tlc_(vm).nn(0x9da7ec3)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.exit_(this: Store_Set, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.exit__v(this.tlc_(vm).nn(0x5598208)?, cleanup, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.checkFPs(this: Store_Set, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: Store = this.store_(vm)
-    return leave(if s.r != 0 { Store.distance(s.keep(sf, vm).nn(0x7455494)?, this.bits_(vm), vm, mut th)? } else { FPSet.checkFPs_v(this.tlc_(vm).nn(0x323ecc1)?, vm, mut th)? }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(if s.r != 0 { Store.distance(s.keep(sf, 0, vm), this.bits_(vm), vm, mut th)? } else { FPSet.checkFPs_v(this.tlc_(vm).nn(0x323ecc1)?, vm, mut th)? }, sf, mut th)
 }
 
 pub fn Store_Set.beginChkpt(this: Store_Set, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Store_Set.complete(this, vm, mut th)?
     FPSet.beginChkpt_v(this.tlc_(vm).nn(0xbf27f43)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.commitChkpt(this: Store_Set, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.commitChkpt_v(this.tlc_(vm).nn(0x2ddd5ed)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.recover_TLCTrace(this: Store_Set, t: TLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.recover_TLCTrace_v(this.tlc_(vm).nn(0xec1f62a)?, t, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.recoverFP(this: Store_Set, fp: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.recoverFP_v(this.tlc_(vm).nn(0xaa6263e)?, fp, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.beginChkpt_Str(this: Store_Set, f: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.beginChkpt_Str_v(this.tlc_(vm).nn(0x88df332)?, f, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.commitChkpt_Str(this: Store_Set, f: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.commitChkpt_Str_v(this.tlc_(vm).nn(0xd140765)?, f, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.recover_Str(this: Store_Set, f: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.recover_Str_v(this.tlc_(vm).nn(0xa563f9b)?, f, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Set.checkInvariant(this: Store_Set, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(FPSet.checkInvariant_v(this.tlc_(vm).nn(0x2d3c905)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Set.checkInvariant_long(this: Store_Set, n: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(FPSet.checkInvariant_long_v(this.tlc_(vm).nn(0xeebf901)?, n, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Set.unexportObject(this: Store_Set, force: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     FPSet.unexportObject_v(this.tlc_(vm).nn(0x95bd2a9)?, force, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -2184,7 +2534,7 @@ pub fn Store_Set.unexportObject(this: Store_Set, force: bool, vm: VM, mut th: Th
 @derive(Copy, Eq) pub struct Store_Trace { pub r: u32 }
 pub const Store_Trace.null: Store_Trace = Store_Trace { r: 0 }
 @inline(always) pub fn Store_Trace.nn(this: Store_Trace, site: u64) -> Store_Trace fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store_Trace.keep(this: Store_Trace, at: u32, vm: VM) -> Store_Trace { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store_Trace.keep(this: Store_Trace, sf: u32, k: u64, vm: VM) -> Store_Trace { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store_Trace.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store_Trace }
 @inline(always) pub fn Store_Trace.cast(o: u32, vm: VM) -> Store_Trace fails { Ex } { if o != 0 && !Store_Trace.is(o, vm) { fail badCast(o, C_Store_Trace, vm) }; Store_Trace { r: o } }
 @inline(always) pub fn Store_Trace.store_(this: Store_Trace, vm: VM) -> Store { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Store { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.SeqCst) } }
@@ -2195,20 +2545,21 @@ pub const Store_Trace.null: Store_Trace = Store_Trace { r: 0 }
     return ()
 }
 pub fn Store_Trace.new(a0: Str, a1: Str, a2: TraceApp, vm: VM, mut th: Th) -> Store_Trace needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Store_Trace { r: alloc(C_Store_Trace, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Store_Trace { r: alloc(C_Store_Trace, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Store_Trace.complete(this: Store_Trace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: Store = this.store_(vm)
     if s.r != 0 {
-        Store.leave_(s.keep(sf, vm).nn(0x30fc6a4)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Store.leave_(s.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Store_Trace.getTrace_TLCState(this: Store_Trace, s: TLCState, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
@@ -2233,7 +2584,7 @@ pub fn Store_Trace.complete(this: Store_Trace, vm: VM, mut th: Th) needs { Os } 
 @derive(Copy, Eq) pub struct Store_Queue { pub r: u32 }
 pub const Store_Queue.null: Store_Queue = Store_Queue { r: 0 }
 @inline(always) pub fn Store_Queue.nn(this: Store_Queue, site: u64) -> Store_Queue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Store_Queue.keep(this: Store_Queue, at: u32, vm: VM) -> Store_Queue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Store_Queue.keep(this: Store_Queue, sf: u32, k: u64, vm: VM) -> Store_Queue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Store_Queue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Store_Queue }
 @inline(always) pub fn Store_Queue.cast(o: u32, vm: VM) -> Store_Queue fails { Ex } { if o != 0 && !Store_Queue.is(o, vm) { fail badCast(o, C_Store_Queue, vm) }; Store_Queue { r: o } }
 @inline(always) pub fn Store_Queue.tlc_(this: Store_Queue, vm: VM) -> IStateQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IStateQueue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -2254,34 +2605,37 @@ pub const Store_Queue.null: Store_Queue = Store_Queue { r: 0 }
 
 // The worker waits between two states as long as somebody wants that. Whoever it is may take everything for TLC meanwhile.
 pub fn Store_Queue.pause(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.paused_set(true, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
         while this.suspended_(vm) && !this.finished_(vm) {
+            th.poll(vm)
             try {
                 Object.wait(Object { r: this.r }, vm, mut th)?
             } catch { ee3 => {
                 th.sp = sf + 1
                 vm.drop(sf, sf + 1)
-                let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                if InterruptedException.is(xx4.r, vm) {
-                    let e: InterruptedException = InterruptedException { r: xx4.r }
+                let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                if InterruptedException.is(xx3.r, vm) {
+                    let e: InterruptedException = InterruptedException { r: xx3.r }
                 } else { fail ee3 }
             } }
         }
         this.paused_set(false, vm)
-    } catch { ee5 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        vm.st(sf, ee5.ref())
+        th.sp = sf
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee4
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Store_Queue.init(this: Store_Queue, q: IStateQueue, vm: VM) {
@@ -2300,68 +2654,77 @@ pub fn Store_Queue.new(a0: IStateQueue, vm: VM, mut th: Th) -> Store_Queue needs
 }
 
 pub fn Store_Queue.enqueue(this: Store_Queue, s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.enqueue_v(this.tlc_(vm).nn(0xd1ccbb6)?, s, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.dequeue(this: Store_Queue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(IStateQueue.dequeue_v(this.tlc_(vm).nn(0xb189587)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Queue.sEnqueue_TLCState(this: Store_Queue, s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let t: Store = this.store_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: Store = this.store_(vm)
     if t.r == 0 {
         IStateQueue.sEnqueue_TLCState_v(this.tlc_(vm).nn(0x6e79257)?, s, vm, mut th)?
         th.sp = sf; return ()
     }
     try {
-        Store.append(t.nn(0xb0f302f)?, s, vm, mut th)?
+        Store.append(t.keep(sf, 0, vm), s, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 2, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        Store_Queue.sEnqueue_TLCState_x1(ee1, vm, mut th)?
+        th.sp = sf; return ()
     } }
     th.sp = sf; return ()
 }
 
+// A part of sEnqueue_TLCState that ends with an exception.
+@cold fn Store_Queue.sEnqueue_TLCState_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn Store_Queue.sEnqueue_TLCStates(this: Store_Queue, s: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.sEnqueue_TLCStates_v(this.tlc_(vm).nn(0xb1fec3f)?, s, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.sEnqueue_StateVec(this: Store_Queue, s: StateVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.sEnqueue_StateVec_v(this.tlc_(vm).nn(0xab6604c)?, s, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.sDequeue(this: Store_Queue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let t: Store = this.store_(vm)
-    let s: TLCState = if t.r == 0 { TLCState.null } else { Store.take(t.nn(0xd4a14c2)?, vm) }
+    let s: TLCState = if t.r == 0 { TLCState.null } else { Store.take(t, vm) }
     return leave(if s.r != 0 { s } else { IStateQueue.sDequeue_v(this.tlc_(vm).nn(0x89411bc)?, vm, mut th)? }, sf, mut th)
 }
 
 pub fn Store_Queue.sPeek(this: Store_Queue, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(IStateQueue.sPeek_v(this.tlc_(vm).nn(0xeb9f05d)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Queue.sDequeue_int(this: Store_Queue, n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     return leave(IStateQueue.sDequeue_int_v(this.tlc_(vm).nn(0x50ce6f2)?, n, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Queue.finishAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(1, 1, vm)?
     let s: Store = Store.null
     // As long as there is a store, only the worker ends TLC's queue: when it sees `finished`, or itself with the last state. See `left`.
     let mm1: Object = Object { r: this.r }
@@ -2371,8 +2734,8 @@ pub fn Store_Queue.finishAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os }
         {
             this.finished_set(true, vm)
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
-            s = this.store_(vm).keep(sf, vm)
-            if (s.r != 0) && (Thread.currentThread(vm, mut th).r != s.nn(0x04b0e3e)?.host_(vm).r) {
+            s = this.store_(vm)
+            if (s.r != 0) && (Thread.currentThread(vm, mut th).r != s.host_(vm).r) {
                 ff2 = true
                 mm1.exit(vm, mut th)
                 th.sp = sf; return ()
@@ -2380,9 +2743,9 @@ pub fn Store_Queue.finishAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os }
         }
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        vm.st(sf + 1, ee3.ref())
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
@@ -2390,26 +2753,23 @@ pub fn Store_Queue.finishAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os }
     // In the middle of a state more states may come, so TLC gets everything then, too.
     try {
         try {
-            if (s.r != 0) && ((Store.open(s.nn(0xb6479e8)?, vm) > 0i64) || (s.nn(0x8bb92f9)?.mine_(vm).r != 0)) {
-                Store.leave_(s.nn(0x30fc6a4)?, vm, mut th)?
+            if (s.r != 0) && ((Store.open(s, vm) > 0i64) || (s.mine_(vm).r != 0)) {
+                Store.leave_(s.keep(sf, 0, vm), vm, mut th)?
             }
         } catch { ee5 => {
-            th.sp = sf + 3
-            vm.drop(sf + 1, sf + 3)
-            let xx6: Throwable = caught(ee5, sf + 1, vm, mut th)
-            if IOException.is(xx6.r, vm) {
-                let e: IOException = IOException { r: xx6.r }.keep(sf + 2, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
-            } else { fail ee5 }
+            th.sp = sf + 1
+            vm.drop(sf, sf + 1)
+            Store_Queue.finishAll_x1(ee5, vm, mut th)?
+            th.sp = sf; return ()
         } }
-    } catch { ee7 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        vm.st(sf + 1, ee7.ref())
+    } catch { ee6 => {
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        vm.st(sf, ee6.ref())
         {
             IStateQueue.finishAll_v(this.tlc_(vm).nn(0x0418e37)?, vm, mut th)?
         }
-        fail ee7
+        fail ee6
     } }
     {
         IStateQueue.finishAll_v(this.tlc_(vm).nn(0x0418e37)?, vm, mut th)?
@@ -2417,12 +2777,24 @@ pub fn Store_Queue.finishAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os }
     th.sp = sf; return ()
 }
 
+// A part of finishAll that ends with an exception.
+@cold fn Store_Queue.finishAll_x1(ee5: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee5.ref())
+    th.begun(sf, vm)?
+    let xx5: Throwable = caught(ee5, sf + 1, vm, mut th)
+    if IOException.is(xx5.r, vm) {
+        let e: IOException = IOException { r: xx5.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UncheckedIOException.new_IOException(e, vm, mut th)? }).r)
+    } else { fail ee5 }
+}
+
 /// The store has given everything to TLC.
 pub fn Store_Queue.left(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let f: bool = false
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             this.store_set(Store.null, vm)
@@ -2430,8 +2802,8 @@ pub fn Store_Queue.left(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fail
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -2440,20 +2812,21 @@ pub fn Store_Queue.left(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fail
     if f {
         IStateQueue.finishAll_v(this.tlc_(vm).nn(0x0418e37)?, vm, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Store_Queue.complete(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let s: Store = this.store_(vm)
     if s.r != 0 {
-        Store.leave_(s.keep(sf, vm).nn(0x30fc6a4)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Store.leave_(s.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Store_Queue.suspendAll(this: Store_Queue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     // As long as there is a store, its worker stops between two states of it, and not in TLC's queue.
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
@@ -2462,38 +2835,39 @@ pub fn Store_Queue.suspendAll(this: Store_Queue, vm: VM, mut th: Th) -> bool nee
         {
             this.suspended_set(true, vm)
             while ((this.store_(vm).r != 0) && !this.paused_(vm)) && !this.finished_(vm) {
+                th.poll(vm)
                 try {
                     Object.wait(Object { r: this.r }, vm, mut th)?
                 } catch { ee3 => {
                     th.sp = sf + 1
                     vm.drop(sf, sf + 1)
-                    let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                    if InterruptedException.is(xx4.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx4.r }
+                    let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                    if InterruptedException.is(xx3.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx3.r }
                     } else { fail ee3 }
                 } }
             }
             if this.store_(vm).r != 0 {
-                let rr5: bool = !this.finished_(vm)
+                let rr4: bool = !this.finished_(vm)
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(rr5, sf, mut th)
+                return leave(rr4, sf, mut th)
             }
         }
-    } catch { ee6 => {
-        if ff2 { fail ee6 }
+    } catch { ee5 => {
+        if ff2 { fail ee5 }
         th.sp = sf + 1
         vm.drop(sf, sf + 1)
-        vm.st(sf, ee6.ref())
+        vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
-        fail ee6
+        fail ee5
     } }
     mm1.exit(vm, mut th)
     return leave(IStateQueue.suspendAll_v(this.tlc_(vm).nn(0xe2b913c)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Store_Queue.resumeAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     try {
@@ -2514,15 +2888,15 @@ pub fn Store_Queue.resumeAll(this: Store_Queue, vm: VM, mut th: Th) needs { Os }
 }
 
 pub fn Store_Queue.resumeAllStuck(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.resumeAllStuck_v(this.tlc_(vm).nn(0x7e52219)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.size(this: Store_Queue, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     let s: Store = this.store_(vm)
-    return leave(if s.r != 0 { Store.open(s.nn(0xb6479e8)?, vm) } else { IStateQueue.size_v(this.tlc_(vm).nn(0x066c964)?, vm, mut th)? }, sf, mut th)
+    return leave(if s.r != 0 { Store.open(s, vm) } else { IStateQueue.size_v(this.tlc_(vm).nn(0x066c964)?, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Store_Queue.isEmpty(this: Store_Queue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -2530,20 +2904,20 @@ pub fn Store_Queue.size(this: Store_Queue, vm: VM, mut th: Th) -> i64 needs { Os
 }
 
 pub fn Store_Queue.beginChkpt(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     Store_Queue.complete(this, vm, mut th)?
     IStateQueue.beginChkpt_v(this.tlc_(vm).nn(0x4657e64)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.commitChkpt(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.commitChkpt_v(this.tlc_(vm).nn(0x8cabaf4)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn Store_Queue.recover(this: Store_Queue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     IStateQueue.recover_v(this.tlc_(vm).nn(0x893aa56)?, vm, mut th)?
     th.sp = sf; return ()
 }

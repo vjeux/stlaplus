@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BuiltInModuleHelper { pub r: u32 }
 pub const BuiltInModuleHelper.null: BuiltInModuleHelper = BuiltInModuleHelper { r: 0 }
 @inline(always) pub fn BuiltInModuleHelper.nn(this: BuiltInModuleHelper, site: u64) -> BuiltInModuleHelper fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BuiltInModuleHelper.keep(this: BuiltInModuleHelper, at: u32, vm: VM) -> BuiltInModuleHelper { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BuiltInModuleHelper.keep(this: BuiltInModuleHelper, sf: u32, k: u64, vm: VM) -> BuiltInModuleHelper { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BuiltInModuleHelper.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BuiltInModuleHelper }
 @inline(always) pub fn BuiltInModuleHelper.cast(o: u32, vm: VM) -> BuiltInModuleHelper fails { Ex } { if o != 0 && !BuiltInModuleHelper.is(o, vm) { fail badCast(o, C_BuiltInModuleHelper, vm) }; BuiltInModuleHelper { r: o } }
 pub const BuiltInModuleHelper.BUNDLE_ID: Str = S_org_lamport_tlatools
@@ -49,14 +49,15 @@ pub fn BuiltInModuleHelper.new(vm: VM, mut th: Th) -> BuiltInModuleHelper needs 
 }
 
 pub fn BuiltInModuleHelper.isBuiltInModule(clazz: Class, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let base1: u32 = th.sp
     try {
         // Compare serialVersionUID because a user is allowed to override a
         // built-in module. Thus, the name alone does not uniquely identify
         // a built-in class.
         let field: Field = Class.getField(clazz.nn(0xf48c7bb)?, S_serialVersionUID, vm, mut th)?
         if field.r != 0 {
-            let value: i64 = Field.getLong(field.keep(sf, vm).nn(0xe718cb1)?, Object.null, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            let value: i64 = Field.getLong(field.keep(sf, 0, vm), Object.null, vm, mut th)?
             if (clazz.r == classOf(C_AnySet).r) && (value == AnySet.serialVersionUID) {
                 return leave(true, sf, mut th)
             } else if (clazz.r == classOf(C_Bags).r) && (value == Bags.serialVersionUID) {
@@ -90,26 +91,28 @@ pub fn BuiltInModuleHelper.isBuiltInModule(clazz: Class, vm: VM, mut th: Th) -> 
             }
             // TODO Add Toolbox.class here too should Toolbox.tla module ever get a module
             // override.
+            th.sp = sf
         }
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if SecurityException.is(xx2.r, vm) {
-            let e: SecurityException = SecurityException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if SecurityException.is(xx1.r, vm) {
+            let e: SecurityException = SecurityException { r: xx1.r }
             return leave(false, sf, mut th)
-        } else if NoSuchFieldException.is(xx2.r, vm) {
-            let e: NoSuchFieldException = NoSuchFieldException { r: xx2.r }
+        } else if NoSuchFieldException.is(xx1.r, vm) {
+            let e: NoSuchFieldException = NoSuchFieldException { r: xx1.r }
             return leave(false, sf, mut th)
-        } else if IllegalArgumentException.is(xx2.r, vm) {
-            let e: IllegalArgumentException = IllegalArgumentException { r: xx2.r }
+        } else if IllegalArgumentException.is(xx1.r, vm) {
+            let e: IllegalArgumentException = IllegalArgumentException { r: xx1.r }
             return leave(false, sf, mut th)
-        } else if IllegalAccessException.is(xx2.r, vm) {
-            let e: IllegalAccessException = IllegalAccessException { r: xx2.r }
+        } else if IllegalAccessException.is(xx1.r, vm) {
+            let e: IllegalAccessException = IllegalAccessException { r: xx1.r }
             return leave(false, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
-    return leave(false, sf, mut th)
+    return false
 }
 
 // Static initializers

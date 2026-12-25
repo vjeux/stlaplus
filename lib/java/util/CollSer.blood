@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CollSer { pub r: u32 }
 pub const CollSer.null: CollSer = CollSer { r: 0 }
 @inline(always) pub fn CollSer.nn(this: CollSer, site: u64) -> CollSer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CollSer.keep(this: CollSer, at: u32, vm: VM) -> CollSer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CollSer.keep(this: CollSer, sf: u32, k: u64, vm: VM) -> CollSer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CollSer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CollSer }
 @inline(always) pub fn CollSer.cast(o: u32, vm: VM) -> CollSer fails { Ex } { if o != 0 && !CollSer.is(o, vm) { fail badCast(o, C_CollSer, vm) }; CollSer { r: o } }
 pub const CollSer.LIST: i32 = 1
@@ -33,56 +33,72 @@ pub fn CollSer.new(a0: i32, a1: Arr, vm: VM, mut th: Th) -> CollSer needs { Os }
 
 @overflow(wrap)
 pub fn CollSer.writeObject(this: CollSer, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     ObjectOutputStream.defaultWriteObject_v(oos.nn(0x2071a58)?, vm, mut th)?
     { let t1: ObjectOutputStream = oos; let t2: i32 = this.array_(vm).len(0x4528959, vm)?; ObjectOutputStream.writeInt_v(t1.nn(0xba1a070)?, t2, vm, mut th)? }
     {
-        let arr_: Arr = this.array_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let arr_: Arr = this.array_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
         while i_ < len_ {
+            th.poll(vm)
             let x: Object = Object { r: arr_.at(i_, 0x945da69, vm)? }
-            ObjectOutputStream.writeObject(oos.nn(0x72d652a)?, x.keep(sf + 1, vm), vm, mut th)?
+            ObjectOutputStream.writeObject(oos.nn(0x72d652a)?, x.keep(sf, 1, vm), vm, mut th)?
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn CollSer.readObject(this: CollSer, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     ObjectInputStream.defaultReadObject_v(ois.nn(0x248a367)?, vm, mut th)?
     this.array_set(Arr.new(ObjectInputStream.readInt_v(ois.nn(0x6c68216)?, vm, mut th)?, C_Object, vm, mut th)?, vm)
     {
         let k: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while k < this.array_(vm).len(0x4528959, vm)? {
-            this.array_(vm).keep(sf, vm).set(k, ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, C_Object, 0x5c7accb, vm)?
+            th.poll(vm)
+            this.array_(vm).keep(sf, 0, vm).set(k, ObjectInputStream.readObject(ois.nn(0x1b979c8)?, vm, mut th)?.r, C_Object, 0x5c7accb, vm)?
             k = k + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn CollSer.readResolve(this: CollSer, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     match this.tag_(vm) & 255 {
         CollSer.LIST => {
-            return leave(Object { r: List_java.of_Objects(this.array_(vm).keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+            let sf = th.enter(1, 1, vm)?
+            return leave(Object { r: List_java.of_Objects(this.array_(vm).keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
         }
         CollSer.LIST_NULLS => {
-            return leave(Object { r: Collections.unmodifiableList(Arrays.asList(this.array_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+            let sf = th.enter(2, 2, vm)?
+            return leave(Object { r: Collections.unmodifiableList(Arrays.asList(this.array_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
         }
         CollSer.SET => {
-            return leave(Object { r: Collections.fixedSet(this.array_(vm).keep(sf, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+            let sf = th.enter(1, 1, vm)?
+            return leave(Object { r: Collections.fixedSet(this.array_(vm).keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
         }
         CollSer.MAP => {
-            return leave(Object { r: Collections.fixed(this.array_(vm).keep(sf, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+            let sf = th.enter(1, 1, vm)?
+            return leave(Object { r: Collections.fixed(this.array_(vm).keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
         }
         _ => {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(Str.format_Str_Objects(S_invalid_flags_0x_x, Arr.from([Object { r: Integer.valueOf_int(this.tag_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            CollSer.readResolve_x1(this, vm, mut th)?
+            return Object.null
         }
     }
     return Object.null
+}
+
+// A part of readResolve that ends with an exception.
+@cold fn CollSer.readResolve_x1(this: CollSer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(Str.format_Str_Objects(S_invalid_flags_0x_x, Arr.from([Object { r: Integer.valueOf_int(this.tag_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }

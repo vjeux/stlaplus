@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Class { pub r: u32 }
 pub const Class.null: Class = Class { r: 0 }
 @inline(always) pub fn Class.nn(this: Class, site: u64) -> Class fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Class.keep(this: Class, at: u32, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Class.keep(this: Class, sf: u32, k: u64, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Class.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Class }
 @inline(always) pub fn Class.cast(o: u32, vm: VM) -> Class fails { Ex } { if o != 0 && !Class.is(o, vm) { fail badCast(o, C_Class, vm) }; Class { r: o } }
 @inline(always) @overflow(wrap) pub fn Class.id_(this: Class, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -87,20 +87,23 @@ pub fn Class.new_int_Str_UserClass_int_ints_ints_int_int(a0: i32, a1: Str, a2: U
 /// All interfaces, inherited ones too.
 @overflow(wrap)
 pub fn Class.allInterfaces(this: Class, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     if !this.array_(vm) {
         {
-            let arr_: IntArr = (if this.user_(vm).r != 0 { this.supers_(vm) } else { Class.interfacesOf(this.id_(vm), vm, mut th)? }).keep(sf + 1, vm)
+            th.more(sf, 1, 3, vm)
+            let arr_: IntArr = (if this.user_(vm).r != 0 { this.supers_(vm) } else { Class.interfacesOf(this.id_(vm), vm, mut th)? }).keep(sf, 1, vm)
             let len_: i32 = arr_.len(0x7cc0350, vm)?
             let i_: i32 = 0
             while i_ < len_ {
+                th.poll(vm)
                 let i: i32 = arr_.at(i_, 0x1725651, vm)?
                 if (Class.flags(i, vm) & 1) != 0 {
-                    let _ = { let t1: List_java = l; let t2: Object = Object { r: Class.of(i, vm).r }.keep(sf + 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+                    let _ = { let t1: List_java = l; let t2: Object = Object { r: Class.of(i, vm).r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf + 1
         }
     }
     return leave(l, sf, mut th)
@@ -108,14 +111,15 @@ pub fn Class.allInterfaces(this: Class, vm: VM, mut th: Th) -> List_java needs {
 
 @overflow(wrap)
 pub fn Class.getInterfaces(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.array_(vm) {
-        return leave(Arr.from([classOf(C_Cloneable).r, classOf(C_Serializable).r], C_Class, vm, mut th)?, sf, mut th)
+        return Arr.from([classOf(C_Cloneable).r, classOf(C_Serializable).r], C_Class, vm, mut th)?
     }
     if this.user_(vm).r != 0 {
-        return leave(Arr.cast(Object { r: this.user_(vm).nn(0xb579c5f)?.ifs_(vm).nn(0x14a11f0)?.keep(sf, vm).clone_(vm, mut th)?.r }.r, C_Class, vm)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Arr.cast(Object { r: this.user_(vm).nn(0xb579c5f)?.ifs_(vm).nn(0x14a11f0)?.keep(sf, 0, vm).clone_(vm, mut th)?.r }.r, C_Class, vm)?, sf, mut th)
     }
-    let l: IntArr = Class.interfacesOf(this.id_(vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let l: IntArr = Class.interfacesOf(this.id_(vm), vm, mut th)?.keep(sf, 0, vm)
     let r: Arr = Arr.new((Class.flags(this.id_(vm), vm) >> 4) & 4095, C_Class, vm, mut th)?
     {
         let i: i32 = 0
@@ -148,46 +152,49 @@ pub fn Class.getInterfaces(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } 
 
 @overflow(wrap)
 pub fn Class.getName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.name_(vm).r == 0 {
-        this.name_set(if this.array_(vm) { cat2(S__3db8, Class.code(Class.getComponentType(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? } else { if Class.isPrimitive(this, vm) { Str { r: Str.split_Str(S_int_long_byte_char_short_boolean_doubl, S__c6ef, vm, mut th)?.at(this.id_(vm) - 16, 0xf45a7af, vm)? } } else { Native.className(this.id_(vm), Native.on(vm, mut th)?, mut th)? } }, vm)
+        let sf = th.enter(2, 2, vm)?
+        this.name_set(if this.array_(vm) { cat2(S__3db8, Class.code(Class.getComponentType(this, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { if Class.isPrimitive(this, vm) { Str { r: Str.split_Str(S_int_long_byte_char_short_boolean_doubl, S__c6ef, vm, mut th)?.at(this.id_(vm) - 16, 0xf45a7af, vm)? } } else { Native.className(this.id_(vm), Native.on(vm, mut th)?, mut th)? } }, vm)
+        th.sp = sf
     }
-    return leave(this.name_(vm), sf, mut th)
+    return this.name_(vm)
 }
 
 @overflow(wrap)
 pub fn Class.code(c: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if c.nn(0x7f66d8d)?.array_(vm) {
-        return leave(Class.getName(c.nn(0xfcbab45)?, vm, mut th)?, sf, mut th)
+        return Class.getName(c.nn(0xfcbab45)?, vm, mut th)?
     }
-    return leave(if Class.isPrimitive(c.nn(0xd7eb153)?, vm) { cat2(S__0000, Str.valueOf_char(Str.charAt(S_IJBCSZDFV, c.nn(0x2c18179)?.id_(vm) - 16, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? } else { cat3(S_L, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf + 1, vm), S__76c9, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if Class.isPrimitive(c.nn(0xd7eb153)?, vm) { cat2(S__0000, Str.valueOf_char(Str.charAt(S_IJBCSZDFV, c.nn(0x2c18179)?.id_(vm) - 16, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? } else { cat3(S_L, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf, 1, vm), S__76c9, vm, mut th)? }, sf, mut th)
 }
 
 pub fn Class.getTypeName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if this.array_(vm) { cat2(Class.getTypeName(Class.getComponentType(this, vm, mut th)?.keep(sf, vm).nn(0xab411b6)?, vm, mut th)?.keep(sf + 1, vm), S__f377, vm, mut th)? } else { Class.getName(this, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if this.array_(vm) { cat2(Class.getTypeName(Class.getComponentType(this, vm, mut th)?.keep(sf, 0, vm).nn(0xab411b6)?, vm, mut th)?.keep(sf, 1, vm), S__f377, vm, mut th)? } else { Class.getName(this, vm, mut th)? }, sf, mut th)
 }
 
 pub fn Class.getCanonicalName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(if this.array_(vm) { cat2(Class.getCanonicalName(Class.getComponentType(this, vm, mut th)?.keep(sf, vm).nn(0xc606ba5)?, vm, mut th)?.keep(sf + 1, vm), S__f377, vm, mut th)? } else { Str.replace_char_char(Class.getName(this, vm, mut th)?.keep(sf + 2, vm).nn(0x79cba0f)?, '$', '.', vm, mut th)? }, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(if this.array_(vm) { cat2(Class.getCanonicalName(Class.getComponentType(this, vm, mut th)?.keep(sf, 0, vm).nn(0xc606ba5)?, vm, mut th)?.keep(sf, 1, vm), S__f377, vm, mut th)? } else { Str.replace_char_char(Class.getName(this, vm, mut th)?.keep(sf, 2, vm).nn(0x79cba0f)?, '$', '.', vm, mut th)? }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Class.getSimpleName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.array_(vm) {
-        return leave(cat2(Class.getSimpleName(Class.getComponentType(this, vm, mut th)?.keep(sf, vm).nn(0xfda1932)?, vm, mut th)?.keep(sf + 1, vm), S__f377, vm, mut th)?, sf, mut th)
+        let sf = th.enter(2, 2, vm)?
+        return leave(cat2(Class.getSimpleName(Class.getComponentType(this, vm, mut th)?.keep(sf, 0, vm).nn(0xfda1932)?, vm, mut th)?.keep(sf, 1, vm), S__f377, vm, mut th)?, sf, mut th)
     }
-    let s: Str = Class.getName(this, vm, mut th)?.keep(sf, vm)
-    s = ({ let t1: Str = s; let t2: i32 = Str.lastIndexOf_int(s.nn(0x40fa115)?, 46, vm, mut th)? + 1; Str.substring_int(t1.nn(0x860c1a6)?, t2, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: Str = Class.getName(this, vm, mut th)?.keep(sf, 0, vm)
+    s = ({ let t1: Str = s; let t2: i32 = Str.lastIndexOf_int(s.nn(0x40fa115)?, 46, vm, mut th)? + 1; Str.substring_int(t1.nn(0x860c1a6)?, t2, vm, mut th)? }).keep(sf, 0, vm)
     let i: i32 = Str.lastIndexOf_int(s.nn(0x40fa115)?, 36, vm, mut th)? + 1
     if ((i > 0) && Str.contains(s.nn(0xc79cd74)?, CharSequence { r: S_Lambda__06b7.r }, vm, mut th)?) {
         return leave(s, sf, mut th)
     }
     if i > 0 {
         while (i < Str.length(s.nn(0xe85ccab)?, vm)?) && Character.isDigit_char(Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?, Character.on(vm, mut th)?, mut th)? {
+            th.poll(vm)
             i = i + 1
         }
     }
@@ -195,18 +202,18 @@ pub fn Class.getSimpleName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } 
 }
 
 pub fn Class.toString(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(cat2(if Class.isInterface(this, vm) { S_interface__fc4e } else { if Class.isPrimitive(this, vm) { S__0000 } else { S_class__c6ff } }, Class.getName(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(cat2(if Class.isInterface(this, vm) { S_interface__fc4e } else { if Class.isPrimitive(this, vm) { S__0000 } else { S_class__c6ff } }, Class.getName(this, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Class.getPackage(this: Class, vm: VM, mut th: Th) -> Package needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Package.new(Class.getPackageName(this, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Package.new(Class.getPackageName(this, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Class.getPackageName(this: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: Str = Class.getName(this, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: Str = Class.getName(this, vm, mut th)?.keep(sf, 0, vm)
     let i: i32 = Str.lastIndexOf_int(s.nn(0x40fa115)?, 46, vm, mut th)?
     return leave(if i < 0 { S__0000 } else { Str.substring_int_int(s.nn(0xd329795)?, 0, i, vm, mut th)? }, sf, mut th)
 }
@@ -233,20 +240,19 @@ pub fn Class.getPackageName(this: Class, vm: VM, mut th: Th) -> Str needs { Os }
 
 @overflow(wrap)
 pub fn Class.getModifiers(this: Class, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if this.array_(vm) { (Class.getModifiers(Class.getComponentType(this, vm, mut th)?.keep(sf, vm).nn(0xb769682)?, vm, mut th)? & 7) | 1040 } else { if this.user_(vm).r != 0 { this.user_(vm).nn(0x2fbcb8d)?.modifiers_(vm) } else { if Class.isPrimitive(this, vm) { 1041 } else { Class.flags(this.id_(vm), vm) >> 16 } } }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if this.array_(vm) { (Class.getModifiers(Class.getComponentType(this, vm, mut th)?.keep(sf, 0, vm).nn(0xb769682)?, vm, mut th)? & 7) | 1040 } else { if this.user_(vm).r != 0 { this.user_(vm).nn(0x2fbcb8d)?.modifiers_(vm) } else { if Class.isPrimitive(this, vm) { 1041 } else { Class.flags(this.id_(vm), vm) >> 16 } } }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Class.getComponentType(this: Class, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !this.array_(vm) {
-        return leave(Class.null, sf, mut th)
+        return Class.null
     }
     if this.id_(vm) > 65535 {
-        return leave(Native.arrayClass(this.id_(vm) - 65536, Native.on(vm, mut th)?, mut th)?, sf, mut th)
+        return Native.arrayClass(this.id_(vm) - 65536, Native.on(vm, mut th)?, mut th)?
     }
-    return leave(if this.id_(vm) <= 9 { Native.arrayClass(this.id_(vm) + 15, Native.on(vm, mut th)?, mut th)? } else { Class.of(this.id_(vm), vm) }, sf, mut th)
+    return if this.id_(vm) <= 9 { Native.arrayClass(this.id_(vm) + 15, Native.on(vm, mut th)?, mut th)? } else { Class.of(this.id_(vm), vm) }
 }
 
 pub fn Class.getSuperclass(this: Class, vm: VM) -> Class {
@@ -273,23 +279,40 @@ pub fn Class.isAssignableFrom(this: Class, o: Class, vm: VM) -> bool fails { Ex 
 // native holds(Ljava.lang.Object;I)Z
 
 @inline(always) pub fn Class.isInstance(this: Class, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return if (!this.array_(vm) && (this.user_(vm).r == 0)) && (o.r != 0) { !Class.isPrimitive(this, vm) && Class.holds(o, this.id_(vm), vm) } else { (o.r != 0) && Class.isAssignableFrom(this, Object.getClass(o.nn(0x5ebfdfa)?, vm, mut th)?, vm)? }
+    return if (!this.array_(vm) && (this.user_(vm).r == 0)) && (o.r != 0) { !Class.isPrimitive(this, vm) && Class.holds(o, this.id_(vm), vm) } else { (o.r != 0) && Class.isAssignableFrom(this, Object.getClass(o, vm, mut th)?, vm)? }
 }
 
 pub fn Class.cast_(this: Class, obj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if (obj.r != 0) && !Class.isInstance(this, obj, vm, mut th)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat4(S_Cannot_cast, Class.getName(Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.keep(sf, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf + 2, vm), S_to__9ad0, Class.getName(this, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Class.cast__x1(this, obj, vm, mut th)?
+        return Object.null
     }
-    return leave(obj, sf, mut th)
+    return obj
+}
+
+// A part of cast_ that ends with an exception.
+@cold fn Class.cast__x1(this: Class, obj: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, obj.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(cat4(S_Cannot_cast, Class.getName(Object.getClass(obj, vm, mut th)?.keep(sf, 2, vm).nn(0x76bb91e)?, vm, mut th)?.keep(sf, 4, vm), S_to__9ad0, Class.getName(this, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
 }
 
 pub fn Class.asSubclass(this: Class, clazz: Class, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Class.isAssignableFrom(clazz.nn(0x2672ed0)?, this, vm)? {
-        return leave(this, sf, mut th)
+        return this
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(Class.toString(this, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+    Class.asSubclass_x1(this, vm, mut th)?
+    return Class.null
+}
+
+// A part of asSubclass that ends with an exception.
+@cold fn Class.asSubclass_x1(this: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassCastException.new_Str(Class.toString(this, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Class.getEnumConstants(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
@@ -297,66 +320,119 @@ pub fn Class.asSubclass(this: Class, clazz: Class, vm: VM, mut th: Th) -> Class 
 }
 
 pub fn Class.desiredAssertionStatus(this: Class, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: Boolean = if Class.getClassLoader(this, vm, mut th)?.r == 0 { Boolean.null } else { { let t1: ClassLoader = Class.getClassLoader(this, vm, mut th)?.keep(sf + 1, vm); let t2: Str = Class.getName(this, vm, mut th)?.keep(sf, vm); ClassLoader.switched(t1.nn(0x1ec56e2)?, t2, vm, mut th)? } }
-    return leave(if b.r != 0 { Boolean.booleanValue(b.nn(0xafc34ea)?, vm) } else { Sys.asserted({ let t3: Str = Class.getName(this, vm, mut th)?.keep(sf, vm); let t4: Charset = StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?); Str.getBytes_Charset(t3.nn(0x1368d8e)?, t4, vm, mut th)? }, vm) }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    let b: Boolean = if Class.getClassLoader(this, vm, mut th)?.r == 0 { Boolean.null } else { { let t1: ClassLoader = Class.getClassLoader(this, vm, mut th)?; let t2: Str = Class.getName(this, vm, mut th)?.keep(sf, 0, vm); ClassLoader.switched(t1.nn(0x1ec56e2)?, t2, vm, mut th)? } }
+    return leave(if b.r != 0 { Boolean.booleanValue(b, vm) } else { Sys.asserted({ let t3: Str = Class.getName(this, vm, mut th)?.keep(sf, 0, vm); let t4: Charset = StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?); Str.getBytes_Charset(t3.nn(0x1368d8e)?, t4, vm, mut th)? }, vm) }, sf, mut th)
 }
 
 pub fn Class.forName_Str(className: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if className.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Class.forName_Str_x1(vm, mut th)?
+        return Class.null
     }
-    return leave(Class.forName_Str_boolean_ClassLoader(className, true, ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?).keep(sf, vm), vm, mut th)?, sf, mut th)
+    return Class.forName_Str_boolean_ClassLoader(className, true, ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?), vm, mut th)?
+}
+
+// A part of forName_Str that ends with an exception.
+@cold fn Class.forName_Str_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 /// Whether HotSpot takes this for the name of a class: no part of it is empty, except for the last one, and it has no `;` and no `[`.
 pub fn Class.legal(s: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((((!Str.isEmpty(s.nn(0xb0c9169)?, vm)? && (Str.charAt(s.nn(0xd49a419)?, 0, vm, mut th)? != '.')) && (Str.indexOf_Str(s.nn(0x0c30821)?, S__befb, vm)? < 0)) && (Str.indexOf_int(s.nn(0x0fa7e56)?, 59, vm, mut th)? < 0)) && (Str.indexOf_int(s.nn(0x0fa7e56)?, 91, vm, mut th)? < 0), sf, mut th)
+    return (((!Str.isEmpty(s.nn(0xb0c9169)?, vm)? && (Str.charAt(s.nn(0xd49a419)?, 0, vm, mut th)? != '.')) && (Str.indexOf_Str(s.nn(0x0c30821)?, S__befb, vm)? < 0)) && (Str.indexOf_int(s.nn(0x0fa7e56)?, 59, vm, mut th)? < 0)) && (Str.indexOf_int(s.nn(0x0fa7e56)?, 91, vm, mut th)? < 0)
 }
 
 @overflow(wrap)
 pub fn Class.forName_Str_boolean_ClassLoader(name: Str, start: bool, loader: ClassLoader, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let loader: ClassLoader = loader.keep(sf, vm)
+    let loader: ClassLoader = loader
     if name.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Class.forName_Str_boolean_ClassLoader_x1(vm, mut th)?
+        return Class.null
     }
-    if Str.length(name.nn(0xe59d2e6)?, vm)? > 65535 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.substring_int_int(cat2(S_Class_name_exceeds_maximum_length_of_6, name, vm, mut th)?.keep(sf + 1, vm), 0, 1023, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    if Str.length(name, vm)? > 65535 {
+        Class.forName_Str_boolean_ClassLoader_x2(name, vm, mut th)?
+        return Class.null
     }
-    if Str.indexOf_int(name.nn(0x8292ecf)?, 47, vm, mut th)? >= 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(name, vm, mut th)? }).r)
+    if Str.indexOf_int(name, 47, vm, mut th)? >= 0 {
+        Class.forName_Str_boolean_ClassLoader_x3(name, vm, mut th)?
+        return Class.null
     }
     if loader.r == 0 {
-        loader = ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?).keep(sf, vm)
+        loader = ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?)
     }
     let k: i32 = 0
-    let n: i32 = Str.length(name.nn(0xe59d2e6)?, vm)?
-    while (k < n) && (Str.charAt(name.nn(0x6a47114)?, k, vm, mut th)? == '[') {
+    let n: i32 = Str.length(name, vm)?
+    while (k < n) && (Str.charAt(name, k, vm, mut th)? == '[') {
         k = k + 1
     }
     let c: Class = Class.null
+    let sf = th.open(1, 2, vm)?
     if k == 0 {
         if !Class.legal(name, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.replace_char_char(name.nn(0xf9c34ee)?, '.', '/', vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+            Class.forName_Str_boolean_ClassLoader_x4(name, vm, mut th)?
+            return leave(Class.null, sf, mut th)
         }
-        c = ClassLoader.loadClass_v(loader.nn(0x713fe0f)?, name, vm, mut th)?.keep(sf + 1, vm)
+        c = ClassLoader.loadClass_v(loader.nn(0x713fe0f)?, name, vm, mut th)?.keep(sf, 0, vm)
     } else {
-        let one: bool = ((k + 1) == n) && (Str.indexOf_int(S_IJBCSZDF, Str.charAt(name.nn(0x6a47114)?, k, vm, mut th)?.to_i32(), vm, mut th)? >= 0)
-        if !one && !(((((k + 2) < n) && (Str.charAt(name.nn(0x6a47114)?, k, vm, mut th)? == 'L')) && (Str.charAt(name.nn(0x6a47114)?, n - 1, vm, mut th)? == ';')) && Class.legal(Str.substring_int_int(name.nn(0xc6b11ea)?, k + 1, n - 1, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.replace_char_char(name.nn(0xf9c34ee)?, '.', '/', vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        let one: bool = ((k + 1) == n) && (Str.indexOf_int(S_IJBCSZDF, Str.charAt(name, k, vm, mut th)?.to_i32(), vm, mut th)? >= 0)
+        th.more(sf, 1, 2, vm)
+        if !one && !(((((k + 2) < n) && (Str.charAt(name, k, vm, mut th)? == 'L')) && (Str.charAt(name, n - 1, vm, mut th)? == ';')) && Class.legal(Str.substring_int_int(name, k + 1, n - 1, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?) {
+            Class.forName_Str_boolean_ClassLoader_x5(name, vm, mut th)?
+            return leave(Class.null, sf, mut th)
         }
-        c = (if one { Class.primitive(Str.indexOf_int(S_IJBCSZDF, Str.charAt(name.nn(0x6a47114)?, k, vm, mut th)?.to_i32(), vm, mut th)?) } else { { let t1: ClassLoader = loader; let t2: Str = Str.substring_int_int(name.nn(0xc6b11ea)?, k + 1, n - 1, vm, mut th)?.keep(sf + 2, vm); ClassLoader.loadClass_v(t1.nn(0x713fe0f)?, t2, vm, mut th)? } }).keep(sf + 1, vm)
+        c = (if one { Class.primitive(Str.indexOf_int(S_IJBCSZDF, Str.charAt(name, k, vm, mut th)?.to_i32(), vm, mut th)?) } else { { let t1: ClassLoader = loader; let t2: Str = Str.substring_int_int(name, k + 1, n - 1, vm, mut th)?.keep(sf, 1, vm); ClassLoader.loadClass_v(t1.nn(0x713fe0f)?, t2, vm, mut th)? } }).keep(sf, 0, vm)
         while (({ let t3: i32 = k; k = t3 - 1; t3 }) > 0) {
-            c = Object.getClass(Array.newInstance_Class_int(c, 0, vm, mut th)?.keep(sf + 2, vm).nn(0x0b52c05)?, vm, mut th)?.keep(sf + 1, vm)
+            th.poll(vm)
+            c = Object.getClass(Array.newInstance_Class_int(c, 0, vm, mut th)?.keep(sf, 1, vm).nn(0x0b52c05)?, vm, mut th)?.keep(sf, 0, vm)
         }
+        th.sp = sf + 1
     }
     if start {
         UserClass.start_(c, UserClass.on(vm, mut th)?, mut th)?
     }
     return leave(c, sf, mut th)
+}
+
+// A part of forName_Str_boolean_ClassLoader that ends with an exception.
+@cold fn Class.forName_Str_boolean_ClassLoader_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of forName_Str_boolean_ClassLoader that ends with an exception.
+@cold fn Class.forName_Str_boolean_ClassLoader_x2(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.substring_int_int(cat2(S_Class_name_exceeds_maximum_length_of_6, name, vm, mut th)?.keep(sf, 1, vm), 0, 1023, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of forName_Str_boolean_ClassLoader that ends with an exception.
+@cold fn Class.forName_Str_boolean_ClassLoader_x3(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(name, vm, mut th)? }).r)
+}
+
+// A part of forName_Str_boolean_ClassLoader that ends with an exception.
+@cold fn Class.forName_Str_boolean_ClassLoader_x4(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.replace_char_char(name, '.', '/', vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of forName_Str_boolean_ClassLoader that ends with an exception.
+@cold fn Class.forName_Str_boolean_ClassLoader_x5(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(Str.replace_char_char(name, '.', '/', vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 /// A class of the program, or null.
@@ -366,50 +442,59 @@ pub fn Class.forName_Str_boolean_ClassLoader(name: Str, start: bool, loader: Cla
 }
 
 pub fn Class.getClassLoader(this: Class, vm: VM, mut th: Th) -> ClassLoader needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if this.user_(vm).r != 0 { this.user_(vm).nn(0x08789c6)?.loader_(vm) } else { if Class.isPrimitive(this, vm) || Str.startsWith_Str(Class.getName(this, vm, mut th)?.nn(0x2d280e7)?, S_java__eabf, vm)? { ClassLoader.null } else { ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?) } }, sf, mut th)
+    return if this.user_(vm).r != 0 { this.user_(vm).nn(0x08789c6)?.loader_(vm) } else { if Class.isPrimitive(this, vm) || Str.startsWith_Str(Class.getName(this, vm, mut th)?.nn(0x2d280e7)?, S_java__eabf, vm)? { ClassLoader.null } else { ClassLoader.getSystemClassLoader(ClassLoader.on(vm, mut th)?) } }
 }
 
 pub fn Class.getProtectionDomain(this: Class, vm: VM, mut th: Th) -> ProtectionDomain needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(ProtectionDomain.new(CodeSource.new(Resources.home(Resources.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(ProtectionDomain.new(CodeSource.new(Resources.home(Resources.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Class.path(this: Class, name: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if Str.startsWith_Str(name.nn(0x68a7bf2)?, S__0c2f, vm)? { Str.substring_int(name.nn(0xd9ca3af)?, 1, vm, mut th)? } else { if Str.isEmpty(Class.getPackageName(this, vm, mut th)?.nn(0x5f5e9d4)?, vm)? { name } else { cat3(Str.replace_char_char(Class.getPackageName(this, vm, mut th)?.keep(sf, vm).nn(0x89a8a40)?, '.', '/', vm, mut th)?.keep(sf + 1, vm), S__0c2f, name, vm, mut th)? } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if Str.startsWith_Str(name.nn(0x68a7bf2)?, S__0c2f, vm)? { Str.substring_int(name.nn(0xd9ca3af)?, 1, vm, mut th)? } else { if Str.isEmpty(Class.getPackageName(this, vm, mut th)?.nn(0x5f5e9d4)?, vm)? { name } else { cat3(Str.replace_char_char(Class.getPackageName(this, vm, mut th)?.keep(sf, 0, vm).nn(0x89a8a40)?, '.', '/', vm, mut th)?.keep(sf, 1, vm), S__0c2f, name, vm, mut th)? } }, sf, mut th)
 }
 
 pub fn Class.getResource(this: Class, name: Str, vm: VM, mut th: Th) -> URL needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if this.user_(vm).r != 0 { { let t1: ClassLoader = this.user_(vm).nn(0x08789c6)?.loader_(vm); let t2: Str = Class.path(this, name, vm, mut th)?.keep(sf, vm); ClassLoader.getResource_v(t1.nn(0xcf2e01c)?, t2, vm, mut th)? } } else { Resources.url_Str(Class.path(this, name, vm, mut th)?.keep(sf + 1, vm), Resources.on(vm, mut th)?, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if this.user_(vm).r != 0 { { let t1: ClassLoader = this.user_(vm).nn(0x08789c6)?.loader_(vm); let t2: Str = Class.path(this, name, vm, mut th)?.keep(sf, 0, vm); ClassLoader.getResource_v(t1.nn(0xcf2e01c)?, t2, vm, mut th)? } } else { Resources.url_Str(Class.path(this, name, vm, mut th)?.keep(sf, 1, vm), Resources.on(vm, mut th)?, mut th)? }, sf, mut th)
 }
 
 pub fn Class.getResourceAsStream(this: Class, name: Str, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(if this.user_(vm).r != 0 { { let t1: ClassLoader = this.user_(vm).nn(0x08789c6)?.loader_(vm); let t2: Str = Class.path(this, name, vm, mut th)?.keep(sf, vm); ClassLoader.getResourceAsStream_v(t1.nn(0xcf5a279)?, t2, vm, mut th)? } } else { Resources.open(Class.path(this, name, vm, mut th)?.keep(sf + 1, vm), Resources.on(vm, mut th)?, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if this.user_(vm).r != 0 { { let t1: ClassLoader = this.user_(vm).nn(0x08789c6)?.loader_(vm); let t2: Str = Class.path(this, name, vm, mut th)?.keep(sf, 0, vm); ClassLoader.getResourceAsStream_v(t1.nn(0xcf5a279)?, t2, vm, mut th)? } } else { Resources.open(Class.path(this, name, vm, mut th)?.keep(sf, 1, vm), Resources.on(vm, mut th)?, mut th)? }, sf, mut th)
 }
 
 pub fn Class.newInstance(this: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let by: Class = Reflection.caller(Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     try {
-        let c: Constructor = Class.getDeclaredConstructor(this, Arr.new(0, C_Class, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        let c: Constructor = Class.getDeclaredConstructor(this, Arr.new(0, C_Class, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
         Thread.currentThread(vm, mut th).nn(0x9ab937d)?.caller_set(by, vm)
-        return leave({ let t1: Constructor = c.keep(sf + 2, vm); let t2: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm); Constructor.newInstance(t1.nn(0xc5a85ed)?, t2, vm, mut th)? }, sf, mut th)
+        return leave({ let t1: Constructor = c.keep(sf, 2, vm); let t2: Arr = Arr.new(0, C_Object, vm, mut th)?.keep(sf, 1, vm); Constructor.newInstance(t1.nn(0xc5a85ed)?, t2, vm, mut th)? }, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 5
-        vm.drop(sf + 1, sf + 5)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if NoSuchMethodException.is(xx2.r, vm) {
-            let e: NoSuchMethodException = NoSuchMethodException { r: xx2.r }.keep(sf + 2, vm)
-            fail thrown(InstantiationException.cast(Throwable.initCause_v(Throwable { r: ({ let _ = Throwable.on(vm, mut th)?; InstantiationException.new_Str(Class.getName(this, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r }.keep(sf + 4, vm), Throwable { r: e.r }, vm, mut th)?.r, vm)?.nn(0x558cd50)?.r)
-        } else if InvocationTargetException.is(xx2.r, vm) {
-            let e: InvocationTargetException = InvocationTargetException { r: xx2.r }
-            fail thrown(({ let t3: Throwable = InvocationTargetException.getCause_v(e.keep(sf + 2, vm).nn(0x2474a5f)?, vm, mut th)?.keep(sf + 3, vm); let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t3)? }).nn(0xf0ddfe8)?.r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        Class.newInstance_x1(this, ee1, vm, mut th)?
+        return leave(Object.null, sf, mut th)
     } }
     return Object.null
+}
+
+// A part of newInstance that ends with an exception.
+@cold fn Class.newInstance_x1(this: Class, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if NoSuchMethodException.is(xx1.r, vm) {
+        let e: NoSuchMethodException = NoSuchMethodException { r: xx1.r }.keep(sf, 3, vm)
+        fail thrown(InstantiationException.cast(Throwable.initCause_v(Throwable { r: ({ let _ = Throwable.on(vm, mut th)?; InstantiationException.new_Str(Class.getName(this, vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r }.keep(sf, 5, vm), Throwable { r: e.r }, vm, mut th)?.r, vm)?.nn(0x558cd50)?.r)
+    } else if InvocationTargetException.is(xx1.r, vm) {
+        let e: InvocationTargetException = InvocationTargetException { r: xx1.r }
+        fail thrown(({ let t1: Throwable = InvocationTargetException.getCause_v(e.keep(sf, 3, vm).nn(0x2474a5f)?, vm, mut th)?.keep(sf, 4, vm); let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t1)? }).nn(0xf0ddfe8)?.r)
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn Class.getDeclaredConstructor(this: Class, parameterTypes: Arr, vm: VM, mut th: Th) -> Constructor needs { Os } fails { Ex } {
@@ -422,21 +507,24 @@ pub fn Class.newInstance(this: Class, vm: VM, mut th: Th) -> Object needs { Os }
 
 @overflow(wrap)
 pub fn Class.getConstructors(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(2, 3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
-        let arr_: Arr = Reflection.constructors(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf + 1, vm)
+        let arr_: Arr = Reflection.constructors(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i_ < len_ {
+            th.poll(vm)
             let k: Constructor = Constructor { r: arr_.at(i_, 0x945da69, vm)? }
             if Modifier.isPublic(Constructor.getModifiers(k.nn(0x2a03ee3)?, vm)) {
-                let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: k.r }.keep(sf + 2, vm), vm, mut th)?
+                let _ = List_java.add_Object_v(l.nn(0x08a22e0)?, Object { r: k.r }.keep(sf, 2, vm), vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 2
     }
-    return leave(Arr.cast(({ let t1: Collection = Collection { r: l.r }; let t2: Arr = Arr.new(0, C_Constructor, vm, mut th)?.keep(sf + 1, vm); Collection.toArray_Objects_v(t1.nn(0x77d0547)?, t2, vm, mut th)? }).r, C_Constructor, vm)?, sf, mut th)
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: l.r }; let t2: Arr = Arr.new(0, C_Constructor, vm, mut th)?.keep(sf, 1, vm); Collection.toArray_Objects_v(t1.nn(0x77d0547)?, t2, vm, mut th)? }).r, C_Constructor, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn Class.getDeclaredMethods(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
@@ -448,13 +536,13 @@ pub fn Class.getConstructors(this: Class, vm: VM, mut th: Th) -> Arr needs { Os 
 }
 
 pub fn Class.getDeclaredMethod(this: Class, name: Str, parameterTypes: Arr, vm: VM, mut th: Th) -> Method needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Reflection.method(this, Reflection.methods(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm), name, parameterTypes, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Reflection.method(this, Reflection.methods(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), name, parameterTypes, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Class.getMethod(this: Class, name: Str, parameterTypes: Arr, vm: VM, mut th: Th) -> Method needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Reflection.method(this, Reflection.publicMethods(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm), name, parameterTypes, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Reflection.method(this, Reflection.publicMethods(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), name, parameterTypes, Reflection.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Class.getDeclaredFields(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
@@ -462,54 +550,75 @@ pub fn Class.getMethod(this: Class, name: Str, parameterTypes: Arr, vm: VM, mut 
 }
 
 pub fn Class.getFields(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.publicFields(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t2: Arr = Arr.new(0, C_Field, vm, mut th)?.keep(sf, vm); Collection.toArray_Objects_v(t1.nn(0xd97b17a)?, t2, vm, mut th)? }).r, C_Field, vm)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.publicFields(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t2: Arr = Arr.new(0, C_Field, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0xd97b17a)?, t2, vm, mut th)? }).r, C_Field, vm)?, sf, mut th)
 }
 
 pub fn Class.field(l: List_java, name: Str, vm: VM, mut th: Th) -> Field needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if name.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Class.field_x1(vm, mut th)?
+        return Field.null
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let f: Field = Field.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-            if (Str.equals(Field.getName(f.nn(0x37180bc)?, vm).keep(sf + 2, vm).nn(0xca515be)?, Object { r: name.r }, vm, mut th)?) {
+            th.poll(vm)
+            let f: Field = Field.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+            if (Str.equals(Field.getName(f.nn(0x37180bc)?, vm).nn(0xca515be)?, Object { r: name.r }, vm, mut th)?) {
                 return leave(f, sf, mut th)
             }
         }
+        th.sp = sf
     }
+    Class.field_x2(name, vm, mut th)?
+    return Field.null
+}
+
+// A part of field that ends with an exception.
+@cold fn Class.field_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of field that ends with an exception.
+@cold fn Class.field_x2(name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, name.r)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchFieldException.new_Str(name, vm, mut th)? }).r)
 }
 
 pub fn Class.getDeclaredField(this: Class, name: Str, vm: VM, mut th: Th) -> Field needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Class.field(Arrays.asList(Reflection.fields(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), name, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Class.field(Arrays.asList(Reflection.fields(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), name, vm, mut th)?, sf, mut th)
 }
 
 pub fn Class.getField(this: Class, name: Str, vm: VM, mut th: Th) -> Field needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Class.field(Reflection.publicFields(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, vm), name, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Class.field(Reflection.publicFields(this, Reflection.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), name, vm, mut th)?, sf, mut th)
 }
 
 pub fn Class.getAnnotation(this: Class, annotationClass: Class, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.annotationsOf(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).nn(0x680da63)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.annotationsOf(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).nn(0x680da63)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let a: Annotation = Annotation.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let a: Annotation = Annotation.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             if (Class.isInstance(annotationClass.nn(0x22ff1db)?, Object { r: a.r }, vm, mut th)?) {
                 return leave(a, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(Annotation.null, sf, mut th)
+    return Annotation.null
 }
 
 pub fn Class.getDeclaredAnnotations(this: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.annotationsOf(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t2: Arr = Arr.new(0, C_Annotation, vm, mut th)?.keep(sf, vm); Collection.toArray_Objects_v(t1.nn(0x61f71f2)?, t2, vm, mut th)? }).r, C_Annotation, vm)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: Reflection.annotationsOf(this, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t2: Arr = Arr.new(0, C_Annotation, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0x61f71f2)?, t2, vm, mut th)? }).r, C_Annotation, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn Class.isAnnotationPresent(this: Class, annotationClass: Class, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {

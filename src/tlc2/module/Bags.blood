@@ -11,7 +11,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Bags { pub r: u32 }
 pub const Bags.null: Bags = Bags { r: 0 }
 @inline(always) pub fn Bags.nn(this: Bags, site: u64) -> Bags fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Bags.keep(this: Bags, at: u32, vm: VM) -> Bags { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Bags.keep(this: Bags, sf: u32, k: u64, vm: VM) -> Bags { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Bags.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Bags || (k >= CLASS_COUNT && vm.isUser(k, C_Bags)) }
 @inline(always) pub fn Bags.cast(o: u32, vm: VM) -> Bags fails { Ex } { if o != 0 && !Bags.is(o, vm) { fail badCast(o, C_Bags, vm) }; Bags { r: o } }
 pub const Bags.serialVersionUID: i64 = 20160822i64
@@ -31,27 +31,35 @@ pub fn Bags.new(vm: VM, mut th: Th) -> Bags needs { Os } fails { Ex } {
 // same as (+) ) is mapped to and thus implemented by the Java method
 // tlc2.module.Bags.BagCup(Value, Value) below.
 pub fn Bags.addCounts(n1: i32, n2: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(Math.addExact_int_int(n1, n2, vm, mut th)?, sf, mut th)
+        return Math.addExact_int_int(n1, n2, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if ArithmeticException.is(xx2.r, vm) {
-            let e: ArithmeticException = ArithmeticException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_OVERFLOW, cat3(Str.valueOf_int(n1, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__9351, Str.valueOf_int(n2, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        Bags.addCounts_x1(n1, n2, ee1, vm, mut th)?
+        return 0
     } }
     return 0
+}
+
+// A part of addCounts that ends with an exception.
+@cold fn Bags.addCounts_x1(n1: i32, n2: i32, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if ArithmeticException.is(xx1.r, vm) {
+        let e: ArithmeticException = ArithmeticException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_OVERFLOW, cat3(Str.valueOf_int(n1, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__9351, Str.valueOf_int(n2, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // Workers may share b, and another worker may sort it while this one reads
 // its domain and values, so read them only of a snapshot.
 pub fn Bags.toFcnRcd(b: Value, vm: VM, mut th: Th) -> FcnRcdValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let fcn: FcnRcdValue = FcnRcdValue.cast(Value.toFcnRcd_v(b.nn(0x8ca140b)?, vm, mut th)?.r, vm)?
-    return leave(if fcn.r == 0 { FcnRcdValue.null } else { FcnRcdValue.snapshot(fcn.keep(sf, vm).nn(0xf0d3058)?, vm, mut th)? }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(if fcn.r == 0 { FcnRcdValue.null } else { FcnRcdValue.snapshot(fcn.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Bags.EmptyBag(vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
@@ -60,36 +68,35 @@ pub fn Bags.toFcnRcd(b: Value, vm: VM, mut th: Th) -> FcnRcdValue needs { Os } f
 
 @overflow(wrap)
 pub fn Bags.IsABag(b: Value, vm: VM, mut th: Th) -> IBoolValue needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?.keep(sf, vm)
+    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?
     if fcn.r == 0 {
         // MAK 02/23/2018 Changed to return ValFalse instead of exception when Value is not a bag.
         // throw new EvalException(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, new String[] { "IsBag",
         //        "a function with a finite domain", Value.ppr(b.toString()) });
-        return leave(IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+        return IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }
     }
-    let vals: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf + 1, vm)
+    let vals: Arr = fcn.values_(vm)
     {
         let i: i32 = 0
         while i < vals.len(0x438dcd5, vm)? {
             if (!IntValue.is(Value { r: vals.at(i, 0x3013caf, vm)? }.r, vm) || (IntValue.cast(Value { r: vals.at(i, 0x3013caf, vm)? }.r, vm)?.nn(0x5b99271)?.val_(vm) <= 0)) {
-                return leave(IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+                return IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }
             }
             i = i + 1
         }
     }
-    return leave(IBoolValue { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    return IBoolValue { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }
 }
 
 @overflow(wrap)
 pub fn Bags.BagCardinality(b: Value, vm: VM, mut th: Th) -> IntValue needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?.keep(sf, vm)
+    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?
     if fcn.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Bags.BagCardinality_x1(b, vm, mut th)?
+        return IntValue.null
     }
     let num: i32 = 0
-    let vals: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf + 1, vm)
+    let vals: Arr = fcn.values_(vm)
     {
         let i: i32 = 0
         while i < vals.len(0x438dcd5, vm)? {
@@ -98,92 +105,147 @@ pub fn Bags.BagCardinality(b: Value, vm: VM, mut th: Th) -> IntValue needs { Os 
                 if cnt > 0 {
                     num = Bags.addCounts(num, cnt, vm, mut th)?
                 } else {
-                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+                    Bags.BagCardinality_x2(b, vm, mut th)?
+                    return IntValue.null
                 }
             } else {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+                Bags.BagCardinality_x3(b, vm, mut th)?
+                return IntValue.null
             }
             i = i + 1
         }
     }
-    return leave(IntValue.gen(num, IntValue.on(vm, mut th)?, mut th)?, sf, mut th)
+    return IntValue.gen(num, IntValue.on(vm, mut th)?, mut th)?
+}
+
+// A part of BagCardinality that ends with an exception.
+@cold fn Bags.BagCardinality_x1(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagCardinality that ends with an exception.
+@cold fn Bags.BagCardinality_x2(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagCardinality that ends with an exception.
+@cold fn Bags.BagCardinality_x3(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagCardinality.r, S_a_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Bags.BagIn(e: Value, b: Value, vm: VM, mut th: Th) -> IBoolValue needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?
-    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf, vm)
-    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.keep(sf + 1, vm).nn(0xa92e3d5)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(2, 3, vm)?
+    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf, 0, vm)
+    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.keep(sf, 1, vm).nn(0xa92e3d5)?, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < domain.len(0x0bc6982, vm)? {
-            if ({ let t1: Object = Object { r: e.r }; let t2: Object = Object { r: Value { r: domain.at(i, 0xeec38fc, vm)? }.r }.keep(sf + 2, vm); Object.equals_v(t1.nn(0x8ef0d37)?, t2, vm, mut th)? }) {
+            th.poll(vm)
+            if ({ let t1: Object = Object { r: e.r }; let t2: Object = Object { r: Value { r: domain.at(i, 0xeec38fc, vm)? }.r }.keep(sf, 2, vm); Object.equals_v(t1.nn(0x8ef0d37)?, t2, vm, mut th)? }) {
                 if (IntValue.is(Value { r: values.at(i, 0xd964968, vm)? }.r, vm)) {
                     return leave(if (IntValue.cast(Value { r: values.at(i, 0xd964968, vm)? }.r, vm)?.nn(0x1d6b61c)?.val_(vm) > 0) { IBoolValue { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } }, sf, mut th)
                 }
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_BagIn.r, S_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+                Bags.BagIn_x1(b, vm, mut th)?
+                return leave(IBoolValue.null, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(IBoolValue { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
 }
 
+// A part of BagIn that ends with an exception.
+@cold fn Bags.BagIn_x1(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_BagIn.r, S_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Bags.CopiesIn(e: Value, b: Value, vm: VM, mut th: Th) -> IntValue needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?
-    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf, vm)
-    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.keep(sf + 1, vm).nn(0xa92e3d5)?, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(2, 3, vm)?
+    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf, 0, vm)
+    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.keep(sf, 1, vm).nn(0xa92e3d5)?, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < domain.len(0x0bc6982, vm)? {
-            if ({ let t1: Object = Object { r: e.r }; let t2: Object = Object { r: Value { r: domain.at(i, 0xeec38fc, vm)? }.r }.keep(sf + 2, vm); Object.equals_v(t1.nn(0x8ef0d37)?, t2, vm, mut th)? }) {
+            th.poll(vm)
+            if ({ let t1: Object = Object { r: e.r }; let t2: Object = Object { r: Value { r: domain.at(i, 0xeec38fc, vm)? }.r }.keep(sf, 2, vm); Object.equals_v(t1.nn(0x8ef0d37)?, t2, vm, mut th)? }) {
                 if (IntValue.is(Value { r: values.at(i, 0xd964968, vm)? }.r, vm)) {
                     return leave(IntValue.cast(Value { r: values.at(i, 0xd964968, vm)? }.r, vm)?, sf, mut th)
                 }
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_CopiesIn.r, S_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+                Bags.CopiesIn_x1(b, vm, mut th)?
+                return leave(IntValue.null, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(IntValue.ValZero_(IntValue.on(vm, mut th)?), sf, mut th)
 }
 
+// A part of CopiesIn that ends with an exception.
+@cold fn Bags.CopiesIn_x1(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_CopiesIn.r, S_bag.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Bags.BagCup(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
-    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, vm)
-    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf + 1, vm)
-    if (!IBoolValue.getVal_v(Bags.IsABag(Value { r: fcn1.r }, vm, mut th)?.keep(sf + 2, vm).nn(0x30ee196)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S__67b7.r, S_bag.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+    let sf = th.enter(10, 10, vm)?
+    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, 0, vm)
+    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf, 1, vm)
+    if (!IBoolValue.getVal_v(Bags.IsABag(Value { r: fcn1.r }, vm, mut th)?.nn(0x30ee196)?, vm, mut th)?) {
+        Bags.BagCup_x1(b1, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    if (!IBoolValue.getVal_v(Bags.IsABag(Value { r: fcn2.r }, vm, mut th)?.keep(sf + 2, vm).nn(0x30ee196)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S__67b7.r, S_bag.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).r], C_Str, vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
+    if (!IBoolValue.getVal_v(Bags.IsABag(Value { r: fcn2.r }, vm, mut th)?.nn(0x30ee196)?, vm, mut th)?) {
+        Bags.BagCup_x2(b2, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1.nn(0x1bad5c4)?, vm, mut th)?.keep(sf + 2, vm)
-    let values1: Arr = fcn1.nn(0x3684ecc)?.values_(vm).keep(sf + 3, vm)
-    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2.nn(0x289539b)?, vm, mut th)?.keep(sf + 4, vm)
-    let values2: Arr = fcn2.nn(0x436cca3)?.values_(vm).keep(sf + 5, vm)
-    let dVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf + 6, vm)
-    let vVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf + 7, vm)
+    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1.nn(0x1bad5c4)?, vm, mut th)?.keep(sf, 2, vm)
+    let values1: Arr = fcn1.nn(0x3684ecc)?.values_(vm).keep(sf, 3, vm)
+    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2.nn(0x289539b)?, vm, mut th)?.keep(sf, 4, vm)
+    let values2: Arr = fcn2.nn(0x436cca3)?.values_(vm).keep(sf, 5, vm)
+    let dVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf, 6, vm)
+    let vVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf, 7, vm)
     {
         let i: i32 = 0
         while i < domain1.len(0x0c205b9, vm)? {
-            { let t1: Vect = dVec; let t2: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf + 8, vm); Vect.addElement(t1.nn(0xcdd873f)?, t2, vm, mut th)? }
-            { let t3: Vect = vVec; let t4: Object = Object { r: Value { r: values1.at(i, 0xf242287, vm)? }.r }.keep(sf + 8, vm); Vect.addElement(t3.nn(0x28b2e76)?, t4, vm, mut th)? }
+            th.poll(vm)
+            { let t1: Vect = dVec; let t2: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf, 8, vm); Vect.addElement(t1.nn(0xcdd873f)?, t2, vm, mut th)? }
+            { let t3: Vect = vVec; let t4: Object = Object { r: Value { r: values1.at(i, 0xf242287, vm)? }.r }.keep(sf, 8, vm); Vect.addElement(t3.nn(0x28b2e76)?, t4, vm, mut th)? }
             i = i + 1
         }
     }
     {
         let i: i32 = 0
         while i < domain2.len(0x1908390, vm)? {
+            th.poll(vm)
             let found: bool = false
             {
                 let j: i32 = 0
                 while j < domain1.len(0x0c205b9, vm)? {
-                    if ({ let t5: Object = Object { r: Value { r: domain2.at(i, 0x95aa346, vm)? }.r }.keep(sf + 9, vm); let t6: Object = Object { r: Value { r: domain1.at(j, 0x88c256f, vm)? }.r }.keep(sf + 8, vm); Object.equals_v(t5.nn(0xcb0ee9f)?, t6, vm, mut th)? }) {
+                    th.poll(vm)
+                    if ({ let t5: Object = Object { r: Value { r: domain2.at(i, 0x95aa346, vm)? }.r }.keep(sf, 9, vm); let t6: Object = Object { r: Value { r: domain1.at(j, 0x88c256f, vm)? }.r }.keep(sf, 8, vm); Object.equals_v(t5.nn(0xcb0ee9f)?, t6, vm, mut th)? }) {
                         let v1: i32 = IntValue.cast(Value { r: values1.at(j, 0xf242287, vm)? }.r, vm)?.nn(0xa25b532)?.val_(vm)
                         let v2: i32 = IntValue.cast(Value { r: values2.at(i, 0xff2a05e, vm)? }.r, vm)?.nn(0xeca8fae)?.val_(vm)
                         { let t7: Vect = vVec; let t8: Object = Object { r: IntValue.gen(Bags.addCounts(v1, v2, vm, mut th)?, IntValue.on(vm, mut th)?, mut th)?.r }; let t9: i32 = j; Vect.setElementAt(t7.nn(0xa96baed)?, t8, t9, vm)? }
@@ -194,14 +256,14 @@ pub fn Bags.BagCup(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { Os
                 }
             }
             if !found {
-                { let t10: Vect = dVec; let t11: Object = Object { r: Value { r: domain2.at(i, 0x95aa346, vm)? }.r }.keep(sf + 8, vm); Vect.addElement(t10.nn(0xcdd873f)?, t11, vm, mut th)? }
-                { let t12: Vect = vVec; let t13: Object = Object { r: Value { r: values2.at(i, 0xff2a05e, vm)? }.r }.keep(sf + 8, vm); Vect.addElement(t12.nn(0x28b2e76)?, t13, vm, mut th)? }
+                { let t10: Vect = dVec; let t11: Object = Object { r: Value { r: domain2.at(i, 0x95aa346, vm)? }.r }.keep(sf, 8, vm); Vect.addElement(t10.nn(0xcdd873f)?, t11, vm, mut th)? }
+                { let t12: Vect = vVec; let t13: Object = Object { r: Value { r: values2.at(i, 0xff2a05e, vm)? }.r }.keep(sf, 8, vm); Vect.addElement(t12.nn(0x28b2e76)?, t13, vm, mut th)? }
             }
             i = i + 1
         }
     }
-    let domain: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf + 8, vm)
-    let values: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf + 9, vm)
+    let domain: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf, 8, vm)
+    let values: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf, 9, vm)
     {
         let i: i32 = 0
         while i < domain.len(0x0bc6982, vm)? {
@@ -213,31 +275,51 @@ pub fn Bags.BagCup(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { Os
     return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, values, false, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of BagCup that ends with an exception.
+@cold fn Bags.BagCup_x1(b1: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b1.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S__67b7.r, S_bag.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagCup that ends with an exception.
+@cold fn Bags.BagCup_x2(b2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b2.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S__67b7.r, S_bag.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Bags.BagDiff(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
-    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, vm)
-    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(10, 10, vm)?
+    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, 0, vm)
+    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf, 1, vm)
     if fcn1.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S__b927.r, S_bag.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Bags.BagDiff_x1(b1, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     if fcn2.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S__b927.r, S_bag.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Bags.BagDiff_x2(b2, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1.nn(0x1bad5c4)?, vm, mut th)?.keep(sf + 2, vm)
-    let values1: Arr = fcn1.nn(0x3684ecc)?.values_(vm).keep(sf + 3, vm)
-    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2.nn(0x289539b)?, vm, mut th)?.keep(sf + 4, vm)
-    let values2: Arr = fcn2.nn(0x436cca3)?.values_(vm).keep(sf + 5, vm)
-    let dVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf + 6, vm)
-    let vVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf + 7, vm)
+    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1, vm, mut th)?.keep(sf, 2, vm)
+    let values1: Arr = fcn1.values_(vm).keep(sf, 3, vm)
+    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2, vm, mut th)?.keep(sf, 4, vm)
+    let values2: Arr = fcn2.values_(vm).keep(sf, 5, vm)
+    let dVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf, 6, vm)
+    let vVec: Vect = Vect.new_int(domain1.len(0x0c205b9, vm)?, vm, mut th)?.keep(sf, 7, vm)
     {
         let i: i32 = 0
         while i < domain1.len(0x0c205b9, vm)? {
+            th.poll(vm)
             let v1: i32 = IntValue.cast(Value { r: values1.at(i, 0xf242287, vm)? }.r, vm)?.nn(0x124782b)?.val_(vm)
             {
                 let j: i32 = 0
                 while j < domain2.len(0x1908390, vm)? {
-                    if ({ let t1: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf + 9, vm); let t2: Object = Object { r: Value { r: domain2.at(j, 0x95aa346, vm)? }.r }.keep(sf + 8, vm); Object.equals_v(t1.nn(0xf0ad71c)?, t2, vm, mut th)? }) {
+                    th.poll(vm)
+                    if ({ let t1: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf, 9, vm); let t2: Object = Object { r: Value { r: domain2.at(j, 0x95aa346, vm)? }.r }.keep(sf, 8, vm); Object.equals_v(t1.nn(0xf0ad71c)?, t2, vm, mut th)? }) {
                         let v2: i32 = IntValue.cast(Value { r: values2.at(j, 0xff2a05e, vm)? }.r, vm)?.nn(0x7cbccb5)?.val_(vm)
                         v1 = v1 - v2
                         break
@@ -246,14 +328,14 @@ pub fn Bags.BagDiff(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { O
                 }
             }
             if v1 > 0 {
-                { let t3: Vect = dVec; let t4: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf + 8, vm); Vect.addElement(t3.nn(0xcdd873f)?, t4, vm, mut th)? }
-                { let t5: Vect = vVec; let t6: Object = Object { r: IntValue.gen(v1, IntValue.on(vm, mut th)?, mut th)?.r }.keep(sf + 8, vm); Vect.addElement(t5.nn(0x28b2e76)?, t6, vm, mut th)? }
+                { let t3: Vect = dVec; let t4: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf, 8, vm); Vect.addElement(t3.nn(0xcdd873f)?, t4, vm, mut th)? }
+                { let t5: Vect = vVec; let t6: Object = Object { r: IntValue.gen(v1, IntValue.on(vm, mut th)?, mut th)?.r }.keep(sf, 8, vm); Vect.addElement(t5.nn(0x28b2e76)?, t6, vm, mut th)? }
             }
             i = i + 1
         }
     }
-    let domain: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf + 8, vm)
-    let values: Arr = Arr.new(Vect.size(vVec.nn(0xeeaae6f)?, vm), C_Value, vm, mut th)?.keep(sf + 9, vm)
+    let domain: Arr = Arr.new(Vect.size(dVec.nn(0x93d0738)?, vm), C_Value, vm, mut th)?.keep(sf, 8, vm)
+    let values: Arr = Arr.new(Vect.size(vVec.nn(0xeeaae6f)?, vm), C_Value, vm, mut th)?.keep(sf, 9, vm)
     {
         let i: i32 = 0
         while i < domain.len(0x0bc6982, vm)? {
@@ -262,23 +344,40 @@ pub fn Bags.BagDiff(b1: Value, b2: Value, vm: VM, mut th: Th) -> Value needs { O
             i = i + 1
         }
     }
-    return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, values, FcnRcdValue.isNormalized(fcn1.nn(0xe900d80)?, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, values, FcnRcdValue.isNormalized(fcn1, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of BagDiff that ends with an exception.
+@cold fn Bags.BagDiff_x1(b1: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b1.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S__b927.r, S_bag.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagDiff that ends with an exception.
+@cold fn Bags.BagDiff_x2(b2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b2.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S__b927.r, S_bag.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Bags.BagUnion(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
-    let s1: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(s.nn(0xf4e47e7)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(9, 9, vm)?
+    let s1: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(s.nn(0xf4e47e7)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if s1.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagUnion.r, S_a_finite_enumerable_set.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Bags.BagUnion_x1(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     // MAK 02/20/2018:
     // Need to normalize s in cases where it is an unnormalized set of identical
     // bags, such as h == [ i \in 1..3 |-> 1 ] and BagUnion({h, h}). In other
     // words, let b be a bag, BagUnion({b,b}) = b and not b (+) b. This
     // unfortunately degrades performance due to sorting s1's elements.
-    let _ = SetEnumValue.normalize(s1.nn(0x3fe0550)?, vm, mut th)?
-    let elems: ValueVec = s1.nn(0xab338ae)?.elems_(vm).keep(sf + 1, vm)
+    let _ = SetEnumValue.normalize(s1, vm, mut th)?
+    let elems: ValueVec = s1.elems_(vm).keep(sf, 1, vm)
     let sz: i32 = ValueVec.size(elems.nn(0xac7b89a)?, vm)
     if sz == 0 {
         return leave(FcnRcdValue.EmptyFcn_(FcnRcdValue.on(vm, mut th)?), sf, mut th)
@@ -286,39 +385,45 @@ pub fn Bags.BagUnion(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails {
     if sz == 1 {
         return leave(ValueVec.elementAt(elems.nn(0x243e978)?, 0, vm)?, sf, mut th)
     }
-    let dVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 2, vm)
-    let vVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 3, vm)
-    let fcn: FcnRcdValue = Bags.toFcnRcd(ValueVec.elementAt(elems.nn(0x243e978)?, 0, vm)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 4, vm)
+    let dVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 2, vm)
+    let vVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 3, vm)
+    let fcn: FcnRcdValue = Bags.toFcnRcd(ValueVec.elementAt(elems.nn(0x243e978)?, 0, vm)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 4, vm)
     if fcn.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_BAG_UNION1, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 5, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+        Bags.BagUnion_x2(s, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.nn(0xa92e3d5)?, vm, mut th)?.keep(sf + 5, vm)
-    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf + 6, vm)
+    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn, vm, mut th)?.keep(sf, 5, vm)
+    let values: Arr = fcn.values_(vm).keep(sf, 6, vm)
     {
         let i: i32 = 0
         while i < domain.len(0x0bc6982, vm)? {
-            { let t1: ValueVec = dVec; let t2: Value = Value { r: domain.at(i, 0xeec38fc, vm)? }.keep(sf + 7, vm); ValueVec.addElement(t1.nn(0xbc91186)?, t2, vm, mut th)? }
-            { let t3: ValueVec = vVec; let t4: Value = Value { r: values.at(i, 0xd964968, vm)? }.keep(sf + 7, vm); ValueVec.addElement(t3.nn(0x176b8bd)?, t4, vm, mut th)? }
+            th.poll(vm)
+            { let t1: ValueVec = dVec; let t2: Value = Value { r: domain.at(i, 0xeec38fc, vm)? }.keep(sf, 7, vm); ValueVec.addElement(t1.nn(0xbc91186)?, t2, vm, mut th)? }
+            { let t3: ValueVec = vVec; let t4: Value = Value { r: values.at(i, 0xd964968, vm)? }.keep(sf, 7, vm); ValueVec.addElement(t3.nn(0x176b8bd)?, t4, vm, mut th)? }
             i = i + 1
         }
     }
     {
         let i: i32 = 1
         while i < sz {
-            fcn = Bags.toFcnRcd(ValueVec.elementAt(elems.nn(0x243e978)?, i, vm)?.keep(sf + 7, vm), vm, mut th)?.keep(sf + 4, vm)
+            th.poll(vm)
+            fcn = Bags.toFcnRcd(ValueVec.elementAt(elems.nn(0x243e978)?, i, vm)?.keep(sf, 7, vm), vm, mut th)?.keep(sf, 4, vm)
             if fcn.r == 0 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_BAG_UNION1, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf + 7, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 8, vm), vm, mut th)? }).r)
+                Bags.BagUnion_x3(s, vm, mut th)?
+                return leave(Value.null, sf, mut th)
             }
-            domain = FcnRcdValue.getDomainAsValues(fcn.nn(0xa92e3d5)?, vm, mut th)?.keep(sf + 5, vm)
-            values = fcn.nn(0x80c1949)?.values_(vm).keep(sf + 6, vm)
+            domain = FcnRcdValue.getDomainAsValues(fcn, vm, mut th)?.keep(sf, 5, vm)
+            values = fcn.values_(vm).keep(sf, 6, vm)
             {
                 let j: i32 = 0
                 while j < domain.len(0x0bc6982, vm)? {
+                    th.poll(vm)
                     let found: bool = false
                     {
                         let k: i32 = 0
                         while k < ValueVec.size(dVec.nn(0x38dc462)?, vm) {
-                            if ({ let t5: Object = Object { r: Value { r: domain.at(j, 0xeec38fc, vm)? }.r }.keep(sf + 8, vm); let t6: Object = Object { r: ValueVec.elementAt(dVec.nn(0xd9a0806)?, k, vm)?.r }.keep(sf + 7, vm); Object.equals_v(t5.nn(0x17c48c8)?, t6, vm, mut th)? }) {
+                            th.poll(vm)
+                            if ({ let t5: Object = Object { r: Value { r: domain.at(j, 0xeec38fc, vm)? }.r }.keep(sf, 8, vm); let t6: Object = Object { r: ValueVec.elementAt(dVec.nn(0xd9a0806)?, k, vm)?.r }.keep(sf, 7, vm); Object.equals_v(t5.nn(0x17c48c8)?, t6, vm, mut th)? }) {
                                 let v1: i32 = IntValue.cast(ValueVec.elementAt(vVec.nn(0x347af3d)?, k, vm)?.r, vm)?.nn(0x59810ae)?.val_(vm)
                                 let v2: i32 = IntValue.cast(Value { r: values.at(j, 0xd964968, vm)? }.r, vm)?.nn(0xad7f323)?.val_(vm)
                                 { let t7: ValueVec = vVec; let t8: Value = Value { r: IntValue.gen(Bags.addCounts(v1, v2, vm, mut th)?, IntValue.on(vm, mut th)?, mut th)?.r }; let t9: i32 = k; ValueVec.setElementAt(t7.nn(0xd4ea3b8)?, t8, t9, vm)? }
@@ -329,8 +434,8 @@ pub fn Bags.BagUnion(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails {
                         }
                     }
                     if !found {
-                        { let t10: ValueVec = dVec; let t11: Value = Value { r: domain.at(j, 0xeec38fc, vm)? }.keep(sf + 7, vm); ValueVec.addElement(t10.nn(0xbc91186)?, t11, vm, mut th)? }
-                        { let t12: ValueVec = vVec; let t13: Value = Value { r: values.at(j, 0xd964968, vm)? }.keep(sf + 7, vm); ValueVec.addElement(t12.nn(0x176b8bd)?, t13, vm, mut th)? }
+                        { let t10: ValueVec = dVec; let t11: Value = Value { r: domain.at(j, 0xeec38fc, vm)? }.keep(sf, 7, vm); ValueVec.addElement(t10.nn(0xbc91186)?, t11, vm, mut th)? }
+                        { let t12: ValueVec = vVec; let t13: Value = Value { r: values.at(j, 0xd964968, vm)? }.keep(sf, 7, vm); ValueVec.addElement(t12.nn(0x176b8bd)?, t13, vm, mut th)? }
                     }
                     j = j + 1
                 }
@@ -338,8 +443,8 @@ pub fn Bags.BagUnion(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails {
             i = i + 1
         }
     }
-    let dom: Arr = Arr.new(ValueVec.size(dVec.nn(0x38dc462)?, vm), C_Value, vm, mut th)?.keep(sf + 7, vm)
-    let vals: Arr = Arr.new(ValueVec.size(vVec.nn(0x93b6b99)?, vm), C_Value, vm, mut th)?.keep(sf + 8, vm)
+    let dom: Arr = Arr.new(ValueVec.size(dVec.nn(0x38dc462)?, vm), C_Value, vm, mut th)?.keep(sf, 7, vm)
+    let vals: Arr = Arr.new(ValueVec.size(vVec.nn(0x93b6b99)?, vm), C_Value, vm, mut th)?.keep(sf, 8, vm)
     {
         let i: i32 = 0
         while i < dom.len(0x066f98e, vm)? {
@@ -351,29 +456,58 @@ pub fn Bags.BagUnion(s: Value, vm: VM, mut th: Th) -> Value needs { Os } fails {
     return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(dom, vals, false, vm, mut th)? }).r }, sf, mut th)
 }
 
+// A part of BagUnion that ends with an exception.
+@cold fn Bags.BagUnion_x1(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagUnion.r, S_a_finite_enumerable_set.r, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagUnion that ends with an exception.
+@cold fn Bags.BagUnion_x2(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_BAG_UNION1, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of BagUnion that ends with an exception.
+@cold fn Bags.BagUnion_x3(s: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.TLC_MODULE_BAG_UNION1, Values.ppr_Str(Value.toString(s.nn(0x36b2e41)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Bags.SqSubseteq(b1: Value, b2: Value, vm: VM, mut th: Th) -> IBoolValue needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, vm)
-    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(6, 8, vm)?
+    let fcn1: FcnRcdValue = Bags.toFcnRcd(b1, vm, mut th)?.keep(sf, 0, vm)
+    let fcn2: FcnRcdValue = Bags.toFcnRcd(b2, vm, mut th)?.keep(sf, 1, vm)
     if fcn1.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_sqsubseteq__58db.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Bags.SqSubseteq_x1(b1, vm, mut th)?
+        return leave(IBoolValue.null, sf, mut th)
     }
     if fcn2.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_sqsubseteq__58db.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Bags.SqSubseteq_x2(b2, vm, mut th)?
+        return leave(IBoolValue.null, sf, mut th)
     }
-    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1.nn(0x1bad5c4)?, vm, mut th)?.keep(sf + 2, vm)
-    let values1: Arr = fcn1.nn(0x3684ecc)?.values_(vm).keep(sf + 3, vm)
-    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2.nn(0x289539b)?, vm, mut th)?.keep(sf + 4, vm)
-    let values2: Arr = fcn2.nn(0x436cca3)?.values_(vm).keep(sf + 5, vm)
+    let domain1: Arr = FcnRcdValue.getDomainAsValues(fcn1, vm, mut th)?.keep(sf, 2, vm)
+    let values1: Arr = fcn1.values_(vm).keep(sf, 3, vm)
+    let domain2: Arr = FcnRcdValue.getDomainAsValues(fcn2, vm, mut th)?.keep(sf, 4, vm)
+    let values2: Arr = fcn2.values_(vm).keep(sf, 5, vm)
     {
         let i: i32 = 0
+        th.more(sf, 6, 8, vm)
         while i < domain1.len(0x0c205b9, vm)? {
+            th.poll(vm)
             let v1: i32 = IntValue.cast(Value { r: values1.at(i, 0xf242287, vm)? }.r, vm)?.nn(0x124782b)?.val_(vm)
             {
                 let j: i32 = 0
                 while j < domain2.len(0x1908390, vm)? {
-                    if ({ let t1: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf + 7, vm); let t2: Object = Object { r: Value { r: domain2.at(j, 0x95aa346, vm)? }.r }.keep(sf + 6, vm); Object.equals_v(t1.nn(0xf0ad71c)?, t2, vm, mut th)? }) {
+                    th.poll(vm)
+                    if ({ let t1: Object = Object { r: Value { r: domain1.at(i, 0x88c256f, vm)? }.r }.keep(sf, 7, vm); let t2: Object = Object { r: Value { r: domain2.at(j, 0x95aa346, vm)? }.r }.keep(sf, 6, vm); Object.equals_v(t1.nn(0xf0ad71c)?, t2, vm, mut th)? }) {
                         let v2: i32 = IntValue.cast(Value { r: values2.at(j, 0xff2a05e, vm)? }.r, vm)?.nn(0x7cbccb5)?.val_(vm)
                         v1 = v1 - v2
                         break
@@ -386,36 +520,57 @@ pub fn Bags.SqSubseteq(b1: Value, b2: Value, vm: VM, mut th: Th) -> IBoolValue n
             }
             i = i + 1
         }
+        th.sp = sf + 6
     }
     return leave(IBoolValue { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
 }
 
+// A part of SqSubseteq that ends with an exception.
+@cold fn Bags.SqSubseteq_x1(b1: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b1.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_sqsubseteq__58db.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b1.nn(0xad6cb64)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of SqSubseteq that ends with an exception.
+@cold fn Bags.SqSubseteq_x2(b2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b2.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_sqsubseteq__58db.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b2.nn(0xba5493b)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn Bags.BagOfAll(f: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
     if !OpValue.is(f.r, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR_AN, Arr.from([S_first.r, S_BagOfAll.r, S_operator.r, Values.ppr_Str(Value.toString(f.nn(0x8eeca57)?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Bags.BagOfAll_x1(f, vm, mut th)?
+        return Value.null
     }
-    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(8, 8, vm)?
+    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?.keep(sf, 0, vm)
     if fcn.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_BagOfAll.r, S_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Bags.BagOfAll_x2(b, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    let ff_: OpValue = OpValue.cast(f.r, vm)?.keep(sf + 1, vm)
-    let dVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 2, vm)
-    let vVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 3, vm)
-    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn.nn(0xa92e3d5)?, vm, mut th)?.keep(sf + 4, vm)
-    let values: Arr = fcn.nn(0x80c1949)?.values_(vm).keep(sf + 5, vm)
-    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf + 6, vm)
+    let ff_: OpValue = OpValue { r: f.r }
+    let dVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 1, vm)
+    let vVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 2, vm)
+    let domain: Arr = FcnRcdValue.getDomainAsValues(fcn, vm, mut th)?.keep(sf, 3, vm)
+    let values: Arr = fcn.values_(vm).keep(sf, 4, vm)
+    let args: Arr = Arr.new(1, C_Value, vm, mut th)?.keep(sf, 5, vm)
     {
         let i: i32 = 0
         while i < domain.len(0x0bc6982, vm)? {
+            th.poll(vm)
             args.set(0, Value { r: domain.at(i, 0xeec38fc, vm)? }.r, C_Value, 0xd46aace, vm)?
-            let val: Value = OpValue.eval_Values_int_v(ff_.nn(0xcc5c234)?, args, EvalControl.Clear, vm, mut th)?.keep(sf + 7, vm)
+            let val: Value = OpValue.eval_Values_int_v(ff_.nn(0xcc5c234)?, args, EvalControl.Clear, vm, mut th)?.keep(sf, 6, vm)
             let found: bool = false
             {
                 let j: i32 = 0
                 while j < ValueVec.size(dVec.nn(0x38dc462)?, vm) {
-                    if ({ let t1: Object = Object { r: val.r }; let t2: Object = Object { r: ValueVec.elementAt(dVec.nn(0xd9a0806)?, j, vm)?.r }.keep(sf + 8, vm); Object.equals_v(t1.nn(0x0e78e6b)?, t2, vm, mut th)? }) {
+                    th.poll(vm)
+                    if ({ let t1: Object = Object { r: val.r }; let t2: Object = Object { r: ValueVec.elementAt(dVec.nn(0xd9a0806)?, j, vm)?.r }.keep(sf, 7, vm); Object.equals_v(t1.nn(0x0e78e6b)?, t2, vm, mut th)? }) {
                         let v1: i32 = IntValue.cast(ValueVec.elementAt(vVec.nn(0x347af3d)?, j, vm)?.r, vm)?.nn(0x59810ae)?.val_(vm)
                         let v2: i32 = IntValue.cast(Value { r: values.at(i, 0xd964968, vm)? }.r, vm)?.nn(0x1d6b61c)?.val_(vm)
                         { let t3: ValueVec = vVec; let t4: Value = Value { r: IntValue.gen(Bags.addCounts(v1, v2, vm, mut th)?, IntValue.on(vm, mut th)?, mut th)?.r }; let t5: i32 = j; ValueVec.setElementAt(t3.nn(0xd4ea3b8)?, t4, t5, vm)? }
@@ -427,13 +582,13 @@ pub fn Bags.BagOfAll(f: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os
             }
             if !found {
                 ValueVec.addElement(dVec.nn(0xbc91186)?, val, vm, mut th)?
-                { let t6: ValueVec = vVec; let t7: Value = Value { r: values.at(i, 0xd964968, vm)? }.keep(sf + 8, vm); ValueVec.addElement(t6.nn(0x176b8bd)?, t7, vm, mut th)? }
+                { let t6: ValueVec = vVec; let t7: Value = Value { r: values.at(i, 0xd964968, vm)? }.keep(sf, 7, vm); ValueVec.addElement(t6.nn(0x176b8bd)?, t7, vm, mut th)? }
             }
             i = i + 1
         }
     }
-    let dom: Arr = Arr.new(ValueVec.size(dVec.nn(0x38dc462)?, vm), C_Value, vm, mut th)?.keep(sf + 7, vm)
-    let vals: Arr = Arr.new(ValueVec.size(vVec.nn(0x93b6b99)?, vm), C_Value, vm, mut th)?.keep(sf + 8, vm)
+    let dom: Arr = Arr.new(ValueVec.size(dVec.nn(0x38dc462)?, vm), C_Value, vm, mut th)?.keep(sf, 6, vm)
+    let vals: Arr = Arr.new(ValueVec.size(vVec.nn(0x93b6b99)?, vm), C_Value, vm, mut th)?.keep(sf, 7, vm)
     {
         let i: i32 = 0
         while i < dom.len(0x066f98e, vm)? {
@@ -443,6 +598,22 @@ pub fn Bags.BagOfAll(f: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os
         }
     }
     return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(dom, vals, false, vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of BagOfAll that ends with an exception.
+@cold fn Bags.BagOfAll_x1(f: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, f.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR_AN, Arr.from([S_first.r, S_BagOfAll.r, S_operator.r, Values.ppr_Str(Value.toString(f.nn(0x8eeca57)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of BagOfAll that ends with an exception.
+@cold fn Bags.BagOfAll_x2(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_second.r, S_BagOfAll.r, S_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 ///     // For now, we do not override SubBag. So, We are using the TLA+ definition.
@@ -456,30 +627,40 @@ pub fn Bags.BagOfAll(f: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os
 ///      throw new EvalException("SubBag is not implemented.");
 ///    }
 pub fn Bags.BagToSet(b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?.keep(sf, vm)
+    let fcn: FcnRcdValue = Bags.toFcnRcd(b, vm, mut th)?
     if fcn.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagToSet.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Bags.BagToSet_x1(b, vm, mut th)?
+        return Value.null
     }
-    return leave(FcnRcdValue.getDomain(fcn.nn(0x2931daa)?, vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(FcnRcdValue.getDomain(fcn.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of BagToSet that ends with an exception.
+@cold fn Bags.BagToSet_x1(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagToSet.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn Bags.SetToBag(b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let s1: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(b.nn(0x197eca1)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(4, 4, vm)?
+    let s1: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(b.nn(0x197eca1)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if s1.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagToSet.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).r], C_Str, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        Bags.SetToBag_x1(b, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     // The following `if' added by LL on 5 Mar 2012 to correct a bug found by Tom Rodeheffer,
     // in which SetToBag creates a function with multiple copies of the elements in its
     // domain, and this causes BagToSet to report an error.
-    if !SetEnumValue.isNormalized(s1.nn(0x1927177)?, vm) {
-        let _ = SetEnumValue.normalize(s1.nn(0x3fe0550)?, vm, mut th)?
+    if !SetEnumValue.isNormalized(s1, vm) {
+        let _ = SetEnumValue.normalize(s1, vm, mut th)?
     }
-    let elems: ValueVec = s1.nn(0xab338ae)?.elems_(vm).keep(sf + 1, vm)
-    let domain: Arr = Arr.new(ValueVec.size(elems.nn(0xac7b89a)?, vm), C_Value, vm, mut th)?.keep(sf + 2, vm)
-    let values: Arr = Arr.new(ValueVec.size(elems.nn(0xac7b89a)?, vm), C_Value, vm, mut th)?.keep(sf + 3, vm)
+    let elems: ValueVec = s1.elems_(vm).keep(sf, 1, vm)
+    let domain: Arr = Arr.new(ValueVec.size(elems.nn(0xac7b89a)?, vm), C_Value, vm, mut th)?.keep(sf, 2, vm)
+    let values: Arr = Arr.new(ValueVec.size(elems.nn(0xac7b89a)?, vm), C_Value, vm, mut th)?.keep(sf, 3, vm)
     {
         let i: i32 = 0
         while i < ValueVec.size(elems.nn(0xac7b89a)?, vm) {
@@ -488,7 +669,15 @@ pub fn Bags.SetToBag(b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails {
             i = i + 1
         }
     }
-    return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, values, SetEnumValue.isNormalized(s1.nn(0x1927177)?, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, values, SetEnumValue.isNormalized(s1, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of SetToBag that ends with an exception.
+@cold fn Bags.SetToBag_x1(b: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, b.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_APPLYING_TO_WRONG_VALUE, Arr.from([S_BagToSet.r, S_a_function_with_a_finite_domain.r, Values.ppr_Str(Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 // Static initializers

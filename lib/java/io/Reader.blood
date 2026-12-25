@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Reader { pub r: u32 }
 pub const Reader.null: Reader = Reader { r: 0 }
 @inline(always) pub fn Reader.nn(this: Reader, site: u64) -> Reader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Reader.keep(this: Reader, at: u32, vm: VM) -> Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Reader.keep(this: Reader, sf: u32, k: u64, vm: VM) -> Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Reader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Reader && k <= 290) || (k >= CLASS_COUNT && vm.isUser(k, C_Reader)) }
 @inline(always) pub fn Reader.cast(o: u32, vm: VM) -> Reader fails { Ex } { if o != 0 && !Reader.is(o, vm) { fail badCast(o, C_Reader, vm) }; Reader { r: o } }
 @inline(always) pub fn Reader.lock_(this: Reader, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -18,17 +18,16 @@ pub const Reader.null: Reader = Reader { r: 0 }
 }
 
 pub fn Reader.init_Object(this: Reader, lock: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if lock.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
     }
     this.lock_set(lock, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Reader.read(this: Reader, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let c: CharArr = CharArr.new(1, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = CharArr.new(1, vm, mut th)?.keep(sf, 0, vm)
     return leave(if Reader.read_chars_int_int_v(this, c, 0, 1, vm, mut th)? < 0 { -1 } else { c.at(0, 0x8f93f94, vm)?.to_i32() }, sf, mut th)
 }
 
@@ -40,13 +39,15 @@ pub fn Reader.read(this: Reader, vm: VM, mut th: Th) -> i32 needs { Os } fails {
 
 @overflow(wrap)
 pub fn Reader.skip(this: Reader, n: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if n < 0i64 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_skip_value_is_negative, vm, mut th)? }).r)
+        Reader.skip_x1(vm, mut th)?
+        return 0
     }
     let left: i64 = n
-    let c: CharArr = CharArr.new(Math.min_long_long(n, 8192i64).to_i32(), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = CharArr.new(Math.min_long_long(n, 8192i64).to_i32(), vm, mut th)?.keep(sf, 0, vm)
     while left > 0i64 {
+        th.poll(vm)
         let k: i32 = Reader.read_chars_int_int_v(this, c, 0, Math.min_long_long(left, c.len(0x59b6957, vm)?.to_i64()).to_i32(), vm, mut th)?
         if k < 0 {
             break
@@ -54,6 +55,13 @@ pub fn Reader.skip(this: Reader, n: i64, vm: VM, mut th: Th) -> i64 needs { Os }
         left = left - k.to_i64()
     }
     return leave(n - left, sf, mut th)
+}
+
+// A part of skip that ends with an exception.
+@cold fn Reader.skip_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_skip_value_is_negative, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Reader.ready(this: Reader) -> bool {
@@ -64,11 +72,11 @@ pub fn Reader.skip(this: Reader, n: i64, vm: VM, mut th: Th) -> i64 needs { Os }
     return false
 }
 
-@inline(always) pub fn Reader.mark(this: Reader, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn Reader.mark(this: Reader, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_mark_not_supported, vm, mut th)? }).r)
 }
 
-@inline(always) pub fn Reader.reset(this: Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn Reader.reset(this: Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_reset_not_supported, vm, mut th)? }).r)
 }
 
@@ -76,13 +84,14 @@ pub fn Reader.skip(this: Reader, n: i64, vm: VM, mut th: Th) -> i64 needs { Os }
 
 @overflow(wrap)
 pub fn Reader.transferTo(this: Reader, out: Writer, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object_Str(Object { r: out.r }, S_out, vm, mut th)?
-    let c: CharArr = CharArr.new(8192, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = CharArr.new(8192, vm, mut th)?.keep(sf, 0, vm)
     let t: i64 = 0i64
     {
         let n: i32 = 0
         while (({ n = Reader.read_chars_int_int_v(this, c, 0, c.len(0x59b6957, vm)?, vm, mut th)?; n }) >= 0) {
+            th.poll(vm)
             Writer.write_chars_int_int_v(out.nn(0xdac64d8)?, c, 0, n, vm, mut th)?
             t = t + n.to_i64()
         }
@@ -91,14 +100,22 @@ pub fn Reader.transferTo(this: Reader, out: Writer, vm: VM, mut th: Th) -> i64 n
 }
 
 pub fn Reader.read_CharBuffer(this: Reader, target: CharBuffer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !CharBuffer.hasArray(target.nn(0xc01ff1d)?, vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ReadOnlyBufferException.new(vm, mut th)? }).r)
+        Reader.read_CharBuffer_x1(vm, mut th)?
+        return 0
     }
-    let c: CharArr = CharArr.new(Buffer_java.remaining(Buffer_java { r: target.r }.nn(0xcd871b7)?, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let c: CharArr = CharArr.new(Buffer_java.remaining(Buffer_java { r: target.r }.nn(0xcd871b7)?, vm), vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = Reader.read_chars_int_int_v(this, c, 0, c.len(0x59b6957, vm)?, vm, mut th)?
     if n > 0 {
         let _ = CharBuffer.put_chars_int_int(target.nn(0x93cc00e)?, c, 0, n, vm, mut th)?
     }
     return leave(n, sf, mut th)
+}
+
+// A part of read_CharBuffer that ends with an exception.
+@cold fn Reader.read_CharBuffer_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ReadOnlyBufferException.new(vm, mut th)? }).r)
 }

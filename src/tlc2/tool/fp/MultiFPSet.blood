@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MultiFPSet { pub r: u32 }
 pub const MultiFPSet.null: MultiFPSet = MultiFPSet { r: 0 }
 @inline(always) pub fn MultiFPSet.nn(this: MultiFPSet, site: u64) -> MultiFPSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet.keep(this: MultiFPSet, at: u32, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet.keep(this: MultiFPSet, sf: u32, k: u64, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MultiFPSet || (k >= CLASS_COUNT && vm.isUser(k, C_MultiFPSet)) }
 @inline(always) pub fn MultiFPSet.cast(o: u32, vm: VM) -> MultiFPSet fails { Ex } { if o != 0 && !MultiFPSet.is(o, vm) { fail badCast(o, C_MultiFPSet, vm) }; MultiFPSet { r: o } }
 pub const MultiFPSet.MEM_DEFAULT: i32 = -1
@@ -28,7 +28,6 @@ pub const MultiFPSet.MIN_FPBITS: i32 = 0
 /// @param bits [1,30]
 @overflow(wrap)
 pub fn MultiFPSet.init(this: MultiFPSet, fpSetConfiguration: FPSetConfiguration, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     FPSet.init(FPSet { r: this.r }, fpSetConfiguration, vm)
     let bits: i32 = FPSetConfiguration.getFpBits_v(fpSetConfiguration.nn(0x4ef266e)?, vm, mut th)?
     let fpMemSize: i64 = FPSetConfiguration.getMemoryInBytes_v(fpSetConfiguration.nn(0xfa211ca)?, vm, mut th)?
@@ -39,11 +38,11 @@ pub fn MultiFPSet.init(this: MultiFPSet, fpSetConfiguration: FPSetConfiguration,
     }
     this.sets_set(MultiFPSet.getNestedFPSets_v(this, fpSetConfiguration, vm, mut th)?, vm)
     this.fpbits_set(64 - bits, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn MultiFPSet.new(a0: FPSetConfiguration, vm: VM, mut th: Th) -> MultiFPSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MultiFPSet { r: alloc(C_MultiFPSet, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MultiFPSet { r: alloc(C_MultiFPSet, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -51,14 +50,17 @@ pub fn MultiFPSet.new(a0: FPSetConfiguration, vm: VM, mut th: Th) -> MultiFPSet 
 
 @overflow(wrap)
 pub fn MultiFPSet.getNestedFPSets(this: MultiFPSet, fpSetConfiguration: FPSetConfiguration, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(FPSetConfiguration.getMultiFPSetCnt_v(fpSetConfiguration.nn(0x2c10015)?, vm, mut th)?, vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let s: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(FPSetConfiguration.getMultiFPSetCnt_v(fpSetConfiguration.nn(0x2c10015)?, vm, mut th)?, vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 3, vm)
         while i < FPSetConfiguration.getMultiFPSetCnt_v(fpSetConfiguration.nn(0x2c10015)?, vm, mut th)? {
-            let _ = { let t1: List_java = s; let t2: Object = Object { r: FPSetFactory.getFPSet_FPSetConfiguration(FPSetConfiguration { r: MultiFPSetConfiguration.new(fpSetConfiguration, vm, mut th)?.r }.keep(sf + 1, vm), FPSetFactory.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm); List_java.add_Object_v(t1.nn(0x62f93c0)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: List_java = s; let t2: Object = Object { r: FPSetFactory.getFPSet_FPSetConfiguration(FPSetConfiguration { r: MultiFPSetConfiguration.new(fpSetConfiguration, vm, mut th)?.r }.keep(sf, 1, vm), FPSetFactory.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0x62f93c0)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(s, sf, mut th)
 }
@@ -66,23 +68,23 @@ pub fn MultiFPSet.getNestedFPSets(this: MultiFPSet, fpSetConfiguration: FPSetCon
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#init(int, java.lang.String, java.lang.String)
 pub fn MultiFPSet.init_(this: MultiFPSet, numThreads: i32, metadir: Str, filename: Str, vm: VM, mut th: Th) -> FPSet needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf + 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L1.new(this, numThreads, metadir, filename, vm, mut th)?.r }.keep(sf, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf, 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L1.new(this, numThreads, metadir, filename, vm, mut th)?.r }.keep(sf, 0, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
     return leave(FPSet { r: this.r }, sf, mut th)
 }
 
 pub fn MultiFPSet.incWorkers(this: MultiFPSet, num: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: Stream = Collection.stream_v(Collection { r: this.sets_(vm).r }.nn(0x3289e04)?, vm, mut th)?.keep(sf + 1, vm); let t2: Consumer = Consumer { r: MultiFPSet_L2.new(num, vm, mut th)?.r }.keep(sf, vm); Stream.forEach(t1.nn(0x0cd2f7d)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    { let t1: Stream = Collection.stream_v(Collection { r: this.sets_(vm).r }.nn(0x3289e04)?, vm, mut th)?.keep(sf, 1, vm); let t2: Consumer = Consumer { r: MultiFPSet_L2.new(num, vm, mut th)?.r }.keep(sf, 0, vm); Stream.forEach(t1.nn(0x0cd2f7d)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#size()
 pub fn MultiFPSet.size(this: MultiFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // Returns the number of fingerprints in this set.
-    return leave(LongStream.sum(({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf + 1, vm); let t2: ToLongFunction = ToLongFunction { r: MultiFPSet_L3.new(vm, mut th)?.r }.keep(sf, vm); Stream.mapToLong(t1.nn(0x6ee2f02)?, t2, vm, mut th)? }).keep(sf + 2, vm).nn(0xefec396)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(LongStream.sum(({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf, 1, vm); let t2: ToLongFunction = ToLongFunction { r: MultiFPSet_L3.new(vm, mut th)?.r }.keep(sf, 0, vm); Stream.mapToLong(t1.nn(0x6ee2f02)?, t2, vm, mut th)? }).keep(sf, 2, vm).nn(0xefec396)?, vm, mut th)?, sf, mut th)
 }
 
 /// @param fp
@@ -101,8 +103,8 @@ pub fn MultiFPSet.size(this: MultiFPSet, vm: VM, mut th: Th) -> i64 needs { Os }
 ///
 /// @see tlc2.tool.fp.FPSet#put(long)
 pub fn MultiFPSet.put(this: MultiFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FPSet.put_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf, vm).nn(0xf0c5fdd)?, fp, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FPSet.put_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf, 0, vm).nn(0xf0c5fdd)?, fp, vm, mut th)?, sf, mut th)
 }
 
 /// Returns <code>true</code> iff the fingerprint <code>fp</code> is in this
@@ -110,113 +112,124 @@ pub fn MultiFPSet.put(this: MultiFPSet, fp: i64, vm: VM, mut th: Th) -> bool nee
 ///
 /// @see tlc2.tool.fp.FPSet#contains(long)
 pub fn MultiFPSet.contains(this: MultiFPSet, fp: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FPSet.contains_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf, vm).nn(0xfdea6d5)?, fp, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(FPSet.contains_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf, 0, vm).nn(0xfdea6d5)?, fp, vm, mut th)?, sf, mut th)
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#close()
 pub fn MultiFPSet.close(this: MultiFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+            th.poll(vm)
             let fpSet: FPSet = FPSet.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
             {
-                FPSet.close_v(fpSet.keep(sf + 1, vm).nn(0x6d75af2)?, vm, mut th)?
+                FPSet.close_v(fpSet.keep(sf, 1, vm).nn(0x6d75af2)?, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#unexportObject(boolean)
 pub fn MultiFPSet.unexportObject(this: MultiFPSet, force: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let fpSet: FPSet = FPSet.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             {
-                FPSet.unexportObject_v(fpSet.keep(sf + 1, vm).nn(0xa3793c6)?, force, vm, mut th)?
+                FPSet.unexportObject_v(fpSet.keep(sf, 1, vm).nn(0xa3793c6)?, force, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#checkFPs()
 pub fn MultiFPSet.checkFPs(this: MultiFPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(OptionalLong.orElse(LongStream.min(({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf + 1, vm); let t2: ToLongFunction = ToLongFunction { r: MultiFPSet_L4.new(vm, mut th)?.r }.keep(sf, vm); Stream.mapToLong(t1.nn(0x6ee2f02)?, t2, vm, mut th)? }).keep(sf + 2, vm).nn(0xb5e69cf)?, vm, mut th)?.nn(0xee06587)?, Long.MAX_VALUE, vm), sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(OptionalLong.orElse(LongStream.min(({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf, 1, vm); let t2: ToLongFunction = ToLongFunction { r: MultiFPSet_L4.new(vm, mut th)?.r }.keep(sf, 0, vm); Stream.mapToLong(t1.nn(0x6ee2f02)?, t2, vm, mut th)? }).keep(sf, 2, vm).nn(0xb5e69cf)?, vm, mut th)?.nn(0xee06587)?, Long.MAX_VALUE, vm), sf, mut th)
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#checkInvariant()
 pub fn MultiFPSet.checkInvariant(this: MultiFPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf + 1, vm); let t2: Predicate = Predicate { r: MultiFPSet_L5.new(vm, mut th)?.r }.keep(sf, vm); Stream.allMatch(t1.nn(0xa2dcffe)?, t2, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave({ let t1: Stream = Collection.parallelStream_v(Collection { r: this.sets_(vm).r }.nn(0xb5efbbb)?, vm, mut th)?.keep(sf, 1, vm); let t2: Predicate = Predicate { r: MultiFPSet_L5.new(vm, mut th)?.r }.keep(sf, 0, vm); Stream.allMatch(t1.nn(0xa2dcffe)?, t2, vm, mut th)? }, sf, mut th)
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#exit(boolean)
 pub fn MultiFPSet.exit_(this: MultiFPSet, cleanup: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     FPSet.exit_(FPSet { r: this.r }, cleanup, vm, mut th)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+            th.poll(vm)
             let fpSet: FPSet = FPSet.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
             {
-                FPSet.exit__v(fpSet.keep(sf + 1, vm).nn(0x01adbd3)?, cleanup, vm, mut th)?
+                FPSet.exit__v(fpSet.keep(sf, 1, vm).nn(0x01adbd3)?, cleanup, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#beginChkpt()
 pub fn MultiFPSet.beginChkpt(this: MultiFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+            th.poll(vm)
             let fpSet: FPSet = FPSet.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
             {
-                FPSet.beginChkpt_v(fpSet.keep(sf + 1, vm).nn(0x39db1fe)?, vm, mut th)?
+                FPSet.beginChkpt_v(fpSet.keep(sf, 1, vm).nn(0x39db1fe)?, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#commitChkpt()
 pub fn MultiFPSet.commitChkpt(this: MultiFPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.sets_(vm).r }.nn(0x72b02a4)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+            th.poll(vm)
             let fpSet: FPSet = FPSet.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
             {
-                FPSet.commitChkpt_v(fpSet.keep(sf + 1, vm).nn(0x4c6bc58)?, vm, mut th)?
+                FPSet.commitChkpt_v(fpSet.keep(sf, 1, vm).nn(0x4c6bc58)?, vm, mut th)?
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#recover()
 pub fn MultiFPSet.recover_TLCTrace(this: MultiFPSet, trace: TLCTrace, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let elements: TLCTrace_Enumerator = TLCTrace.elements_v(trace.nn(0xf6a112f)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let elements: TLCTrace_Enumerator = TLCTrace.elements_v(trace.nn(0xf6a112f)?, vm, mut th)?.keep(sf, 0, vm)
     while TLCTrace_Enumerator.nextPos_v(elements.nn(0xf47af99)?, vm, mut th)? != (-1i64) {
+        th.poll(vm)
         let fp: i64 = TLCTrace_Enumerator.nextFP_v(elements.nn(0xd682680)?, vm, mut th)?
-        FPSet.recoverFP_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf + 1, vm).nn(0x10ff55c)?, fp, vm, mut th)?
+        FPSet.recoverFP_v(MultiFPSet.getFPSet_v(this, fp, vm, mut th)?.keep(sf, 1, vm).nn(0x10ff55c)?, fp, vm, mut th)?
     }
     TLCTrace_Enumerator.close_v(elements.nn(0x05f3f84)?, vm, mut th)?
     th.sp = sf; return ()
@@ -232,110 +245,156 @@ pub fn MultiFPSet.recover_TLCTrace(this: MultiFPSet, trace: TLCTrace, vm: VM, mu
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#beginChkpt(java.lang.String)
 pub fn MultiFPSet.beginChkpt_Str(this: MultiFPSet, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf + 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L6.new(this, filename, vm, mut th)?.r }.keep(sf, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf, 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L6.new(this, filename, vm, mut th)?.r }.keep(sf, 0, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#commitChkpt(java.lang.String)
 pub fn MultiFPSet.commitChkpt_Str(this: MultiFPSet, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf + 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L7.new(this, filename, vm, mut th)?.r }.keep(sf, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf, 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L7.new(this, filename, vm, mut th)?.r }.keep(sf, 0, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.tool.fp.FPSet#recover(java.lang.String)
 pub fn MultiFPSet.recover_Str(this: MultiFPSet, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf + 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L8.new(this, filename, vm, mut th)?.r }.keep(sf, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
+    let sf = th.enter(2, 2, vm)?
+    { let t1: IntStream = IntStream.parallel(IntStream.range(0, Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, vm, mut th)?.nn(0x8becdbb)?).keep(sf, 1, vm); let t2: IntConsumer = IntConsumer { r: MultiFPSet_L8.new(this, filename, vm, mut th)?.r }.keep(sf, 0, vm); IntStream.forEach(t1.nn(0x6730c0c)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 pub fn MultiFPSet.getFPSets(this: MultiFPSet, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Arr.cast(({ let t1: Collection = Collection { r: this.sets_(vm).r }; let t2: Arr = Arr.new(Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, C_FPSet, vm, mut th)?.keep(sf, vm); Collection.toArray_Objects_v(t1.nn(0x7bfa4a7)?, t2, vm, mut th)? }).r, C_FPSet, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Arr.cast(({ let t1: Collection = Collection { r: this.sets_(vm).r }; let t2: Arr = Arr.new(Collection.size_v(Collection { r: this.sets_(vm).r }.nn(0xec1af1b)?, vm, mut th)?, C_FPSet, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0x7bfa4a7)?, t2, vm, mut th)? }).r, C_FPSet, vm)?, sf, mut th)
 }
 
 pub fn MultiFPSet.lambda_recover_6(this: MultiFPSet, filename: Str, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let base1: u32 = th.sp
     try {
-        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm); FPSet.recover_Str_v(t1.nn(0x197a0af)?, t2, vm, mut th)? }
+        let sf = th.enter(3, 3, vm)?
+        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm); FPSet.recover_Str_v(t1.nn(0x197a0af)?, t2, vm, mut th)? }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_recover_6_x1(ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lambda_recover_6 that ends with an exception.
+@cold fn MultiFPSet.lambda_recover_6_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn MultiFPSet.lambda_commitChkpt_5(this: MultiFPSet, filename: Str, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let base1: u32 = th.sp
     try {
-        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm); FPSet.commitChkpt_Str_v(t1.nn(0x52b011f)?, t2, vm, mut th)? }
+        let sf = th.enter(3, 3, vm)?
+        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm); FPSet.commitChkpt_Str_v(t1.nn(0x52b011f)?, t2, vm, mut th)? }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_commitChkpt_5_x1(ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lambda_commitChkpt_5 that ends with an exception.
+@cold fn MultiFPSet.lambda_commitChkpt_5_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn MultiFPSet.lambda_beginChkpt_4(this: MultiFPSet, filename: Str, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let base1: u32 = th.sp
     try {
-        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm); FPSet.beginChkpt_Str_v(t1.nn(0xa090f55)?, t2, vm, mut th)? }
+        let sf = th.enter(3, 3, vm)?
+        { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm); let t2: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm); FPSet.beginChkpt_Str_v(t1.nn(0xa090f55)?, t2, vm, mut th)? }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_beginChkpt_4_x1(ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lambda_beginChkpt_4 that ends with an exception.
+@cold fn MultiFPSet.lambda_beginChkpt_4_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 pub fn MultiFPSet.lambda_checkInvariant_3(s: FPSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(FPSet.checkInvariant_v(s.nn(0xb22d7f3)?, vm, mut th)?, sf, mut th)
+        return FPSet.checkInvariant_v(s.nn(0xb22d7f3)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_checkInvariant_3_x1(ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of lambda_checkInvariant_3 that ends with an exception.
+@cold fn MultiFPSet.lambda_checkInvariant_3_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 pub fn MultiFPSet.lambda_checkFPs_2(s: FPSet, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(FPSet.checkFPs_v(s.nn(0xec9c11a)?, vm, mut th)?, sf, mut th)
+        return FPSet.checkFPs_v(s.nn(0xec9c11a)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_checkFPs_2_x1(ee1, vm, mut th)?
+        return 0
     } }
     return 0
+}
+
+// A part of lambda_checkFPs_2 that ends with an exception.
+@cold fn MultiFPSet.lambda_checkFPs_2_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn MultiFPSet.lambda_incWorkers_1(num: i32, s: FPSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -344,26 +403,36 @@ pub fn MultiFPSet.lambda_checkFPs_2(s: FPSet, vm: VM, mut th: Th) -> i64 needs {
 }
 
 pub fn MultiFPSet.lambda_init_0(this: MultiFPSet, numThreads: i32, metadir: Str, filename: Str, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let base1: u32 = th.sp
     try {
-        let _ = { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm); let t2: i32 = numThreads; let t3: Str = metadir; let t4: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm); FPSet.init__v(t1.nn(0x47ba49e)?, t2, t3, t4, vm, mut th)? }
+        let sf = th.enter(3, 3, vm)?
+        let _ = { let t1: FPSet = FPSet.cast(List_java.get_v(this.sets_(vm).nn(0xabe6597)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm); let t2: i32 = numThreads; let t3: Str = metadir; let t4: Str = cat3(filename, S__b696, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm); FPSet.init__v(t1.nn(0x47ba49e)?, t2, t3, t4, vm, mut th)? }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        MultiFPSet.lambda_init_0_x1(ee1, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of lambda_init_0 that ends with an exception.
+@cold fn MultiFPSet.lambda_init_0_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // java.util.function.IntConsumer for tlc2.tool.fp.MultiFPSet.lambda$init$0(ILjava.lang.String;Ljava.lang.String;I)V
 @derive(Copy, Eq) pub struct MultiFPSet_L1 { pub r: u32 }
 pub const MultiFPSet_L1.null: MultiFPSet_L1 = MultiFPSet_L1 { r: 0 }
 @inline(always) pub fn MultiFPSet_L1.nn(this: MultiFPSet_L1, site: u64) -> MultiFPSet_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L1.keep(this: MultiFPSet_L1, at: u32, vm: VM) -> MultiFPSet_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L1.keep(this: MultiFPSet_L1, sf: u32, k: u64, vm: VM) -> MultiFPSet_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L1 }
 @inline(always) pub fn MultiFPSet_L1.cast(o: u32, vm: VM) -> MultiFPSet_L1 fails { Ex } { if o != 0 && !MultiFPSet_L1.is(o, vm) { fail badCast(o, C_MultiFPSet_L1, vm) }; MultiFPSet_L1 { r: o } }
 @inline(always) pub fn MultiFPSet_L1.c0_(this: MultiFPSet_L1, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; MultiFPSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -380,16 +449,15 @@ pub fn MultiFPSet_L1.new(c0: MultiFPSet, c1: i32, c2: Str, c3: Str, vm: VM, mut 
     return this
 }
 pub fn MultiFPSet_L1.accept(this: MultiFPSet_L1, a0: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     MultiFPSet.lambda_init_0(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), this.c3_(vm), a0, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.Consumer for tlc2.tool.fp.MultiFPSet.lambda$incWorkers$1(ILtlc2.tool.fp.FPSet;)V
 @derive(Copy, Eq) pub struct MultiFPSet_L2 { pub r: u32 }
 pub const MultiFPSet_L2.null: MultiFPSet_L2 = MultiFPSet_L2 { r: 0 }
 @inline(always) pub fn MultiFPSet_L2.nn(this: MultiFPSet_L2, site: u64) -> MultiFPSet_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L2.keep(this: MultiFPSet_L2, at: u32, vm: VM) -> MultiFPSet_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L2.keep(this: MultiFPSet_L2, sf: u32, k: u64, vm: VM) -> MultiFPSet_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L2 }
 @inline(always) pub fn MultiFPSet_L2.cast(o: u32, vm: VM) -> MultiFPSet_L2 fails { Ex } { if o != 0 && !MultiFPSet_L2.is(o, vm) { fail badCast(o, C_MultiFPSet_L2, vm) }; MultiFPSet_L2 { r: o } }
 @inline(always) @overflow(wrap) pub fn MultiFPSet_L2.c0_(this: MultiFPSet_L2, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -400,16 +468,15 @@ pub fn MultiFPSet_L2.new(c0: i32, vm: VM, mut th: Th) -> MultiFPSet_L2 needs { O
     return this
 }
 pub fn MultiFPSet_L2.accept(this: MultiFPSet_L2, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     MultiFPSet.lambda_incWorkers_1(this.c0_(vm), FPSet.cast(a0.r, vm)?, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.ToLongFunction for tlc2.tool.fp.FPSet.size()J
 @derive(Copy, Eq) pub struct MultiFPSet_L3 { pub r: u32 }
 pub const MultiFPSet_L3.null: MultiFPSet_L3 = MultiFPSet_L3 { r: 0 }
 @inline(always) pub fn MultiFPSet_L3.nn(this: MultiFPSet_L3, site: u64) -> MultiFPSet_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L3.keep(this: MultiFPSet_L3, at: u32, vm: VM) -> MultiFPSet_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L3.keep(this: MultiFPSet_L3, sf: u32, k: u64, vm: VM) -> MultiFPSet_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L3 }
 @inline(always) pub fn MultiFPSet_L3.cast(o: u32, vm: VM) -> MultiFPSet_L3 fails { Ex } { if o != 0 && !MultiFPSet_L3.is(o, vm) { fail badCast(o, C_MultiFPSet_L3, vm) }; MultiFPSet_L3 { r: o } }
 pub fn MultiFPSet_L3.new(vm: VM, mut th: Th) -> MultiFPSet_L3 needs { Os } fails { Ex } {
@@ -418,15 +485,14 @@ pub fn MultiFPSet_L3.new(vm: VM, mut th: Th) -> MultiFPSet_L3 needs { Os } fails
     return this
 }
 pub fn MultiFPSet_L3.applyAsLong(this: MultiFPSet_L3, a0: Object, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FPSet.size_v(FPSet.cast(a0.r, vm)?.nn(0)?, vm, mut th)?, sf, mut th)
+    return FPSet.size_v(FPSet.cast(a0.r, vm)?.nn(0)?, vm, mut th)?
 }
 
 // java.util.function.ToLongFunction for tlc2.tool.fp.MultiFPSet.lambda$checkFPs$2(Ltlc2.tool.fp.FPSet;)J
 @derive(Copy, Eq) pub struct MultiFPSet_L4 { pub r: u32 }
 pub const MultiFPSet_L4.null: MultiFPSet_L4 = MultiFPSet_L4 { r: 0 }
 @inline(always) pub fn MultiFPSet_L4.nn(this: MultiFPSet_L4, site: u64) -> MultiFPSet_L4 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L4.keep(this: MultiFPSet_L4, at: u32, vm: VM) -> MultiFPSet_L4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L4.keep(this: MultiFPSet_L4, sf: u32, k: u64, vm: VM) -> MultiFPSet_L4 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L4.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L4 }
 @inline(always) pub fn MultiFPSet_L4.cast(o: u32, vm: VM) -> MultiFPSet_L4 fails { Ex } { if o != 0 && !MultiFPSet_L4.is(o, vm) { fail badCast(o, C_MultiFPSet_L4, vm) }; MultiFPSet_L4 { r: o } }
 pub fn MultiFPSet_L4.new(vm: VM, mut th: Th) -> MultiFPSet_L4 needs { Os } fails { Ex } {
@@ -435,15 +501,14 @@ pub fn MultiFPSet_L4.new(vm: VM, mut th: Th) -> MultiFPSet_L4 needs { Os } fails
     return this
 }
 pub fn MultiFPSet_L4.applyAsLong(this: MultiFPSet_L4, a0: Object, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(MultiFPSet.lambda_checkFPs_2(FPSet.cast(a0.r, vm)?, vm, mut th)?, sf, mut th)
+    return MultiFPSet.lambda_checkFPs_2(FPSet.cast(a0.r, vm)?, vm, mut th)?
 }
 
 // java.util.function.Predicate for tlc2.tool.fp.MultiFPSet.lambda$checkInvariant$3(Ltlc2.tool.fp.FPSet;)Z
 @derive(Copy, Eq) pub struct MultiFPSet_L5 { pub r: u32 }
 pub const MultiFPSet_L5.null: MultiFPSet_L5 = MultiFPSet_L5 { r: 0 }
 @inline(always) pub fn MultiFPSet_L5.nn(this: MultiFPSet_L5, site: u64) -> MultiFPSet_L5 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L5.keep(this: MultiFPSet_L5, at: u32, vm: VM) -> MultiFPSet_L5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L5.keep(this: MultiFPSet_L5, sf: u32, k: u64, vm: VM) -> MultiFPSet_L5 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L5.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L5 }
 @inline(always) pub fn MultiFPSet_L5.cast(o: u32, vm: VM) -> MultiFPSet_L5 fails { Ex } { if o != 0 && !MultiFPSet_L5.is(o, vm) { fail badCast(o, C_MultiFPSet_L5, vm) }; MultiFPSet_L5 { r: o } }
 pub fn MultiFPSet_L5.new(vm: VM, mut th: Th) -> MultiFPSet_L5 needs { Os } fails { Ex } {
@@ -452,15 +517,14 @@ pub fn MultiFPSet_L5.new(vm: VM, mut th: Th) -> MultiFPSet_L5 needs { Os } fails
     return this
 }
 pub fn MultiFPSet_L5.test_(this: MultiFPSet_L5, a0: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(MultiFPSet.lambda_checkInvariant_3(FPSet.cast(a0.r, vm)?, vm, mut th)?, sf, mut th)
+    return MultiFPSet.lambda_checkInvariant_3(FPSet.cast(a0.r, vm)?, vm, mut th)?
 }
 
 // java.util.function.IntConsumer for tlc2.tool.fp.MultiFPSet.lambda$beginChkpt$4(Ljava.lang.String;I)V
 @derive(Copy, Eq) pub struct MultiFPSet_L6 { pub r: u32 }
 pub const MultiFPSet_L6.null: MultiFPSet_L6 = MultiFPSet_L6 { r: 0 }
 @inline(always) pub fn MultiFPSet_L6.nn(this: MultiFPSet_L6, site: u64) -> MultiFPSet_L6 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L6.keep(this: MultiFPSet_L6, at: u32, vm: VM) -> MultiFPSet_L6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L6.keep(this: MultiFPSet_L6, sf: u32, k: u64, vm: VM) -> MultiFPSet_L6 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L6.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L6 }
 @inline(always) pub fn MultiFPSet_L6.cast(o: u32, vm: VM) -> MultiFPSet_L6 fails { Ex } { if o != 0 && !MultiFPSet_L6.is(o, vm) { fail badCast(o, C_MultiFPSet_L6, vm) }; MultiFPSet_L6 { r: o } }
 @inline(always) pub fn MultiFPSet_L6.c0_(this: MultiFPSet_L6, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; MultiFPSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -473,16 +537,15 @@ pub fn MultiFPSet_L6.new(c0: MultiFPSet, c1: Str, vm: VM, mut th: Th) -> MultiFP
     return this
 }
 pub fn MultiFPSet_L6.accept(this: MultiFPSet_L6, a0: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     MultiFPSet.lambda_beginChkpt_4(this.c0_(vm).nn(0)?, this.c1_(vm), a0, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.IntConsumer for tlc2.tool.fp.MultiFPSet.lambda$commitChkpt$5(Ljava.lang.String;I)V
 @derive(Copy, Eq) pub struct MultiFPSet_L7 { pub r: u32 }
 pub const MultiFPSet_L7.null: MultiFPSet_L7 = MultiFPSet_L7 { r: 0 }
 @inline(always) pub fn MultiFPSet_L7.nn(this: MultiFPSet_L7, site: u64) -> MultiFPSet_L7 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L7.keep(this: MultiFPSet_L7, at: u32, vm: VM) -> MultiFPSet_L7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L7.keep(this: MultiFPSet_L7, sf: u32, k: u64, vm: VM) -> MultiFPSet_L7 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L7.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L7 }
 @inline(always) pub fn MultiFPSet_L7.cast(o: u32, vm: VM) -> MultiFPSet_L7 fails { Ex } { if o != 0 && !MultiFPSet_L7.is(o, vm) { fail badCast(o, C_MultiFPSet_L7, vm) }; MultiFPSet_L7 { r: o } }
 @inline(always) pub fn MultiFPSet_L7.c0_(this: MultiFPSet_L7, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; MultiFPSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -495,16 +558,15 @@ pub fn MultiFPSet_L7.new(c0: MultiFPSet, c1: Str, vm: VM, mut th: Th) -> MultiFP
     return this
 }
 pub fn MultiFPSet_L7.accept(this: MultiFPSet_L7, a0: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     MultiFPSet.lambda_commitChkpt_5(this.c0_(vm).nn(0)?, this.c1_(vm), a0, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.util.function.IntConsumer for tlc2.tool.fp.MultiFPSet.lambda$recover$6(Ljava.lang.String;I)V
 @derive(Copy, Eq) pub struct MultiFPSet_L8 { pub r: u32 }
 pub const MultiFPSet_L8.null: MultiFPSet_L8 = MultiFPSet_L8 { r: 0 }
 @inline(always) pub fn MultiFPSet_L8.nn(this: MultiFPSet_L8, site: u64) -> MultiFPSet_L8 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MultiFPSet_L8.keep(this: MultiFPSet_L8, at: u32, vm: VM) -> MultiFPSet_L8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MultiFPSet_L8.keep(this: MultiFPSet_L8, sf: u32, k: u64, vm: VM) -> MultiFPSet_L8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MultiFPSet_L8.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MultiFPSet_L8 }
 @inline(always) pub fn MultiFPSet_L8.cast(o: u32, vm: VM) -> MultiFPSet_L8 fails { Ex } { if o != 0 && !MultiFPSet_L8.is(o, vm) { fail badCast(o, C_MultiFPSet_L8, vm) }; MultiFPSet_L8 { r: o } }
 @inline(always) pub fn MultiFPSet_L8.c0_(this: MultiFPSet_L8, vm: VM) -> MultiFPSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; MultiFPSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -517,7 +579,6 @@ pub fn MultiFPSet_L8.new(c0: MultiFPSet, c1: Str, vm: VM, mut th: Th) -> MultiFP
     return this
 }
 pub fn MultiFPSet_L8.accept(this: MultiFPSet_L8, a0: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     MultiFPSet.lambda_recover_6(this.c0_(vm).nn(0)?, this.c1_(vm), a0, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }

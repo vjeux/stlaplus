@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Signal { pub r: u32 }
 pub const Signal.null: Signal = Signal { r: 0 }
 @inline(always) pub fn Signal.nn(this: Signal, site: u64) -> Signal fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal.keep(this: Signal, at: u32, vm: VM) -> Signal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal.keep(this: Signal, sf: u32, k: u64, vm: VM) -> Signal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal }
 @inline(always) pub fn Signal.cast(o: u32, vm: VM) -> Signal fails { Ex } { if o != 0 && !Signal.is(o, vm) { fail badCast(o, C_Signal, vm) }; Signal { r: o } }
 @inline(always) pub fn Signal.NAMES_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[408].load(std.sync.Ordering.Relaxed) } }
@@ -33,7 +33,6 @@ pub const Signal.ASK: i32 = -1
 // Those that Java's machine keeps for itself, but lets a program take.
 @overflow(wrap)
 pub fn Signal.init(this: Signal, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if name.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_name, vm, mut th)? }).r)
     }
@@ -41,22 +40,26 @@ pub fn Signal.init(this: Signal, name: Str, vm: VM, mut th: Th) needs { Os } fai
     let n: i32 = if (Str.equals(name.nn(0x85a345a)?, Object { r: S_CLD.r }, vm, mut th)?) { 17 } else { if (Str.equals(name.nn(0x85a345a)?, Object { r: S_POLL.r }, vm, mut th)?) { 29i32 } else { 0 } }
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < Signal.NAMES_(vm).len(0x4ca5a6c, vm)? {
-            if (Str.equals(Str { r: Signal.NAMES_(vm).at(i, 0x3dd78c3, vm)? }.keep(sf, vm).nn(0xfdd49a3)?, Object { r: name.r }, vm, mut th)?) {
+            th.poll(vm)
+            if (Str.equals(Str { r: Signal.NAMES_(vm).at(i, 0x3dd78c3, vm)? }.keep(sf, 0, vm).nn(0xfdd49a3)?, Object { r: name.r }, vm, mut th)?) {
                 n = i + 1
             }
             i = i + 1
         }
+        th.sp = sf
     }
     if n == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Unknown_signal, name, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+        let sf = th.enter(1, 1, vm)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Unknown_signal, name, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r)
     }
     this.number_set(n, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn Signal.new(a0: Str, vm: VM, mut th: Th) -> Signal needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Signal { r: alloc(C_Signal, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Signal { r: alloc(C_Signal, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -71,7 +74,7 @@ pub fn Signal.new(a0: Str, vm: VM, mut th: Th) -> Signal needs { Os } fails { Ex
 }
 
 @inline(always) pub fn Signal.equals(this: Signal, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return (Signal.is(o.r, vm) && Str.equals(Signal.cast(o.r, vm)?.nn(0x8648482)?.name_(vm).nn(0x1cdd70d)?, Object { r: this.name_(vm).r }, vm, mut th)?) && (Signal.cast(o.r, vm)?.nn(0x13ba514)?.number_(vm) == this.number_(vm))
+    return (Signal.is(o.r, vm) && Str.equals(Signal { r: o.r }.name_(vm).nn(0x1cdd70d)?, Object { r: this.name_(vm).r }, vm, mut th)?) && (Signal { r: o.r }.number_(vm) == this.number_(vm))
 }
 
 @inline(always) pub fn Signal.hashCode(this: Signal, vm: VM) -> i32 {
@@ -85,82 +88,89 @@ pub fn Signal.new(a0: Str, vm: VM, mut th: Th) -> Signal needs { Os } fails { Ex
 /// At the start: these three run what is to be done at the end of the program, unless the one that started us ignores them. `-Xrs` says that Java leaves them alone.
 @overflow(wrap)
 pub fn Signal.begin(end: IntConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: classOf(C_Signal).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        if (Collection.contains_v(Collection { r: Sys.all_('g', vm, mut th)?.r }.keep(sf, vm).nn(0x979db6e)?, Object { r: S_Xrs.r }, vm, mut th)?) {
+        let sf = th.open(2, 3, vm)?
+        if (Collection.contains_v(Collection { r: Sys.all_('g', vm, mut th)?.r }.keep(sf, 0, vm).nn(0x979db6e)?, Object { r: S_Xrs.r }, vm, mut th)?) {
             Signal.hearing_set(true, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             th.sp = sf; return ()
         }
         {
-            let arr_: Arr = Arr.from([S_HUP.r, S_INT.r, S_TERM.r], C_Str, vm, mut th)?.keep(sf, vm)
+            let arr_: Arr = Arr.from([S_HUP.r, S_INT.r, S_TERM.r], C_Str, vm, mut th)?.keep(sf, 0, vm)
             let len_: i32 = arr_.len(0xecac649, vm)?
             let i_: i32 = 0
+            th.more(sf, 2, 3, vm)
             while i_ < len_ {
+                th.poll(vm)
                 let s: Str = Str { r: arr_.at(i_, 0x0449d62, vm)? }
                 {
-                    let x: Signal = Signal.new(s.keep(sf + 1, vm), vm, mut th)?
+                    let x: Signal = Signal.new(s.keep(sf, 1, vm), vm, mut th)?
                     if Sys.signal(x.nn(0x87e11a2)?.number_(vm), Signal.ASK) == Signal.DEFAULT {
-                        Signal.hear(x.keep(sf + 2, vm), SignalHandler { r: Signal_SunMiscHandler.new(end, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+                        Signal.hear(x.keep(sf, 2, vm), SignalHandler { r: Signal_SunMiscHandler.new(end, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
                     }
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf + 2
         }
         // Java writes down what all threads do. Here nobody knows that, but the program goes on, too.
-        Signal.hear(Signal.new(S_QUIT, vm, mut th)?.keep(sf + 1, vm), SignalHandler { r: Signal_L1.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+        Signal.hear(Signal.new(S_QUIT, vm, mut th)?.keep(sf, 1, vm), SignalHandler { r: Signal_L1.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
         // Java uses this one for itself.
         if Sys.signal(12, Signal.ASK) == Signal.DEFAULT {
             let _ = Sys.signal(12, 3)
         }
+        th.sp = sf
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Signal.hear(s: Signal, h: SignalHandler, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !Signal.hearing_(vm) {
         Signal.hearing_set(true, vm)
-        let t: Thread = Thread.new_ThreadGroup_Runnable_Str(ThreadGroup.null, Runnable { r: Signal_L2.new(vm, mut th)?.r }.keep(sf, vm), S_Signal_Dispatcher, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let t: Thread = Thread.new_ThreadGroup_Runnable_Str(ThreadGroup.null, Runnable { r: Signal_L2.new(vm, mut th)?.r }.keep(sf, 0, vm), S_Signal_Dispatcher, vm, mut th)?
         Thread.setDaemon(t.nn(0xea7a764)?, true, vm, mut th)?
-        Thread.start__v(t.nn(0xd7be53f)?, vm, mut th)?
+        Thread.start__v(t.keep(sf, 0, vm).nn(0xd7be53f)?, vm, mut th)?
+        th.sp = sf
     }
     Signal.handlers_(vm).set(s.nn(0x4759c6f)?.number_(vm), h.r, C_SignalHandler, 0xea5c75f, vm)?
     Signal.signals_(vm).set(s.nn(0x4759c6f)?.number_(vm), s.r, C_Signal, 0x94b2199, vm)?
     let _ = Sys.signal(s.nn(0x4759c6f)?.number_(vm), Signal.HEAR)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Signal.listen(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     {
         let n: i32 = 0
+        let sf = th.enter(5, 5, vm)?
         while (({ n = Sys.nextSignal(vm, mut th)?; n }) > 0) {
+            th.poll(vm)
             let h: SignalHandler = SignalHandler.null
             let s: Signal = Signal.null
             let mm1: Object = Object { r: classOf(C_Signal).r }
             mm1.enter(vm, mut th)?
             try {
                 {
-                    h = SignalHandler { r: Signal.handlers_(vm).at(n, 0xf9e5266, vm)? }.keep(sf, vm)
-                    s = Signal { r: Signal.signals_(vm).at(n, 0x32199b2, vm)? }.keep(sf + 1, vm)
+                    h = SignalHandler { r: Signal.handlers_(vm).at(n, 0xf9e5266, vm)? }
+                    s = Signal { r: Signal.signals_(vm).at(n, 0x32199b2, vm)? }.keep(sf, 0, vm)
                 }
             } catch { ee3 => {
                 th.sp = sf + 5
-                vm.drop(sf + 2, sf + 5)
-                vm.st(sf + 2, ee3.ref())
+                vm.drop(sf + 1, sf + 5)
+                vm.st(sf + 1, ee3.ref())
                 mm1.exit(vm, mut th)
                 fail ee3
             } }
@@ -168,27 +178,30 @@ pub fn Signal.listen(vm: VM, mut th: Th) needs { Os } fails { Ex } {
             if h.r == 0 {
                 continue
             }
-            let t: Thread = Thread.new_ThreadGroup_Runnable_Str(ThreadGroup.null, Runnable { r: Signal_L3.new(h, s, vm, mut th)?.r }.keep(sf + 4, vm), cat2(Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_handler, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
+            let t: Thread = Thread.new_ThreadGroup_Runnable_Str(ThreadGroup.null, Runnable { r: Signal_L3.new(h.keep(sf, 1, vm), s, vm, mut th)?.r }.keep(sf, 4, vm), cat2(Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_handler, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
             Thread.setDaemon(t.nn(0xea7a764)?, true, vm, mut th)?
-            Thread.start__v(t.nn(0xd7be53f)?, vm, mut th)?
+            Thread.start__v(t.keep(sf, 1, vm).nn(0xd7be53f)?, vm, mut th)?
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Signal.handle(s: Signal, h: SignalHandler, vm: VM, mut th: Th) -> SignalHandler needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: classOf(C_Signal).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let n: i32 = s.nn(0x4759c6f)?.number_(vm)
-        let quiet: bool = Collection.contains_v(Collection { r: Sys.all_('g', vm, mut th)?.r }.keep(sf, vm).nn(0x979db6e)?, Object { r: S_Xrs.r }, vm, mut th)?
+        let sf = th.open(2, 2, vm)?
+        let quiet: bool = Collection.contains_v(Collection { r: Sys.all_('g', vm, mut th)?.r }.keep(sf, 0, vm).nn(0x979db6e)?, Object { r: S_Xrs.r }, vm, mut th)?
         if ((((((n == 3) || (n == 4)) || (n == 8)) || (n == 9)) || (n == 11)) || (n == 19)) || (quiet && (((n == 1) || (n == 2)) || (n == 15))) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Signal_already_used_by_VM_or_OS, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+            Signal.handle_x1(s, vm, mut th)?
+            return leave(SignalHandler.null, sf, mut th)
         }
         let _ = Objects.requireNonNull_Object(Object { r: h.r }, vm, mut th)?
-        let old: SignalHandler = SignalHandler { r: Signal.handlers_(vm).at(n, 0xf9e5266, vm)? }.keep(sf, vm)
+        let old: SignalHandler = SignalHandler { r: Signal.handlers_(vm).at(n, 0xf9e5266, vm)? }.keep(sf, 0, vm)
         // Java leaves these three alone if they are ignored, also when the program itself has said so.
         if (((n == 1) || (n == 2)) || (n == 15)) && (Sys.signal(n, Signal.ASK) == Signal.IGNORE) {
             Signal.handlers_(vm).set(n, (if Signal_Fixed.is(h.r, vm) { SignalHandler.null } else { h }).r, C_SignalHandler, 0xea5c75f, vm)?
@@ -199,7 +212,7 @@ pub fn Signal.handle(s: Signal, h: SignalHandler, vm: VM, mut th: Th) -> SignalH
             return leave(rr3, sf, mut th)
         }
         if old.r == 0 {
-            old = (if (((((n == 7) || (n == 12)) || (n == 13)) || (n == 25)) && (Signal { r: Signal.signals_(vm).at(n, 0x32199b2, vm)? }.r == 0)) { Signal.NATIVE_(vm) } else { if Sys.signal(n, Signal.ASK) == Signal.IGNORE { SignalHandler.SIG_IGN_(SignalHandler.on(vm, mut th)?) } else { SignalHandler.SIG_DFL_(SignalHandler.on(vm, mut th)?) } }).keep(sf, vm)
+            old = if (((((n == 7) || (n == 12)) || (n == 13)) || (n == 25)) && (Signal { r: Signal.signals_(vm).at(n, 0x32199b2, vm)? }.r == 0)) { Signal.NATIVE_(vm) } else { if Sys.signal(n, Signal.ASK) == Signal.IGNORE { SignalHandler.SIG_IGN_(SignalHandler.on(vm, mut th)?) } else { SignalHandler.SIG_DFL_(SignalHandler.on(vm, mut th)?) } }
         }
         if h.r == Signal.NATIVE_(vm).r {
             Signal.handlers_(vm).set(n, SignalHandler.null.r, C_SignalHandler, 0xea5c75f, vm)?
@@ -208,18 +221,18 @@ pub fn Signal.handle(s: Signal, h: SignalHandler, vm: VM, mut th: Th) -> SignalH
         } else if Signal_Fixed.is(h.r, vm) {
             Signal.handlers_(vm).set(n, SignalHandler.null.r, C_SignalHandler, 0xea5c75f, vm)?
             Signal.signals_(vm).set(n, s.r, C_Signal, 0x94b2199, vm)?
-            let _ = Sys.signal(n, Signal_Fixed.cast(h.r, vm)?.nn(0xc5eb0f7)?.kind_(vm))
+            let _ = Sys.signal(n, Signal_Fixed { r: h.r }.kind_(vm))
         } else {
             Signal.hear(s, h, vm, mut th)?
         }
-        let rr4: SignalHandler = old
+        let rr4: SignalHandler = old.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr4, sf, mut th)
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -227,26 +240,43 @@ pub fn Signal.handle(s: Signal, h: SignalHandler, vm: VM, mut th: Th) -> SignalH
     return SignalHandler.null
 }
 
+// A part of handle that ends with an exception.
+@cold fn Signal.handle_x1(s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Signal_already_used_by_VM_or_OS, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
 pub fn Signal.raise(s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: classOf(C_Signal).r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         {
             if (SignalHandler { r: Signal.handlers_(vm).at(s.nn(0x4759c6f)?.number_(vm), 0xf9e5266, vm)? }.r == 0) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Unhandled_signal, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+                Signal.raise_x1(s, vm, mut th)?
+                return ()
             }
         }
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
     let _ = Sys.kill(Sys.getpid(vm), s.nn(0x4759c6f)?.number_(vm), vm)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of raise that ends with an exception.
+@cold fn Signal.raise_x1(s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, s.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Unhandled_signal, Str.valueOf_Object(Object { r: s.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Signal.lambda_listen_1(h: SignalHandler, s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -255,8 +285,8 @@ pub fn Signal.raise(s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 }
 
 pub fn Signal.lambda_begin_0(y: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf + 4, vm); let t2: Str = cat2(Str.format_Str_Objects(S_1_tF_1_tT, Arr.from([Object { r: Date.new(vm, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_Full_thread_dump_sTLA_there_are_no_sta, vm, mut th)?.keep(sf + 3, vm); PrintStream.println_Str_v(t1.nn(0xc3cfcc8)?, t2, vm, mut th)? }
+    let sf = th.enter(5, 5, vm)?
+    { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf, 4, vm); let t2: Str = cat2(Str.format_Str_Objects(S_1_tF_1_tT, Arr.from([Object { r: Date.new(vm, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_Full_thread_dump_sTLA_there_are_no_sta, vm, mut th)?.keep(sf, 3, vm); PrintStream.println_Str_v(t1.nn(0xc3cfcc8)?, t2, vm, mut th)? }
     th.sp = sf; return ()
 }
 
@@ -281,7 +311,7 @@ pub fn Signal.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct Signal_L1 { pub r: u32 }
 pub const Signal_L1.null: Signal_L1 = Signal_L1 { r: 0 }
 @inline(always) pub fn Signal_L1.nn(this: Signal_L1, site: u64) -> Signal_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal_L1.keep(this: Signal_L1, at: u32, vm: VM) -> Signal_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal_L1.keep(this: Signal_L1, sf: u32, k: u64, vm: VM) -> Signal_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal_L1 }
 @inline(always) pub fn Signal_L1.cast(o: u32, vm: VM) -> Signal_L1 fails { Ex } { if o != 0 && !Signal_L1.is(o, vm) { fail badCast(o, C_Signal_L1, vm) }; Signal_L1 { r: o } }
 pub fn Signal_L1.new(vm: VM, mut th: Th) -> Signal_L1 needs { Os } fails { Ex } {
@@ -290,16 +320,15 @@ pub fn Signal_L1.new(vm: VM, mut th: Th) -> Signal_L1 needs { Os } fails { Ex } 
     return this
 }
 pub fn Signal_L1.handle(this: Signal_L1, a0: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Signal.lambda_begin_0(a0, Signal.on(vm, mut th)?, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.lang.Runnable for sun.misc.Signal.listen()V
 @derive(Copy, Eq) pub struct Signal_L2 { pub r: u32 }
 pub const Signal_L2.null: Signal_L2 = Signal_L2 { r: 0 }
 @inline(always) pub fn Signal_L2.nn(this: Signal_L2, site: u64) -> Signal_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal_L2.keep(this: Signal_L2, at: u32, vm: VM) -> Signal_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal_L2.keep(this: Signal_L2, sf: u32, k: u64, vm: VM) -> Signal_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal_L2 }
 @inline(always) pub fn Signal_L2.cast(o: u32, vm: VM) -> Signal_L2 fails { Ex } { if o != 0 && !Signal_L2.is(o, vm) { fail badCast(o, C_Signal_L2, vm) }; Signal_L2 { r: o } }
 pub fn Signal_L2.new(vm: VM, mut th: Th) -> Signal_L2 needs { Os } fails { Ex } {
@@ -308,16 +337,15 @@ pub fn Signal_L2.new(vm: VM, mut th: Th) -> Signal_L2 needs { Os } fails { Ex } 
     return this
 }
 pub fn Signal_L2.run(this: Signal_L2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Signal.listen(Signal.on(vm, mut th)?, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // java.lang.Runnable for sun.misc.Signal.lambda$listen$1(Lsun.misc.SignalHandler;Lsun.misc.Signal;)V
 @derive(Copy, Eq) pub struct Signal_L3 { pub r: u32 }
 pub const Signal_L3.null: Signal_L3 = Signal_L3 { r: 0 }
 @inline(always) pub fn Signal_L3.nn(this: Signal_L3, site: u64) -> Signal_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal_L3.keep(this: Signal_L3, at: u32, vm: VM) -> Signal_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal_L3.keep(this: Signal_L3, sf: u32, k: u64, vm: VM) -> Signal_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal_L3 }
 @inline(always) pub fn Signal_L3.cast(o: u32, vm: VM) -> Signal_L3 fails { Ex } { if o != 0 && !Signal_L3.is(o, vm) { fail badCast(o, C_Signal_L3, vm) }; Signal_L3 { r: o } }
 @inline(always) pub fn Signal_L3.c0_(this: Signal_L3, vm: VM) -> SignalHandler { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SignalHandler { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -330,16 +358,15 @@ pub fn Signal_L3.new(c0: SignalHandler, c1: Signal, vm: VM, mut th: Th) -> Signa
     return this
 }
 pub fn Signal_L3.run(this: Signal_L3, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     Signal.lambda_listen_1(this.c0_(vm), this.c1_(vm), Signal.on(vm, mut th)?, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // class sun.misc.Signal$Fixed implements sun.misc.SignalHandler
 @derive(Copy, Eq) pub struct Signal_Fixed { pub r: u32 }
 pub const Signal_Fixed.null: Signal_Fixed = Signal_Fixed { r: 0 }
 @inline(always) pub fn Signal_Fixed.nn(this: Signal_Fixed, site: u64) -> Signal_Fixed fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal_Fixed.keep(this: Signal_Fixed, at: u32, vm: VM) -> Signal_Fixed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal_Fixed.keep(this: Signal_Fixed, sf: u32, k: u64, vm: VM) -> Signal_Fixed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal_Fixed.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal_Fixed }
 @inline(always) pub fn Signal_Fixed.cast(o: u32, vm: VM) -> Signal_Fixed fails { Ex } { if o != 0 && !Signal_Fixed.is(o, vm) { fail badCast(o, C_Signal_Fixed, vm) }; Signal_Fixed { r: o } }
 @inline(always) @overflow(wrap) pub fn Signal_Fixed.kind_(this: Signal_Fixed, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -356,9 +383,9 @@ pub fn Signal_Fixed.new(a0: i32, vm: VM, mut th: Th) -> Signal_Fixed needs { Os 
     return this
 }
 
-pub fn Signal_Fixed.handle(this: Signal_Fixed, s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S_invoking, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S_handler_not_supported, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+@cold pub fn Signal_Fixed.handle(this: Signal_Fixed, s: Signal, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat3(S_invoking, Str.valueOf_Object(Object { r: this.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S_handler_not_supported, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Signal_Fixed.toString(this: Signal_Fixed, vm: VM) -> Str {
@@ -370,7 +397,7 @@ pub fn Signal_Fixed.handle(this: Signal_Fixed, s: Signal, vm: VM, mut th: Th) ne
 @derive(Copy, Eq) pub struct Signal_SunMiscHandler { pub r: u32 }
 pub const Signal_SunMiscHandler.null: Signal_SunMiscHandler = Signal_SunMiscHandler { r: 0 }
 @inline(always) pub fn Signal_SunMiscHandler.nn(this: Signal_SunMiscHandler, site: u64) -> Signal_SunMiscHandler fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Signal_SunMiscHandler.keep(this: Signal_SunMiscHandler, at: u32, vm: VM) -> Signal_SunMiscHandler { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Signal_SunMiscHandler.keep(this: Signal_SunMiscHandler, sf: u32, k: u64, vm: VM) -> Signal_SunMiscHandler { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Signal_SunMiscHandler.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Signal_SunMiscHandler }
 @inline(always) pub fn Signal_SunMiscHandler.cast(o: u32, vm: VM) -> Signal_SunMiscHandler fails { Ex } { if o != 0 && !Signal_SunMiscHandler.is(o, vm) { fail badCast(o, C_Signal_SunMiscHandler, vm) }; Signal_SunMiscHandler { r: o } }
 @inline(always) pub fn Signal_SunMiscHandler.end_(this: Signal_SunMiscHandler, vm: VM) -> IntConsumer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntConsumer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }

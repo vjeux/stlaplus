@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Optional { pub r: u32 }
 pub const Optional.null: Optional = Optional { r: 0 }
 @inline(always) pub fn Optional.nn(this: Optional, site: u64) -> Optional fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Optional.keep(this: Optional, at: u32, vm: VM) -> Optional { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Optional.keep(this: Optional, sf: u32, k: u64, vm: VM) -> Optional { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Optional.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Optional }
 @inline(always) pub fn Optional.cast(o: u32, vm: VM) -> Optional fails { Ex } { if o != 0 && !Optional.is(o, vm) { fail badCast(o, C_Optional, vm) }; Optional { r: o } }
 @inline(always) pub fn Optional.EMPTY_(vm: VM) -> Optional { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Optional { r: m[341].load(std.sync.Ordering.Relaxed) } }
@@ -29,31 +29,47 @@ pub fn Optional.new(a0: Object, vm: VM, mut th: Th) -> Optional needs { Os } fai
     return Optional.EMPTY_(vm)
 }
 
-pub fn Optional.of(value: Object, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Optional.new(Objects.requireNonNull_Object(value, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+@inline(always) pub fn Optional.of(value: Object, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
+    return Optional.new(Objects.requireNonNull_Object(value, vm, mut th)?, vm, mut th)?
 }
 
 @inline(always) pub fn Optional.ofNullable(value: Object, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
     return if value.r == 0 { Optional.empty(vm) } else { Optional.new(value, vm, mut th)? }
 }
 
-@inline(always) pub fn Optional.get(this: Optional, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn Optional.get(this: Optional, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if this.value_(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new_Str(S_No_value_present, vm, mut th)? }).r)
+        Optional.get_x1(vm, mut th)?
+        return Object.null
     }
     return this.value_(vm)
+}
+
+// A part of get that ends with an exception.
+@cold fn Optional.get_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new_Str(S_No_value_present, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Optional.orElseThrow(this: Optional, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     return Optional.get(this, vm, mut th)?
 }
 
-@inline(always) pub fn Optional.orElseThrow_Supplier(this: Optional, exceptionSupplier: Supplier, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn Optional.orElseThrow_Supplier(this: Optional, exceptionSupplier: Supplier, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if this.value_(vm).r == 0 {
-        fail thrown(Throwable.cast(Supplier.get_v(exceptionSupplier.nn(0xa552083)?, vm, mut th)?.r, vm)?.nn(0xc45160a)?.r)
+        Optional.orElseThrow_Supplier_x1(exceptionSupplier, vm, mut th)?
+        return Object.null
     }
     return this.value_(vm)
+}
+
+// A part of orElseThrow_Supplier that ends with an exception.
+@cold fn Optional.orElseThrow_Supplier_x1(exceptionSupplier: Supplier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, exceptionSupplier.r)
+    th.begun(sf, vm)?
+    fail thrown(Throwable.cast(Supplier.get_v(exceptionSupplier.nn(0xa552083)?, vm, mut th)?.r, vm)?.nn(0xc45160a)?.r)
 }
 
 @inline(always) pub fn Optional.isPresent(this: Optional, vm: VM) -> bool {
@@ -86,15 +102,14 @@ pub fn Optional.ifPresentOrElse(this: Optional, action: Consumer, emptyAction: R
 }
 
 pub fn Optional.map(this: Optional, mapper: Function, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: mapper.r }, vm, mut th)?
-    return leave(if this.value_(vm).r == 0 { Optional.empty(vm) } else { Optional.ofNullable(Function.apply_v(mapper.nn(0x1797e8b)?, this.value_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if this.value_(vm).r == 0 { Optional.empty(vm) } else { Optional.ofNullable(Function.apply_v(mapper.nn(0x1797e8b)?, this.value_(vm), vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
 }
 
 pub fn Optional.flatMap(this: Optional, mapper: Function, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object(Object { r: mapper.r }, vm, mut th)?
-    return leave(if this.value_(vm).r == 0 { Optional.empty(vm) } else { Optional.cast(Objects.requireNonNull_Object(Object { r: Optional.cast(Function.apply_v(mapper.nn(0x1797e8b)?, this.value_(vm), vm, mut th)?.r, vm)?.r }.keep(sf, vm), vm, mut th)?.r, vm)? }, sf, mut th)
+    return if this.value_(vm).r == 0 { Optional.empty(vm) } else { Optional.cast(Objects.requireNonNull_Object(Object { r: Optional.cast(Function.apply_v(mapper.nn(0x1797e8b)?, this.value_(vm), vm, mut th)?.r, vm)?.r }, vm, mut th)?.r, vm)? }
 }
 
 @inline(always) pub fn Optional.or(this: Optional, supplier: Supplier, vm: VM, mut th: Th) -> Optional needs { Os } fails { Ex } {
@@ -114,19 +129,17 @@ pub fn Optional.flatMap(this: Optional, mapper: Function, vm: VM, mut th: Th) ->
     return if this.value_(vm).r != 0 { this.value_(vm) } else { Supplier.get_v(supplier.nn(0xbab7fa2)?, vm, mut th)? }
 }
 
-pub fn Optional.equals(this: Optional, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Optional.is(obj.r, vm) && Objects.equals(this.value_(vm), Optional.cast(obj.r, vm)?.nn(0x4ec3167)?.value_(vm), vm, mut th)?, sf, mut th)
+@inline(always) pub fn Optional.equals(this: Optional, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Optional.is(obj.r, vm) && Objects.equals(this.value_(vm), Optional { r: obj.r }.value_(vm), vm, mut th)?
 }
 
-pub fn Optional.hashCode(this: Optional, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Objects.hashCode(this.value_(vm), vm, mut th)?, sf, mut th)
+@inline(always) pub fn Optional.hashCode(this: Optional, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Objects.hashCode(this.value_(vm), vm, mut th)?
 }
 
 pub fn Optional.toString(this: Optional, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if this.value_(vm).r == 0 { S_Optional_empty } else { cat3(S_Optional, Str.valueOf_Object(this.value_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if this.value_(vm).r == 0 { S_Optional_empty } else { cat3(S_Optional, Str.valueOf_Object(this.value_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)? }, sf, mut th)
 }
 
 // Static initializers

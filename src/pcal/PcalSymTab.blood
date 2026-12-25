@@ -69,7 +69,7 @@ namespace stla
 @derive(Copy, Eq) pub struct PcalSymTab { pub r: u32 }
 pub const PcalSymTab.null: PcalSymTab = PcalSymTab { r: 0 }
 @inline(always) pub fn PcalSymTab.nn(this: PcalSymTab, site: u64) -> PcalSymTab fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PcalSymTab.keep(this: PcalSymTab, at: u32, vm: VM) -> PcalSymTab { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PcalSymTab.keep(this: PcalSymTab, sf: u32, k: u64, vm: VM) -> PcalSymTab { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PcalSymTab.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PcalSymTab || (k >= CLASS_COUNT && vm.isUser(k, C_PcalSymTab)) }
 @inline(always) pub fn PcalSymTab.cast(o: u32, vm: VM) -> PcalSymTab fails { Ex } { if o != 0 && !PcalSymTab.is(o, vm) { fail badCast(o, C_PcalSymTab, vm) }; PcalSymTab { r: o } }
 @inline(always) pub fn PcalSymTab.symtab_(this: PcalSymTab, vm: VM) -> Vector_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Vector_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -144,7 +144,6 @@ pub const PcalSymTab.PARAMETER: i32 = 6
 /// @param ast
 /// @throws PcalSymTabException
 pub fn PcalSymTab.init(this: PcalSymTab, ast: AST, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.symtab_set(Vector_java.new(vm, mut th)?, vm)
     this.iPC_set(Str.null, vm)
     this.disambiguateReport_set(Vector_java.new(vm, mut th)?, vm)
@@ -156,13 +155,14 @@ pub fn PcalSymTab.init(this: PcalSymTab, ast: AST, vm: VM, mut th: Th) needs { O
     let _ = PcalSymTab.InsertSym_v(this, PcalSymTab.GLOBAL, S_pc, S__0000, S__0000, 0, 0, vm, mut th)?
     PcalSymTab.ExtractSym(this, ast, S__0000, vm, mut th)?
     if Str.length(this.errorReport_(vm).nn(0x54df13d)?, vm)? > 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalSymTabException.new(this.errorReport_(vm).keep(sf, vm), vm, mut th)? }).r)
+        let sf = th.enter(1, 1, vm)?
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalSymTabException.new(this.errorReport_(vm).keep(sf, 0, vm), vm, mut th)? }).r)
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn PcalSymTab.new(a0: AST, vm: VM, mut th: Th) -> PcalSymTab needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PcalSymTab { r: alloc(C_PcalSymTab, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PcalSymTab { r: alloc(C_PcalSymTab, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -174,53 +174,57 @@ pub fn PcalSymTab.new(a0: AST, vm: VM, mut th: Th) -> PcalSymTab needs { Os } fa
 /// same context with name x.                       *
 ///    /**************************************************
 pub fn PcalSymTab.InsertSym(this: PcalSymTab, type_: i32, id: Str, context: Str, cType: Str, line: i32, col: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
     if ((type_ == PcalSymTab.PROCEDUREVAR) || (type_ == PcalSymTab.PROCESSVAR)) || (type_ == PcalSymTab.PARAMETER) {
         i = PcalSymTab.FindSym_int_Str_Str_v(this, PcalSymTab.GLOBAL, id, S__0000, vm, mut th)?
-        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
+        let sf = th.enter(1, 1, vm)?
+        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
             return leave(false, sf, mut th)
         }
         // GLOBAL with same id exists
         i = PcalSymTab.FindSym_Str_Str_v(this, id, context, vm, mut th)?
-        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
+        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
             return leave(false, sf, mut th)
         }
         // id in same context exists
+        th.sp = sf
     } else {
         i = PcalSymTab.FindSym_int_Str_Str_v(this, type_, id, context, vm, mut th)?
-        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
+        let sf = th.enter(1, 1, vm)?
+        if i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
             return leave(false, sf, mut th)
         }
+        th.sp = sf
     }
     let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.new(this, type_, id, context, cType, line, col, vm, mut th)?
-    Vector_java.addElement_v(this.symtab_(vm).keep(sf + 1, vm).nn(0xb064c65)?, Object { r: se.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.open(2, 2, vm)?
+    Vector_java.addElement_v(this.symtab_(vm).keep(sf, 1, vm).nn(0xb064c65)?, Object { r: se.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(true, sf, mut th)
 }
 
 /// Insert procedure table entry.                   *
 /// TRUE if inserted; false if was already in table *
 pub fn PcalSymTab.InsertProc(this: PcalSymTab, proc: AST_Procedure, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let i: i32 = PcalSymTab.FindProc_v(this, proc.nn(0xf23e336)?.name_(vm).keep(sf, vm), vm, mut th)?
-    if i < Vector_java.size_v(this.procs_(vm).keep(sf, vm).nn(0x10662ff)?, vm, mut th)? {
+    let sf = th.enter(2, 2, vm)?
+    let i: i32 = PcalSymTab.FindProc_v(this, proc.nn(0xf23e336)?.name_(vm).keep(sf, 0, vm), vm, mut th)?
+    if i < Vector_java.size_v(this.procs_(vm).keep(sf, 0, vm).nn(0x10662ff)?, vm, mut th)? {
         return leave(false, sf, mut th)
     }
     let pe: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.new(this, proc, vm, mut th)?
-    Vector_java.addElement_v(this.procs_(vm).keep(sf + 1, vm).nn(0xa852a12)?, Object { r: pe.r }.keep(sf, vm), vm, mut th)?
+    Vector_java.addElement_v(this.procs_(vm).keep(sf, 1, vm).nn(0xa852a12)?, Object { r: pe.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(true, sf, mut th)
 }
 
 /// Insert process table entry.                     *
 /// TRUE if inserted; false if was already in table *
 pub fn PcalSymTab.InsertProcess(this: PcalSymTab, p: AST_Process, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let i: i32 = PcalSymTab.FindProcess_v(this, p.nn(0x9330258)?.name_(vm).keep(sf, vm), vm, mut th)?
-    if i < Vector_java.size_v(this.processes_(vm).keep(sf, vm).nn(0x5884c67)?, vm, mut th)? {
+    let sf = th.enter(2, 2, vm)?
+    let i: i32 = PcalSymTab.FindProcess_v(this, p.nn(0x9330258)?.name_(vm).keep(sf, 0, vm), vm, mut th)?
+    if i < Vector_java.size_v(this.processes_(vm).keep(sf, 0, vm).nn(0x5884c67)?, vm, mut th)? {
         return leave(false, sf, mut th)
     }
     let pe: PcalSymTab_ProcessEntry = PcalSymTab_ProcessEntry.new(this, p, vm, mut th)?
-    Vector_java.addElement_v(this.processes_(vm).keep(sf + 1, vm).nn(0x552eaa2)?, Object { r: pe.r }.keep(sf, vm), vm, mut th)?
+    Vector_java.addElement_v(this.processes_(vm).keep(sf, 1, vm).nn(0x552eaa2)?, Object { r: pe.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(true, sf, mut th)
 }
 
@@ -230,11 +234,12 @@ pub fn PcalSymTab.InsertProcess(this: PcalSymTab, p: AST_Process, vm: VM, mut th
 /// in the symbol table.                                  *
 @overflow(wrap)
 pub fn PcalSymTab.FindSym_int_Str_Str(this: PcalSymTab, type_: i32, id: Str, context: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let i: i32 = 0
-    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
-        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-        if ((Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf + 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf + 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) && (se.nn(0xe131516)?.type__(vm) == type_)) {
+    let sf = th.enter(4, 4, vm)?
+    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
+        th.poll(vm)
+        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+        if ((Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf, 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf, 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) && (se.nn(0xe131516)?.type__(vm) == type_)) {
             return leave(i, sf, mut th)
         }
         i = i + 1
@@ -246,11 +251,12 @@ pub fn PcalSymTab.FindSym_int_Str_Str(this: PcalSymTab, type_: i32, id: Str, con
 /// what type it is.                                      *
 @overflow(wrap)
 pub fn PcalSymTab.FindSym_Str_Str(this: PcalSymTab, id: Str, context: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let i: i32 = 0
-    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
-        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-        if (Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf + 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf + 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) {
+    let sf = th.enter(4, 4, vm)?
+    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
+        th.poll(vm)
+        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+        if (Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf, 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf, 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) {
             return leave(i, sf, mut th)
         }
         i = i + 1
@@ -262,11 +268,12 @@ pub fn PcalSymTab.FindSym_Str_Str(this: PcalSymTab, id: Str, context: Str, vm: V
 /// in the table, then returns procs.size().              *
 @overflow(wrap)
 pub fn PcalSymTab.FindProc(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
-    while i < Vector_java.size_v(this.procs_(vm).keep(sf, vm).nn(0x10662ff)?, vm, mut th)? {
-        let pe: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt_v(this.procs_(vm).keep(sf + 1, vm).nn(0xcf7aab7)?, i, vm, mut th)?.r, vm)?
-        if (Str.equals(pe.nn(0x1101755)?.name_(vm).keep(sf + 1, vm).nn(0xab08eb7)?, Object { r: id.r }, vm, mut th)?) {
+    let sf = th.enter(2, 2, vm)?
+    while i < Vector_java.size_v(this.procs_(vm).keep(sf, 0, vm).nn(0x10662ff)?, vm, mut th)? {
+        th.poll(vm)
+        let pe: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry.cast(Vector_java.elementAt_v(this.procs_(vm).keep(sf, 1, vm).nn(0xcf7aab7)?, i, vm, mut th)?.r, vm)?
+        if (Str.equals(pe.nn(0x1101755)?.name_(vm).keep(sf, 1, vm).nn(0xab08eb7)?, Object { r: id.r }, vm, mut th)?) {
             return leave(i, sf, mut th)
         }
         i = i + 1
@@ -278,11 +285,12 @@ pub fn PcalSymTab.FindProc(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> i32
 /// in the table, then returns procs.size().              *
 @overflow(wrap)
 pub fn PcalSymTab.FindProcess(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
-    while i < Vector_java.size_v(this.processes_(vm).keep(sf, vm).nn(0x5884c67)?, vm, mut th)? {
-        let pe: PcalSymTab_ProcessEntry = PcalSymTab_ProcessEntry.cast(Vector_java.elementAt_v(this.processes_(vm).keep(sf + 1, vm).nn(0x39fd997)?, i, vm, mut th)?.r, vm)?
-        if (Str.equals(pe.nn(0x1101755)?.name_(vm).keep(sf + 1, vm).nn(0xab08eb7)?, Object { r: id.r }, vm, mut th)?) {
+    let sf = th.enter(2, 2, vm)?
+    while i < Vector_java.size_v(this.processes_(vm).keep(sf, 0, vm).nn(0x5884c67)?, vm, mut th)? {
+        th.poll(vm)
+        let pe: PcalSymTab_ProcessEntry = PcalSymTab_ProcessEntry.cast(Vector_java.elementAt_v(this.processes_(vm).keep(sf, 1, vm).nn(0x39fd997)?, i, vm, mut th)?.r, vm)?
+        if (Str.equals(pe.nn(0x1101755)?.name_(vm).keep(sf, 1, vm).nn(0xab08eb7)?, Object { r: id.r }, vm, mut th)?) {
             return leave(i, sf, mut th)
         }
         i = i + 1
@@ -293,13 +301,15 @@ pub fn PcalSymTab.FindProcess(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> 
 /// Routines for returning disambiguated names.           *
 // Return the disambiguated name for a type X id X context
 pub fn PcalSymTab.UseThis_int_Str_Str(this: PcalSymTab, type_: i32, id: Str, context: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = PcalSymTab.FindSym_int_Str_Str_v(this, type_, id, context, vm, mut th)?
-    if i == Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
+    let sf = th.enter(1, 2, vm)?
+    if i == Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
         return leave(id, sf, mut th)
     } else {
-        return leave(PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.nn(0x033a689)?.useThis_(vm), sf, mut th)
+        th.more(sf, 1, 2, vm)
+        return leave(PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.nn(0x033a689)?.useThis_(vm), sf, mut th)
     }
+    th.sp = sf
 }
 
 // Return the disambiguated name for a label in a context
@@ -313,13 +323,13 @@ pub fn PcalSymTab.UseThis_int_Str_Str(this: PcalSymTab, type_: i32, id: Str, con
 /// undisambiguated.                                      *
 /// NOTE: Stop using FindSym; it's a bad hack.            *
 pub fn PcalSymTab.UseThisVar(this: PcalSymTab, id: Str, context: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.null.keep(sf, vm)
+    let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.null
     let i: i32 = PcalSymTab.FindSym_Str_Str_v(this, id, context, vm, mut th)?
-    if i == Vector_java.size_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x4ac3122)?, vm, mut th)? {
+    let sf = th.enter(2, 2, vm)?
+    if i == Vector_java.size_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x4ac3122)?, vm, mut th)? {
         return leave(id, sf, mut th)
     }
-    se = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, vm)
+    se = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if (((se.nn(0xe131516)?.type__(vm) == PcalSymTab.GLOBAL) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCESSVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCEDUREVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PARAMETER) {
         return leave(se.nn(0x83c7fe2)?.useThis_(vm), sf, mut th)
     }
@@ -333,31 +343,34 @@ pub fn PcalSymTab.UseThisVar(this: PcalSymTab, id: Str, context: Str, vm: VM, mu
 /// Return first variable in this context.                *
 @overflow(wrap)
 pub fn PcalSymTab.UseThis_Str_Str(this: PcalSymTab, id: Str, context: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let i: i32 = 0
-    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
-        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-        if ((Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf + 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf + 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) && ((((se.nn(0xe131516)?.type__(vm) == PcalSymTab.GLOBAL) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCESSVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCEDUREVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PARAMETER))) {
+    let sf = th.enter(4, 4, vm)?
+    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
+        th.poll(vm)
+        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+        if ((Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf, 2, vm).nn(0x1bba343)?, Object { r: id.r }, vm, mut th)? && Str.equals(se.nn(0x96d72e7)?.context_(vm).keep(sf, 3, vm).nn(0x97bba3d)?, Object { r: context.r }, vm, mut th)?) && ((((se.nn(0xe131516)?.type__(vm) == PcalSymTab.GLOBAL) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCESSVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PROCEDUREVAR)) || (se.nn(0xe131516)?.type__(vm) == PcalSymTab.PARAMETER))) {
             break
         }
         i = i + 1
     }
-    if i == Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
+    if i == Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
         return leave(id, sf, mut th)
     } else {
-        return leave(PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.nn(0x033a689)?.useThis_(vm), sf, mut th)
+        return leave(PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.nn(0x033a689)?.useThis_(vm), sf, mut th)
     }
+    th.sp = sf
 }
 
 /// TRUE if id is ambiguous.                              *
 @overflow(wrap)
 pub fn PcalSymTab.Ambiguous(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = 0
     let found: bool = false
-    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
-        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?
-        if (Str.equals(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 1, vm).nn(0xf765846)?, Object { r: id.r }, vm, mut th)?) {
+    let sf = th.enter(2, 2, vm)?
+    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
+        th.poll(vm)
+        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?
+        if (Str.equals(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 1, vm).nn(0xf765846)?, Object { r: id.r }, vm, mut th)?) {
             if !found {
                 found = true
             } else {
@@ -381,29 +394,32 @@ pub fn PcalSymTab.Ambiguous(this: PcalSymTab, id: Str, vm: VM, mut th: Th) -> bo
 /// is added repeatedly until it is unambiguous.                           *
 @overflow(wrap)
 pub fn PcalSymTab.Disambiguate(this: PcalSymTab, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(15, vm)?
     {
         let vtype: i32 = 0
+        let sf = th.enter(15, 15, vm)?
         while vtype <= PcalSymTab.num_vtypes {
+            th.poll(vm)
             {
                 let i: i32 = 0
-                while i < Vector_java.size_v(this.symtab_(vm).keep(sf, vm).nn(0x4ac3122)?, vm, mut th)? {
-                    let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+                while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 0, vm).nn(0x4ac3122)?, vm, mut th)? {
+                    th.poll(vm)
+                    let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
                     if se.nn(0xe131516)?.type__(vm) == vtype {
-                        let t1: PcalSymTab_SymTabEntry = se; let t2: Str = cat2(Str { r: PcalSymTab.typePrefix_(vm).at(vtype, 0xc93ba1c, vm)? }.keep(sf + 3, vm), se.nn(0x9654cbf)?.id_(vm).keep(sf + 2, vm), vm, mut th)?; t1.nn(0x95ea618)?.useThis_set(t2, vm)
+                        let t1: PcalSymTab_SymTabEntry = se; let t2: Str = cat2(Str { r: PcalSymTab.typePrefix_(vm).at(vtype, 0xc93ba1c, vm)? }.keep(sf, 3, vm), se.nn(0x9654cbf)?.id_(vm).keep(sf, 2, vm), vm, mut th)?; t1.nn(0x95ea618)?.useThis_set(t2, vm)
                         let suffixLength: i32 = 0
-                        while (vtype > 0) && PcalSymTab.Ambiguous(this, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 2, vm), vm, mut th)? {
+                        while (vtype > 0) && PcalSymTab.Ambiguous(this, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 2, vm), vm, mut th)? {
+                            th.poll(vm)
                             suffixLength = suffixLength + 1
                             if suffixLength == 1 {
-                                let t3: PcalSymTab_SymTabEntry = se; let t4: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 3, vm), S__b696, vm, mut th)?; t3.nn(0x95ea618)?.useThis_set(t4, vm)
+                                let t3: PcalSymTab_SymTabEntry = se; let t4: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 3, vm), S__b696, vm, mut th)?; t3.nn(0x95ea618)?.useThis_set(t4, vm)
                             } else if suffixLength > (Str.length(se.nn(0x96d72e7)?.context_(vm).nn(0xe8b9601)?, vm)? + 1) {
-                                let t5: PcalSymTab_SymTabEntry = se; let t6: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 4, vm), Str.valueOf_int(vtype, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?; t5.nn(0x95ea618)?.useThis_set(t6, vm)
+                                let t5: PcalSymTab_SymTabEntry = se; let t6: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 4, vm), Str.valueOf_int(vtype, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?; t5.nn(0x95ea618)?.useThis_set(t6, vm)
                             } else {
-                                let t7: PcalSymTab_SymTabEntry = se; let t8: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 5, vm), Str.valueOf_char(Str.charAt(se.nn(0x96d72e7)?.context_(vm).keep(sf + 3, vm).nn(0x51cafe8)?, suffixLength - 2, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?; t7.nn(0x95ea618)?.useThis_set(t8, vm)
+                                let t7: PcalSymTab_SymTabEntry = se; let t8: Str = cat2(se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 4, vm), Str.valueOf_char(Str.charAt(se.nn(0x96d72e7)?.context_(vm).nn(0x51cafe8)?, suffixLength - 2, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?; t7.nn(0x95ea618)?.useThis_set(t8, vm)
                             }
                         }
-                        if (!({ let t9: Str = se.nn(0x9654cbf)?.id_(vm).keep(sf + 3, vm); let t10: Object = Object { r: se.nn(0x83c7fe2)?.useThis_(vm).r }.keep(sf + 2, vm); Str.equals(t9.nn(0x1bba343)?, t10, vm, mut th)? })) {
-                            { let t11: Vector_java = this.disambiguateReport_(vm).keep(sf + 14, vm); let t12: Object = Object { r: cat4(cat8(S__1403, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf + 9, vm), S__c6ef, se.nn(0x9654cbf)?.id_(vm).keep(sf + 8, vm), (if Str.length(se.nn(0x96d72e7)?.context_(vm).nn(0xe8b9601)?, vm)? == 0 { S__0000 } else { cat4(S_of, se.nn(0xe56b386)?.cType_(vm).keep(sf + 5, vm), S__c6ef, se.nn(0x96d72e7)?.context_(vm).keep(sf + 4, vm), vm, mut th)? }).keep(sf + 7, vm), S_at_line__2e64, Str.valueOf_int(se.nn(0x2c648c8)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), S_col__2757, vm, mut th)?.keep(sf + 12, vm), Str.valueOf_int(se.nn(0x5d8264b)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 11, vm), S_changed_to, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 10, vm), vm, mut th)?.r }.keep(sf + 13, vm); Vector_java.addElement_v(t11.nn(0xf55537a)?, t12, vm, mut th)? }
+                        if (!({ let t9: Str = se.nn(0x9654cbf)?.id_(vm).keep(sf, 3, vm); let t10: Object = Object { r: se.nn(0x83c7fe2)?.useThis_(vm).r }.keep(sf, 2, vm); Str.equals(t9.nn(0x1bba343)?, t10, vm, mut th)? })) {
+                            { let t11: Vector_java = this.disambiguateReport_(vm).keep(sf, 14, vm); let t12: Object = Object { r: cat4(cat8(S__1403, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf, 9, vm), S__c6ef, se.nn(0x9654cbf)?.id_(vm).keep(sf, 8, vm), (if Str.length(se.nn(0x96d72e7)?.context_(vm).nn(0xe8b9601)?, vm)? == 0 { S__0000 } else { cat4(S_of, se.nn(0xe56b386)?.cType_(vm).keep(sf, 5, vm), S__c6ef, se.nn(0x96d72e7)?.context_(vm).keep(sf, 4, vm), vm, mut th)? }).keep(sf, 7, vm), S_at_line__2e64, Str.valueOf_int(se.nn(0x2c648c8)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 6, vm), S_col__2757, vm, mut th)?.keep(sf, 12, vm), Str.valueOf_int(se.nn(0x5d8264b)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 11, vm), S_changed_to, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 10, vm), vm, mut th)?.r }.keep(sf, 13, vm); Vector_java.addElement_v(t11.nn(0xf55537a)?, t12, vm, mut th)? }
                         }
                     }
                     i = i + 1
@@ -411,21 +427,23 @@ pub fn PcalSymTab.Disambiguate(this: PcalSymTab, vm: VM, mut th: Th) needs { Os 
             }
             vtype = vtype + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.toString(this: PcalSymTab, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(11, vm)?
     let i: i32 = 0
-    let result: Str = S__3db8.keep(sf, vm)
-    while i < Vector_java.size_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x4ac3122)?, vm, mut th)? {
-        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 2, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+    let result: Str = S__3db8
+    let sf = th.open(11, 11, vm)?
+    while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x4ac3122)?, vm, mut th)? {
+        th.poll(vm)
+        let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 2, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
         if i > 0 {
-            result = cat2(result, S__c683, vm, mut th)?.keep(sf, vm)
+            result = cat2(result, S__c683, vm, mut th)?.keep(sf, 0, vm)
         }
-        result = cat6(cat8(result, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf + 7, vm), S__c6ef, se.nn(0x96d72e7)?.context_(vm).keep(sf + 6, vm), Str.valueOf_char(':', Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), se.nn(0x9654cbf)?.id_(vm).keep(sf + 4, vm), S_line__904a, Str.valueOf_int(se.nn(0x2c648c8)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 10, vm), S_col__2757, Str.valueOf_int(se.nn(0x5d8264b)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 9, vm), S__cfa2, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf + 8, vm), S__56e2, vm, mut th)?.keep(sf, vm)
+        result = cat6(cat8(result, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf, 7, vm), S__c6ef, se.nn(0x96d72e7)?.context_(vm).keep(sf, 6, vm), Str.valueOf_char(':', Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), se.nn(0x9654cbf)?.id_(vm).keep(sf, 4, vm), S_line__904a, Str.valueOf_int(se.nn(0x2c648c8)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 10, vm), S_col__2757, Str.valueOf_int(se.nn(0x5d8264b)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 9, vm), S__cfa2, se.nn(0x83c7fe2)?.useThis_(vm).keep(sf, 8, vm), S__56e2, vm, mut th)?.keep(sf, 0, vm)
         i = i + 1
     }
     return leave(cat2(result, S__7a27, vm, mut th)?, sf, mut th)
@@ -433,244 +451,318 @@ pub fn PcalSymTab.toString(this: PcalSymTab, vm: VM, mut th: Th) -> Str needs { 
 
 /// Type generic extract routine *
 pub fn PcalSymTab.ExtractSym(this: PcalSymTab, ast: AST, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    if ({ let t1: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 2, vm); let t2: Object = Object { r: Object.getClass(Object { r: AST.UniprocessObj_(AST.on(vm, mut th)?).r }.keep(sf, vm).nn(0x5bc76b7)?, vm, mut th)?.r }.keep(sf + 1, vm); Object.equals_v(t1.nn(0x49f3723)?, t2, vm, mut th)? }) {
+    let sf = th.enter(6, 6, vm)?
+    if ({ let t1: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 2, vm); let t2: Object = Object { r: Object.getClass(Object { r: AST.UniprocessObj_(AST.on(vm, mut th)?).r }.keep(sf, 0, vm).nn(0x5bc76b7)?, vm, mut th)?.r }.keep(sf, 1, vm); Object.equals_v(t1.nn(0x49f3723)?, t2, vm, mut th)? }) {
         PcalSymTab.ExtractUniprocess(this, AST_Uniprocess.cast(ast.r, vm)?, context, vm, mut th)?
-    } else if ({ let t3: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 5, vm); let t4: Object = Object { r: Object.getClass(Object { r: AST.MultiprocessObj_(AST.on(vm, mut th)?).r }.keep(sf + 3, vm).nn(0x2b8d581)?, vm, mut th)?.r }.keep(sf + 4, vm); Object.equals_v(t3.nn(0x49f3723)?, t4, vm, mut th)? }) {
+    } else if ({ let t3: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 5, vm); let t4: Object = Object { r: Object.getClass(Object { r: AST.MultiprocessObj_(AST.on(vm, mut th)?).r }.keep(sf, 3, vm).nn(0x2b8d581)?, vm, mut th)?.r }.keep(sf, 4, vm); Object.equals_v(t3.nn(0x49f3723)?, t4, vm, mut th)? }) {
         PcalSymTab.ExtractMultiprocess(this, AST_Multiprocess.cast(ast.r, vm)?, context, vm, mut th)?
     } else {
-        PcalDebug.ReportBug(S_Unexpected_AST_type__8192, vm, mut th)?
+        PcalSymTab.ExtractSym_x1(vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
 }
 
+// A part of ExtractSym that ends with an exception.
+@cold fn PcalSymTab.ExtractSym_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    PcalDebug.ReportBug(S_Unexpected_AST_type__8192, vm, mut th)?
+    th.sp = sf; return ()
+}
+
 pub fn PcalSymTab.ExtractStmt(this: PcalSymTab, ast: AST, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(50, vm)?
-    if ({ let t1: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 2, vm); let t2: Object = Object { r: Object.getClass(Object { r: AST.WhileObj_(AST.on(vm, mut th)?).r }.keep(sf, vm).nn(0xf0822ca)?, vm, mut th)?.r }.keep(sf + 1, vm); Object.equals_v(t1.nn(0x49f3723)?, t2, vm, mut th)? }) {
+    let sf = th.enter(48, 48, vm)?
+    if ({ let t1: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 2, vm); let t2: Object = Object { r: Object.getClass(Object { r: AST.WhileObj_(AST.on(vm, mut th)?).r }.keep(sf, 0, vm).nn(0xf0822ca)?, vm, mut th)?.r }.keep(sf, 1, vm); Object.equals_v(t1.nn(0x49f3723)?, t2, vm, mut th)? }) {
         PcalSymTab.ExtractWhile(this, AST_While.cast(ast.r, vm)?, context, cType, vm, mut th)?
-    } else if ({ let t3: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 5, vm); let t4: Object = Object { r: Object.getClass(Object { r: AST.AssignObj_(AST.on(vm, mut th)?).r }.keep(sf + 3, vm).nn(0x1cfe7c6)?, vm, mut th)?.r }.keep(sf + 4, vm); Object.equals_v(t3.nn(0x49f3723)?, t4, vm, mut th)? }) {
+    } else if ({ let t3: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 5, vm); let t4: Object = Object { r: Object.getClass(Object { r: AST.AssignObj_(AST.on(vm, mut th)?).r }.keep(sf, 3, vm).nn(0x1cfe7c6)?, vm, mut th)?.r }.keep(sf, 4, vm); Object.equals_v(t3.nn(0x49f3723)?, t4, vm, mut th)? }) {
         PcalSymTab.ExtractAssign(this, AST_Assign.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t5: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 8, vm); let t6: Object = Object { r: Object.getClass(Object { r: AST.IfObj_(AST.on(vm, mut th)?).r }.keep(sf + 6, vm).nn(0xe29a17b)?, vm, mut th)?.r }.keep(sf + 7, vm); Object.equals_v(t5.nn(0x49f3723)?, t6, vm, mut th)? }) {
+    } else if ({ let t5: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 8, vm); let t6: Object = Object { r: Object.getClass(Object { r: AST.IfObj_(AST.on(vm, mut th)?).r }.keep(sf, 6, vm).nn(0xe29a17b)?, vm, mut th)?.r }.keep(sf, 7, vm); Object.equals_v(t5.nn(0x49f3723)?, t6, vm, mut th)? }) {
         PcalSymTab.ExtractIf(this, AST_If.cast(ast.r, vm)?, context, cType, vm, mut th)?
-    } else if ({ let t7: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 11, vm); let t8: Object = Object { r: Object.getClass(Object { r: AST.WithObj_(AST.on(vm, mut th)?).r }.keep(sf + 9, vm).nn(0xb3179fc)?, vm, mut th)?.r }.keep(sf + 10, vm); Object.equals_v(t7.nn(0x49f3723)?, t8, vm, mut th)? }) {
+    } else if ({ let t7: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 11, vm); let t8: Object = Object { r: Object.getClass(Object { r: AST.WithObj_(AST.on(vm, mut th)?).r }.keep(sf, 9, vm).nn(0xb3179fc)?, vm, mut th)?.r }.keep(sf, 10, vm); Object.equals_v(t7.nn(0x49f3723)?, t8, vm, mut th)? }) {
         PcalSymTab.ExtractWith(this, AST_With.cast(ast.r, vm)?, context, cType, vm, mut th)?
-    } else if ({ let t9: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 14, vm); let t10: Object = Object { r: Object.getClass(Object { r: AST.WhenObj_(AST.on(vm, mut th)?).r }.keep(sf + 12, vm).nn(0x5e70eff)?, vm, mut th)?.r }.keep(sf + 13, vm); Object.equals_v(t9.nn(0x49f3723)?, t10, vm, mut th)? }) {
+    } else if ({ let t9: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 14, vm); let t10: Object = Object { r: Object.getClass(Object { r: AST.WhenObj_(AST.on(vm, mut th)?).r }.keep(sf, 12, vm).nn(0x5e70eff)?, vm, mut th)?.r }.keep(sf, 13, vm); Object.equals_v(t9.nn(0x49f3723)?, t10, vm, mut th)? }) {
         PcalSymTab.ExtractWhen(this, AST_When.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t11: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 17, vm); let t12: Object = Object { r: Object.getClass(Object { r: AST.PrintSObj_(AST.on(vm, mut th)?).r }.keep(sf + 15, vm).nn(0xf8bad70)?, vm, mut th)?.r }.keep(sf + 16, vm); Object.equals_v(t11.nn(0x49f3723)?, t12, vm, mut th)? }) {
+    } else if ({ let t11: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 17, vm); let t12: Object = Object { r: Object.getClass(Object { r: AST.PrintSObj_(AST.on(vm, mut th)?).r }.keep(sf, 15, vm).nn(0xf8bad70)?, vm, mut th)?.r }.keep(sf, 16, vm); Object.equals_v(t11.nn(0x49f3723)?, t12, vm, mut th)? }) {
         PcalSymTab.ExtractPrintS(this, AST_PrintS.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t13: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 20, vm); let t14: Object = Object { r: Object.getClass(Object { r: AST.AssertObj_(AST.on(vm, mut th)?).r }.keep(sf + 18, vm).nn(0xff8ba70)?, vm, mut th)?.r }.keep(sf + 19, vm); Object.equals_v(t13.nn(0x49f3723)?, t14, vm, mut th)? }) {
+    } else if ({ let t13: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 20, vm); let t14: Object = Object { r: Object.getClass(Object { r: AST.AssertObj_(AST.on(vm, mut th)?).r }.keep(sf, 18, vm).nn(0xff8ba70)?, vm, mut th)?.r }.keep(sf, 19, vm); Object.equals_v(t13.nn(0x49f3723)?, t14, vm, mut th)? }) {
         PcalSymTab.ExtractAssert(this, AST_Assert.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t15: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 23, vm); let t16: Object = Object { r: Object.getClass(Object { r: AST.SkipObj_(AST.on(vm, mut th)?).r }.keep(sf + 21, vm).nn(0x5f8f6f3)?, vm, mut th)?.r }.keep(sf + 22, vm); Object.equals_v(t15.nn(0x49f3723)?, t16, vm, mut th)? }) {
+    } else if ({ let t15: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 23, vm); let t16: Object = Object { r: Object.getClass(Object { r: AST.SkipObj_(AST.on(vm, mut th)?).r }.keep(sf, 21, vm).nn(0x5f8f6f3)?, vm, mut th)?.r }.keep(sf, 22, vm); Object.equals_v(t15.nn(0x49f3723)?, t16, vm, mut th)? }) {
         PcalSymTab.ExtractSkip(this, AST_Skip.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t17: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 26, vm); let t18: Object = Object { r: Object.getClass(Object { r: AST.LabelIfObj_(AST.on(vm, mut th)?).r }.keep(sf + 24, vm).nn(0xe625c7e)?, vm, mut th)?.r }.keep(sf + 25, vm); Object.equals_v(t17.nn(0x49f3723)?, t18, vm, mut th)? }) {
+    } else if ({ let t17: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 26, vm); let t18: Object = Object { r: Object.getClass(Object { r: AST.LabelIfObj_(AST.on(vm, mut th)?).r }.keep(sf, 24, vm).nn(0xe625c7e)?, vm, mut th)?.r }.keep(sf, 25, vm); Object.equals_v(t17.nn(0x49f3723)?, t18, vm, mut th)? }) {
         PcalSymTab.ExtractLabelIf(this, AST_LabelIf.cast(ast.r, vm)?, context, cType, vm, mut th)?
-    } else if ({ let t19: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 29, vm); let t20: Object = Object { r: Object.getClass(Object { r: AST.CallObj_(AST.on(vm, mut th)?).r }.keep(sf + 27, vm).nn(0x326b75e)?, vm, mut th)?.r }.keep(sf + 28, vm); Object.equals_v(t19.nn(0x49f3723)?, t20, vm, mut th)? }) {
+    } else if ({ let t19: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 29, vm); let t20: Object = Object { r: Object.getClass(Object { r: AST.CallObj_(AST.on(vm, mut th)?).r }.keep(sf, 27, vm).nn(0x326b75e)?, vm, mut th)?.r }.keep(sf, 28, vm); Object.equals_v(t19.nn(0x49f3723)?, t20, vm, mut th)? }) {
         PcalSymTab.ExtractCall(this, AST_Call.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t21: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 32, vm); let t22: Object = Object { r: Object.getClass(Object { r: AST.ReturnObj_(AST.on(vm, mut th)?).r }.keep(sf + 30, vm).nn(0x23aefcd)?, vm, mut th)?.r }.keep(sf + 31, vm); Object.equals_v(t21.nn(0x49f3723)?, t22, vm, mut th)? }) {
+    } else if ({ let t21: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 32, vm); let t22: Object = Object { r: Object.getClass(Object { r: AST.ReturnObj_(AST.on(vm, mut th)?).r }.keep(sf, 30, vm).nn(0x23aefcd)?, vm, mut th)?.r }.keep(sf, 31, vm); Object.equals_v(t21.nn(0x49f3723)?, t22, vm, mut th)? }) {
         PcalSymTab.ExtractReturn(this, AST_Return.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t23: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 35, vm); let t24: Object = Object { r: Object.getClass(Object { r: AST.CallReturnObj_(AST.on(vm, mut th)?).r }.keep(sf + 33, vm).nn(0x47b63df)?, vm, mut th)?.r }.keep(sf + 34, vm); Object.equals_v(t23.nn(0x49f3723)?, t24, vm, mut th)? }) {
+    } else if ({ let t23: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 35, vm); let t24: Object = Object { r: Object.getClass(Object { r: AST.CallReturnObj_(AST.on(vm, mut th)?).r }.keep(sf, 33, vm).nn(0x47b63df)?, vm, mut th)?.r }.keep(sf, 34, vm); Object.equals_v(t23.nn(0x49f3723)?, t24, vm, mut th)? }) {
         PcalSymTab.ExtractCallReturn(this, AST_CallReturn.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t25: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 38, vm); let t26: Object = Object { r: Object.getClass(Object { r: AST.CallGotoObj_(AST.on(vm, mut th)?).r }.keep(sf + 36, vm).nn(0x517f167)?, vm, mut th)?.r }.keep(sf + 37, vm); Object.equals_v(t25.nn(0x49f3723)?, t26, vm, mut th)? }) {
+    } else if ({ let t25: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 38, vm); let t26: Object = Object { r: Object.getClass(Object { r: AST.CallGotoObj_(AST.on(vm, mut th)?).r }.keep(sf, 36, vm).nn(0x517f167)?, vm, mut th)?.r }.keep(sf, 37, vm); Object.equals_v(t25.nn(0x49f3723)?, t26, vm, mut th)? }) {
         PcalSymTab.ExtractCallGoto(this, AST_CallGoto.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t27: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 41, vm); let t28: Object = Object { r: Object.getClass(Object { r: AST.GotoObj_(AST.on(vm, mut th)?).r }.keep(sf + 39, vm).nn(0x10fe25d)?, vm, mut th)?.r }.keep(sf + 40, vm); Object.equals_v(t27.nn(0x49f3723)?, t28, vm, mut th)? }) {
+    } else if ({ let t27: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 41, vm); let t28: Object = Object { r: Object.getClass(Object { r: AST.GotoObj_(AST.on(vm, mut th)?).r }.keep(sf, 39, vm).nn(0x10fe25d)?, vm, mut th)?.r }.keep(sf, 40, vm); Object.equals_v(t27.nn(0x49f3723)?, t28, vm, mut th)? }) {
         PcalSymTab.ExtractGoto(this, AST_Goto.cast(ast.r, vm)?, context, cType)
-    } else if ({ let t29: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 44, vm); let t30: Object = Object { r: Object.getClass(Object { r: AST.EitherObj_(AST.on(vm, mut th)?).r }.keep(sf + 42, vm).nn(0xa1532c5)?, vm, mut th)?.r }.keep(sf + 43, vm); Object.equals_v(t29.nn(0x49f3723)?, t30, vm, mut th)? }) {
+    } else if ({ let t29: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 44, vm); let t30: Object = Object { r: Object.getClass(Object { r: AST.EitherObj_(AST.on(vm, mut th)?).r }.keep(sf, 42, vm).nn(0xa1532c5)?, vm, mut th)?.r }.keep(sf, 43, vm); Object.equals_v(t29.nn(0x49f3723)?, t30, vm, mut th)? }) {
         // Handling of Either and LabelEither added by LL on 24 Jan 2006.   *
         PcalSymTab.ExtractEither(this, AST_Either.cast(ast.r, vm)?, context, cType, vm, mut th)?
-    } else if ({ let t31: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf + 47, vm); let t32: Object = Object { r: Object.getClass(Object { r: AST.LabelEitherObj_(AST.on(vm, mut th)?).r }.keep(sf + 45, vm).nn(0x9ab82f9)?, vm, mut th)?.r }.keep(sf + 46, vm); Object.equals_v(t31.nn(0x49f3723)?, t32, vm, mut th)? }) {
+    } else if ({ let t31: Object = Object { r: Object.getClass(Object { r: ast.r }.nn(0xd4f7d12)?, vm, mut th)?.r }.keep(sf, 47, vm); let t32: Object = Object { r: Object.getClass(Object { r: AST.LabelEitherObj_(AST.on(vm, mut th)?).r }.keep(sf, 45, vm).nn(0x9ab82f9)?, vm, mut th)?.r }.keep(sf, 46, vm); Object.equals_v(t31.nn(0x49f3723)?, t32, vm, mut th)? }) {
         PcalSymTab.ExtractLabelEither(this, AST_LabelEither.cast(ast.r, vm)?, context, cType, vm, mut th)?
     } else {
-        PcalDebug.ReportBug(cat2(S_Unexpected_AST_type__da8a, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf + 48, vm), vm, mut th)?.keep(sf + 49, vm), vm, mut th)?
+        PcalSymTab.ExtractStmt_x1(ast, vm, mut th)?
+        th.sp = sf; return ()
     }
+    th.sp = sf; return ()
+}
+
+// A part of ExtractStmt that ends with an exception.
+@cold fn PcalSymTab.ExtractStmt_x1(ast: AST, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ast.r)
+    th.begun(sf, vm)?
+    PcalDebug.ReportBug(cat2(S_Unexpected_AST_type__da8a, Object.toString_v(Object { r: ast.r }.nn(0x9bfa8ee)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 /// Type specific extraction routines.         *
 @overflow(wrap)
 pub fn PcalSymTab.ExtractUniprocess(this: PcalSymTab, ast: AST_Uniprocess, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // On 3 Feb 2006, LL moved insertion of "stack" before extraction of
     // global variable decls, so use of "stack" as a global variable would be
     // detected.
-    if Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, vm).nn(0xbd7febf)?, vm, mut th)? > 0 {
+    let sf = th.enter(1, 3, vm)?
+    if Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 0, vm).nn(0xbd7febf)?, vm, mut th)? > 0 {
         let _ = PcalSymTab.InsertSym_v(this, PcalSymTab.GLOBAL, S_stack, S__0000, S__0000, 0, 0, vm, mut th)?
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, vm).nn(0xd188add)?, vm, mut th)? {
-            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf + 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 0, vm).nn(0xd188add)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, vm).nn(0xbd7febf)?, vm, mut th)? {
-            PcalSymTab.ExtractProcedure(this, AST_Procedure.cast(Vector_java.elementAt_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf + 1, vm).nn(0x921d7c5)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 0, vm).nn(0xbd7febf)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractProcedure(this, AST_Procedure.cast(Vector_java.elementAt_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 1, vm).nn(0x921d7c5)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
-    if Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, vm).nn(0xfa025b6)?, vm, mut th)? > 0 {
-        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf + 1, vm).nn(0xcf51c32)?, 0, vm, mut th)?.r, vm)?
+    if Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 0, vm).nn(0xfa025b6)?, vm, mut th)? > 0 {
+        th.more(sf, 1, 2, vm)
+        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 1, vm).nn(0xcf51c32)?, 0, vm, mut th)?.r, vm)?
         this.iPC_set(ls.nn(0xbd2cd3a)?.label_(vm), vm)
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, vm).nn(0xfa025b6)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf + 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 0, vm).nn(0xfa025b6)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractMultiprocess(this: PcalSymTab, ast: AST_Multiprocess, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     // On 3 Feb 2006, LL moved insertion of "stack" before extraction of
     // global variable decls, so use of "stack" as a global variable would be
     // detected.
-    if Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, vm).nn(0xbd7febf)?, vm, mut th)? > 0 {
+    let sf = th.enter(1, 3, vm)?
+    if Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 0, vm).nn(0xbd7febf)?, vm, mut th)? > 0 {
         let _ = PcalSymTab.InsertSym_v(this, PcalSymTab.GLOBAL, S_stack, S__0000, S__0000, 0, 0, vm, mut th)?
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, vm).nn(0xd188add)?, vm, mut th)? {
-            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf + 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 0, vm).nn(0xd188add)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, vm).nn(0xbd7febf)?, vm, mut th)? {
-            PcalSymTab.ExtractProcedure(this, AST_Procedure.cast(Vector_java.elementAt_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf + 1, vm).nn(0x921d7c5)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 0, vm).nn(0xbd7febf)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractProcedure(this, AST_Procedure.cast(Vector_java.elementAt_v(ast.nn(0x08a4440)?.prcds_(vm).keep(sf, 1, vm).nn(0x921d7c5)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x8420068)?.procs_(vm).keep(sf, vm).nn(0x8a36ffc)?, vm, mut th)? {
-            PcalSymTab.ExtractProcess(this, AST_Process.cast(Vector_java.elementAt_v(ast.nn(0x8420068)?.procs_(vm).keep(sf + 1, vm).nn(0x5ed4902)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__0000, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0x8420068)?.procs_(vm).keep(sf, 0, vm).nn(0x8a36ffc)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractProcess(this, AST_Process.cast(Vector_java.elementAt_v(ast.nn(0x8420068)?.procs_(vm).keep(sf, 1, vm).nn(0x5ed4902)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), S__0000, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractProcedure(this: PcalSymTab, ast: AST_Procedure, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if !PcalSymTab.InsertProc_v(this, ast, vm, mut th)? {
-        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf + 3, vm), S_Procedure__79a2, ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+        let sf = th.enter(4, 4, vm)?
+        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf, 3, vm), S_Procedure__79a2, ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm)
+        th.sp = sf
     }
-    let b: bool = PcalSymTab.InsertSym_v(this, PcalSymTab.PROCEDURE, ast.nn(0x3c07e15)?.name_(vm).keep(sf, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?
+    let sf = th.enter(1, 4, vm)?
+    let b: bool = PcalSymTab.InsertSym_v(this, PcalSymTab.PROCEDURE, ast.nn(0x3c07e15)?.name_(vm).keep(sf, 0, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, vm).nn(0xd188add)?, vm, mut th)? {
-            PcalSymTab.ExtractPVarDecl(this, AST_PVarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf + 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), vm, mut th)?
+        th.more(sf, 1, 4, vm)
+        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 0, vm).nn(0xd188add)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractPVarDecl(this, AST_PVarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xa630ea3)?.params_(vm).keep(sf, vm).nn(0x6abe9b4)?, vm, mut th)? {
-            PcalSymTab.ExtractParamDecl(this, AST_PVarDecl.cast(Vector_java.elementAt_v(ast.nn(0xa630ea3)?.params_(vm).keep(sf + 1, vm).nn(0x29d316c)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), vm, mut th)?
+        th.more(sf, 1, 4, vm)
+        while i < Vector_java.size_v(ast.nn(0xa630ea3)?.params_(vm).keep(sf, 0, vm).nn(0x6abe9b4)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractParamDecl(this, AST_PVarDecl.cast(Vector_java.elementAt_v(ast.nn(0xa630ea3)?.params_(vm).keep(sf, 1, vm).nn(0x29d316c)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, vm).nn(0xfa025b6)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf + 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), S_procedure, vm, mut th)?
+        th.more(sf, 1, 4, vm)
+        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 0, vm).nn(0xfa025b6)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), S_procedure, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractProcess(this: PcalSymTab, ast: AST_Process, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let b: bool = false
     if !PcalSymTab.InsertProcess_v(this, ast, vm, mut th)? {
-        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf + 3, vm), S_Process__e6fc, ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+        let sf = th.enter(4, 4, vm)?
+        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf, 3, vm), S_Process__e6fc, ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm)
+        th.sp = sf
     }
-    b = PcalSymTab.InsertSym_v(this, PcalSymTab.PROCESS, ast.nn(0x3c07e15)?.name_(vm).keep(sf, vm), context, S_process, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?
+    let sf = th.enter(1, 4, vm)?
+    b = PcalSymTab.InsertSym_v(this, PcalSymTab.PROCESS, ast.nn(0x3c07e15)?.name_(vm).keep(sf, 0, vm), context, S_process, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, vm).nn(0xd188add)?, vm, mut th)? {
-            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf + 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), vm, mut th)?
+        th.more(sf, 1, 4, vm)
+        while i < Vector_java.size_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 0, vm).nn(0xd188add)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractVarDecl(this, AST_VarDecl.cast(Vector_java.elementAt_v(ast.nn(0x510d819)?.decls_(vm).keep(sf, 1, vm).nn(0xa6263e3)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, vm).nn(0xfa025b6)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf + 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf + 2, vm), S_process, vm, mut th)?
+        th.more(sf, 1, 4, vm)
+        while i < Vector_java.size_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 0, vm).nn(0xfa025b6)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xb7022f9)?.body_(vm).keep(sf, 1, vm).nn(0xcf51c32)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm), ast.nn(0x3c07e15)?.name_(vm).keep(sf, 2, vm), S_process, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn PcalSymTab.ExtractVarDecl(this: PcalSymTab, ast: AST_VarDecl, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
     let vtype: i32 = if Str.isEmpty(context.nn(0x45fd469)?, vm)? { PcalSymTab.GLOBAL } else { PcalSymTab.PROCESSVAR }
-    if (!PcalSymTab.InsertSym_v(this, vtype, ast.nn(0x5a6496d)?.var_(vm).keep(sf, vm), context, S_process, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
-        this.errorReport_set(cat2(cat8(this.errorReport_(vm).keep(sf + 4, vm), S__2e2a, Str { r: PcalSymTab.vtypeName_(vm).at(vtype, 0xd5c4f7f, vm)? }.keep(sf + 3, vm), S__c6ef, ast.nn(0x5a6496d)?.var_(vm).keep(sf + 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_column__8685, vm, mut th)?.keep(sf + 6, vm), Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), vm, mut th)?, vm)
+    let sf = th.enter(1, 7, vm)?
+    if (!PcalSymTab.InsertSym_v(this, vtype, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 0, vm), context, S_process, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
+        th.more(sf, 1, 7, vm)
+        this.errorReport_set(cat2(cat8(this.errorReport_(vm).keep(sf, 4, vm), S__2e2a, Str { r: PcalSymTab.vtypeName_(vm).at(vtype, 0xd5c4f7f, vm)? }.keep(sf, 3, vm), S__c6ef, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 2, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_column__8685, vm, mut th)?.keep(sf, 6, vm), Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), vm, mut th)?, vm)
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn PcalSymTab.ExtractPVarDecl(this: PcalSymTab, ast: AST_PVarDecl, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.PROCEDUREVAR, ast.nn(0x5a6496d)?.var_(vm).keep(sf, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
-        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf + 4, vm), S_Procedure_variable__2250, ast.nn(0x5a6496d)?.var_(vm).keep(sf + 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?, vm)
+    let sf = th.enter(1, 5, vm)?
+    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.PROCEDUREVAR, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 0, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
+        th.more(sf, 1, 5, vm)
+        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf, 4, vm), S_Procedure_variable__2250, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?, vm)
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 pub fn PcalSymTab.ExtractParamDecl(this: PcalSymTab, ast: AST_PVarDecl, context: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.PARAMETER, ast.nn(0x5a6496d)?.var_(vm).keep(sf, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
-        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf + 4, vm), S_Parameter__2f68, ast.nn(0x5a6496d)?.var_(vm).keep(sf + 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?, vm)
+    let sf = th.enter(1, 5, vm)?
+    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.PARAMETER, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 0, vm), context, S_procedure, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
+        th.more(sf, 1, 5, vm)
+        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf, 4, vm), S_Parameter__2f68, ast.nn(0x5a6496d)?.var_(vm).keep(sf, 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?, vm)
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractLabeledStmt(this: PcalSymTab, ast: AST_LabeledStmt, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.LABEL, ast.nn(0xfdcbdcc)?.label_(vm).keep(sf, vm), context, cType, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
-        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf + 4, vm), S_Label__4b0d, ast.nn(0xfdcbdcc)?.label_(vm).keep(sf + 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?, vm)
+    let sf = th.enter(1, 5, vm)?
+    if (!PcalSymTab.InsertSym_v(this, PcalSymTab.LABEL, ast.nn(0xfdcbdcc)?.label_(vm).keep(sf, 0, vm), context, cType, AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), AST { r: ast.r }.nn(0x2872243)?.col_(vm), vm, mut th)?) {
+        th.more(sf, 1, 5, vm)
+        this.errorReport_set(cat7(this.errorReport_(vm).keep(sf, 4, vm), S_Label__4b0d, ast.nn(0xfdcbdcc)?.label_(vm).keep(sf, 3, vm), S_redefined_at_line, Str.valueOf_int(AST { r: ast.r }.nn(0x35d4f6a)?.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_column__8685, Str.valueOf_int(AST { r: ast.r }.nn(0x2872243)?.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?, vm)
+        th.sp = sf + 1
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xfcf1855)?.stmts_(vm).keep(sf, vm).nn(0x40e6f61)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0xfcf1855)?.stmts_(vm).keep(sf + 1, vm).nn(0x1584867)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        th.more(sf, 1, 3, vm)
+        while i < Vector_java.size_v(ast.nn(0xfcf1855)?.stmts_(vm).keep(sf, 0, vm).nn(0x40e6f61)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0xfcf1855)?.stmts_(vm).keep(sf, 1, vm).nn(0x1584867)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractWhile(this: PcalSymTab, ast: AST_While, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x6315830)?.unlabDo_(vm).keep(sf, vm).nn(0xd136948)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x6315830)?.unlabDo_(vm).keep(sf + 1, vm).nn(0xf4b1891)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x6315830)?.unlabDo_(vm).keep(sf, 0, vm).nn(0xd136948)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x6315830)?.unlabDo_(vm).keep(sf, 1, vm).nn(0xf4b1891)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x231fdd7)?.labDo_(vm).keep(sf, vm).nn(0xcd50f77)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0x231fdd7)?.labDo_(vm).keep(sf + 1, vm).nn(0xa1ee87d)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x231fdd7)?.labDo_(vm).keep(sf, 0, vm).nn(0xcd50f77)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0x231fdd7)?.labDo_(vm).keep(sf, 1, vm).nn(0xa1ee87d)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn PcalSymTab.ExtractAssign(this: PcalSymTab, ast: AST_Assign, context: Str, cType: Str) {
@@ -679,35 +771,42 @@ pub fn PcalSymTab.ExtractWhile(this: PcalSymTab, ast: AST_While, context: Str, c
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractIf(this: PcalSymTab, ast: AST_If, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x94d2b90)?.Then_(vm).keep(sf, vm).nn(0xe9ff65a)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x94d2b90)?.Then_(vm).keep(sf + 1, vm).nn(0xbf4ecd6)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x94d2b90)?.Then_(vm).keep(sf, 0, vm).nn(0xe9ff65a)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x94d2b90)?.Then_(vm).keep(sf, 1, vm).nn(0xbf4ecd6)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x4c9b732)?.Else_(vm).keep(sf, vm).nn(0x54d0eec)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x4c9b732)?.Else_(vm).keep(sf + 1, vm).nn(0x2a20568)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x4c9b732)?.Else_(vm).keep(sf, 0, vm).nn(0x54d0eec)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x4c9b732)?.Else_(vm).keep(sf, 1, vm).nn(0x2a20568)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractWith(this: PcalSymTab, ast: AST_With, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x0f5b457)?.Do_(vm).keep(sf, vm).nn(0xfda5ad5)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x0f5b457)?.Do_(vm).keep(sf + 1, vm).nn(0xe77e115)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x0f5b457)?.Do_(vm).keep(sf, 0, vm).nn(0xfda5ad5)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x0f5b457)?.Do_(vm).keep(sf, 1, vm).nn(0xe77e115)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn PcalSymTab.ExtractWhen(this: PcalSymTab, ast: AST_When, context: Str, cType: Str) {
@@ -728,36 +827,47 @@ pub fn PcalSymTab.ExtractWith(this: PcalSymTab, ast: AST_With, context: Str, cTy
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractLabelIf(this: PcalSymTab, ast: AST_LabelIf, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xe2f3bc1)?.unlabThen_(vm).keep(sf, vm).nn(0x1cf331c)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0xe2f3bc1)?.unlabThen_(vm).keep(sf + 1, vm).nn(0x4d837aa)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0xe2f3bc1)?.unlabThen_(vm).keep(sf, 0, vm).nn(0x1cf331c)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0xe2f3bc1)?.unlabThen_(vm).keep(sf, 1, vm).nn(0x4d837aa)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0xc9d154c)?.labThen_(vm).keep(sf, vm).nn(0x7c00b30)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xc9d154c)?.labThen_(vm).keep(sf + 1, vm).nn(0x9f7ba7a)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0xc9d154c)?.labThen_(vm).keep(sf, 0, vm).nn(0x7c00b30)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0xc9d154c)?.labThen_(vm).keep(sf, 1, vm).nn(0x9f7ba7a)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x9abc763)?.unlabElse_(vm).keep(sf, vm).nn(0x87c4baf)?, vm, mut th)? {
-            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x9abc763)?.unlabElse_(vm).keep(sf + 1, vm).nn(0xb85503d)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x9abc763)?.unlabElse_(vm).keep(sf, 0, vm).nn(0x87c4baf)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(ast.nn(0x9abc763)?.unlabElse_(vm).keep(sf, 1, vm).nn(0xb85503d)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x819a0ef)?.labElse_(vm).keep(sf, vm).nn(0xe6d23c2)?, vm, mut th)? {
-            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0x819a0ef)?.labElse_(vm).keep(sf + 1, vm).nn(0x0a4d30c)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x819a0ef)?.labElse_(vm).keep(sf, 0, vm).nn(0xe6d23c2)?, vm, mut th)? {
+            th.poll(vm)
+            PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(ast.nn(0x819a0ef)?.labElse_(vm).keep(sf, 1, vm).nn(0x0a4d30c)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn PcalSymTab.ExtractCall(this: PcalSymTab, ast: AST_Call, context: Str, cType: Str) {
@@ -783,76 +893,95 @@ pub fn PcalSymTab.ExtractLabelIf(this: PcalSymTab, ast: AST_LabelIf, context: St
 /// Handling of Either and LabelEither added by LL on 24 Jan 2006.       *
 @overflow(wrap)
 pub fn PcalSymTab.ExtractEither(this: PcalSymTab, ast: AST_Either, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x4e920bc)?.ors_(vm).keep(sf, vm).nn(0x9152cff)?, vm, mut th)? {
-            let orClause: Vector_java = Vector_java.cast(Vector_java.elementAt_v(ast.nn(0x4e920bc)?.ors_(vm).keep(sf + 1, vm).nn(0xe286ec1)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        let sf = th.enter(3, 3, vm)?
+        while i < Vector_java.size_v(ast.nn(0x4e920bc)?.ors_(vm).keep(sf, 0, vm).nn(0x9152cff)?, vm, mut th)? {
+            th.poll(vm)
+            let orClause: Vector_java = Vector_java.cast(Vector_java.elementAt_v(ast.nn(0x4e920bc)?.ors_(vm).keep(sf, 1, vm).nn(0xe286ec1)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             {
                 let j: i32 = 0
                 while j < Vector_java.size_v(orClause.nn(0x8fdb2f8)?, vm, mut th)? {
-                    PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(orClause.nn(0x652a974)?, j, vm, mut th)?.r, vm)?.keep(sf + 2, vm), context, cType, vm, mut th)?
+                    th.poll(vm)
+                    PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(orClause.nn(0x652a974)?, j, vm, mut th)?.r, vm)?.keep(sf, 2, vm), context, cType, vm, mut th)?
                     j = j + 1
                 }
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn PcalSymTab.ExtractLabelEither(this: PcalSymTab, ast: AST_LabelEither, context: Str, cType: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(ast.nn(0x211a7c1)?.clauses_(vm).keep(sf, vm).nn(0x18cd6cc)?, vm, mut th)? {
-            let orClause: AST_Clause = AST_Clause.cast(Vector_java.elementAt_v(ast.nn(0x211a7c1)?.clauses_(vm).keep(sf + 1, vm).nn(0x3c48616)?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+        let sf = th.enter(5, 5, vm)?
+        while i < Vector_java.size_v(ast.nn(0x211a7c1)?.clauses_(vm).keep(sf, 0, vm).nn(0x18cd6cc)?, vm, mut th)? {
+            th.poll(vm)
+            let orClause: AST_Clause = AST_Clause.cast(Vector_java.elementAt_v(ast.nn(0x211a7c1)?.clauses_(vm).keep(sf, 1, vm).nn(0x3c48616)?, i, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             {
                 let j: i32 = 0
-                while j < Vector_java.size_v(orClause.nn(0x1419a43)?.unlabOr_(vm).keep(sf + 2, vm).nn(0x97f6631)?, vm, mut th)? {
-                    PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(orClause.nn(0x1419a43)?.unlabOr_(vm).keep(sf + 3, vm).nn(0xfe8679d)?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm), context, cType, vm, mut th)?
+                while j < Vector_java.size_v(orClause.nn(0x1419a43)?.unlabOr_(vm).keep(sf, 2, vm).nn(0x97f6631)?, vm, mut th)? {
+                    th.poll(vm)
+                    PcalSymTab.ExtractStmt(this, AST.cast(Vector_java.elementAt_v(orClause.nn(0x1419a43)?.unlabOr_(vm).keep(sf, 3, vm).nn(0xfe8679d)?, j, vm, mut th)?.r, vm)?.keep(sf, 4, vm), context, cType, vm, mut th)?
                     j = j + 1
                 }
             }
             {
                 let j: i32 = 0
-                while j < Vector_java.size_v(orClause.nn(0x29883c2)?.labOr_(vm).keep(sf + 2, vm).nn(0x5e02000)?, vm, mut th)? {
-                    PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(orClause.nn(0x29883c2)?.labOr_(vm).keep(sf + 3, vm).nn(0x3f7ad30)?, j, vm, mut th)?.r, vm)?.keep(sf + 4, vm), context, cType, vm, mut th)?
+                while j < Vector_java.size_v(orClause.nn(0x29883c2)?.labOr_(vm).keep(sf, 2, vm).nn(0x5e02000)?, vm, mut th)? {
+                    th.poll(vm)
+                    PcalSymTab.ExtractLabeledStmt(this, AST_LabeledStmt.cast(Vector_java.elementAt_v(orClause.nn(0x29883c2)?.labOr_(vm).keep(sf, 3, vm).nn(0x3f7ad30)?, j, vm, mut th)?.r, vm)?.keep(sf, 4, vm), context, cType, vm, mut th)?
                     j = j + 1
                 }
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Reports an error if "defaultInitValue" appears in the symbol table.   *
 /// Added by LL on 31 Aug 2007.                                           *
 @overflow(wrap)
 pub fn PcalSymTab.CheckForDefaultInitValue(this: PcalSymTab, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let errors: Str = S__0000.keep(sf, vm)
+    let errors: Str = S__0000
+    let sf = th.open(1, 5, vm)?
     {
         let i: i32 = 0
-        while i < Vector_java.size_v(this.symtab_(vm).keep(sf + 1, vm).nn(0x4ac3122)?, vm, mut th)? {
-            let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf + 2, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
-            if (Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf + 3, vm).nn(0x1bba343)?, Object { r: S_defaultInitValue.r }, vm, mut th)?) {
+        th.more(sf, 1, 5, vm)
+        while i < Vector_java.size_v(this.symtab_(vm).keep(sf, 1, vm).nn(0x4ac3122)?, vm, mut th)? {
+            th.poll(vm)
+            let se: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry.cast(Vector_java.elementAt_v(this.symtab_(vm).keep(sf, 2, vm).nn(0x6e3e06c)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
+            if (Str.equals(se.nn(0x9654cbf)?.id_(vm).keep(sf, 3, vm).nn(0x1bba343)?, Object { r: S_defaultInitValue.r }, vm, mut th)?) {
                 if (Str.equals(errors.nn(0xb8bbb38)?, Object { r: S__0000.r }, vm, mut th)?) {
-                    errors = S_Cannot_use_defaultInitValue_as.keep(sf, vm)
+                    errors = S_Cannot_use_defaultInitValue_as
                 } else {
-                    errors = cat2(errors, S_or__6db8, vm, mut th)?.keep(sf, vm)
+                    errors = cat2(errors, S_or__6db8, vm, mut th)?.keep(sf, 0, vm)
                 }
-                errors = cat3(errors, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf + 4, vm), S_name__4887, vm, mut th)?.keep(sf, vm)
+                errors = cat3(errors, Str { r: PcalSymTab.vtypeName_(vm).at(se.nn(0xe131516)?.type__(vm), 0xd5c4f7f, vm)? }.keep(sf, 4, vm), S_name__4887, vm, mut th)?.keep(sf, 0, vm)
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     if (!Str.equals(errors.nn(0xb8bbb38)?, Object { r: S__0000.r }, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalSymTabException.new(errors, vm, mut th)? }).r)
+        PcalSymTab.CheckForDefaultInitValue_x1(errors, vm, mut th)?
+        th.sp = sf; return ()
     }
     th.sp = sf; return ()
+}
+
+// A part of CheckForDefaultInitValue that ends with an exception.
+@cold fn PcalSymTab.CheckForDefaultInitValue_x1(errors: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, errors.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; PcalSymTabException.new(errors, vm, mut th)? }).r)
 }
 
 // Static initializers
@@ -875,7 +1004,7 @@ pub fn PcalSymTab.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct PcalSymTab_SymTabEntry { pub r: u32 }
 pub const PcalSymTab_SymTabEntry.null: PcalSymTab_SymTabEntry = PcalSymTab_SymTabEntry { r: 0 }
 @inline(always) pub fn PcalSymTab_SymTabEntry.nn(this: PcalSymTab_SymTabEntry, site: u64) -> PcalSymTab_SymTabEntry fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PcalSymTab_SymTabEntry.keep(this: PcalSymTab_SymTabEntry, at: u32, vm: VM) -> PcalSymTab_SymTabEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PcalSymTab_SymTabEntry.keep(this: PcalSymTab_SymTabEntry, sf: u32, k: u64, vm: VM) -> PcalSymTab_SymTabEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PcalSymTab_SymTabEntry.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PcalSymTab_SymTabEntry || (k >= CLASS_COUNT && vm.isUser(k, C_PcalSymTab_SymTabEntry)) }
 @inline(always) pub fn PcalSymTab_SymTabEntry.cast(o: u32, vm: VM) -> PcalSymTab_SymTabEntry fails { Ex } { if o != 0 && !PcalSymTab_SymTabEntry.is(o, vm) { fail badCast(o, C_PcalSymTab_SymTabEntry, vm) }; PcalSymTab_SymTabEntry { r: o } }
 @inline(always) @overflow(wrap) pub fn PcalSymTab_SymTabEntry.type__(this: PcalSymTab_SymTabEntry, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -911,8 +1040,8 @@ pub fn PcalSymTab_SymTabEntry.new(a0: PcalSymTab, a1: i32, a2: Str, a3: Str, a4:
 }
 
 pub fn PcalSymTab_SymTabEntry.toString(this: PcalSymTab_SymTabEntry, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
-    return leave(cat6(cat8(S_id__a18d, this.id_(vm).keep(sf + 3, vm), S_usethis, this.useThis_(vm).keep(sf + 2, vm), S_line__8e12, Str.valueOf_int(this.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_col__c2be, Str.valueOf_int(this.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 6, vm), S_type__bf4a, Str.valueOf_int(this.type__(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S_context__e4b6, this.context_(vm).keep(sf + 4, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(7, 7, vm)?
+    return leave(cat6(cat8(S_id__a18d, this.id_(vm).keep(sf, 3, vm), S_usethis, this.useThis_(vm).keep(sf, 2, vm), S_line__8e12, Str.valueOf_int(this.line_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_col__c2be, Str.valueOf_int(this.col_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 6, vm), S_type__bf4a, Str.valueOf_int(this.type__(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_context__e4b6, this.context_(vm).keep(sf, 4, vm), S__7a27, vm, mut th)?, sf, mut th)
 }
 
 // End of SymTabEntry
@@ -921,7 +1050,7 @@ pub fn PcalSymTab_SymTabEntry.toString(this: PcalSymTab_SymTabEntry, vm: VM, mut
 @derive(Copy, Eq) pub struct PcalSymTab_ProcedureEntry { pub r: u32 }
 pub const PcalSymTab_ProcedureEntry.null: PcalSymTab_ProcedureEntry = PcalSymTab_ProcedureEntry { r: 0 }
 @inline(always) pub fn PcalSymTab_ProcedureEntry.nn(this: PcalSymTab_ProcedureEntry, site: u64) -> PcalSymTab_ProcedureEntry fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PcalSymTab_ProcedureEntry.keep(this: PcalSymTab_ProcedureEntry, at: u32, vm: VM) -> PcalSymTab_ProcedureEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PcalSymTab_ProcedureEntry.keep(this: PcalSymTab_ProcedureEntry, sf: u32, k: u64, vm: VM) -> PcalSymTab_ProcedureEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PcalSymTab_ProcedureEntry.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PcalSymTab_ProcedureEntry || (k >= CLASS_COUNT && vm.isUser(k, C_PcalSymTab_ProcedureEntry)) }
 @inline(always) pub fn PcalSymTab_ProcedureEntry.cast(o: u32, vm: VM) -> PcalSymTab_ProcedureEntry fails { Ex } { if o != 0 && !PcalSymTab_ProcedureEntry.is(o, vm) { fail badCast(o, C_PcalSymTab_ProcedureEntry, vm) }; PcalSymTab_ProcedureEntry { r: o } }
 @inline(always) pub fn PcalSymTab_ProcedureEntry.name_(this: PcalSymTab_ProcedureEntry, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -936,22 +1065,24 @@ pub const PcalSymTab_ProcedureEntry.null: PcalSymTab_ProcedureEntry = PcalSymTab
 @inline(always) pub fn PcalSymTab_ProcedureEntry.ast_set(this: PcalSymTab_ProcedureEntry, v: AST_Procedure, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn PcalSymTab_ProcedureEntry.init(this: PcalSymTab_ProcedureEntry, this_0: PcalSymTab, p: AST_Procedure, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.name_set(p.nn(0x9330258)?.name_(vm), vm)
     this.params_set(p.nn(0x043f5fa)?.params_(vm), vm)
     this.decls_set(p.nn(0x81a0d5c)?.decls_(vm), vm)
     this.ast_set(p, vm)
-    if Vector_java.size_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, vm).nn(0x3c41257)?, vm, mut th)? == 0 {
+    let sf = th.enter(1, 2, vm)?
+    if Vector_java.size_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, 0, vm).nn(0x3c41257)?, vm, mut th)? == 0 {
         this.iPC_set(Str.null, vm)
     } else {
-        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(p.nn(0x02aaae0)?.body_(vm).keep(sf + 1, vm).nn(0x2619897)?, 0, vm, mut th)?.r, vm)?
+        th.more(sf, 1, 2, vm)
+        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, 1, vm).nn(0x2619897)?, 0, vm, mut th)?.r, vm)?
         this.iPC_set(ls.nn(0xbd2cd3a)?.label_(vm), vm)
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 pub fn PcalSymTab_ProcedureEntry.new(a0: PcalSymTab, a1: AST_Procedure, vm: VM, mut th: Th) -> PcalSymTab_ProcedureEntry needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PcalSymTab_ProcedureEntry { r: alloc(C_PcalSymTab_ProcedureEntry, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PcalSymTab_ProcedureEntry { r: alloc(C_PcalSymTab_ProcedureEntry, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -963,7 +1094,7 @@ pub fn PcalSymTab_ProcedureEntry.new(a0: PcalSymTab, a1: AST_Procedure, vm: VM, 
 @derive(Copy, Eq) pub struct PcalSymTab_ProcessEntry { pub r: u32 }
 pub const PcalSymTab_ProcessEntry.null: PcalSymTab_ProcessEntry = PcalSymTab_ProcessEntry { r: 0 }
 @inline(always) pub fn PcalSymTab_ProcessEntry.nn(this: PcalSymTab_ProcessEntry, site: u64) -> PcalSymTab_ProcessEntry fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PcalSymTab_ProcessEntry.keep(this: PcalSymTab_ProcessEntry, at: u32, vm: VM) -> PcalSymTab_ProcessEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PcalSymTab_ProcessEntry.keep(this: PcalSymTab_ProcessEntry, sf: u32, k: u64, vm: VM) -> PcalSymTab_ProcessEntry { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PcalSymTab_ProcessEntry.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PcalSymTab_ProcessEntry || (k >= CLASS_COUNT && vm.isUser(k, C_PcalSymTab_ProcessEntry)) }
 @inline(always) pub fn PcalSymTab_ProcessEntry.cast(o: u32, vm: VM) -> PcalSymTab_ProcessEntry fails { Ex } { if o != 0 && !PcalSymTab_ProcessEntry.is(o, vm) { fail badCast(o, C_PcalSymTab_ProcessEntry, vm) }; PcalSymTab_ProcessEntry { r: o } }
 @inline(always) pub fn PcalSymTab_ProcessEntry.name_(this: PcalSymTab_ProcessEntry, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -980,23 +1111,25 @@ pub const PcalSymTab_ProcessEntry.null: PcalSymTab_ProcessEntry = PcalSymTab_Pro
 @inline(always) pub fn PcalSymTab_ProcessEntry.ast_set(this: PcalSymTab_ProcessEntry, v: AST_Process, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn PcalSymTab_ProcessEntry.init(this: PcalSymTab_ProcessEntry, this_0: PcalSymTab, p: AST_Process, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     this.name_set(p.nn(0x9330258)?.name_(vm), vm)
     this.isEq_set(p.nn(0x11a1c2f)?.isEq_(vm), vm)
     this.id_set(p.nn(0xd3de563)?.id_(vm), vm)
     this.decls_set(p.nn(0x81a0d5c)?.decls_(vm), vm)
     this.ast_set(p, vm)
-    if Vector_java.size_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, vm).nn(0x3c41257)?, vm, mut th)? == 0 {
+    let sf = th.enter(1, 2, vm)?
+    if Vector_java.size_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, 0, vm).nn(0x3c41257)?, vm, mut th)? == 0 {
         this.iPC_set(Str.null, vm)
     } else {
-        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(p.nn(0x02aaae0)?.body_(vm).keep(sf + 1, vm).nn(0x2619897)?, 0, vm, mut th)?.r, vm)?
+        th.more(sf, 1, 2, vm)
+        let ls: AST_LabeledStmt = AST_LabeledStmt.cast(Vector_java.elementAt_v(p.nn(0x02aaae0)?.body_(vm).keep(sf, 1, vm).nn(0x2619897)?, 0, vm, mut th)?.r, vm)?
         this.iPC_set(ls.nn(0xbd2cd3a)?.label_(vm), vm)
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }
 pub fn PcalSymTab_ProcessEntry.new(a0: PcalSymTab, a1: AST_Process, vm: VM, mut th: Th) -> PcalSymTab_ProcessEntry needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PcalSymTab_ProcessEntry { r: alloc(C_PcalSymTab_ProcessEntry, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PcalSymTab_ProcessEntry { r: alloc(C_PcalSymTab_ProcessEntry, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)

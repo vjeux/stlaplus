@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TLCTimerTask { pub r: u32 }
 pub const TLCTimerTask.null: TLCTimerTask = TLCTimerTask { r: 0 }
 @inline(always) pub fn TLCTimerTask.nn(this: TLCTimerTask, site: u64) -> TLCTimerTask fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLCTimerTask.keep(this: TLCTimerTask, at: u32, vm: VM) -> TLCTimerTask { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCTimerTask.keep(this: TLCTimerTask, sf: u32, k: u64, vm: VM) -> TLCTimerTask { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCTimerTask.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCTimerTask || (k >= CLASS_COUNT && vm.isUser(k, C_TLCTimerTask)) }
 @inline(always) pub fn TLCTimerTask.cast(o: u32, vm: VM) -> TLCTimerTask fails { Ex } { if o != 0 && !TLCTimerTask.is(o, vm) { fail badCast(o, C_TLCTimerTask, vm) }; TLCTimerTask { r: o } }
 pub const TLCTimerTask.PERIOD: i64 = 60000i64
@@ -39,61 +39,65 @@ pub fn TLCTimerTask.new(a0: Timer, a1: Arr, a2: Str, vm: VM, mut th: Th) -> TLCT
 // (non-Javadoc)
 // @see java.util.TimerTask#run()
 pub fn TLCTimerTask.run(this: TLCTimerTask, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if TLCTimerTask.noActivityWithin(this, TLCTimerTask.TIMEOUT_(vm), vm, mut th)? {
         // If we haven't seen any activity within the timeout, we
         // actively call the server to find out if it is still alive and
         // model checking is ongoing.
+        let base1: u32 = th.sp
         try {
             // If the master has crashed, the RMI lookup is going to fail
             let server: TLCServerRMI = TLCServerRMI.cast(Naming.lookup(this.serverUrl_(vm), vm, mut th)?.r, vm)?
             // At this point the master is responsive, but model checking
             // might has ended already
-            if TLCServerRMI.isDone_v(server.keep(sf, vm).nn(0x9928239)?, vm, mut th)? {
+            let sf = th.open(1, 1, vm)?
+            if TLCServerRMI.isDone_v(server.keep(sf, 0, vm).nn(0x9928239)?, vm, mut th)? {
                 TLCTimerTask.exitWorker(this, Throwable.null, vm, mut th)?
             }
+            th.sp = sf
         } catch { ee1 => {
-            th.sp = sf + 2
-            vm.drop(sf, sf + 2)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if MalformedURLException.is(xx2.r, vm) {
-                let e: MalformedURLException = MalformedURLException { r: xx2.r }.keep(sf + 1, vm)
+            th.sp = base1
+            let sf = th.begin(2, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if MalformedURLException.is(xx1.r, vm) {
+                let e: MalformedURLException = MalformedURLException { r: xx1.r }.keep(sf, 1, vm)
                 // not expected to happen
                 { let t1: Logger = TLCTimerTask.LOGGER_(vm); let t2: Level = Level.FINEST_(Level.on(vm, mut th)?); let t3: Throwable = Throwable { r: e.r }; Logger.log_Str_Str_Level_Str_Throwable(t1.nn(0x39974b6)?, S_tlc2_tool_distributed_TLCTimerTask, S_run, t2, S_Failed_to_exit_worker, t3, vm, mut th)? }
-            } else if RemoteException.is(xx2.r, vm) {
-                let e: RemoteException = RemoteException { r: xx2.r }
-                TLCTimerTask.exitWorker(this, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
-            } else if NotBoundException.is(xx2.r, vm) {
-                let e: NotBoundException = NotBoundException { r: xx2.r }
-                TLCTimerTask.exitWorker(this, Throwable { r: e.r }.keep(sf + 1, vm), vm, mut th)?
+            } else if RemoteException.is(xx1.r, vm) {
+                let e: RemoteException = RemoteException { r: xx1.r }
+                TLCTimerTask.exitWorker(this, Throwable { r: e.r }.keep(sf, 1, vm), vm, mut th)?
+            } else if NotBoundException.is(xx1.r, vm) {
+                let e: NotBoundException = NotBoundException { r: xx1.r }
+                TLCTimerTask.exitWorker(this, Throwable { r: e.r }.keep(sf, 1, vm), vm, mut th)?
             } else { fail ee1 }
+            th.sp = sf
         } }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn TLCTimerTask.noActivityWithin(this: TLCTimerTask, timeout: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let lastInvocation: i64 = TLCTimerTask.getMostRecentInvocation(this, vm, mut th)?
     if lastInvocation == (-1i64) {
         // The worker is currently computing states, thus we count this as
         // an activity
-        return leave(false, sf, mut th)
+        return false
     } else {
-        let now: i64 = Date.getTime_v(Date.new(vm, mut th)?.keep(sf, vm), vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        let now: i64 = Date.getTime_v(Date.new(vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
         return leave((lastInvocation == 0i64) || ((now - lastInvocation) > timeout.to_i64()), sf, mut th)
     }
 }
 
 @overflow(wrap)
 pub fn TLCTimerTask.getMostRecentInvocation(this: TLCTimerTask, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let minInvocation: i64 = 0i64
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < this.runnables_(vm).len(0x1d3e552, vm)? {
-            let tlcWorker: TLCWorker = TLCWorker_TLCWorkerRunnable.getTLCWorker_v(TLCWorker_TLCWorkerRunnable { r: this.runnables_(vm).at(i, 0x53f634c, vm)? }.keep(sf, vm).nn(0xd6a81dd)?, vm, mut th)?.keep(sf, vm)
+            th.poll(vm)
+            let tlcWorker: TLCWorker = TLCWorker_TLCWorkerRunnable.getTLCWorker_v(TLCWorker_TLCWorkerRunnable { r: this.runnables_(vm).at(i, 0x53f634c, vm)? }.keep(sf, 0, vm).nn(0xd6a81dd)?, vm, mut th)?.keep(sf, 0, vm)
             // If one of the TLCworker threads is computing states, we assume
             // the TLCMaster/TLCServer to still be alive. At least we definitely
             // want to finish the computation first. Under the condition of a
@@ -108,13 +112,13 @@ pub fn TLCTimerTask.getMostRecentInvocation(this: TLCTimerTask, vm: VM, mut th: 
             minInvocation = Math.max_long_long(minInvocation, lastInvocation)
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(minInvocation, sf, mut th)
+    return minInvocation
 }
 
 @overflow(wrap)
 pub fn TLCTimerTask.exitWorker(this: TLCTimerTask, e: Throwable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if e.r != 0 {
         let _ = MP.printError_int_Throwable(EC.TLC_DISTRIBUTED_SERVER_NOT_RUNNING, e, MP.on(vm, mut th)?, mut th)?
     } else {
@@ -122,35 +126,38 @@ pub fn TLCTimerTask.exitWorker(this: TLCTimerTask, e: Throwable, vm: VM, mut th:
     }
     {
         let i: i32 = 0
+        let sf = th.enter(2, 2, vm)?
         while i < this.runnables_(vm).len(0x1d3e552, vm)? {
+            th.poll(vm)
             try {
                 let runnable: TLCWorker_TLCWorkerRunnable = TLCWorker_TLCWorkerRunnable { r: this.runnables_(vm).at(i, 0x53f634c, vm)? }
-                TLCWorker.exit__v(TLCWorker_TLCWorkerRunnable.getTLCWorker_v(runnable.keep(sf, vm).nn(0xd66ef64)?, vm, mut th)?.keep(sf + 1, vm).nn(0xebdadeb)?, vm, mut th)?
+                TLCWorker.exit__v(TLCWorker_TLCWorkerRunnable.getTLCWorker_v(runnable.keep(sf, 0, vm).nn(0xd66ef64)?, vm, mut th)?.keep(sf, 1, vm).nn(0xebdadeb)?, vm, mut th)?
             } catch { ee1 => {
                 th.sp = sf + 2
                 vm.drop(sf, sf + 2)
-                let xx2: Throwable = caught(ee1, sf, vm, mut th)
-                if NoSuchObjectException.is(xx2.r, vm) {
-                    let ex: NoSuchObjectException = NoSuchObjectException { r: xx2.r }.keep(sf + 1, vm)
+                let xx1: Throwable = caught(ee1, sf, vm, mut th)
+                if NoSuchObjectException.is(xx1.r, vm) {
+                    let ex: NoSuchObjectException = NoSuchObjectException { r: xx1.r }.keep(sf, 1, vm)
                     // not expected to happen
                     { let t1: Logger = TLCTimerTask.LOGGER_(vm); let t2: Level = Level.FINEST_(Level.on(vm, mut th)?); let t3: Throwable = Throwable { r: ex.r }; Logger.log_Str_Str_Level_Str_Throwable(t1.nn(0x39974b6)?, S_tlc2_tool_distributed_TLCTimerTask, S_exitWorker, t2, S_Failed_to_exit_worker, t3, vm, mut th)? }
                 } else { fail ee1 }
             } }
             i = i + 1
         }
+        th.sp = sf
     }
     // Cancel this time after having exited the worker. Otherwise we keep on
     // going forever.
     Timer.cancel_v(this.timer_(vm).nn(0x36286b8)?, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 // Static initializers
 @overflow(wrap)
 pub fn TLCTimerTask.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    TLCTimerTask.LOGGER_set(Logger.getLogger(Class.getName(classOf(C_TLCTimerTask), vm, mut th)?.keep(sf, vm), Logger.on(vm, mut th)?, mut th)?, vm)
-    TLCTimerTask.TIMEOUT_set(Integer.intValue(Integer.getInteger_Str_int(cat2(Class.getName(classOf(C_TLCTimerTask), vm, mut th)?.keep(sf, vm), S_timeout, vm, mut th)?.keep(sf + 1, vm), 60, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm) * 1000, vm)
+    let sf = th.enter(2, 2, vm)?
+    TLCTimerTask.LOGGER_set(Logger.getLogger(Class.getName(classOf(C_TLCTimerTask), vm, mut th)?.keep(sf, 0, vm), Logger.on(vm, mut th)?, mut th)?, vm)
+    TLCTimerTask.TIMEOUT_set(Integer.intValue(Integer.getInteger_Str_int(cat2(Class.getName(classOf(C_TLCTimerTask), vm, mut th)?.keep(sf, 0, vm), S_timeout, vm, mut th)?.keep(sf, 1, vm), 60, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm) * 1000, vm)
     th.sp = sf; return ()
 }
 @inline(always) pub fn TLCTimerTask.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2715) { return vm }; TLCTimerTask.start(vm, mut th)?; vm }

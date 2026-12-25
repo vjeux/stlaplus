@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct LongObjTable { pub r: u32 }
 pub const LongObjTable.null: LongObjTable = LongObjTable { r: 0 }
 @inline(always) pub fn LongObjTable.nn(this: LongObjTable, site: u64) -> LongObjTable fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn LongObjTable.keep(this: LongObjTable, at: u32, vm: VM) -> LongObjTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LongObjTable.keep(this: LongObjTable, sf: u32, k: u64, vm: VM) -> LongObjTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn LongObjTable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongObjTable }
 @inline(always) pub fn LongObjTable.cast(o: u32, vm: VM) -> LongObjTable fails { Ex } { if o != 0 && !LongObjTable.is(o, vm) { fail badCast(o, C_LongObjTable, vm) }; LongObjTable { r: o } }
 @inline(always) @overflow(wrap) pub fn LongObjTable.count_(this: LongObjTable, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -45,8 +45,8 @@ pub fn LongObjTable.init(this: LongObjTable, size: i32, vm: VM, mut th: Th) need
     return ()
 }
 pub fn LongObjTable.new(a0: i32, vm: VM, mut th: Th) -> LongObjTable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = LongObjTable { r: alloc(C_LongObjTable, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LongObjTable { r: alloc(C_LongObjTable, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -55,9 +55,9 @@ pub fn LongObjTable.new(a0: i32, vm: VM, mut th: Th) -> LongObjTable needs { Os 
 // @ requires 0 <= length && keys.length == elems.length;
 @overflow(wrap)
 pub fn LongObjTable.grow(this: LongObjTable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let oldKeys: LongArr = this.keys_(vm).keep(sf, vm)
-    let oldElems: Arr = this.elems_(vm).keep(sf + 1, vm)
+    let sf = th.enter(2, 3, vm)?
+    let oldKeys: LongArr = this.keys_(vm).keep(sf, 0, vm)
+    let oldElems: Arr = this.elems_(vm).keep(sf, 1, vm)
     this.count_set(0, vm)
     this.length_set(Math.min_long_long((2i64 * this.length_(vm).to_i64()) + 1i64, Integer.MAX_VALUE.to_i64()).to_i32(), vm)
     this.thresh_set(this.length_(vm) / 2, vm)
@@ -67,13 +67,15 @@ pub fn LongObjTable.grow(this: LongObjTable, vm: VM, mut th: Th) needs { Os } fa
     // @ loop_writes i, content;
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < oldKeys.len(0xedd56ae, vm)? {
             let elem: Object = Object { r: oldElems.at(i, 0xd4b5a9d, vm)? }
             if elem.r != 0 {
-                let _ = LongObjTable.put(this, oldKeys.at(i, 0xac3632b, vm)?, elem.keep(sf + 2, vm), vm, mut th)?
+                let _ = LongObjTable.put(this, oldKeys.at(i, 0xac3632b, vm)?, elem.keep(sf, 2, vm), vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     th.sp = sf; return ()
 }
@@ -85,7 +87,6 @@ pub fn LongObjTable.grow(this: LongObjTable, vm: VM, mut th: Th) needs { Os } fa
 // @ assignable content;
 @overflow(wrap)
 pub fn LongObjTable.put(this: LongObjTable, k: i64, elem: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.count_(vm) >= this.thresh_(vm) {
         LongObjTable.grow(this, vm, mut th)?
     }
@@ -95,10 +96,10 @@ pub fn LongObjTable.put(this: LongObjTable, k: i64, elem: Object, vm: VM, mut th
             this.keys_(vm).set(loc, k, 0xd16d7e1, vm)?
             this.elems_(vm).set(loc, elem.r, C_Object, 0xa9b5a62, vm)?
             this.count_set(this.count_(vm) + 1, vm)
-            return leave(loc, sf, mut th)
+            return loc
         } else if this.keys_(vm).at(loc, 0x32aa1fa, vm)? == k {
             this.elems_(vm).set(loc, elem.r, C_Object, 0xa9b5a62, vm)?
-            return leave(loc, sf, mut th)
+            return loc
         }
         loc = irem(loc + 1, this.length_(vm))?
     }

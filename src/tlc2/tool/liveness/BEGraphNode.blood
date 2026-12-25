@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct BEGraphNode { pub r: u32 }
 pub const BEGraphNode.null: BEGraphNode = BEGraphNode { r: 0 }
 @inline(always) pub fn BEGraphNode.nn(this: BEGraphNode, site: u64) -> BEGraphNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn BEGraphNode.keep(this: BEGraphNode, at: u32, vm: VM) -> BEGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BEGraphNode.keep(this: BEGraphNode, sf: u32, k: u64, vm: VM) -> BEGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BEGraphNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_BEGraphNode && k <= 2998) || (k >= CLASS_COUNT && vm.isUser(k, C_BEGraphNode)) }
 @inline(always) pub fn BEGraphNode.cast(o: u32, vm: VM) -> BEGraphNode fails { Ex } { if o != 0 && !BEGraphNode.is(o, vm) { fail badCast(o, C_BEGraphNode, vm) }; BEGraphNode { r: o } }
 @inline(always) @overflow(wrap) pub fn BEGraphNode.stateFP_(this: BEGraphNode, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -38,8 +38,8 @@ pub fn BEGraphNode.init(this: BEGraphNode, fp: i64, vm: VM, mut th: Th) needs { 
     return ()
 }
 pub fn BEGraphNode.new(a0: i64, vm: VM, mut th: Th) -> BEGraphNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = BEGraphNode { r: alloc(C_BEGraphNode, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = BEGraphNode { r: alloc(C_BEGraphNode, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -86,14 +86,14 @@ pub fn BEGraphNode.new(a0: i64, vm: VM, mut th: Th) -> BEGraphNode needs { Os } 
 // (non-Javadoc)
 // @see java.lang.Object#equals(java.lang.Object)
 pub fn BEGraphNode.equals(this: BEGraphNode, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.r == obj.r {
-        return leave(true, sf, mut th)
+        return true
     }
     if obj.r == 0 {
-        return leave(false, sf, mut th)
+        return false
     }
-    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r != Object.getClass(obj.nn(0x042fb2e)?, vm, mut th)?.r) {
+    let sf = th.enter(1, 1, vm)?
+    if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm).r != Object.getClass(obj, vm, mut th)?.r) {
         return leave(false, sf, mut th)
     }
     let other: BEGraphNode = BEGraphNode.cast(obj.r, vm)?
@@ -113,22 +113,25 @@ pub fn BEGraphNode.equals(this: BEGraphNode, obj: Object, vm: VM, mut th: Th) ->
 
 @overflow(wrap)
 pub fn BEGraphNode.addTransition(this: BEGraphNode, target: BEGraphNode, slen: i32, alen: i32, acts: BoolArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let num: i32 = this.nnodes_(vm).len(0x38a7614, vm)?
     if acts.r != 0 {
         let pos: i32 = slen + (alen * num)
         {
             let i: i32 = 0
+            let sf = th.enter(1, 1, vm)?
             while i < acts.len(0xbef9f03, vm)? {
+                th.poll(vm)
                 if acts.at(i, 0x47e0139, vm)? {
-                    BitVector.set_int_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, vm).nn(0xec71cab)?, pos + i, vm, mut th)?
+                    BitVector.set_int_v(AbstractGraphNode { r: this.r }.checks_(vm).keep(sf, 0, vm).nn(0xec71cab)?, pos + i, vm, mut th)?
                 }
                 i = i + 1
             }
+            th.sp = sf
         }
     }
-    let newNodes: Arr = Arr.new(num + 1, C_BEGraphNode, vm, mut th)?.keep(sf, vm)
-    System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf + 1, vm), 0, Object { r: newNodes.r }, 0, num, System.on(vm, mut th)?, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let newNodes: Arr = Arr.new(num + 1, C_BEGraphNode, vm, mut th)?.keep(sf, 0, vm)
+    System.arraycopy(Object { r: this.nnodes_(vm).r }.keep(sf, 1, vm), 0, Object { r: newNodes.r }, 0, num, System.on(vm, mut th)?, mut th)?
     newNodes.set(num, target.r, C_BEGraphNode, 0xb0a2b21, vm)?
     this.nnodes_set(newNodes, vm)
     th.sp = sf; return ()
@@ -136,21 +139,22 @@ pub fn BEGraphNode.addTransition(this: BEGraphNode, target: BEGraphNode, slen: i
 
 @overflow(wrap)
 pub fn BEGraphNode.transExists(this: BEGraphNode, target: BEGraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let len: i32 = this.nnodes_(vm).len(0x38a7614, vm)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < len {
-            if ({ let t1: BEGraphNode = target; let t2: Object = Object { r: BEGraphNode { r: this.nnodes_(vm).at(i, 0x538d68b, vm)? }.r }.keep(sf, vm); BEGraphNode.equals_v(t1.nn(0x1a2373d)?, t2, vm, mut th)? }) {
+            if ({ let t1: BEGraphNode = target; let t2: Object = Object { r: BEGraphNode { r: this.nnodes_(vm).at(i, 0x538d68b, vm)? }.r }.keep(sf, 0, vm); BEGraphNode.equals_v(t1.nn(0x1a2373d)?, t2, vm, mut th)? }) {
                 return leave(true, sf, mut th)
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    return leave(false, sf, mut th)
+    return false
 }
 
-@inline(always) pub fn BEGraphNode.getTNode(this: BEGraphNode, tableau: TBGraph, vm: VM, mut th: Th) -> TBGraphNode needs { Os } fails { Ex } {
+@cold pub fn BEGraphNode.getTNode(this: BEGraphNode, tableau: TBGraph, vm: VM, mut th: Th) -> TBGraphNode needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; WrongInvocationException.new(S_TLC_bug_should_never_call_BEGraphNode_g, vm, mut th)? }).r)
 }
 
@@ -176,18 +180,18 @@ pub fn BEGraphNode.setParent(this: BEGraphNode, node: BEGraphNode, vm: VM, mut t
 /// same value. It flips the visited field. We use the high-order bit of
 /// this.number as the visited bit.
 pub fn BEGraphNode.toString(this: BEGraphNode, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let buf_: StringBuffer = StringBuffer.new(vm, mut th)?.keep(sf, 0, vm)
     BEGraphNode.toString_StringBuffer_boolean_v(this, buf_, BEGraphNode.getVisited(this, vm), vm, mut th)?
     return leave(StringBuffer.toString(buf_.nn(0x4fc171a)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn BEGraphNode.toString_StringBuffer_boolean(this: BEGraphNode, buf_: StringBuffer, unseen: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if BEGraphNode.getVisited(this, vm) == unseen {
         BEGraphNode.flipVisited(this, vm)
-        let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(Str.valueOf_long(this.stateFP_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7c90, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
+        let sf = th.enter(2, 2, vm)?
+        let _ = { let t1: StringBuffer = buf_; let t2: Str = cat2(Str.valueOf_long(this.stateFP_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7c90, vm, mut th)?.keep(sf, 1, vm); StringBuffer.append_Str(t1.nn(0x125d557)?, t2, vm, mut th)? }
         let size: i32 = this.nnodes_(vm).len(0x38a7614, vm)?
         if size != 0 {
             let _ = { let t3: StringBuffer = buf_; let t4: i64 = BEGraphNode.nextAt(this, 0, vm)?.nn(0xfd859a4)?.stateFP_(vm); StringBuffer.append_long(t3.nn(0xb6cf545)?, t4, vm, mut th)? }
@@ -195,6 +199,7 @@ pub fn BEGraphNode.toString_StringBuffer_boolean(this: BEGraphNode, buf_: String
         {
             let i: i32 = 1
             while i < size {
+                th.poll(vm)
                 let _ = StringBuffer.append_Str(buf_.nn(0x125d557)?, S__c683, vm, mut th)?
                 let _ = { let t5: StringBuffer = buf_; let t6: i64 = BEGraphNode.nextAt(this, i, vm)?.nn(0xfd859a4)?.stateFP_(vm); StringBuffer.append_long(t5.nn(0xb6cf545)?, t6, vm, mut th)? }
                 i = i + 1
@@ -204,12 +209,14 @@ pub fn BEGraphNode.toString_StringBuffer_boolean(this: BEGraphNode, buf_: String
         {
             let i: i32 = 0
             while i < size {
-                BEGraphNode.toString_StringBuffer_boolean_v(BEGraphNode.nextAt(this, i, vm)?.keep(sf, vm).nn(0x347e5d8)?, buf_, unseen, vm, mut th)?
+                th.poll(vm)
+                BEGraphNode.toString_StringBuffer_boolean_v(BEGraphNode.nextAt(this, i, vm)?.keep(sf, 0, vm).nn(0x347e5d8)?, buf_, unseen, vm, mut th)?
                 i = i + 1
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 // Static initializers

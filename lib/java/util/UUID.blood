@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct UUID { pub r: u32 }
 pub const UUID.null: UUID = UUID { r: 0 }
 @inline(always) pub fn UUID.nn(this: UUID, site: u64) -> UUID fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UUID.keep(this: UUID, at: u32, vm: VM) -> UUID { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UUID.keep(this: UUID, sf: u32, k: u64, vm: VM) -> UUID { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UUID.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UUID }
 @inline(always) pub fn UUID.cast(o: u32, vm: VM) -> UUID fails { Ex } { if o != 0 && !UUID.is(o, vm) { fail badCast(o, C_UUID, vm) }; UUID { r: o } }
 @inline(always) @overflow(wrap) pub fn UUID.mostSigBits_(this: UUID, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -53,11 +53,12 @@ pub fn UUID.randomUUID(vm: VM, mut th: Th) -> UUID needs { Os } fails { Ex } {
 
 @overflow(wrap)
 pub fn UUID.hex(v: i64, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let s: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let s: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = n - 1
         while i >= 0 {
+            th.poll(vm)
             let _ = { let t1: StringBuilder = s; let t2: u16 = { let _ = Character.on(vm, mut th)?; Character.forDigit((v >> (4 * i).to_i64()).to_i32() & 15, 16) }; StringBuilder.append_char(t1.nn(0xde73724)?, t2, vm, mut th)? }
             i = i - 1
         }
@@ -67,8 +68,8 @@ pub fn UUID.hex(v: i64, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { 
 
 @overflow(wrap)
 pub fn UUID.toString(this: UUID, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
-    return leave(cat2(cat8(UUID.hex(this.mostSigBits_(vm) >> 32i64, 8, vm, mut th)?.keep(sf + 3, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm) >> 16i64, 4, vm, mut th)?.keep(sf + 2, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm), 4, vm, mut th)?.keep(sf + 1, vm), S__cfc0, UUID.hex(this.leastSigBits_(vm) >> 48i64, 4, vm, mut th)?.keep(sf, vm), S__cfc0, vm, mut th)?.keep(sf + 5, vm), UUID.hex(this.leastSigBits_(vm), 12, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(6, 6, vm)?
+    return leave(cat2(cat8(UUID.hex(this.mostSigBits_(vm) >> 32i64, 8, vm, mut th)?.keep(sf, 3, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm) >> 16i64, 4, vm, mut th)?.keep(sf, 2, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm), 4, vm, mut th)?.keep(sf, 1, vm), S__cfc0, UUID.hex(this.leastSigBits_(vm) >> 48i64, 4, vm, mut th)?.keep(sf, 0, vm), S__cfc0, vm, mut th)?.keep(sf, 5, vm), UUID.hex(this.leastSigBits_(vm), 12, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) @overflow(wrap) pub fn UUID.hashCode(this: UUID, vm: VM) -> i32 {
@@ -76,8 +77,8 @@ pub fn UUID.toString(this: UUID, vm: VM, mut th: Th) -> Str needs { Os } fails {
     return (h >> 32i64).to_i32() ^ h.to_i32()
 }
 
-@inline(always) pub fn UUID.equals(this: UUID, obj: Object, vm: VM) -> bool fails { Ex } {
-    return (UUID.is(obj.r, vm) && (this.mostSigBits_(vm) == UUID.cast(obj.r, vm)?.nn(0x4ab459b)?.mostSigBits_(vm))) && (this.leastSigBits_(vm) == UUID.cast(obj.r, vm)?.nn(0x82324f6)?.leastSigBits_(vm))
+@inline(always) pub fn UUID.equals(this: UUID, obj: Object, vm: VM) -> bool {
+    return (UUID.is(obj.r, vm) && (this.mostSigBits_(vm) == UUID { r: obj.r }.mostSigBits_(vm))) && (this.leastSigBits_(vm) == UUID { r: obj.r }.leastSigBits_(vm))
 }
 
 pub fn UUID.compareTo_UUID(this: UUID, val: UUID, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {

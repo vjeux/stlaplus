@@ -9,7 +9,7 @@ namespace stla
 @derive(Copy, Eq) pub struct NonLeafProofNode { pub r: u32 }
 pub const NonLeafProofNode.null: NonLeafProofNode = NonLeafProofNode { r: 0 }
 @inline(always) pub fn NonLeafProofNode.nn(this: NonLeafProofNode, site: u64) -> NonLeafProofNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn NonLeafProofNode.keep(this: NonLeafProofNode, at: u32, vm: VM) -> NonLeafProofNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn NonLeafProofNode.keep(this: NonLeafProofNode, sf: u32, k: u64, vm: VM) -> NonLeafProofNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn NonLeafProofNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_NonLeafProofNode || (k >= CLASS_COUNT && vm.isUser(k, C_NonLeafProofNode)) }
 @inline(always) pub fn NonLeafProofNode.cast(o: u32, vm: VM) -> NonLeafProofNode fails { Ex } { if o != 0 && !NonLeafProofNode.is(o, vm) { fail badCast(o, C_NonLeafProofNode, vm) }; NonLeafProofNode { r: o } }
 @inline(always) pub fn NonLeafProofNode.steps_(this: NonLeafProofNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
@@ -128,8 +128,8 @@ pub fn NonLeafProofNode.init(this: NonLeafProofNode, stn: TreeNode, stps: Arr, i
     return ()
 }
 pub fn NonLeafProofNode.new(a0: TreeNode, a1: Arr, a2: Arr, a3: Context_semantic, vm: VM, mut th: Th) -> NonLeafProofNode needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = NonLeafProofNode { r: alloc(C_NonLeafProofNode, 17, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = NonLeafProofNode { r: alloc(C_NonLeafProofNode, 17, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -145,13 +145,13 @@ pub fn NonLeafProofNode.new(a0: TreeNode, a1: Arr, a2: Arr, a3: Context_semantic
 
 @overflow(wrap)
 pub fn NonLeafProofNode.levelCheck(this: NonLeafProofNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Level check the steps and the instantiated modules coming from       *
     // module definitions.                                                  *
     if (LevelNode { r: this.r }.levelChecked_(vm) >= iter) {
-        return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
+        return LevelNode { r: this.r }.levelCorrect_(vm)
     }
-    let ln: Arr = Arr.new(this.steps_(vm).len(0x4ee864e, vm)? + this.insts_(vm).len(0x407ea9c, vm)?, C_LevelNode, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let ln: Arr = Arr.new(this.steps_(vm).len(0x4ee864e, vm)? + this.insts_(vm).len(0x407ea9c, vm)?, C_LevelNode, vm, mut th)?.keep(sf, 0, vm)
     System.arraycopy(Object { r: this.steps_(vm).r }, 0, Object { r: ln.r }, 0, this.steps_(vm).len(0x4ee864e, vm)?, System.on(vm, mut th)?, mut th)?
     System.arraycopy(Object { r: this.insts_(vm).r }, 0, Object { r: ln.r }, this.steps_(vm).len(0x4ee864e, vm)?, this.insts_(vm).len(0x407ea9c, vm)?, System.on(vm, mut th)?, mut th)?
     return leave(LevelNode.levelCheckSubnodes_v(LevelNode { r: this.r }, iter, ln, errors, vm, mut th)?, sf, mut th)
@@ -177,8 +177,8 @@ pub fn NonLeafProofNode.getChildren(this: NonLeafProofNode, vm: VM, mut th: Th) 
 
 @overflow(wrap)
 pub fn NonLeafProofNode.walkGraph(this: NonLeafProofNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
     }
@@ -186,10 +186,13 @@ pub fn NonLeafProofNode.walkGraph(this: NonLeafProofNode, semNodesTable: Hashtab
     ExplorerVisitor.preVisit_v(visitor.nn(0x0f218a8)?, ExploreNode { r: this.r }, vm, mut th)?
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < this.steps_(vm).len(0x4ee864e, vm)? {
-            SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf + 1, vm).nn(0xbf97c27)?, semNodesTable, visitor, vm, mut th)?
+            th.poll(vm)
+            SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf, 1, vm).nn(0xbf97c27)?, semNodesTable, visitor, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf + 1
     }
     // Note: there's no need to walk the defs array because all the nodes   *
     // on it are walked from the nodes under which they appear.             *
@@ -201,32 +204,37 @@ pub fn NonLeafProofNode.walkGraph(this: NonLeafProofNode, semNodesTable: Hashtab
 
 @overflow(wrap)
 pub fn NonLeafProofNode.toString(this: NonLeafProofNode, depth: i32, errors: Errors, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if depth <= 0 {
-        return leave(S__0000, sf, mut th)
+        return S__0000
     }
-    let ret: Str = cat3(S_ProofNode, SemanticNode.toString_int_Errors(SemanticNode { r: ProofNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf + 1, vm), Strings_utilities.indent(2, S_steps__1841, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 4, vm)?
+    let ret: Str = cat3(S_ProofNode, SemanticNode.toString_int_Errors(SemanticNode { r: ProofNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 1, vm), Strings_utilities.indent(2, S_steps__1841, Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 4, vm)
         while i < this.steps_(vm).len(0x4ee864e, vm)? {
-            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf + 1, vm).nn(0x85de59a)?, depth - 1, errors, vm, mut th)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            th.poll(vm)
+            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf, 1, vm).nn(0x85de59a)?, depth - 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
             i = i + 1
         }
+        th.sp = sf + 2
     }
     // The following code for printing the context field copied without     *
     // understanding from ModuleNode.java.                                  *
-    let contextEntries: Vector_utilities = Context_semantic.getContextEntryStringVector_v(this.context_(vm).nn(0x6653697)?, depth - 1, false, errors, vm, mut th)?.keep(sf + 1, vm)
+    let contextEntries: Vector_utilities = Context_semantic.getContextEntryStringVector_v(this.context_(vm).nn(0x6653697)?, depth - 1, false, errors, vm, mut th)?.keep(sf, 1, vm)
     if contextEntries.r != 0 {
         {
             let i: i32 = 0
-            while (i < ArrayList.size_v(ArrayList { r: contextEntries.r }.nn(0xe14f1a6)?, vm, mut th)?) {
-                if Vector_utilities.elementAt(contextEntries.nn(0xc3780f6)?, i, vm, mut th)?.r != 0 {
-                    ret = cat2(ret, Strings_utilities.indent(2, Str.cast(Vector_utilities.elementAt(contextEntries.nn(0xc3780f6)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf, vm)
+            th.more(sf, 2, 4, vm)
+            while (i < ArrayList.size_v(ArrayList { r: contextEntries.r }, vm, mut th)?) {
+                if Vector_utilities.elementAt(contextEntries, i, vm, mut th)?.r != 0 {
+                    ret = cat2(ret, Strings_utilities.indent(2, Str.cast(Vector_utilities.elementAt(contextEntries, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
                 } else {
-                    ret = cat2(ret, S_null__5455, vm, mut th)?.keep(sf, vm)
+                    ret = cat2(ret, S_null__5455, vm, mut th)?.keep(sf, 0, vm)
                 }
                 i = i + 1
             }
+            th.sp = sf + 2
         }
     }
     // for i
@@ -235,18 +243,27 @@ pub fn NonLeafProofNode.toString(this: NonLeafProofNode, depth: i32, errors: Err
 
 @overflow(wrap)
 pub fn NonLeafProofNode.getLevelElement(this: NonLeafProofNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_steps, vm, mut th)?.keep(sf, vm)
-    if (!vm.noAssert && !TreeNode.isKind_v(SemanticNode.getTreeNode(SemanticNode { r: this.r }, vm).keep(sf + 1, vm).nn(0xdd3a7df)?, SyntaxTreeConstants.N_Proof, vm, mut th)?) && vm.asserts(C_NonLeafProofNode) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    let sf = th.enter(4, 4, vm)?
+    let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_steps, vm, mut th)?.keep(sf, 0, vm)
+    if (!vm.noAssert && !TreeNode.isKind_v(SemanticNode.getTreeNode(SemanticNode { r: this.r }, vm).keep(sf, 1, vm).nn(0xdd3a7df)?, SyntaxTreeConstants.N_Proof, vm, mut th)?) && vm.asserts(C_NonLeafProofNode) {
+        NonLeafProofNode.getLevelElement_x1(vm, mut th)?
+        return leave(Element.null, sf, mut th)
     }
-    let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_proofLevel, Integer.toString_int(TreeNode.getProofLevel_v(SemanticNode.getTreeNode(SemanticNode { r: this.r }, vm).keep(sf + 1, vm).nn(0xa6dc50f)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 3, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
+    let _ = { let t1: Node_java = Node_java { r: e.r }; let t2: Node_java = Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_proofLevel, Integer.toString_int(TreeNode.getProofLevel_v(SemanticNode.getTreeNode(SemanticNode { r: this.r }, vm).keep(sf, 1, vm).nn(0xa6dc50f)?, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t1.nn(0x9423196)?, t2, vm, mut th)? }
     {
         let i: i32 = 0
         while i < this.steps_(vm).len(0x4ee864e, vm)? {
-            let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf + 1, vm).nn(0x6f45533)?, doc, context, filter, vm, mut th)?.r }.keep(sf + 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t3: Node_java = Node_java { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: LevelNode { r: this.steps_(vm).at(i, 0xf4efd07, vm)? }.r }.keep(sf, 1, vm).nn(0x6f45533)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 2, vm); Node_java.appendChild_v(t3.nn(0x9423196)?, t4, vm, mut th)? }
             i = i + 1
         }
     }
     return leave(e, sf, mut th)
+}
+
+// A part of getLevelElement that ends with an exception.
+@cold fn NonLeafProofNode.getLevelElement_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }

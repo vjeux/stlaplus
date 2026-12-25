@@ -63,7 +63,7 @@ namespace stla
 @derive(Copy, Eq) pub struct JsonParser { pub r: u32 }
 pub const JsonParser.null: JsonParser = JsonParser { r: 0 }
 @inline(always) pub fn JsonParser.nn(this: JsonParser, site: u64) -> JsonParser fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JsonParser.keep(this: JsonParser, at: u32, vm: VM) -> JsonParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JsonParser.keep(this: JsonParser, sf: u32, k: u64, vm: VM) -> JsonParser { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JsonParser.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonParser }
 @inline(always) pub fn JsonParser.cast(o: u32, vm: VM) -> JsonParser fails { Ex } { if o != 0 && !JsonParser.is(o, vm) { fail badCast(o, C_JsonParser, vm) }; JsonParser { r: o } }
 
@@ -88,8 +88,8 @@ pub fn JsonParser.new(vm: VM, mut th: Th) -> JsonParser needs { Os } fails { Ex 
 /// @throws JsonParseException if the specified text is not valid JSON
 /// @since 2.8.6
 pub fn JsonParser.parseString(json: Str, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(JsonParser.parseReader_Reader(Reader { r: StringReader.new(json, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(JsonParser.parseReader_Reader(Reader { r: StringReader.new(json, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Parses the complete JSON string provided by the reader into a parse tree. An exception is
@@ -103,27 +103,44 @@ pub fn JsonParser.parseString(json: Str, vm: VM, mut th: Th) -> JsonElement need
 ///     JSON
 /// @since 2.8.6
 pub fn JsonParser.parseReader_Reader(reader: Reader, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let base1: u32 = th.sp
     try {
-        let jsonReader: JsonReader = ({ let _ = JsonReader.on(vm, mut th)?; JsonReader.new(reader, vm, mut th)? }).keep(sf, vm)
-        let element: JsonElement = JsonParser.parseReader_JsonReader(jsonReader, vm, mut th)?.keep(sf + 1, vm)
-        if !JsonElement.isJsonNull_v(element.nn(0xd75a0ff)?, vm, mut th)? && (JsonReader.peek_v(jsonReader.nn(0x1b14b7b)?, vm, mut th)?.keep(sf + 2, vm).r != JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?).r) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Str(S_Did_not_consume_the_entire_document, vm, mut th)? }).r)
+        let sf = th.enter(3, 3, vm)?
+        let jsonReader: JsonReader = ({ let _ = JsonReader.on(vm, mut th)?; JsonReader.new(reader, vm, mut th)? }).keep(sf, 0, vm)
+        let element: JsonElement = JsonParser.parseReader_JsonReader(jsonReader, vm, mut th)?.keep(sf, 1, vm)
+        if !JsonElement.isJsonNull_v(element.nn(0xd75a0ff)?, vm, mut th)? && (JsonReader.peek_v(jsonReader.nn(0x1b14b7b)?, vm, mut th)?.keep(sf, 2, vm).r != JsonToken.END_DOCUMENT_(JsonToken.on(vm, mut th)?).r) {
+            JsonParser.parseReader_Reader_x1(vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
         }
         return leave(element, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if MalformedJsonException.is(xx2.r, vm) || NumberFormatException.is(xx2.r, vm) {
-            let e: Exception = Exception { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        JsonParser.parseReader_Reader_x2(ee1, vm, mut th)?
+        return JsonElement.null
     } }
     return JsonElement.null
+}
+
+// A part of parseReader_Reader that ends with an exception.
+@cold fn JsonParser.parseReader_Reader_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Str(S_Did_not_consume_the_entire_document, vm, mut th)? }).r)
+}
+
+// A part of parseReader_Reader that ends with an exception.
+@cold fn JsonParser.parseReader_Reader_x2(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if MalformedJsonException.is(xx1.r, vm) || NumberFormatException.is(xx1.r, vm) {
+        let e: Exception = Exception { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonSyntaxException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// Returns the next value from the JSON stream as a parse tree. Unlike the other {@code parse}
@@ -139,8 +156,8 @@ pub fn JsonParser.parseReader_Reader(reader: Reader, vm: VM, mut th: Th) -> Json
 ///     JSON
 /// @since 2.8.6
 pub fn JsonParser.parseReader_JsonReader(reader: JsonReader, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let strictness: Strictness = JsonReader.getStrictness(reader.nn(0x22b5f70)?, vm).keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let strictness: Strictness = JsonReader.getStrictness(reader.nn(0x22b5f70)?, vm).keep(sf, 0, vm)
     if strictness.r == Strictness.LEGACY_STRICT_(Strictness.on(vm, mut th)?).r {
         // For backward compatibility change to LENIENT if reader has default strictness LEGACY_STRICT
         { let t1: JsonReader = reader; let t2: Strictness = Strictness.LENIENT_(Strictness.on(vm, mut th)?); JsonReader.setStrictness(t1.nn(0xb7034d0)?, t2, vm, mut th)? }
@@ -148,7 +165,8 @@ pub fn JsonParser.parseReader_JsonReader(reader: JsonReader, vm: VM, mut th: Th)
     let ff1: bool = false
     try {
         try {
-            let rr2: JsonElement = Streams.parse(reader, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 2, vm)
+            let rr2: JsonElement = Streams.parse(reader, vm, mut th)?.keep(sf, 1, vm)
             ff1 = true
             {
                 JsonReader.setStrictness(reader.nn(0xb7034d0)?, strictness, vm, mut th)?
@@ -156,25 +174,34 @@ pub fn JsonParser.parseReader_JsonReader(reader: JsonReader, vm: VM, mut th: Th)
             return leave(rr2, sf, mut th)
         } catch { ee3 => {
             if ff1 { fail ee3 }
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if StackOverflowError.is(xx4.r, vm) || OutOfMemoryError.is(xx4.r, vm) {
-                let e: VirtualMachineError = VirtualMachineError { r: xx4.r }.keep(sf + 2, vm)
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonParseException.new_Str_Throwable(cat3(S_Failed_parsing_JSON_source, Str.valueOf_Object(Object { r: reader.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_to_Json, vm, mut th)?.keep(sf + 4, vm), Throwable { r: e.r }, vm, mut th)? }).r)
-            } else { fail ee3 }
+            th.sp = sf + 1
+            JsonParser.parseReader_JsonReader_x1(reader, ee3, vm, mut th)?
+            return leave(JsonElement.null, sf, mut th)
         } }
-    } catch { ee5 => {
-        if ff1 { fail ee5 }
-        th.sp = sf + 5
-        vm.drop(sf + 1, sf + 5)
-        vm.st(sf + 1, ee5.ref())
+    } catch { ee4 => {
+        if ff1 { fail ee4 }
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee4.ref())
         {
             JsonReader.setStrictness(reader.nn(0xb7034d0)?, strictness, vm, mut th)?
         }
-        fail ee5
+        fail ee4
     } }
     return JsonElement.null
+}
+
+// A part of parseReader_JsonReader that ends with an exception.
+@cold fn JsonParser.parseReader_JsonReader_x1(reader: JsonReader, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, reader.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if StackOverflowError.is(xx3.r, vm) || OutOfMemoryError.is(xx3.r, vm) {
+        let e: VirtualMachineError = VirtualMachineError { r: xx3.r }.keep(sf, 3, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonParseException.new_Str_Throwable(cat3(S_Failed_parsing_JSON_source, Str.valueOf_Object(Object { r: reader.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S_to_Json, vm, mut th)?.keep(sf, 5, vm), Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee3 }
 }
 
 /// @deprecated Use {@link JsonParser#parseString}

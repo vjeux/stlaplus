@@ -20,7 +20,7 @@ namespace stla
 @derive(Copy, Eq) pub struct JsonTreeWriter { pub r: u32 }
 pub const JsonTreeWriter.null: JsonTreeWriter = JsonTreeWriter { r: 0 }
 @inline(always) pub fn JsonTreeWriter.nn(this: JsonTreeWriter, site: u64) -> JsonTreeWriter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JsonTreeWriter.keep(this: JsonTreeWriter, at: u32, vm: VM) -> JsonTreeWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JsonTreeWriter.keep(this: JsonTreeWriter, sf: u32, k: u64, vm: VM) -> JsonTreeWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JsonTreeWriter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonTreeWriter }
 @inline(always) pub fn JsonTreeWriter.cast(o: u32, vm: VM) -> JsonTreeWriter fails { Ex } { if o != 0 && !JsonTreeWriter.is(o, vm) { fail badCast(o, C_JsonTreeWriter, vm) }; JsonTreeWriter { r: o } }
 @inline(always) pub fn JsonTreeWriter.UNWRITABLE_WRITER_(vm: VM) -> Writer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Writer { r: m[441].load(std.sync.Ordering.Relaxed) } }
@@ -46,8 +46,8 @@ pub fn JsonTreeWriter.init(this: JsonTreeWriter, vm: VM, mut th: Th) needs { Os 
     return ()
 }
 pub fn JsonTreeWriter.new(vm: VM, mut th: Th) -> JsonTreeWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = JsonTreeWriter { r: alloc(C_JsonTreeWriter, 15, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = JsonTreeWriter { r: alloc(C_JsonTreeWriter, 15, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -55,11 +55,19 @@ pub fn JsonTreeWriter.new(vm: VM, mut th: Th) -> JsonTreeWriter needs { Os } fai
 
 /// Returns the top level object produced by this writer.
 pub fn JsonTreeWriter.get(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (!Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat2(S_Expected_one_JSON_element_but_was, Str.valueOf_Object(Object { r: this.stack_(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        JsonTreeWriter.get_x1(this, vm, mut th)?
+        return JsonElement.null
     }
-    return leave(this.product_(vm), sf, mut th)
+    return this.product_(vm)
+}
+
+// A part of get that ends with an exception.
+@cold fn JsonTreeWriter.get_x1(this: JsonTreeWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat2(S_Expected_one_JSON_element_but_was, Str.valueOf_Object(Object { r: this.stack_(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) @overflow(wrap) pub fn JsonTreeWriter.peek(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
@@ -67,11 +75,12 @@ pub fn JsonTreeWriter.get(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonEleme
 }
 
 pub fn JsonTreeWriter.put(this: JsonTreeWriter, value: JsonElement, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.pendingName_(vm).r != 0 {
         if (!JsonElement.isJsonNull_v(value.nn(0x2dd7cab)?, vm, mut th)? || JsonWriter.getSerializeNulls(JsonWriter { r: this.r }, vm)) {
             let object: JsonObject = JsonObject.cast(JsonTreeWriter.peek(this, vm, mut th)?.r, vm)?
-            JsonObject.add(object.keep(sf + 1, vm).nn(0x7ba6729)?, this.pendingName_(vm).keep(sf, vm), value, vm, mut th)?
+            let sf = th.open(2, 2, vm)?
+            JsonObject.add(object.keep(sf, 1, vm).nn(0x7ba6729)?, this.pendingName_(vm).keep(sf, 0, vm), value, vm, mut th)?
+            th.sp = sf
         }
         this.pendingName_set(Str.null, vm)
     } else if (Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)?) {
@@ -79,17 +88,27 @@ pub fn JsonTreeWriter.put(this: JsonTreeWriter, value: JsonElement, vm: VM, mut 
     } else {
         let element: JsonElement = JsonTreeWriter.peek(this, vm, mut th)?
         if JsonArray.is(element.r, vm) {
-            JsonArray.add_JsonElement(JsonArray.cast(element.r, vm)?.keep(sf, vm).nn(0x0d33423)?, value, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            JsonArray.add_JsonElement(JsonArray { r: element.r }.keep(sf, 0, vm), value, vm, mut th)?
+            th.sp = sf
         } else {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+            JsonTreeWriter.put_x1(vm, mut th)?
+            return ()
         }
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of put that ends with an exception.
+@cold fn JsonTreeWriter.put_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
 }
 
 pub fn JsonTreeWriter.beginArray(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let array: JsonArray = JsonArray.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let array: JsonArray = JsonArray.new(vm, mut th)?.keep(sf, 0, vm)
     JsonTreeWriter.put(this, JsonElement { r: array.r }, vm, mut th)?
     let _ = List_java.add_Object_v(this.stack_(vm).nn(0x8ae0403)?, Object { r: array.r }, vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
@@ -97,21 +116,36 @@ pub fn JsonTreeWriter.beginArray(this: JsonTreeWriter, vm: VM, mut th: Th) -> Js
 
 @overflow(wrap)
 pub fn JsonTreeWriter.endArray(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)? || (this.pendingName_(vm).r != 0)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+        JsonTreeWriter.endArray_x1(vm, mut th)?
+        return JsonWriter.null
     }
     let element: JsonElement = JsonTreeWriter.peek(this, vm, mut th)?
     if JsonArray.is(element.r, vm) {
         let _ = { let t1: List_java = this.stack_(vm); let t2: i32 = Collection.size_v(Collection { r: this.stack_(vm).r }.nn(0x6fc1cf5)?, vm, mut th)? - 1; List_java.remove_int_v(t1.nn(0x993eeda)?, t2, vm, mut th)? }
-        return leave(JsonWriter { r: this.r }, sf, mut th)
+        return JsonWriter { r: this.r }
     }
+    JsonTreeWriter.endArray_x2(vm, mut th)?
+    return JsonWriter.null
+}
+
+// A part of endArray that ends with an exception.
+@cold fn JsonTreeWriter.endArray_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+}
+
+// A part of endArray that ends with an exception.
+@cold fn JsonTreeWriter.endArray_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
 }
 
 pub fn JsonTreeWriter.beginObject(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let object: JsonObject = JsonObject.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let object: JsonObject = JsonObject.new(vm, mut th)?.keep(sf, 0, vm)
     JsonTreeWriter.put(this, JsonElement { r: object.r }, vm, mut th)?
     let _ = List_java.add_Object_v(this.stack_(vm).nn(0x8ae0403)?, Object { r: object.r }, vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
@@ -119,93 +153,148 @@ pub fn JsonTreeWriter.beginObject(this: JsonTreeWriter, vm: VM, mut th: Th) -> J
 
 @overflow(wrap)
 pub fn JsonTreeWriter.endObject(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)? || (this.pendingName_(vm).r != 0)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+        JsonTreeWriter.endObject_x1(vm, mut th)?
+        return JsonWriter.null
     }
     let element: JsonElement = JsonTreeWriter.peek(this, vm, mut th)?
     if JsonObject.is(element.r, vm) {
         let _ = { let t1: List_java = this.stack_(vm); let t2: i32 = Collection.size_v(Collection { r: this.stack_(vm).r }.nn(0x6fc1cf5)?, vm, mut th)? - 1; List_java.remove_int_v(t1.nn(0x993eeda)?, t2, vm, mut th)? }
-        return leave(JsonWriter { r: this.r }, sf, mut th)
+        return JsonWriter { r: this.r }
     }
+    JsonTreeWriter.endObject_x2(vm, mut th)?
+    return JsonWriter.null
+}
+
+// A part of endObject that ends with an exception.
+@cold fn JsonTreeWriter.endObject_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
+}
+
+// A part of endObject that ends with an exception.
+@cold fn JsonTreeWriter.endObject_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
 }
 
 pub fn JsonTreeWriter.name(this: JsonTreeWriter, name: Str, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = Objects.requireNonNull_Object_Str(Object { r: name.r }, S_name_null, vm, mut th)?
     if (Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)? || (this.pendingName_(vm).r != 0)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Did_not_expect_a_name, vm, mut th)? }).r)
+        JsonTreeWriter.name_x1(vm, mut th)?
+        return JsonWriter.null
     }
     let element: JsonElement = JsonTreeWriter.peek(this, vm, mut th)?
     if JsonObject.is(element.r, vm) {
         this.pendingName_set(name, vm)
-        return leave(JsonWriter { r: this.r }, sf, mut th)
+        return JsonWriter { r: this.r }
     }
+    JsonTreeWriter.name_x2(vm, mut th)?
+    return JsonWriter.null
+}
+
+// A part of name that ends with an exception.
+@cold fn JsonTreeWriter.name_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Did_not_expect_a_name, vm, mut th)? }).r)
+}
+
+// A part of name that ends with an exception.
+@cold fn JsonTreeWriter.name_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_Please_begin_an_object_before_writing_a, vm, mut th)? }).r)
 }
 
 pub fn JsonTreeWriter.value_Str(this: JsonTreeWriter, value: Str, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if value.r == 0 {
-        return leave(JsonTreeWriter.nullValue(this, vm, mut th)?, sf, mut th)
+        return JsonTreeWriter.nullValue(this, vm, mut th)?
     }
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Str(value, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Str(value, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
 }
 
 pub fn JsonTreeWriter.value_boolean(this: JsonTreeWriter, value: bool, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Boolean(Boolean.valueOf_boolean(value, Boolean.on(vm, mut th)?).keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Boolean(Boolean.valueOf_boolean(value, Boolean.on(vm, mut th)?), vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
 }
 
 pub fn JsonTreeWriter.value_Boolean(this: JsonTreeWriter, value: Boolean, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if value.r == 0 {
-        return leave(JsonTreeWriter.nullValue(this, vm, mut th)?, sf, mut th)
+        return JsonTreeWriter.nullValue(this, vm, mut th)?
     }
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Boolean(value, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Boolean(value, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
 }
 
 pub fn JsonTreeWriter.value_float(this: JsonTreeWriter, value: f32, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (!JsonWriter.isLenient_v(JsonWriter { r: this.r }, vm, mut th)? && (({ let _ = Float.on(vm, mut th)?; Float.isNaN_float(value) }) || ({ let _ = Float.on(vm, mut th)?; Float.isInfinite_float(value) }))) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_float(value, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        JsonTreeWriter.value_float_x1(value, vm, mut th)?
+        return JsonWriter.null
     }
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Float.valueOf_float(value, Float.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Float.valueOf_float(value, Float.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
+}
+
+// A part of value_float that ends with an exception.
+@cold fn JsonTreeWriter.value_float_x1(value: f32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_float(value, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn JsonTreeWriter.value_double(this: JsonTreeWriter, value: f64, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (!JsonWriter.isLenient_v(JsonWriter { r: this.r }, vm, mut th)? && (({ let _ = Double.on(vm, mut th)?; Double.isNaN_double(value) }) || ({ let _ = Double.on(vm, mut th)?; Double.isInfinite_double(value) }))) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_double(value, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        JsonTreeWriter.value_double_x1(value, vm, mut th)?
+        return JsonWriter.null
     }
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Double.valueOf_double(value, Double.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Double.valueOf_double(value, Double.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
 }
 
+// A part of value_double that ends with an exception.
+@cold fn JsonTreeWriter.value_double_x1(value: f64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_double(value, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
 pub fn JsonTreeWriter.value_long(this: JsonTreeWriter, value: i64, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Long.valueOf_long(value, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(Number { r: Long.valueOf_long(value, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
 }
 
 pub fn JsonTreeWriter.value_Number(this: JsonTreeWriter, value: Number, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if value.r == 0 {
-        return leave(JsonTreeWriter.nullValue(this, vm, mut th)?, sf, mut th)
+        return JsonTreeWriter.nullValue(this, vm, mut th)?
     }
     if (!JsonWriter.isLenient_v(JsonWriter { r: this.r }, vm, mut th)?) {
-        let d: f64 = Number.doubleValue_v(value.nn(0xaaaa466)?, vm, mut th)?
+        let d: f64 = Number.doubleValue_v(value, vm, mut th)?
         if (({ let _ = Double.on(vm, mut th)?; Double.isNaN_double(d) }) || ({ let _ = Double.on(vm, mut th)?; Double.isInfinite_double(d) })) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_Object(Object { r: value.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+            JsonTreeWriter.value_Number_x1(value, vm, mut th)?
+            return JsonWriter.null
         }
     }
-    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(value, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    JsonTreeWriter.put(this, JsonElement { r: JsonPrimitive.new_Number(value, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
     return leave(JsonWriter { r: this.r }, sf, mut th)
+}
+
+// A part of value_Number that ends with an exception.
+@cold fn JsonTreeWriter.value_Number_x1(value: Number, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, value.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_JSON_forbids_NaN_and_infinities, Str.valueOf_Object(Object { r: value.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn JsonTreeWriter.nullValue(this: JsonTreeWriter, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
@@ -213,7 +302,7 @@ pub fn JsonTreeWriter.value_Number(this: JsonTreeWriter, value: Number, vm: VM, 
     return JsonWriter { r: this.r }
 }
 
-@inline(always) pub fn JsonTreeWriter.jsonValue(this: JsonTreeWriter, value: Str, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
+@cold pub fn JsonTreeWriter.jsonValue(this: JsonTreeWriter, value: Str, vm: VM, mut th: Th) -> JsonWriter needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new(vm, mut th)? }).r)
 }
 
@@ -222,12 +311,19 @@ pub fn JsonTreeWriter.value_Number(this: JsonTreeWriter, value: Number, vm: VM, 
 }
 
 pub fn JsonTreeWriter.close(this: JsonTreeWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (!Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0x300a1d4)?, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Incomplete_document, vm, mut th)? }).r)
+        JsonTreeWriter.close_x1(vm, mut th)?
+        return ()
     }
     let _ = List_java.add_Object_v(this.stack_(vm).nn(0x8ae0403)?, Object { r: JsonTreeWriter.SENTINEL_CLOSED_(vm).r }, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of close that ends with an exception.
+@cold fn JsonTreeWriter.close_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Incomplete_document, vm, mut th)? }).r)
 }
 
 // Static initializers
@@ -250,7 +346,7 @@ pub fn JsonTreeWriter.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct JsonTreeWriter_1 { pub r: u32 }
 pub const JsonTreeWriter_1.null: JsonTreeWriter_1 = JsonTreeWriter_1 { r: 0 }
 @inline(always) pub fn JsonTreeWriter_1.nn(this: JsonTreeWriter_1, site: u64) -> JsonTreeWriter_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn JsonTreeWriter_1.keep(this: JsonTreeWriter_1, at: u32, vm: VM) -> JsonTreeWriter_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn JsonTreeWriter_1.keep(this: JsonTreeWriter_1, sf: u32, k: u64, vm: VM) -> JsonTreeWriter_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn JsonTreeWriter_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_JsonTreeWriter_1 }
 @inline(always) pub fn JsonTreeWriter_1.cast(o: u32, vm: VM) -> JsonTreeWriter_1 fails { Ex } { if o != 0 && !JsonTreeWriter_1.is(o, vm) { fail badCast(o, C_JsonTreeWriter_1, vm) }; JsonTreeWriter_1 { r: o } }
 
@@ -265,14 +361,14 @@ pub fn JsonTreeWriter_1.new(vm: VM, mut th: Th) -> JsonTreeWriter_1 needs { Os }
     return this
 }
 
-@inline(always) pub fn JsonTreeWriter_1.write(this: JsonTreeWriter_1, buffer: CharArr, offset: i32, counter: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn JsonTreeWriter_1.write(this: JsonTreeWriter_1, buffer: CharArr, offset: i32, counter: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
-@inline(always) pub fn JsonTreeWriter_1.flush(this: JsonTreeWriter_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn JsonTreeWriter_1.flush(this: JsonTreeWriter_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
-@inline(always) pub fn JsonTreeWriter_1.close(this: JsonTreeWriter_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold pub fn JsonTreeWriter_1.close(this: JsonTreeWriter_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }

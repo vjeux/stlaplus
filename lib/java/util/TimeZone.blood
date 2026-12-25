@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TimeZone { pub r: u32 }
 pub const TimeZone.null: TimeZone = TimeZone { r: 0 }
 @inline(always) pub fn TimeZone.nn(this: TimeZone, site: u64) -> TimeZone fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TimeZone.keep(this: TimeZone, at: u32, vm: VM) -> TimeZone { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TimeZone.keep(this: TimeZone, sf: u32, k: u64, vm: VM) -> TimeZone { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TimeZone.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TimeZone }
 @inline(always) pub fn TimeZone.cast(o: u32, vm: VM) -> TimeZone fails { Ex } { if o != 0 && !TimeZone.is(o, vm) { fail badCast(o, C_TimeZone, vm) }; TimeZone { r: o } }
 pub const TimeZone.SHORT: i32 = 0
@@ -45,8 +45,8 @@ pub fn TimeZone.init(this: TimeZone, id: Str, w: Str, s: Str, vm: VM, mut th: Th
     return ()
 }
 pub fn TimeZone.new(a0: Str, a1: Str, a2: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TimeZone { r: alloc(C_TimeZone, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TimeZone { r: alloc(C_TimeZone, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -60,12 +60,14 @@ pub fn TimeZone.new(a0: Str, a1: Str, a2: Str, vm: VM, mut th: Th) -> TimeZone n
 }
 
 pub fn TimeZone.file(path: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
+    let base1: u32 = th.sp
     try {
-        let in_: InputStream = InputStream { r: FileInputStream.new_Str(path, vm, mut th)?.r }.keep(sf, vm)
+        let sf = th.enter(1, 2, vm)?
+        let in_: InputStream = InputStream { r: FileInputStream.new_Str(path, vm, mut th)?.r }.keep(sf, 0, vm)
         let ff1: bool = false
         try {
-            let rr2: ByteArr = InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 2, vm)
+            let rr2: ByteArr = InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf, 1, vm)
             ff1 = true
             {
                 InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
@@ -73,43 +75,53 @@ pub fn TimeZone.file(path: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fail
             return leave(rr2, sf, mut th)
         } catch { ee3 => {
             if ff1 { fail ee3 }
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if Throwable.is(xx4.r, vm) {
-                let t_: Throwable = xx4.keep(sf + 2, vm)
-                try {
-                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                } catch { ee5 => {
-                    th.sp = sf + 5
-                    vm.drop(sf + 3, sf + 5)
-                    let xx6: Throwable = caught(ee5, sf + 3, vm, mut th)
-                    if Throwable.is(xx6.r, vm) {
-                        let x2: Throwable = xx6
-                        Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf + 4, vm), vm, mut th)?
-                    } else { fail ee5 }
-                } }
-                fail thrown(t_.nn(0x9ffabba)?.r)
-            } else { fail ee3 }
-        } }
-    } catch { ee7 => {
-        th.sp = sf + 5
-        vm.drop(sf, sf + 5)
-        let xx8: Throwable = caught(ee7, sf, vm, mut th)
-        if IOException.is(xx8.r, vm) {
-            let e: IOException = IOException { r: xx8.r }
+            th.sp = sf + 1
+            TimeZone.file_x1(in_, ee3, vm, mut th)?
             return leave(ByteArr.null, sf, mut th)
-        } else { fail ee7 }
+        } }
+        th.sp = sf
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx4: Throwable = caught(ee4, sf, vm, mut th)
+        if IOException.is(xx4.r, vm) {
+            let e: IOException = IOException { r: xx4.r }
+            return leave(ByteArr.null, sf, mut th)
+        } else { fail ee4 }
+        th.sp = sf
     } }
     return ByteArr.null
+}
+
+// A part of file that ends with an exception.
+@cold fn TimeZone.file_x1(in_: InputStream, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if Throwable.is(xx3.r, vm) {
+        let t_: Throwable = xx3.keep(sf, 3, vm)
+        try {
+            InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 6
+            vm.drop(sf + 4, sf + 6)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let x2: Throwable = xx1
+                Throwable.addSuppressed(t_.nn(0x742faff)?, x2.keep(sf, 5, vm), vm, mut th)?
+            } else { fail ee1 }
+        } }
+        fail thrown(t_.nn(0x9ffabba)?.r)
+    } else { fail ee3 }
 }
 
 /// Reads a compiled zone; takes the part with 64-bit times.
 @overflow(wrap)
 pub fn TimeZone.read(this: TimeZone, b: ByteArr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (((b.r == 0) || (b.len(0x4cceb80, vm)? < 44)) || (b.at(0, 0xecfd447, vm)? != 84)) || (b.at(1, 0xecfd447, vm)? != 90) {
-        return leave(false, sf, mut th)
+        return false
     }
     let at: i32 = 0
     let size: i32 = 4
@@ -145,10 +157,12 @@ pub fn TimeZone.read(this: TimeZone, b: ByteArr, vm: VM, mut th: Th) -> bool nee
             z = z + 1
         }
         if z > e {
-            this.rule_set(TimeZone_Rule.of(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, e, z - e, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, vm), vm, mut th)?, vm)
+            let sf = th.enter(1, 1, vm)?
+            this.rule_set(TimeZone_Rule.of(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, e, z - e, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, vm)
+            th.sp = sf
         }
     }
-    return leave(true, sf, mut th)
+    return true
 }
 
 @overflow(wrap)
@@ -174,29 +188,29 @@ pub fn TimeZone.index(this: TimeZone, ms: i64, vm: VM) -> i32 fails { Ex } {
 /// Java takes no change before 1900 from the files.
 @overflow(wrap)
 pub fn TimeZone.getOffset(this: TimeZone, ms: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ms < (-2208988800000i64) {
-        return leave(TimeZone.getRawOffset(this, vm, mut th)?, sf, mut th)
+        return TimeZone.getRawOffset(this, vm, mut th)?
     }
     let i: i32 = TimeZone.index(this, ms, vm)?
-    return leave((if !TimeZone.ruled(this, i, vm)? { this.offset_(vm).at(i, 0xaaf0046, vm)? } else { if ({ let t1: TimeZone_Rule = this.rule_(vm).keep(sf, vm); let t2: i64 = Math.floorDiv_long_long(ms, 1000i64)?; TimeZone_Rule.summer(t1.nn(0x1d84bff)?, t2, vm, mut th)? }) { this.rule_(vm).nn(0xbc82da4)?.summer_(vm) } else { this.rule_(vm).nn(0xedf271d)?.winter_(vm) } }) * 1000, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave((if !TimeZone.ruled(this, i, vm)? { this.offset_(vm).at(i, 0xaaf0046, vm)? } else { if ({ let t1: TimeZone_Rule = this.rule_(vm).keep(sf, 0, vm); let t2: i64 = Math.floorDiv_long_long(ms, 1000i64)?; TimeZone_Rule.summer(t1.nn(0x1d84bff)?, t2, vm, mut th)? }) { this.rule_(vm).nn(0xbc82da4)?.summer_(vm) } else { this.rule_(vm).nn(0xedf271d)?.winter_(vm) } }) * 1000, sf, mut th)
 }
 
 /// The files call the winter of Ireland and Namibia their summer, with an hour less. Java does not, and still has an hour more all year in Namibia.
 pub fn TimeZone.normal(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    return leave(if (Str.equals(this.id_(vm).keep(sf, vm).nn(0x3bee5a0)?, Object { r: S_Europe_Dublin.r }, vm, mut th)? || Str.equals(this.id_(vm).keep(sf + 1, vm).nn(0x3bee5a0)?, Object { r: S_Eire.r }, vm, mut th)?) { 0 } else { if (Str.equals(this.id_(vm).keep(sf + 2, vm).nn(0x3bee5a0)?, Object { r: S_Africa_Windhoek.r }, vm, mut th)?) { 3600i32 } else { -1 } }, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(if (Str.equals(this.id_(vm).keep(sf, 0, vm).nn(0x3bee5a0)?, Object { r: S_Europe_Dublin.r }, vm, mut th)? || Str.equals(this.id_(vm).keep(sf, 1, vm).nn(0x3bee5a0)?, Object { r: S_Eire.r }, vm, mut th)?) { 0 } else { if (Str.equals(this.id_(vm).keep(sf, 2, vm).nn(0x3bee5a0)?, Object { r: S_Africa_Windhoek.r }, vm, mut th)?) { 3600i32 } else { -1 } }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn TimeZone.isSummer(this: TimeZone, ms: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if TimeZone.normal(this, vm, mut th)? >= 0 {
-        return leave(TimeZone.getOffset(this, ms, vm, mut th)? > (TimeZone.normal(this, vm, mut th)? * 1000), sf, mut th)
+        return TimeZone.getOffset(this, ms, vm, mut th)? > (TimeZone.normal(this, vm, mut th)? * 1000)
     }
     let i: i32 = TimeZone.index(this, ms, vm)?
     if TimeZone.ruled(this, i, vm)? {
-        return leave(this.rule_(vm).nn(0x0fbfed9)?.both_(vm) && (({ let t1: TimeZone_Rule = this.rule_(vm).keep(sf, vm); let t2: i64 = Math.floorDiv_long_long(ms, 1000i64)?; TimeZone_Rule.summer(t1.nn(0x1d84bff)?, t2, vm, mut th)? }) == (this.rule_(vm).nn(0xbc82da4)?.summer_(vm) > this.rule_(vm).nn(0xedf271d)?.winter_(vm))), sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(this.rule_(vm).nn(0x0fbfed9)?.both_(vm) && (({ let t1: TimeZone_Rule = this.rule_(vm).keep(sf, 0, vm); let t2: i64 = Math.floorDiv_long_long(ms, 1000i64)?; TimeZone_Rule.summer(t1.nn(0x1d84bff)?, t2, vm, mut th)? }) == (this.rule_(vm).nn(0xbc82da4)?.summer_(vm) > this.rule_(vm).nn(0xedf271d)?.winter_(vm))), sf, mut th)
     }
     {
         let k: i32 = i - 1
@@ -204,13 +218,13 @@ pub fn TimeZone.isSummer(this: TimeZone, ms: i64, vm: VM, mut th: Th) -> bool ne
             if ((k >= 0) && (k < this.offset_(vm).len(0x859762b, vm)?)) && (this.summer_(vm).at(k, 0xf7ca1fc, vm)? != this.summer_(vm).at(i, 0xf7ca1fc, vm)?) {
                 let d: i32 = if this.summer_(vm).at(i, 0xf7ca1fc, vm)? { this.offset_(vm).at(k, 0xaaf0046, vm)? - this.offset_(vm).at(i, 0xaaf0046, vm)? } else { this.offset_(vm).at(i, 0xaaf0046, vm)? - this.offset_(vm).at(k, 0xaaf0046, vm)? }
                 if d > 0 {
-                    return leave(!this.summer_(vm).at(i, 0xf7ca1fc, vm)?, sf, mut th)
+                    return !this.summer_(vm).at(i, 0xf7ca1fc, vm)?
                 }
             }
             k = k + 2
         }
     }
-    return leave(this.summer_(vm).at(i, 0xf7ca1fc, vm)?, sf, mut th)
+    return this.summer_(vm).at(i, 0xf7ca1fc, vm)?
 }
 
 @inline(always) pub fn TimeZone.inDaylightTime(this: TimeZone, d: Date, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -223,20 +237,28 @@ pub fn TimeZone.isSummer(this: TimeZone, ms: i64, vm: VM, mut th: Th) -> bool ne
 
 // Names like GMT-03:00 that Java has in a list. It makes the others itself, with the digits of the locale.
 pub fn TimeZone.getDisplayName_boolean_int_Locale(this: TimeZone, summer: bool, style: i32, locale: Locale, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (style != TimeZone.SHORT) && (style != TimeZone.LONG) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Illegal_style, Str.valueOf_int(style, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        TimeZone.getDisplayName_boolean_int_Locale_x1(style, vm, mut th)?
+        return Str.null
     }
-    let s: Str = LocaleData.zone_Str_boolean_boolean_Locale(this.id_(vm).keep(sf, vm), summer, style == TimeZone.LONG, locale, LocaleData.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let s: Str = LocaleData.zone_Str_boolean_boolean_Locale(this.id_(vm).keep(sf, 0, vm), summer, style == TimeZone.LONG, locale, LocaleData.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if s.r == 0 {
-        s = (if summer { this.summerName_(vm) } else { this.winterName_(vm) }).keep(sf, vm)
+        s = if summer { this.summerName_(vm) } else { this.winterName_(vm) }
     }
-    return leave(if ((Str.contains(TimeZone.FIXED, CharSequence { r: cat3(S__c6ef, this.id_(vm).keep(sf + 1, vm), S__c6ef, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)? || Str.startsWith_Str(this.id_(vm).nn(0x81a82ac)?, S_GMT, vm)?) || Str.contains(s.nn(0xc79cd74)?, CharSequence { r: S__f006.r }, vm, mut th)?) { s } else { LocaleData.digits(s, locale, LocaleData.on(vm, mut th)?, mut th)? }, sf, mut th)
+    return leave(if ((Str.contains(TimeZone.FIXED, CharSequence { r: cat3(S__c6ef, this.id_(vm).keep(sf, 1, vm), S__c6ef, vm, mut th)?.r }.keep(sf, 2, vm), vm, mut th)? || Str.startsWith_Str(this.id_(vm).nn(0x81a82ac)?, S_GMT, vm)?) || Str.contains(s.nn(0xc79cd74)?, CharSequence { r: S__f006.r }, vm, mut th)?) { s } else { LocaleData.digits(s, locale, LocaleData.on(vm, mut th)?, mut th)? }, sf, mut th)
+}
+
+// A part of getDisplayName_boolean_int_Locale that ends with an exception.
+@cold fn TimeZone.getDisplayName_boolean_int_Locale_x1(style: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Illegal_style, Str.valueOf_int(style, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn TimeZone.getDisplayName_boolean_int(this: TimeZone, summer: bool, style: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(TimeZone.getDisplayName_boolean_int_Locale(this, summer, style, Locale.getDefault_Locale_Category(Locale_Category.DISPLAY_(Locale_Category.on(vm, mut th)?), Locale.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(TimeZone.getDisplayName_boolean_int_Locale(this, summer, style, Locale.getDefault_Locale_Category(Locale_Category.DISPLAY_(Locale_Category.on(vm, mut th)?), Locale.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn TimeZone.getDisplayName_Locale(this: TimeZone, locale: Locale, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -245,8 +267,7 @@ pub fn TimeZone.getDisplayName_boolean_int(this: TimeZone, summer: bool, style: 
 
 @overflow(wrap)
 pub fn TimeZone.getRawOffset(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((if TimeZone.normal(this, vm, mut th)? >= 0 { TimeZone.normal(this, vm, mut th)? } else { if this.rule_(vm).r != 0 { if this.rule_(vm).nn(0x0fbfed9)?.both_(vm) { Math.min_int_int(this.rule_(vm).nn(0xedf271d)?.winter_(vm), this.rule_(vm).nn(0xbc82da4)?.summer_(vm)) } else { this.rule_(vm).nn(0xedf271d)?.winter_(vm) } } else { this.offset_(vm).at(this.offset_(vm).len(0x859762b, vm)? - 1, 0xaaf0046, vm)? } }) * 1000, sf, mut th)
+    return (if TimeZone.normal(this, vm, mut th)? >= 0 { TimeZone.normal(this, vm, mut th)? } else { if this.rule_(vm).r != 0 { if this.rule_(vm).nn(0x0fbfed9)?.both_(vm) { Math.min_int_int(this.rule_(vm).nn(0xedf271d)?.winter_(vm), this.rule_(vm).nn(0xbc82da4)?.summer_(vm)) } else { this.rule_(vm).nn(0xedf271d)?.winter_(vm) } } else { this.offset_(vm).at(this.offset_(vm).len(0x859762b, vm)? - 1, 0xaaf0046, vm)? } }) * 1000
 }
 
 @inline(always) pub fn TimeZone.getID(this: TimeZone, vm: VM) -> Str {
@@ -255,26 +276,42 @@ pub fn TimeZone.getRawOffset(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { 
 
 pub fn TimeZone.setID(this: TimeZone, v_ID: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if v_ID.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        TimeZone.setID_x1(vm, mut th)?
+        return ()
     }
     this.id_set(v_ID, vm)
     return ()
 }
 
+// A part of setID that ends with an exception.
+@cold fn TimeZone.setID_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
 pub fn TimeZone.clone_(this: TimeZone, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(Object.clone_(Object { r: this.r }, vm, mut th)?, sf, mut th)
+        return Object.clone_(Object { r: this.r }, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if CloneNotSupportedException.is(xx2.r, vm) {
-            let e: CloneNotSupportedException = CloneNotSupportedException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        TimeZone.clone__x1(ee1, vm, mut th)?
+        return Object.null
     } }
     return Object.null
+}
+
+// A part of clone_ that ends with an exception.
+@cold fn TimeZone.clone__x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if CloneNotSupportedException.is(xx1.r, vm) {
+        let e: CloneNotSupportedException = CloneNotSupportedException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InternalError.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn TimeZone.getDisplayName(this: TimeZone, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -285,92 +322,107 @@ pub fn TimeZone.clone_(this: TimeZone, vm: VM, mut th: Th) -> Object needs { Os 
 /// The zone by its name in Java, or null.
 @overflow(wrap)
 pub fn TimeZone.known(id: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
-    let z: TimeZone = TimeZone.custom(id, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 11, vm)?
+    let z: TimeZone = TimeZone.custom(id, vm, mut th)?.keep(sf, 0, vm)
     if z.r != 0 {
         return leave(z, sf, mut th)
     }
     let k: i32 = Str.indexOf_Str(TimeZone.FORMER, cat3(S__c6ef, id, S__b337, vm, mut th)?, vm)?
-    let file: Str = (if k < 0 { id } else { Str.substring_int_int(TimeZone.FORMER, (k + Str.length(id.nn(0xb3bb739)?, vm)?) + 2, Str.indexOf_int_int(TimeZone.FORMER, 32, k + 1, vm, mut th)?, vm, mut th)? }).keep(sf + 1, vm)
+    let file: Str = (if k < 0 { id } else { Str.substring_int_int(TimeZone.FORMER, (k + Str.length(id.nn(0xb3bb739)?, vm)?) + 2, Str.indexOf_int_int(TimeZone.FORMER, 32, k + 1, vm, mut th)?, vm, mut th)? }).keep(sf, 1, vm)
     try {
-        let in_: InputStream = Resources.library(S_zones_txt, Resources.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 3, vm)
+        let in_: InputStream = Resources.library(S_zones_txt, Resources.on(vm, mut th)?, mut th)?.keep(sf, 2, vm)
         let ff1: bool = false
         try {
             {
-                let arr_: Arr = Str.split_Str(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_Charset(InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf + 3, vm), StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf + 4, vm), S__2e2a, vm, mut th)?.keep(sf + 3, vm)
+                th.more(sf, 3, 11, vm)
+                let arr_: Arr = Str.split_Str(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_Charset(InputStream.readAllBytes_v(in_.nn(0x8f88e72)?, vm, mut th)?.keep(sf, 3, vm), StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 4, vm), S__2e2a, vm, mut th)?.keep(sf, 3, vm)
                 let len_: i32 = arr_.len(0x2cfba65, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
+                    th.poll(vm)
                     let l: Str = Str { r: arr_.at(i_, 0x449917e, vm)? }
                     {
-                        let p: Arr = Str.split_Str(l.keep(sf + 4, vm).nn(0xada80ba)?, S__c6ef, vm, mut th)?.keep(sf + 4, vm)
-                        if (!Str.contains(cat3(S__3188, Str { r: p.at(2, 0x30797d8, vm)? }.keep(sf + 5, vm), S__3188, vm, mut th)?.keep(sf + 7, vm), CharSequence { r: cat3(S__3188, id, S__3188, vm, mut th)?.r }.keep(sf + 6, vm), vm, mut th)?) {
+                        let p: Arr = Str.split_Str(l.keep(sf, 4, vm).nn(0xada80ba)?, S__c6ef, vm, mut th)?.keep(sf, 4, vm)
+                        if (!Str.contains(cat3(S__3188, Str { r: p.at(2, 0x30797d8, vm)? }.keep(sf, 5, vm), S__3188, vm, mut th)?.keep(sf, 7, vm), CharSequence { r: cat3(S__3188, id, S__3188, vm, mut th)?.r }.keep(sf, 6, vm), vm, mut th)?) {
                             i_ = i_ + 1
                             continue
                         }
-                        z = TimeZone.new(id, Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf + 6, vm), Str { r: p.at(1, 0x30797d8, vm)? }.keep(sf + 5, vm), vm, mut th)?.keep(sf, vm)
+                        z = TimeZone.new(id, Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf, 6, vm), Str { r: p.at(1, 0x30797d8, vm)? }.keep(sf, 5, vm), vm, mut th)?.keep(sf, 0, vm)
                         let f: i32 = Str.indexOf_Str(S_EST_MST_HST, cat2(id, S__c6ef, vm, mut th)?, vm)?
                         // these are places in newer files
                         if (f >= 0) && (Str.length(id.nn(0xb3bb739)?, vm)? == 3) {
                             z.nn(0xc9664d1)?.offset_(vm).set(0, (if f == 0 { -5 } else { if f == 4 { -7i32 } else { -10 } }) * 3600, 0x9da29b8, vm)?
-                            let rr2: TimeZone = z
+                            let rr2: TimeZone = z.keep(sf, 5, vm)
                             ff1 = true
                             {
                                 if in_.r != 0 {
-                                    InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                                    InputStream.close_v(in_, vm, mut th)?
                                 }
                             }
                             return leave(rr2, sf, mut th)
                         }
                         let t1: TimeZone = z; let t2: TimeZone_Rule = TimeZone.old(id, vm, mut th)?; t1.nn(0xa8774e3)?.rule_set(t2, vm)
-                        let rr3: TimeZone = if ((((z.nn(0xe5e7a76)?.rule_(vm).r != 0) || ({ let t3: TimeZone = z; let t4: ByteArr = TimeZone.file(cat2(TimeZone.FILES, file, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm); TimeZone.read(t3.nn(0x1039830)?, t4, vm, mut th)? })) || Str.equals(Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf + 7, vm).nn(0xd0092d8)?, Object { r: S_UTC.r }, vm, mut th)?) || (Str.equals(Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf + 8, vm).nn(0xd0092d8)?, Object { r: S_GMT.r }, vm, mut th)? && Str.equals(Str { r: p.at(1, 0x30797d8, vm)? }.keep(sf + 9, vm).nn(0x601cfdf)?, Object { r: S_GMT.r }, vm, mut th)?)) { z } else { TimeZone.null }
+                        let rr3: TimeZone = (if ((((z.nn(0xe5e7a76)?.rule_(vm).r != 0) || ({ let t3: TimeZone = z; let t4: ByteArr = TimeZone.file(cat2(TimeZone.FILES, file, vm, mut th)?.keep(sf, 5, vm), vm, mut th)?.keep(sf, 6, vm); TimeZone.read(t3.nn(0x1039830)?, t4, vm, mut th)? })) || Str.equals(Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf, 7, vm).nn(0xd0092d8)?, Object { r: S_UTC.r }, vm, mut th)?) || (Str.equals(Str { r: p.at(0, 0x30797d8, vm)? }.keep(sf, 8, vm).nn(0xd0092d8)?, Object { r: S_GMT.r }, vm, mut th)? && Str.equals(Str { r: p.at(1, 0x30797d8, vm)? }.keep(sf, 9, vm).nn(0x601cfdf)?, Object { r: S_GMT.r }, vm, mut th)?)) { z } else { TimeZone.null }).keep(sf, 10, vm)
                         ff1 = true
                         {
                             if in_.r != 0 {
-                                InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                                InputStream.close_v(in_, vm, mut th)?
                             }
                         }
                         return leave(rr3, sf, mut th)
                     }
                 }
+                th.sp = sf + 3
             }
         } catch { ee4 => {
             if ff1 { fail ee4 }
-            th.sp = sf + 10
-            vm.drop(sf + 3, sf + 10)
-            let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
-            if Throwable.is(xx5.r, vm) {
-                let t_: Throwable = xx5.keep(sf + 4, vm)
-                if in_.r != 0 {
-                    try {
-                        InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
-                    } catch { ee6 => {
-                        th.sp = sf + 10
-                        vm.drop(sf + 5, sf + 10)
-                        let xx7: Throwable = caught(ee6, sf + 5, vm, mut th)
-                        if Throwable.is(xx7.r, vm) {
-                            let x2: Throwable = xx7
-                            Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf + 6, vm), vm, mut th)?
-                        } else { fail ee6 }
-                    } }
-                }
-                fail thrown(t_.nn(0x50362cf)?.r)
-            } else { fail ee4 }
+            th.sp = sf + 3
+            TimeZone.known_x1(in_, ee4, vm, mut th)?
+            return leave(TimeZone.null, sf, mut th)
         } }
         {
             if in_.r != 0 {
-                InputStream.close_v(in_.nn(0x055cc1f)?, vm, mut th)?
+                InputStream.close_v(in_, vm, mut th)?
             }
         }
-    } catch { ee8 => {
-        th.sp = sf + 10
-        vm.drop(sf + 2, sf + 10)
-        let xx9: Throwable = caught(ee8, sf + 2, vm, mut th)
-        if IOException.is(xx9.r, vm) {
-            let e: IOException = IOException { r: xx9.r }
-        } else { fail ee8 }
+        th.sp = sf + 2
+    } catch { ee5 => {
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
+        let xx5: Throwable = caught(ee5, sf + 2, vm, mut th)
+        if IOException.is(xx5.r, vm) {
+            let e: IOException = IOException { r: xx5.r }
+        } else { fail ee5 }
+        th.sp = sf + 2
     } }
     return leave(TimeZone.null, sf, mut th)
+}
+
+// A part of known that ends with an exception.
+@cold fn TimeZone.known_x1(in_: InputStream, ee4: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, in_.r)
+    vm.st(sf + 1, ee4.ref())
+    th.begun(sf, vm)?
+    let xx4: Throwable = caught(ee4, sf + 2, vm, mut th)
+    if Throwable.is(xx4.r, vm) {
+        let t_: Throwable = xx4.keep(sf, 3, vm)
+        if in_.r != 0 {
+            try {
+                InputStream.close_v(in_, vm, mut th)?
+            } catch { ee1 => {
+                th.sp = sf + 6
+                vm.drop(sf + 4, sf + 6)
+                let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+                if Throwable.is(xx1.r, vm) {
+                    let x2: Throwable = xx1
+                    Throwable.addSuppressed(t_.nn(0x246b214)?, x2.keep(sf, 5, vm), vm, mut th)?
+                } else { fail ee1 }
+            } }
+        }
+        fail thrown(t_.nn(0x50362cf)?.r)
+    } else { fail ee4 }
 }
 
 @inline(always) pub fn TimeZone.fixed_int(seconds: i32, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
@@ -379,10 +431,10 @@ pub fn TimeZone.known(id: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fail
 
 @overflow(wrap)
 pub fn TimeZone.fixed_int_boolean(seconds: i32, minus: bool, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let a: i32 = Math.abs_int(seconds)
-    let s: Str = cat6(S_GMT, if minus { S__cfc0 } else { S__9351 }, DateText.two(a / 3600, DateText.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__d891, DateText.two((a / 60) % 60, DateText.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), (if (a % 60) == 0 { S__0000 } else { cat2(S__d891, DateText.two(a % 60, DateText.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?
-    let z: TimeZone = TimeZone.new(s.keep(sf + 2, vm), s.keep(sf + 1, vm), s.keep(sf, vm), vm, mut th)?
+    let sf = th.enter(4, 4, vm)?
+    let s: Str = cat6(S_GMT, if minus { S__cfc0 } else { S__9351 }, DateText.two(a / 3600, DateText.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__d891, DateText.two((a / 60) % 60, DateText.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), (if (a % 60) == 0 { S__0000 } else { cat2(S__d891, DateText.two(a % 60, DateText.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?
+    let z: TimeZone = TimeZone.new(s.keep(sf, 2, vm), s.keep(sf, 1, vm), s.keep(sf, 0, vm), vm, mut th)?
     z.nn(0xc9664d1)?.offset_(vm).set(0, seconds, 0x9da29b8, vm)?
     return leave(z, sf, mut th)
 }
@@ -395,14 +447,13 @@ pub fn TimeZone.fixed_int_boolean(seconds: i32, minus: bool, vm: VM, mut th: Th)
 /// `GMT+3`, `GMT-0330`, `GMT+03:30`, `GMT+3:30:15`.
 @overflow(wrap)
 pub fn TimeZone.custom(s: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = Str.length(s.nn(0xe85ccab)?, vm)?
     let part: i32 = 0
     let all_: i32 = 0
     let digits: i32 = 0
     let dots: i32 = 0
     if ((n < 5) || !Str.startsWith_Str(s.nn(0x3c09f1f)?, S_GMT, vm)?) || ((Str.charAt(s.nn(0xd49a419)?, 3, vm, mut th)? != '+') && (Str.charAt(s.nn(0xd49a419)?, 3, vm, mut th)? != '-')) {
-        return leave(TimeZone.null, sf, mut th)
+        return TimeZone.null
     }
     {
         let i: i32 = 4
@@ -410,7 +461,7 @@ pub fn TimeZone.custom(s: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fail
             let c: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
             if c == ':' {
                 if ((((digits == 0) || (digits > 2)) || (dots == 2)) || (part >= (if dots == 0 { 24i32 } else { 60 }))) {
-                    return leave(TimeZone.null, sf, mut th)
+                    return TimeZone.null
                 }
                 all_ = (all_ * 60) + part
                 dots = dots + 1
@@ -418,10 +469,10 @@ pub fn TimeZone.custom(s: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fail
             } else if (c >= '0') && (c <= '9') {
                 part = ((part * 10) + c.to_i32()) - 48
                 if (({ let t1: i32 = digits + 1; digits = t1; t1 }) > 4) {
-                    return leave(TimeZone.null, sf, mut th)
+                    return TimeZone.null
                 }
             } else {
-                return leave(TimeZone.null, sf, mut th)
+                return TimeZone.null
             }
             i = i + 1
         }
@@ -429,26 +480,26 @@ pub fn TimeZone.custom(s: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fail
     if dots == 0 {
         all_ = if digits > 2 { ((part / 100) * 3600) + ((part % 100) * 60) } else { part * 3600 }
         if (if digits > 2 { ((part / 100) > 23) || ((part % 100) > 59) } else { part > 23 }) {
-            return leave(TimeZone.null, sf, mut th)
+            return TimeZone.null
         }
     } else {
         if (digits != 2) || (part > 59) {
-            return leave(TimeZone.null, sf, mut th)
+            return TimeZone.null
         }
         all_ = if dots == 1 { (all_ * 3600) + (part * 60) } else { (all_ * 60) + part }
     }
     let minus: bool = Str.charAt(s.nn(0xd49a419)?, 3, vm, mut th)? == '-'
-    return leave(TimeZone.fixed_int_boolean(if minus { -all_ } else { all_ }, minus, vm, mut th)?, sf, mut th)
+    return TimeZone.fixed_int_boolean(if minus { -all_ } else { all_ }, minus, vm, mut th)?
 }
 
 // Names of System V, which Java still knows but whose files are gone: the hours, and the letters of the summer in those that have one.
 pub fn TimeZone.old(id: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if (!Str.startsWith_Str(id.nn(0xd5b3345)?, S_SystemV, vm)? || !Str.contains(TimeZone.OLD, CharSequence { r: cat3(S__c6ef, Str.substring_int(id.nn(0xcbf61aa)?, 8, vm, mut th)?.keep(sf, vm), S__c6ef, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?) {
+    let sf = th.enter(2, 2, vm)?
+    if (!Str.startsWith_Str(id.nn(0xd5b3345)?, S_SystemV, vm)? || !Str.contains(TimeZone.OLD, CharSequence { r: cat3(S__c6ef, Str.substring_int(id.nn(0xcbf61aa)?, 8, vm, mut th)?.keep(sf, 0, vm), S__c6ef, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?) {
         return leave(TimeZone_Rule.null, sf, mut th)
     }
-    let s: Str = Str.substring_int(id.nn(0xcbf61aa)?, 8, vm, mut th)?.keep(sf, vm)
-    return leave(TimeZone_Rule.of((if Str.length(s.nn(0xe85ccab)?, vm)? > 5 { cat2(s, S_M4_5_0_M10_5_0, vm, mut th)? } else { s }).keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let s: Str = Str.substring_int(id.nn(0xcbf61aa)?, 8, vm, mut th)?
+    return leave(TimeZone_Rule.of((if Str.length(s.nn(0xe85ccab)?, vm)? > 5 { cat2(s.keep(sf, 0, vm), S_M4_5_0_M10_5_0, vm, mut th)? } else { s }).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn TimeZone.getTimeZone(v_ID: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
@@ -459,64 +510,74 @@ pub fn TimeZone.old(id: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } f
 /// The zone of the system: from TZ, or from where /etc/localtime leads.
 @overflow(wrap)
 pub fn TimeZone.system(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let s: Str = System.getenv_Str(S_TZ, System.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    if (s.r == 0) || Str.isEmpty(s.nn(0xb0c9169)?, vm)? {
-        let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf + 1, vm)
+    let s: Str = System.getenv_Str(S_TZ, System.on(vm, mut th)?, mut th)?
+    if (s.r == 0) || Str.isEmpty(s, vm)? {
+        let sf = th.open(1, 2, vm)?
+        let b: ByteArr = ByteArr.new(4096, vm, mut th)?.keep(sf, 0, vm)
         let n: i32 = Sys.readlink(Host.bytes(S_etc_localtime__3fd6, vm, mut th)?, b, vm)
         if n > 0 {
             let to: Str = Host.text(b, 0, n, vm, mut th)?
             let k: i32 = Str.indexOf_Str(to.nn(0xc92f201)?, S_zoneinfo, vm)?
-            return leave(if k < 0 { Str.null } else { Str.substring_int(to.keep(sf + 2, vm).nn(0x8ac6934)?, k + 9, vm, mut th)? }, sf, mut th)
+            th.more(sf, 1, 2, vm)
+            return leave(if k < 0 { Str.null } else { Str.substring_int(to.keep(sf, 1, vm).nn(0x8ac6934)?, k + 9, vm, mut th)? }, sf, mut th)
         }
-        b = TimeZone.file(S_etc_localtime__2317, vm, mut th)?.keep(sf + 1, vm)
+        b = TimeZone.file(S_etc_localtime__2317, vm, mut th)?.keep(sf, 0, vm)
         return leave(if b.r == 0 { Str.null } else { TimeZone.same(b, S__0000, vm, mut th)? }, sf, mut th)
     }
-    if Str.startsWith_Str(s.nn(0x3c09f1f)?, S__d891, vm)? {
-        s = Str.substring_int(s.nn(0x860c1a6)?, 1, vm, mut th)?.keep(sf, vm)
+    if Str.startsWith_Str(s, S__d891, vm)? {
+        let sf = th.open(1, 1, vm)?
+        s = Str.substring_int(s.keep(sf, 0, vm), 1, vm, mut th)?
+        th.sp = sf
     }
-    return leave(if Str.startsWith_Str(s.nn(0x3c09f1f)?, S_posix__3cc3, vm)? { Str.substring_int(s.nn(0x860c1a6)?, 6, vm, mut th)? } else { s }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(if Str.startsWith_Str(s.nn(0x3c09f1f)?, S_posix__3cc3, vm)? { Str.substring_int(s.keep(sf, 0, vm).nn(0x860c1a6)?, 6, vm, mut th)? } else { s }, sf, mut th)
 }
 
 /// The zone whose file is the same.
 @overflow(wrap)
 pub fn TimeZone.same(b: ByteArr, dir: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if Str.isEmpty(dir.nn(0x9c92d4d)?, vm)? {
         {
-            let arr_: Arr = Arr.from([S_UTC.r, S_GMT.r], C_Str, vm, mut th)?.keep(sf, vm)
+            let sf = th.enter(3, 3, vm)?
+            let arr_: Arr = Arr.from([S_UTC.r, S_GMT.r], C_Str, vm, mut th)?.keep(sf, 0, vm)
             let len_: i32 = arr_.len(0x7cc0350, vm)?
             let i_: i32 = 0
             while i_ < len_ {
-                let s: Str = Str { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf + 1, vm)
-                if Arrays.equals_bytes_bytes(TimeZone.file(cat2(TimeZone.FILES, s, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?, b, vm)? {
+                th.poll(vm)
+                let s: Str = Str { r: arr_.at(i_, 0x945da69, vm)? }.keep(sf, 1, vm)
+                if Arrays.equals_bytes_bytes(TimeZone.file(cat2(TimeZone.FILES, s, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, b, vm)? {
                     return leave(s, sf, mut th)
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf
         }
     }
-    let l: Arr = File.list_v(({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(TimeZone.FILES, dir, vm, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?
+    let sf = th.open(2, 5, vm)?
+    let l: Arr = File.list_v(({ let _ = File.on(vm, mut th)?; File.new_Str(cat2(TimeZone.FILES, dir, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).keep(sf, 1, vm), vm, mut th)?
     if l.r != 0 {
         {
-            let arr_: Arr = l.keep(sf, vm)
+            let arr_: Arr = l.keep(sf, 0, vm)
             let len_: i32 = arr_.len(0x0cd4057, vm)?
             let i_: i32 = 0
+            th.more(sf, 2, 5, vm)
             while i_ < len_ {
-                let s: Str = Str { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf + 1, vm)
+                th.poll(vm)
+                let s: Str = Str { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 1, vm)
                 {
                     if ((((Str.startsWith_Str(s.nn(0x3c09f1f)?, S__6df7, vm)? || Str.equals(s.nn(0xf55e8db)?, Object { r: S_ROC.r }, vm, mut th)?) || Str.equals(s.nn(0xf55e8db)?, Object { r: S_posixrules.r }, vm, mut th)?) || Str.equals(s.nn(0xf55e8db)?, Object { r: S_localtime.r }, vm, mut th)?) || (Str.isEmpty(dir.nn(0x9c92d4d)?, vm)? && (Str.equals(s.nn(0xf55e8db)?, Object { r: S_posix.r }, vm, mut th)? || Str.equals(s.nn(0xf55e8db)?, Object { r: S_right.r }, vm, mut th)?))) {
                         i_ = i_ + 1
                         continue
                     }
-                    let f: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat3(TimeZone.FILES, dir, s, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).keep(sf + 2, vm)
-                    let r: Str = if File.isDirectory_v(f.nn(0x7e52fb7)?, vm, mut th)? { TimeZone.same(b, cat3(dir, s, S__0c2f, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? } else { if (File.length_v(f.nn(0x606787c)?, vm, mut th)? == b.len(0x4cceb80, vm)?.to_i64()) && Arrays.equals_bytes_bytes(TimeZone.file(File.getPath_v(f.nn(0x5ccbd14)?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?, b, vm)? { cat2(dir, s, vm, mut th)? } else { Str.null } }
+                    let f: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(cat3(TimeZone.FILES, dir, s, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).keep(sf, 2, vm)
+                    let r: Str = if File.isDirectory_v(f.nn(0x7e52fb7)?, vm, mut th)? { TimeZone.same(b, cat3(dir, s, S__0c2f, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? } else { if (File.length_v(f.nn(0x606787c)?, vm, mut th)? == b.len(0x4cceb80, vm)?.to_i64()) && Arrays.equals_bytes_bytes(TimeZone.file(File.getPath_v(f.nn(0x5ccbd14)?, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?, b, vm)? { cat2(dir, s, vm, mut th)? } else { Str.null } }
                     if r.r != 0 {
                         return leave(r, sf, mut th)
                     }
                 }
                 i_ = i_ + 1
             }
+            th.sp = sf + 2
         }
     }
     return leave(Str.null, sf, mut th)
@@ -524,34 +585,36 @@ pub fn TimeZone.same(b: ByteArr, dir: Str, vm: VM, mut th: Th) -> Str needs { Os
 
 /// The default is found when somebody asks for it first, and Java writes it into the property then.
 pub fn TimeZone.getDefault(vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let mm1: Object = Object { r: classOf(C_TimeZone).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if TimeZone.dflt_(vm).r != 0 {
-            let rr3: TimeZone = TimeZone.cast(TimeZone.clone_(TimeZone.dflt_(vm).keep(sf, vm).nn(0x98c5c7e)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            let sf = th.open(2, 2, vm)?
+            let rr3: TimeZone = TimeZone.cast(TimeZone.clone_(TimeZone.dflt_(vm).keep(sf, 0, vm).nn(0x98c5c7e)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
-        let told: Str = System.getProperty_Str(S_user_timezone, System.on(vm, mut th)?, mut th)?.keep(sf, vm)
-        let id: Str = (if (told.r == 0) || Str.isEmpty(told.nn(0x1b12e50)?, vm)? { TimeZone.system(vm, mut th)? } else { told }).keep(sf + 1, vm)
-        let z: TimeZone = (if id.r == 0 { TimeZone.null } else { TimeZone.known(id, vm, mut th)? }).keep(sf + 2, vm)
+        let sf = th.open(4, 4, vm)?
+        let told: Str = System.getProperty_Str(S_user_timezone, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
+        let id: Str = (if (told.r == 0) || Str.isEmpty(told, vm)? { TimeZone.system(vm, mut th)? } else { told }).keep(sf, 1, vm)
+        let z: TimeZone = (if id.r == 0 { TimeZone.null } else { TimeZone.known(id, vm, mut th)? }).keep(sf, 2, vm)
         if z.r == 0 {
-            z = TimeZone.now((if (told.r == 0) || Str.isEmpty(told.nn(0x1b12e50)?, vm)? { id } else { TimeZone.system(vm, mut th)? }).keep(sf + 3, vm), vm, mut th)?.keep(sf + 2, vm)
-            id = z.nn(0x54ecfc9)?.id_(vm).keep(sf + 1, vm)
+            z = TimeZone.now((if (told.r == 0) || Str.isEmpty(told, vm)? { id } else { TimeZone.system(vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
+            id = z.nn(0x54ecfc9)?.id_(vm).keep(sf, 1, vm)
         }
         let _ = System.setProperty(S_user_timezone, id, System.on(vm, mut th)?, mut th)?
         TimeZone.dflt_set(z, vm)
-        let rr4: TimeZone = TimeZone.cast(TimeZone.clone_(z.nn(0xed6a5c3)?, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+        let rr4: TimeZone = TimeZone.cast(TimeZone.clone_(z.nn(0xed6a5c3)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr4, sf, mut th)
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 4
-        vm.drop(sf + 3, sf + 4)
+        th.sp = base1
+        let sf = th.begin(4, vm)
         vm.st(sf + 3, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -562,47 +625,49 @@ pub fn TimeZone.getDefault(vm: VM, mut th: Th) -> TimeZone needs { Os } fails { 
 /// For one that Java does not know: only the hours that the machine is away from Greenwich now.
 @overflow(wrap)
 pub fn TimeZone.now(id: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let z: TimeZone = TimeZone.gmt(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let z: TimeZone = TimeZone.gmt(vm, mut th)?.keep(sf, 0, vm)
     let tz: Str = System.getenv_Str(S_TZ, System.on(vm, mut th)?, mut th)?
-    if (tz.r != 0) && Str.isEmpty(tz.nn(0x459f9ff)?, vm)? {
+    if (tz.r != 0) && Str.isEmpty(tz, vm)? {
         return leave(z, sf, mut th)
     }
     let r: TimeZone_Rule = if id.r == 0 { TimeZone_Rule.null } else { TimeZone_Rule.of(id, vm, mut th)? }
     if r.r != 0 {
         z.nn(0xa8774e3)?.rule_set(r, vm)
     } else {
-        let _ = { let t1: TimeZone = z; let t2: ByteArr = TimeZone.file((if id.r == 0 { S_etc_localtime__2317 } else { if Str.startsWith_Str(id.nn(0xd5b3345)?, S__0c2f, vm)? { id } else { cat2(TimeZone.FILES, id, vm, mut th)? } }).keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); TimeZone.read(t1.nn(0x1039830)?, t2, vm, mut th)? }
+        th.more(sf, 1, 3, vm)
+        let _ = { let t1: TimeZone = z; let t2: ByteArr = TimeZone.file((if id.r == 0 { S_etc_localtime__2317 } else { if Str.startsWith_Str(id, S__0c2f, vm)? { id } else { cat2(TimeZone.FILES, id, vm, mut th)? } }).keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); TimeZone.read(t1.nn(0x1039830)?, t2, vm, mut th)? }
+        th.sp = sf + 1
     }
     let m: i32 = ({ let t3: TimeZone = z; let t4: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th); TimeZone.getOffset(t3.nn(0x42cd138)?, t4, vm, mut th)? }) / 60000
     return leave(if m == 0 { TimeZone.gmt(vm, mut th)? } else { TimeZone.fixed_int(m * 60, vm, mut th)? }, sf, mut th)
 }
 
 pub fn TimeZone.setDefault(zone: TimeZone, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: classOf(C_TimeZone).r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        TimeZone.dflt_set(if zone.r == 0 { TimeZone.null } else { TimeZone.cast(TimeZone.clone_(zone.nn(0x0129701)?, vm, mut th)?.r, vm)? }, vm)
+        TimeZone.dflt_set(if zone.r == 0 { TimeZone.null } else { TimeZone.cast(TimeZone.clone_(zone, vm, mut th)?.r, vm)? }, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn TimeZone.equals(this: TimeZone, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(TimeZone.is(o.r, vm) && ({ let t1: Str = this.id_(vm).keep(sf + 1, vm); let t2: Object = Object { r: TimeZone.cast(o.r, vm)?.nn(0xc6f678d)?.id_(vm).r }.keep(sf, vm); Str.equals(t1.nn(0x3bee5a0)?, t2, vm, mut th)? }), sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(TimeZone.is(o.r, vm) && Str.equals(this.id_(vm).keep(sf, 1, vm).nn(0x3bee5a0)?, Object { r: TimeZone { r: o.r }.id_(vm).r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn TimeZone.hashCode(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.hashCode(this.id_(vm).keep(sf, vm).nn(0xad97b87)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.hashCode(this.id_(vm).keep(sf, 0, vm).nn(0xad97b87)?, vm, mut th)?, sf, mut th)
 }
 
 // `EST5EDT,M3.2.0,M11.1.0`: a zone in the notation of POSIX, which ends the files and may stand in TZ.
@@ -610,7 +675,7 @@ pub fn TimeZone.hashCode(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { Os }
 @derive(Copy, Eq) pub struct TimeZone_Rule { pub r: u32 }
 pub const TimeZone_Rule.null: TimeZone_Rule = TimeZone_Rule { r: 0 }
 @inline(always) pub fn TimeZone_Rule.nn(this: TimeZone_Rule, site: u64) -> TimeZone_Rule fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TimeZone_Rule.keep(this: TimeZone_Rule, at: u32, vm: VM) -> TimeZone_Rule { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TimeZone_Rule.keep(this: TimeZone_Rule, sf: u32, k: u64, vm: VM) -> TimeZone_Rule { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TimeZone_Rule.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TimeZone_Rule }
 @inline(always) pub fn TimeZone_Rule.cast(o: u32, vm: VM) -> TimeZone_Rule fails { Ex } { if o != 0 && !TimeZone_Rule.is(o, vm) { fail badCast(o, C_TimeZone_Rule, vm) }; TimeZone_Rule { r: o } }
 @inline(always) pub fn TimeZone_Rule.s_(this: TimeZone_Rule, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -635,25 +700,25 @@ pub const TimeZone_Rule.null: TimeZone_Rule = TimeZone_Rule { r: 0 }
 @inline(always) pub fn TimeZone_Rule.time_set(this: TimeZone_Rule, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn TimeZone_Rule.of(s: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let base1: u32 = th.sp
     try {
         let r: TimeZone_Rule = TimeZone_Rule.new(s, vm, mut th)?
-        return leave(if r.nn(0xc563888)?.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? { r } else { TimeZone_Rule.null }, sf, mut th)
+        return if r.nn(0xc563888)?.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? { r } else { TimeZone_Rule.null }
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) {
-            let e: RuntimeException = RuntimeException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx1.r, vm) {
+            let e: RuntimeException = RuntimeException { r: xx1.r }
             return leave(TimeZone_Rule.null, sf, mut th)
         } else { fail ee1 }
+        th.sp = sf
     } }
     return TimeZone_Rule.null
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.init(this: TimeZone_Rule, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.kind_set(IntArr.new(2, vm, mut th)?, vm)
     this.month_set(IntArr.new(2, vm, mut th)?, vm)
     this.week_set(IntArr.new(2, vm, mut th)?, vm)
@@ -663,7 +728,7 @@ pub fn TimeZone_Rule.init(this: TimeZone_Rule, s: Str, vm: VM, mut th: Th) needs
     TimeZone_Rule.name(this, vm, mut th)?
     this.winter_set(-TimeZone_Rule.clock(this, vm, mut th)?, vm)
     if this.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? {
-        th.sp = sf; return ()
+        return ()
     }
     this.both_set(true, vm)
     TimeZone_Rule.name(this, vm, mut th)?
@@ -677,11 +742,13 @@ pub fn TimeZone_Rule.init(this: TimeZone_Rule, s: Str, vm: VM, mut th: Th) needs
         this.week_(vm).set(0, 2, 0xd4824dc, vm)?
         this.month_(vm).set(1, 11, 0x4cbd918, vm)?
         this.week_(vm).set(1, 1, 0xd4824dc, vm)?
-        th.sp = sf; return ()
+        return ()
     }
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < 2 {
+            th.poll(vm)
             TimeZone_Rule.want(this, ',', vm, mut th)?
             let c: u16 = Str.charAt(s.nn(0xd49a419)?, this.at_(vm), vm, mut th)?
             this.kind_(vm).set(i, (if (c == 'M') || (c == 'J') { c } else { 'D' }).to_i32(), 0x17e4e82, vm)?
@@ -689,24 +756,25 @@ pub fn TimeZone_Rule.init(this: TimeZone_Rule, s: Str, vm: VM, mut th: Th) needs
                 this.at_set(this.at_(vm) + 1, vm)
             }
             if c == 'M' {
-                this.month_(vm).keep(sf, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0x4cbd918, vm)?
+                this.month_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0x4cbd918, vm)?
                 TimeZone_Rule.want(this, '.', vm, mut th)?
-                this.week_(vm).keep(sf, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xd4824dc, vm)?
+                this.week_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xd4824dc, vm)?
                 TimeZone_Rule.want(this, '.', vm, mut th)?
             }
-            this.day_(vm).keep(sf, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xebbac2e, vm)?
+            this.day_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xebbac2e, vm)?
             if (this.at_(vm) < Str.length(s.nn(0xe85ccab)?, vm)?) && (Str.charAt(s.nn(0xd49a419)?, this.at_(vm), vm, mut th)? == '/') {
                 this.at_set(this.at_(vm) + 1, vm)
-                this.time_(vm).keep(sf, vm).set(i, TimeZone_Rule.clock(this, vm, mut th)?, 0x42262ed, vm)?
+                this.time_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.clock(this, vm, mut th)?, 0x42262ed, vm)?
             }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn TimeZone_Rule.new(a0: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TimeZone_Rule { r: alloc(C_TimeZone_Rule, 11, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TimeZone_Rule { r: alloc(C_TimeZone_Rule, 11, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -714,46 +782,68 @@ pub fn TimeZone_Rule.new(a0: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { O
 
 @overflow(wrap)
 pub fn TimeZone_Rule.want(this: TimeZone_Rule, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (({ let t2: Str = this.s_(vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }) != c) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        TimeZone_Rule.want_x1(vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of want that ends with an exception.
+@cold fn TimeZone_Rule.want_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.name(this: TimeZone_Rule, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let a: i32 = this.at_(vm)
     if Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '<' {
         this.at_set(Str.indexOf_int_int(this.s_(vm).nn(0x3f6b860)?, 62, this.at_(vm), vm, mut th)? + 1, vm)
         if this.at_(vm) < (a + 5) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+            TimeZone_Rule.name_x1(vm, mut th)?
+            return ()
         }
-        th.sp = sf; return ()
+        return ()
     }
     while ((this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?) && (Character.toLowerCase_char(Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)?, Character.on(vm, mut th)?, mut th)? >= 'a')) && (Character.toLowerCase_char(Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)?, Character.on(vm, mut th)?, mut th)? <= 'z') {
+        th.poll(vm)
         this.at_set(this.at_(vm) + 1, vm)
     }
     if this.at_(vm) < (a + 3) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        TimeZone_Rule.name_x2(vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of name that ends with an exception.
+@cold fn TimeZone_Rule.name_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of name that ends with an exception.
+@cold fn TimeZone_Rule.name_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.number(this: TimeZone_Rule, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let a: i32 = this.at_(vm)
     while ((this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? >= '0')) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? <= '9') {
         this.at_set(this.at_(vm) + 1, vm)
     }
-    return leave(Integer.parseInt_Str(Str.substring_int_int(this.s_(vm).nn(0x08f7111)?, a, this.at_(vm), vm, mut th)?.keep(sf, vm), Integer.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Integer.parseInt_Str(Str.substring_int_int(this.s_(vm).nn(0x08f7111)?, a, this.at_(vm), vm, mut th)?.keep(sf, 0, vm), Integer.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.clock(this: TimeZone_Rule, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let neg: bool = Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '-'
     if neg || (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '+') {
         this.at_set(this.at_(vm) + 1, vm)
@@ -762,17 +852,17 @@ pub fn TimeZone_Rule.clock(this: TimeZone_Rule, vm: VM, mut th: Th) -> i32 needs
     {
         let unit: i32 = 60
         while ((unit > 0) && (this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?)) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == ':') {
+            th.poll(vm)
             this.at_set(this.at_(vm) + 1, vm)
             v = v + (TimeZone_Rule.number(this, vm, mut th)? * unit)
             unit = unit / 60
         }
     }
-    return leave(if neg { -v } else { v }, sf, mut th)
+    return if neg { -v } else { v }
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.change(this: TimeZone_Rule, i: i32, year: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let d: i64 = 0
     if this.kind_(vm).at(i, 0x12c5d49, vm)? == 77 {
         d = { let t1: i32 = year; let t2: i32 = this.month_(vm).at(i, 0xadfa331, vm)?; let _ = DateText.on(vm, mut th)?; DateText.days(t1, t2, 1)? }
@@ -786,17 +876,16 @@ pub fn TimeZone_Rule.change(this: TimeZone_Rule, i: i32, year: i32, vm: VM, mut 
             d = d - 1i64
         }
     }
-    return leave((d * 86400i64) + this.time_(vm).at(i, 0x3d071b4, vm)?.to_i64(), sf, mut th)
+    return (d * 86400i64) + this.time_(vm).at(i, 0x3d071b4, vm)?.to_i64()
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.summer(this: TimeZone_Rule, t: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !this.both_(vm) {
-        return leave(false, sf, mut th)
+        return false
     }
     let y: i32 = { let t1: i64 = Math.floorDiv_long_long(t + this.winter_(vm).to_i64(), 86400i64)?; let _ = DateText.on(vm, mut th)?; DateText.year(t1)? }
     let a: i64 = TimeZone_Rule.change(this, 0, y, vm, mut th)? - this.winter_(vm).to_i64()
     let b: i64 = TimeZone_Rule.change(this, 1, y, vm, mut th)? - this.summer_(vm).to_i64()
-    return leave(if a < b { (t >= a) && (t < b) } else { (t >= a) || (t < b) }, sf, mut th)
+    return if a < b { (t >= a) && (t < b) } else { (t >= a) || (t < b) }
 }

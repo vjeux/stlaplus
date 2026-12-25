@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct FutureTask { pub r: u32 }
 pub const FutureTask.null: FutureTask = FutureTask { r: 0 }
 @inline(always) pub fn FutureTask.nn(this: FutureTask, site: u64) -> FutureTask fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FutureTask.keep(this: FutureTask, at: u32, vm: VM) -> FutureTask { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FutureTask.keep(this: FutureTask, sf: u32, k: u64, vm: VM) -> FutureTask { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FutureTask.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_FutureTask && k <= 1090) || (k >= CLASS_COUNT && vm.isUser(k, C_FutureTask)) }
 @inline(always) pub fn FutureTask.cast(o: u32, vm: VM) -> FutureTask fails { Ex } { if o != 0 && !FutureTask.is(o, vm) { fail badCast(o, C_FutureTask, vm) }; FutureTask { r: o } }
 @inline(always) pub fn FutureTask.c_(this: FutureTask, vm: VM) -> Callable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Callable { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -26,21 +26,19 @@ pub const FutureTask.null: FutureTask = FutureTask { r: 0 }
     return ()
 }
 pub fn FutureTask.new_Callable(a0: Callable, vm: VM, mut th: Th) -> FutureTask needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FutureTask { r: alloc(C_FutureTask, 6, vm, mut th)? }.keep(sf, vm)
+    let this = FutureTask { r: alloc(C_FutureTask, 6, vm, mut th)? }
     this.init_Callable(a0, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
-pub fn FutureTask.init_Runnable_Object(this: FutureTask, runnable: Runnable, result: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    FutureTask.init_Callable(this, Callable { r: FutureTask_L1.new(runnable, result, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
-    th.sp = sf; return ()
+@inline(always) pub fn FutureTask.init_Runnable_Object(this: FutureTask, runnable: Runnable, result: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    FutureTask.init_Callable(this, Callable { r: FutureTask_L1.new(runnable, result, vm, mut th)?.r }, vm, mut th)?
+    return ()
 }
 pub fn FutureTask.new_Runnable_Object(a0: Runnable, a1: Object, vm: VM, mut th: Th) -> FutureTask needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = FutureTask { r: alloc(C_FutureTask, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = FutureTask { r: alloc(C_FutureTask, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Runnable_Object(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -77,16 +75,16 @@ pub fn FutureTask.isCancelled(this: FutureTask, vm: VM, mut th: Th) -> bool need
 }
 
 pub fn FutureTask.finish(this: FutureTask, s: i32, v: Object, e: Throwable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
             if this.state_(vm) >= 2 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                th.sp = sf; return ()
+                return ()
             }
             this.state_set(s, vm)
             this.value_set(v, vm)
@@ -96,19 +94,18 @@ pub fn FutureTask.finish(this: FutureTask, s: i32, v: Object, e: Throwable, vm: 
         }
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
     FutureTask.done_v(this, vm, mut th)?
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn FutureTask.run(this: FutureTask, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
@@ -117,86 +114,109 @@ pub fn FutureTask.run(this: FutureTask, vm: VM, mut th: Th) needs { Os } fails {
             if this.state_(vm) != 0 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                th.sp = sf; return ()
+                return ()
             }
             this.state_set(1, vm)
             this.runner_set(Thread.currentThread(vm, mut th), vm)
         }
     }
     mm1.exit(vm, mut th)
+    let base1: u32 = th.sp
     try {
-        FutureTask.finish(this, 2, Callable.call_v(this.c_(vm).nn(0x6a10a0c)?, vm, mut th)?.keep(sf, vm), Throwable.null, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        FutureTask.finish(this, 2, Callable.call_v(this.c_(vm).nn(0x6a10a0c)?, vm, mut th)?.keep(sf, 0, vm), Throwable.null, vm, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx4: Throwable = caught(ee3, sf, vm, mut th)
-        if Throwable.is(xx4.r, vm) {
-            let e: Throwable = xx4
-            FutureTask.finish(this, 3, Object.null, e.keep(sf + 1, vm), vm, mut th)?
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx3: Throwable = caught(ee3, sf, vm, mut th)
+        if Throwable.is(xx3.r, vm) {
+            let e: Throwable = xx3
+            FutureTask.finish(this, 3, Object.null, e.keep(sf, 1, vm), vm, mut th)?
         } else { fail ee3 }
+        th.sp = sf
     } }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn FutureTask.cancel(this: FutureTask, interrupt: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
             if this.state_(vm) >= 2 {
                 ff2 = true
                 mm1.exit(vm, mut th)
-                return leave(false, sf, mut th)
+                return false
             }
             if interrupt && (this.runner_(vm).r != 0) {
-                Thread.interrupt_v(this.runner_(vm).keep(sf, vm).nn(0x9f92cf1)?, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                Thread.interrupt_v(this.runner_(vm).keep(sf, 0, vm).nn(0x9f92cf1)?, vm, mut th)?
+                th.sp = sf
             }
             this.state_set(4, vm)
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
         }
     } catch { ee3 => {
         if ff2 { fail ee3 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
     FutureTask.done_v(this, vm, mut th)?
-    return leave(true, sf, mut th)
+    return true
 }
 
 pub fn FutureTask.report(this: FutureTask, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.state_(vm) == 4 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; CancellationException.new(vm, mut th)? }).r)
+        FutureTask.report_x1(vm, mut th)?
+        return Object.null
     }
     if this.state_(vm) == 3 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ExecutionException.new_Throwable(this.error_(vm).keep(sf, vm), vm, mut th)? }).r)
+        FutureTask.report_x2(this, vm, mut th)?
+        return Object.null
     }
-    return leave(this.value_(vm), sf, mut th)
+    return this.value_(vm)
+}
+
+// A part of report that ends with an exception.
+@cold fn FutureTask.report_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; CancellationException.new(vm, mut th)? }).r)
+}
+
+// A part of report that ends with an exception.
+@cold fn FutureTask.report_x2(this: FutureTask, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ExecutionException.new_Throwable(this.error_(vm).keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn FutureTask.get(this: FutureTask, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         while this.state_(vm) < 2 {
             Object.wait(Object { r: this.r }, vm, mut th)?
         }
-        let rr3: Object = FutureTask.report(this, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Object = FutureTask.report(this, vm, mut th)?.keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -206,32 +226,41 @@ pub fn FutureTask.get(this: FutureTask, vm: VM, mut th: Th) -> Object needs { Os
 
 @overflow(wrap)
 pub fn FutureTask.get_long_TimeUnit(this: FutureTask, n: i64, unit: TimeUnit, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let end: i64 = System.nanoTime(System.on(vm, mut th)?, mut th) + TimeUnit.toNanos(unit.nn(0x9bdcf68)?, n, vm)?
         while this.state_(vm) < 2 {
             let left: i64 = end - System.nanoTime(System.on(vm, mut th)?, mut th)
             if left <= 0i64 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; TimeoutException.new(vm, mut th)? }).r)
+                FutureTask.get_long_TimeUnit_x1(vm, mut th)?
+                return Object.null
             }
             Object.wait_long(Object { r: this.r }, (left / 1000000i64) + 1i64, vm, mut th)?
         }
-        let rr3: Object = FutureTask.report(this, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Object = FutureTask.report(this, vm, mut th)?.keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
     } }
     return Object.null
+}
+
+// A part of get_long_TimeUnit that ends with an exception.
+@cold fn FutureTask.get_long_TimeUnit_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; TimeoutException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn FutureTask.lambda_new_0(runnable: Runnable, result: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -243,7 +272,7 @@ pub fn FutureTask.get_long_TimeUnit(this: FutureTask, n: i64, unit: TimeUnit, vm
 @derive(Copy, Eq) pub struct FutureTask_L1 { pub r: u32 }
 pub const FutureTask_L1.null: FutureTask_L1 = FutureTask_L1 { r: 0 }
 @inline(always) pub fn FutureTask_L1.nn(this: FutureTask_L1, site: u64) -> FutureTask_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn FutureTask_L1.keep(this: FutureTask_L1, at: u32, vm: VM) -> FutureTask_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FutureTask_L1.keep(this: FutureTask_L1, sf: u32, k: u64, vm: VM) -> FutureTask_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn FutureTask_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FutureTask_L1 }
 @inline(always) pub fn FutureTask_L1.cast(o: u32, vm: VM) -> FutureTask_L1 fails { Ex } { if o != 0 && !FutureTask_L1.is(o, vm) { fail badCast(o, C_FutureTask_L1, vm) }; FutureTask_L1 { r: o } }
 @inline(always) pub fn FutureTask_L1.c0_(this: FutureTask_L1, vm: VM) -> Runnable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Runnable { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -256,6 +285,5 @@ pub fn FutureTask_L1.new(c0: Runnable, c1: Object, vm: VM, mut th: Th) -> Future
     return this
 }
 pub fn FutureTask_L1.call(this: FutureTask_L1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(FutureTask.lambda_new_0(this.c0_(vm), this.c1_(vm), vm, mut th)?, sf, mut th)
+    return FutureTask.lambda_new_0(this.c0_(vm), this.c1_(vm), vm, mut th)?
 }

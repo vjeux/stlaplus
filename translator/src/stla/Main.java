@@ -46,6 +46,7 @@ public final class Main {
     Build b = new Build(fronts);
     Model w = b.run();
     t = lap("model of " + w.classes.size() + " classes", t);
+    b.endings();
     List<Meth> all = new ArrayList<>();
     for (Cls c : w.classes.values()) {
       if (c.clinit != null) all.add(c.clinit);
@@ -54,6 +55,7 @@ public final class Main {
     int pass = 0;
     List<String> bugs = Collections.synchronizedList(new ArrayList<>());
     String reflection = "";
+    List<String> calls = List.of();
     for (boolean changed = true; changed; pass++) {
       changed = false;
       bugs.clear();
@@ -63,7 +65,7 @@ public final class Main {
       // javac completes symbols on first use, so only one thread may run the first round.
       Stream<Meth> s = pass == 0 ? all.stream() : all.parallelStream();
       List<Boolean> grew = s.map(m -> {
-        int fx = m.fx, slotted = m.slotted.size() + m.polls.size();
+        int fx = m.fx, facts = m.facts();
         try {
           m.nulls.clear();
           Body e = new Body(b, m.cls, m);
@@ -71,13 +73,16 @@ public final class Main {
           m.fx |= e.fx;
           m.callees.clear();
           m.callees.addAll(e.callees);
+          m.bare.clear();
+          m.bare.addAll(e.bare);
         } catch (RuntimeException x) { bugs.add(m + ": " + x + (x instanceof IllegalStateException ? "" : " " + x.getStackTrace()[0])); m.body = null; }
-        return m.fx != fx || m.slotted.size() + m.polls.size() != slotted;
+        return m.fx != fx || m.facts() != facts;
       }).collect(Collectors.toList());
       for (boolean g : grew) changed |= g;
       // Calls by reflection need dispatchers too.
-      reflection = new Reflect(b, reflect).write();
-      changed |= b.recursion(all);
+      Reflect r = new Reflect(b, reflect);
+      reflection = r.write();
+      calls = r.calls();
       changed |= b.dispatchEffects();
       changed |= b.numbers();
       if (!changed) changed = b.frames(all);
@@ -97,7 +102,7 @@ public final class Main {
       Files.writeString(out.resolve("missing.txt"), s.toString());
       System.err.println(w.missing.size() + " library members missing, see missing.txt");
     }
-    new Out(b, out, reflection).write();
+    new Out(b, out, reflection, calls).write();
     lap("output", t);
     if (!bugs.isEmpty() || !w.lost.isEmpty()) System.exit(1);
   }

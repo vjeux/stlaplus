@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AtomicIntegerArray { pub r: u32 }
 pub const AtomicIntegerArray.null: AtomicIntegerArray = AtomicIntegerArray { r: 0 }
 @inline(always) pub fn AtomicIntegerArray.nn(this: AtomicIntegerArray, site: u64) -> AtomicIntegerArray fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AtomicIntegerArray.keep(this: AtomicIntegerArray, at: u32, vm: VM) -> AtomicIntegerArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicIntegerArray.keep(this: AtomicIntegerArray, sf: u32, k: u64, vm: VM) -> AtomicIntegerArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AtomicIntegerArray.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicIntegerArray || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicIntegerArray)) }
 @inline(always) pub fn AtomicIntegerArray.cast(o: u32, vm: VM) -> AtomicIntegerArray fails { Ex } { if o != 0 && !AtomicIntegerArray.is(o, vm) { fail badCast(o, C_AtomicIntegerArray, vm) }; AtomicIntegerArray { r: o } }
 @inline(always) pub fn AtomicIntegerArray.array_(this: AtomicIntegerArray, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -17,8 +17,8 @@ pub const AtomicIntegerArray.null: AtomicIntegerArray = AtomicIntegerArray { r: 
     return ()
 }
 pub fn AtomicIntegerArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicIntegerArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicIntegerArray { r: alloc(C_AtomicIntegerArray, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AtomicIntegerArray { r: alloc(C_AtomicIntegerArray, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -29,8 +29,8 @@ pub fn AtomicIntegerArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicIntegerA
     return ()
 }
 pub fn AtomicIntegerArray.new_ints(a0: IntArr, vm: VM, mut th: Th) -> AtomicIntegerArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicIntegerArray { r: alloc(C_AtomicIntegerArray, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AtomicIntegerArray { r: alloc(C_AtomicIntegerArray, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init_ints(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -39,11 +39,19 @@ pub fn AtomicIntegerArray.new_ints(a0: IntArr, vm: VM, mut th: Th) -> AtomicInte
 /// The word of an element.
 @overflow(wrap)
 pub fn AtomicIntegerArray.at(this: AtomicIntegerArray, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (i < 0) || (i >= this.array_(vm).len(0x4528959, vm)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(this.array_(vm).len(0x4528959, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        AtomicIntegerArray.at_x1(this, i, vm, mut th)?
+        return 0
     }
-    return leave(2 + i, sf, mut th)
+    return 2 + i
+}
+
+// A part of at that ends with an exception.
+@cold fn AtomicIntegerArray.at_x1(this: AtomicIntegerArray, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; ArrayIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(this.array_(vm).len(0x4528959, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn AtomicIntegerArray.length(this: AtomicIntegerArray, vm: VM) -> i32 fails { Ex } {
@@ -71,6 +79,7 @@ pub fn AtomicIntegerArray.at(this: AtomicIntegerArray, i: i32, vm: VM, mut th: T
 @overflow(wrap)
 pub fn AtomicIntegerArray.getAndAdd(this: AtomicIntegerArray, i: i32, d: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, o + d, vm, mut th)? {
             return o
@@ -85,6 +94,7 @@ pub fn AtomicIntegerArray.getAndAdd(this: AtomicIntegerArray, i: i32, d: i32, vm
 
 pub fn AtomicIntegerArray.getAndSet(this: AtomicIntegerArray, i: i32, v: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, v, vm, mut th)? {
             return o
@@ -111,6 +121,7 @@ pub fn AtomicIntegerArray.getAndSet(this: AtomicIntegerArray, i: i32, v: i32, vm
 
 pub fn AtomicIntegerArray.getAndUpdate(this: AtomicIntegerArray, i: i32, updateFunction: IntUnaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, IntUnaryOperator.applyAsInt_v(updateFunction.nn(0xab7cff1)?, o, vm, mut th)?, vm, mut th)? {
             return o
@@ -121,6 +132,7 @@ pub fn AtomicIntegerArray.getAndUpdate(this: AtomicIntegerArray, i: i32, updateF
 
 pub fn AtomicIntegerArray.updateAndGet(this: AtomicIntegerArray, i: i32, updateFunction: IntUnaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         let n: i32 = IntUnaryOperator.applyAsInt_v(updateFunction.nn(0xab7cff1)?, o, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, n, vm, mut th)? {
@@ -132,6 +144,7 @@ pub fn AtomicIntegerArray.updateAndGet(this: AtomicIntegerArray, i: i32, updateF
 
 pub fn AtomicIntegerArray.getAndAccumulate(this: AtomicIntegerArray, i: i32, x: i32, accumulatorFunction: IntBinaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, IntBinaryOperator.applyAsInt_v(accumulatorFunction.nn(0xadbddfa)?, o, x, vm, mut th)?, vm, mut th)? {
             return o
@@ -142,6 +155,7 @@ pub fn AtomicIntegerArray.getAndAccumulate(this: AtomicIntegerArray, i: i32, x: 
 
 pub fn AtomicIntegerArray.accumulateAndGet(this: AtomicIntegerArray, i: i32, x: i32, accumulatorFunction: IntBinaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
+        th.poll(vm)
         let o: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?
         let n: i32 = IntBinaryOperator.applyAsInt_v(accumulatorFunction.nn(0xadbddfa)?, o, x, vm, mut th)?
         if AtomicIntegerArray.compareAndSet(this, i, o, n, vm, mut th)? {
@@ -153,14 +167,15 @@ pub fn AtomicIntegerArray.accumulateAndGet(this: AtomicIntegerArray, i: i32, x: 
 
 @overflow(wrap)
 pub fn AtomicIntegerArray.toString(this: AtomicIntegerArray, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: StringBuilder = StringBuilder.new_Str(S__3db8, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: StringBuilder = StringBuilder.new_Str(S__3db8, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < this.array_(vm).len(0x4528959, vm)? {
-            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__c683 } else { S__0000 }, vm, mut th)?.keep(sf + 1, vm); let t2: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?; StringBuilder.append_int(t1.nn(0xdb461a7)?, t2, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, if i > 0 { S__c683 } else { S__0000 }, vm, mut th)?; let t2: i32 = AtomicIntegerArray.get(this, i, vm, mut th)?; StringBuilder.append_int(t1.nn(0xdb461a7)?, t2, vm, mut th)? }
             i = i + 1
         }
     }
-    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.keep(sf + 1, vm).nn(0x6869c21)?, vm, mut th)?, sf, mut th)
+    return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.nn(0x6869c21)?, vm, mut th)?, sf, mut th)
 }

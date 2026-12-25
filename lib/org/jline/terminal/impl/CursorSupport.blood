@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CursorSupport { pub r: u32 }
 pub const CursorSupport.null: CursorSupport = CursorSupport { r: 0 }
 @inline(always) pub fn CursorSupport.nn(this: CursorSupport, site: u64) -> CursorSupport fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CursorSupport.keep(this: CursorSupport, at: u32, vm: VM) -> CursorSupport { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CursorSupport.keep(this: CursorSupport, sf: u32, k: u64, vm: VM) -> CursorSupport { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CursorSupport.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_CursorSupport || (k >= CLASS_COUNT && vm.isUser(k, C_CursorSupport)) }
 @inline(always) pub fn CursorSupport.cast(o: u32, vm: VM) -> CursorSupport fails { Ex } { if o != 0 && !CursorSupport.is(o, vm) { fail badCast(o, C_CursorSupport, vm) }; CursorSupport { r: o } }
 
@@ -28,32 +28,35 @@ pub fn CursorSupport.new(vm: VM, mut th: Th) -> CursorSupport needs { Os } fails
 
 @overflow(wrap)
 pub fn CursorSupport.getCursorPosition(terminal: Terminal, discarded: IntConsumer, vm: VM, mut th: Th) -> Cursor needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
+    let base1: u32 = th.sp
     try {
-        let u6: Str = ({ let t1: Terminal = terminal; let t2: InfoCmp_Capability = InfoCmp_Capability.user6_(InfoCmp_Capability.on(vm, mut th)?); Terminal.getStringCapability_v(t1.nn(0xbfd2e85)?, t2, vm, mut th)? }).keep(sf, vm)
-        let u7: Str = ({ let t3: Terminal = terminal; let t4: InfoCmp_Capability = InfoCmp_Capability.user7_(InfoCmp_Capability.on(vm, mut th)?); Terminal.getStringCapability_v(t3.nn(0xbfd2e85)?, t4, vm, mut th)? }).keep(sf + 1, vm)
+        let sf = th.enter(7, 7, vm)?
+        let u6: Str = ({ let t1: Terminal = terminal; let t2: InfoCmp_Capability = InfoCmp_Capability.user6_(InfoCmp_Capability.on(vm, mut th)?); Terminal.getStringCapability_v(t1.nn(0xbfd2e85)?, t2, vm, mut th)? }).keep(sf, 0, vm)
+        let u7: Str = ({ let t3: Terminal = terminal; let t4: InfoCmp_Capability = InfoCmp_Capability.user7_(InfoCmp_Capability.on(vm, mut th)?); Terminal.getStringCapability_v(t3.nn(0xbfd2e85)?, t4, vm, mut th)? }).keep(sf, 1, vm)
         if (u6.r == 0) || (u7.r == 0) {
             return leave(Cursor.null, sf, mut th)
         }
         // Prepare parser
         let inc1: bool = false
-        let patb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 2, vm)
+        let patb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 2, vm)
         let index: i32 = 0
-        while index < Str.length(u6.nn(0x22ff6ef)?, vm)? {
+        while index < Str.length(u6, vm)? {
+            th.poll(vm)
             let ch: u16 = 0
-            match ({ ch = { let t6: Str = u6; let t7: i32 = { let t5: i32 = index; index = t5 + 1; t5 }; Str.charAt(t6.nn(0xbe70d35)?, t7, vm, mut th)? }; ch }) {
+            match ({ ch = Str.charAt(u6, { let t5: i32 = index; index = t5 + 1; t5 }, vm, mut th)?; ch }) {
                 '\\' => {
-                    match ({ let t9: Str = u6; let t10: i32 = { let t8: i32 = index; index = t8 + 1; t8 }; Str.charAt(t9.nn(0xbe70d35)?, t10, vm, mut th)? }) {
+                    match (Str.charAt(u6, { let t6: i32 = index; index = t6 + 1; t6 }, vm, mut th)?) {
                         'e' | 'E' => {
                             let _ = StringBuilder.append_Str(patb.nn(0xc57f6d1)?, S_x1b, vm, mut th)?
                         }
                         _ => {
-                            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                            CursorSupport.getCursorPosition_x1(vm, mut th)?
+                            return leave(Cursor.null, sf, mut th)
                         }
                     }
                 }
                 '%' => {
-                    ch = { let t12: Str = u6; let t13: i32 = { let t11: i32 = index; index = t11 + 1; t11 }; Str.charAt(t12.nn(0xbe70d35)?, t13, vm, mut th)? }
+                    ch = Str.charAt(u6, { let t7: i32 = index; index = t7 + 1; t7 }, vm, mut th)?
                     match ch {
                         '%' => {
                             let _ = StringBuilder.append_char(patb.nn(0xfa85796)?, '%', vm, mut th)?
@@ -65,7 +68,8 @@ pub fn CursorSupport.getCursorPosition(terminal: Terminal, discarded: IntConsume
                             let _ = StringBuilder.append_Str(patb.nn(0xc57f6d1)?, S_0_9__ac6d, vm, mut th)?
                         }
                         _ => {
-                            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                            CursorSupport.getCursorPosition_x2(vm, mut th)?
+                            return leave(Cursor.null, sf, mut th)
                         }
                     }
                 }
@@ -80,22 +84,23 @@ pub fn CursorSupport.getCursorPosition(terminal: Terminal, discarded: IntConsume
                 }
             }
         }
-        let pattern: Pattern = Pattern.compile_Str(StringBuilder.toString(patb.nn(0x8d67951)?, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 3, vm)
+        let pattern: Pattern = Pattern.compile_Str(StringBuilder.toString(patb.nn(0x8d67951)?, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 3, vm)
         // Output cursor position request
-        Curses.tputs_Appendable_Str_Objects(Appendable { r: Terminal.writer_v(terminal.nn(0x4ca8889)?, vm, mut th)?.r }.keep(sf + 5, vm), u7, Arr.new(0, C_Object, vm, mut th)?.keep(sf + 4, vm), Curses.on(vm, mut th)?, mut th)?
+        Curses.tputs_Appendable_Str_Objects(Appendable { r: Terminal.writer_v(terminal.nn(0x4ca8889)?, vm, mut th)?.r }.keep(sf, 5, vm), u7, Arr.new(0, C_Object, vm, mut th)?.keep(sf, 4, vm), Curses.on(vm, mut th)?, mut th)?
         Terminal.flush_v(terminal.nn(0xa8dcf5f)?, vm, mut th)?
-        let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf + 4, vm)
+        let sb: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 4, vm)
         let start: i32 = 0
         loop {
-            let c: i32 = NonBlockingReader.read_v(Terminal.reader_v(terminal.nn(0xdd0057e)?, vm, mut th)?.keep(sf + 5, vm).nn(0xd772c17)?, vm, mut th)?
+            th.poll(vm)
+            let c: i32 = NonBlockingReader.read_v(Terminal.reader_v(terminal.nn(0xdd0057e)?, vm, mut th)?.keep(sf, 5, vm).nn(0xd772c17)?, vm, mut th)?
             if c < 0 {
                 return leave(Cursor.null, sf, mut th)
             }
             let _ = StringBuilder.append_char(sb.nn(0x077026b)?, c.to_u16(), vm, mut th)?
-            let matcher: Matcher = ({ let t14: Pattern = pattern; let t15: CharSequence = CharSequence { r: AbstractStringBuilder.substring_int_v(AbstractStringBuilder { r: sb.r }.nn(0x6e86a0c)?, start, vm, mut th)?.r }.keep(sf + 5, vm); Pattern.matcher(t14.nn(0x46c9fc1)?, t15, vm, mut th)? }).keep(sf + 5, vm)
+            let matcher: Matcher = ({ let t8: Pattern = pattern; let t9: CharSequence = CharSequence { r: AbstractStringBuilder.substring_int_v(AbstractStringBuilder { r: sb.r }.nn(0x6e86a0c)?, start, vm, mut th)?.r }.keep(sf, 5, vm); Pattern.matcher(t8.nn(0x46c9fc1)?, t9, vm, mut th)? }).keep(sf, 5, vm)
             if Matcher.matches(matcher.nn(0x71f2766)?, vm, mut th)? {
-                let y: i32 = Integer.parseInt_Str(Matcher.group_int(matcher.nn(0x74006a5)?, 1, vm, mut th)?.keep(sf + 6, vm), Integer.on(vm, mut th)?, mut th)?
-                let x: i32 = Integer.parseInt_Str(Matcher.group_int(matcher.nn(0x74006a5)?, 2, vm, mut th)?.keep(sf + 6, vm), Integer.on(vm, mut th)?, mut th)?
+                let y: i32 = Integer.parseInt_Str(Matcher.group_int(matcher.nn(0x74006a5)?, 1, vm, mut th)?.keep(sf, 6, vm), Integer.on(vm, mut th)?, mut th)?
+                let x: i32 = Integer.parseInt_Str(Matcher.group_int(matcher.nn(0x74006a5)?, 2, vm, mut th)?.keep(sf, 6, vm), Integer.on(vm, mut th)?, mut th)?
                 if inc1 {
                     x = x - 1
                     y = y - 1
@@ -104,7 +109,8 @@ pub fn CursorSupport.getCursorPosition(terminal: Terminal, discarded: IntConsume
                     {
                         let i: i32 = 0
                         while i < start {
-                            { let t16: IntConsumer = discarded; let t17: i32 = AbstractStringBuilder.charAt_v(AbstractStringBuilder { r: sb.r }.nn(0x75a3139)?, i, vm, mut th)?.to_i32(); IntConsumer.accept_v(t16.nn(0x32c2f7f)?, t17, vm, mut th)? }
+                            th.poll(vm)
+                            IntConsumer.accept_v(discarded, AbstractStringBuilder.charAt_v(AbstractStringBuilder { r: sb.r }.nn(0x75a3139)?, i, vm, mut th)?.to_i32(), vm, mut th)?
                             i = i + 1
                         }
                     }
@@ -114,14 +120,37 @@ pub fn CursorSupport.getCursorPosition(terminal: Terminal, discarded: IntConsume
                 start = start + 1
             }
         }
+        th.sp = sf
     } catch { ee1 => {
-        th.sp = sf + 7
-        vm.drop(sf, sf + 7)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOError.new(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        CursorSupport.getCursorPosition_x3(ee1, vm, mut th)?
+        return Cursor.null
     } }
     return Cursor.null
+}
+
+// A part of getCursorPosition that ends with an exception.
+@cold fn CursorSupport.getCursorPosition_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of getCursorPosition that ends with an exception.
+@cold fn CursorSupport.getCursorPosition_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of getCursorPosition that ends with an exception.
+@cold fn CursorSupport.getCursorPosition_x3(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOError.new(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }

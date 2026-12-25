@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct UnionValue { pub r: u32 }
 pub const UnionValue.null: UnionValue = UnionValue { r: 0 }
 @inline(always) pub fn UnionValue.nn(this: UnionValue, site: u64) -> UnionValue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UnionValue.keep(this: UnionValue, at: u32, vm: VM) -> UnionValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UnionValue.keep(this: UnionValue, sf: u32, k: u64, vm: VM) -> UnionValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UnionValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_UnionValue || (k >= CLASS_COUNT && vm.isUser(k, C_UnionValue)) }
 @inline(always) pub fn UnionValue.cast(o: u32, vm: VM) -> UnionValue fails { Ex } { if o != 0 && !UnionValue.is(o, vm) { fail badCast(o, C_UnionValue, vm) }; UnionValue { r: o } }
 @inline(always) pub fn UnionValue.set_(this: UnionValue, vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
@@ -30,8 +30,8 @@ pub const UnionValue.null: UnionValue = UnionValue { r: 0 }
     return ()
 }
 pub fn UnionValue.new_Value(a0: Value, vm: VM, mut th: Th) -> UnionValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = UnionValue { r: alloc(C_UnionValue, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = UnionValue { r: alloc(C_UnionValue, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Value(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -43,8 +43,8 @@ pub fn UnionValue.new_Value(a0: Value, vm: VM, mut th: Th) -> UnionValue needs {
     return ()
 }
 pub fn UnionValue.new_Value_CostModel(a0: Value, a1: CostModel, vm: VM, mut th: Th) -> UnionValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = UnionValue { r: alloc(C_UnionValue, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = UnionValue { r: alloc(C_UnionValue, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Value_CostModel(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -52,16 +52,17 @@ pub fn UnionValue.new_Value_CostModel(a0: Value, a1: CostModel, vm: VM, mut th: 
 
 @overflow(wrap)
 pub fn UnionValue.union_ints(elements: IntArr, vm: VM, mut th: Th) -> UnionValue needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let sets: Arr = Arr.new(elements.len(0x8ea37d8, vm)?, C_Value, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let sets: Arr = Arr.new(elements.len(0x8ea37d8, vm)?, C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < elements.len(0x8ea37d8, vm)? {
-            sets.set(i, Value { r: SetEnumValue.ints(IntArr.from([elements.at(i, 0x2908ada, vm)?], vm, mut th)?.keep(sf + 1, vm), SetEnumValue.on(vm, mut th)?, mut th)?.r }.r, C_Value, 0xb115943, vm)?
+            th.poll(vm)
+            sets.set(i, Value { r: SetEnumValue.ints(IntArr.from([elements.at(i, 0x2908ada, vm)?], vm, mut th)?.keep(sf, 1, vm), SetEnumValue.on(vm, mut th)?, mut th)?.r }.r, C_Value, 0xb115943, vm)?
             i = i + 1
         }
     }
-    return leave(UnionValue.new_Value(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(sets, false, vm, mut th)? }).r }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    return leave(UnionValue.new_Value(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(sets, false, vm, mut th)? }).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn UnionValue.getKind(this: UnionValue) -> i8 {
@@ -69,218 +70,335 @@ pub fn UnionValue.union_ints(elements: IntArr, vm: VM, mut th: Th) -> UnionValue
 }
 
 pub fn UnionValue.compareTo(this: UnionValue, obj: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.compareTo(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0xfd5f2d5)?, obj, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.compareTo(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0xfd5f2d5)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.compareTo_x1(this, ee1, vm, mut th)?
+        return 0
     } }
     return 0
 }
 
+// A part of compareTo that ends with an exception.
+@cold fn UnionValue.compareTo_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.equals(this: UnionValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.equals(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x3ecb22e)?, obj, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.equals(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x3ecb22e)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.equals_x1(this, ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of equals that ends with an exception.
+@cold fn UnionValue.equals_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.member(this: UnionValue, elem: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
+    let base1: u32 = th.sp
     try {
         if !Enumerable.is(this.set_(vm).r, vm) {
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if__8fe2, Values.ppr_Str(Value.toString(elem.nn(0x1ea8d68)?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_an_element_of_the_non_enumerable_se, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+            UnionValue.member_x1(this, elem, vm, mut th)?
+            return false
         }
-        let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable.cast(this.set_(vm).r, vm)?.nn(0xde9d38e)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable.cast(this.set_(vm).r, vm)?.nn(0xde9d38e)?, vm, mut th)?.keep(sf, 0, vm)
         let val: Value = Value.null
-        while (({ val = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 1, vm); val }).r != 0) {
+        while (({ val = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 1, vm); val }).r != 0) {
+            th.poll(vm)
             if Value.member_v(val.nn(0x36e3713)?, elem, vm, mut th)? {
                 return leave(true, sf, mut th)
             }
         }
         return leave(false, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 6
-        vm.drop(sf, sf + 6)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.member_x2(this, ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of member that ends with an exception.
+@cold fn UnionValue.member_x1(this: UnionValue, elem: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(8, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, elem.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if__8fe2, Values.ppr_Str(Value.toString(elem.nn(0x1ea8d68)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_is_an_element_of_the_non_enumerable_se, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 7, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 6, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of member that ends with an exception.
+@cold fn UnionValue.member_x2(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.isFinite(this: UnionValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
         if !Enumerable.is(this.set_(vm).r, vm) {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_check_if_the_nonenumerabl, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_is_a_finite_set__f4f3, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            UnionValue.isFinite_x1(this, vm, mut th)?
+            return false
         }
-        let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable.cast(this.set_(vm).r, vm)?.nn(0xde9d38e)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable.cast(this.set_(vm).r, vm)?.nn(0xde9d38e)?, vm, mut th)?.keep(sf, 0, vm)
         let val: Value = Value.null
-        while (({ val = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 1, vm); val }).r != 0) {
+        while (({ val = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 1, vm); val }).r != 0) {
+            th.poll(vm)
             if (!IValue.isFinite_v(IValue { r: val.r }.nn(0xd15b9c7)?, vm, mut th)?) {
                 return leave(false, sf, mut th)
             }
         }
         return leave(true, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.isFinite_x2(this, ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of isFinite that ends with an exception.
+@cold fn UnionValue.isFinite_x1(this: UnionValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_check_if_the_nonenumerabl, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_is_a_finite_set__f4f3, vm, mut th)?.keep(sf, 4, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of isFinite that ends with an exception.
+@cold fn UnionValue.isFinite_x2(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.takeExcept_ValueExcept(this: UnionValue, ex: ValueExcept, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
         if ex.nn(0xd752e23)?.idx_(vm) < ex.nn(0x487985b)?.path_(vm).len(0xa4fd7e5, vm)? {
-            Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_apply_EXCEPT_to_the_set__da19, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            UnionValue.takeExcept_ValueExcept_x1(this, vm, mut th)?
+            return Value.null
         }
-        return leave(ex.nn(0xe4f5d16)?.value_(vm), sf, mut th)
+        return ex.nn(0xe4f5d16)?.value_(vm)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.takeExcept_ValueExcept_x2(this, ee1, vm, mut th)?
+        return Value.null
     } }
     return Value.null
+}
+
+// A part of takeExcept_ValueExcept that ends with an exception.
+@cold fn UnionValue.takeExcept_ValueExcept_x1(this: UnionValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_apply_EXCEPT_to_the_set__da19, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of takeExcept_ValueExcept that ends with an exception.
+@cold fn UnionValue.takeExcept_ValueExcept_x2(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 pub fn UnionValue.takeExcept_ValueExcepts(this: UnionValue, exs: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
         if exs.len(0xd6f75b3, vm)? != 0 {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__3001, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            UnionValue.takeExcept_ValueExcepts_x1(this, vm, mut th)?
+            return Value.null
         }
-        return leave(Value { r: this.r }, sf, mut th)
+        return Value { r: this.r }
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.takeExcept_ValueExcepts_x2(this, ee1, vm, mut th)?
+        return Value.null
     } }
     return Value.null
 }
 
+// A part of takeExcept_ValueExcepts that ends with an exception.
+@cold fn UnionValue.takeExcept_ValueExcepts_x1(this: UnionValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__3001, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__6df7, vm, mut th)?.keep(sf, 4, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of takeExcept_ValueExcepts that ends with an exception.
+@cold fn UnionValue.takeExcept_ValueExcepts_x2(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.size(this: UnionValue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.size(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x25dc819)?, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.size(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x25dc819)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.size_x1(this, ee1, vm, mut th)?
+        return 0
     } }
     return 0
 }
 
-pub fn UnionValue.isNormalized(this: UnionValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    try {
+// A part of size that ends with an exception.
+@cold fn UnionValue.size_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
+pub fn UnionValue.isNormalized(this: UnionValue, vm: VM) -> bool {
+    {
         let realSet: SetEnumValue = this.realSet_(vm)
-        return leave((realSet.r != 0) && SetEnumValue.isNormalized(realSet.nn(0x958c2de)?, vm), sf, mut th)
-    } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
-    } }
+        return (realSet.r != 0) && SetEnumValue.isNormalized(realSet, vm)
+    }
     return false
 }
 
 pub fn UnionValue.normalize(this: UnionValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         let realSet: SetEnumValue = this.realSet_(vm)
         if realSet.r != 0 {
-            let _ = SetEnumValue.normalize(realSet.keep(sf, vm).nn(0xc461391)?, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            let _ = SetEnumValue.normalize(realSet.keep(sf, 0, vm), vm, mut th)?
+            th.sp = sf
         }
-        return leave(Value { r: this.r }, sf, mut th)
+        return Value { r: this.r }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.normalize_x1(this, ee1, vm, mut th)?
+        return Value.null
     } }
     return Value.null
 }
 
+// A part of normalize that ends with an exception.
+@cold fn UnionValue.normalize_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.deepNormalize(this: UnionValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         // MAK 09/17/2019: Added call to this.set.deepNormalize() to align with pattern
         // generally found in overwrites of Value#deepNormalize.
@@ -299,39 +417,61 @@ pub fn UnionValue.deepNormalize(this: UnionValue, vm: VM, mut th: Th) needs { Os
         // Thanks to Calvin Loncaric for suggesting this fix.
         Value.deepNormalize_v(this.set_(vm).nn(0x289941d)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        UnionValue.deepNormalize_x1(this, ee1, vm, mut th)?
+        th.sp = sf; return ()
     } }
     th.sp = sf; return ()
 }
 
+// A part of deepNormalize that ends with an exception.
+@cold fn UnionValue.deepNormalize_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.isDefined(this: UnionValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         return leave(IValue.isDefined_v(IValue { r: this.set_(vm).r }.nn(0x48a270f)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        UnionValue.isDefined_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
+}
+
+// A part of isDefined that ends with an exception.
+@cold fn UnionValue.isDefined_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn UnionValue.deepCopy(this: UnionValue) -> IValue {
@@ -340,10 +480,10 @@ pub fn UnionValue.isDefined(this: UnionValue, vm: VM, mut th: Th) -> bool needs 
 
 @overflow(wrap)
 pub fn UnionValue.union_Value(val: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let canCombine: bool = SetEnumValue.is(val.r, vm)
     if canCombine {
-        let elems: ValueVec = SetEnumValue.cast(val.r, vm)?.nn(0xaeab97e)?.elems_(vm).keep(sf, vm)
+        let sf = th.enter(1, 5, vm)?
+        let elems: ValueVec = SetEnumValue.cast(val.r, vm)?.nn(0xaeab97e)?.elems_(vm).keep(sf, 0, vm)
         {
             let i: i32 = 0
             while i < ValueVec.size(elems.nn(0xac7b89a)?, vm) {
@@ -352,16 +492,20 @@ pub fn UnionValue.union_Value(val: Value, vm: VM, mut th: Th) -> Value needs { O
             }
         }
         if canCombine {
-            let resElems: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf + 1, vm)
-            let result: Value = Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(resElems, false, Value.getCostModel_v(val.nn(0xda740bf)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r }.keep(sf + 2, vm)
+            th.more(sf, 1, 3, vm)
+            let resElems: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 1, vm)
+            let result: Value = Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(resElems, false, Value.getCostModel_v(val.nn(0xda740bf)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r }.keep(sf, 2, vm)
             {
                 let i: i32 = 0
+                th.more(sf, 3, 5, vm)
                 while i < ValueVec.size(elems.nn(0xac7b89a)?, vm) {
-                    let elems1: ValueVec = SetEnumValue.cast(ValueVec.elementAt(elems.nn(0x243e978)?, i, vm)?.r, vm)?.nn(0x65c7401)?.elems_(vm).keep(sf + 3, vm)
+                    th.poll(vm)
+                    let elems1: ValueVec = SetEnumValue.cast(ValueVec.elementAt(elems.nn(0x243e978)?, i, vm)?.r, vm)?.nn(0x65c7401)?.elems_(vm).keep(sf, 3, vm)
                     {
                         let j: i32 = 0
                         while j < ValueVec.size(elems1.nn(0x820999f)?, vm) {
-                            let elem: Value = ValueVec.elementAt(elems1.nn(0x02a847f)?, j, vm)?.keep(sf + 4, vm)
+                            th.poll(vm)
+                            let elem: Value = ValueVec.elementAt(elems1.nn(0x02a847f)?, j, vm)?.keep(sf, 4, vm)
                             if !Value.member_v(result.nn(0x12bbafc)?, elem, vm, mut th)? {
                                 ValueVec.addElement(resElems.nn(0x12b6d43)?, elem, vm, mut th)?
                             }
@@ -370,68 +514,93 @@ pub fn UnionValue.union_Value(val: Value, vm: VM, mut th: Th) -> Value needs { O
                     }
                     i = i + 1
                 }
+                th.sp = sf + 3
             }
             return leave(result, sf, mut th)
         }
+        th.sp = sf
     }
-    return leave(Value { r: UnionValue.new_Value_CostModel(val, Value.getCostModel_v(val.nn(0xda740bf)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(Value { r: UnionValue.new_Value_CostModel(val, Value.getCostModel_v(val.nn(0xda740bf)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn UnionValue.write(this: UnionValue, vos: IValueOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    SetEnumValue.write(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0xe25a18a)?, vos, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    SetEnumValue.write(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0xe25a18a)?, vos, vm, mut th)?
     th.sp = sf; return ()
 }
 
 // The fingerprint
 pub fn UnionValue.fingerPrint(this: UnionValue, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.fingerPrint(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x2ce08da)?, fp, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.fingerPrint(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x2ce08da)?, fp, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.fingerPrint_x1(this, ee1, vm, mut th)?
+        return 0
     } }
     return 0
 }
 
+// A part of fingerPrint that ends with an exception.
+@cold fn UnionValue.fingerPrint_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn UnionValue.permute(this: UnionValue, perm: IMVPerm, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.permute(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0xc0b65cd)?, perm, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.permute(UnionValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0xc0b65cd)?, perm, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.permute_x1(this, ee1, vm, mut th)?
+        return IValue.null
     } }
     return IValue.null
+}
+
+// A part of permute that ends with an exception.
+@cold fn UnionValue.permute_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Returns the normalized enumeration of this set, which this method caches.
 /// Workers may share this set, so the cache only changes from null to its
 /// normalized value, and a method must read the cache only once.
 pub fn UnionValue.convertAndCache(this: UnionValue, vm: VM, mut th: Th) -> SetEnumValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let realSet: SetEnumValue = this.realSet_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let realSet: SetEnumValue = this.realSet_(vm).keep(sf, 0, vm)
     if realSet.r == 0 {
-        realSet = SetEnumValue.cast(UnionValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, vm)
+        realSet = SetEnumValue.cast(UnionValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
         SetEnumValue.deepNormalize(realSet.nn(0xf388f5e)?, vm, mut th)?
         this.realSet_set(realSet, vm)
     }
@@ -439,82 +608,106 @@ pub fn UnionValue.convertAndCache(this: UnionValue, vm: VM, mut th: Th) -> SetEn
 }
 
 pub fn UnionValue.toSetEnum(this: UnionValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let realSet: SetEnumValue = this.realSet_(vm)
     if realSet.r != 0 {
-        return leave(Value { r: realSet.r }, sf, mut th)
+        return Value { r: realSet.r }
     }
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, vm)
-    let v_Enum: ValueEnumeration = UnionValue.elements(this, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(4, 4, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, 0, vm)
+    let v_Enum: ValueEnumeration = UnionValue.elements(this, vm, mut th)?.keep(sf, 1, vm)
     let elem: Value = Value.null
-    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 2, vm); elem }).r != 0) {
+    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 2, vm); elem }).r != 0) {
+        th.poll(vm)
         ValueVec.addElement(vals.nn(0xc0d8bc6)?, elem, vm, mut th)?
     }
     if Value.coverage_(vm) {
-        let _ = { let t1: CostModel = Value { r: this.r }.cm_(vm).keep(sf + 3, vm); let t2: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t1.nn(0x86850e8)?, t2, vm, mut th)? }
+        let _ = { let t1: CostModel = Value { r: this.r }.cm_(vm).keep(sf, 3, vm); let t2: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t1.nn(0x86850e8)?, t2, vm, mut th)? }
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.r }.cm_(vm).keep(sf + 3, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.r }.cm_(vm).keep(sf, 3, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 // String representation of this value.
 pub fn UnionValue.toString(this: UnionValue, sb: StringBuffer, offset: i32, swallow: bool, vm: VM, mut th: Th) -> StringBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let sb: StringBuffer = sb.keep(sf, vm)
+    let sb: StringBuffer = sb
+    let base1: u32 = th.sp
     try {
         if TLCGlobals.expand_(TLCGlobals.on(vm, mut th)?) {
             let val: Value = UnionValue.toSetEnum(this, vm, mut th)?
-            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: val.r }.keep(sf + 1, vm).nn(0x3a2bf84)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
+            let sf = th.open(2, 2, vm)?
+            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: val.r }.keep(sf, 1, vm).nn(0x3a2bf84)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
         } else {
-            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_UNION__5483, vm, mut th)?.keep(sf, vm)
-            sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, vm)
+            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_UNION__5483, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, 0, vm)
             let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S__56e2, vm, mut th)?
             return leave(sb, sf, mut th)
         }
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 2, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.toString_x1(this, ee1, vm, mut th)?
+        return StringBuffer.null
     } }
     return StringBuffer.null
 }
 
-pub fn UnionValue.elements(this: UnionValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    try {
-        let realSet: SetEnumValue = this.realSet_(vm).keep(sf, vm)
-        if realSet.r == 0 {
-            return leave(ValueEnumeration { r: UnionValue_Enumerator.new(this, vm, mut th)?.r }, sf, mut th)
+// A part of toString that ends with an exception.
+@cold fn UnionValue.toString_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
         }
-        return leave(SetEnumValue.elements(realSet.nn(0x7fa4f9c)?, vm, mut th)?, sf, mut th)
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
+pub fn UnionValue.elements(this: UnionValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
+    let base1: u32 = th.sp
+    try {
+        let realSet: SetEnumValue = this.realSet_(vm)
+        if realSet.r == 0 {
+            return ValueEnumeration { r: UnionValue_Enumerator.new(this, vm, mut th)?.r }
+        }
+        let sf = th.open(1, 1, vm)?
+        return leave(SetEnumValue.elements(realSet.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        UnionValue.elements_x1(this, ee1, vm, mut th)?
+        return ValueEnumeration.null
     } }
     return ValueEnumeration.null
+}
+
+// A part of elements that ends with an exception.
+@cold fn UnionValue.elements_x1(this: UnionValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 // class tlc2.value.impl.UnionValue$Enumerator implements tlc2.value.impl.ValueEnumeration
 @derive(Copy, Eq) pub struct UnionValue_Enumerator { pub r: u32 }
 pub const UnionValue_Enumerator.null: UnionValue_Enumerator = UnionValue_Enumerator { r: 0 }
 @inline(always) pub fn UnionValue_Enumerator.nn(this: UnionValue_Enumerator, site: u64) -> UnionValue_Enumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UnionValue_Enumerator.keep(this: UnionValue_Enumerator, at: u32, vm: VM) -> UnionValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UnionValue_Enumerator.keep(this: UnionValue_Enumerator, sf: u32, k: u64, vm: VM) -> UnionValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UnionValue_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UnionValue_Enumerator }
 @inline(always) pub fn UnionValue_Enumerator.cast(o: u32, vm: VM) -> UnionValue_Enumerator fails { Ex } { if o != 0 && !UnionValue_Enumerator.is(o, vm) { fail badCast(o, C_UnionValue_Enumerator, vm) }; UnionValue_Enumerator { r: o } }
 @inline(always) pub fn UnionValue_Enumerator.this_0_(this: UnionValue_Enumerator, vm: VM) -> UnionValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; UnionValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -527,56 +720,73 @@ pub const UnionValue_Enumerator.null: UnionValue_Enumerator = UnionValue_Enumera
 @inline(always) pub fn UnionValue_Enumerator.elemSetEnum_set(this: UnionValue_Enumerator, v: ValueEnumeration, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn UnionValue_Enumerator.init(this: UnionValue_Enumerator, this_0: UnionValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     this.this_0_set(this_0, vm)
     if !Enumerable.is(this_0.nn(0x2608941)?.set_(vm).r, vm) {
-        Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_enumerate_the_nonenumerab, Values.ppr_Str(Object.toString_v(Object { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this_0.r }.nn(0x8da2a13)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        let sf = th.enter(4, 4, vm)?
+        Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_enumerate_the_nonenumerab, Values.ppr_Str(Object.toString_v(Object { r: this.r }, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), Value.getSource_v(Value { r: this_0.r }.nn(0x8da2a13)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+        th.sp = sf; return ()
     }
-    this.Enum_set(Enumerable.elements_v(Enumerable.cast(this_0.nn(0x2608941)?.set_(vm).r, vm)?.keep(sf, vm).nn(0x3e58865)?, vm, mut th)?, vm)
-    this.elemSet_set(ValueEnumeration.nextElement_v(this.Enum_(vm).keep(sf, vm).nn(0x68c8e11)?, vm, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.Enum_set(Enumerable.elements_v(Enumerable.cast(this_0.nn(0x2608941)?.set_(vm).r, vm)?.keep(sf, 0, vm).nn(0x3e58865)?, vm, mut th)?, vm)
+    this.elemSet_set(ValueEnumeration.nextElement_v(this.Enum_(vm).keep(sf, 0, vm).nn(0x68c8e11)?, vm, mut th)?, vm)
     if this.elemSet_(vm).r != 0 {
         if !Enumerable.is(this.elemSet_(vm).r, vm) {
-            Assert_util.fail__Str_SemanticNode(S_Attempted_to_enumerate_UNION_s_but_som, Value.getSource_v(Value { r: this_0.r }.nn(0x8da2a13)?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(S_Attempted_to_enumerate_UNION_s_but_som, Value.getSource_v(Value { r: this_0.r }.nn(0x8da2a13)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
+            th.sp = sf; return ()
         }
-        this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
+        this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf, 0, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
     }
     th.sp = sf; return ()
 }
 pub fn UnionValue_Enumerator.new(a0: UnionValue, vm: VM, mut th: Th) -> UnionValue_Enumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = UnionValue_Enumerator { r: alloc(C_UnionValue_Enumerator, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = UnionValue_Enumerator { r: alloc(C_UnionValue_Enumerator, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn UnionValue_Enumerator.reset(this: UnionValue_Enumerator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     ValueEnumeration.reset_v(this.Enum_(vm).nn(0x6b88bea)?, vm, mut th)?
     this.elemSet_set(ValueEnumeration.nextElement_v(this.Enum_(vm).nn(0x68c8e11)?, vm, mut th)?, vm)
-    this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
+    this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf, 0, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 
 pub fn UnionValue_Enumerator.nextElement(this: UnionValue_Enumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
     if this.elemSet_(vm).r == 0 {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
-    let val: Value = ValueEnumeration.nextElement_v(this.elemSetEnum_(vm).keep(sf, vm).nn(0x6803304)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let val: Value = ValueEnumeration.nextElement_v(this.elemSetEnum_(vm).keep(sf, 0, vm).nn(0x6803304)?, vm, mut th)?.keep(sf, 0, vm)
     if val.r == 0 {
         this.elemSet_set(ValueEnumeration.nextElement_v(this.Enum_(vm).nn(0x68c8e11)?, vm, mut th)?, vm)
         if this.elemSet_(vm).r == 0 {
             return leave(Value.null, sf, mut th)
         }
         if !Enumerable.is(this.elemSet_(vm).r, vm) {
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_enumerate_the_nonenumerab, Values.ppr_Str(Value.toString(this.elemSet_(vm).keep(sf + 1, vm).nn(0x270e8cc)?, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S_when_enumerating, Values.ppr_Str(Object.toString_v(Object { r: this.r }, vm, mut th)?.keep(sf + 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 7, vm), Value.getSource_v(Value { r: this.this_0_(vm).r }, vm, mut th)?.keep(sf + 6, vm), vm, mut th)?
+            UnionValue_Enumerator.nextElement_x1(this, vm, mut th)?
+            return leave(Value.null, sf, mut th)
         }
-        this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf + 1, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
-        val = UnionValue_Enumerator.nextElement(this, vm, mut th)?.keep(sf, vm)
+        th.more(sf, 1, 2, vm)
+        this.elemSetEnum_set(Enumerable.elements_v(Enumerable.cast(this.elemSet_(vm).r, vm)?.keep(sf, 1, vm).nn(0x76d65fd)?, vm, mut th)?, vm)
+        val = UnionValue_Enumerator.nextElement(this, vm, mut th)?.keep(sf, 0, vm)
+        th.sp = sf + 1
     }
     if Value.coverage_(Value.on(vm, mut th)?) {
-        let _ = CostModel.incSecondary_v(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm).nn(0x58ba0b2)?, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        let _ = CostModel.incSecondary_v(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm).nn(0x58ba0b2)?, vm, mut th)?
+        th.sp = sf + 1
     }
     return leave(val, sf, mut th)
+}
+
+// A part of nextElement that ends with an exception.
+@cold fn UnionValue_Enumerator.nextElement_x1(this: UnionValue_Enumerator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(8, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_enumerate_the_nonenumerab, Values.ppr_Str(Value.toString(this.elemSet_(vm).keep(sf, 1, vm).nn(0x270e8cc)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_when_enumerating, Values.ppr_Str(Object.toString_v(Object { r: this.r }, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 7, vm), Value.getSource_v(Value { r: this.this_0_(vm).r }, vm, mut th)?.keep(sf, 6, vm), vm, mut th)?
+    th.sp = sf; return ()
 }

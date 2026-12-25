@@ -22,7 +22,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TLCPrimes { pub r: u32 }
 pub const TLCPrimes.null: TLCPrimes = TLCPrimes { r: 0 }
 @inline(always) pub fn TLCPrimes.nn(this: TLCPrimes, site: u64) -> TLCPrimes fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLCPrimes.keep(this: TLCPrimes, at: u32, vm: VM) -> TLCPrimes { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCPrimes.keep(this: TLCPrimes, sf: u32, k: u64, vm: VM) -> TLCPrimes { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCPrimes.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCPrimes }
 @inline(always) pub fn TLCPrimes.cast(o: u32, vm: VM) -> TLCPrimes fails { Ex } { if o != 0 && !TLCPrimes.is(o, vm) { fail badCast(o, C_TLCPrimes, vm) }; TLCPrimes { r: o } }
 @inline(always) @overflow(wrap) pub fn TLCPrimes.MAX_FACTORIZABLE_(vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[1895].load(std.sync.Ordering.Relaxed).to_u64() | (m[1895 + 1].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
@@ -48,14 +48,29 @@ pub fn TLCPrimes.new(vm: VM, mut th: Th) -> TLCPrimes needs { Os } fails { Ex } 
 /// @return list of prime factors of n
 /// @throws MathIllegalArgumentException if n &lt; 2 or n &gt; {@link #MAX_FACTORIZABLE}.
 pub fn TLCPrimes.primeFactors(n: i64, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if n < 2i64 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MathIllegalArgumentException.new(Localizable { r: LocalizedFormats.NUMBER_TOO_SMALL_(LocalizedFormats.on(vm, mut th)?).r }, Arr.from([Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(2, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        TLCPrimes.primeFactors_x1(n, vm, mut th)?
+        return List_java.null
     }
     if n > TLCPrimes.MAX_FACTORIZABLE_(vm) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; MathIllegalArgumentException.new(Localizable { r: LocalizedFormats.NUMBER_TOO_LARGE_(LocalizedFormats.on(vm, mut th)?).r }, Arr.from([Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Long.valueOf_long(TLCPrimes.MAX_FACTORIZABLE_(vm), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        TLCPrimes.primeFactors_x2(n, vm, mut th)?
+        return List_java.null
     }
-    return leave(TLCPrimes.trialDivision(n, vm, mut th)?, sf, mut th)
+    return TLCPrimes.trialDivision(n, vm, mut th)?
+}
+
+// A part of primeFactors that ends with an exception.
+@cold fn TLCPrimes.primeFactors_x1(n: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; MathIllegalArgumentException.new(Localizable { r: LocalizedFormats.NUMBER_TOO_SMALL_(LocalizedFormats.on(vm, mut th)?).r }, Arr.from([Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r, Object { r: Integer.valueOf_int(2, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of primeFactors that ends with an exception.
+@cold fn TLCPrimes.primeFactors_x2(n: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; MathIllegalArgumentException.new(Localizable { r: LocalizedFormats.NUMBER_TOO_LARGE_(LocalizedFormats.on(vm, mut th)?).r }, Arr.from([Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r, Object { r: Long.valueOf_long(TLCPrimes.MAX_FACTORIZABLE_(vm), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 /// Extract small factors.
@@ -64,24 +79,27 @@ pub fn TLCPrimes.primeFactors(n: i64, vm: VM, mut th: Th) -> List_java needs { O
 /// @return the part of n which remains to be factored, it is either a prime or a semi-prime
 @overflow(wrap)
 pub fn TLCPrimes.smallTrialDivision(n: i64, factors: List_java, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let n: i64 = n
     {
-        let arr_: IntArr = SmallPrimes.PRIMES_(SmallPrimes.on(vm, mut th)?).keep(sf, vm)
+        let arr_: IntArr = SmallPrimes.PRIMES_(SmallPrimes.on(vm, mut th)?)
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
         while i_ < len_ {
+            th.poll(vm)
             let p: i32 = arr_.at(i_, 0xa739358, vm)?
             {
                 while 0i64 == lrem(n, p.to_i64())? {
+                    th.poll(vm)
                     n = ldiv(n, p.to_i64())?
-                    let _ = { let t1: List_java = factors; let t2: Object = Object { r: Long.valueOf_long(p.to_i64(), Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0xa945dfe)?, t2, vm, mut th)? }
+                    let _ = { let t1: List_java = factors; let t2: Object = Object { r: Long.valueOf_long(p.to_i64(), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0xa945dfe)?, t2, vm, mut th)? }
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
-    return leave(n, sf, mut th)
+    return n
 }
 
 /// Extract factors in the range <code>PRIME_LAST+2</code> to <code>maxFactors</code>.
@@ -91,26 +109,27 @@ pub fn TLCPrimes.smallTrialDivision(n: i64, factors: List_java, vm: VM, mut th: 
 /// @return  n or 1 if factorization is completed.
 @overflow(wrap)
 pub fn TLCPrimes.boundedTrialDivision(n: i64, maxFactor: i64, factors: List_java, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i64 = n
     let f: i64 = (SmallPrimes.PRIMES_LAST_(SmallPrimes.on(vm, mut th)?) + 2).to_i64()
     // no check is done about n >= f
+    let sf = th.enter(1, 1, vm)?
     while f <= maxFactor {
+        th.poll(vm)
         if 0i64 == lrem(n, f)? {
             n = ldiv(n, f)?
-            let _ = { let t1: List_java = factors; let t2: Object = Object { r: Long.valueOf_long(f, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t1.nn(0xa945dfe)?, t2, vm, mut th)? }
+            let _ = { let t1: List_java = factors; let t2: Object = Object { r: Long.valueOf_long(f, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0xa945dfe)?, t2, vm, mut th)? }
             break
         }
         f = f + 4i64
         if 0i64 == lrem(n, f)? {
             n = ldiv(n, f)?
-            let _ = { let t3: List_java = factors; let t4: Object = Object { r: Long.valueOf_long(f, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t3.nn(0xa945dfe)?, t4, vm, mut th)? }
+            let _ = { let t3: List_java = factors; let t4: Object = Object { r: Long.valueOf_long(f, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t3.nn(0xa945dfe)?, t4, vm, mut th)? }
             break
         }
         f = f + 2i64
     }
     if n != 1i64 {
-        let _ = { let t5: List_java = factors; let t6: Object = Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); List_java.add_Object_v(t5.nn(0xa945dfe)?, t6, vm, mut th)? }
+        let _ = { let t5: List_java = factors; let t6: Object = Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t5.nn(0xa945dfe)?, t6, vm, mut th)? }
     }
     return leave(n, sf, mut th)
 }
@@ -119,9 +138,9 @@ pub fn TLCPrimes.boundedTrialDivision(n: i64, maxFactor: i64, factors: List_java
 /// @param n the number to factor
 /// @return the list of prime factors of n
 pub fn TLCPrimes.trialDivision(n: i64, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i64 = n
-    let factors: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(32, vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let factors: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(32, vm, mut th)? }).r }.keep(sf, 0, vm)
     n = TLCPrimes.smallTrialDivision(n, factors, vm, mut th)?
     if 1i64 == n {
         return leave(factors, sf, mut th)

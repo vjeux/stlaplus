@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Character { pub r: u32 }
 pub const Character.null: Character = Character { r: 0 }
 @inline(always) pub fn Character.nn(this: Character, site: u64) -> Character fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Character.keep(this: Character, at: u32, vm: VM) -> Character { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Character.keep(this: Character, sf: u32, k: u64, vm: VM) -> Character { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Character.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Character }
 @inline(always) pub fn Character.cast(o: u32, vm: VM) -> Character fails { Ex } { if o != 0 && !Character.is(o, vm) { fail badCast(o, C_Character, vm) }; Character { r: o } }
 pub const Character.MIN_VALUE: u16 = 0u16
@@ -115,11 +115,19 @@ pub fn Character.new(a0: u16, vm: VM, mut th: Th) -> Character needs { Os } fail
 }
 
 pub fn Character.toString_int(c: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (c < 0) || (c > Character.MAX_CODE_POINT) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Not_a_valid_Unicode_code_point_0x, Str.toUpperCase(Integer.toHexString(c, Integer.on(vm, mut th)?, mut th)?.keep(sf, vm).nn(0x051f2bb)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Character.toString_int_x1(c, vm, mut th)?
+        return Str.null
     }
-    return leave(StringBuilder.toString(StringBuilder.appendCodePoint(StringBuilder.new_int(2, vm, mut th)?.keep(sf, vm), c, vm, mut th)?.keep(sf + 1, vm).nn(0xeb98eba)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(StringBuilder.toString(StringBuilder.appendCodePoint(StringBuilder.new_int(2, vm, mut th)?.keep(sf, 0, vm), c, vm, mut th)?.nn(0xeb98eba)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of toString_int that ends with an exception.
+@cold fn Character.toString_int_x1(c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Not_a_valid_Unicode_code_point_0x, Str.toUpperCase(Integer.toHexString(c, Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0x051f2bb)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Character.hashCode(this: Character, vm: VM) -> i32 {
@@ -130,8 +138,8 @@ pub fn Character.toString_int(c: i32, vm: VM, mut th: Th) -> Str needs { Os } fa
     return v.to_i32()
 }
 
-@inline(always) pub fn Character.equals(this: Character, obj: Object, vm: VM) -> bool fails { Ex } {
-    return Character.is(obj.r, vm) && (Character.cast(obj.r, vm)?.nn(0x4ec3167)?.value_(vm) == this.value_(vm))
+@inline(always) pub fn Character.equals(this: Character, obj: Object, vm: VM) -> bool {
+    return Character.is(obj.r, vm) && (Character { r: obj.r }.value_(vm) == this.value_(vm))
 }
 
 @inline(always) @overflow(wrap) pub fn Character.compareTo_Character(this: Character, anotherCharacter: Character, vm: VM) -> i32 fails { Ex } {
@@ -204,8 +212,7 @@ pub fn Character.toString_int(c: i32, vm: VM, mut th: Th) -> Str needs { Os } fa
 
 @overflow(wrap)
 pub fn Character.isWhitespace_int(c: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if (c >= 0) && (c < 128) { ((c == 32) || ((c >= 9) && (c <= 13))) || ((c >= 28) && (c <= 31)) } else { (((c != 160) && (c != 8199)) && (c != 8239)) && (((1 << Unicode.of(Unicode.TYPE, c, Unicode.on(vm, mut th)?, mut th)?) & Character.SPACES) != 0) }, sf, mut th)
+    return if (c >= 0) && (c < 128) { ((c == 32) || ((c >= 9) && (c <= 13))) || ((c >= 28) && (c <= 31)) } else { (((c != 160) && (c != 8199)) && (c != 8239)) && (((1 << Unicode.of(Unicode.TYPE, c, Unicode.on(vm, mut th)?, mut th)?) & Character.SPACES) != 0) }
 }
 
 @inline(always) pub fn Character.isSpaceChar_char(c: u16, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -327,12 +334,11 @@ pub fn Character.isUnicodeIdentifierPart_int(c: i32, vm: VM, mut th: Th) -> bool
 
 @overflow(wrap)
 pub fn Character.digit_int_int(c: i32, radix: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if (radix < Character.MIN_RADIX) || (radix > Character.MAX_RADIX) {
-        return leave(-1, sf, mut th)
+        return -1
     }
     let v: i32 = if (c >= 48) && (c <= 57) { c - 48 } else { if (c >= 97) && (c <= 122) { (c - 97) + 10 } else { if (c >= 65) && (c <= 90) { (c - 65) + 10 } else { if c < 128 { -1 } else { if (Character.isDigit_int(c, vm, mut th)? || ((c >= 65313) && (c <= 65338))) || ((c >= 65345) && (c <= 65370)) { Character.getNumericValue_int(c, vm, mut th)? } else { -1 } } } } }
-    return leave(if v < radix { v } else { -1 }, sf, mut th)
+    return if v < radix { v } else { -1 }
 }
 
 @inline(always) pub fn Character.getNumericValue_char(c: u16, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -393,8 +399,8 @@ pub fn Character.digit_int_int(c: i32, radix: i32, vm: VM, mut th: Th) -> i32 ne
 }
 
 pub fn Character.toChars_int(c: i32, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.toCharArray(Character.toString_int(c, vm, mut th)?.keep(sf, vm).nn(0x3f1fab9)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.toCharArray(Character.toString_int(c, vm, mut th)?.keep(sf, 0, vm).nn(0x3f1fab9)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -405,9 +411,9 @@ pub fn Character.codePointAt_CharSequence_int(seq: CharSequence, i: i32, vm: VM,
 
 @overflow(wrap)
 pub fn Character.codePointCount_CharSequence_int_int(seq: CharSequence, a: i32, b: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ((a < 0) || (b > CharSequence.length_v(seq.nn(0xd883290)?, vm, mut th)?)) || (a > b) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        Character.codePointCount_CharSequence_int_int_x1(vm, mut th)?
+        return 0
     }
     let n: i32 = b - a
     {
@@ -420,7 +426,14 @@ pub fn Character.codePointCount_CharSequence_int_int(seq: CharSequence, a: i32, 
             i = i + 1
         }
     }
-    return leave(n, sf, mut th)
+    return n
+}
+
+// A part of codePointCount_CharSequence_int_int that ends with an exception.
+@cold fn Character.codePointCount_CharSequence_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Character.isSurrogatePair(h: u16, l: u16) -> bool {
@@ -432,8 +445,8 @@ pub fn Character.codePointCount_CharSequence_int_int(seq: CharSequence, a: i32, 
 }
 
 pub fn Character.toChars_int_chars_int(c: i32, dst: CharArr, at: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let t: CharArr = Character.toChars_int(c, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let t: CharArr = Character.toChars_int(c, vm, mut th)?.keep(sf, 0, vm)
     System.arraycopy(Object { r: t.r }, 0, Object { r: dst.r }, at, t.len(0x351c49d, vm)?, System.on(vm, mut th)?, mut th)?
     return leave(t.len(0x351c49d, vm)?, sf, mut th)
 }
@@ -454,8 +467,8 @@ pub fn Character.codePointBefore_CharSequence_int(seq: CharSequence, i: i32, vm:
 }
 
 pub fn Character.codePointCount_chars_int_int(a: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Character.codePointCount_CharSequence_int_int(CharSequence { r: ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(a, off, n, vm, mut th)? }).r }.keep(sf, vm), 0, n, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Character.codePointCount_CharSequence_int_int(CharSequence { r: ({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(a, off, n, vm, mut th)? }).r }.keep(sf, 0, vm), 0, n, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -464,23 +477,47 @@ pub fn Character.offsetByCodePoints(seq: CharSequence, i: i32, n: i32, vm: VM, m
     let n: i32 = n
     let len: i32 = CharSequence.length_v(seq.nn(0xd883290)?, vm, mut th)?
     if (i < 0) || (i > len) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+        Character.offsetByCodePoints_x1(vm, mut th)?
+        return 0
     }
     while n > 0 {
         if i >= len {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+            Character.offsetByCodePoints_x2(vm, mut th)?
+            return 0
         }
         i = i + (if (Character.isHighSurrogate(CharSequence.charAt_v(seq.nn(0x9a29a2a)?, i, vm, mut th)?) && ((i + 1) < len)) && Character.isLowSurrogate(CharSequence.charAt_v(seq.nn(0x9a29a2a)?, i + 1, vm, mut th)?) { 2i32 } else { 1 })
         n = n - 1
     }
     while n < 0 {
         if i <= 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+            Character.offsetByCodePoints_x3(vm, mut th)?
+            return 0
         }
         i = i - (if (Character.isLowSurrogate(CharSequence.charAt_v(seq.nn(0x9a29a2a)?, i - 1, vm, mut th)?) && (i > 1)) && Character.isHighSurrogate(CharSequence.charAt_v(seq.nn(0x9a29a2a)?, i - 2, vm, mut th)?) { 2i32 } else { 1 })
         n = n + 1
     }
     return i
+}
+
+// A part of offsetByCodePoints that ends with an exception.
+@cold fn Character.offsetByCodePoints_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+}
+
+// A part of offsetByCodePoints that ends with an exception.
+@cold fn Character.offsetByCodePoints_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
+}
+
+// A part of offsetByCodePoints that ends with an exception.
+@cold fn Character.offsetByCodePoints_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Character.compareTo_Object(this: Character, anotherCharacter: Object, vm: VM) -> i32 fails { Ex } {

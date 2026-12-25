@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Integer { pub r: u32 }
 pub const Integer.null: Integer = Integer { r: 0 }
 @inline(always) pub fn Integer.nn(this: Integer, site: u64) -> Integer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Integer.keep(this: Integer, at: u32, vm: VM) -> Integer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Integer.keep(this: Integer, sf: u32, k: u64, vm: VM) -> Integer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Integer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Integer }
 @inline(always) pub fn Integer.cast(o: u32, vm: VM) -> Integer fails { Ex } { if o != 0 && !Integer.is(o, vm) { fail badCast(o, C_Integer, vm) }; Integer { r: o } }
 pub const Integer.MIN_VALUE: i32 = I32_MIN
@@ -81,8 +81,8 @@ pub fn Integer.new(a0: i32, vm: VM, mut th: Th) -> Integer needs { Os } fails { 
     return v
 }
 
-@inline(always) pub fn Integer.equals(this: Integer, obj: Object, vm: VM) -> bool fails { Ex } {
-    return Integer.is(obj.r, vm) && (Integer.cast(obj.r, vm)?.nn(0x4ec3167)?.value_(vm) == this.value_(vm))
+@inline(always) pub fn Integer.equals(this: Integer, obj: Object, vm: VM) -> bool {
+    return Integer.is(obj.r, vm) && (Integer { r: obj.r }.value_(vm) == this.value_(vm))
 }
 
 @inline(always) pub fn Integer.compareTo_Integer(this: Integer, anotherInteger: Integer, vm: VM) -> i32 fails { Ex } {
@@ -115,8 +115,8 @@ pub fn Integer.new(a0: i32, vm: VM, mut th: Th) -> Integer needs { Os } fails { 
 
 @overflow(wrap)
 pub fn Integer.toString_int(v: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: CharArr = CharArr.new(11, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let b: CharArr = CharArr.new(11, vm, mut th)?.keep(sf, 0, vm)
     let at: i32 = 11
     let r: i32 = if v < 0 { v } else { -v }
     loop {
@@ -127,7 +127,7 @@ pub fn Integer.toString_int(v: i32, vm: VM, mut th: Th) -> Str needs { Os } fail
     if v < 0 {
         b.set({ let t2: i32 = at - 1; at = t2; t2 }, '-', 0xb22cea4, vm)?
     }
-    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_boolean(Native.sub(b, at, 11 - at, Native.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), true, vm, mut th)? }, sf, mut th)
+    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_boolean(Native.sub(b, at, 11 - at, Native.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), true, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Integer.toString_int_int(v: i32, radix: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -156,9 +156,9 @@ pub fn Integer.toString_int(v: i32, vm: VM, mut th: Th) -> Str needs { Os } fail
 
 @overflow(wrap)
 pub fn Integer.bits(v: i64, shift: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let v: i64 = v
-    let b: CharArr = CharArr.new(64, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: CharArr = CharArr.new(64, vm, mut th)?.keep(sf, 0, vm)
     let at: i32 = 64
     loop {
         b.set({ let t1: i32 = at - 1; at = t1; t1 }, Str.charAt(S_0123456789abcdef, v.to_i32() & ((1 << shift) - 1), vm, mut th)?, 0xb22cea4, vm)?
@@ -173,12 +173,19 @@ pub fn Integer.bits(v: i64, shift: i32, vm: VM, mut th: Th) -> Str needs { Os } 
 }
 
 pub fn Integer.parseInt_Str_int(s: Str, radix: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if s.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(S_Cannot_parse_null_string, vm, mut th)? }).r)
+        Integer.parseInt_Str_int_x1(vm, mut th)?
+        return 0
     }
     let v: i64 = Long.parse(s, radix, Integer.MIN_VALUE.to_i64(), Integer.MAX_VALUE.to_i64(), Long.on(vm, mut th)?, mut th)?
-    return leave(v.to_i32(), sf, mut th)
+    return v.to_i32()
+}
+
+// A part of parseInt_Str_int that ends with an exception.
+@cold fn Integer.parseInt_Str_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NumberFormatException.new_Str(S_Cannot_parse_null_string, vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Integer.parseUnsignedInt_Str_int(s: Str, radix: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -201,28 +208,29 @@ pub fn Integer.parseInt_Str_int(s: Str, radix: i32, vm: VM, mut th: Th) -> i32 n
     return Integer.getInteger_Str_Integer(nm, Integer.null, vm, mut th)?
 }
 
-pub fn Integer.getInteger_Str_int(nm: Str, dflt: i32, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let r: Integer = Integer.getInteger_Str_Integer(nm, Integer.null, vm, mut th)?.keep(sf, vm)
-    return leave(if r.r == 0 { Integer.valueOf_int(dflt, vm, mut th)? } else { r }, sf, mut th)
+@inline(always) pub fn Integer.getInteger_Str_int(nm: Str, dflt: i32, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
+    let r: Integer = Integer.getInteger_Str_Integer(nm, Integer.null, vm, mut th)?
+    return if r.r == 0 { Integer.valueOf_int(dflt, vm, mut th)? } else { r }
 }
 
 pub fn Integer.getInteger_Str_Integer(nm: Str, val: Integer, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let v: Str = if (nm.r == 0) || Str.isEmpty(nm.nn(0x3d627eb)?, vm)? { Str.null } else { System.getProperty_Str(nm, System.on(vm, mut th)?, mut th)? }
+    let v: Str = if (nm.r == 0) || Str.isEmpty(nm, vm)? { Str.null } else { System.getProperty_Str(nm, System.on(vm, mut th)?, mut th)? }
     if v.r != 0 {
+        let base1: u32 = th.sp
         try {
-            return leave(Integer.decode(v.keep(sf, vm), vm, mut th)?, sf, mut th)
+            let sf = th.open(1, 1, vm)?
+            return leave(Integer.decode(v.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
         } catch { ee1 => {
-            th.sp = sf + 1
-            vm.drop(sf, sf + 1)
-            let xx2: Throwable = caught(ee1, sf, vm, mut th)
-            if NumberFormatException.is(xx2.r, vm) {
-                let e: NumberFormatException = NumberFormatException { r: xx2.r }
+            th.sp = base1
+            let sf = th.begin(1, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if NumberFormatException.is(xx1.r, vm) {
+                let e: NumberFormatException = NumberFormatException { r: xx1.r }
             } else { fail ee1 }
+            th.sp = sf
         } }
     }
-    return leave(val, sf, mut th)
+    return val
 }
 
 @overflow(wrap)

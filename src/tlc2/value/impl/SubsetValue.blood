@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct SubsetValue { pub r: u32 }
 pub const SubsetValue.null: SubsetValue = SubsetValue { r: 0 }
 @inline(always) pub fn SubsetValue.nn(this: SubsetValue, site: u64) -> SubsetValue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue.keep(this: SubsetValue, at: u32, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue.keep(this: SubsetValue, sf: u32, k: u64, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_SubsetValue && k <= 3203) || (k >= CLASS_COUNT && vm.isUser(k, C_SubsetValue)) }
 @inline(always) pub fn SubsetValue.cast(o: u32, vm: VM) -> SubsetValue fails { Ex } { if o != 0 && !SubsetValue.is(o, vm) { fail badCast(o, C_SubsetValue, vm) }; SubsetValue { r: o } }
 @inline(always) pub fn SubsetValue.set_(this: SubsetValue, vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
@@ -31,8 +31,8 @@ pub const SubsetValue.null: SubsetValue = SubsetValue { r: 0 }
     return ()
 }
 pub fn SubsetValue.new_Value(a0: Value, vm: VM, mut th: Th) -> SubsetValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue { r: alloc(C_SubsetValue, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue { r: alloc(C_SubsetValue, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Value(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -44,16 +44,16 @@ pub fn SubsetValue.new_Value(a0: Value, vm: VM, mut th: Th) -> SubsetValue needs
     return ()
 }
 pub fn SubsetValue.new_Value_CostModel(a0: Value, a1: CostModel, vm: VM, mut th: Th) -> SubsetValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue { r: alloc(C_SubsetValue, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue { r: alloc(C_SubsetValue, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Value_CostModel(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn SubsetValue.subset(elements: IntArr, vm: VM, mut th: Th) -> SubsetValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(SubsetValue.new_Value(Value { r: SetEnumValue.ints(elements, SetEnumValue.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(SubsetValue.new_Value(Value { r: SetEnumValue.ints(elements, SetEnumValue.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn SubsetValue.getKind(this: SubsetValue) -> i8 {
@@ -62,96 +62,142 @@ pub fn SubsetValue.subset(elements: IntArr, vm: VM, mut th: Th) -> SubsetValue n
 
 @overflow(wrap)
 pub fn SubsetValue.compareTo(this: SubsetValue, obj: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         // THEOREM CardPairPowerSetKSubsetLarge ==
         //   Cardinality({SUBSET (1..64), kSubset(2, 1..64)}) = 2
         if KSubsetValue.is(obj.r, vm) {
             // Delegate to obj.compareTo(this), then negate to preserve compareTo's
             // antisymmetry; signum avoids overflow if the result is Integer.MIN_VALUE.
-            return leave(-({ let t1: i32 = KSubsetValue.compareTo(KSubsetValue.cast(obj.r, vm)?.nn(0xe8e0afa)?, Object { r: this.r }, vm, mut th)?; let _ = Integer.on(vm, mut th)?; Integer.signum(t1) }), sf, mut th)
+            return leave(-({ let t1: i32 = KSubsetValue.compareTo(KSubsetValue { r: obj.r }, Object { r: this.r }, vm, mut th)?; let _ = Integer.on(vm, mut th)?; Integer.signum(t1) }), sf, mut th)
         }
         if SubsetValue.is(obj.r, vm) {
-            return leave({ let t2: IValue = IValue { r: this.set_(vm).r }; let t3: Object = Object { r: SubsetValue.cast(obj.r, vm)?.nn(0xb90c536)?.set_(vm).r }; IValue.compareTo_v(t2.nn(0x1def5ed)?, t3, vm, mut th)? }, sf, mut th)
+            return leave(IValue.compareTo_v(IValue { r: this.set_(vm).r }.nn(0x1def5ed)?, Object { r: SubsetValue { r: obj.r }.set_(vm).r }, vm, mut th)?, sf, mut th)
         }
-        return leave(SetEnumValue.compareTo(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x8121d56)?, obj, vm, mut th)?, sf, mut th)
+        return leave(SetEnumValue.compareTo(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x8121d56)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.compareTo_x1(this, ee1, vm, mut th)?
+        return leave(0, sf, mut th)
     } }
     return 0
 }
 
+// A part of compareTo that ends with an exception.
+@cold fn SubsetValue.compareTo_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.equals(this: SubsetValue, obj: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         // THEOREM PowerSetLargeDiffKSubset ==
         //   SUBSET (1..64) # kSubset(2, 1..64)
         if KSubsetValue.is(obj.r, vm) {
-            return leave(Object.equals_v(obj.nn(0x63f14c8)?, Object { r: this.r }, vm, mut th)?, sf, mut th)
+            return leave(Object.equals_v(obj, Object { r: this.r }, vm, mut th)?, sf, mut th)
         }
         if SubsetValue.is(obj.r, vm) {
-            return leave({ let t1: Object = Object { r: this.set_(vm).r }; let t2: Object = Object { r: SubsetValue.cast(obj.r, vm)?.nn(0xb90c536)?.set_(vm).r }; Object.equals_v(t1.nn(0x5ca49d1)?, t2, vm, mut th)? }, sf, mut th)
+            return leave(Object.equals_v(Object { r: this.set_(vm).r }.nn(0x5ca49d1)?, Object { r: SubsetValue { r: obj.r }.set_(vm).r }, vm, mut th)?, sf, mut th)
         }
-        return leave(SetEnumValue.equals(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x6d34917)?, obj, vm, mut th)?, sf, mut th)
+        return leave(SetEnumValue.equals(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x6d34917)?, obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.equals_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
 }
 
+// A part of equals that ends with an exception.
+@cold fn SubsetValue.equals_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.member(this: SubsetValue, val: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
+    let base1: u32 = th.sp
     try {
         if Enumerable.is(val.r, vm) {
-            let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable.cast(val.r, vm)?.nn(0xfd37007)?, vm, mut th)?.keep(sf, vm)
+            let sf = th.enter(2, 2, vm)?
+            let v_Enum: ValueEnumeration = Enumerable.elements_v(Enumerable { r: val.r }, vm, mut th)?.keep(sf, 0, vm)
             let elem: Value = Value.null
-            while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 1, vm); elem }).r != 0) {
+            while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 1, vm); elem }).r != 0) {
+                th.poll(vm)
                 if !Value.member_v(this.set_(vm).nn(0x2e51050)?, elem, vm, mut th)? {
                     return leave(false, sf, mut th)
                 }
             }
+            th.sp = sf
         } else {
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_non_enumerab, Values.ppr_Str(Value.toString(val.nn(0x8c61efc)?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_element_of__813c, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+            SubsetValue.member_x1(this, val, vm, mut th)?
+            return false
         }
-        return leave(true, sf, mut th)
+        return true
     } catch { ee1 => {
-        th.sp = sf + 6
-        vm.drop(sf, sf + 6)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.member_x2(this, ee1, vm, mut th)?
+        return false
     } }
     return false
 }
 
+// A part of member that ends with an exception.
+@cold fn SubsetValue.member_x1(this: SubsetValue, val: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(8, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, val.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_non_enumerab, Values.ppr_Str(Value.toString(val.nn(0x8c61efc)?, vm, mut th)?.keep(sf, 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_is_element_of__813c, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 7, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 6, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of member that ends with an exception.
+@cold fn SubsetValue.member_x2(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.isSubsetEq(this: SubsetValue, other: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         // Reduce (SUBSET A \subseteq SUBSET B) to (A \subseteq B) to avoid
         // exponential blowup inherent in generating the power set.
@@ -165,202 +211,305 @@ pub fn SubsetValue.isSubsetEq(this: SubsetValue, other: Value, vm: VM, mut th: T
         // THEOREM KSubsetNegativeInSmallerPowerSet ==
         //   kSubset(-1, 1..3) \subseteq SUBSET (1..2)
         if ((!KSubsetValue.is(this.r, vm) && SubsetValue.is(other.r, vm)) && !KSubsetValue.is(other.r, vm)) && Enumerable.is(this.set_(vm).r, vm) {
-            let sv: SubsetValue = SubsetValue.cast(other.r, vm)?
-            return leave({ let t1: Enumerable = Enumerable.cast(this.set_(vm).r, vm)?; let t2: Value = sv.nn(0xa76723d)?.set_(vm).keep(sf, vm); Enumerable.isSubsetEq_v(t1.nn(0x01551f7)?, t2, vm, mut th)? }, sf, mut th)
+            let sv: SubsetValue = SubsetValue { r: other.r }
+            return leave({ let t1: Enumerable = Enumerable.cast(this.set_(vm).r, vm)?; let t2: Value = sv.nn(0xa76723d)?.set_(vm); Enumerable.isSubsetEq_v(t1.nn(0x01551f7)?, t2, vm, mut th)? }, sf, mut th)
         }
         return leave(EnumerableValue.isSubsetEq(EnumerableValue { r: this.r }, other, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.isSubsetEq_x1(this, ee1, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     } }
     return Value.null
 }
 
+// A part of isSubsetEq that ends with an exception.
+@cold fn SubsetValue.isSubsetEq_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.isFinite(this: SubsetValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         return leave(IValue.isFinite_v(IValue { r: this.set_(vm).r }.nn(0x2234ce0)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.isFinite_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
 }
 
+// A part of isFinite that ends with an exception.
+@cold fn SubsetValue.isFinite_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.takeExcept_ValueExcept(this: SubsetValue, ex: ValueExcept, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
         if ex.nn(0xd752e23)?.idx_(vm) < ex.nn(0x487985b)?.path_(vm).len(0xa4fd7e5, vm)? {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            SubsetValue.takeExcept_ValueExcept_x1(this, vm, mut th)?
+            return Value.null
         }
-        return leave(ex.nn(0xe4f5d16)?.value_(vm), sf, mut th)
+        return ex.nn(0xe4f5d16)?.value_(vm)
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.takeExcept_ValueExcept_x2(this, ee1, vm, mut th)?
+        return Value.null
     } }
     return Value.null
 }
 
+// A part of takeExcept_ValueExcept that ends with an exception.
+@cold fn SubsetValue.takeExcept_ValueExcept_x1(this: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__6df7, vm, mut th)?.keep(sf, 4, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of takeExcept_ValueExcept that ends with an exception.
+@cold fn SubsetValue.takeExcept_ValueExcept_x2(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.takeExcept_ValueExcepts(this: SubsetValue, exs: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let base1: u32 = th.sp
     try {
         if exs.len(0xd6f75b3, vm)? != 0 {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            SubsetValue.takeExcept_ValueExcepts_x1(this, vm, mut th)?
+            return Value.null
         }
-        return leave(Value { r: this.r }, sf, mut th)
+        return Value { r: this.r }
     } catch { ee1 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.takeExcept_ValueExcepts_x2(this, ee1, vm, mut th)?
+        return Value.null
     } }
     return Value.null
+}
+
+// A part of takeExcept_ValueExcepts that ends with an exception.
+@cold fn SubsetValue.takeExcept_ValueExcepts_x1(this: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__6df7, vm, mut th)?.keep(sf, 4, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of takeExcept_ValueExcepts that ends with an exception.
+@cold fn SubsetValue.takeExcept_ValueExcepts_x2(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 @overflow(wrap)
 pub fn SubsetValue.size(this: SubsetValue, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         let sz: i32 = IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?
         if sz >= 31 {
-            Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+            SubsetValue.size_x1(this, vm, mut th)?
+            return leave(0, sf, mut th)
         }
         return leave(1 << sz, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.size_x2(this, ee1, vm, mut th)?
+        return leave(0, sf, mut th)
     } }
     return 0
 }
 
-pub fn SubsetValue.isNormalized(this: SubsetValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    try {
+// A part of size that ends with an exception.
+@cold fn SubsetValue.size_x1(this: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__int_Str(EC.TLC_MODULE_OVERFLOW, cat2(S_the_number_of_elements_in, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of size that ends with an exception.
+@cold fn SubsetValue.size_x2(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
+pub fn SubsetValue.isNormalized(this: SubsetValue, vm: VM) -> bool {
+    {
         let pset: SetEnumValue = this.pset_(vm)
-        return leave((pset.r != 0) && SetEnumValue.isNormalized(pset.nn(0xe229b2a)?, vm), sf, mut th)
-    } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
-    } }
+        return (pset.r != 0) && SetEnumValue.isNormalized(pset, vm)
+    }
     return false
 }
 
 pub fn SubsetValue.normalize(this: SubsetValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
-        let pset: SetEnumValue = this.pset_(vm).keep(sf, vm)
+        let pset: SetEnumValue = this.pset_(vm)
         if pset.r == 0 {
             let _ = Value.normalize_v(this.set_(vm).nn(0x955015a)?, vm, mut th)?
         } else {
-            let _ = SetEnumValue.normalize(pset.nn(0x3f89c4b)?, vm, mut th)?
+            let _ = SetEnumValue.normalize(pset.keep(sf, 0, vm), vm, mut th)?
         }
         return leave(Value { r: this.r }, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.normalize_x1(this, ee1, vm, mut th)?
+        return leave(Value.null, sf, mut th)
     } }
     return Value.null
 }
 
+// A part of normalize that ends with an exception.
+@cold fn SubsetValue.normalize_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.deepNormalize(this: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         Value.deepNormalize_v(this.set_(vm).nn(0x289941d)?, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.deepNormalize_x1(this, ee1, vm, mut th)?
+        th.sp = sf; return ()
     } }
     th.sp = sf; return ()
 }
 
+// A part of deepNormalize that ends with an exception.
+@cold fn SubsetValue.deepNormalize_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.isDefined(this: SubsetValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(1, 1, vm)?
     try {
         return leave(IValue.isDefined_v(IValue { r: this.set_(vm).r }.nn(0x48a270f)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = sf + 1
+        vm.drop(sf, sf + 1)
+        SubsetValue.isDefined_x1(this, ee1, vm, mut th)?
+        return leave(false, sf, mut th)
     } }
     return false
+}
+
+// A part of isDefined that ends with an exception.
+@cold fn SubsetValue.isDefined_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn SubsetValue.deepCopy(this: SubsetValue) -> IValue {
@@ -368,60 +517,82 @@ pub fn SubsetValue.isDefined(this: SubsetValue, vm: VM, mut th: Th) -> bool need
 }
 
 pub fn SubsetValue.write(this: SubsetValue, vos: IValueOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    SetEnumValue.write(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x3b84543)?, vos, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    SetEnumValue.write(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x3b84543)?, vos, vm, mut th)?
     th.sp = sf; return ()
 }
 
 // The fingerprint
 pub fn SubsetValue.fingerPrint(this: SubsetValue, fp: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.fingerPrint(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x41cc7ff)?, fp, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.fingerPrint(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x41cc7ff)?, fp, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.fingerPrint_x1(this, ee1, vm, mut th)?
+        return 0
     } }
     return 0
 }
 
+// A part of fingerPrint that ends with an exception.
+@cold fn SubsetValue.fingerPrint_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
+}
+
 pub fn SubsetValue.permute(this: SubsetValue, perm: IMVPerm, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        return leave(SetEnumValue.permute(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, vm).nn(0x28b096c)?, perm, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.permute(SubsetValue.convertAndCache(this, vm, mut th)?.keep(sf, 0, vm).nn(0x28b096c)?, perm, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.permute_x1(this, ee1, vm, mut th)?
+        return IValue.null
     } }
     return IValue.null
+}
+
+// A part of permute that ends with an exception.
+@cold fn SubsetValue.permute_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 /// Returns the normalized enumeration of this set, which this method caches.
 /// Workers may share this set, so the cache only changes from null to its
 /// normalized value, and a method must read the cache only once.
 pub fn SubsetValue.convertAndCache(this: SubsetValue, vm: VM, mut th: Th) -> SetEnumValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let pset: SetEnumValue = this.pset_(vm).keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let pset: SetEnumValue = this.pset_(vm).keep(sf, 0, vm)
     if pset.r == 0 {
-        pset = SetEnumValue.cast(SubsetValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, vm)
+        pset = SetEnumValue.cast(SubsetValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
         SetEnumValue.deepNormalize(pset.nn(0x808c1b6)?, vm, mut th)?
         this.pset_set(pset, vm)
     }
@@ -429,139 +600,175 @@ pub fn SubsetValue.convertAndCache(this: SubsetValue, vm: VM, mut th: Th) -> Set
 }
 
 pub fn SubsetValue.toSetEnum(this: SubsetValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let pset: SetEnumValue = this.pset_(vm)
     if pset.r != 0 {
-        return leave(Value { r: pset.r }, sf, mut th)
+        return Value { r: pset.r }
     }
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(SubsetValue.size_v(this, vm, mut th)?, vm, mut th)? }).keep(sf, vm)
-    let v_Enum: ValueEnumeration = SubsetValue.elements_v(this, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.open(4, 4, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(SubsetValue.size_v(this, vm, mut th)?, vm, mut th)? }).keep(sf, 0, vm)
+    let v_Enum: ValueEnumeration = SubsetValue.elements_v(this, vm, mut th)?.keep(sf, 1, vm)
     let elem: Value = Value.null
-    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 2, vm); elem }).r != 0) {
+    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 2, vm); elem }).r != 0) {
+        th.poll(vm)
         ValueVec.addElement(vals.nn(0xc0d8bc6)?, elem, vm, mut th)?
     }
     // Both enumerators that elements() returns enumerate in the order in
     // which SetEnumValue#normalize sorts values.
     if Value.coverage_(vm) {
-        let _ = { let t1: CostModel = Value { r: this.r }.cm_(vm).keep(sf + 3, vm); let t2: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t1.nn(0x86850e8)?, t2, vm, mut th)? }
+        let _ = { let t1: CostModel = Value { r: this.r }.cm_(vm).keep(sf, 3, vm); let t2: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t1.nn(0x86850e8)?, t2, vm, mut th)? }
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.r }.cm_(vm).keep(sf + 3, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.r }.cm_(vm).keep(sf, 3, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 // The string representation
 pub fn SubsetValue.toString(this: SubsetValue, sb: StringBuffer, offset: i32, swallow: bool, vm: VM, mut th: Th) -> StringBuffer needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let sb: StringBuffer = sb.keep(sf, vm)
+    let sb: StringBuffer = sb
+    let base1: u32 = th.sp
     try {
         let unlazy: bool = TLCGlobals.expand_(TLCGlobals.on(vm, mut th)?)
+        let base2: u32 = th.sp
         try {
             if unlazy {
                 unlazy = IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)? < 7
             }
         } catch { ee1 => {
-            th.sp = sf + 3
-            vm.drop(sf + 1, sf + 3)
-            let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-            if Throwable.is(xx2.r, vm) {
-                let e: Throwable = xx2
+            th.sp = base2
+            let sf = th.begin(2, vm)
+            let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let e: Throwable = xx1
                 if swallow {
                     unlazy = false
                 } else {
                     fail thrown(e.nn(0xaea58cd)?.r)
                 }
             } else { fail ee1 }
+            th.sp = sf
         } }
         if unlazy {
             let val: Value = SubsetValue.toSetEnum(this, vm, mut th)?
-            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: val.r }.keep(sf + 1, vm).nn(0x3a2bf84)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
+            let sf = th.open(2, 2, vm)?
+            return leave(IValue.toString_StringBuffer_int_boolean_v(IValue { r: val.r }.keep(sf, 1, vm).nn(0x3a2bf84)?, sb, offset, swallow, vm, mut th)?, sf, mut th)
         } else {
-            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_SUBSET__4def, vm, mut th)?.keep(sf, vm)
+            sb = StringBuffer.append_Str(sb.nn(0x0de3f10)?, S_SUBSET__4def, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
             if ParenthesizedSubset.is(this.set_(vm).r, vm) {
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, TLAConstants.L_PAREN, vm, mut th)?
-                sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, vm)
+                sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, 0, vm)
                 let _ = StringBuffer.append_Str(sb.nn(0x0de3f10)?, TLAConstants.R_PAREN, vm, mut th)?
             } else {
-                sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, vm)
+                sb = IValue.toString_StringBuffer_int_boolean_v(IValue { r: this.set_(vm).r }.nn(0x7a1aa31)?, sb, offset, swallow, vm, mut th)?.keep(sf, 0, vm)
             }
             return leave(sb, sf, mut th)
         }
-    } catch { ee3 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
-        if RuntimeException.is(xx4.r, vm) || OutOfMemoryError.is(xx4.r, vm) {
-            let e: Throwable = xx4.keep(sf + 2, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee3 }
+    } catch { ee2 => {
+        th.sp = base1
+        SubsetValue.toString_x1(this, ee2, vm, mut th)?
+        return StringBuffer.null
     } }
     return StringBuffer.null
 }
 
+// A part of toString that ends with an exception.
+@cold fn SubsetValue.toString_x1(this: SubsetValue, ee2: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee2.ref())
+    th.begun(sf, vm)?
+    let xx2: Throwable = caught(ee2, sf + 2, vm, mut th)
+    if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
+        let e: Throwable = xx2.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee2 }
+}
+
 pub fn SubsetValue.getUnrank(this: SubsetValue, kSubset: i32, vm: VM, mut th: Th) -> SubsetValue_Unrank needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     // Convert outer set only once.
-    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(4, 4, vm)?
+    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(convert.nn(0x2940d6d)?, vm, mut th)?
-    let elems: ValueVec = convert.nn(0xd32160b)?.elems_(vm).keep(sf + 1, vm)
-    return leave(SubsetValue_Unrank.new(this, kSubset, BigInteger.longValueExact_v(Combinatorics.bigSumChoose(ValueVec.size(elems.nn(0xac7b89a)?, vm), kSubset, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf + 2, vm).nn(0x8bc258d)?, vm, mut th)?, Combinatorics.pascalTableUpTo(ValueVec.size(elems.nn(0xac7b89a)?, vm), kSubset, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), elems, kSubset, vm, mut th)?, sf, mut th)
+    let elems: ValueVec = convert.nn(0xd32160b)?.elems_(vm).keep(sf, 1, vm)
+    return leave(SubsetValue_Unrank.new(this, kSubset, BigInteger.longValueExact_v(Combinatorics.bigSumChoose(ValueVec.size(elems.nn(0xac7b89a)?, vm), kSubset, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).nn(0x8bc258d)?, vm, mut th)?, Combinatorics.pascalTableUpTo(ValueVec.size(elems.nn(0xac7b89a)?, vm), kSubset, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), elems, kSubset, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn SubsetValue.getRandomSetOfSubsets_int_int(this: SubsetValue, numOfSubsetsRequested: i32, maxLengthOfSubsets: i32, vm: VM, mut th: Th) -> Enumerable needs { Os } fails { Ex } {
-    let sf = th.enter(11, vm)?
     // Convert outer set only once.
-    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(7, 11, vm)?
+    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(convert.nn(0x2940d6d)?, vm, mut th)?
-    let elems: ValueVec = convert.nn(0xd32160b)?.elems_(vm).keep(sf + 1, vm)
+    let elems: ValueVec = convert.nn(0xd32160b)?.elems_(vm).keep(sf, 1, vm)
     let size: i32 = ValueVec.size(elems.nn(0xac7b89a)?, vm)
     // Calculate the sums of the rows of the Pascal Triangle up to
     // maxLengthOfSubsets.
-    let kss: LongArr = LongArr.new(maxLengthOfSubsets + 1, vm, mut th)?.keep(sf + 2, vm)
+    let kss: LongArr = LongArr.new(maxLengthOfSubsets + 1, vm, mut th)?.keep(sf, 2, vm)
     kss.set(0, 1i64, 0x35c0a7d, vm)?
     // Sum the elems.size()'s row of the Pascal Triangle up to maxLengthOfSubsets.
     // This corresponds to Combinatorics.bigSumChoose except that we also keep the
     // intermediate results.
-    let sum: BigInteger = BigInteger.ONE_(BigInteger.on(vm, mut th)?).keep(sf + 3, vm)
+    let sum: BigInteger = BigInteger.ONE_(BigInteger.on(vm, mut th)?)
     // 1 for k=0
     {
         let i: i32 = 1
         while i <= maxLengthOfSubsets {
-            kss.set(i, BigInteger.longValueExact_v(Combinatorics.bigChoose(size, i, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf + 4, vm).nn(0xb75df53)?, vm, mut th)?, 0x35c0a7d, vm)?
-            sum = ({ let t1: BigInteger = sum; let t2: BigInteger = BigInteger.valueOf(kss.at(i, 0xe339b56, vm)?, BigInteger.on(vm, mut th)?, mut th)?.keep(sf + 4, vm); BigInteger.add_v(t1.nn(0x01e1a38)?, t2, vm, mut th)? }).keep(sf + 3, vm)
+            th.poll(vm)
+            kss.set(i, BigInteger.longValueExact_v(Combinatorics.bigChoose(size, i, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, 4, vm).nn(0xb75df53)?, vm, mut th)?, 0x35c0a7d, vm)?
+            sum = ({ let t1: BigInteger = sum; let t2: BigInteger = BigInteger.valueOf(kss.at(i, 0xe339b56, vm)?, BigInteger.on(vm, mut th)?, mut th)?.keep(sf, 4, vm); BigInteger.add_v(t1.nn(0x01e1a38)?, t2, vm, mut th)? }).keep(sf, 3, vm)
             i = i + 1
         }
     }
-    if (!vm.noAssert && !({ let t3: BigInteger = sum; let t4: Object = Object { r: Combinatorics.bigSumChoose(size, maxLengthOfSubsets, Combinatorics.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm); BigInteger.equals_v(t3.nn(0xe9a6fcd)?, t4, vm, mut th)? })) && vm.asserts(C_SubsetValue) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+    if (!vm.noAssert && !({ let t3: BigInteger = sum; let t4: Object = Object { r: Combinatorics.bigSumChoose(size, maxLengthOfSubsets, Combinatorics.on(vm, mut th)?, mut th)?.r }.keep(sf, 4, vm); BigInteger.equals_v(t3.nn(0xe9a6fcd)?, t4, vm, mut th)? })) && vm.asserts(C_SubsetValue) {
+        SubsetValue.getRandomSetOfSubsets_int_int_x1(vm, mut th)?
+        return leave(Enumerable.null, sf, mut th)
     }
     // Extend existing Pascal Triangle by a table for the k's 2..maxLengthOfSubset
     // for all n up to |S| (if needed, otherwise long[0]).
-    let ppt: LongArr = Combinatorics.pascalTableUpTo(size, maxLengthOfSubsets, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf + 4, vm)
-    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(numOfSubsetsRequested, vm, mut th)? }).keep(sf + 5, vm)
+    let ppt: LongArr = Combinatorics.pascalTableUpTo(size, maxLengthOfSubsets, Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, 4, vm)
+    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(numOfSubsetsRequested, vm, mut th)? }).keep(sf, 5, vm)
     {
         let rank: i32 = 0
+        th.more(sf, 7, 11, vm)
         while rank < kss.len(0xb4f9bb1, vm)? {
-            let divide: BigDecimal = { let t5: BigDecimal = BigDecimal.valueOf_long(kss.at(rank, 0xe339b56, vm)?, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf + 7, vm); let t6: BigDecimal = ({ let _ = BigDecimal.on(vm, mut th)?; BigDecimal.new_BigInteger(sum, vm, mut th)? }).keep(sf + 6, vm); BigDecimal.divide_BigDecimal_int_int_v(t5.nn(0x5e5a836)?, t6, 32, BigDecimal.ROUND_HALF_DOWN, vm, mut th)? }
+            th.poll(vm)
+            let divide: BigDecimal = { let t5: BigDecimal = BigDecimal.valueOf_long(kss.at(rank, 0xe339b56, vm)?, BigDecimal.on(vm, mut th)?, mut th)?.keep(sf, 7, vm); let t6: BigDecimal = ({ let _ = BigDecimal.on(vm, mut th)?; BigDecimal.new_BigInteger(sum, vm, mut th)? }).keep(sf, 6, vm); BigDecimal.divide_BigDecimal_int_int_v(t5.nn(0x5e5a836)?, t6, 32, BigDecimal.ROUND_HALF_DOWN, vm, mut th)? }
             // Small bias towards smaller/shorter k-Subsets because 0 gets rounded up to 1.
-            let n: i64 = BigInteger.longValueExact_v(BigDecimal.toBigInteger_v(({ let t9: BigDecimal = ({ let t7: BigDecimal = divide.keep(sf + 7, vm); let t8: BigDecimal = BigDecimal.valueOf_long(numOfSubsetsRequested.to_i64(), BigDecimal.on(vm, mut th)?, mut th)?.keep(sf + 6, vm); BigDecimal.multiply_BigDecimal_v(t7.nn(0x58c81e4)?, t8, vm, mut th)? }).keep(sf + 8, vm); let t10: BigDecimal = BigDecimal.ONE_(BigDecimal.on(vm, mut th)?); BigDecimal.max_v(t9.nn(0x45bc853)?, t10, vm, mut th)? }).keep(sf + 9, vm).nn(0x014261a)?, vm, mut th)?.keep(sf + 10, vm).nn(0x1b62987)?, vm, mut th)?
+            let n: i64 = BigInteger.longValueExact_v(BigDecimal.toBigInteger_v(({ let t9: BigDecimal = ({ let t7: BigDecimal = divide.keep(sf, 7, vm); let t8: BigDecimal = BigDecimal.valueOf_long(numOfSubsetsRequested.to_i64(), BigDecimal.on(vm, mut th)?, mut th)?.keep(sf, 6, vm); BigDecimal.multiply_BigDecimal_v(t7.nn(0x58c81e4)?, t8, vm, mut th)? }).keep(sf, 8, vm); let t10: BigDecimal = BigDecimal.ONE_(BigDecimal.on(vm, mut th)?); BigDecimal.max_v(t9.nn(0x45bc853)?, t10, vm, mut th)? }).keep(sf, 9, vm).nn(0x014261a)?, vm, mut th)?.keep(sf, 10, vm).nn(0x1b62987)?, vm, mut th)?
             // The last one (kSubsetSizes.length - 1) is generates the outstanding
             // number of subsets (will be close to its calculated n anyway).
-            let unrank: SubsetValue_RandomUnrank = SubsetValue_RandomUnrank.new(this, rank, if rank == (kss.len(0xb4f9bb1, vm)? - 1) { (numOfSubsetsRequested - ValueVec.size(vec.nn(0x4a6ce35)?, vm)).to_i64() } else { n }, ppt, elems, maxLengthOfSubsets, RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf + 6, vm), vm, mut th)?.keep(sf + 6, vm)
+            let unrank: SubsetValue_RandomUnrank = SubsetValue_RandomUnrank.new(this, rank, if rank == (kss.len(0xb4f9bb1, vm)? - 1) { (numOfSubsetsRequested - ValueVec.size(vec.nn(0x4a6ce35)?, vm)).to_i64() } else { n }, ppt, elems, maxLengthOfSubsets, RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf, 6, vm), vm, mut th)?.keep(sf, 6, vm)
             let subset: Value = Value.null
-            while ((({ subset = SubsetValue_RandomUnrank.randomSubset(unrank.nn(0xd3e9164)?, vm, mut th)?.keep(sf + 7, vm); subset }).r != 0) && (ValueVec.size(vec.nn(0x4a6ce35)?, vm) < numOfSubsetsRequested)) {
+            while ((({ subset = SubsetValue_RandomUnrank.randomSubset(unrank.nn(0xd3e9164)?, vm, mut th)?.keep(sf, 7, vm); subset }).r != 0) && (ValueVec.size(vec.nn(0x4a6ce35)?, vm) < numOfSubsetsRequested)) {
+                th.poll(vm)
                 ValueVec.addElement(vec.nn(0x1d2023f)?, subset, vm, mut th)?
             }
             rank = rank + 1
         }
+        th.sp = sf + 7
     }
     if !vm.noAssert && !(ValueVec.size(vec.nn(0x4a6ce35)?, vm) == numOfSubsetsRequested) && vm.asserts(C_SubsetValue) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        SubsetValue.getRandomSetOfSubsets_int_int_x2(vm, mut th)?
+        return leave(Enumerable.null, sf, mut th)
     }
-    return leave(Enumerable { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vec, false, Value { r: this.r }.cm_(vm).keep(sf + 6, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Enumerable { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vec, false, Value { r: this.r }.cm_(vm).keep(sf, 6, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of getRandomSetOfSubsets_int_int that ends with an exception.
+@cold fn SubsetValue.getRandomSetOfSubsets_int_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
+// A part of getRandomSetOfSubsets_int_int that ends with an exception.
+@cold fn SubsetValue.getRandomSetOfSubsets_int_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 // rank of k-Subset
@@ -575,18 +782,19 @@ pub fn SubsetValue.getRandomSetOfSubsets_int_int(this: SubsetValue, numOfSubsets
 // 2^35 - 31
 @overflow(wrap)
 pub fn SubsetValue.getRandomSetOfSubsets_int_double(this: SubsetValue, numOfPicks: i32, probability: f64, vm: VM, mut th: Th) -> EnumerableValue needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let enumerator: SubsetValue_CoinTossingSubsetEnumerator = SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int_double(this, numOfPicks, probability, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(5, 5, vm)?
+    let enumerator: SubsetValue_CoinTossingSubsetEnumerator = SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int_double(this, numOfPicks, probability, vm, mut th)?.keep(sf, 0, vm)
     // Using a set here instead of ValueVec preserves the set invariant (no
     // duplicates). The alternative - a ValueVec which gets sorted to remove
     // duplicates after the while loops is slower.
     let estimated: i32 = (numOfPicks.to_f64() * probability).to_i32()
-    let sets: Collection = Collection { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new_int(estimated, vm, mut th)? }).r }.keep(sf + 1, vm)
+    let sets: Collection = Collection { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new_int(estimated, vm, mut th)? }).r }.keep(sf, 1, vm)
     let val: Value = Value.null
-    while (({ val = SubsetValue_CoinTossingSubsetEnumerator.nextElement_v(enumerator.nn(0xd084bd6)?, vm, mut th)?.keep(sf + 2, vm); val }).r != 0) {
+    while (({ val = SubsetValue_CoinTossingSubsetEnumerator.nextElement_v(enumerator.nn(0xd084bd6)?, vm, mut th)?.keep(sf, 2, vm); val }).r != 0) {
+        th.poll(vm)
         let _ = Collection.add_v(sets.nn(0x6db37bc)?, Object { r: val.r }, vm, mut th)?
     }
-    return leave(EnumerableValue { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_Collection(sets, vm, mut th)? }).keep(sf + 4, vm), false, Value { r: this.r }.cm_(vm).keep(sf + 3, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(EnumerableValue { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_Collection(sets, vm, mut th)? }).keep(sf, 4, vm), false, Value { r: this.r }.cm_(vm).keep(sf, 3, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 @inline(always) pub fn SubsetValue.emptyEnumeration(this: SubsetValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
@@ -601,103 +809,131 @@ pub fn SubsetValue.getRandomSetOfSubsets_int_double(this: SubsetValue, numOfPick
 /// <p>
 /// The most noteworthy difference between bElements and
 pub fn SubsetValue.elementsNormalized(this: SubsetValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let n: i32 = IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?
     if n == 0 {
-        return leave(SubsetValue.emptyEnumeration(this, vm, mut th)?, sf, mut th)
+        return SubsetValue.emptyEnumeration(this, vm, mut th)?
     }
     // Only normalized inputs will yield a normalized output. Note that SEV#convert
     // (unfortunately) enumerates the input. Thus "SUBSET SUBSET 1..10" will result
     // in the nested/right SUBSET to be fully enumerated (1..10 obviously too).
-    let setEnum: Value = Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?.keep(sf, vm)
+    let setEnum: Value = Value.toSetEnum_v(this.set_(vm).nn(0x1dfb066)?, vm, mut th)?
     if setEnum.r == 0 {
         // E.g. SUBSET <<1,2>> or SUBSET [ a |-> 42]
-        Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_compute_the_value_of_an_e__e89e, Values.ppr_IValue(IValue { r: this.set_(vm).r }, Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+        SubsetValue.elementsNormalized_x1(this, vm, mut th)?
+        return ValueEnumeration.null
     }
-    let elems: ValueVec = SetEnumValue.cast(Value.normalize_v(setEnum.nn(0x81dca05)?, vm, mut th)?.r, vm)?.nn(0xd3218c5)?.elems_(vm)
-    return leave(ValueEnumeration { r: SubsetValue_2.new(this, n, elems.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    let elems: ValueVec = SetEnumValue.cast(Value.normalize_v(setEnum.keep(sf, 0, vm), vm, mut th)?.r, vm)?.nn(0xd3218c5)?.elems_(vm)
+    return leave(ValueEnumeration { r: SubsetValue_2.new(this, n, elems.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
     // Increment k to generate the set of k-subset for this k.
     // Increment the right element r by one and remember its old value.
     // Adjust all the elements right to the right element r. For all indices j > i,
     // the element at j is set to p[i] + j.
 }
 
+// A part of elementsNormalized that ends with an exception.
+@cold fn SubsetValue.elementsNormalized_x1(this: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str_SemanticNode(cat2(S_Attempted_to_compute_the_value_of_an_e__e89e, Values.ppr_IValue(IValue { r: this.set_(vm).r }, Values.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+
 /// @see SubsetValue#kElements(int)
 @overflow(wrap)
 pub fn SubsetValue.numberOfKElements(this: SubsetValue, k: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let size: i32 = IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?
     if (k < 0) || (size < k) {
-        return leave(0i64, sf, mut th)
+        return 0i64
     }
-    let count: BigInteger = Combinatorics.bigChoose(size, Math.min_int_int(k, size - k), Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let count: BigInteger = Combinatorics.bigChoose(size, Math.min_int_int(k, size - k), Combinatorics.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if BigInteger.bitLength_v(count.nn(0xf0c78b9)?, vm, mut th)? > 63 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(k, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm).r, Object { r: Integer.valueOf_int(size, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 3, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        SubsetValue.numberOfKElements_x1(k, size, vm, mut th)?
+        return leave(0, sf, mut th)
     }
     return leave(BigInteger.longValue_v(count.nn(0x777348f)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of numberOfKElements that ends with an exception.
+@cold fn SubsetValue.numberOfKElements_x1(k: i32, size: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(k, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r, Object { r: Integer.valueOf_int(size, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
 }
 
 /// [S]^k (sometimes denoted S^[k]) == { t \in SUBSET S : Cardinality(t) = k }
 /// @param k
 /// @return
 pub fn SubsetValue.kElements(this: SubsetValue, k: i32, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if k < 0 {
-        return leave(SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?, sf, mut th)
+        return SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?
     }
     // THEOREM KZeroBaseIndependent ==
     //   kSubset(0, 1..3) = kSubset(0, 1..4)
     if k == 0 {
-        return leave(SubsetValue.emptyEnumeration(this, vm, mut th)?, sf, mut th)
+        return SubsetValue.emptyEnumeration(this, vm, mut th)?
     }
     if (IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)? < k) {
-        return leave(SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?, sf, mut th)
+        return SetEnumValue.elements(SetEnumValue.EmptySet_(SetEnumValue.on(vm, mut th)?).nn(0x6d15e3b)?, vm, mut th)?
     }
-    return leave(ValueEnumeration { r: SubsetValue_KElementEnumerator.new(this, k, vm, mut th)?.r }, sf, mut th)
+    return ValueEnumeration { r: SubsetValue_KElementEnumerator.new(this, k, vm, mut th)?.r }
 }
 
 // THEOREM KTwoFourEqDefinition ==
 //   kSubset(2, 1..4) =
 //     {s \in SUBSET (1..4) : Cardinality(s) = 2}
 pub fn SubsetValue.kSubset(this: SubsetValue, k: i32, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Value { r: ValueEnumeration.asSet_v(SubsetValue.kElements(this, k, vm, mut th)?.keep(sf, vm).nn(0xd4d164a)?, vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Value { r: ValueEnumeration.asSet_v(SubsetValue.kElements(this, k, vm, mut th)?.keep(sf, 0, vm).nn(0xd4d164a)?, vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn SubsetValue.elements_Enumerable_Ordering(this: SubsetValue, ordering: Enumerable_Ordering, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ordering.r == Enumerable_Ordering.RANDOMIZED_(Enumerable_Ordering.on(vm, mut th)?).r {
-        return leave(SetEnumValue.elements_Enumerable_Ordering_v(SetEnumValue.cast(SubsetValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, vm).nn(0xc720d54)?, ordering, vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(SetEnumValue.elements_Enumerable_Ordering_v(SetEnumValue.cast(SubsetValue.toSetEnum(this, vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0xc720d54)?, ordering, vm, mut th)?, sf, mut th)
     }
     // Use elementsNormalized regardless of requested ordering. Even for ordering
     // UNDEFINED, elementsNormalized is fastest.
-    return leave(SubsetValue.elements_v(this, vm, mut th)?, sf, mut th)
+    return SubsetValue.elements_v(this, vm, mut th)?
 }
 
 pub fn SubsetValue.elements(this: SubsetValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        let pset: SetEnumValue = this.pset_(vm).keep(sf, vm)
+        let pset: SetEnumValue = this.pset_(vm)
         if pset.r == 0 {
             // See note on SetEnumValue#convert for SubsetValue wrt
             // the normalized SetEnumValue result.
-            return leave(SubsetValue.elementsNormalized(this, vm, mut th)?, sf, mut th)
+            return SubsetValue.elementsNormalized(this, vm, mut th)?
         }
-        return leave(SetEnumValue.elements(pset.nn(0x50b47ef)?, vm, mut th)?, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(SetEnumValue.elements(pset.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
-            let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
-                fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
-            } else {
-                fail thrown(e.nn(0xaea58cd)?.r)
-            }
-        } else { fail ee1 }
+        th.sp = base1
+        SubsetValue.elements_x1(this, ee1, vm, mut th)?
+        return ValueEnumeration.null
     } }
     return ValueEnumeration.null
+}
+
+// A part of elements that ends with an exception.
+@cold fn SubsetValue.elements_x1(this: SubsetValue, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if RuntimeException.is(xx1.r, vm) || OutOfMemoryError.is(xx1.r, vm) {
+        let e: Throwable = xx1.keep(sf, 3, vm)
+        if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
+            fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn(0x9eadb9a)?.r)
+        } else {
+            fail thrown(e.nn(0xaea58cd)?.r)
+        }
+        th.sp = sf; return ()
+    } else { fail ee1 }
 }
 
 @inline(always) pub fn SubsetValue.elementsLexicographic(this: SubsetValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
@@ -705,21 +941,20 @@ pub fn SubsetValue.elements(this: SubsetValue, vm: VM, mut th: Th) -> ValueEnume
 }
 
 pub fn SubsetValue.elements_int(this: SubsetValue, k: i32, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let sz: i32 = IValue.size_v(IValue { r: this.set_(vm).r }.nn(0x1f8e161)?, vm, mut th)?
     // Use probabilistic CTSE if size of input set or k are too large. CoinTossing
     // can yield duplicates though, thus k means number of picks.
     if (sz >= 31) || (k > 65536) {
-        return leave(ValueEnumeration { r: SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int(this, k, vm, mut th)?.r }, sf, mut th)
+        return ValueEnumeration { r: SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int(this, k, vm, mut th)?.r }
     }
-    return leave(ValueEnumeration { r: SubsetValue_SubsetEnumerator.new(this, k, vm, mut th)?.r }, sf, mut th)
+    return ValueEnumeration { r: SubsetValue_SubsetEnumerator.new(this, k, vm, mut th)?.r }
 }
 
 // class tlc2.value.impl.SubsetValue$Unrank
 @derive(Copy, Eq) pub struct SubsetValue_Unrank { pub r: u32 }
 pub const SubsetValue_Unrank.null: SubsetValue_Unrank = SubsetValue_Unrank { r: 0 }
 @inline(always) pub fn SubsetValue_Unrank.nn(this: SubsetValue_Unrank, site: u64) -> SubsetValue_Unrank fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_Unrank.keep(this: SubsetValue_Unrank, at: u32, vm: VM) -> SubsetValue_Unrank { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_Unrank.keep(this: SubsetValue_Unrank, sf: u32, k: u64, vm: VM) -> SubsetValue_Unrank { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_Unrank.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_SubsetValue_Unrank && k <= 3181) || (k >= CLASS_COUNT && vm.isUser(k, C_SubsetValue_Unrank)) }
 @inline(always) pub fn SubsetValue_Unrank.cast(o: u32, vm: VM) -> SubsetValue_Unrank fails { Ex } { if o != 0 && !SubsetValue_Unrank.is(o, vm) { fail badCast(o, C_SubsetValue_Unrank, vm) }; SubsetValue_Unrank { r: o } }
 @inline(always) pub fn SubsetValue_Unrank.this_0_(this: SubsetValue_Unrank, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -737,7 +972,6 @@ pub const SubsetValue_Unrank.null: SubsetValue_Unrank = SubsetValue_Unrank { r: 
 
 @overflow(wrap)
 pub fn SubsetValue_Unrank.init(this: SubsetValue_Unrank, this_0: SubsetValue, k: i32, n: i64, ppt: LongArr, elems: ValueVec, maxK: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     this.this_0_set(this_0, vm)
     this.sums_set(TreeMap.new(vm, mut th)?, vm)
     this.k_set(k, vm)
@@ -746,17 +980,19 @@ pub fn SubsetValue_Unrank.init(this: SubsetValue_Unrank, this_0: SubsetValue, k:
     this.maxK_set(maxK - 1, vm)
     // Cache the sum of all binomials lt n for 0..elems.size choose k.
     let choice: i32 = Math.max_int_int(k - 1, 0)
-    let _ = { let t1: TreeMap = this.sums_(vm).keep(sf + 2, vm); let t2: Object = Object { r: Long.valueOf_long(-1i64, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t3: Object = Object { r: Integer.valueOf_int(choice, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); TreeMap.put_v(t1.nn(0x6bab7cd)?, t2, t3, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let _ = { let t1: TreeMap = this.sums_(vm).keep(sf, 2, vm); let t2: Object = Object { r: Long.valueOf_long(-1i64, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Object = Object { r: Integer.valueOf_int(choice, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); TreeMap.put_v(t1.nn(0x6bab7cd)?, t2, t3, vm, mut th)? }
     // As base for idx = 0 (see lowerEntry below);
     let bin: i64 = 0i64
     while (({ bin = SubsetValue_Unrank.memoizedBinomial_v(this, choice, k, vm, mut th)?; bin }) < n) {
-        let _ = { let t5: TreeMap = this.sums_(vm).keep(sf + 2, vm); let t6: Object = Object { r: Long.valueOf_long(bin, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t7: Object = Object { r: Integer.valueOf_int({ let t4: i32 = choice + 1; choice = t4; t4 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); TreeMap.put_v(t5.nn(0x6bab7cd)?, t6, t7, vm, mut th)? }
+        th.poll(vm)
+        let _ = { let t5: TreeMap = this.sums_(vm).keep(sf, 2, vm); let t6: Object = Object { r: Long.valueOf_long(bin, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t7: Object = Object { r: Integer.valueOf_int({ let t4: i32 = choice + 1; choice = t4; t4 }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); TreeMap.put_v(t5.nn(0x6bab7cd)?, t6, t7, vm, mut th)? }
     }
     th.sp = sf; return ()
 }
 pub fn SubsetValue_Unrank.new(a0: SubsetValue, a1: i32, a2: i64, a3: LongArr, a4: ValueVec, a5: i32, vm: VM, mut th: Th) -> SubsetValue_Unrank needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_Unrank { r: alloc(C_SubsetValue_Unrank, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_Unrank { r: alloc(C_SubsetValue_Unrank, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, a5, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -764,22 +1000,23 @@ pub fn SubsetValue_Unrank.new(a0: SubsetValue, a1: i32, a2: i64, a3: LongArr, a4
 
 @overflow(wrap)
 pub fn SubsetValue_Unrank.subsetAt(this: SubsetValue_Unrank, idx: i64, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let idx: i64 = idx
     // More subsets in this kSubset available.
-    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(3, 3, vm)?
+    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, 0, vm)
     let y: i32 = this.k_(vm)
-    let choice: i32 = Integer.intValue(Integer.cast(Map_Entry.getValue_v(({ let t1: TreeMap = this.sums_(vm); let t2: Object = Object { r: Long.valueOf_long(idx, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); TreeMap.lowerEntry_v(t1.nn(0x964ea4e)?, t2, vm, mut th)? }).keep(sf + 2, vm).nn(0xe1d4f6c)?, vm, mut th)?.r, vm)?.nn(0x7d9e6c8)?, vm)
+    let choice: i32 = Integer.intValue(Integer.cast(Map_Entry.getValue_v(({ let t1: TreeMap = this.sums_(vm); let t2: Object = Object { r: Long.valueOf_long(idx, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); TreeMap.lowerEntry_v(t1.nn(0x964ea4e)?, t2, vm, mut th)? }).keep(sf, 2, vm).nn(0xe1d4f6c)?, vm, mut th)?.r, vm)?.nn(0x7d9e6c8)?, vm)
     while (choice >= 0) && (this.k_(vm) > 0) {
+        th.poll(vm)
         let c: i64 = SubsetValue_Unrank.memoizedBinomial_v(this, choice, y, vm, mut th)?
         if c <= idx {
             idx = idx - c
             y = y - 1
-            { let t3: ValueVec = vec; let t4: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, choice, vm)?.keep(sf + 1, vm); ValueVec.addElement(t3.nn(0x1d2023f)?, t4, vm, mut th)? }
+            { let t3: ValueVec = vec; let t4: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, choice, vm)?.keep(sf, 1, vm); ValueVec.addElement(t3.nn(0x1d2023f)?, t4, vm, mut th)? }
         }
         choice = choice - 1
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vec, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vec, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 @overflow(wrap)
@@ -803,7 +1040,7 @@ pub fn SubsetValue_Unrank.memoizedBinomial(this: SubsetValue_Unrank, n: i32, k: 
 @derive(Copy, Eq) pub struct SubsetValue_RandomUnrank { pub r: u32 }
 pub const SubsetValue_RandomUnrank.null: SubsetValue_RandomUnrank = SubsetValue_RandomUnrank { r: 0 }
 @inline(always) pub fn SubsetValue_RandomUnrank.nn(this: SubsetValue_RandomUnrank, site: u64) -> SubsetValue_RandomUnrank fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_RandomUnrank.keep(this: SubsetValue_RandomUnrank, at: u32, vm: VM) -> SubsetValue_RandomUnrank { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_RandomUnrank.keep(this: SubsetValue_RandomUnrank, sf: u32, k: u64, vm: VM) -> SubsetValue_RandomUnrank { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_RandomUnrank.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SubsetValue_RandomUnrank }
 @inline(always) pub fn SubsetValue_RandomUnrank.cast(o: u32, vm: VM) -> SubsetValue_RandomUnrank fails { Ex } { if o != 0 && !SubsetValue_RandomUnrank.is(o, vm) { fail badCast(o, C_SubsetValue_RandomUnrank, vm) }; SubsetValue_RandomUnrank { r: o } }
 pub const SubsetValue_RandomUnrank.x: i64 = 34359738337i64
@@ -821,8 +1058,8 @@ pub const SubsetValue_RandomUnrank.x: i64 = 34359738337i64
     return ()
 }
 pub fn SubsetValue_RandomUnrank.new(a0: SubsetValue, a1: i32, a2: i64, a3: LongArr, a4: ValueVec, a5: i32, a6: Random, vm: VM, mut th: Th) -> SubsetValue_RandomUnrank needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_RandomUnrank { r: alloc(C_SubsetValue_RandomUnrank, 13, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_RandomUnrank { r: alloc(C_SubsetValue_RandomUnrank, 13, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, a4, a5, a6, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -840,7 +1077,7 @@ pub fn SubsetValue_RandomUnrank.randomSubset(this: SubsetValue_RandomUnrank, vm:
 @derive(Copy, Eq) pub struct SubsetValue_1 { pub r: u32 }
 pub const SubsetValue_1.null: SubsetValue_1 = SubsetValue_1 { r: 0 }
 @inline(always) pub fn SubsetValue_1.nn(this: SubsetValue_1, site: u64) -> SubsetValue_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_1.keep(this: SubsetValue_1, at: u32, vm: VM) -> SubsetValue_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_1.keep(this: SubsetValue_1, sf: u32, k: u64, vm: VM) -> SubsetValue_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SubsetValue_1 }
 @inline(always) pub fn SubsetValue_1.cast(o: u32, vm: VM) -> SubsetValue_1 fails { Ex } { if o != 0 && !SubsetValue_1.is(o, vm) { fail badCast(o, C_SubsetValue_1, vm) }; SubsetValue_1 { r: o } }
 @inline(always) pub fn SubsetValue_1.this_0_(this: SubsetValue_1, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -866,19 +1103,19 @@ pub fn SubsetValue_1.new(a0: SubsetValue, vm: VM, mut th: Th) -> SubsetValue_1 n
 }
 
 pub fn SubsetValue_1.nextElement(this: SubsetValue_1, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.done_(vm) {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
     this.done_set(true, vm)
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_CostModel(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, vm), vm, mut th)? }).r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_CostModel(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 // class tlc2.value.impl.SubsetValue$2 implements tlc2.value.impl.ValueEnumeration
 @derive(Copy, Eq) pub struct SubsetValue_2 { pub r: u32 }
 pub const SubsetValue_2.null: SubsetValue_2 = SubsetValue_2 { r: 0 }
 @inline(always) pub fn SubsetValue_2.nn(this: SubsetValue_2, site: u64) -> SubsetValue_2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_2.keep(this: SubsetValue_2, at: u32, vm: VM) -> SubsetValue_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_2.keep(this: SubsetValue_2, sf: u32, k: u64, vm: VM) -> SubsetValue_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SubsetValue_2 }
 @inline(always) pub fn SubsetValue_2.cast(o: u32, vm: VM) -> SubsetValue_2 fails { Ex } { if o != 0 && !SubsetValue_2.is(o, vm) { fail badCast(o, C_SubsetValue_2, vm) }; SubsetValue_2 { r: o } }
 @inline(always) pub fn SubsetValue_2.this_0_(this: SubsetValue_2, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -901,8 +1138,8 @@ pub fn SubsetValue_2.init(this: SubsetValue_2, this_0: SubsetValue, val_n: i32, 
     return ()
 }
 pub fn SubsetValue_2.new(a0: SubsetValue, a1: i32, a2: ValueVec, vm: VM, mut th: Th) -> SubsetValue_2 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_2 { r: alloc(C_SubsetValue_2, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_2 { r: alloc(C_SubsetValue_2, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -931,14 +1168,15 @@ pub fn SubsetValue_2.reset_int(this: SubsetValue_2, k: i32, vm: VM) fails { Ex }
 
 @overflow(wrap)
 pub fn SubsetValue_2.nextElement(this: SubsetValue_2, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.k_(vm) > this.val_n_(vm) {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     } else if this.k_(vm) == 0 {
         SubsetValue_2.reset_int(this, this.k_(vm) + 1, vm)?
-        return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_CostModel(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, vm), vm, mut th)? }).r }, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_CostModel(Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
     }
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, 0, vm)
     let i: i32 = this.k_(vm) - 1
     {
         let j: i32 = i
@@ -950,7 +1188,7 @@ pub fn SubsetValue_2.nextElement(this: SubsetValue_2, vm: VM, mut th: Th) -> Val
             j = j - 1
         }
     }
-    let result: SetEnumValue = { let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }
+    let result: SetEnumValue = { let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }
     if this.indices_(vm).at(0, 0xe7e2b7c, vm)? == (this.val_n_(vm) - this.k_(vm)) {
         // Increment k to generate the set of k-subset for this k.
         SubsetValue_2.reset_int(this, this.k_(vm) + 1, vm)?
@@ -974,7 +1212,7 @@ pub fn SubsetValue_2.nextElement(this: SubsetValue_2, vm: VM, mut th: Th) -> Val
 @derive(Copy, Eq) pub struct SubsetValue_KElementEnumerator { pub r: u32 }
 pub const SubsetValue_KElementEnumerator.null: SubsetValue_KElementEnumerator = SubsetValue_KElementEnumerator { r: 0 }
 @inline(always) pub fn SubsetValue_KElementEnumerator.nn(this: SubsetValue_KElementEnumerator, site: u64) -> SubsetValue_KElementEnumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_KElementEnumerator.keep(this: SubsetValue_KElementEnumerator, at: u32, vm: VM) -> SubsetValue_KElementEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_KElementEnumerator.keep(this: SubsetValue_KElementEnumerator, sf: u32, k: u64, vm: VM) -> SubsetValue_KElementEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_KElementEnumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SubsetValue_KElementEnumerator }
 @inline(always) pub fn SubsetValue_KElementEnumerator.cast(o: u32, vm: VM) -> SubsetValue_KElementEnumerator fails { Ex } { if o != 0 && !SubsetValue_KElementEnumerator.is(o, vm) { fail badCast(o, C_SubsetValue_KElementEnumerator, vm) }; SubsetValue_KElementEnumerator { r: o } }
 @inline(always) pub fn SubsetValue_KElementEnumerator.this_0_(this: SubsetValue_KElementEnumerator, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -991,7 +1229,6 @@ pub const SubsetValue_KElementEnumerator.null: SubsetValue_KElementEnumerator = 
 @inline(always) @overflow(wrap) pub fn SubsetValue_KElementEnumerator.cnt_set(this: SubsetValue_KElementEnumerator, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn SubsetValue_KElementEnumerator.init(this: SubsetValue_KElementEnumerator, this_0: SubsetValue, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.this_0_set(this_0, vm)
     this.k_set(k, vm)
     let count: i64 = SubsetValue.numberOfKElements(this_0.nn(0x4b378f5)?, k, vm, mut th)?
@@ -999,7 +1236,8 @@ pub fn SubsetValue_KElementEnumerator.init(this: SubsetValue_KElementEnumerator,
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Subset_too_large, vm, mut th)? }).r)
     }
     this.numKSubsetElems_set(count.to_i32(), vm)
-    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, 0, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(convert.nn(0x2940d6d)?, vm, mut th)?
     this.elems_set(convert.nn(0xd32160b)?.elems_(vm), vm)
     this.indices_set(IntArr.new(k, vm, mut th)?, vm)
@@ -1007,8 +1245,8 @@ pub fn SubsetValue_KElementEnumerator.init(this: SubsetValue_KElementEnumerator,
     th.sp = sf; return ()
 }
 pub fn SubsetValue_KElementEnumerator.new(a0: SubsetValue, a1: i32, vm: VM, mut th: Th) -> SubsetValue_KElementEnumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_KElementEnumerator { r: alloc(C_SubsetValue_KElementEnumerator, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_KElementEnumerator { r: alloc(C_SubsetValue_KElementEnumerator, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1050,24 +1288,33 @@ pub fn SubsetValue_KElementEnumerator.nextIndices(this: SubsetValue_KElementEnum
 
 @overflow(wrap)
 pub fn SubsetValue_KElementEnumerator.nextElement(this: SubsetValue_KElementEnumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if this.cnt_(vm) >= this.numKSubsetElems_(vm) {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
     this.cnt_set(this.cnt_(vm) + 1, vm)
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, 0, vm)
     {
         let i: i32 = 0
         while i < this.k_(vm) {
-            { let t3: ValueVec = vals; let t4: Value = ({ let t1: ValueVec = this.elems_(vm); let t2: i32 = this.indices_(vm).at(i, 0xe7e2b7c, vm)?; ValueVec.elementAt(t1.nn(0x92f972f)?, t2, vm)? }).keep(sf + 1, vm); ValueVec.addElement(t3.nn(0xc0d8bc6)?, t4, vm, mut th)? }
+            th.poll(vm)
+            { let t3: ValueVec = vals; let t4: Value = ({ let t1: ValueVec = this.elems_(vm); let t2: i32 = this.indices_(vm).at(i, 0xe7e2b7c, vm)?; ValueVec.elementAt(t1.nn(0x92f972f)?, t2, vm)? }).keep(sf, 1, vm); ValueVec.addElement(t3.nn(0xc0d8bc6)?, t4, vm, mut th)? }
             i = i + 1
         }
     }
     SubsetValue_KElementEnumerator.nextIndices(this, vm)?
     if !vm.noAssert && !(ValueVec.size(vals.nn(0x3d23ea1)?, vm) == this.k_(vm)) && vm.asserts(C_SubsetValue_KElementEnumerator) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        SubsetValue_KElementEnumerator.nextElement_x1(vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of nextElement that ends with an exception.
+@cold fn SubsetValue_KElementEnumerator.nextElement_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn SubsetValue_KElementEnumerator.sort(this: SubsetValue_KElementEnumerator, vm: VM, mut th: Th) -> SubsetValue_KElementEnumerator needs { Os } fails { Ex } {
@@ -1076,10 +1323,11 @@ pub fn SubsetValue_KElementEnumerator.nextElement(this: SubsetValue_KElementEnum
 }
 
 pub fn SubsetValue_KElementEnumerator.asSet(this: SubsetValue_KElementEnumerator, vm: VM, mut th: Th) -> SetEnumValue needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let vv: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.numKSubsetElems_(vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let vv: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.numKSubsetElems_(vm), vm, mut th)? }).keep(sf, 0, vm)
     let elem: Value = Value.null
-    while (({ elem = SubsetValue_KElementEnumerator.nextElement(this, vm, mut th)?.keep(sf + 1, vm); elem }).r != 0) {
+    while (({ elem = SubsetValue_KElementEnumerator.nextElement(this, vm, mut th)?.keep(sf, 1, vm); elem }).r != 0) {
+        th.poll(vm)
         ValueVec.addElement(vv.nn(0x1d3a71f)?, elem, vm, mut th)?
     }
     return leave({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean(vv, true, vm, mut th)? }, sf, mut th)
@@ -1089,7 +1337,7 @@ pub fn SubsetValue_KElementEnumerator.asSet(this: SubsetValue_KElementEnumerator
 @derive(Copy, Eq) pub struct SubsetValue_Enumerator { pub r: u32 }
 pub const SubsetValue_Enumerator.null: SubsetValue_Enumerator = SubsetValue_Enumerator { r: 0 }
 @inline(always) pub fn SubsetValue_Enumerator.nn(this: SubsetValue_Enumerator, site: u64) -> SubsetValue_Enumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_Enumerator.keep(this: SubsetValue_Enumerator, at: u32, vm: VM) -> SubsetValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_Enumerator.keep(this: SubsetValue_Enumerator, sf: u32, k: u64, vm: VM) -> SubsetValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SubsetValue_Enumerator }
 @inline(always) pub fn SubsetValue_Enumerator.cast(o: u32, vm: VM) -> SubsetValue_Enumerator fails { Ex } { if o != 0 && !SubsetValue_Enumerator.is(o, vm) { fail badCast(o, C_SubsetValue_Enumerator, vm) }; SubsetValue_Enumerator { r: o } }
 @inline(always) pub fn SubsetValue_Enumerator.this_0_(this: SubsetValue_Enumerator, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1100,17 +1348,17 @@ pub const SubsetValue_Enumerator.null: SubsetValue_Enumerator = SubsetValue_Enum
 @inline(always) pub fn SubsetValue_Enumerator.descriptor_set(this: SubsetValue_Enumerator, v: BitSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn SubsetValue_Enumerator.init(this: SubsetValue_Enumerator, this_0: SubsetValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.this_0_set(this_0, vm)
-    let set: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let set: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, 0, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(set.nn(0xfff3853)?, vm, mut th)?
     this.elems_set(set.nn(0xff070c1)?.elems_(vm), vm)
     this.descriptor_set(BitSet.new_int(ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm), vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 pub fn SubsetValue_Enumerator.new(a0: SubsetValue, vm: VM, mut th: Th) -> SubsetValue_Enumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_Enumerator { r: alloc(C_SubsetValue_Enumerator, 4, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_Enumerator { r: alloc(C_SubsetValue_Enumerator, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1123,54 +1371,60 @@ pub fn SubsetValue_Enumerator.new(a0: SubsetValue, vm: VM, mut th: Th) -> Subset
 
 @overflow(wrap)
 pub fn SubsetValue_Enumerator.nextElement(this: SubsetValue_Enumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if this.descriptor_(vm).r == 0 {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
     let vals: ValueVec = ValueVec.null
     let sz: i32 = ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm)
+    let sf = th.enter(2, 3, vm)?
     if sz == 0 {
-        vals = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(0, vm, mut th)? }).keep(sf, vm)
+        vals = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(0, vm, mut th)? }).keep(sf, 0, vm)
         this.descriptor_set(BitSet.null, vm)
     } else {
-        vals = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(BitSet.cardinality_v(this.descriptor_(vm).keep(sf + 1, vm).nn(0x6f7db96)?, vm, mut th)?, vm, mut th)? }).keep(sf, vm)
+        vals = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(BitSet.cardinality_v(this.descriptor_(vm).keep(sf, 1, vm).nn(0x6f7db96)?, vm, mut th)?, vm, mut th)? }).keep(sf, 0, vm)
         {
             let i: i32 = 0
+            th.more(sf, 2, 3, vm)
             while i < sz {
-                if BitSet.get_v(this.descriptor_(vm).keep(sf + 1, vm).nn(0x5818b5b)?, i, vm, mut th)? {
-                    { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf + 2, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
+                th.poll(vm)
+                if BitSet.get_v(this.descriptor_(vm).keep(sf, 1, vm).nn(0x5818b5b)?, i, vm, mut th)? {
+                    { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf, 2, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
                 }
                 i = i + 1
             }
+            th.sp = sf + 2
         }
         {
             let i: i32 = 0
+            th.more(sf, 2, 3, vm)
             while i < sz {
-                if BitSet.get_v(this.descriptor_(vm).keep(sf + 1, vm).nn(0x5818b5b)?, i, vm, mut th)? {
-                    BitSet.clear_int_v(this.descriptor_(vm).keep(sf + 2, vm).nn(0xe67db30)?, i, vm, mut th)?
+                th.poll(vm)
+                if BitSet.get_v(this.descriptor_(vm).keep(sf, 1, vm).nn(0x5818b5b)?, i, vm, mut th)? {
+                    BitSet.clear_int_v(this.descriptor_(vm).keep(sf, 2, vm).nn(0xe67db30)?, i, vm, mut th)?
                     if i >= (sz - 1) {
                         this.descriptor_set(BitSet.null, vm)
                         break
                     }
                 } else {
-                    BitSet.set_int_v(this.descriptor_(vm).keep(sf + 2, vm).nn(0x84be4b0)?, i, vm, mut th)?
+                    BitSet.set_int_v(this.descriptor_(vm).keep(sf, 2, vm).nn(0x84be4b0)?, i, vm, mut th)?
                     break
                 }
                 i = i + 1
             }
+            th.sp = sf + 2
         }
     }
     if Value.coverage_(Value.on(vm, mut th)?) {
-        let _ = { let t3: CostModel = Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm); let t4: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t3.nn(0xceda49e)?, t4, vm, mut th)? }
+        let _ = { let t3: CostModel = Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm); let t4: i64 = ValueVec.size(vals.nn(0x3d23ea1)?, vm).to_i64(); CostModel.incSecondary_long_v(t3.nn(0xceda49e)?, t4, vm, mut th)? }
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, true, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 // class tlc2.value.impl.SubsetValue$SubsetEnumerator extends tlc2.value.impl.EnumerableValue$SubsetEnumerator
 @derive(Copy, Eq) pub struct SubsetValue_SubsetEnumerator { pub r: u32 }
 pub const SubsetValue_SubsetEnumerator.null: SubsetValue_SubsetEnumerator = SubsetValue_SubsetEnumerator { r: 0 }
 @inline(always) pub fn SubsetValue_SubsetEnumerator.nn(this: SubsetValue_SubsetEnumerator, site: u64) -> SubsetValue_SubsetEnumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_SubsetEnumerator.keep(this: SubsetValue_SubsetEnumerator, at: u32, vm: VM) -> SubsetValue_SubsetEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_SubsetEnumerator.keep(this: SubsetValue_SubsetEnumerator, sf: u32, k: u64, vm: VM) -> SubsetValue_SubsetEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_SubsetEnumerator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_SubsetValue_SubsetEnumerator || (k >= CLASS_COUNT && vm.isUser(k, C_SubsetValue_SubsetEnumerator)) }
 @inline(always) pub fn SubsetValue_SubsetEnumerator.cast(o: u32, vm: VM) -> SubsetValue_SubsetEnumerator fails { Ex } { if o != 0 && !SubsetValue_SubsetEnumerator.is(o, vm) { fail badCast(o, C_SubsetValue_SubsetEnumerator, vm) }; SubsetValue_SubsetEnumerator { r: o } }
 @inline(always) pub fn SubsetValue_SubsetEnumerator.this_0_(this: SubsetValue_SubsetEnumerator, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
@@ -1180,17 +1434,17 @@ pub const SubsetValue_SubsetEnumerator.null: SubsetValue_SubsetEnumerator = Subs
 
 @overflow(wrap)
 pub fn SubsetValue_SubsetEnumerator.init(this: SubsetValue_SubsetEnumerator, this_0: SubsetValue, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.this_0_set(this_0, vm)
-    EnumerableValue_SubsetEnumerator.init_EnumerableValue_int_int(EnumerableValue_SubsetEnumerator { r: this.r }, EnumerableValue { r: this_0.r }, k, 1 << IValue.size_v(IValue { r: this_0.nn(0x2608941)?.set_(vm).r }.keep(sf, vm).nn(0x0686e2c)?, vm, mut th)?, vm, mut th)?
-    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    EnumerableValue_SubsetEnumerator.init_EnumerableValue_int_int(EnumerableValue_SubsetEnumerator { r: this.r }, EnumerableValue { r: this_0.r }, k, 1 << IValue.size_v(IValue { r: this_0.nn(0x2608941)?.set_(vm).r }.keep(sf, 0, vm).nn(0x0686e2c)?, vm, mut th)?, vm, mut th)?
+    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, 0, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(convert.nn(0x2940d6d)?, vm, mut th)?
     this.elems_set(convert.nn(0xd32160b)?.elems_(vm), vm)
     th.sp = sf; return ()
 }
 pub fn SubsetValue_SubsetEnumerator.new(a0: SubsetValue, a1: i32, vm: VM, mut th: Th) -> SubsetValue_SubsetEnumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_SubsetEnumerator { r: alloc(C_SubsetValue_SubsetEnumerator, 13, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_SubsetEnumerator { r: alloc(C_SubsetValue_SubsetEnumerator, 13, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1198,26 +1452,27 @@ pub fn SubsetValue_SubsetEnumerator.new(a0: SubsetValue, a1: i32, vm: VM, mut th
 
 @overflow(wrap)
 pub fn SubsetValue_SubsetEnumerator.nextElement(this: SubsetValue_SubsetEnumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (!EnumerableValue_SubsetEnumerator.hasNext_v(EnumerableValue_SubsetEnumerator { r: this.r }, vm, mut th)?) {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
     let bits: i32 = EnumerableValue_SubsetEnumerator.nextIndex_v(EnumerableValue_SubsetEnumerator { r: this.r }, vm, mut th)?
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int({ let _ = Integer.on(vm, mut th)?; Integer.bitCount(bits) }, vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int({ let _ = Integer.on(vm, mut th)?; Integer.bitCount(bits) }, vm, mut th)? }).keep(sf, 0, vm)
     {
         let i: i32 = 0
         while (bits > 0) && (i < ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm)) {
+            th.poll(vm)
             // Treat bits as a bitset and add the element of this.elem at current
             // position i if the LSB of bits happens to be set.
             if (bits & 1) > 0 {
-                { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf + 1, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
+                { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf, 1, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
             }
             // ...right-shift zero-fill bits by one afterwards.
             bits = (bits.to_u32() >> 1i32.to_u32()).to_i32()
             i = i + 1
         }
     }
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 // LL: I realized that efficiently choosing a random set of k elements in "SUBSET S"
@@ -1230,7 +1485,7 @@ pub fn SubsetValue_SubsetEnumerator.nextElement(this: SubsetValue_SubsetEnumerat
 @derive(Copy, Eq) pub struct SubsetValue_CoinTossingSubsetEnumerator { pub r: u32 }
 pub const SubsetValue_CoinTossingSubsetEnumerator.null: SubsetValue_CoinTossingSubsetEnumerator = SubsetValue_CoinTossingSubsetEnumerator { r: 0 }
 @inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.nn(this: SubsetValue_CoinTossingSubsetEnumerator, site: u64) -> SubsetValue_CoinTossingSubsetEnumerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.keep(this: SubsetValue_CoinTossingSubsetEnumerator, at: u32, vm: VM) -> SubsetValue_CoinTossingSubsetEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.keep(this: SubsetValue_CoinTossingSubsetEnumerator, sf: u32, k: u64, vm: VM) -> SubsetValue_CoinTossingSubsetEnumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_SubsetValue_CoinTossingSubsetEnumerator || (k >= CLASS_COUNT && vm.isUser(k, C_SubsetValue_CoinTossingSubsetEnumerator)) }
 @inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.cast(o: u32, vm: VM) -> SubsetValue_CoinTossingSubsetEnumerator fails { Ex } { if o != 0 && !SubsetValue_CoinTossingSubsetEnumerator.is(o, vm) { fail badCast(o, C_SubsetValue_CoinTossingSubsetEnumerator, vm) }; SubsetValue_CoinTossingSubsetEnumerator { r: o } }
 @inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.this_0_(this: SubsetValue_CoinTossingSubsetEnumerator, vm: VM) -> SubsetValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SubsetValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -1249,27 +1504,27 @@ pub const SubsetValue_CoinTossingSubsetEnumerator.null: SubsetValue_CoinTossingS
     return ()
 }
 pub fn SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int(a0: SubsetValue, a1: i32, vm: VM, mut th: Th) -> SubsetValue_CoinTossingSubsetEnumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_CoinTossingSubsetEnumerator { r: alloc(C_SubsetValue_CoinTossingSubsetEnumerator, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_CoinTossingSubsetEnumerator { r: alloc(C_SubsetValue_CoinTossingSubsetEnumerator, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_SubsetValue_int(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn SubsetValue_CoinTossingSubsetEnumerator.init_SubsetValue_int_double(this: SubsetValue_CoinTossingSubsetEnumerator, this_0: SubsetValue, numOfPicks: i32, probability: f64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.this_0_set(this_0, vm)
     this.i_set(0, vm)
     this.numOfPicks_set(numOfPicks, vm)
     this.probability_set(probability, vm)
-    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let convert: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, 0, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     let _ = SetEnumValue.normalize(convert.nn(0x2940d6d)?, vm, mut th)?
     this.elems_set(convert.nn(0xd32160b)?.elems_(vm), vm)
     th.sp = sf; return ()
 }
 pub fn SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int_double(a0: SubsetValue, a1: i32, a2: f64, vm: VM, mut th: Th) -> SubsetValue_CoinTossingSubsetEnumerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_CoinTossingSubsetEnumerator { r: alloc(C_SubsetValue_CoinTossingSubsetEnumerator, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_CoinTossingSubsetEnumerator { r: alloc(C_SubsetValue_CoinTossingSubsetEnumerator, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_SubsetValue_int_double(a0, a1, a2, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1279,22 +1534,25 @@ pub fn SubsetValue_CoinTossingSubsetEnumerator.new_SubsetValue_int_double(a0: Su
 // nature of CoinTossingSubsetEnumerator.
 @overflow(wrap)
 pub fn SubsetValue_CoinTossingSubsetEnumerator.nextElement(this: SubsetValue_CoinTossingSubsetEnumerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if !SubsetValue_CoinTossingSubsetEnumerator.hasNext(this, vm) {
-        return leave(Value.null, sf, mut th)
+        return Value.null
     }
-    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(2, 3, vm)?
+    let vals: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm), vm, mut th)? }).keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < ValueVec.size(this.elems_(vm).nn(0xfd53ad7)?, vm) {
-            if Random.nextDouble_v(RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf + 1, vm).nn(0x89c0c5a)?, vm, mut th)? < this.probability_(vm) {
-                { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf + 2, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
+            th.poll(vm)
+            if Random.nextDouble_v(RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf, 1, vm).nn(0x89c0c5a)?, vm, mut th)? < this.probability_(vm) {
+                { let t1: ValueVec = vals; let t2: Value = ValueVec.elementAt(this.elems_(vm).nn(0x92f972f)?, i, vm)?.keep(sf, 2, vm); ValueVec.addElement(t1.nn(0xc0d8bc6)?, t2, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 2
     }
     this.i_set(this.i_(vm) + 1, vm)
-    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean_CostModel(vals, false, Value { r: this.this_0_(vm).r }.cm_(vm).keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 @inline(always) pub fn SubsetValue_CoinTossingSubsetEnumerator.hasNext(this: SubsetValue_CoinTossingSubsetEnumerator, vm: VM) -> bool {
@@ -1324,7 +1582,7 @@ pub fn SubsetValue_CoinTossingSubsetEnumerator.nextElement(this: SubsetValue_Coi
 @derive(Copy, Eq) pub struct SubsetValue_RandomSubsetGenerator { pub r: u32 }
 pub const SubsetValue_RandomSubsetGenerator.null: SubsetValue_RandomSubsetGenerator = SubsetValue_RandomSubsetGenerator { r: 0 }
 @inline(always) pub fn SubsetValue_RandomSubsetGenerator.nn(this: SubsetValue_RandomSubsetGenerator, site: u64) -> SubsetValue_RandomSubsetGenerator fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn SubsetValue_RandomSubsetGenerator.keep(this: SubsetValue_RandomSubsetGenerator, at: u32, vm: VM) -> SubsetValue_RandomSubsetGenerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SubsetValue_RandomSubsetGenerator.keep(this: SubsetValue_RandomSubsetGenerator, sf: u32, k: u64, vm: VM) -> SubsetValue_RandomSubsetGenerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SubsetValue_RandomSubsetGenerator.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_SubsetValue_RandomSubsetGenerator || (k >= CLASS_COUNT && vm.isUser(k, C_SubsetValue_RandomSubsetGenerator)) }
 @inline(always) pub fn SubsetValue_RandomSubsetGenerator.cast(o: u32, vm: VM) -> SubsetValue_RandomSubsetGenerator fails { Ex } { if o != 0 && !SubsetValue_RandomSubsetGenerator.is(o, vm) { fail badCast(o, C_SubsetValue_RandomSubsetGenerator, vm) }; SubsetValue_RandomSubsetGenerator { r: o } }
 @inline(always) @overflow(wrap) pub fn SubsetValue_RandomSubsetGenerator.k_(this: SubsetValue_RandomSubsetGenerator, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -1337,20 +1595,21 @@ pub const SubsetValue_RandomSubsetGenerator.null: SubsetValue_RandomSubsetGenera
 @inline(always) @overflow(wrap) pub fn SubsetValue_RandomSubsetGenerator.n_set(this: SubsetValue_RandomSubsetGenerator, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn SubsetValue_RandomSubsetGenerator.init(this: SubsetValue_RandomSubsetGenerator, this_0: SubsetValue, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     this.k_set(k, vm)
-    this.s_set(SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?, vm)
-    let _ = SetEnumValue.normalize(this.s_(vm).keep(sf, vm).nn(0x3d101eb)?, vm, mut th)?
+    let sf = th.enter(1, 4, vm)?
+    this.s_set(SetEnumValue.cast(Value.toSetEnum_v(this_0.nn(0x2608941)?.set_(vm).keep(sf, 0, vm).nn(0x1d79286)?, vm, mut th)?.r, vm)?, vm)
+    let _ = SetEnumValue.normalize(this.s_(vm).keep(sf, 0, vm).nn(0x3d101eb)?, vm, mut th)?
     this.n_set(ValueVec.size(this.s_(vm).nn(0xbe69f19)?.elems_(vm).nn(0x4da4d56)?, vm), vm)
     if (k < 0) || (k > this.n_(vm)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(k, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r, Object { r: Integer.valueOf_int(this.n_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+        th.more(sf, 1, 4, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(Str.format_Str_Objects(S_k_s_and_n_s, Arr.from([Object { r: Integer.valueOf_int(k, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).r, Object { r: Integer.valueOf_int(this.n_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
     }
     this.random_set(RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?, vm)
     th.sp = sf; return ()
 }
 pub fn SubsetValue_RandomSubsetGenerator.new(a0: SubsetValue, a1: i32, vm: VM, mut th: Th) -> SubsetValue_RandomSubsetGenerator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = SubsetValue_RandomSubsetGenerator { r: alloc(C_SubsetValue_RandomSubsetGenerator, 5, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = SubsetValue_RandomSubsetGenerator { r: alloc(C_SubsetValue_RandomSubsetGenerator, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1363,7 +1622,6 @@ pub fn SubsetValue_RandomSubsetGenerator.new(a0: SubsetValue, a1: i32, vm: VM, m
 
 @overflow(wrap)
 pub fn SubsetValue_RandomSubsetGenerator.nextElement(this: SubsetValue_RandomSubsetGenerator, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // This is Algorithm S introduced in volume 2 "Seminumerical Algorithms" in
     // Knuth's TAOCP. It iterates over the elements in S once while gradually
     // increasing the probability p of including an element at the current index
@@ -1373,19 +1631,23 @@ pub fn SubsetValue_RandomSubsetGenerator.nextElement(this: SubsetValue_RandomSub
     // https://dl.acm.org/doi/10.1145/358105.893
     // https://dl.acm.org/doi/10.1145/23002.23003
     // https://dl.acm.org/doi/10.1145/3147.3165
-    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(this.k_(vm), vm, mut th)? }).keep(sf, 0, vm)
     {
         let t: i32 = 0
+        th.more(sf, 1, 2, vm)
         while t < this.n_(vm) {
+            th.poll(vm)
             let p: f64 = (this.k_(vm) - ValueVec.size(vec.nn(0x4a6ce35)?, vm)).to_f64() / ((this.n_(vm) - t).to_f64() * 1.0f64)
             if Random.nextDouble_v(this.random_(vm).nn(0xee7f6c2)?, vm, mut th)? <= p {
-                { let t1: ValueVec = vec; let t2: Value = ValueVec.elementAt(this.s_(vm).nn(0xbe69f19)?.elems_(vm).nn(0x10ef3ea)?, t, vm)?.keep(sf + 1, vm); ValueVec.addElement(t1.nn(0x1d2023f)?, t2, vm, mut th)? }
+                { let t1: ValueVec = vec; let t2: Value = ValueVec.elementAt(this.s_(vm).nn(0xbe69f19)?.elems_(vm).nn(0x10ef3ea)?, t, vm)?.keep(sf, 1, vm); ValueVec.addElement(t1.nn(0x1d2023f)?, t2, vm, mut th)? }
             }
             if ValueVec.size(vec.nn(0x4a6ce35)?, vm) == this.k_(vm) {
                 break
             }
             t = t + 1
         }
+        th.sp = sf + 1
     }
     // This variant reduces the number of calls to the random number generator by
     // allocating a bit set to remember the previously drawn elements.
@@ -1400,7 +1662,15 @@ pub fn SubsetValue_RandomSubsetGenerator.nextElement(this: SubsetValue_RandomSub
     // This assertion holds because even with an imaginary Random#nextDouble that
     // returns 1 the probability p of the last k values will be 1.
     if !vm.noAssert && !(ValueVec.size(vec.nn(0x4a6ce35)?, vm) == this.k_(vm)) && vm.asserts(C_SubsetValue_RandomSubsetGenerator) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        SubsetValue_RandomSubsetGenerator.nextElement_x1(vm, mut th)?
+        return leave(Value.null, sf, mut th)
     }
     return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean(vec, false, vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of nextElement that ends with an exception.
+@cold fn SubsetValue_RandomSubsetGenerator.nextElement_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }

@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct LongArray { pub r: u32 }
 pub const LongArray.null: LongArray = LongArray { r: 0 }
 @inline(always) pub fn LongArray.nn(this: LongArray, site: u64) -> LongArray fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn LongArray.keep(this: LongArray, at: u32, vm: VM) -> LongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LongArray.keep(this: LongArray, sf: u32, k: u64, vm: VM) -> LongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn LongArray.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongArray }
 @inline(always) pub fn LongArray.cast(o: u32, vm: VM) -> LongArray fails { Ex } { if o != 0 && !LongArray.is(o, vm) { fail badCast(o, C_LongArray, vm) }; LongArray { r: o } }
 @inline(always) pub fn LongArray.unsafe_(this: LongArray, vm: VM) -> Unsafe { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Unsafe { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -45,7 +45,6 @@ pub const LongArray.logAddressSize: i32 = 3
 // CHOOSE logAddressSize \in 1..(Long.SIZE / 8): 2^logAddressSize = (Long.SIZE / 8)
 @overflow(wrap)
 pub fn LongArray.init_long(this: LongArray, positions: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.length_set(positions, vm)
     this.unsafe_set(LongArray.getUnsafe(vm, mut th)?, vm)
     // LongArray is only implemented for 64bit architectures. A 32bit
@@ -57,12 +56,12 @@ pub fn LongArray.init_long(this: LongArray, positions: i64, vm: VM, mut th: Th) 
     // expect 8 (Long.SIZE / 8) which is the size of a TLC fingerprint
     // (see FP64).
     Assert_util.check_boolean_int(Unsafe.addressSize(this.unsafe_(vm).nn(0xebcf0b1)?) == 8, EC.GENERAL, vm, mut th)?
-    this.baseAddress_set(Unsafe.allocateMemory(this.unsafe_(vm).keep(sf, vm).nn(0xe0f5e40)?, positions << LongArray.logAddressSize.to_i64(), vm, mut th)?, vm)
-    th.sp = sf; return ()
+    this.baseAddress_set(Unsafe.allocateMemory(this.unsafe_(vm).nn(0xe0f5e40)?, positions << LongArray.logAddressSize.to_i64(), vm, mut th)?, vm)
+    return ()
 }
 pub fn LongArray.new_long(a0: i64, vm: VM, mut th: Th) -> LongArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = LongArray { r: alloc(C_LongArray, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LongArray { r: alloc(C_LongArray, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_long(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -70,19 +69,20 @@ pub fn LongArray.new_long(a0: i64, vm: VM, mut th: Th) -> LongArray needs { Os }
 
 @overflow(wrap)
 pub fn LongArray.init_Collection(this: LongArray, from_: Collection, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     LongArray.init_long(this, Collection.size_v(from_.nn(0xd903fac)?, vm, mut th)?.to_i64(), vm, mut th)?
-    let itr: Iterator = Iterable.iterator_v(Iterable { r: from_.r }.nn(0xaa649c6)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let itr: Iterator = Iterable.iterator_v(Iterable { r: from_.r }.nn(0xaa649c6)?, vm, mut th)?.keep(sf, 0, vm)
     let i: i64 = 0i64
     while Iterator.hasNext_v(itr.nn(0x2fdbcb4)?, vm, mut th)? {
+        th.poll(vm)
         let next: Long = Long.cast(Iterator.next_v(itr.nn(0x8a7f36d)?, vm, mut th)?.r, vm)?
         LongArray.set(this, { let t1: i64 = i; i = t1 + 1i64; t1 }, Long.longValue(next.nn(0xfa23d22)?, vm), vm, mut th)?
     }
     th.sp = sf; return ()
 }
 pub fn LongArray.new_Collection(a0: Collection, vm: VM, mut th: Th) -> LongArray needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = LongArray { r: alloc(C_LongArray, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LongArray { r: alloc(C_LongArray, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Collection(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -92,8 +92,8 @@ pub fn LongArray.new_Collection(a0: Collection, vm: VM, mut th: Th) -> LongArray
 ///         if the architecture is not 64 bit and the sun.misc.Unsafe class
 ///         cannot be loaded (on some JVM implementations, this isn't possible).
 pub fn LongArray.isSupported(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if TLCRuntime_ARCH.BIT_64_(TLCRuntime_ARCH.on(vm, mut th)?).r != TLCRuntime.getArchitecture_v(TLCRuntime.getInstance(vm, mut th)?.keep(sf, vm).nn(0x6f3c518)?, vm, mut th)?.r {
+    let sf = th.enter(1, 1, vm)?
+    if TLCRuntime_ARCH.BIT_64_(TLCRuntime_ARCH.on(vm, mut th)?).r != TLCRuntime.getArchitecture_v(TLCRuntime.getInstance(vm, mut th)?.keep(sf, 0, vm).nn(0x6f3c518)?, vm, mut th)?.r {
         return leave(false, sf, mut th)
     }
     try {
@@ -104,9 +104,9 @@ pub fn LongArray.isSupported(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex
     } catch { ee1 => {
         th.sp = sf + 1
         vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx2.r, vm) {
-            let e: RuntimeException = RuntimeException { r: xx2.r }
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx1.r, vm) {
+            let e: RuntimeException = RuntimeException { r: xx1.r }
             return leave(false, sf, mut th)
         } else { fail ee1 }
     } }
@@ -115,23 +115,32 @@ pub fn LongArray.isSupported(vm: VM, mut th: Th) -> bool needs { Os } fails { Ex
 
 /// @return An Unsafe object or a {@link RuntimeException} wrapping any {@link Exception}.
 pub fn LongArray.getUnsafe(vm: VM, mut th: Th) -> Unsafe needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // More Details can be found at: http://www.mydailyjava.blogspot.no/2013/12/sunmiscunsafe.html
+    let base1: u32 = th.sp
     try {
         // Use reflection API to unhide Unsafe
-        let f: Field = Class.getDeclaredField(classOf(C_Unsafe), S_theUnsafe, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let f: Field = Class.getDeclaredField(classOf(C_Unsafe), S_theUnsafe, vm, mut th)?.keep(sf, 0, vm)
         AccessibleObject.setAccessible_boolean_v(AccessibleObject { r: f.r }.nn(0x8d5b814)?, true, vm, mut th)?
         return leave(Unsafe.cast(Field.get(f.nn(0xfc267b4)?, Object.null, vm, mut th)?.r, vm)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if Exception.is(xx2.r, vm) {
-            let e: Exception = Exception { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str_Throwable(S_Trying_to_use_Sun_VM_specific_sun_misc, Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        LongArray.getUnsafe_x1(ee1, vm, mut th)?
+        return Unsafe.null
     } }
     return Unsafe.null
+}
+
+// A part of getUnsafe that ends with an exception.
+@cold fn LongArray.getUnsafe_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if Exception.is(xx1.r, vm) {
+        let e: Exception = Exception { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; RuntimeException.new_Str_Throwable(S_Trying_to_use_Sun_VM_specific_sun_misc, Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// Initializes the memory by overriding each byte with zero starting at
@@ -155,17 +164,19 @@ pub fn LongArray.getUnsafe(vm: VM, mut th: Th) -> Unsafe needs { Os } fails { Ex
 /// @throws IOException
 @overflow(wrap)
 pub fn LongArray.zeroMemory_int(this: LongArray, numThreads: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let segmentSize: i64 = Math.floor(ldiv(this.length_(vm), numThreads.to_i64())?.to_f64()).to_i64()
-    let es: ExecutorService = Executors.newFixedThreadPool_int(numThreads, Executors.on(vm, mut th)?, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 3, vm)?
+    let es: ExecutorService = Executors.newFixedThreadPool_int(numThreads, Executors.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     try {
         try {
-            let tasks: Collection = Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(numThreads, vm, mut th)? }).r }.keep(sf + 1, vm)
+            th.more(sf, 1, 3, vm)
+            let tasks: Collection = Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(numThreads, vm, mut th)? }).r }.keep(sf, 1, vm)
             {
                 let i: i32 = 0
                 while i < numThreads {
+                    th.poll(vm)
                     let offset: i32 = i
-                    let _ = { let t1: Collection = tasks; let t2: Object = Object { r: LongArray_1.new(this, segmentSize, offset, numThreads, vm, mut th)?.r }.keep(sf + 2, vm); Collection.add_v(t1.nn(0x50d9ef0)?, t2, vm, mut th)? }
+                    let _ = { let t1: Collection = tasks; let t2: Object = Object { r: LongArray_1.new(this, segmentSize, offset, numThreads, vm, mut th)?.r }.keep(sf, 2, vm); Collection.add_v(t1.nn(0x50d9ef0)?, t2, vm, mut th)? }
                     // Null memory (done in parallel on segments).
                     // This is essential as allocateMemory returns
                     // uninitialized memory and
@@ -178,25 +189,29 @@ pub fn LongArray.zeroMemory_int(this: LongArray, numThreads: i32, vm: VM, mut th
                 }
             }
             let invokeAll: List_java = ExecutorService.invokeAll_v(es.nn(0x49dd2a1)?, tasks, vm, mut th)?
-            Assert_util.check_boolean_int(!Collection.isEmpty_v(Collection { r: invokeAll.r }.keep(sf + 2, vm).nn(0xcbb2bee)?, vm, mut th)?, EC.GENERAL, vm, mut th)?
+            Assert_util.check_boolean_int(!Collection.isEmpty_v(Collection { r: invokeAll.r }.keep(sf, 2, vm).nn(0xcbb2bee)?, vm, mut th)?, EC.GENERAL, vm, mut th)?
+            th.sp = sf + 1
         } catch { ee2 => {
-            th.sp = sf + 3
-            vm.drop(sf + 1, sf + 3)
-            let xx3: Throwable = caught(ee2, sf + 1, vm, mut th)
-            if InterruptedException.is(xx3.r, vm) {
-                let e: InterruptedException = InterruptedException { r: xx3.r }
+            th.sp = sf + 1
+            th.more(sf, 1, 2, vm)
+            let xx2: Throwable = caught(ee2, sf + 1, vm, mut th)
+            if InterruptedException.is(xx2.r, vm) {
+                let e: InterruptedException = InterruptedException { r: xx2.r }
                 // not expected to happen
-                Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 2, vm).nn(0x2ecbfd9)?, vm, mut th)?
+                th.more(sf, 2, 3, vm)
+                Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf, 2, vm).nn(0x2ecbfd9)?, vm, mut th)?
+                th.sp = sf + 2
             } else { fail ee2 }
+            th.sp = sf + 1
         } }
-    } catch { ee4 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        vm.st(sf + 1, ee4.ref())
+    } catch { ee3 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee3.ref())
         {
             ExecutorService.shutdown_v(es.nn(0x5365946)?, vm, mut th)?
         }
-        fail ee4
+        fail ee3
     } }
     {
         ExecutorService.shutdown_v(es.nn(0x5365946)?, vm, mut th)?
@@ -213,11 +228,19 @@ pub fn LongArray.zeroMemory_int(this: LongArray, numThreads: i32, vm: VM, mut th
     return this.baseAddress_(vm) + (logicalAddress << LongArray.logAddressSize.to_i64())
 }
 
-@inline(always) pub fn LongArray.rangeCheck(this: LongArray, position: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn LongArray.rangeCheck(this: LongArray, position: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if !vm.noAssert && !((position >= 0i64) && (position < this.length_(vm))) && vm.asserts(C_LongArray) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+        LongArray.rangeCheck_x1(vm, mut th)?
+        return ()
     }
     return ()
+}
+
+// A part of rangeCheck that ends with an exception.
+@cold fn LongArray.rangeCheck_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
 }
 
 /// CAS (compare and swap) variant of {@link LongArray#set(long, long)}.
@@ -228,9 +251,8 @@ pub fn LongArray.zeroMemory_int(this: LongArray, numThreads: i32, vm: VM, mut th
 /// @return true iff successful
 /// @throws IndexOutOfBoundsException
 pub fn LongArray.trySet(this: LongArray, position: i64, expected: i64, value: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     LongArray.rangeCheck(this, position, vm, mut th)?
-    return leave({ let t1: Unsafe = this.unsafe_(vm); let t2: i64 = LongArray.log2phy(this, position, vm); let t3: i64 = expected; let t4: i64 = value; Unsafe.compareAndSwapLong(t1.nn(0x00b9ee7)?, Object.null, t2, t3, t4, vm) }, sf, mut th)
+    return { let t1: Unsafe = this.unsafe_(vm); let t2: i64 = LongArray.log2phy(this, position, vm); let t3: i64 = expected; let t4: i64 = value; Unsafe.compareAndSwapLong(t1.nn(0x00b9ee7)?, Object.null, t2, t3, t4, vm) }
 }
 
 /// Inserts the specified element at the specified position in this
@@ -290,16 +312,17 @@ pub fn LongArray.swapCopy(this: LongArray, position1: i64, position2: i64, vm: V
 
 @overflow(wrap)
 pub fn LongArray.toString_long_long(this: LongArray, start: i64, end: i64, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let iMax: i64 = end
     if iMax == (-1i64) {
-        return leave(S__f377, sf, mut th)
+        return S__f377
     }
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     let _ = StringBuilder.append_char(b.nn(0x030dbde)?, '[', vm, mut th)?
     {
         let i: i64 = start
         loop {
+            th.poll(vm)
             let lng: i64 = LongArray.get(this, i, vm, mut th)?
             if lng == 0i64 {
                 let _ = StringBuilder.append_Str(b.nn(0xbd466e4)?, S_e, vm, mut th)?
@@ -307,7 +330,7 @@ pub fn LongArray.toString_long_long(this: LongArray, start: i64, end: i64, vm: V
                 let _ = StringBuilder.append_long(b.nn(0xef0bb8a)?, lng, vm, mut th)?
             }
             if i == iMax {
-                return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.keep(sf + 1, vm).nn(0x6869c21)?, vm, mut th)?, sf, mut th)
+                return leave(StringBuilder.toString(StringBuilder.append_char(b.nn(0x030dbde)?, ']', vm, mut th)?.nn(0x6869c21)?, vm, mut th)?, sf, mut th)
             }
             let _ = StringBuilder.append_Str(b.nn(0xbd466e4)?, S__c683, vm, mut th)?
             i = i + 1i64
@@ -318,11 +341,11 @@ pub fn LongArray.toString_long_long(this: LongArray, start: i64, end: i64, vm: V
 
 @overflow(wrap)
 pub fn LongArray.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let elements: i64 = 1i64 << Integer.intValue(Integer.valueOf_Str(Str { r: args.at(0, 0x0e7bf55, vm)? }.keep(sf, vm), Integer.on(vm, mut th)?, mut th)?.nn(0x5346627)?, vm).to_i64()
-    let _ = { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf + 2, vm); let t2: Arr = Arr.from([Object { r: Long.valueOf_long(elements, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm); PrintStream.format_Str_Objects_v(t1.nn(0x901786b)?, S_Allocating_LongArray_with_d_elements, t2, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let elements: i64 = 1i64 << Integer.intValue(Integer.valueOf_Str(Str { r: args.at(0, 0x0e7bf55, vm)? }.keep(sf, 0, vm), Integer.on(vm, mut th)?, mut th)?.nn(0x5346627)?, vm).to_i64()
+    let _ = { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf, 2, vm); let t2: Arr = Arr.from([Object { r: Long.valueOf_long(elements, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm); PrintStream.format_Str_Objects_v(t1.nn(0x901786b)?, S_Allocating_LongArray_with_d_elements, t2, vm, mut th)? }
     let longArray: LongArray = LongArray.new_long(elements, vm, mut th)?
-    LongArray.zeroMemory(longArray.keep(sf, vm).nn(0xa1e1d5e)?, vm, mut th)?
+    LongArray.zeroMemory(longArray.keep(sf, 0, vm).nn(0xa1e1d5e)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -330,7 +353,7 @@ pub fn LongArray.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 @derive(Copy, Eq) pub struct LongArray_1 { pub r: u32 }
 pub const LongArray_1.null: LongArray_1 = LongArray_1 { r: 0 }
 @inline(always) pub fn LongArray_1.nn(this: LongArray_1, site: u64) -> LongArray_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn LongArray_1.keep(this: LongArray_1, at: u32, vm: VM) -> LongArray_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LongArray_1.keep(this: LongArray_1, sf: u32, k: u64, vm: VM) -> LongArray_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn LongArray_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongArray_1 }
 @inline(always) pub fn LongArray_1.cast(o: u32, vm: VM) -> LongArray_1 fails { Ex } { if o != 0 && !LongArray_1.is(o, vm) { fail badCast(o, C_LongArray_1, vm) }; LongArray_1 { r: o } }
 @inline(always) pub fn LongArray_1.this_0_(this: LongArray_1, vm: VM) -> LongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArray { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -358,7 +381,6 @@ pub fn LongArray_1.new(a0: LongArray, a1: i64, a2: i32, a3: i32, vm: VM, mut th:
 
 @overflow(wrap)
 pub fn LongArray_1.call(this: LongArray_1, vm: VM, mut th: Th) -> Boolean needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Null memory (done in parallel on segments).
     // This is essential as allocateMemory returns
     // uninitialized memory and
@@ -372,11 +394,12 @@ pub fn LongArray_1.call(this: LongArray_1, vm: VM, mut th: Th) -> Boolean needs 
     {
         let pos: i64 = lowerBound
         while pos < upperBound {
+            th.poll(vm)
             LongArray.set(this.this_0_(vm), pos, 0i64, vm, mut th)?
             pos = pos + 1i64
         }
     }
-    return leave(Boolean.valueOf_boolean(true, Boolean.on(vm, mut th)?), sf, mut th)
+    return Boolean.valueOf_boolean(true, Boolean.on(vm, mut th)?)
 }
 
 @inline(always) pub fn LongArray_1.call_(this: LongArray_1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {

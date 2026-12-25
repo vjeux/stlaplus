@@ -12,7 +12,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TLAClass { pub r: u32 }
 pub const TLAClass.null: TLAClass = TLAClass { r: 0 }
 @inline(always) pub fn TLAClass.nn(this: TLAClass, site: u64) -> TLAClass fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TLAClass.keep(this: TLAClass, at: u32, vm: VM) -> TLAClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLAClass.keep(this: TLAClass, sf: u32, k: u64, vm: VM) -> TLAClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLAClass.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLAClass || (k >= CLASS_COUNT && vm.isUser(k, C_TLAClass)) }
 @inline(always) pub fn TLAClass.cast(o: u32, vm: VM) -> TLAClass fails { Ex } { if o != 0 && !TLAClass.is(o, vm) { fail badCast(o, C_TLAClass, vm) }; TLAClass { r: o } }
 @inline(always) pub fn TLAClass.pkg_(this: TLAClass, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -23,18 +23,19 @@ pub const TLAClass.null: TLAClass = TLAClass { r: 0 }
 // Load a class from a file.
 @overflow(wrap)
 pub fn TLAClass.init(this: TLAClass, pkg: Str, resolver: FilenameToStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     this.resolver_set(resolver, vm)
     if ((Str.length(pkg.nn(0x2d06061)?, vm)? != 0) && (({ let t1: Str = pkg; let t2: i32 = Str.length(pkg.nn(0x2d06061)?, vm)? - 1; Str.charAt(t1.nn(0xffc12e6)?, t2, vm, mut th)? }) != '.')) {
-        this.pkg_set(cat2(pkg, Str.valueOf_char('.', Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        this.pkg_set(cat2(pkg, Str.valueOf_char('.', Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm)
+        th.sp = sf
     } else {
         this.pkg_set(pkg, vm)
     }
-    th.sp = sf; return ()
+    return ()
 }
 pub fn TLAClass.new(a0: Str, a1: FilenameToStream, vm: VM, mut th: Th) -> TLAClass needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = TLAClass { r: alloc(C_TLAClass, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = TLAClass { r: alloc(C_TLAClass, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -57,99 +58,114 @@ pub fn TLAClass.new(a0: Str, a1: FilenameToStream, vm: VM, mut th: Th) -> TLACla
 /// <p>
 /// If no class could be loaded, <code>null</code> is returned.
 pub fn TLAClass.loadClass(this: TLAClass, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let cl: Class = Class.null.keep(sf, vm)
+        let cl: Class = Class.null
+        let sf = th.open(2, 5, vm)?
         try {
             try {
                 try {
                     if this.resolver_(vm).r != 0 {
-                        let module: File = ({ let t1: FilenameToStream = this.resolver_(vm); let t2: Str = cat2(name, S_class__e05c, vm, mut th)?.keep(sf + 1, vm); FilenameToStream.resolve_v(t1.nn(0x93b9ad9)?, t2, false, vm, mut th)? }).keep(sf + 1, vm)
-                        if (module.r != 0) && (File.getAbsoluteFile_v(module.nn(0xc8eb131)?, vm, mut th)?.r != 0) {
-                            let url: URL = URI.toURL(File.toURI_v(File.getParentFile_v(File.getAbsoluteFile_v(module.nn(0xc8eb131)?, vm, mut th)?.keep(sf + 2, vm).nn(0xccac071)?, vm, mut th)?.keep(sf + 3, vm).nn(0x6ffc351)?, vm, mut th)?.keep(sf + 4, vm).nn(0x004aec0)?, vm, mut th)?.keep(sf + 2, vm)
-                            cl = ClassLoader.loadClass_v(ClassLoader { r: ({ let _ = ClassLoader.on(vm, mut th)?; URLClassLoader.new_URLs(Arr.from([url.r], C_URL, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r }.keep(sf + 4, vm), name, vm, mut th)?.keep(sf, vm)
+                        let module: File = ({ let t1: FilenameToStream = this.resolver_(vm); let t2: Str = cat2(name, S_class__e05c, vm, mut th)?.keep(sf, 1, vm); FilenameToStream.resolve_v(t1.nn(0x93b9ad9)?, t2, false, vm, mut th)? }).keep(sf, 1, vm)
+                        if (module.r != 0) && (File.getAbsoluteFile_v(module, vm, mut th)?.r != 0) {
+                            th.more(sf, 2, 5, vm)
+                            let url: URL = URI.toURL(File.toURI_v(File.getParentFile_v(File.getAbsoluteFile_v(module, vm, mut th)?.keep(sf, 2, vm).nn(0xccac071)?, vm, mut th)?.keep(sf, 3, vm).nn(0x6ffc351)?, vm, mut th)?.keep(sf, 4, vm).nn(0x004aec0)?, vm, mut th)?.keep(sf, 2, vm)
+                            cl = ClassLoader.loadClass_v(ClassLoader { r: ({ let _ = ClassLoader.on(vm, mut th)?; URLClassLoader.new_URLs(Arr.from([url.r], C_URL, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r }.keep(sf, 4, vm), name, vm, mut th)?.keep(sf, 0, vm)
+                            th.sp = sf + 2
                         }
                     }
                 } catch { ee4 => {
-                    th.sp = sf + 5
-                    vm.drop(sf + 1, sf + 5)
-                    let xx5: Throwable = caught(ee4, sf + 1, vm, mut th)
-                    if Exception.is(xx5.r, vm) {
-                        let ignored1: Exception = Exception { r: xx5.r }
+                    th.sp = sf + 2
+                    vm.drop(sf + 1, sf + 2)
+                    let xx4: Throwable = caught(ee4, sf + 1, vm, mut th)
+                    if Exception.is(xx4.r, vm) {
+                        let ignored1: Exception = Exception { r: xx4.r }
                         // SKIP
                     } else { fail ee4 }
                 } }
-            } catch { ee6 => {
-                th.sp = sf + 5
-                vm.drop(sf + 1, sf + 5)
-                vm.st(sf + 1, ee6.ref())
+            } catch { ee5 => {
+                th.sp = sf + 2
+                vm.drop(sf + 1, sf + 2)
+                vm.st(sf + 1, ee5.ref())
                 {
                     if cl.r == 0 {
                         try {
-                            cl = Class.forName_Str(name, vm, mut th)?.keep(sf, vm)
-                        } catch { ee7 => {
-                            th.sp = sf + 5
-                            vm.drop(sf + 2, sf + 5)
-                            let xx8: Throwable = caught(ee7, sf + 2, vm, mut th)
-                            if Exception.is(xx8.r, vm) {
-                                let e: Exception = Exception { r: xx8.r }
+                            cl = Class.forName_Str(name, vm, mut th)?.keep(sf, 0, vm)
+                        } catch { ee6 => {
+                            th.sp = sf + 2
+                            th.more(sf, 2, 3, vm)
+                            let xx6: Throwable = caught(ee6, sf + 2, vm, mut th)
+                            if Exception.is(xx6.r, vm) {
+                                let e: Exception = Exception { r: xx6.r }
                                 // SKIP
-                            } else { fail ee7 }
+                            } else { fail ee6 }
+                            th.sp = sf + 2
                         } }
                     }
                 }
-                fail ee6
+                fail ee5
             } }
             {
                 if cl.r == 0 {
                     try {
-                        cl = Class.forName_Str(name, vm, mut th)?.keep(sf, vm)
-                    } catch { ee9 => {
-                        th.sp = sf + 5
-                        vm.drop(sf + 1, sf + 5)
-                        let xx10: Throwable = caught(ee9, sf + 1, vm, mut th)
-                        if Exception.is(xx10.r, vm) {
-                            let e: Exception = Exception { r: xx10.r }
-                        } else { fail ee9 }
+                        cl = Class.forName_Str(name, vm, mut th)?.keep(sf, 0, vm)
+                    } catch { ee7 => {
+                        th.sp = sf + 2
+                        vm.drop(sf + 1, sf + 2)
+                        let xx7: Throwable = caught(ee7, sf + 1, vm, mut th)
+                        if Exception.is(xx7.r, vm) {
+                            let e: Exception = Exception { r: xx7.r }
+                        } else { fail ee7 }
                     } }
                 }
             }
             if cl.r == 0 {
                 try {
-                    cl = Class.forName_Str(cat2(this.pkg_(vm), name, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
-                } catch { ee11 => {
-                    th.sp = sf + 5
-                    vm.drop(sf + 1, sf + 5)
-                    let xx12: Throwable = caught(ee11, sf + 1, vm, mut th)
-                    if Exception.is(xx12.r, vm) {
-                        let e: Exception = Exception { r: xx12.r }
+                    cl = Class.forName_Str(cat2(this.pkg_(vm), name, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm)
+                } catch { ee8 => {
+                    th.sp = sf + 2
+                    vm.drop(sf + 1, sf + 2)
+                    let xx8: Throwable = caught(ee8, sf + 1, vm, mut th)
+                    if Exception.is(xx8.r, vm) {
+                        let e: Exception = Exception { r: xx8.r }
                         // SKIP
-                    } else { fail ee11 }
+                    } else { fail ee8 }
                 } }
             }
-        } catch { ee13 => {
-            th.sp = sf + 5
-            vm.drop(sf + 1, sf + 5)
-            let xx14: Throwable = caught(ee13, sf + 1, vm, mut th)
-            if Throwable.is(xx14.r, vm) {
-                let e: Throwable = xx14.keep(sf + 2, vm)
-                Assert_util.fail__int_Strs(EC.TLC_ERROR_REPLACING_MODULES, Arr.from([name.r, (if Throwable.getMessage_v(e.nn(0xb6407ee)?, vm, mut th)?.r == 0 { Throwable.toString_v(e.nn(0xb2c2441)?, vm, mut th)? } else { Throwable.getMessage_v(e.nn(0xb6407ee)?, vm, mut th)? }).keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
-            } else { fail ee13 }
+        } catch { ee9 => {
+            th.sp = sf + 2
+            vm.drop(sf + 1, sf + 2)
+            TLAClass.loadClass_x1(name, ee9, vm, mut th)?
+            return leave(Class.null, sf, mut th)
         } }
-        let rr15: Class = cl
+        let rr10: Class = cl.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr15, sf, mut th)
-    } catch { ee16 => {
-        if ff2 { fail ee16 }
-        th.sp = sf + 5
-        vm.drop(sf + 1, sf + 5)
-        vm.st(sf + 1, ee16.ref())
+        return leave(rr10, sf, mut th)
+    } catch { ee11 => {
+        if ff2 { fail ee11 }
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        vm.st(sf + 1, ee11.ref())
         mm1.exit(vm, mut th)
-        fail ee16
+        fail ee11
     } }
     return Class.null
+}
+
+// A part of loadClass that ends with an exception.
+@cold fn TLAClass.loadClass_x1(name: Str, ee9: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, name.r)
+    vm.st(sf + 1, ee9.ref())
+    th.begun(sf, vm)?
+    let xx9: Throwable = caught(ee9, sf + 2, vm, mut th)
+    if Throwable.is(xx9.r, vm) {
+        let e: Throwable = xx9.keep(sf, 3, vm)
+        Assert_util.fail__int_Strs(EC.TLC_ERROR_REPLACING_MODULES, Arr.from([name.r, (if Throwable.getMessage_v(e.nn(0xb6407ee)?, vm, mut th)?.r == 0 { Throwable.toString_v(e.nn(0xb2c2441)?, vm, mut th)? } else { Throwable.getMessage_v(e.nn(0xb6407ee)?, vm, mut th)? }).keep(sf, 4, vm).r], C_Str, vm, mut th)?.keep(sf, 5, vm), vm, mut th)?
+        th.sp = sf; return ()
+    } else { fail ee9 }
 }

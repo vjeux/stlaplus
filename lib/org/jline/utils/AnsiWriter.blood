@@ -26,7 +26,7 @@ namespace stla
 @derive(Copy, Eq) pub struct AnsiWriter { pub r: u32 }
 pub const AnsiWriter.null: AnsiWriter = AnsiWriter { r: 0 }
 @inline(always) pub fn AnsiWriter.nn(this: AnsiWriter, site: u64) -> AnsiWriter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn AnsiWriter.keep(this: AnsiWriter, at: u32, vm: VM) -> AnsiWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AnsiWriter.keep(this: AnsiWriter, sf: u32, k: u64, vm: VM) -> AnsiWriter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AnsiWriter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AnsiWriter || (k >= CLASS_COUNT && vm.isUser(k, C_AnsiWriter)) }
 @inline(always) pub fn AnsiWriter.cast(o: u32, vm: VM) -> AnsiWriter fails { Ex } { if o != 0 && !AnsiWriter.is(o, vm) { fail badCast(o, C_AnsiWriter, vm) }; AnsiWriter { r: o } }
 @inline(always) pub fn AnsiWriter.RESET_CODE_(vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CharArr { r: m[893].load(std.sync.Ordering.Relaxed) } }
@@ -98,8 +98,8 @@ pub fn AnsiWriter.init(this: AnsiWriter, out: Writer, vm: VM, mut th: Th) needs 
     return ()
 }
 pub fn AnsiWriter.new(a0: Writer, vm: VM, mut th: Th) -> AnsiWriter needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AnsiWriter { r: alloc(C_AnsiWriter, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = AnsiWriter { r: alloc(C_AnsiWriter, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -107,9 +107,9 @@ pub fn AnsiWriter.new(a0: Writer, vm: VM, mut th: Th) -> AnsiWriter needs { Os }
 
 @overflow(wrap)
 pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         match this.state_(vm) {
             AnsiWriter.LOOKING_FOR_FIRST_ESC_CHAR => {
@@ -117,7 +117,9 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                     this.buffer_(vm).set({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, data.to_u16(), 0x381b173, vm)?
                     this.state_set(AnsiWriter.LOOKING_FOR_SECOND_ESC_CHAR, vm)
                 } else {
-                    Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, vm).nn(0xca846d2)?, data, vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, 0, vm).nn(0xca846d2)?, data, vm, mut th)?
+                    th.sp = sf
                 }
             }
             AnsiWriter.LOOKING_FOR_SECOND_ESC_CHAR => {
@@ -127,11 +129,15 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 } else if data == AnsiWriter.SECOND_OSC_CHAR {
                     this.state_set(AnsiWriter.LOOKING_FOR_OSC_COMMAND, vm)
                 } else if data == AnsiWriter.SECOND_CHARSET0_CHAR {
-                    let _ = { let t3: ArrayList = this.options_(vm); let t4: Object = Object { r: Integer.valueOf_int(48, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); ArrayList.add_Object_v(t3.nn(0xd38c4f7)?, t4, vm, mut th)? }
+                    let sf = th.open(1, 1, vm)?
+                    let _ = { let t3: ArrayList = this.options_(vm); let t4: Object = Object { r: Integer.valueOf_int(48, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); ArrayList.add_Object_v(t3.nn(0xd38c4f7)?, t4, vm, mut th)? }
                     this.state_set(AnsiWriter.LOOKING_FOR_CHARSET, vm)
+                    th.sp = sf
                 } else if data == AnsiWriter.SECOND_CHARSET1_CHAR {
-                    let _ = { let t5: ArrayList = this.options_(vm); let t6: Object = Object { r: Integer.valueOf_int(49, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); ArrayList.add_Object_v(t5.nn(0xd38c4f7)?, t6, vm, mut th)? }
+                    let sf = th.open(1, 1, vm)?
+                    let _ = { let t5: ArrayList = this.options_(vm); let t6: Object = Object { r: Integer.valueOf_int(49, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); ArrayList.add_Object_v(t5.nn(0xd38c4f7)?, t6, vm, mut th)? }
                     this.state_set(AnsiWriter.LOOKING_FOR_CHARSET, vm)
+                    th.sp = sf
                 } else {
                     AnsiWriter.reset(this, false, vm, mut th)?
                 }
@@ -147,18 +153,23 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 } else if 59 == data {
                     let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object.null, vm, mut th)?
                 } else if 63 == data {
-                    let _ = { let t8: ArrayList = this.options_(vm); let t9: Object = Object { r: Character.valueOf('?', Character.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); ArrayList.add_Object_v(t8.nn(0xd38c4f7)?, t9, vm, mut th)? }
+                    let sf = th.open(1, 1, vm)?
+                    let _ = { let t8: ArrayList = this.options_(vm); let t9: Object = Object { r: Character.valueOf('?', Character.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); ArrayList.add_Object_v(t8.nn(0xd38c4f7)?, t9, vm, mut th)? }
+                    th.sp = sf
                 } else if 61 == data {
-                    let _ = { let t10: ArrayList = this.options_(vm); let t11: Object = Object { r: Character.valueOf('=', Character.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); ArrayList.add_Object_v(t10.nn(0xd38c4f7)?, t11, vm, mut th)? }
+                    let sf = th.open(1, 1, vm)?
+                    let _ = { let t10: ArrayList = this.options_(vm); let t11: Object = Object { r: Character.valueOf('=', Character.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); ArrayList.add_Object_v(t10.nn(0xd38c4f7)?, t11, vm, mut th)? }
+                    th.sp = sf
                 } else {
                     let skip: bool = true
+                    let base2: u32 = th.sp
                     try {
                         {
                             skip = AnsiWriter.processEscapeCommand(this, this.options_(vm), data, vm, mut th)?
                         }
                     } catch { ee4 => {
-                        th.sp = sf + 1
-                        vm.drop(sf, sf + 1)
+                        th.sp = base2
+                        let sf = th.begin(1, vm)
                         vm.st(sf, ee4.ref())
                         {
                             AnsiWriter.reset(this, skip, vm, mut th)?
@@ -174,8 +185,9 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 this.buffer_(vm).set({ let t12: i32 = this.pos_(vm); this.pos_set(t12 + 1, vm); t12 }, data.to_u16(), 0x381b173, vm)?
                 if !((48 <= data) && (data <= 57)) {
                     let strValue: Str = { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.startOfValue_(vm), (this.pos_(vm) - 1) - this.startOfValue_(vm), vm, mut th)? }
-                    let value: Integer = Integer.valueOf_Str(strValue.keep(sf, vm), Integer.on(vm, mut th)?, mut th)?
-                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, vm), vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    let value: Integer = Integer.valueOf_Str(strValue.keep(sf, 0, vm), Integer.on(vm, mut th)?, mut th)?
+                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, 0, vm), vm, mut th)?
                     if data == 59 {
                         this.state_set(AnsiWriter.LOOKING_FOR_NEXT_ARG, vm)
                     } else {
@@ -197,18 +209,21 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                             AnsiWriter.reset(this, skip, vm, mut th)?
                         }
                     }
+                    th.sp = sf
                 }
             }
             AnsiWriter.LOOKING_FOR_STR_ARG_END => {
                 this.buffer_(vm).set({ let t13: i32 = this.pos_(vm); this.pos_set(t13 + 1, vm); t13 }, data.to_u16(), 0x381b173, vm)?
                 if 34 != data {
                     let value: Str = { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.startOfValue_(vm), (this.pos_(vm) - 1) - this.startOfValue_(vm), vm, mut th)? }
-                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, vm), vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, 0, vm), vm, mut th)?
                     if data == 59 {
                         this.state_set(AnsiWriter.LOOKING_FOR_NEXT_ARG, vm)
                     } else {
                         AnsiWriter.reset(this, AnsiWriter.processEscapeCommand(this, this.options_(vm), data, vm, mut th)?, vm, mut th)?
                     }
+                    th.sp = sf
                 }
             }
             AnsiWriter.LOOKING_FOR_OSC_COMMAND => {
@@ -224,10 +239,12 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 this.buffer_(vm).set({ let t15: i32 = this.pos_(vm); this.pos_set(t15 + 1, vm); t15 }, data.to_u16(), 0x381b173, vm)?
                 if 59 == data {
                     let strValue: Str = { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.startOfValue_(vm), (this.pos_(vm) - 1) - this.startOfValue_(vm), vm, mut th)? }
-                    let value: Integer = Integer.valueOf_Str(strValue.keep(sf, vm), Integer.on(vm, mut th)?, mut th)?
-                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, vm), vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    let value: Integer = Integer.valueOf_Str(strValue.keep(sf, 0, vm), Integer.on(vm, mut th)?, mut th)?
+                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, 0, vm), vm, mut th)?
                     this.startOfValue_set(this.pos_(vm), vm)
                     this.state_set(AnsiWriter.LOOKING_FOR_OSC_PARAM, vm)
+                    th.sp = sf
                 } else if (48 <= data) && (data <= 57) {
                     // already pushed digit to buffer, just keep looking
                 } else {
@@ -239,7 +256,8 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 this.buffer_(vm).set({ let t16: i32 = this.pos_(vm); this.pos_set(t16 + 1, vm); t16 }, data.to_u16(), 0x381b173, vm)?
                 if AnsiWriter.BEL == data {
                     let value: Str = { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.startOfValue_(vm), (this.pos_(vm) - 1) - this.startOfValue_(vm), vm, mut th)? }
-                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, vm), vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, 0, vm), vm, mut th)?
                     let skip: bool = true
                     try {
                         {
@@ -257,6 +275,7 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                     {
                         AnsiWriter.reset(this, skip, vm, mut th)?
                     }
+                    th.sp = sf
                 } else if AnsiWriter.FIRST_ESC_CHAR == data {
                     this.state_set(AnsiWriter.LOOKING_FOR_ST, vm)
                 } else {
@@ -267,7 +286,8 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                 this.buffer_(vm).set({ let t17: i32 = this.pos_(vm); this.pos_set(t17 + 1, vm); t17 }, data.to_u16(), 0x381b173, vm)?
                 if AnsiWriter.SECOND_ST_CHAR == data {
                     let value: Str = { let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(this.buffer_(vm), this.startOfValue_(vm), (this.pos_(vm) - 2) - this.startOfValue_(vm), vm, mut th)? }
-                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, vm), vm, mut th)?
+                    let sf = th.open(1, 1, vm)?
+                    let _ = ArrayList.add_Object_v(this.options_(vm).nn(0xd38c4f7)?, Object { r: value.r }.keep(sf, 0, vm), vm, mut th)?
                     let skip: bool = true
                     try {
                         {
@@ -285,13 +305,16 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
                     {
                         AnsiWriter.reset(this, skip, vm, mut th)?
                     }
+                    th.sp = sf
                 } else {
                     this.state_set(AnsiWriter.LOOKING_FOR_OSC_PARAM, vm)
                 }
             }
             AnsiWriter.LOOKING_FOR_CHARSET => {
-                let _ = { let t18: ArrayList = this.options_(vm); let t19: Object = Object { r: Character.valueOf(data.to_u16(), Character.on(vm, mut th)?, mut th)?.r }.keep(sf, vm); ArrayList.add_Object_v(t18.nn(0xd38c4f7)?, t19, vm, mut th)? }
+                let sf = th.open(1, 1, vm)?
+                let _ = { let t18: ArrayList = this.options_(vm); let t19: Object = Object { r: Character.valueOf(data.to_u16(), Character.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); ArrayList.add_Object_v(t18.nn(0xd38c4f7)?, t19, vm, mut th)? }
                 AnsiWriter.reset(this, AnsiWriter.processCharsetSelect_ArrayList(this, this.options_(vm), vm, mut th)?, vm, mut th)?
+                th.sp = sf
             }
             _ => {
             }
@@ -301,46 +324,55 @@ pub fn AnsiWriter.write_int(this: AnsiWriter, data: i32, vm: VM, mut th: Th) nee
             AnsiWriter.reset(this, false, vm, mut th)?
         }
     } catch { ee11 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee11.ref())
         mm1.exit(vm, mut th)
         fail ee11
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Resets all state to continue with regular parsing
 /// @param skipBuffer if current buffer should be skipped or written to out
 /// @throws IOException if an error occurs
 pub fn AnsiWriter.reset(this: AnsiWriter, skipBuffer: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if !skipBuffer {
-        Writer.write_chars_int_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, vm).nn(0x1be9d0c)?, this.buffer_(vm), 0, this.pos_(vm), vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        Writer.write_chars_int_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, 0, vm).nn(0x1be9d0c)?, this.buffer_(vm), 0, this.pos_(vm), vm, mut th)?
+        th.sp = sf
     }
     this.pos_set(0, vm)
     this.startOfValue_set(0, vm)
     ArrayList.clear_v(this.options_(vm).nn(0x22daa5f)?, vm, mut th)?
     this.state_set(AnsiWriter.LOOKING_FOR_FIRST_ESC_CHAR, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 /// Helper for processEscapeCommand() to iterate over integer options
 /// @param  optionsIterator  the underlying iterator
 /// @throws IOException      if no more non-null values left
 pub fn AnsiWriter.getNextOptionInt(this: AnsiWriter, optionsIterator: Iterator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     loop {
+        th.poll(vm)
         if !Iterator.hasNext_v(optionsIterator.nn(0x288ca27)?, vm, mut th)? {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+            AnsiWriter.getNextOptionInt_x1(vm, mut th)?
+            return 0
         }
         let arg: Object = Iterator.next_v(optionsIterator.nn(0x2003020)?, vm, mut th)?
         if arg.r != 0 {
-            return leave(Integer.intValue(Integer.cast(arg.r, vm)?.nn(0xfc16bd4)?, vm), sf, mut th)
+            return Integer.intValue(Integer.cast(arg.r, vm)?, vm)
         }
     }
     return 0
+}
+
+// A part of getNextOptionInt that ends with an exception.
+@cold fn AnsiWriter.getNextOptionInt_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 /// Process escape command
@@ -350,85 +382,91 @@ pub fn AnsiWriter.getNextOptionInt(this: AnsiWriter, optionsIterator: Iterator, 
 /// @return true if the escape command was processed.
 @overflow(wrap)
 pub fn AnsiWriter.processEscapeCommand(this: AnsiWriter, options: ArrayList, command: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         match command {
             65 => {
                 AnsiWriter.processCursorUp_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             66 => {
                 AnsiWriter.processCursorDown_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             67 => {
                 AnsiWriter.processCursorRight_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             68 => {
                 AnsiWriter.processCursorLeft_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             69 => {
                 AnsiWriter.processCursorDownLine_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             70 => {
                 AnsiWriter.processCursorUpLine_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             71 => {
                 AnsiWriter.processCursorToColumn_v(this, AnsiWriter.optionInt_ArrayList_int(this, options, 0, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             72 | 102 => {
                 AnsiWriter.processCursorTo_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, AnsiWriter.optionInt_ArrayList_int_int(this, options, 1, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             74 => {
                 AnsiWriter.processEraseScreen_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 0, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             75 => {
                 AnsiWriter.processEraseLine_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 0, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             76 => {
                 AnsiWriter.processInsertLine_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             77 => {
                 AnsiWriter.processDeleteLine_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             83 => {
                 AnsiWriter.processScrollUp_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             84 => {
                 AnsiWriter.processScrollDown_v(this, AnsiWriter.optionInt_ArrayList_int_int(this, options, 0, 1, vm, mut th)?, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             109 => {
                 // Validate all options are ints...
                 {
-                    let i_: Iterator = ArrayList.iterator_v(options.nn(0x42d5996)?, vm, mut th)?.keep(sf, vm)
+                    let sf = th.enter(2, 2, vm)?
+                    let i_: Iterator = ArrayList.iterator_v(options.nn(0x42d5996)?, vm, mut th)?.keep(sf, 0, vm)
                     while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+                        th.poll(vm)
                         let next: Object = Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?
                         {
-                            if (next.r != 0) && (Object.getClass(next.keep(sf + 1, vm).nn(0xdf70338)?, vm, mut th)?.r != classOf(C_Integer).r) {
-                                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                            if (next.r != 0) && (Object.getClass(next.keep(sf, 1, vm), vm, mut th)?.r != classOf(C_Integer).r) {
+                                AnsiWriter.processEscapeCommand_x1(vm, mut th)?
+                                return leave(false, sf, mut th)
                             }
                         }
                     }
+                    th.sp = sf
                 }
                 let count: i32 = 0
-                let optionsIterator: Iterator = ArrayList.iterator_v(options.nn(0x42d5996)?, vm, mut th)?.keep(sf, vm)
+                let sf = th.open(1, 1, vm)?
+                let optionsIterator: Iterator = ArrayList.iterator_v(options.nn(0x42d5996)?, vm, mut th)?.keep(sf, 0, vm)
                 while Iterator.hasNext_v(optionsIterator.nn(0x288ca27)?, vm, mut th)? {
+                    th.poll(vm)
                     let next: Object = Iterator.next_v(optionsIterator.nn(0x2003020)?, vm, mut th)?
                     if next.r != 0 {
                         count = count + 1
-                        let value: i32 = Integer.intValue(Integer.cast(next.r, vm)?.nn(0x5f969e0)?, vm)
+                        let value: i32 = Integer.intValue(Integer.cast(next.r, vm)?, vm)
                         if (30 <= value) && (value <= 37) {
                             AnsiWriter.processSetForegroundColor_int_v(this, value - 30, vm, mut th)?
                         } else if (40 <= value) && (value <= 47) {
@@ -452,7 +490,8 @@ pub fn AnsiWriter.processEscapeCommand(this: AnsiWriter, options: ArrayList, com
                                         AnsiWriter.processSetBackgroundColorExt_int_int_int_v(this, r, g, b, vm, mut th)?
                                     }
                                 } else {
-                                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                                    AnsiWriter.processEscapeCommand_x2(vm, mut th)?
+                                    return leave(false, sf, mut th)
                                 }
                             } else if arg2or5 == 5 {
                                 // 256 color style like `esc[38;5;<index>m`
@@ -464,10 +503,12 @@ pub fn AnsiWriter.processEscapeCommand(this: AnsiWriter, options: ArrayList, com
                                         AnsiWriter.processSetBackgroundColorExt_int_v(this, paletteIndex, vm, mut th)?
                                     }
                                 } else {
-                                    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                                    AnsiWriter.processEscapeCommand_x3(vm, mut th)?
+                                    return leave(false, sf, mut th)
                                 }
                             } else {
-                                fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+                                AnsiWriter.processEscapeCommand_x4(vm, mut th)?
+                                return leave(false, sf, mut th)
                             }
                         } else {
                             match value {
@@ -494,73 +535,107 @@ pub fn AnsiWriter.processEscapeCommand(this: AnsiWriter, options: ArrayList, com
             }
             115 => {
                 AnsiWriter.processSaveCursorPosition_v(this, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             117 => {
                 AnsiWriter.processRestoreCursorPosition_v(this, vm, mut th)?
-                return leave(true, sf, mut th)
+                return true
             }
             _ => {
                 if (97 <= command) && (122 <= command) {
                     AnsiWriter.processUnknownExtension_v(this, options, command, vm, mut th)?
-                    return leave(true, sf, mut th)
+                    return true
                 }
                 if (65 <= command) && (90 <= command) {
                     AnsiWriter.processUnknownExtension_v(this, options, command, vm, mut th)?
-                    return leave(true, sf, mut th)
+                    return true
                 }
-                return leave(false, sf, mut th)
+                return false
             }
         }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IllegalArgumentException.is(xx2.r, vm) {
-            let ignore: IllegalArgumentException = IllegalArgumentException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if IllegalArgumentException.is(xx1.r, vm) {
+            let ignore: IllegalArgumentException = IllegalArgumentException { r: xx1.r }
         } else { fail ee1 }
+        th.sp = sf
     } }
-    return leave(false, sf, mut th)
+    return false
+}
+
+// A part of processEscapeCommand that ends with an exception.
+@cold fn AnsiWriter.processEscapeCommand_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of processEscapeCommand that ends with an exception.
+@cold fn AnsiWriter.processEscapeCommand_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of processEscapeCommand that ends with an exception.
+@cold fn AnsiWriter.processEscapeCommand_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of processEscapeCommand that ends with an exception.
+@cold fn AnsiWriter.processEscapeCommand_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 /// Process operating system command.
 /// @param options the options list
 /// @return true if the operating system command was processed.
 pub fn AnsiWriter.processOperatingSystemCommand(this: AnsiWriter, options: ArrayList, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let command: i32 = AnsiWriter.optionInt_ArrayList_int(this, options, 0, vm, mut th)?
-    let label: Str = Str.cast(ArrayList.get_v(options.nn(0xfee9bc2)?, 1, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let label: Str = Str.cast(ArrayList.get_v(options.nn(0xfee9bc2)?, 1, vm, mut th)?.r, vm)?
     // for command > 2 label could be composed (i.e. contain ';'), but we'll leave
     // it to processUnknownOperatingSystemCommand implementations to handle that
+    let base1: u32 = th.sp
     try {
         match command {
             0 => {
-                AnsiWriter.processChangeIconNameAndWindowTitle_v(this, label, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                AnsiWriter.processChangeIconNameAndWindowTitle_v(this, label.keep(sf, 0, vm), vm, mut th)?
                 return leave(true, sf, mut th)
             }
             1 => {
-                AnsiWriter.processChangeIconName_v(this, label, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                AnsiWriter.processChangeIconName_v(this, label.keep(sf, 0, vm), vm, mut th)?
                 return leave(true, sf, mut th)
             }
             2 => {
-                AnsiWriter.processChangeWindowTitle_v(this, label, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                AnsiWriter.processChangeWindowTitle_v(this, label.keep(sf, 0, vm), vm, mut th)?
                 return leave(true, sf, mut th)
             }
             _ => {
                 // not exactly unknown, but not supported through dedicated process methods:
-                AnsiWriter.processUnknownOperatingSystemCommand_v(this, command, label, vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                AnsiWriter.processUnknownOperatingSystemCommand_v(this, command, label.keep(sf, 0, vm), vm, mut th)?
                 return leave(true, sf, mut th)
             }
         }
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IllegalArgumentException.is(xx2.r, vm) {
-            let ignore: IllegalArgumentException = IllegalArgumentException { r: xx2.r }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if IllegalArgumentException.is(xx1.r, vm) {
+            let ignore: IllegalArgumentException = IllegalArgumentException { r: xx1.r }
         } else { fail ee1 }
+        th.sp = sf
     } }
-    return leave(false, sf, mut th)
+    return false
 }
 
 /// Process <code>CSI u</code> ANSI code, corresponding to <code>RCP – Restore Cursor Position</code>
@@ -768,16 +843,18 @@ pub fn AnsiWriter.processOperatingSystemCommand(this: AnsiWriter, options: Array
 /// @throws IOException if an error occurs
 @overflow(wrap)
 pub fn AnsiWriter.processCursorDownLine(this: AnsiWriter, count: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Poor mans impl..
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < count {
-            Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, vm).nn(0xca846d2)?, 10, vm, mut th)?
+            th.poll(vm)
+            Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, 0, vm).nn(0xca846d2)?, 10, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// process <code>CSI n D</code> corresponding to <code>CUB – Cursor Back</code>
@@ -792,16 +869,18 @@ pub fn AnsiWriter.processCursorDownLine(this: AnsiWriter, count: i32, vm: VM, mu
 /// @throws IOException if an error occurs
 @overflow(wrap)
 pub fn AnsiWriter.processCursorRight(this: AnsiWriter, count: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // Poor mans impl..
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < count {
-            Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, vm).nn(0xca846d2)?, 32, vm, mut th)?
+            th.poll(vm)
+            Writer.write_int_v(FilterWriter { r: this.r }.out_(vm).keep(sf, 0, vm).nn(0xca846d2)?, 32, vm, mut th)?
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 /// process <code>CSI n B</code> corresponding to <code>CUD – Cursor Down</code>
@@ -853,11 +932,10 @@ pub fn AnsiWriter.processCursorRight(this: AnsiWriter, count: i32, vm: VM, mut t
 /// @param options
 /// @return true if the charcter set select command was processed.
 pub fn AnsiWriter.processCharsetSelect_ArrayList(this: AnsiWriter, options: ArrayList, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let set: i32 = AnsiWriter.optionInt_ArrayList_int(this, options, 0, vm, mut th)?
     let seq: u16 = Character.charValue(Character.cast(ArrayList.get_v(options.nn(0xfee9bc2)?, 1, vm, mut th)?.r, vm)?.nn(0x44fc298)?, vm)
     AnsiWriter.processCharsetSelect_int_char_v(this, set, seq, vm, mut th)?
-    return leave(true, sf, mut th)
+    return true
 }
 
 @inline(always) pub fn AnsiWriter.processCharsetSelect_int_char(this: AnsiWriter, set: i32, seq: u16) {
@@ -865,58 +943,81 @@ pub fn AnsiWriter.processCharsetSelect_ArrayList(this: AnsiWriter, options: Arra
 }
 
 pub fn AnsiWriter.optionInt_ArrayList_int(this: AnsiWriter, options: ArrayList, index: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if ArrayList.size_v(options.nn(0x43f351a)?, vm, mut th)? <= index {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        AnsiWriter.optionInt_ArrayList_int_x1(vm, mut th)?
+        return 0
     }
-    let value: Object = ArrayList.get_v(options.nn(0xfee9bc2)?, index, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let value: Object = ArrayList.get_v(options.nn(0xfee9bc2)?, index, vm, mut th)?.keep(sf, 0, vm)
     if value.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+        AnsiWriter.optionInt_ArrayList_int_x2(vm, mut th)?
+        return leave(0, sf, mut th)
     }
-    if (!Object.equals_v(Object { r: Object.getClass(value.nn(0xa4f2a20)?, vm, mut th)?.r }.keep(sf + 1, vm).nn(0x49f3723)?, Object { r: classOf(C_Integer).r }, vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+    if (!Object.equals_v(Object { r: Object.getClass(value, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x49f3723)?, Object { r: classOf(C_Integer).r }, vm, mut th)?) {
+        AnsiWriter.optionInt_ArrayList_int_x3(vm, mut th)?
+        return leave(0, sf, mut th)
     }
-    return leave(Integer.intValue(Integer.cast(value.r, vm)?.nn(0x299985f)?, vm), sf, mut th)
+    return leave(Integer.intValue(Integer.cast(value.r, vm)?, vm), sf, mut th)
+}
+
+// A part of optionInt_ArrayList_int that ends with an exception.
+@cold fn AnsiWriter.optionInt_ArrayList_int_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of optionInt_ArrayList_int that ends with an exception.
+@cold fn AnsiWriter.optionInt_ArrayList_int_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+}
+
+// A part of optionInt_ArrayList_int that ends with an exception.
+@cold fn AnsiWriter.optionInt_ArrayList_int_x3(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
 }
 
 pub fn AnsiWriter.optionInt_ArrayList_int_int(this: AnsiWriter, options: ArrayList, index: i32, defaultValue: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if ArrayList.size_v(options.nn(0x43f351a)?, vm, mut th)? > index {
         let value: Object = ArrayList.get_v(options.nn(0xfee9bc2)?, index, vm, mut th)?
         if value.r == 0 {
-            return leave(defaultValue, sf, mut th)
+            return defaultValue
         }
-        return leave(Integer.intValue(Integer.cast(value.r, vm)?.nn(0x299985f)?, vm), sf, mut th)
+        return Integer.intValue(Integer.cast(value.r, vm)?, vm)
     }
-    return leave(defaultValue, sf, mut th)
+    return defaultValue
 }
 
 @overflow(wrap)
 pub fn AnsiWriter.write_chars_int_int(this: AnsiWriter, cbuf: CharArr, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // TODO: Optimize this
     {
         let i: i32 = 0
         while i < len {
+            th.poll(vm)
             AnsiWriter.write_int_v(this, cbuf.at(off + i, 0x38060a8, vm)?.to_i32(), vm, mut th)?
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn AnsiWriter.write_Str_int_int(this: AnsiWriter, str: Str, off: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // TODO: Optimize this
     {
         let i: i32 = 0
         while i < len {
+            th.poll(vm)
             AnsiWriter.write_int_v(this, Str.charAt(str.nn(0xf59cbf3)?, off + i, vm, mut th)?.to_i32(), vm, mut th)?
             i = i + 1
         }
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn AnsiWriter.close(this: AnsiWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {

@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Properties { pub r: u32 }
 pub const Properties.null: Properties = Properties { r: 0 }
 @inline(always) pub fn Properties.nn(this: Properties, site: u64) -> Properties fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Properties.keep(this: Properties, at: u32, vm: VM) -> Properties { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Properties.keep(this: Properties, sf: u32, k: u64, vm: VM) -> Properties { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Properties.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Properties || (k >= CLASS_COUNT && vm.isUser(k, C_Properties)) }
 @inline(always) pub fn Properties.cast(o: u32, vm: VM) -> Properties fails { Ex } { if o != 0 && !Properties.is(o, vm) { fail badCast(o, C_Properties, vm) }; Properties { r: o } }
 @inline(always) pub fn Properties.defaults_(this: Properties, vm: VM) -> Properties { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Properties { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
@@ -20,8 +20,8 @@ pub const Properties.null: Properties = Properties { r: 0 }
     return ()
 }
 pub fn Properties.new(vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Properties { r: alloc(C_Properties, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Properties { r: alloc(C_Properties, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -34,27 +34,28 @@ pub fn Properties.new(vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex 
     return ()
 }
 pub fn Properties.new_Properties(a0: Properties, vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = Properties { r: alloc(C_Properties, 8, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = Properties { r: alloc(C_Properties, 8, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Properties(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn Properties.setProperty(this: Properties, key: Str, value: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: Object = Properties.put_v(this, Object { r: key.r }, Object { r: value.r }, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Object = Properties.put_v(this, Object { r: key.r }, Object { r: value.r }, vm, mut th)?.keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -63,9 +64,9 @@ pub fn Properties.setProperty(this: Properties, key: Str, value: Str, vm: VM, mu
 }
 
 pub fn Properties.getProperty_Str(this: Properties, key: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let v: Object = ConcurrentHashMap.get_v(this.map_(vm).keep(sf, vm).nn(0xd76af48)?, Object { r: key.r }, vm, mut th)?
-    return leave(if Str.is(v.r, vm) { Str.cast(v.r, vm)? } else { if this.defaults_(vm).r != 0 { Properties.getProperty_Str_v(this.defaults_(vm).keep(sf, vm).nn(0xa7a6723)?, key, vm, mut th)? } else { Str.null } }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    let v: Object = ConcurrentHashMap.get_v(this.map_(vm).keep(sf, 0, vm).nn(0xd76af48)?, Object { r: key.r }, vm, mut th)?
+    return leave(if Str.is(v.r, vm) { Str { r: v.r } } else { if this.defaults_(vm).r != 0 { Properties.getProperty_Str_v(this.defaults_(vm).keep(sf, 0, vm).nn(0xa7a6723)?, key, vm, mut th)? } else { Str.null } }, sf, mut th)
 }
 
 @inline(always) pub fn Properties.getProperty_Str_Str(this: Properties, key: Str, defaultValue: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -74,59 +75,60 @@ pub fn Properties.getProperty_Str(this: Properties, key: Str, vm: VM, mut th: Th
 }
 
 pub fn Properties.size(this: Properties, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.size_v(this.map_(vm).keep(sf, vm).nn(0xe5d9a38)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.size_v(this.map_(vm).keep(sf, 0, vm).nn(0xe5d9a38)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.isEmpty(this: Properties, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.isEmpty_v(this.map_(vm).keep(sf, vm).nn(0xc62658b)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.isEmpty_v(this.map_(vm).keep(sf, 0, vm).nn(0xc62658b)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.keys(this: Properties, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Collections.enumeration(Collection { r: ConcurrentHashMap.keySet_v(this.map_(vm).keep(sf, vm).nn(0xd65d872)?, vm, mut th)?.r }.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Collections.enumeration(Collection { r: ConcurrentHashMap.keySet_v(this.map_(vm).keep(sf, 0, vm).nn(0xd65d872)?, vm, mut th)?.r }.keep(sf, 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Properties.elements(this: Properties, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    return leave(Collections.enumeration(ConcurrentHashMap.values_v(this.map_(vm).keep(sf, vm).nn(0x253b26d)?, vm, mut th)?.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(Collections.enumeration(ConcurrentHashMap.values_v(this.map_(vm).keep(sf, 0, vm).nn(0x253b26d)?, vm, mut th)?.keep(sf, 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Properties.contains(this: Properties, value: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.containsValue_v(this.map_(vm).keep(sf, vm).nn(0xbf9ea7c)?, value, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.containsValue_v(this.map_(vm).keep(sf, 0, vm).nn(0xbf9ea7c)?, value, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.containsValue(this: Properties, value: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.containsValue_v(this.map_(vm).keep(sf, vm).nn(0xbf9ea7c)?, value, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.containsValue_v(this.map_(vm).keep(sf, 0, vm).nn(0xbf9ea7c)?, value, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.containsKey(this: Properties, key: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.containsKey_v(this.map_(vm).keep(sf, vm).nn(0x041c49d)?, key, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.containsKey_v(this.map_(vm).keep(sf, 0, vm).nn(0x041c49d)?, key, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.get(this: Properties, key: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.get_v(this.map_(vm).keep(sf, vm).nn(0xd76af48)?, key, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.get_v(this.map_(vm).keep(sf, 0, vm).nn(0xd76af48)?, key, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.put(this: Properties, key: Object, value: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: Object = ConcurrentHashMap.put_v(this.map_(vm).keep(sf, vm).nn(0x4b40ebf)?, key, value, vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(2, 2, vm)?
+        let rr3: Object = ConcurrentHashMap.put_v(this.map_(vm).keep(sf, 0, vm).nn(0x4b40ebf)?, key, value, vm, mut th)?.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -135,19 +137,20 @@ pub fn Properties.put(this: Properties, key: Object, value: Object, vm: VM, mut 
 }
 
 pub fn Properties.remove(this: Properties, key: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: Object = ConcurrentHashMap.remove_Object_v(this.map_(vm).keep(sf, vm).nn(0x69f40c8)?, key, vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(2, 2, vm)?
+        let rr3: Object = ConcurrentHashMap.remove_Object_v(this.map_(vm).keep(sf, 0, vm).nn(0x69f40c8)?, key, vm, mut th)?.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -156,53 +159,58 @@ pub fn Properties.remove(this: Properties, key: Object, vm: VM, mut th: Th) -> O
 }
 
 pub fn Properties.putAll(this: Properties, t: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        ConcurrentHashMap.putAll_v(this.map_(vm).keep(sf, vm).nn(0x94b3586)?, t, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        ConcurrentHashMap.putAll_v(this.map_(vm).keep(sf, 0, vm).nn(0x94b3586)?, t, vm, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Properties.clear(this: Properties, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        ConcurrentHashMap.clear_v(this.map_(vm).keep(sf, vm).nn(0x42beca6)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        ConcurrentHashMap.clear_v(this.map_(vm).keep(sf, 0, vm).nn(0x42beca6)?, vm, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Properties.toString(this: Properties, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: Str = AbstractMap.toString_v(AbstractMap { r: this.map_(vm).r }.keep(sf, vm).nn(0x0df3edb)?, vm, mut th)?.keep(sf + 1, vm)
+        let sf = th.open(2, 2, vm)?
+        let rr3: Str = AbstractMap.toString_v(AbstractMap { r: this.map_(vm).r }.keep(sf, 0, vm).nn(0x0df3edb)?, vm, mut th)?.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -211,19 +219,20 @@ pub fn Properties.toString(this: Properties, vm: VM, mut th: Th) -> Str needs { 
 }
 
 pub fn Properties.equals(this: Properties, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: bool = AbstractMap.equals_v(AbstractMap { r: this.map_(vm).r }.keep(sf, vm).nn(0xa36225d)?, o, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let rr3: bool = AbstractMap.equals_v(AbstractMap { r: this.map_(vm).r }.keep(sf, 0, vm).nn(0xa36225d)?, o, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -232,19 +241,20 @@ pub fn Properties.equals(this: Properties, o: Object, vm: VM, mut th: Th) -> boo
 }
 
 pub fn Properties.hashCode(this: Properties, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let rr3: i32 = AbstractMap.hashCode_v(AbstractMap { r: this.map_(vm).r }.keep(sf, vm).nn(0x6ac31e7)?, vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let rr3: i32 = AbstractMap.hashCode_v(AbstractMap { r: this.map_(vm).r }.keep(sf, 0, vm).nn(0x6ac31e7)?, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -253,42 +263,43 @@ pub fn Properties.hashCode(this: Properties, vm: VM, mut th: Th) -> i32 needs { 
 }
 
 pub fn Properties.keySet(this: Properties, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Set_java { r: ConcurrentHashMap.keySet_v(this.map_(vm).keep(sf, vm).nn(0xd65d872)?, vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Set_java { r: ConcurrentHashMap.keySet_v(this.map_(vm).keep(sf, 0, vm).nn(0xd65d872)?, vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn Properties.values(this: Properties, vm: VM, mut th: Th) -> Collection needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.values_v(this.map_(vm).keep(sf, vm).nn(0x253b26d)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.values_v(this.map_(vm).keep(sf, 0, vm).nn(0x253b26d)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.entrySet(this: Properties, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf, vm).nn(0xdf355fa)?, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf, 0, vm).nn(0xdf355fa)?, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.getOrDefault(this: Properties, key: Object, defaultValue: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(ConcurrentHashMap.getOrDefault_v(this.map_(vm).keep(sf, vm).nn(0xbbb46ea)?, key, defaultValue, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(ConcurrentHashMap.getOrDefault_v(this.map_(vm).keep(sf, 0, vm).nn(0xbbb46ea)?, key, defaultValue, vm, mut th)?, sf, mut th)
 }
 
 pub fn Properties.clone_(this: Properties, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
-        let p: Properties = Properties.cast(Hashtable.clone_(Hashtable { r: this.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+        let sf = th.open(3, 3, vm)?
+        let p: Properties = Properties.cast(Hashtable.clone_(Hashtable { r: this.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
         let t1: Properties = p; let t2: ConcurrentHashMap = ConcurrentHashMap.new(vm, mut th)?; t1.nn(0xbd96ef5)?.map_set(t2, vm)
-        ConcurrentHashMap.putAll_v(p.nn(0xbf924d0)?.map_(vm).keep(sf + 2, vm).nn(0xdd1b8c6)?, Map { r: this.map_(vm).r }.keep(sf + 1, vm), vm, mut th)?
-        let rr3: Object = Object { r: p.r }
+        ConcurrentHashMap.putAll_v(p.nn(0xbf924d0)?.map_(vm).keep(sf, 2, vm).nn(0xdd1b8c6)?, Map { r: this.map_(vm).r }.keep(sf, 1, vm), vm, mut th)?
+        let rr3: Object = Object { r: p.r }.keep(sf, 1, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -297,68 +308,78 @@ pub fn Properties.clone_(this: Properties, vm: VM, mut th: Th) -> Object needs {
 }
 
 pub fn Properties.stringPropertyNames(this: Properties, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let m: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let m: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
     Properties.names(this, m, vm, mut th)?
-    return leave(Collections.unmodifiableSet(Map.keySet_v(m.nn(0xfab2507)?, vm, mut th)?.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    return leave(Collections.unmodifiableSet(Map.keySet_v(m.nn(0xfab2507)?, vm, mut th)?.keep(sf, 1, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Properties.names(this: Properties, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     if this.defaults_(vm).r != 0 {
-        Properties.names(this.defaults_(vm).keep(sf, vm).nn(0xd3f3ac1)?, m, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        Properties.names(this.defaults_(vm).keep(sf, 0, vm).nn(0xd3f3ac1)?, m, vm, mut th)?
+        th.sp = sf
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf, vm).nn(0xdf355fa)?, vm, mut th)?.r }.keep(sf + 1, vm).nn(0x8e6bb52)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(4, 4, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf, 0, vm).nn(0xdf355fa)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x8e6bb52)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            th.poll(vm)
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
             if Str.is(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.r, vm) && Str.is(Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.r, vm) {
-                let _ = { let t1: Map = m; let t2: Object = Object { r: Str.cast(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.r, vm)?.r }.keep(sf + 3, vm); let t3: Object = Object { r: Str.cast(Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.r, vm)?.r }.keep(sf + 2, vm); Map.put_v(t1.nn(0xd832929)?, t2, t3, vm, mut th)? }
+                let _ = { let t1: Map = m; let t2: Object = Object { r: Str.cast(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.r, vm)?.r }.keep(sf, 3, vm); let t3: Object = Object { r: Str.cast(Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.r, vm)?.r }.keep(sf, 2, vm); Map.put_v(t1.nn(0xd832929)?, t2, t3, vm, mut th)? }
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Properties.propertyNames(this: Properties, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Collections.enumeration(Collection { r: Properties.stringPropertyNames_v(this, vm, mut th)?.r }.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Collections.enumeration(Collection { r: Properties.stringPropertyNames_v(this, vm, mut th)?.r }.keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
 }
 
 pub fn Properties.load_InputStream(this: Properties, inStream: InputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        Properties.load_Reader_v(this, Reader { r: InputStreamReader_java.new_InputStream_Charset(inStream, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        Properties.load_Reader_v(this, Reader { r: InputStreamReader_java.new_InputStream_Charset(inStream, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Properties.load_Reader(this: Properties, reader: Reader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
-        let b: BufferedReader = BufferedReader.new_Reader(reader, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 6, vm)?
+        let b: BufferedReader = BufferedReader.new_Reader(reader, vm, mut th)?.keep(sf, 0, vm)
         {
             let l: Str = Str.null
-            while (({ l = BufferedReader.readLine_v(b.nn(0x41486a3)?, vm, mut th)?.keep(sf + 1, vm); l }).r != 0) {
-                l = Str.stripLeading(l.nn(0x22b602c)?, vm, mut th)?.keep(sf + 1, vm)
+            th.more(sf, 1, 6, vm)
+            while (({ l = BufferedReader.readLine_v(b.nn(0x41486a3)?, vm, mut th)?.keep(sf, 1, vm); l }).r != 0) {
+                th.poll(vm)
+                l = Str.stripLeading(l.nn(0x22b602c)?, vm, mut th)?.keep(sf, 1, vm)
                 if (Str.isEmpty(l.nn(0x5672088)?, vm)? || (Str.charAt(l.nn(0x7a43338)?, 0, vm, mut th)? == '#')) || (Str.charAt(l.nn(0x7a43338)?, 0, vm, mut th)? == '!') {
                     continue
                 }
                 while Properties.odd(l, vm, mut th)? {
-                    let m: Str = BufferedReader.readLine_v(b.nn(0x41486a3)?, vm, mut th)?.keep(sf + 2, vm)
-                    l = cat2(({ let t1: Str = l; let t2: i32 = Str.length(l.nn(0x8e05bcb)?, vm)? - 1; Str.substring_int_int(t1.nn(0x78d26b4)?, 0, t2, vm, mut th)? }).keep(sf + 4, vm), (if m.r == 0 { S__0000 } else { Str.stripLeading(m.nn(0x2f9de03)?, vm, mut th)? }).keep(sf + 3, vm), vm, mut th)?.keep(sf + 1, vm)
+                    th.poll(vm)
+                    let m: Str = BufferedReader.readLine_v(b.nn(0x41486a3)?, vm, mut th)?.keep(sf, 2, vm)
+                    l = cat2(({ let t1: Str = l; let t2: i32 = Str.length(l.nn(0x8e05bcb)?, vm)? - 1; Str.substring_int_int(t1.nn(0x78d26b4)?, 0, t2, vm, mut th)? }).keep(sf, 4, vm), (if m.r == 0 { S__0000 } else { Str.stripLeading(m, vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.keep(sf, 1, vm)
                     if m.r == 0 {
                         break
                     }
@@ -366,50 +387,56 @@ pub fn Properties.load_Reader(this: Properties, reader: Reader, vm: VM, mut th: 
                 let i: i32 = 0
                 let n: i32 = Str.length(l.nn(0x8e05bcb)?, vm)?
                 while (i < n) && (Str.indexOf_int(S__40dd, Str.charAt(l.nn(0x7a43338)?, i, vm, mut th)?.to_i32(), vm, mut th)? < 0) {
+                    th.poll(vm)
                     i = i + (if Str.charAt(l.nn(0x7a43338)?, i, vm, mut th)? == '\\' { 2i32 } else { 1 })
                 }
                 i = Math.min_int_int(i, n)
                 let v: i32 = i
                 while (v < n) && (Str.indexOf_int(S__a109, Str.charAt(l.nn(0x7a43338)?, v, vm, mut th)?.to_i32(), vm, mut th)? >= 0) {
+                    th.poll(vm)
                     v = v + 1
                 }
                 if (v < n) && ((Str.charAt(l.nn(0x7a43338)?, v, vm, mut th)? == '=') || (Str.charAt(l.nn(0x7a43338)?, v, vm, mut th)? == ':')) {
                     v = v + 1
                     while (v < n) && (Str.indexOf_int(S__a109, Str.charAt(l.nn(0x7a43338)?, v, vm, mut th)?.to_i32(), vm, mut th)? >= 0) {
+                        th.poll(vm)
                         v = v + 1
                     }
                 }
-                let _ = Properties.put_v(this, Object { r: Properties.plain(Str.substring_int_int(l.nn(0x78d26b4)?, 0, i, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf + 5, vm), Object { r: Properties.plain(Str.substring_int(l.nn(0x2bb50c6)?, v, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+                let _ = Properties.put_v(this, Object { r: Properties.plain(Str.substring_int_int(l.nn(0x78d26b4)?, 0, i, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.r }.keep(sf, 5, vm), Object { r: Properties.plain(Str.substring_int(l.nn(0x2bb50c6)?, v, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 4, vm), vm, mut th)?
             }
+            th.sp = sf + 1
         }
+        th.sp = sf
     } catch { ee3 => {
-        th.sp = sf + 6
-        vm.drop(sf + 1, sf + 6)
+        th.sp = base1
+        let sf = th.begin(2, vm)
         vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 @overflow(wrap)
 pub fn Properties.odd(l: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = 0
     while ((n < Str.length(l.nn(0x8e05bcb)?, vm)?) && (({ let t1: Str = l; let t2: i32 = (Str.length(l.nn(0x8e05bcb)?, vm)? - 1) - n; Str.charAt(t1.nn(0x7a43338)?, t2, vm, mut th)? }) == '\\')) {
         n = n + 1
     }
-    return leave((n & 1) == 1, sf, mut th)
+    return (n & 1) == 1
 }
 
 @overflow(wrap)
 pub fn Properties.plain(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
         let i: i32 = 0
+        th.more(sf, 1, 2, vm)
         while i < Str.length(s.nn(0xe85ccab)?, vm)? {
+            th.poll(vm)
             let c: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
             if ((c != '\\') || (({ let t1: i32 = i + 1; i = t1; t1 }) >= Str.length(s.nn(0xe85ccab)?, vm)?)) {
                 if c != '\\' {
@@ -420,60 +447,68 @@ pub fn Properties.plain(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { 
             }
             c = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
             if c == 'u' {
-                let _ = { let t2: StringBuilder = b; let t3: u16 = Integer.parseInt_Str_int(Str.substring_int_int(s.nn(0xd329795)?, i + 1, i + 5, vm, mut th)?.keep(sf + 1, vm), 16, Integer.on(vm, mut th)?, mut th)?.to_u16(); StringBuilder.append_char(t2.nn(0x030dbde)?, t3, vm, mut th)? }
+                let _ = { let t2: StringBuilder = b; let t3: u16 = Integer.parseInt_Str_int(Str.substring_int_int(s.nn(0xd329795)?, i + 1, i + 5, vm, mut th)?.keep(sf, 1, vm), 16, Integer.on(vm, mut th)?, mut th)?.to_u16(); StringBuilder.append_char(t2.nn(0x030dbde)?, t3, vm, mut th)? }
                 i = i + 4
             } else {
                 let _ = StringBuilder.append_char(b.nn(0x030dbde)?, if c == 't' { '\t' } else { if c == 'n' { '\n' } else { if c == 'r' { '\r' } else { if c == 'f' { 12u16 } else { c } } } }, vm, mut th)?
             }
             i = i + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Properties.write(this: Properties, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let n: i32 = ConcurrentHashMap.size_v(this.map_(vm).keep(sf, vm).nn(0xe5d9a38)?, vm, mut th)?
+    let sf = th.enter(2, 5, vm)?
+    let n: i32 = ConcurrentHashMap.size_v(this.map_(vm).keep(sf, 0, vm).nn(0xe5d9a38)?, vm, mut th)?
     let cap: i32 = ((n + (n / 20)).to_f32() / 0.75f32).to_i32() + 3
     if (cap > n) && ((cap & 1) == 0) {
         cap = cap - 1
     }
-    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(o.nn(0x63dc018)?, vm, mut th)?.keep(sf, vm)
+    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(o.nn(0x63dc018)?, vm, mut th)?.keep(sf, 0, vm)
     ObjectOutputStream_PutField.put_Str_float_v(f.nn(0x1a0f146)?, S_loadFactor, 0.75f32, vm, mut th)?
     ObjectOutputStream_PutField.put_Str_int_v(f.nn(0xf8d261c)?, S_threshold, (cap.to_f32() * 0.75f32).to_i32(), vm, mut th)?
     ObjectOutputStream.writeFields_v(o.nn(0x0f3e30f)?, vm, mut th)?
     ObjectOutputStream.writeInt_v(o.nn(0x6bc9663)?, cap, vm, mut th)?
     ObjectOutputStream.writeInt_v(o.nn(0x6bc9663)?, n, vm, mut th)?
-    let l: Deque = Deque { r: ArrayDeque.new(vm, mut th)?.r }.keep(sf + 1, vm)
+    let l: Deque = Deque { r: ArrayDeque.new(vm, mut th)?.r }.keep(sf, 1, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf + 2, vm).nn(0xdf355fa)?, vm, mut th)?.r }.keep(sf + 3, vm).nn(0x8e6bb52)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 5, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: ConcurrentHashMap.entrySet_v(this.map_(vm).keep(sf, 2, vm).nn(0xdf355fa)?, vm, mut th)?.r }.keep(sf, 3, vm).nn(0x8e6bb52)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
-            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+            th.poll(vm)
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
             {
-                { let t1: Deque = l; let t2: Object = Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.keep(sf + 4, vm); Deque.push_v(t1.nn(0x413283f)?, t2, vm, mut th)? }
-                { let t3: Deque = l; let t4: Object = Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf + 4, vm); Deque.push_v(t3.nn(0x413283f)?, t4, vm, mut th)? }
+                { let t1: Deque = l; let t2: Object = Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.keep(sf, 4, vm); Deque.push_v(t1.nn(0x413283f)?, t2, vm, mut th)? }
+                { let t3: Deque = l; let t4: Object = Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.keep(sf, 4, vm); Deque.push_v(t3.nn(0x413283f)?, t4, vm, mut th)? }
             }
         }
+        th.sp = sf + 2
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x98eb1d3)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x98eb1d3)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+            th.poll(vm)
             let x: Object = Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?
-            ObjectOutputStream.writeObject(o.nn(0xb3e76e4)?, x.keep(sf + 3, vm), vm, mut th)?
+            ObjectOutputStream.writeObject(o.nn(0xb3e76e4)?, x.keep(sf, 3, vm), vm, mut th)?
         }
+        th.sp = sf + 2
     }
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn Properties.read(this: Properties, i: ObjectInputStream, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let n: i32 = n
     this.map_set(ConcurrentHashMap.new_int(Math.max_int_int(n, 8), vm, mut th)?, vm)
+    let sf = th.enter(3, 3, vm)?
     while n > 0 {
+        th.poll(vm)
         let k: Object = ObjectInputStream.readObject(i.nn(0xcfb3f87)?, vm, mut th)?
-        let _ = { let t1: ConcurrentHashMap = this.map_(vm).keep(sf + 2, vm); let t2: Object = k.keep(sf + 1, vm); let t3: Object = ObjectInputStream.readObject(i.nn(0xcfb3f87)?, vm, mut th)?.keep(sf, vm); ConcurrentHashMap.put_v(t1.nn(0x4b40ebf)?, t2, t3, vm, mut th)? }
+        let _ = { let t1: ConcurrentHashMap = this.map_(vm).keep(sf, 2, vm); let t2: Object = k.keep(sf, 1, vm); let t3: Object = ObjectInputStream.readObject(i.nn(0xcfb3f87)?, vm, mut th)?.keep(sf, 0, vm); ConcurrentHashMap.put_v(t1.nn(0x4b40ebf)?, t2, t3, vm, mut th)? }
         n = n - 1
     }
     th.sp = sf; return ()

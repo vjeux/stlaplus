@@ -29,7 +29,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CoverageHashTable { pub r: u32 }
 pub const CoverageHashTable.null: CoverageHashTable = CoverageHashTable { r: 0 }
 @inline(always) pub fn CoverageHashTable.nn(this: CoverageHashTable, site: u64) -> CoverageHashTable fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CoverageHashTable.keep(this: CoverageHashTable, at: u32, vm: VM) -> CoverageHashTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CoverageHashTable.keep(this: CoverageHashTable, sf: u32, k: u64, vm: VM) -> CoverageHashTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CoverageHashTable.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_CoverageHashTable || (k >= CLASS_COUNT && vm.isUser(k, C_CoverageHashTable)) }
 @inline(always) pub fn CoverageHashTable.cast(o: u32, vm: VM) -> CoverageHashTable fails { Ex } { if o != 0 && !CoverageHashTable.is(o, vm) { fail badCast(o, C_CoverageHashTable, vm) }; CoverageHashTable { r: o } }
 @inline(always) pub fn CoverageHashTable.nodes_(this: CoverageHashTable, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
@@ -41,27 +41,29 @@ pub const CoverageHashTable.null: CoverageHashTable = CoverageHashTable { r: 0 }
     return ()
 }
 pub fn CoverageHashTable.new(a0: Set_java, vm: VM, mut th: Th) -> CoverageHashTable needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = CoverageHashTable { r: alloc(C_CoverageHashTable, 7, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = CoverageHashTable { r: alloc(C_CoverageHashTable, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn CoverageHashTable.get_Object(this: CoverageHashTable, key: Object, vm: VM, mut th: Th) -> ExploreNode needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     // Return null here to visit an OpDefNode D multiple times if D is "called" from
     // multiple OpApplNodes. However, stop endless recursion if D is a RECURSIVE
     // operator.
-    let v: ExploreNode = ExploreNode.cast(Hashtable.get(Hashtable { r: this.r }, key, vm, mut th)?.r, vm)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let v: ExploreNode = ExploreNode.cast(Hashtable.get(Hashtable { r: this.r }, key, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     if OpDefNode.is(v.r, vm) {
-        let odn: OpDefNode = OpDefNode.cast(v.r, vm)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let odn: OpDefNode = OpDefNode { r: v.r }.keep(sf, 1, vm)
         if OpDefNode.getInRecursive_v(odn.nn(0xe89a150)?, vm, mut th)? {
             if (Collection.contains_v(Collection { r: this.nodes_(vm).r }.nn(0xca59a6b)?, Object { r: odn.r }, vm, mut th)?) {
                 // RECURSIVE operators
                 return leave(v, sf, mut th)
             }
         }
+        th.sp = sf + 1
     }
     return leave(ExploreNode.null, sf, mut th)
 }

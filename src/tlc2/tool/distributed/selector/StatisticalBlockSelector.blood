@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct StatisticalBlockSelector { pub r: u32 }
 pub const StatisticalBlockSelector.null: StatisticalBlockSelector = StatisticalBlockSelector { r: 0 }
 @inline(always) pub fn StatisticalBlockSelector.nn(this: StatisticalBlockSelector, site: u64) -> StatisticalBlockSelector fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn StatisticalBlockSelector.keep(this: StatisticalBlockSelector, at: u32, vm: VM) -> StatisticalBlockSelector { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn StatisticalBlockSelector.keep(this: StatisticalBlockSelector, sf: u32, k: u64, vm: VM) -> StatisticalBlockSelector { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn StatisticalBlockSelector.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_StatisticalBlockSelector || (k >= CLASS_COUNT && vm.isUser(k, C_StatisticalBlockSelector)) }
 @inline(always) pub fn StatisticalBlockSelector.cast(o: u32, vm: VM) -> StatisticalBlockSelector fails { Ex } { if o != 0 && !StatisticalBlockSelector.is(o, vm) { fail badCast(o, C_StatisticalBlockSelector, vm) }; StatisticalBlockSelector { r: o } }
 @inline(always) @overflow(wrap) pub fn StatisticalBlockSelector.networkOverheadLimit_(this: StatisticalBlockSelector, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
@@ -20,11 +20,10 @@ pub const StatisticalBlockSelector.null: StatisticalBlockSelector = StatisticalB
     return ()
 }
 pub fn StatisticalBlockSelector.new(a0: TLCServer, vm: VM, mut th: Th) -> StatisticalBlockSelector needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = StatisticalBlockSelector { r: alloc(C_StatisticalBlockSelector, 7, vm, mut th)? }.keep(sf, vm)
+    let this = StatisticalBlockSelector { r: alloc(C_StatisticalBlockSelector, 7, vm, mut th)? }
     this.init(a0, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
 /// @param size
@@ -32,13 +31,12 @@ pub fn StatisticalBlockSelector.new(a0: TLCServer, vm: VM, mut th: Th) -> Statis
 /// @return The intended block size
 @overflow(wrap)
 pub fn StatisticalBlockSelector.getBlockSize(this: StatisticalBlockSelector, size: i64, aWorker: TLCWorkerRMI, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     // has to be correct type and statistics have to be available
     if TLCWorkerSmartProxy.is(aWorker.r, vm) {
-        let proxy: TLCWorkerSmartProxy = TLCWorkerSmartProxy.cast(aWorker.r, vm)?
-        let blockSize: i32 = Math.min_double_double(Math.max_double_double(Math.abs_double(Math.ceil(size.to_f64() * (TLCWorkerSmartProxy.getNetworkOverhead_v(proxy.keep(sf, vm).nn(0x09b62e2)?, vm, mut th)? / this.networkOverheadLimit_(vm))), vm, mut th)?, 1.0f64, vm, mut th)?, LimitingBlockSelector.getMaximum_v(LimitingBlockSelector { r: this.r }, vm, mut th)?.to_f64(), vm, mut th)?.to_i32()
-        return leave(blockSize.to_i64(), sf, mut th)
+        let proxy: TLCWorkerSmartProxy = TLCWorkerSmartProxy { r: aWorker.r }
+        let blockSize: i32 = Math.min_double_double(Math.max_double_double(Math.abs_double(Math.ceil(size.to_f64() * (TLCWorkerSmartProxy.getNetworkOverhead_v(proxy.nn(0x09b62e2)?, vm, mut th)? / this.networkOverheadLimit_(vm))), vm, mut th)?, 1.0f64, vm, mut th)?, LimitingBlockSelector.getMaximum_v(LimitingBlockSelector { r: this.r }, vm, mut th)?.to_f64(), vm, mut th)?.to_i32()
+        return blockSize.to_i64()
     }
     // default return value
-    return leave(LimitingBlockSelector.getBlockSize(LimitingBlockSelector { r: this.r }, size, aWorker, vm, mut th)?, sf, mut th)
+    return LimitingBlockSelector.getBlockSize(LimitingBlockSelector { r: this.r }, size, aWorker, vm, mut th)?
 }

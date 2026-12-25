@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Objects { pub r: u32 }
 pub const Objects.null: Objects = Objects { r: 0 }
 @inline(always) pub fn Objects.nn(this: Objects, site: u64) -> Objects fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Objects.keep(this: Objects, at: u32, vm: VM) -> Objects { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Objects.keep(this: Objects, sf: u32, k: u64, vm: VM) -> Objects { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Objects.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Objects }
 @inline(always) pub fn Objects.cast(o: u32, vm: VM) -> Objects fails { Ex } { if o != 0 && !Objects.is(o, vm) { fail badCast(o, C_Objects, vm) }; Objects { r: o } }
 
@@ -21,13 +21,13 @@ pub fn Objects.new(vm: VM, mut th: Th) -> Objects needs { Os } fails { Ex } {
 }
 
 pub fn Objects.equals(a: Object, b: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave((a.r == b.r) || ((a.r != 0) && Object.equals_v(a.nn(0x5b515db)?, b, vm, mut th)?), sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave((a.r == b.r) || ((a.r != 0) && Object.equals_v(a, b, vm, mut th)?), sf, mut th)
 }
 
 pub fn Objects.hashCode(o: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if o.r == 0 { 0 } else { Object.hashCode_v(o.nn(0x6dff2b0)?, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if o.r == 0 { 0 } else { Object.hashCode_v(o, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Objects.hash(values: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -39,33 +39,58 @@ pub fn Objects.hashCode(o: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails
 }
 
 @inline(always) pub fn Objects.toString_Object_Str(o: Object, nullDefault: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    return if o.r == 0 { nullDefault } else { Object.toString_v(o.nn(0xd3a292e)?, vm, mut th)? }
+    return if o.r == 0 { nullDefault } else { Object.toString_v(o, vm, mut th)? }
 }
 
 @inline(always) pub fn Objects.compare(a: Object, b: Object, c: Comparator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     return if a.r == b.r { 0 } else { Comparator.compare_v(c.nn(0x95fb244)?, a, b, vm, mut th)? }
 }
 
-@inline(always) pub fn Objects.requireNonNull_Object(obj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn Objects.requireNonNull_Object(obj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if obj.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Objects.requireNonNull_Object_x1(vm, mut th)?
+        return Object.null
     }
     return obj
 }
 
-@inline(always) pub fn Objects.requireNonNull_Object_Str(obj: Object, message: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+// A part of requireNonNull_Object that ends with an exception.
+@cold fn Objects.requireNonNull_Object_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+pub fn Objects.requireNonNull_Object_Str(obj: Object, message: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if obj.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(message, vm, mut th)? }).r)
+        Objects.requireNonNull_Object_Str_x1(message, vm, mut th)?
+        return Object.null
     }
     return obj
+}
+
+// A part of requireNonNull_Object_Str that ends with an exception.
+@cold fn Objects.requireNonNull_Object_Str_x1(message: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, message.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(message, vm, mut th)? }).r)
 }
 
 pub fn Objects.requireNonNull_Object_Supplier(obj: Object, messageSupplier: Supplier, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if obj.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str((if messageSupplier.r == 0 { Str.null } else { Str.cast(Supplier.get_v(messageSupplier.nn(0x00b5368)?, vm, mut th)?.r, vm)? }).keep(sf, vm), vm, mut th)? }).r)
+        Objects.requireNonNull_Object_Supplier_x1(messageSupplier, vm, mut th)?
+        return Object.null
     }
-    return leave(obj, sf, mut th)
+    return obj
+}
+
+// A part of requireNonNull_Object_Supplier that ends with an exception.
+@cold fn Objects.requireNonNull_Object_Supplier_x1(messageSupplier: Supplier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, messageSupplier.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str((if messageSupplier.r == 0 { Str.null } else { Str.cast(Supplier.get_v(messageSupplier, vm, mut th)?.r, vm)? }).keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Objects.requireNonNullElse(obj: Object, defaultObj: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -82,19 +107,33 @@ pub fn Objects.requireNonNull_Object_Supplier(obj: Object, messageSupplier: Supp
 
 @overflow(wrap)
 pub fn Objects.checkFromIndexSize(off: i32, n: i32, len: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
     if ((off < 0) || (n < 0)) || (n > (len - off)) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat8(S_Range, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__c683, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__65c6, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(len, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        Objects.checkFromIndexSize_x1(off, n, len, vm, mut th)?
+        return 0
     }
-    return leave(off, sf, mut th)
+    return off
+}
+
+// A part of checkFromIndexSize that ends with an exception.
+@cold fn Objects.checkFromIndexSize_x1(off: i32, n: i32, len: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat8(S_Range, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S__c683, Str.valueOf_int(off, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S__65c6, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__c163, Str.valueOf_int(len, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
 }
 
 pub fn Objects.checkIndex(i: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if (i < 0) || (i >= n) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        Objects.checkIndex_x1(i, n, vm, mut th)?
+        return 0
     }
-    return leave(i, sf, mut th)
+    return i
+}
+
+// A part of checkIndex that ends with an exception.
+@cold fn Objects.checkIndex_x1(i: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn Objects.deepEquals(a: Object, b: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {

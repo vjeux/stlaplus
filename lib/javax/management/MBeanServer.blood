@@ -7,7 +7,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MBeanServer { pub r: u32 }
 pub const MBeanServer.null: MBeanServer = MBeanServer { r: 0 }
 @inline(always) pub fn MBeanServer.nn(this: MBeanServer, site: u64) -> MBeanServer fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MBeanServer.keep(this: MBeanServer, at: u32, vm: VM) -> MBeanServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MBeanServer.keep(this: MBeanServer, sf: u32, k: u64, vm: VM) -> MBeanServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MBeanServer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MBeanServer || (k >= CLASS_COUNT && vm.isUser(k, C_MBeanServer)) }
 @inline(always) pub fn MBeanServer.cast(o: u32, vm: VM) -> MBeanServer fails { Ex } { if o != 0 && !MBeanServer.is(o, vm) { fail badCast(o, C_MBeanServer, vm) }; MBeanServer { r: o } }
 @inline(always) pub fn MBeanServer.all__(this: MBeanServer, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -18,30 +18,32 @@ pub const MBeanServer.null: MBeanServer = MBeanServer { r: 0 }
     return ()
 }
 pub fn MBeanServer.new(vm: VM, mut th: Th) -> MBeanServer needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = MBeanServer { r: alloc(C_MBeanServer, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = MBeanServer { r: alloc(C_MBeanServer, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn MBeanServer.registerMBean(this: MBeanServer, o: Object, n: ObjectName, vm: VM, mut th: Th) -> ObjectInstance needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if (Map.putIfAbsent_v(this.all__(vm).nn(0xfa9ecb3)?, Object { r: n.r }, o, vm, mut th)?.r != 0) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InstanceAlreadyExistsException.new_Str(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+            MBeanServer.registerMBean_x1(n, vm, mut th)?
+            return ObjectInstance.null
         }
-        let rr3: ObjectInstance = ObjectInstance.new(n, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: ObjectInstance = ObjectInstance.new(n, vm, mut th)?.keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -49,39 +51,56 @@ pub fn MBeanServer.registerMBean(this: MBeanServer, o: Object, n: ObjectName, vm
     return ObjectInstance.null
 }
 
+// A part of registerMBean that ends with an exception.
+@cold fn MBeanServer.registerMBean_x1(n: ObjectName, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, n.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InstanceAlreadyExistsException.new_Str(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
 pub fn MBeanServer.unregisterMBean(this: MBeanServer, n: ObjectName, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if (Map.remove_Object_v(this.all__(vm).nn(0xdf3aa74)?, Object { r: n.r }, vm, mut th)?.r == 0) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InstanceNotFoundException.new_Str(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+            MBeanServer.unregisterMBean_x1(n, vm, mut th)?
+            return ()
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of unregisterMBean that ends with an exception.
+@cold fn MBeanServer.unregisterMBean_x1(n: ObjectName, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, n.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InstanceNotFoundException.new_Str(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
 }
 
 pub fn MBeanServer.isRegistered(this: MBeanServer, n: ObjectName, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let rr3: bool = Map.containsKey_v(this.all__(vm).nn(0xef95f82)?, Object { r: n.r }, vm, mut th)?
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr3, sf, mut th)
+        return rr3
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -91,9 +110,18 @@ pub fn MBeanServer.isRegistered(this: MBeanServer, n: ObjectName, vm: VM, mut th
 
 /// Facts about the machine and the heap that Java publishes here.
 pub fn MBeanServer.getAttribute(this: MBeanServer, n: ObjectName, a: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if (Str.equals(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, vm).nn(0x24a0648)?, Object { r: S_java_lang_type_OperatingSystem.r }, vm, mut th)? && (Str.equals(a.nn(0x0d10fbf)?, Object { r: S_TotalPhysicalMemorySize.r }, vm, mut th)? || Str.equals(a.nn(0x0d10fbf)?, Object { r: S_TotalMemorySize.r }, vm, mut th)?)) {
+    let sf = th.enter(1, 1, vm)?
+    if (Str.equals(ObjectName.toString_v(n.nn(0x787b120)?, vm, mut th)?.keep(sf, 0, vm).nn(0x24a0648)?, Object { r: S_java_lang_type_OperatingSystem.r }, vm, mut th)? && (Str.equals(a.nn(0x0d10fbf)?, Object { r: S_TotalPhysicalMemorySize.r }, vm, mut th)? || Str.equals(a.nn(0x0d10fbf)?, Object { r: S_TotalMemorySize.r }, vm, mut th)?)) {
         return leave(Object { r: Long.valueOf_long(Sys.memory(3, vm), Long.on(vm, mut th)?, mut th)?.r }, sf, mut th)
     }
+    MBeanServer.getAttribute_x1(a, vm, mut th)?
+    return leave(Object.null, sf, mut th)
+}
+
+// A part of getAttribute that ends with an exception.
+@cold fn MBeanServer.getAttribute_x1(a: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, a.r)
+    th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; AttributeNotFoundException.new_Str(a, vm, mut th)? }).r)
 }

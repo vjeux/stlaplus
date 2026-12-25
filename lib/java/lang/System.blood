@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct System { pub r: u32 }
 pub const System.null: System = System { r: 0 }
 @inline(always) pub fn System.nn(this: System, site: u64) -> System fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn System.keep(this: System, at: u32, vm: VM) -> System { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn System.keep(this: System, sf: u32, k: u64, vm: VM) -> System { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn System.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_System }
 @inline(always) pub fn System.cast(o: u32, vm: VM) -> System fails { Ex } { if o != 0 && !System.is(o, vm) { fail badCast(o, C_System, vm) }; System { r: o } }
 @inline(always) pub fn System.in__(vm: VM) -> InputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; InputStream { r: m[101].load(std.sync.Ordering.Relaxed) } }
@@ -43,9 +43,9 @@ pub fn System.new(vm: VM, mut th: Th) -> System needs { Os } fails { Ex } {
 }
 
 pub fn System.stream(f: FileDescriptor, k: Str, vm: VM, mut th: Th) -> PrintStream needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let c: Charset = Charset.early(System.first(k, vm, mut th)?.keep(sf, vm), Charset.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    return leave(PrintStream.new_OutputStream_boolean_Charset(OutputStream { r: FileOutputStream.new_FileDescriptor(f, vm, mut th)?.r }.keep(sf + 1, vm), false, if c.r == 0 { StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?) } else { c }, vm, mut th)?, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    let c: Charset = Charset.early(System.first(k, vm, mut th)?.keep(sf, 0, vm), Charset.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
+    return leave(PrintStream.new_OutputStream_boolean_Charset(OutputStream { r: FileOutputStream.new_FileDescriptor(f, vm, mut th)?.r }.keep(sf, 1, vm), false, if c.r == 0 { StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?) } else { c }, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn System.setIn(s: InputStream, vm: VM) {
@@ -75,25 +75,33 @@ pub fn System.stream(f: FileDescriptor, k: Str, vm: VM, mut th: Th) -> PrintStre
 // Answers false if it cannot copy everything.
 // native copy(Ljava.lang.Object;ILjava.lang.Object;II)Z
 
-@inline(always) pub fn System.arraycopy(a: Object, from_: i32, b: Object, to: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn System.arraycopy(a: Object, from_: i32, b: Object, to: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if !System.copy_(a, from_, b, to, n, vm) {
-        fail thrown(Native.badCopy(a, from_, b, to, n, Native.on(vm, mut th)?, mut th)?.nn(0x02ccde2)?.r)
+        System.arraycopy_x1(a, from_, b, to, n, vm, mut th)?
+        return ()
     }
     return ()
 }
 
-// native identityHashCode(Ljava.lang.Object;)I
-
-pub fn System.exit_(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Runtime.exit__v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0xeb5ed7e)?, code, vm, mut th)?
-    th.sp = sf; return ()
+// A part of arraycopy that ends with an exception.
+@cold fn System.arraycopy_x1(a: Object, from_: i32, b: Object, to: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, a.r)
+    vm.st(sf + 1, b.r)
+    th.begun(sf, vm)?
+    fail thrown(Native.badCopy(a, from_, b, to, n, Native.on(vm, mut th)?, mut th)?.nn(0x02ccde2)?.r)
 }
 
-pub fn System.gc(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    Runtime.gc_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm).nn(0xaab93e0)?, vm, mut th)?
-    th.sp = sf; return ()
+// native identityHashCode(Ljava.lang.Object;)I
+
+@inline(always) pub fn System.exit_(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Runtime.exit__v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0xeb5ed7e)?, code, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn System.gc(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Runtime.gc_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0xaab93e0)?, vm, mut th)?
+    return ()
 }
 
 /// What the property was at the start.
@@ -103,22 +111,23 @@ pub fn System.gc(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 }
 
 pub fn System.getProperties(vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: classOf(C_System).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if System.props_(vm).r == 0 {
             System.props_set(System.defaults(vm, mut th)?, vm)
         }
-        let rr3: Properties = System.props_(vm).keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Properties = System.props_(vm).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -128,9 +137,9 @@ pub fn System.getProperties(vm: VM, mut th: Th) -> Properties needs { Os } fails
 
 /// What a property was when the program started. Java looks at some of them only then.
 pub fn System.first(k: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let _ = System.getProperties(vm, mut th)?
-    return leave(Str.cast(Map.get_v(System.first_(vm).keep(sf, vm).nn(0xe53cb3a)?, Object { r: k.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.cast(Map.get_v(System.first_(vm).keep(sf, 0, vm).nn(0xe53cb3a)?, Object { r: k.r }, vm, mut th)?.r, vm)?, sf, mut th)
 }
 
 /// The working directory and the one for temporary files: changes of the properties have no effect on them.
@@ -146,44 +155,53 @@ pub fn System.first(k: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex }
 
 @overflow(wrap)
 pub fn System.defaults(vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
-    let p: Properties = Properties.new(vm, mut th)?.keep(sf, vm)
-    let home: Str = System.getenv_Str(S_HOME, vm, mut th)?.keep(sf + 1, vm)
-    let user: Str = System.getenv_Str(S_USER, vm, mut th)?.keep(sf + 2, vm)
-    let fixed: Arr = Arr.from([S_java_version.r, S_21_0_13.r, S_java_specification_version.r, S_21.r, S_java_vendor.r, S_sTLA.r, S_java_vm_name.r, S_Blood.r, S_sun_java_launcher.r, S_SUN_STANDARD.r, S_java_io_tmpdir__d0f4.r, S_tmp__7ca2.r, S_java_class_path.r, S__0000.r, S_java_home.r, S__0000.r, S_os_name.r, S_Linux.r, S_os_arch.r, S_amd64.r, S_sun_arch_data_model.r, S_64.r, S_file_separator.r, S__0c2f.r, S_path_separator.r, S__d891.r, S_line_separator.r, S__2e2a.r], C_Str, vm, mut th)?.keep(sf + 3, vm)
+    let sf = th.enter(5, 10, vm)?
+    let p: Properties = Properties.new(vm, mut th)?.keep(sf, 0, vm)
+    let home: Str = System.getenv_Str(S_HOME, vm, mut th)?.keep(sf, 1, vm)
+    let user: Str = System.getenv_Str(S_USER, vm, mut th)?.keep(sf, 2, vm)
+    let fixed: Arr = Arr.from([S_java_version.r, S_21_0_13.r, S_java_specification_version.r, S_21.r, S_java_vendor.r, S_sTLA.r, S_java_vm_name.r, S_Blood.r, S_sun_java_launcher.r, S_SUN_STANDARD.r, S_java_io_tmpdir__d0f4.r, S_tmp__7ca2.r, S_java_class_path.r, S__0000.r, S_java_home.r, S__0000.r, S_os_name.r, S_Linux.r, S_os_arch.r, S_amd64.r, S_sun_arch_data_model.r, S_64.r, S_file_separator.r, S__0c2f.r, S_path_separator.r, S__d891.r, S_line_separator.r, S__2e2a.r], C_Str, vm, mut th)?.keep(sf, 3, vm)
     {
         let i: i32 = 0
+        th.more(sf, 5, 6, vm)
         while i < fixed.len(0x91594a5, vm)? {
-            let _ = { let t1: Properties = p; let t2: Str = Str { r: fixed.at(i, 0x3592ffc, vm)? }.keep(sf + 5, vm); let t3: Str = Str { r: fixed.at(i + 1, 0x3592ffc, vm)? }.keep(sf + 4, vm); Properties.setProperty_v(t1.nn(0xb443598)?, t2, t3, vm, mut th)? }
+            th.poll(vm)
+            let _ = { let t1: Properties = p; let t2: Str = Str { r: fixed.at(i, 0x3592ffc, vm)? }.keep(sf, 5, vm); let t3: Str = Str { r: fixed.at(i + 1, 0x3592ffc, vm)? }.keep(sf, 4, vm); Properties.setProperty_v(t1.nn(0xb443598)?, t2, t3, vm, mut th)? }
             i = i + 2
         }
+        th.sp = sf + 5
     }
-    let _ = { let t4: Properties = p; let t5: Str = System.release(vm, mut th)?.keep(sf + 4, vm); Properties.setProperty_v(t4.nn(0xb443598)?, S_os_version, t5, vm, mut th)? }
-    let _ = { let t6: Properties = p; let t7: Str = System.directory(vm, mut th)?.keep(sf + 4, vm); Properties.setProperty_v(t6.nn(0xb443598)?, S_user_dir, t7, vm, mut th)? }
+    let _ = { let t4: Properties = p; let t5: Str = System.release(vm, mut th)?.keep(sf, 4, vm); Properties.setProperty_v(t4.nn(0xb443598)?, S_os_version, t5, vm, mut th)? }
+    let _ = { let t6: Properties = p; let t7: Str = System.directory(vm, mut th)?.keep(sf, 4, vm); Properties.setProperty_v(t6.nn(0xb443598)?, S_user_dir, t7, vm, mut th)? }
     let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_user_home, if home.r == 0 { S__efa6 } else { home }, vm, mut th)?
     let _ = Properties.setProperty_v(p.nn(0xb443598)?, S_user_name, if user.r == 0 { S__efa6 } else { user }, vm, mut th)?
     let b: ByteArr = ByteArr.null
     {
         let i: i32 = 0
-        while (({ b = Sys.option(i, vm, mut th)?.keep(sf + 4, vm); b }).r != 0) {
-            let o: Str = Host.text(b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf + 5, vm)
+        th.more(sf, 5, 8, vm)
+        while (({ b = Sys.option(i, vm, mut th)?.keep(sf, 4, vm); b }).r != 0) {
+            th.poll(vm)
+            let o: Str = Host.text(b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf, 5, vm)
             let k: i32 = Str.indexOf_int(o.nn(0xdc086fa)?, 61, vm, mut th)?
             if k < 0 {
                 let _ = Properties.setProperty_v(p.nn(0xb443598)?, o, S__0000, vm, mut th)?
             } else {
-                let _ = { let t8: Properties = p; let t9: Str = Str.substring_int_int(o.nn(0x9f8a039)?, 0, k, vm, mut th)?.keep(sf + 7, vm); let t10: Str = Str.substring_int(o.nn(0x526ca4b)?, k + 1, vm, mut th)?.keep(sf + 6, vm); Properties.setProperty_v(t8.nn(0xb443598)?, t9, t10, vm, mut th)? }
+                let _ = { let t8: Properties = p; let t9: Str = Str.substring_int_int(o.nn(0x9f8a039)?, 0, k, vm, mut th)?.keep(sf, 7, vm); let t10: Str = Str.substring_int(o.nn(0x526ca4b)?, k + 1, vm, mut th)?.keep(sf, 6, vm); Properties.setProperty_v(t8.nn(0xb443598)?, t9, t10, vm, mut th)? }
             }
             i = i + 1
         }
+        th.sp = sf + 5
     }
     Host.properties(p, vm, mut th)?
     System.first_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Properties.stringPropertyNames_v(p.nn(0x5f20d15)?, vm, mut th)?.r }.keep(sf + 5, vm).nn(0xc857a8b)?, vm, mut th)?.keep(sf + 5, vm)
+        th.more(sf, 5, 10, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Properties.stringPropertyNames_v(p.nn(0x5f20d15)?, vm, mut th)?.r }.keep(sf, 5, vm).nn(0xc857a8b)?, vm, mut th)?.keep(sf, 5, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+            th.poll(vm)
             let k: Str = Str.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
-            let _ = { let t11: Map = System.first_(vm).keep(sf + 9, vm); let t12: Object = Object { r: k.r }.keep(sf + 8, vm); let t13: Object = Object { r: Properties.getProperty_Str_v(p.nn(0xecd2c60)?, k.keep(sf + 6, vm), vm, mut th)?.r }.keep(sf + 7, vm); Map.put_v(t11.nn(0xeb19f29)?, t12, t13, vm, mut th)? }
+            let _ = { let t11: Map = System.first_(vm).keep(sf, 9, vm); let t12: Object = Object { r: k.r }.keep(sf, 8, vm); let t13: Object = Object { r: Properties.getProperty_Str_v(p.nn(0xecd2c60)?, k.keep(sf, 6, vm), vm, mut th)?.r }.keep(sf, 7, vm); Map.put_v(t11.nn(0xeb19f29)?, t12, t13, vm, mut th)? }
         }
+        th.sp = sf + 5
     }
     System.dir_set(Properties.getProperty_Str_v(p.nn(0xecd2c60)?, S_user_dir, vm, mut th)?, vm)
     System.temp_set(Properties.getProperty_Str_v(p.nn(0xecd2c60)?, S_java_io_tmpdir__d0f4, vm, mut th)?, vm)
@@ -191,57 +209,72 @@ pub fn System.defaults(vm: VM, mut th: Th) -> Properties needs { Os } fails { Ex
 }
 
 pub fn System.directory(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let b: ByteArr = ByteArr.new(4096, vm, mut th)?
     let n: i32 = Sys.getcwd(b, vm)
-    return leave(if n < 0 { S__6df7 } else { Host.text(b.keep(sf, vm), 0, n, vm, mut th)? }, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(if n < 0 { S__6df7 } else { Host.text(b.keep(sf, 0, vm), 0, n, vm, mut th)? }, sf, mut th)
 }
 
 pub fn System.release(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let b: ByteArr = ByteArr.new(256, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let b: ByteArr = ByteArr.new(256, vm, mut th)?.keep(sf, 0, vm)
     let fd: i32 = Sys.open(Host.bytes(S_proc_sys_kernel_osrelease, vm, mut th)?, 0, 0, vm)
     if fd < 0 {
         return leave(S__0000, sf, mut th)
     }
     let n: i32 = Sys.read(fd, b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?
     let _ = Sys.close(fd, vm)
-    return leave(if n <= 0 { S__0000 } else { Str.trim(Host.text(b, 0, n, vm, mut th)?.keep(sf + 1, vm).nn(0x0d6b4b4)?, vm, mut th)? }, sf, mut th)
+    return leave(if n <= 0 { S__0000 } else { Str.trim(Host.text(b, 0, n, vm, mut th)?.keep(sf, 1, vm).nn(0x0d6b4b4)?, vm, mut th)? }, sf, mut th)
 }
 
 pub fn System.check(k: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if k.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_key_can_t_be_null, vm, mut th)? }).r)
+        System.check_x1(vm, mut th)?
+        return ()
     }
-    if Str.isEmpty(k.nn(0x498a2b2)?, vm)? {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_key_can_t_be_empty, vm, mut th)? }).r)
+    if Str.isEmpty(k, vm)? {
+        System.check_x2(vm, mut th)?
+        return ()
     }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of check that ends with an exception.
+@cold fn System.check_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_key_can_t_be_null, vm, mut th)? }).r)
+}
+
+// A part of check that ends with an exception.
+@cold fn System.check_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_key_can_t_be_empty, vm, mut th)? }).r)
 }
 
 pub fn System.getProperty_Str(key: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     System.check(key, vm, mut th)?
-    return leave(Properties.getProperty_Str_v(System.getProperties(vm, mut th)?.keep(sf, vm).nn(0x679006a)?, key, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Properties.getProperty_Str_v(System.getProperties(vm, mut th)?.keep(sf, 0, vm).nn(0x679006a)?, key, vm, mut th)?, sf, mut th)
 }
 
 pub fn System.getProperty_Str_Str(key: Str, def: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     System.check(key, vm, mut th)?
-    return leave(Properties.getProperty_Str_Str_v(System.getProperties(vm, mut th)?.keep(sf, vm).nn(0x68d9ef3)?, key, def, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Properties.getProperty_Str_Str_v(System.getProperties(vm, mut th)?.keep(sf, 0, vm).nn(0x68d9ef3)?, key, def, vm, mut th)?, sf, mut th)
 }
 
 pub fn System.setProperty(key: Str, value: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     System.check(key, vm, mut th)?
-    return leave(Str.cast(Properties.setProperty_v(System.getProperties(vm, mut th)?.keep(sf, vm).nn(0xb3af307)?, key, value, vm, mut th)?.r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.cast(Properties.setProperty_v(System.getProperties(vm, mut th)?.keep(sf, 0, vm).nn(0xb3af307)?, key, value, vm, mut th)?.r, vm)?, sf, mut th)
 }
 
 pub fn System.clearProperty(key: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     System.check(key, vm, mut th)?
-    return leave(Str.cast(Properties.remove_v(System.getProperties(vm, mut th)?.keep(sf, vm).nn(0x0d268c4)?, Object { r: key.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.cast(Properties.remove_v(System.getProperties(vm, mut th)?.keep(sf, 0, vm).nn(0x0d268c4)?, Object { r: key.r }, vm, mut th)?.r, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn System.setProperties(p: Properties, vm: VM) {
@@ -251,21 +284,22 @@ pub fn System.clearProperty(key: Str, vm: VM, mut th: Th) -> Str needs { Os } fa
 
 // For each text of `env` its bytes: a program that this one starts gets the same ones again.
 pub fn System.raw(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: classOf(C_System).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         let _ = System.getenv(vm, mut th)?
-        let b: ByteArr = ByteArr.cast(Map.get_v(System.raw_(vm).keep(sf, vm).nn(0x14d71eb)?, Object { r: s.r }, vm, mut th)?.r, vm)?
-        let rr3: ByteArr = (if b.r != 0 { b } else { Host.bytes(s, vm, mut th)? }).keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let b: ByteArr = ByteArr.cast(Map.get_v(System.raw_(vm).keep(sf, 0, vm).nn(0x14d71eb)?, Object { r: s.r }, vm, mut th)?.r, vm)?
+        let rr3: ByteArr = (if b.r != 0 { b } else { Host.bytes(s, vm, mut th)? }).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -274,9 +308,9 @@ pub fn System.raw(s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex
 }
 
 pub fn System.known(b: ByteArr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let s: Str = Host.text(b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf, vm)
-    let _ = Map.put_v(System.raw_(vm).keep(sf + 1, vm).nn(0x5ea2df1)?, Object { r: s.r }, Object { r: b.r }, vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let s: Str = Host.text(b, 0, b.len(0x4cceb80, vm)?, vm, mut th)?.keep(sf, 0, vm)
+    let _ = Map.put_v(System.raw_(vm).keep(sf, 1, vm).nn(0x5ea2df1)?, Object { r: s.r }, Object { r: b.r }, vm, mut th)?
     return leave(s, sf, mut th)
 }
 
@@ -297,21 +331,23 @@ pub fn System.split(b: ByteArr, from_: i32, to: i32, vm: VM) -> i32 fails { Ex }
 
 @overflow(wrap)
 pub fn System.getenv(vm: VM, mut th: Th) -> Map needs { Os } fails { Ex } {
-    let sf = th.enter(10, vm)?
     let mm1: Object = Object { r: classOf(C_System).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if System.env_(vm).r == 0 {
-            let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
-            let b: ByteArr = Sys.environment(vm, mut th)?.keep(sf + 1, vm)
+            let sf = th.open(4, 10, vm)?
+            let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+            let b: ByteArr = Sys.environment(vm, mut th)?.keep(sf, 1, vm)
             {
                 let a: i32 = 0
                 let i: i32 = 0
                 while i < b.len(0x4cceb80, vm)? {
+                    th.poll(vm)
                     if b.at(i, 0xecfd447, vm)? == 0 {
                         if System.split(b, a, i, vm)? > 0 {
-                            let _ = { let t1: List_java = l; let t2: Object = Object { r: Arrays.copyOfRange_bytes_int_int(b, a, i, vm, mut th)?.r }.keep(sf + 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+                            let _ = { let t1: List_java = l; let t2: Object = Object { r: Arrays.copyOfRange_bytes_int_int(b, a, i, vm, mut th)?.r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
                         }
                         a = i + 1
                     }
@@ -319,35 +355,43 @@ pub fn System.getenv(vm: VM, mut th: Th) -> Map needs { Os } fails { Ex } {
                 }
             }
             // The first of two equal names counts. The order is the one of Java's table, which has the names as bytes.
-            let t: Map = Map { r: HashMap.new_int(Collection.size_v(Collection { r: l.r }.nn(0xd249e5c)?, vm, mut th)? + 3, vm, mut th)?.r }.keep(sf + 2, vm)
+            let t: Map = Map { r: HashMap.new_int(Collection.size_v(Collection { r: l.r }.nn(0xd249e5c)?, vm, mut th)? + 3, vm, mut th)?.r }.keep(sf, 2, vm)
             {
                 let i: i32 = Collection.size_v(Collection { r: l.r }.nn(0xd249e5c)?, vm, mut th)? - 1
+                th.more(sf, 4, 7, vm)
                 while i >= 0 {
-                    let s: ByteArr = ByteArr.cast(List_java.get_v(l.nn(0x403b637)?, i, vm, mut th)?.r, vm)?.keep(sf + 3, vm)
+                    th.poll(vm)
+                    let s: ByteArr = ByteArr.cast(List_java.get_v(l.nn(0x403b637)?, i, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
                     let k: i32 = System.split(s, 0, s.len(0x28346c6, vm)?, vm)?
-                    let _ = { let t3: Map = t; let t4: Object = Object { r: System_Name.new(Arrays.copyOf_bytes_int(s, k, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.r }.keep(sf + 6, vm); let t5: Object = Object { r: Arrays.copyOfRange_bytes_int_int(s, k + 1, s.len(0x28346c6, vm)?, vm, mut th)?.r }.keep(sf + 5, vm); Map.put_v(t3.nn(0x3289a0a)?, t4, t5, vm, mut th)? }
+                    let _ = { let t3: Map = t; let t4: Object = Object { r: System_Name.new(Arrays.copyOf_bytes_int(s, k, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.r }.keep(sf, 6, vm); let t5: Object = Object { r: Arrays.copyOfRange_bytes_int_int(s, k + 1, s.len(0x28346c6, vm)?, vm, mut th)?.r }.keep(sf, 5, vm); Map.put_v(t3.nn(0x3289a0a)?, t4, t5, vm, mut th)? }
                     i = i - 1
                 }
+                th.sp = sf + 4
             }
-            let m: Map = Map { r: LinkedHashMap.new(vm, mut th)?.r }.keep(sf + 3, vm)
+            let m: Map = Map { r: LinkedHashMap.new(vm, mut th)?.r }.keep(sf, 3, vm)
             System.raw_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
             {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.entrySet_v(t.nn(0xdb5a652)?, vm, mut th)?.r }.keep(sf + 4, vm).nn(0xa851844)?, vm, mut th)?.keep(sf + 4, vm)
+                th.more(sf, 4, 10, vm)
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.entrySet_v(t.nn(0xdb5a652)?, vm, mut th)?.r }.keep(sf, 4, vm).nn(0xa851844)?, vm, mut th)?.keep(sf, 4, vm)
                 while Iterator.hasNext_v(i_.nn(0x9ed179d)?, vm, mut th)? {
-                    let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?.keep(sf + 5, vm)
-                    let _ = { let t6: Map = m; let t7: Object = Object { r: System.known(System_Name.cast(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.r, vm)?.nn(0xea9a83c)?.b_(vm).keep(sf + 6, vm), vm, mut th)?.r }.keep(sf + 9, vm); let t8: Object = Object { r: System.known(ByteArr.cast(Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.r, vm)?.keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 8, vm); Map.put_v(t6.nn(0xd832929)?, t7, t8, vm, mut th)? }
+                    th.poll(vm)
+                    let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?.keep(sf, 5, vm)
+                    let _ = { let t6: Map = m; let t7: Object = Object { r: System.known(System_Name.cast(Map_Entry.getKey_v(e.nn(0x3e2e688)?, vm, mut th)?.r, vm)?.nn(0xea9a83c)?.b_(vm).keep(sf, 6, vm), vm, mut th)?.r }.keep(sf, 9, vm); let t8: Object = Object { r: System.known(ByteArr.cast(Map_Entry.getValue_v(e.nn(0x5bc2081)?, vm, mut th)?.r, vm)?.keep(sf, 7, vm), vm, mut th)?.r }.keep(sf, 8, vm); Map.put_v(t6.nn(0xd832929)?, t7, t8, vm, mut th)? }
                 }
+                th.sp = sf + 4
             }
             System.env_set(Collections.unmodifiableMap(m, Collections.on(vm, mut th)?, mut th)?, vm)
+            th.sp = sf
         }
-        let rr3: Map = System.env_(vm).keep(sf, vm)
+        let sf = th.open(1, 1, vm)?
+        let rr3: Map = System.env_(vm).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr3, sf, mut th)
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 10
-        vm.drop(sf, sf + 10)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -356,8 +400,8 @@ pub fn System.getenv(vm: VM, mut th: Th) -> Map needs { Os } fails { Ex } {
 }
 
 pub fn System.getenv_Str(name: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Str.cast(Map.get_v(System.getenv(vm, mut th)?.keep(sf, vm).nn(0xe35adff)?, Object { r: name.r }, vm, mut th)?.r, vm)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(Str.cast(Map.get_v(System.getenv(vm, mut th)?.keep(sf, 0, vm).nn(0xe35adff)?, Object { r: name.r }, vm, mut th)?.r, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn System.getSecurityManager(vm: VM) -> SecurityManager {
@@ -366,24 +410,34 @@ pub fn System.getenv_Str(name: Str, vm: VM, mut th: Th) -> Str needs { Os } fail
 
 /// As in Java, only a program that starts with `-Djava.security.manager=allow` can do this.
 pub fn System.setSecurityManager(sm: SecurityManager, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if (sm.r == 0) && (System.security_(vm).r == 0) {
+        return ()
+    }
+    let sf = th.enter(1, 2, vm)?
+    if (!Str.equals(S_allow, Object { r: System.getProperty_Str(S_java_security_manager, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?) {
+        System.setSecurityManager_x1(vm, mut th)?
         th.sp = sf; return ()
     }
-    if (!Str.equals(S_allow, Object { r: System.getProperty_Str(S_java_security_manager, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?) {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_The_Security_Manager_is_deprecated_and, vm, mut th)? }).r)
-    }
     if System.security_(vm).r != 0 {
-        { let t1: SecurityManager = System.security_(vm).keep(sf + 1, vm); let t2: Permission = Permission { r: RuntimePermission.new_Str(S_setSecurityManager, vm, mut th)?.r }.keep(sf, vm); SecurityManager.checkPermission_Permission_v(t1.nn(0x5d8cf8f)?, t2, vm, mut th)? }
+        th.more(sf, 1, 2, vm)
+        { let t1: SecurityManager = System.security_(vm).keep(sf, 1, vm); let t2: Permission = Permission { r: RuntimePermission.new_Str(S_setSecurityManager, vm, mut th)?.r }.keep(sf, 0, vm); SecurityManager.checkPermission_Permission_v(t1.nn(0x5d8cf8f)?, t2, vm, mut th)? }
+        th.sp = sf + 1
     }
     System.security_set(sm, vm)
     th.sp = sf; return ()
 }
 
+// A part of setSecurityManager that ends with an exception.
+@cold fn System.setSecurityManager_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(S_The_Security_Manager_is_deprecated_and, vm, mut th)? }).r)
+}
+
 // Static initializers
 pub fn System.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    System.in__set(InputStream { r: BufferedInputStream.new_InputStream(InputStream { r: FileInputStream.new_FileDescriptor(FileDescriptor.in__(FileDescriptor.on(vm, mut th)?), vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.r }, vm)
+    let sf = th.enter(1, 1, vm)?
+    System.in__set(InputStream { r: BufferedInputStream.new_InputStream(InputStream { r: FileInputStream.new_FileDescriptor(FileDescriptor.in__(FileDescriptor.on(vm, mut th)?), vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?.r }, vm)
     System.out_set(System.stream(FileDescriptor.out_(FileDescriptor.on(vm, mut th)?), S_stdout_encoding, vm, mut th)?, vm)
     System.err_set(System.stream(FileDescriptor.err_(FileDescriptor.on(vm, mut th)?), S_stderr_encoding, vm, mut th)?, vm)
     th.sp = sf; return ()
@@ -401,7 +455,7 @@ pub fn System.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct System_Name { pub r: u32 }
 pub const System_Name.null: System_Name = System_Name { r: 0 }
 @inline(always) pub fn System_Name.nn(this: System_Name, site: u64) -> System_Name fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn System_Name.keep(this: System_Name, at: u32, vm: VM) -> System_Name { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn System_Name.keep(this: System_Name, sf: u32, k: u64, vm: VM) -> System_Name { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn System_Name.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_System_Name }
 @inline(always) pub fn System_Name.cast(o: u32, vm: VM) -> System_Name fails { Ex } { if o != 0 && !System_Name.is(o, vm) { fail badCast(o, C_System_Name, vm) }; System_Name { r: o } }
 @inline(always) pub fn System_Name.b_(this: System_Name, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -423,5 +477,5 @@ pub fn System_Name.new(a0: ByteArr, vm: VM, mut th: Th) -> System_Name needs { O
 }
 
 @inline(always) pub fn System_Name.equals(this: System_Name, o: Object, vm: VM) -> bool fails { Ex } {
-    return System_Name.is(o.r, vm) && Arrays.equals_bytes_bytes(this.b_(vm), System_Name.cast(o.r, vm)?.nn(0x59d879f)?.b_(vm), vm)?
+    return System_Name.is(o.r, vm) && Arrays.equals_bytes_bytes(this.b_(vm), System_Name { r: o.r }.b_(vm), vm)?
 }

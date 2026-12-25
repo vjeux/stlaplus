@@ -108,7 +108,7 @@ namespace stla
 @derive(Copy, Eq) pub struct TypeAdapter { pub r: u32 }
 pub const TypeAdapter.null: TypeAdapter = TypeAdapter { r: 0 }
 @inline(always) pub fn TypeAdapter.nn(this: TypeAdapter, site: u64) -> TypeAdapter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TypeAdapter.keep(this: TypeAdapter, at: u32, vm: VM) -> TypeAdapter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TypeAdapter.keep(this: TypeAdapter, sf: u32, k: u64, vm: VM) -> TypeAdapter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TypeAdapter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_TypeAdapter && k <= 42) || (k >= CLASS_COUNT && vm.isUser(k, C_TypeAdapter)) }
 @inline(always) pub fn TypeAdapter.cast(o: u32, vm: VM) -> TypeAdapter fails { Ex } { if o != 0 && !TypeAdapter.is(o, vm) { fail badCast(o, C_TypeAdapter, vm) }; TypeAdapter { r: o } }
 
@@ -130,9 +130,9 @@ pub const TypeAdapter.null: TypeAdapter = TypeAdapter { r: 0 }
 /// @param value the Java object to convert. May be {@code null}.
 /// @since 2.2
 pub fn TypeAdapter.toJson_Writer_Object(this: TypeAdapter, out: Writer, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let writer: JsonWriter = { let _ = JsonWriter.on(vm, mut th)?; JsonWriter.new(out, vm, mut th)? }
-    TypeAdapter.write_v(this, writer.keep(sf, vm), value, vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    TypeAdapter.write_v(this, writer.keep(sf, 0, vm), value, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -147,20 +147,30 @@ pub fn TypeAdapter.toJson_Writer_Object(this: TypeAdapter, out: Writer, value: O
 /// @param value the Java object to convert. May be {@code null}.
 /// @since 2.2
 pub fn TypeAdapter.toJson_Object(this: TypeAdapter, value: Object, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let stringBuilder: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let stringBuilder: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     try {
-        TypeAdapter.toJson_Writer_Object(this, Streams.writerForAppendable(Appendable { r: stringBuilder.r }, vm, mut th)?.keep(sf + 1, vm), value, vm, mut th)?
+        th.more(sf, 1, 2, vm)
+        TypeAdapter.toJson_Writer_Object(this, Streams.writerForAppendable(Appendable { r: stringBuilder.r }, vm, mut th)?.keep(sf, 1, vm), value, vm, mut th)?
+        th.sp = sf + 1
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf + 1, sf + 3)
-        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 2, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = sf + 1
+        TypeAdapter.toJson_Object_x1(ee1, vm, mut th)?
+        return leave(Str.null, sf, mut th)
     } }
     return leave(StringBuilder.toString(stringBuilder.nn(0xe42a69d)?, vm, mut th)?, sf, mut th)
+}
+
+// A part of toJson_Object that ends with an exception.
+@cold fn TypeAdapter.toJson_Object_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// Converts {@code value} to a JSON tree.
@@ -171,21 +181,30 @@ pub fn TypeAdapter.toJson_Object(this: TypeAdapter, value: Object, vm: VM, mut t
 ///     Object)}
 /// @since 2.2
 pub fn TypeAdapter.toJsonTree(this: TypeAdapter, value: Object, vm: VM, mut th: Th) -> JsonElement needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
-        let jsonWriter: JsonTreeWriter = ({ let _ = JsonTreeWriter.on(vm, mut th)?; JsonTreeWriter.new(vm, mut th)? }).keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let jsonWriter: JsonTreeWriter = ({ let _ = JsonTreeWriter.on(vm, mut th)?; JsonTreeWriter.new(vm, mut th)? }).keep(sf, 0, vm)
         TypeAdapter.write_v(this, JsonWriter { r: jsonWriter.r }, value, vm, mut th)?
         return leave(JsonTreeWriter.get(jsonWriter.nn(0x82f0160)?, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        TypeAdapter.toJsonTree_x1(ee1, vm, mut th)?
+        return JsonElement.null
     } }
     return JsonElement.null
+}
+
+// A part of toJsonTree that ends with an exception.
+@cold fn TypeAdapter.toJsonTree_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 // Reads one JSON value (an array, object, string, number, boolean or null) and converts it to a
@@ -207,9 +226,9 @@ pub fn TypeAdapter.toJsonTree(this: TypeAdapter, value: Object, vm: VM, mut th: 
 /// @return the converted Java object. May be {@code null}.
 /// @since 2.2
 pub fn TypeAdapter.fromJson_Reader(this: TypeAdapter, in_: Reader, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let reader: JsonReader = { let _ = JsonReader.on(vm, mut th)?; JsonReader.new(in_, vm, mut th)? }
-    return leave(TypeAdapter.read_v(this, reader.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.open(1, 1, vm)?
+    return leave(TypeAdapter.read_v(this, reader.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Converts the JSON document in {@code json} to a Java object.
@@ -225,8 +244,8 @@ pub fn TypeAdapter.fromJson_Reader(this: TypeAdapter, in_: Reader, vm: VM, mut t
 /// @return the converted Java object. May be {@code null}.
 /// @since 2.2
 pub fn TypeAdapter.fromJson_Str(this: TypeAdapter, json: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(TypeAdapter.fromJson_Reader(this, Reader { r: StringReader.new(json, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(TypeAdapter.fromJson_Reader(this, Reader { r: StringReader.new(json, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Converts {@code jsonTree} to a Java object.
@@ -236,20 +255,29 @@ pub fn TypeAdapter.fromJson_Str(this: TypeAdapter, json: Str, vm: VM, mut th: Th
 /// @throws JsonIOException wrapping {@code IOException}s thrown by {@link #read(JsonReader)}
 /// @since 2.2
 pub fn TypeAdapter.fromJsonTree(this: TypeAdapter, jsonTree: JsonElement, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let base1: u32 = th.sp
     try {
         let jsonReader: JsonReader = JsonReader { r: ({ let _ = JsonTreeReader.on(vm, mut th)?; JsonTreeReader.new(jsonTree, vm, mut th)? }).r }
-        return leave(TypeAdapter.read_v(this, jsonReader.keep(sf, vm), vm, mut th)?, sf, mut th)
+        let sf = th.open(1, 1, vm)?
+        return leave(TypeAdapter.read_v(this, jsonReader.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IOException.is(xx2.r, vm) {
-            let e: IOException = IOException { r: xx2.r }.keep(sf + 1, vm)
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        TypeAdapter.fromJsonTree_x1(ee1, vm, mut th)?
+        return Object.null
     } }
     return Object.null
+}
+
+// A part of fromJsonTree that ends with an exception.
+@cold fn TypeAdapter.fromJsonTree_x1(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if IOException.is(xx1.r, vm) {
+        let e: IOException = IOException { r: xx1.r }.keep(sf, 2, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; JsonIOException.new_Throwable(Throwable { r: e.r }, vm, mut th)? }).r)
+    } else { fail ee1 }
 }
 
 /// This wrapper method is used to make a type adapter null tolerant. In general, a type adapter is
@@ -302,7 +330,7 @@ pub fn TypeAdapter.fromJsonTree(this: TypeAdapter, jsonTree: JsonElement, vm: VM
 @derive(Copy, Eq) pub struct TypeAdapter_NullSafeTypeAdapter { pub r: u32 }
 pub const TypeAdapter_NullSafeTypeAdapter.null: TypeAdapter_NullSafeTypeAdapter = TypeAdapter_NullSafeTypeAdapter { r: 0 }
 @inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.nn(this: TypeAdapter_NullSafeTypeAdapter, site: u64) -> TypeAdapter_NullSafeTypeAdapter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.keep(this: TypeAdapter_NullSafeTypeAdapter, at: u32, vm: VM) -> TypeAdapter_NullSafeTypeAdapter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.keep(this: TypeAdapter_NullSafeTypeAdapter, sf: u32, k: u64, vm: VM) -> TypeAdapter_NullSafeTypeAdapter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TypeAdapter_NullSafeTypeAdapter }
 @inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.cast(o: u32, vm: VM) -> TypeAdapter_NullSafeTypeAdapter fails { Ex } { if o != 0 && !TypeAdapter_NullSafeTypeAdapter.is(o, vm) { fail badCast(o, C_TypeAdapter_NullSafeTypeAdapter, vm) }; TypeAdapter_NullSafeTypeAdapter { r: o } }
 @inline(always) pub fn TypeAdapter_NullSafeTypeAdapter.this_0_(this: TypeAdapter_NullSafeTypeAdapter, vm: VM) -> TypeAdapter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TypeAdapter { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -321,7 +349,7 @@ pub fn TypeAdapter_NullSafeTypeAdapter.new(a0: TypeAdapter, vm: VM, mut th: Th) 
 }
 
 pub fn TypeAdapter_NullSafeTypeAdapter.write(this: TypeAdapter_NullSafeTypeAdapter, out: JsonWriter, value: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(1, 1, vm)?
     if value.r == 0 {
         let _ = JsonWriter.nullValue_v(out.nn(0xb05f373)?, vm, mut th)?
     } else {
@@ -331,8 +359,8 @@ pub fn TypeAdapter_NullSafeTypeAdapter.write(this: TypeAdapter_NullSafeTypeAdapt
 }
 
 pub fn TypeAdapter_NullSafeTypeAdapter.read(this: TypeAdapter_NullSafeTypeAdapter, reader: JsonReader, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if JsonReader.peek_v(reader.nn(0xa0a843c)?, vm, mut th)?.keep(sf, vm).r == JsonToken.NULL_(JsonToken.on(vm, mut th)?).r {
+    let sf = th.enter(1, 1, vm)?
+    if JsonReader.peek_v(reader.nn(0xa0a843c)?, vm, mut th)?.keep(sf, 0, vm).r == JsonToken.NULL_(JsonToken.on(vm, mut th)?).r {
         JsonReader.nextNull_v(reader.nn(0x4b282fd)?, vm, mut th)?
         return leave(Object.null, sf, mut th)
     }
@@ -340,6 +368,6 @@ pub fn TypeAdapter_NullSafeTypeAdapter.read(this: TypeAdapter_NullSafeTypeAdapte
 }
 
 pub fn TypeAdapter_NullSafeTypeAdapter.toString(this: TypeAdapter_NullSafeTypeAdapter, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(cat3(S_NullSafeTypeAdapter, Str.valueOf_Object(Object { r: this.this_0_(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)?, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(cat3(S_NullSafeTypeAdapter, Str.valueOf_Object(Object { r: this.this_0_(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__7a27, vm, mut th)?, sf, mut th)
 }

@@ -8,7 +8,7 @@ namespace stla
 @derive(Copy, Eq) pub struct UserClass { pub r: u32 }
 pub const UserClass.null: UserClass = UserClass { r: 0 }
 @inline(always) pub fn UserClass.nn(this: UserClass, site: u64) -> UserClass fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UserClass.keep(this: UserClass, at: u32, vm: VM) -> UserClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UserClass.keep(this: UserClass, sf: u32, k: u64, vm: VM) -> UserClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UserClass.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UserClass }
 @inline(always) pub fn UserClass.cast(o: u32, vm: VM) -> UserClass fails { Ex } { if o != 0 && !UserClass.is(o, vm) { fail badCast(o, C_UserClass, vm) }; UserClass { r: o } }
 pub const UserClass.BYTECODE: i32 = 0
@@ -80,24 +80,26 @@ pub const UserClass.HANDLE: i32 = 4
 /// The end of the type at `i`.
 @overflow(wrap)
 pub fn UserClass.skip(d: Str, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let i: i32 = i
     while Str.charAt(d.nn(0x1304481)?, i, vm, mut th)? == '[' {
         i = i + 1
     }
-    return leave(if Str.charAt(d.nn(0x1304481)?, i, vm, mut th)? == 'L' { Str.indexOf_int_int(d.nn(0xaaf7cfd)?, 59, i, vm, mut th)? + 1 } else { i + 1 }, sf, mut th)
+    return if Str.charAt(d.nn(0x1304481)?, i, vm, mut th)? == 'L' { Str.indexOf_int_int(d.nn(0xaaf7cfd)?, 59, i, vm, mut th)? + 1 } else { i + 1 }
 }
 
 pub fn UserClass.types(desc: Str, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i: i32 = 1
+        th.more(sf, 1, 2, vm)
         while Str.charAt(desc.nn(0xf2b87de)?, i, vm, mut th)? != ')' {
+            th.poll(vm)
             let j: i32 = UserClass.skip(desc, i, vm, mut th)?
-            let _ = { let t1: List_java = l; let t2: Object = Object { r: Str.substring_int_int(desc.nn(0x4f228b4)?, i, j, vm, mut th)?.r }.keep(sf + 1, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+            let _ = { let t1: List_java = l; let t2: Object = Object { r: Str.substring_int_int(desc.nn(0x4f228b4)?, i, j, vm, mut th)?.r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
             i = j
         }
+        th.sp = sf + 1
     }
     return leave(l, sf, mut th)
 }
@@ -126,282 +128,343 @@ pub fn UserClass.init(this: UserClass, loader: ClassLoader, name: Str, vm: VM, m
     return ()
 }
 pub fn UserClass.new(a0: ClassLoader, a1: Str, vm: VM, mut th: Th) -> UserClass needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = UserClass { r: alloc(C_UserClass, 22, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = UserClass { r: alloc(C_UserClass, 22, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn UserClass.add(this: UserClass, m: UserClass_Meth, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     UserClass_Meth.shape(m.nn(0x1f3090f)?, vm, mut th)?
     let _ = List_java.add_Object_v(this.meths_(vm).nn(0xc991736)?, Object { r: m.r }, vm, mut th)?
-    let _ = { let t1: Map = this.own_(vm); let t2: Object = Object { r: cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf + 1, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf, vm), vm, mut th)?.r }.keep(sf + 2, vm); let t3: Object = Object { r: m.r }; Map.put_v(t1.nn(0xc2fba99)?, t2, t3, vm, mut th)? }
+    let sf = th.enter(3, 3, vm)?
+    let _ = { let t1: Map = this.own_(vm); let t2: Object = Object { r: cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf, 1, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf, 0, vm), vm, mut th)?.r }.keep(sf, 2, vm); let t3: Object = Object { r: m.r }; Map.put_v(t1.nn(0xc2fba99)?, t2, t3, vm, mut th)? }
     th.sp = sf; return ()
 }
 
 // ---------------------------------------------------------------- number and layout
 @overflow(wrap)
 pub fn UserClass.link(this: UserClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(6, vm)?
     if this.modifiers_(vm) < 0 {
         this.modifiers_set(this.access_(vm) & 32735, vm)
     }
     let words: i32 = 1
     let statics: i32 = 0
-    let refs: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    let sf = th.enter(2, 6, vm)?
+    let refs: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     if this.sup_(vm).r != 0 {
         if Class.isInterface(this.sup_(vm).nn(0x7857218)?, vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IncompatibleClassChangeError.new_Str(cat5(S_class__c6ff, this.name_(vm), S_has_interface, Class.getName(this.sup_(vm).keep(sf + 1, vm).nn(0x948c73b)?, vm, mut th)?.keep(sf + 2, vm), S_as_super_class, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+            UserClass.link_x1(this, vm, mut th)?
+            th.sp = sf; return ()
         }
         words = Class.words(this.sup_(vm).nn(0xfa1c18a)?, vm)
         {
-            let arr_: IntArr = Class.places(this.sup_(vm).keep(sf + 1, vm).nn(0x25dc105)?, vm, mut th)?.keep(sf + 1, vm)
+            let arr_: IntArr = Class.places(this.sup_(vm).keep(sf, 1, vm).nn(0x25dc105)?, vm, mut th)?.keep(sf, 1, vm)
             let len_: i32 = arr_.len(0x9ce7d5e, vm)?
             let i_: i32 = 0
+            th.more(sf, 2, 3, vm)
             while i_ < len_ {
+                th.poll(vm)
                 let i: i32 = arr_.at(i_, 0x374d05f, vm)?
-                let _ = { let t1: List_java = refs; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm); List_java.add_Object_v(t1.nn(0x404718a)?, t2, vm, mut th)? }
+                let _ = { let t1: List_java = refs; let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0x404718a)?, t2, vm, mut th)? }
                 i_ = i_ + 1
             }
+            th.sp = sf + 2
         }
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf + 1, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf, 1, vm)
+        th.more(sf, 2, 4, vm)
         while Iterator.hasNext_v(i_.nn(0x9ed179d)?, vm, mut th)? {
-            let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             {
-                let t3: UserClass_Fld = v; let t4: u16 = if Str.charAt(v.nn(0xd123178)?.type__(vm).keep(sf + 3, vm).nn(0x67145bf)?, 0, vm, mut th)? == '[' { 'L' } else { Str.charAt(v.nn(0xd123178)?.type__(vm).keep(sf + 4, vm).nn(0x67145bf)?, 0, vm, mut th)? }; t3.nn(0x3d28d26)?.kind_set(t4, vm)
+                let t3: UserClass_Fld = v; let t4: u16 = if Str.charAt(v.nn(0xd123178)?.type__(vm).nn(0x67145bf)?, 0, vm, mut th)? == '[' { 'L' } else { Str.charAt(v.nn(0xd123178)?.type__(vm).nn(0x67145bf)?, 0, vm, mut th)? }; t3.nn(0x3d28d26)?.kind_set(t4, vm)
                 if UserClass_Fld.isStatic(v.nn(0xe996ac8)?, vm) {
                     let t6: UserClass_Fld = v; let t7: i32 = { let t5: i32 = statics; statics = t5 + 1; t5 }; t6.nn(0xe02c6ed)?.at_set(t7, vm)
                     continue
                 }
                 v.nn(0xe02c6ed)?.at_set(words, vm)
                 if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
-                    let _ = { let t8: List_java = refs; let t9: Object = Object { r: Integer.valueOf_int(words, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm); List_java.add_Object_v(t8.nn(0x404718a)?, t9, vm, mut th)? }
+                    let _ = { let t8: List_java = refs; let t9: Object = Object { r: Integer.valueOf_int(words, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm); List_java.add_Object_v(t8.nn(0x404718a)?, t9, vm, mut th)? }
                 }
                 words = words + (if (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D') { 2i32 } else { 1 })
             }
         }
+        th.sp = sf + 2
     }
     this.values_set(Arr.new(statics, C_Object, vm, mut th)?, vm)
     this.prims_set(LongArr.new(statics, vm, mut th)?, vm)
-    let up: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; LinkedHashSet.new(vm, mut th)? }).r }.keep(sf + 1, vm)
+    let up: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; LinkedHashSet.new(vm, mut th)? }).r }.keep(sf, 1, vm)
     {
-        let k: Class = this.sup_(vm).keep(sf + 2, vm)
+        th.more(sf, 2, 4, vm)
+        let k: Class = this.sup_(vm).keep(sf, 2, vm)
         while k.r != 0 {
-            let _ = { let t10: Collection = Collection { r: up.r }; let t11: Object = Object { r: Integer.valueOf_int(Class.id(k.nn(0x79574c5)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm); Collection.add_v(t10.nn(0x056d48f)?, t11, vm, mut th)? }
-            k = Class.getSuperclass(k.nn(0x748b409)?, vm).keep(sf + 2, vm)
+            th.poll(vm)
+            let _ = { let t10: Collection = Collection { r: up.r }; let t11: Object = Object { r: Integer.valueOf_int(Class.id(k, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm); Collection.add_v(t10.nn(0x056d48f)?, t11, vm, mut th)? }
+            k = Class.getSuperclass(k, vm).keep(sf, 2, vm)
         }
+        th.sp = sf + 2
     }
     if this.sup_(vm).r != 0 {
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(this.sup_(vm).keep(sf + 2, vm).nn(0x833d72b)?, vm, mut th)?.r }.keep(sf + 3, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf + 2, vm)
+            th.more(sf, 2, 4, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(this.sup_(vm).keep(sf, 2, vm).nn(0x833d72b)?, vm, mut th)?.r }.keep(sf, 3, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf, 2, vm)
             while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+                th.poll(vm)
                 let i: Class = Class.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
-                let _ = { let t12: Collection = Collection { r: up.r }; let t13: Object = Object { r: Integer.valueOf_int(Class.id(i.nn(0x5f87917)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 3, vm); Collection.add_v(t12.nn(0x056d48f)?, t13, vm, mut th)? }
+                let _ = { let t12: Collection = Collection { r: up.r }; let t13: Object = Object { r: Integer.valueOf_int(Class.id(i.nn(0x5f87917)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm); Collection.add_v(t12.nn(0x056d48f)?, t13, vm, mut th)? }
             }
+            th.sp = sf + 2
         }
     }
     {
-        let arr_: Arr = this.ifs_(vm).keep(sf + 2, vm)
+        th.more(sf, 2, 6, vm)
+        let arr_: Arr = this.ifs_(vm).keep(sf, 2, vm)
         let len_: i32 = arr_.len(0x2cfba65, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let i: Class = Class { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf + 3, vm)
+            th.poll(vm)
+            let i: Class = Class { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 3, vm)
             {
-                let _ = { let t14: Collection = Collection { r: up.r }; let t15: Object = Object { r: Integer.valueOf_int(Class.id(i.nn(0x5f87917)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 4, vm); Collection.add_v(t14.nn(0x056d48f)?, t15, vm, mut th)? }
+                let _ = { let t14: Collection = Collection { r: up.r }; let t15: Object = Object { r: Integer.valueOf_int(Class.id(i.nn(0x5f87917)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 4, vm); Collection.add_v(t14.nn(0x056d48f)?, t15, vm, mut th)? }
                 {
-                    let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(i.nn(0x52c86b3)?, vm, mut th)?.r }.keep(sf + 4, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf + 4, vm)
+                    let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(i.nn(0x52c86b3)?, vm, mut th)?.r }.keep(sf, 4, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf, 4, vm)
                     while Iterator.hasNext_v(i_.nn(0x6f348c0)?, vm, mut th)? {
+                        th.poll(vm)
                         let j: Class = Class.cast(Iterator.next_v(i_.nn(0xc10f157)?, vm, mut th)?.r, vm)?
-                        let _ = { let t16: Collection = Collection { r: up.r }; let t17: Object = Object { r: Integer.valueOf_int(Class.id(j.nn(0x6c6f6ee)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 5, vm); Collection.add_v(t16.nn(0x056d48f)?, t17, vm, mut th)? }
+                        let _ = { let t16: Collection = Collection { r: up.r }; let t17: Object = Object { r: Integer.valueOf_int(Class.id(j.nn(0x6c6f6ee)?, vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 5, vm); Collection.add_v(t16.nn(0x056d48f)?, t17, vm, mut th)? }
                     }
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 2
     }
     let kind: i32 = ((if (this.access_(vm) & 512) != 0 { 1i32 } else { 0 }) | (if (this.access_(vm) & 1024) != 0 { 2i32 } else { 0 })) | (if (this.access_(vm) & 16384) != 0 { 4i32 } else { 0 })
     let mm1: Object = Object { r: classOf(C_UserClass).r }
     mm1.enter(vm, mut th)?
     try {
         {
-            this.self__set(Class.new_int_Str_UserClass_int_ints_ints_int_int(UserClass.next_(vm), this.name_(vm), this, words, UserClass.ints(Collection { r: refs.r }, vm, mut th)?.keep(sf + 3, vm), UserClass.ints(Collection { r: up.r }, vm, mut th)?.keep(sf + 2, vm), if this.sup_(vm).r == 0 { 0 } else { Class.id(this.sup_(vm).nn(0x06d06ab)?, vm) }, kind, vm, mut th)?, vm)
+            th.more(sf, 2, 4, vm)
+            this.self__set(Class.new_int_Str_UserClass_int_ints_ints_int_int(UserClass.next_(vm), this.name_(vm), this, words, UserClass.ints(Collection { r: refs.r }, vm, mut th)?.keep(sf, 3, vm), UserClass.ints(Collection { r: up.r }, vm, mut th)?.keep(sf, 2, vm), if this.sup_(vm).r == 0 { 0 } else { Class.id(this.sup_(vm).nn(0x06d06ab)?, vm) }, kind, vm, mut th)?, vm)
             if !Class.register(this.self__(vm), vm) {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new_Str(S_too_many_classes, vm, mut th)? }).r)
+                UserClass.link_x2(vm, mut th)?
+                th.sp = sf; return ()
             }
             UserClass.next_set(UserClass.next_(vm) + 1, vm)
+            th.sp = sf + 2
         }
     } catch { ee3 => {
-        th.sp = sf + 6
-        vm.drop(sf + 2, sf + 6)
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
         vm.st(sf + 2, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.meths_(vm).r }.nn(0xfa84da6)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 3, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.meths_(vm).r }.nn(0xfa84da6)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+            th.poll(vm)
             let m: UserClass_Meth = UserClass_Meth.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?
             m.nn(0x27b3b34)?.owner_set(this.self__(vm), vm)
         }
+        th.sp = sf + 2
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf + 2, vm)
+        th.more(sf, 2, 3, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+            th.poll(vm)
             let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?
             {
                 v.nn(0x9bda7c2)?.owner_set(this.self__(vm), vm)
                 v.nn(0x4dbf37c)?.user_set(this, vm)
             }
         }
+        th.sp = sf + 2
     }
     th.sp = sf; return ()
 }
 
+// A part of link that ends with an exception.
+@cold fn UserClass.link_x1(this: UserClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IncompatibleClassChangeError.new_Str(cat5(S_class__c6ff, this.name_(vm), S_has_interface, Class.getName(this.sup_(vm).keep(sf, 1, vm).nn(0x948c73b)?, vm, mut th)?.keep(sf, 2, vm), S_as_super_class, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of link that ends with an exception.
+@cold fn UserClass.link_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; OutOfMemoryError.new_Str(S_too_many_classes, vm, mut th)? }).r)
+}
+
 @overflow(wrap)
 pub fn UserClass.ints(l: Collection, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    let r: IntArr = IntArr.new(Collection.size_v(l.nn(0x69702a8)?, vm, mut th)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: IntArr = IntArr.new(Collection.size_v(l.nn(0x69702a8)?, vm, mut th)?, vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = 0
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x976b360)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x976b360)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+            th.poll(vm)
             let i: i32 = Integer.intValue(Integer.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.nn(0x600cc41)?, vm)
             r.set({ let t1: i32 = n; n = t1 + 1; t1 }, i, 0xc0c18bb, vm)?
         }
+        th.sp = sf + 1
     }
     return leave(r, sf, mut th)
 }
 
 // ---------------------------------------------------------------- types
 pub fn UserClass.load(this: UserClass, n: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if Str.charAt(n.nn(0x9412ee6)?, 0, vm, mut th)? == '[' {
-        return leave(UserClass.type_(this, n, vm, mut th)?, sf, mut th)
+        return UserClass.type_(this, n, vm, mut th)?
     }
+    let base1: u32 = th.sp
     try {
-        return leave(ClassLoader.loadClass_v(this.loader_(vm).nn(0x4399ff9)?, n, vm, mut th)?, sf, mut th)
+        return ClassLoader.loadClass_v(this.loader_(vm).nn(0x4399ff9)?, n, vm, mut th)?
     } catch { ee1 => {
-        th.sp = sf + 3
-        vm.drop(sf, sf + 3)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }.keep(sf + 1, vm)
-            let x: NoClassDefFoundError = ({ let _ = Throwable.on(vm, mut th)?; NoClassDefFoundError.new_Str(Str.replace_char_char(n.nn(0x01ecf64)?, '.', '/', vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).keep(sf + 2, vm)
-            let _ = Throwable.initCause_v(Throwable { r: x.r }.nn(0xdd01e5b)?, Throwable { r: e.r }, vm, mut th)?
-            fail thrown(x.nn(0xa3dafc1)?.r)
-        } else { fail ee1 }
+        th.sp = base1
+        UserClass.load_x1(n, ee1, vm, mut th)?
+        return Class.null
     } }
     return Class.null
+}
+
+// A part of load that ends with an exception.
+@cold fn UserClass.load_x1(n: Str, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, n.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if ClassNotFoundException.is(xx1.r, vm) {
+        let e: ClassNotFoundException = ClassNotFoundException { r: xx1.r }.keep(sf, 3, vm)
+        let x: NoClassDefFoundError = ({ let _ = Throwable.on(vm, mut th)?; NoClassDefFoundError.new_Str(Str.replace_char_char(n.nn(0x01ecf64)?, '.', '/', vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).keep(sf, 4, vm)
+        let _ = Throwable.initCause_v(Throwable { r: x.r }.nn(0xdd01e5b)?, Throwable { r: e.r }, vm, mut th)?
+        fail thrown(x.nn(0xa3dafc1)?.r)
+    } else { fail ee1 }
 }
 
 /// The class for a type.
 @overflow(wrap)
 pub fn UserClass.type_(this: UserClass, d: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     let c: u16 = Str.charAt(d.nn(0x1304481)?, 0, vm, mut th)?
     if c == 'L' {
-        return leave(UserClass.load(this, ({ let t1: Str = d; let t2: i32 = Str.length(d.nn(0x26c6d13)?, vm)? - 1; Str.substring_int_int(t1.nn(0x11937fd)?, 1, t2, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(UserClass.load(this, ({ let t1: Str = d; let t2: i32 = Str.length(d.nn(0x26c6d13)?, vm)? - 1; Str.substring_int_int(t1.nn(0x11937fd)?, 1, t2, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     }
     if c == '[' {
-        return leave(Object.getClass(Array.newInstance_Class_int(UserClass.type_(this, Str.substring_int(d.nn(0xc47620e)?, 1, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), 0, vm, mut th)?.keep(sf + 2, vm).nn(0x0b52c05)?, vm, mut th)?, sf, mut th)
+        let sf = th.enter(3, 3, vm)?
+        return leave(Object.getClass(Array.newInstance_Class_int(UserClass.type_(this, Str.substring_int(d.nn(0xc47620e)?, 1, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), 0, vm, mut th)?.keep(sf, 2, vm).nn(0x0b52c05)?, vm, mut th)?, sf, mut th)
     }
-    return leave(Class.primitive(Str.indexOf_int(S_IJBCSZDFV, c.to_i32(), vm, mut th)?), sf, mut th)
+    return Class.primitive(Str.indexOf_int(S_IJBCSZDFV, c.to_i32(), vm, mut th)?)
 }
 
 @overflow(wrap)
 pub fn UserClass.parameters(this: UserClass, desc: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let l: List_java = UserClass.types(desc, vm, mut th)?.keep(sf, vm)
-    let r: Arr = Arr.new(Collection.size_v(Collection { r: l.r }.nn(0xd249e5c)?, vm, mut th)?, C_Class, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(2, 3, vm)?
+    let l: List_java = UserClass.types(desc, vm, mut th)?.keep(sf, 0, vm)
+    let r: Arr = Arr.new(Collection.size_v(Collection { r: l.r }.nn(0xd249e5c)?, vm, mut th)?, C_Class, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
+        th.more(sf, 2, 3, vm)
         while i < r.len(0x1b4c8ef, vm)? {
-            r.set(i, UserClass.type_(this, Str.cast(List_java.get_v(l.nn(0x403b637)?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), vm, mut th)?.r, C_Class, 0x9cd02ad, vm)?
+            th.poll(vm)
+            r.set(i, UserClass.type_(this, Str.cast(List_java.get_v(l.nn(0x403b637)?, i, vm, mut th)?.r, vm)?.keep(sf, 2, vm), vm, mut th)?.r, C_Class, 0x9cd02ad, vm)?
             i = i + 1
         }
+        th.sp = sf + 2
     }
     return leave(r, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn UserClass.code(c: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     if Class.isArray(c.nn(0x527e18a)?, vm) {
-        return leave(Class.getName(c.nn(0xfcbab45)?, vm, mut th)?, sf, mut th)
+        return Class.getName(c.nn(0xfcbab45)?, vm, mut th)?
     }
-    return leave(if Class.isPrimitive(c.nn(0xd7eb153)?, vm) { cat2(S__0000, Str.valueOf_char(Str.charAt(S_IJBCSZDFV, Class.id(c.nn(0x121860d)?, vm) - 16, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? } else { cat3(S_L, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf + 1, vm), S__76c9, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if Class.isPrimitive(c.nn(0xd7eb153)?, vm) { cat2(S__0000, Str.valueOf_char(Str.charAt(S_IJBCSZDFV, Class.id(c.nn(0x121860d)?, vm) - 16, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)? } else { cat3(S_L, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf, 1, vm), S__76c9, vm, mut th)? }, sf, mut th)
 }
 
 /// A type the way Java writes it in messages.
 @overflow(wrap)
 pub fn UserClass.plain(t: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let i: i32 = Str.indexOf_int(S_IJBCSZDFV, Str.charAt(t.nn(0xe1821f0)?, 0, vm, mut th)?.to_i32(), vm, mut th)?
-    return leave(if Str.charAt(t.nn(0xe1821f0)?, 0, vm, mut th)? == '[' { cat2(UserClass.plain(Str.substring_int(t.nn(0x92f3f7d)?, 1, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), S__f377, vm, mut th)? } else { if i < 0 { { let t1: Str = t; let t2: i32 = Str.length(t.nn(0xf544a82)?, vm)? - 1; Str.substring_int_int(t1.nn(0xe01156c)?, 1, t2, vm, mut th)? } } else { Str { r: Str.split_Str(S_int_long_byte_char_short_boolean_doubl, S__c6ef, vm, mut th)?.at(i, 0xf45a7af, vm)? } } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if Str.charAt(t.nn(0xe1821f0)?, 0, vm, mut th)? == '[' { cat2(UserClass.plain(Str.substring_int(t.nn(0x92f3f7d)?, 1, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), S__f377, vm, mut th)? } else { if i < 0 { { let t1: Str = t; let t2: i32 = Str.length(t.nn(0xf544a82)?, vm)? - 1; Str.substring_int_int(t1.nn(0xe01156c)?, 1, t2, vm, mut th)? } } else { Str { r: Str.split_Str(S_int_long_byte_char_short_boolean_doubl, S__c6ef, vm, mut th)?.at(i, 0xf45a7af, vm)? } } }, sf, mut th)
 }
 
 // ---------------------------------------------------------------- members of all classes
 pub fn UserClass.compiled(c: Class, vm: VM, mut th: Th) -> UserClass_Compiled needs { Os } fails { Ex } {
-    let sf = th.enter(13, vm)?
     let mm1: Object = Object { r: UserClass.COMPILED_CLASSES_(vm).r }.nn(0xff7d64c)?
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
-            let r: UserClass_Compiled = UserClass_Compiled.cast(Map.get_v(UserClass.COMPILED_CLASSES_(vm).nn(0xcd699de)?, Object { r: c.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+            let sf = th.open(2, 13, vm)?
+            let r: UserClass_Compiled = UserClass_Compiled.cast(Map.get_v(UserClass.COMPILED_CLASSES_(vm).nn(0xcd699de)?, Object { r: c.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
             if r.r != 0 {
-                let rr3: UserClass_Compiled = r
+                let rr3: UserClass_Compiled = r.keep(sf, 1, vm)
                 ff2 = true
                 mm1.exit(vm, mut th)
                 return leave(rr3, sf, mut th)
             }
-            r = UserClass_Compiled.new(vm, mut th)?.keep(sf, vm)
+            r = UserClass_Compiled.new(vm, mut th)?.keep(sf, 0, vm)
             {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S__0000, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).nn(0xd35b7da)?, vm, mut th)?.keep(sf + 1, vm)
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S__0000, Reflection.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm).nn(0xd35b7da)?, vm, mut th)?.keep(sf, 1, vm)
+                th.more(sf, 2, 13, vm)
                 while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
-                    let x: Arr = Arr.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, C_Str, vm)?.keep(sf + 2, vm)
+                    th.poll(vm)
+                    let x: Arr = Arr.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, C_Str, vm)?.keep(sf, 2, vm)
                     {
-                        if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf + 3, vm).nn(0xa314ef0)?, Object { r: S_F.r }, vm, mut th)?) {
-                            let v: UserClass_Fld = UserClass_Fld.new(vm, mut th)?.keep(sf + 4, vm)
+                        if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf, 3, vm).nn(0xa314ef0)?, Object { r: S_F.r }, vm, mut th)?) {
+                            let v: UserClass_Fld = UserClass_Fld.new(vm, mut th)?.keep(sf, 4, vm)
                             v.nn(0x9bda7c2)?.owner_set(c, vm)
-                            let t1: UserClass_Fld = v; let t2: i32 = Integer.parseInt_Str(Str { r: x.at(1, 0x97b8690, vm)? }.keep(sf + 5, vm), Integer.on(vm, mut th)?, mut th)?; t1.nn(0xcb52ac6)?.number_set(t2, vm)
+                            let t1: UserClass_Fld = v; let t2: i32 = Integer.parseInt_Str(Str { r: x.at(1, 0x97b8690, vm)? }.keep(sf, 5, vm), Integer.on(vm, mut th)?, mut th)?; t1.nn(0xcb52ac6)?.number_set(t2, vm)
                             let t3: UserClass_Fld = v; let t4: Str = Str { r: x.at(2, 0x97b8690, vm)? }; t3.nn(0xa32efd0)?.name_set(t4, vm)
-                            let t5: UserClass_Fld = v; let t6: i32 = Integer.parseInt_Str(Str { r: x.at(3, 0x97b8690, vm)? }.keep(sf + 5, vm), Integer.on(vm, mut th)?, mut th)?; t5.nn(0x876aaf1)?.flags_set(t6, vm)
+                            let t5: UserClass_Fld = v; let t6: i32 = Integer.parseInt_Str(Str { r: x.at(3, 0x97b8690, vm)? }.keep(sf, 5, vm), Integer.on(vm, mut th)?, mut th)?; t5.nn(0x876aaf1)?.flags_set(t6, vm)
                             let t7: UserClass_Fld = v; let t8: Str = Str { r: x.at(5, 0x97b8690, vm)? }; t7.nn(0x93b2be6)?.type__set(t8, vm)
-                            let t9: UserClass_Fld = v; let t10: i32 = Integer.parseInt_Str(Str { r: x.at(7, 0x97b8690, vm)? }.keep(sf + 5, vm), Integer.on(vm, mut th)?, mut th)?; t9.nn(0xe02c6ed)?.at_set(t10, vm)
-                            let t11: UserClass_Fld = v; let t12: u16 = if Str.charAt(v.nn(0xd123178)?.type__(vm).keep(sf + 5, vm).nn(0x67145bf)?, 0, vm, mut th)? == '[' { 'L' } else { Str.charAt(v.nn(0xd123178)?.type__(vm).keep(sf + 6, vm).nn(0x67145bf)?, 0, vm, mut th)? }; t11.nn(0x3d28d26)?.kind_set(t12, vm)
-                            let _ = { let t13: Map = r.nn(0xa8bc9f1)?.fields_(vm); let t14: Object = Object { r: v.nn(0xe09f562)?.name_(vm).r }.keep(sf + 5, vm); let t15: Object = Object { r: v.r }; Map.put_v(t13.nn(0x703bdca)?, t14, t15, vm, mut th)? }
-                        } else if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf + 4, vm).nn(0xa314ef0)?, Object { r: S_M.r }, vm, mut th)? || Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf + 5, vm).nn(0xa314ef0)?, Object { r: S_C.r }, vm, mut th)?) {
-                            let m: UserClass_Meth = UserClass_Meth.new(vm, mut th)?.keep(sf + 6, vm)
+                            let t9: UserClass_Fld = v; let t10: i32 = Integer.parseInt_Str(Str { r: x.at(7, 0x97b8690, vm)? }.keep(sf, 5, vm), Integer.on(vm, mut th)?, mut th)?; t9.nn(0xe02c6ed)?.at_set(t10, vm)
+                            let t11: UserClass_Fld = v; let t12: u16 = if Str.charAt(v.nn(0xd123178)?.type__(vm).nn(0x67145bf)?, 0, vm, mut th)? == '[' { 'L' } else { Str.charAt(v.nn(0xd123178)?.type__(vm).nn(0x67145bf)?, 0, vm, mut th)? }; t11.nn(0x3d28d26)?.kind_set(t12, vm)
+                            let _ = { let t13: Map = r.nn(0xa8bc9f1)?.fields_(vm); let t14: Object = Object { r: v.nn(0xe09f562)?.name_(vm).r }.keep(sf, 5, vm); let t15: Object = Object { r: v.r }; Map.put_v(t13.nn(0x703bdca)?, t14, t15, vm, mut th)? }
+                        } else if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf, 4, vm).nn(0xa314ef0)?, Object { r: S_M.r }, vm, mut th)? || Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf, 5, vm).nn(0xa314ef0)?, Object { r: S_C.r }, vm, mut th)?) {
+                            let m: UserClass_Meth = UserClass_Meth.new(vm, mut th)?.keep(sf, 6, vm)
                             m.nn(0xc902098)?.kind_set(UserClass.COMPILED, vm)
                             m.nn(0x27b3b34)?.owner_set(c, vm)
-                            let t16: UserClass_Meth = m; let t17: i32 = Integer.parseInt_Str(Str { r: x.at(1, 0x97b8690, vm)? }.keep(sf + 7, vm), Integer.on(vm, mut th)?, mut th)?; t16.nn(0x572be37)?.number_set(t17, vm)
-                            let t18: UserClass_Meth = m; let t19: Str = if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf + 7, vm).nn(0xa314ef0)?, Object { r: S_C.r }, vm, mut th)?) { S_init__3ea5 } else { Str { r: x.at(2, 0x97b8690, vm)? } }; t18.nn(0x2f08341)?.name_set(t19, vm)
-                            let t20: UserClass_Meth = m; let t21: i32 = Integer.parseInt_Str(Str { r: x.at(3, 0x97b8690, vm)? }.keep(sf + 7, vm), Integer.on(vm, mut th)?, mut th)?; t20.nn(0x1343e62)?.flags_set(t21, vm)
-                            let t22: UserClass_Meth = m; let t23: Str = cat4(S__b8ab, (if (Str.equals(Str { r: x.at(4, 0x97b8690, vm)? }.keep(sf + 7, vm).nn(0xe36430d)?, Object { r: S__cfc0.r }, vm, mut th)?) { S__0000 } else { Str.replace_CharSequence_CharSequence(Str { r: x.at(4, 0x97b8690, vm)? }.keep(sf + 8, vm).nn(0x38765e8)?, CharSequence { r: S__3188.r }, CharSequence { r: S__0000.r }, vm, mut th)? }).keep(sf + 10, vm), S__56e2, Str { r: x.at(5, 0x97b8690, vm)? }.keep(sf + 9, vm), vm, mut th)?; t22.nn(0x578989b)?.desc_set(t23, vm)
-                            let t24: UserClass_Meth = m; let t25: i32 = Integer.parseInt_Str(Str { r: x.at(7, 0x97b8690, vm)? }.keep(sf + 7, vm), Integer.on(vm, mut th)?, mut th)?; t24.nn(0x043478d)?.direct_set(t25, vm)
+                            let t16: UserClass_Meth = m; let t17: i32 = Integer.parseInt_Str(Str { r: x.at(1, 0x97b8690, vm)? }.keep(sf, 7, vm), Integer.on(vm, mut th)?, mut th)?; t16.nn(0x572be37)?.number_set(t17, vm)
+                            let t18: UserClass_Meth = m; let t19: Str = if (Str.equals(Str { r: x.at(0, 0x97b8690, vm)? }.keep(sf, 7, vm).nn(0xa314ef0)?, Object { r: S_C.r }, vm, mut th)?) { S_init__3ea5 } else { Str { r: x.at(2, 0x97b8690, vm)? } }; t18.nn(0x2f08341)?.name_set(t19, vm)
+                            let t20: UserClass_Meth = m; let t21: i32 = Integer.parseInt_Str(Str { r: x.at(3, 0x97b8690, vm)? }.keep(sf, 7, vm), Integer.on(vm, mut th)?, mut th)?; t20.nn(0x1343e62)?.flags_set(t21, vm)
+                            let t22: UserClass_Meth = m; let t23: Str = cat4(S__b8ab, (if (Str.equals(Str { r: x.at(4, 0x97b8690, vm)? }.keep(sf, 7, vm).nn(0xe36430d)?, Object { r: S__cfc0.r }, vm, mut th)?) { S__0000 } else { Str.replace_CharSequence_CharSequence(Str { r: x.at(4, 0x97b8690, vm)? }.keep(sf, 8, vm).nn(0x38765e8)?, CharSequence { r: S__3188.r }, CharSequence { r: S__0000.r }, vm, mut th)? }).keep(sf, 10, vm), S__56e2, Str { r: x.at(5, 0x97b8690, vm)? }.keep(sf, 9, vm), vm, mut th)?; t22.nn(0x578989b)?.desc_set(t23, vm)
+                            let t24: UserClass_Meth = m; let t25: i32 = Integer.parseInt_Str(Str { r: x.at(7, 0x97b8690, vm)? }.keep(sf, 7, vm), Integer.on(vm, mut th)?, mut th)?; t24.nn(0x043478d)?.direct_set(t25, vm)
                             UserClass_Meth.shape(m.nn(0x1f3090f)?, vm, mut th)?
-                            let t26: UserClass_Meth = m; let t27: bool = (Str.equals(Class.getPackageName(c.nn(0x377166b)?, vm, mut th)?.keep(sf + 7, vm).nn(0x206b4ab)?, Object { r: S_java_lang_reflect.r }, vm, mut th)? && ((((Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf + 8, vm).nn(0x8d1510f)?, Object { r: S_invoke.r }, vm, mut th)? || (Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf + 9, vm).nn(0x8d1510f)?, Object { r: S_newInstance.r }, vm, mut th)? && (c.r != classOf(C_Array).r))) || Str.endsWith(m.nn(0x6c788d4)?.name_(vm).nn(0x241ea5a)?, S_etAccessible, vm)?) || Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf + 10, vm).nn(0x8d1510f)?, Object { r: S_canAccess.r }, vm, mut th)?) || (((c.r == classOf(C_Field).r) && Str.startsWith_Str(m.nn(0x94f9e2d)?.desc_(vm).nn(0x4952ad9)?, S_Ljava_lang_Object__0855, vm)?) && !Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf + 11, vm).nn(0x8d1510f)?, Object { r: S_equals.r }, vm, mut th)?))) || ((c.r == classOf(C_Class).r) && Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf + 12, vm).nn(0x8d1510f)?, Object { r: S_newInstance.r }, vm, mut th)?); t26.nn(0x4374719)?.asks_set(t27, vm)
-                            let _ = { let t28: Map = r.nn(0x854f11e)?.meths_(vm); let t29: Object = Object { r: cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf + 8, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 9, vm); let t30: Object = Object { r: m.r }; Map.put_v(t28.nn(0xc31e64f)?, t29, t30, vm, mut th)? }
+                            let t26: UserClass_Meth = m; let t27: bool = (Str.equals(Class.getPackageName(c.nn(0x377166b)?, vm, mut th)?.keep(sf, 7, vm).nn(0x206b4ab)?, Object { r: S_java_lang_reflect.r }, vm, mut th)? && ((((Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf, 8, vm).nn(0x8d1510f)?, Object { r: S_invoke.r }, vm, mut th)? || (Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf, 9, vm).nn(0x8d1510f)?, Object { r: S_newInstance.r }, vm, mut th)? && (c.r != classOf(C_Array).r))) || Str.endsWith(m.nn(0x6c788d4)?.name_(vm).nn(0x241ea5a)?, S_etAccessible, vm)?) || Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf, 10, vm).nn(0x8d1510f)?, Object { r: S_canAccess.r }, vm, mut th)?) || (((c.r == classOf(C_Field).r) && Str.startsWith_Str(m.nn(0x94f9e2d)?.desc_(vm).nn(0x4952ad9)?, S_Ljava_lang_Object__0855, vm)?) && !Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf, 11, vm).nn(0x8d1510f)?, Object { r: S_equals.r }, vm, mut th)?))) || ((c.r == classOf(C_Class).r) && Str.equals(m.nn(0x6c788d4)?.name_(vm).keep(sf, 12, vm).nn(0x8d1510f)?, Object { r: S_newInstance.r }, vm, mut th)?); t26.nn(0x4374719)?.asks_set(t27, vm)
+                            let _ = { let t28: Map = r.nn(0x854f11e)?.meths_(vm); let t29: Object = Object { r: cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf, 8, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf, 7, vm), vm, mut th)?.r }.keep(sf, 9, vm); let t30: Object = Object { r: m.r }; Map.put_v(t28.nn(0xc31e64f)?, t29, t30, vm, mut th)? }
                         }
                     }
                 }
+                th.sp = sf + 2
             }
             let _ = Map.put_v(UserClass.COMPILED_CLASSES_(vm).nn(0xab63d24)?, Object { r: c.r }, Object { r: r.r }, vm, mut th)?
-            let rr4: UserClass_Compiled = r
+            let rr4: UserClass_Compiled = r.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr4, sf, mut th)
         }
     } catch { ee5 => {
         if ff2 { fail ee5 }
-        th.sp = sf + 13
-        vm.drop(sf, sf + 13)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
@@ -410,41 +473,46 @@ pub fn UserClass.compiled(c: Class, vm: VM, mut th: Th) -> UserClass_Compiled ne
 }
 
 pub fn UserClass.declared(c: Class, key: Str, vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(if c.nn(0x95fa21a)?.user_(vm).r != 0 { UserClass_Meth.cast(Map.get_v(c.nn(0x95fa21a)?.user_(vm).nn(0x6fc92d7)?.own_(vm).nn(0x72e65d9)?, Object { r: key.r }, vm, mut th)?.r, vm)? } else { UserClass_Meth.cast(Map.get_v(UserClass.compiled(c, vm, mut th)?.nn(0xa2b2b0c)?.meths_(vm).keep(sf, vm).nn(0x1c150b5)?, Object { r: key.r }, vm, mut th)?.r, vm)? }, sf, mut th)
+    let sf = th.enter(1, 1, vm)?
+    return leave(if c.nn(0x95fa21a)?.user_(vm).r != 0 { UserClass_Meth.cast(Map.get_v(c.nn(0x95fa21a)?.user_(vm).nn(0x6fc92d7)?.own_(vm).nn(0x72e65d9)?, Object { r: key.r }, vm, mut th)?.r, vm)? } else { UserClass_Meth.cast(Map.get_v(UserClass.compiled(c, vm, mut th)?.nn(0xa2b2b0c)?.meths_(vm).keep(sf, 0, vm).nn(0x1c150b5)?, Object { r: key.r }, vm, mut th)?.r, vm)? }, sf, mut th)
 }
 
 /// The method that code means.
 pub fn UserClass.method(c: Class, n: Str, desc: Str, vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
-    let c: Class = c.keep(sf, vm)
-    let key: Str = cat2(n, desc, vm, mut th)?.keep(sf + 1, vm)
+    let c: Class = c
+    let sf = th.enter(2, 5, vm)?
+    let key: Str = cat2(n, desc, vm, mut th)?.keep(sf, 0, vm)
     if ((c.r == classOf(C_MethodHandle).r) && (Str.equals(n.nn(0xb4d73a9)?, Object { r: S_invoke.r }, vm, mut th)? || Str.equals(n.nn(0xb4d73a9)?, Object { r: S_invokeExact.r }, vm, mut th)?)) {
         // They take whatever the call says: see MethodHandle.call.
-        let m: UserClass_Meth = UserClass_Meth.new(vm, mut th)?.keep(sf + 2, vm)
+        let m: UserClass_Meth = UserClass_Meth.new(vm, mut th)?.keep(sf, 1, vm)
         m.nn(0xc902098)?.kind_set(UserClass.HANDLE, vm)
         m.nn(0x27b3b34)?.owner_set(c, vm)
         m.nn(0x2f08341)?.name_set(n, vm)
         m.nn(0x1343e62)?.flags_set(17, vm)
         m.nn(0x578989b)?.desc_set(desc, vm)
         UserClass_Meth.shape(m.nn(0x1f3090f)?, vm, mut th)?
-        let b: StringBuilder = StringBuilder.new_Str(if (Str.equals(n.nn(0xb4d73a9)?, Object { r: S_invoke.r }, vm, mut th)?) { S_i__7a4b } else { S_x__dd0f }, vm, mut th)?.keep(sf + 3, vm)
+        th.more(sf, 2, 4, vm)
+        let b: StringBuilder = StringBuilder.new_Str(if (Str.equals(n.nn(0xb4d73a9)?, Object { r: S_invoke.r }, vm, mut th)?) { S_i__7a4b } else { S_x__dd0f }, vm, mut th)?.keep(sf, 2, vm)
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: UserClass.types(desc, vm, mut th)?.r }.keep(sf + 4, vm).nn(0x49e2a9b)?, vm, mut th)?.keep(sf + 4, vm)
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: UserClass.types(desc, vm, mut th)?.r }.keep(sf, 3, vm).nn(0x49e2a9b)?, vm, mut th)?.keep(sf, 3, vm)
+            th.more(sf, 4, 5, vm)
             while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+                th.poll(vm)
                 let t: Str = Str.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?
-                let _ = StringBuilder.append_char(StringBuilder.append_Str(b.nn(0xbd466e4)?, t.keep(sf + 5, vm), vm, mut th)?.keep(sf + 6, vm).nn(0x4613ece)?, ' ', vm, mut th)?
+                let _ = StringBuilder.append_char(StringBuilder.append_Str(b.nn(0xbd466e4)?, t.keep(sf, 4, vm), vm, mut th)?.nn(0x4613ece)?, ' ', vm, mut th)?
             }
+            th.sp = sf + 4
         }
-        let t3: UserClass_Meth = m; let t4: Object = Object { r: StringBuilder.toString(({ let t1: StringBuilder = b; let t2: Str = UserClass.result(desc, vm, mut th)?.keep(sf + 4, vm); StringBuilder.append_Str(t1.nn(0xbd466e4)?, t2, vm, mut th)? }).keep(sf + 5, vm).nn(0x9fcbba8)?, vm, mut th)?.r }; t3.nn(0x070e079)?.site_set(t4, vm)
+        let t3: UserClass_Meth = m; let t4: Object = Object { r: StringBuilder.toString(({ let t1: StringBuilder = b; let t2: Str = UserClass.result(desc, vm, mut th)?.keep(sf, 3, vm); StringBuilder.append_Str(t1.nn(0xbd466e4)?, t2, vm, mut th)? }).nn(0x9fcbba8)?, vm, mut th)?.r }; t3.nn(0x070e079)?.site_set(t4, vm)
         return leave(m, sf, mut th)
     }
     if Class.isArray(c.nn(0x527e18a)?, vm) {
-        c = classOf(C_Object).keep(sf, vm)
+        c = classOf(C_Object)
     }
     {
-        let k: Class = c.keep(sf + 2, vm)
+        let k: Class = c
         while k.r != 0 {
+            th.poll(vm)
             let m: UserClass_Meth = UserClass.declared(k, key, vm, mut th)?
             if m.r != 0 {
                 return leave(m, sf, mut th)
@@ -452,107 +520,140 @@ pub fn UserClass.method(c: Class, n: Str, desc: Str, vm: VM, mut th: Th) -> User
             if (Str.equals(n.nn(0xb4d73a9)?, Object { r: S_init__3ea5.r }, vm, mut th)?) {
                 break
             }
-            k = Class.getSuperclass(k.nn(0x748b409)?, vm).keep(sf + 2, vm)
+            k = Class.getSuperclass(k, vm).keep(sf, 1, vm)
         }
     }
-    let best: UserClass_Meth = UserClass_Meth.null.keep(sf + 2, vm)
+    let best: UserClass_Meth = UserClass_Meth.null
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(c.nn(0x05593a9)?, vm, mut th)?.r }.keep(sf + 3, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf + 3, vm)
+        th.more(sf, 2, 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(c.nn(0x05593a9)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf, 2, vm)
         while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
-            let i: Class = Class.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+            th.poll(vm)
+            let i: Class = Class.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
             {
                 let m: UserClass_Meth = UserClass.declared(i, key, vm, mut th)?
-                if ((m.r == 0) || UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm)) || UserClass_Meth.isPrivate(m.nn(0x6c9e3c2)?, vm) {
+                if ((m.r == 0) || UserClass_Meth.isStatic(m, vm)) || UserClass_Meth.isPrivate(m, vm) {
                     continue
                 }
-                if ((best.r == 0) || (UserClass_Meth.isAbstract(best.nn(0x5326f85)?, vm) && !UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm))) || ((UserClass_Meth.isAbstract(best.nn(0x5326f85)?, vm) == UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm)) && Class.isAssignableFrom(best.nn(0x8375b74)?.owner_(vm).nn(0xf36598e)?, i, vm)?) {
-                    best = m.keep(sf + 2, vm)
+                if ((best.r == 0) || (UserClass_Meth.isAbstract(best, vm) && !UserClass_Meth.isAbstract(m, vm))) || ((UserClass_Meth.isAbstract(best, vm) == UserClass_Meth.isAbstract(m, vm)) && Class.isAssignableFrom(best.owner_(vm).nn(0xf36598e)?, i, vm)?) {
+                    best = m.keep(sf, 1, vm)
                 }
             }
         }
+        th.sp = sf + 2
     }
     if (best.r == 0) && Class.isInterface(c.nn(0xe001d24)?, vm) {
-        best = UserClass.declared(classOf(C_Object), key, vm, mut th)?.keep(sf + 2, vm)
+        best = UserClass.declared(classOf(C_Object), key, vm, mut th)?.keep(sf, 1, vm)
     }
     if best.r != 0 {
         return leave(best, sf, mut th)
     }
-    let j: StringJoiner = StringJoiner.new_CharSequence_CharSequence_CharSequence(CharSequence { r: S__c683.r }, CharSequence { r: S__b8ab.r }, CharSequence { r: S__56e2.r }, vm, mut th)?.keep(sf + 3, vm)
+    UserClass.method_x1(desc, c, n, vm, mut th)?
+    return leave(UserClass_Meth.null, sf, mut th)
+}
+
+// A part of method that ends with an exception.
+@cold fn UserClass.method_x1(desc: Str, c: Class, n: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(9, vm)
+    vm.st(sf, desc.r)
+    vm.st(sf + 1, c.r)
+    vm.st(sf + 2, n.r)
+    th.begun(sf, vm)?
+    let j: StringJoiner = StringJoiner.new_CharSequence_CharSequence_CharSequence(CharSequence { r: S__c683.r }, CharSequence { r: S__b8ab.r }, CharSequence { r: S__56e2.r }, vm, mut th)?.keep(sf, 3, vm)
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: UserClass.types(desc, vm, mut th)?.r }.keep(sf + 4, vm).nn(0x49e2a9b)?, vm, mut th)?.keep(sf + 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: UserClass.types(desc, vm, mut th)?.r }.keep(sf, 4, vm).nn(0x49e2a9b)?, vm, mut th)?.keep(sf, 4, vm)
         while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
+            th.poll(vm)
             let t: Str = Str.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?
-            let _ = { let t5: StringJoiner = j; let t6: CharSequence = CharSequence { r: UserClass.plain(t.keep(sf + 5, vm), vm, mut th)?.r }.keep(sf + 6, vm); StringJoiner.add(t5.nn(0x61ea10c)?, t6, vm, mut th)? }
+            let _ = { let t1: StringJoiner = j; let t2: CharSequence = CharSequence { r: UserClass.plain(t.keep(sf, 5, vm), vm, mut th)?.r }.keep(sf, 6, vm); StringJoiner.add(t1.nn(0x61ea10c)?, t2, vm, mut th)? }
         }
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchMethodError.new_Str(cat8(S__1a73, UserClass.plain(UserClass.result(desc, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 7, vm), S__c6ef, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf + 6, vm), S__6df7, n, Str.valueOf_Object(Object { r: j.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S__1a73, vm, mut th)?.keep(sf + 8, vm), vm, mut th)? }).r)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchMethodError.new_Str(cat8(S__1a73, UserClass.plain(UserClass.result(desc, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 7, vm), S__c6ef, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf, 6, vm), S__6df7, n, Str.valueOf_Object(Object { r: j.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S__1a73, vm, mut th)?.keep(sf, 8, vm), vm, mut th)? }).r)
 }
 
 pub fn UserClass.field(c: Class, n: Str, type_: Str, vm: VM, mut th: Th) -> UserClass_Fld needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     {
-        let k: Class = c.keep(sf, vm)
+        let k: Class = c
+        let sf = th.open(4, 4, vm)?
         while k.r != 0 {
-            let v: UserClass_Fld = UserClass.declaredField(k, n, vm, mut th)?.keep(sf + 1, vm)
-            if ((v.r != 0) && Str.equals(v.nn(0xd123178)?.type__(vm).keep(sf + 2, vm).nn(0x1c34cb4)?, Object { r: type_.r }, vm, mut th)?) {
+            th.poll(vm)
+            let v: UserClass_Fld = UserClass.declaredField(k, n, vm, mut th)?.keep(sf, 1, vm)
+            if ((v.r != 0) && Str.equals(v.type__(vm).keep(sf, 2, vm).nn(0x1c34cb4)?, Object { r: type_.r }, vm, mut th)?) {
                 return leave(v, sf, mut th)
             }
             {
-                let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(k.nn(0x6c98261)?, vm, mut th)?.r }.keep(sf + 2, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf + 2, vm)
+                let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(k, vm, mut th)?.r }.keep(sf, 2, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf, 2, vm)
                 while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+                    th.poll(vm)
                     let i: Class = Class.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
                     {
-                        v = UserClass.declaredField(i.keep(sf + 3, vm), n, vm, mut th)?.keep(sf + 1, vm)
-                        if ((v.r != 0) && Str.equals(v.nn(0xd123178)?.type__(vm).keep(sf + 3, vm).nn(0x1c34cb4)?, Object { r: type_.r }, vm, mut th)?) {
+                        v = UserClass.declaredField(i.keep(sf, 3, vm), n, vm, mut th)?.keep(sf, 1, vm)
+                        if ((v.r != 0) && Str.equals(v.type__(vm).keep(sf, 3, vm).nn(0x1c34cb4)?, Object { r: type_.r }, vm, mut th)?) {
                             return leave(v, sf, mut th)
                         }
                     }
                 }
             }
-            k = Class.getSuperclass(k.nn(0x748b409)?, vm).keep(sf, vm)
+            k = Class.getSuperclass(k, vm).keep(sf, 0, vm)
         }
+        th.sp = sf
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchFieldError.new_Str(cat7(S_Class, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf + 1, vm), S_does_not_have_member_field, UserClass.plain(type_, vm, mut th)?.keep(sf, vm), S__c6ef, n, S__1a73, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    UserClass.field_x1(c, type_, n, vm, mut th)?
+    return UserClass_Fld.null
+}
+
+// A part of field that ends with an exception.
+@cold fn UserClass.field_x1(c: Class, type_: Str, n: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, c.r)
+    vm.st(sf + 1, type_.r)
+    vm.st(sf + 2, n.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchFieldError.new_Str(cat7(S_Class, Class.getName(c.nn(0xfcbab45)?, vm, mut th)?.keep(sf, 4, vm), S_does_not_have_member_field, UserClass.plain(type_, vm, mut th)?.keep(sf, 3, vm), S__c6ef, n, S__1a73, vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
 }
 
 pub fn UserClass.declaredField(c: Class, n: Str, vm: VM, mut th: Th) -> UserClass_Fld needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     if c.nn(0x95fa21a)?.user_(vm).r == 0 {
-        return leave(UserClass_Fld.cast(Map.get_v(UserClass.compiled(c, vm, mut th)?.nn(0xe71ebdf)?.fields_(vm).keep(sf, vm).nn(0x361a026)?, Object { r: n.r }, vm, mut th)?.r, vm)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(UserClass_Fld.cast(Map.get_v(UserClass.compiled(c, vm, mut th)?.nn(0xe71ebdf)?.fields_(vm).keep(sf, 0, vm).nn(0x361a026)?, Object { r: n.r }, vm, mut th)?.r, vm)?, sf, mut th)
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: c.nn(0x95fa21a)?.user_(vm).nn(0x0ea786d)?.fields_(vm).r }.nn(0x73098cb)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.enter(3, 3, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: c.nn(0x95fa21a)?.user_(vm).nn(0x0ea786d)?.fields_(vm).r }.nn(0x73098cb)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
-            let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-            if (Str.equals(v.nn(0xe09f562)?.name_(vm).keep(sf + 2, vm).nn(0x941ac06)?, Object { r: n.r }, vm, mut th)?) {
+            th.poll(vm)
+            let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+            if (Str.equals(v.nn(0xe09f562)?.name_(vm).keep(sf, 2, vm).nn(0x941ac06)?, Object { r: n.r }, vm, mut th)?) {
                 return leave(v, sf, mut th)
             }
         }
+        th.sp = sf
     }
-    return leave(UserClass_Fld.null, sf, mut th)
+    return UserClass_Fld.null
 }
 
 /// The method that an object of this class runs for a call.
 pub fn UserClass.find(this: UserClass, key: Str, vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.found_(vm).r }.nn(0xc999564)?
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
-            let m: UserClass_Meth = UserClass_Meth.cast(Map.get_v(this.found_(vm).nn(0x15dd353)?, Object { r: key.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+            let sf = th.open(2, 2, vm)?
+            let m: UserClass_Meth = UserClass_Meth.cast(Map.get_v(this.found_(vm).nn(0x15dd353)?, Object { r: key.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
             if m.r == 0 {
-                let _ = { let t1: Map = this.found_(vm); let t2: Object = Object { r: key.r }; let t3: Object = Object { r: ({ m = UserClass.search(this, key, vm, mut th)?.keep(sf, vm); m }).r }; Map.put_v(t1.nn(0x09a51d1)?, t2, t3, vm, mut th)? }
+                let _ = { let t1: Map = this.found_(vm); let t2: Object = Object { r: key.r }; let t3: Object = Object { r: ({ m = UserClass.search(this, key, vm, mut th)?.keep(sf, 0, vm); m }).r }; Map.put_v(t1.nn(0x09a51d1)?, t2, t3, vm, mut th)? }
             }
-            let rr3: UserClass_Meth = m
+            let rr3: UserClass_Meth = m.keep(sf, 1, vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
     } catch { ee4 => {
         if ff2 { fail ee4 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
         fail ee4
@@ -561,56 +662,74 @@ pub fn UserClass.find(this: UserClass, key: Str, vm: VM, mut th: Th) -> UserClas
 }
 
 pub fn UserClass.search(this: UserClass, key: Str, vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
     {
-        let k: Class = this.self__(vm).keep(sf, vm)
+        let sf = th.enter(1, 1, vm)?
+        let k: Class = this.self__(vm).keep(sf, 0, vm)
         while k.r != 0 {
+            th.poll(vm)
             let m: UserClass_Meth = UserClass.declared(k, key, vm, mut th)?
-            if (((m.r != 0) && !UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm)) && !UserClass_Meth.isPrivate(m.nn(0x6c9e3c2)?, vm)) && !UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm) {
+            if (((m.r != 0) && !UserClass_Meth.isStatic(m, vm)) && !UserClass_Meth.isPrivate(m, vm)) && !UserClass_Meth.isAbstract(m, vm) {
                 return leave(m, sf, mut th)
             }
-            k = Class.getSuperclass(k.nn(0x748b409)?, vm).keep(sf, vm)
+            k = Class.getSuperclass(k, vm).keep(sf, 0, vm)
         }
+        th.sp = sf
     }
-    let best: UserClass_Meth = UserClass_Meth.null.keep(sf, vm)
+    let best: UserClass_Meth = UserClass_Meth.null
+    let sf = th.open(1, 3, vm)?
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(this.self__(vm).keep(sf + 1, vm).nn(0xc8d28d5)?, vm, mut th)?.r }.keep(sf + 2, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 3, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Class.allInterfaces(this.self__(vm).keep(sf, 1, vm).nn(0xc8d28d5)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0xf866aa1)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
-            let i: Class = Class.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            th.poll(vm)
+            let i: Class = Class.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
             {
                 let m: UserClass_Meth = UserClass.declared(i, key, vm, mut th)?
-                if ((((m.r != 0) && !UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm)) && !UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm)) && !UserClass_Meth.isPrivate(m.nn(0x6c9e3c2)?, vm)) && ((best.r == 0) || Class.isAssignableFrom(best.nn(0x8375b74)?.owner_(vm).nn(0xf36598e)?, i, vm)?) {
-                    best = m.keep(sf, vm)
+                if ((((m.r != 0) && !UserClass_Meth.isAbstract(m, vm)) && !UserClass_Meth.isStatic(m, vm)) && !UserClass_Meth.isPrivate(m, vm)) && ((best.r == 0) || Class.isAssignableFrom(best.owner_(vm).nn(0xf36598e)?, i, vm)?) {
+                    best = m.keep(sf, 0, vm)
                 }
             }
         }
+        th.sp = sf + 1
     }
     if best.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; AbstractMethodError.new_Str(cat5(S_Receiver_class, this.name_(vm), S_does_not_define_or_inherit_an_implemen, key, S__1a73, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+        UserClass.search_x1(this, key, vm, mut th)?
+        return leave(UserClass_Meth.null, sf, mut th)
     }
     return leave(best, sf, mut th)
+}
+
+// A part of search that ends with an exception.
+@cold fn UserClass.search_x1(this: UserClass, key: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, key.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AbstractMethodError.new_Str(cat5(S_Receiver_class, this.name_(vm), S_does_not_define_or_inherit_an_implemen, key, S__1a73, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
 }
 
 /// The same for a call that comes from the program.
 @overflow(wrap)
 pub fn UserClass.bySelector(this: UserClass, i: i32, vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     let l: Arr = this.bySelector_(vm)
     if ((i < l.len(0xcddd5e6, vm)?) && (UserClass_Meth { r: l.at(i, 0xfcda07c, vm)? }.r != 0)) {
-        return leave(UserClass_Meth { r: l.at(i, 0xfcda07c, vm)? }, sf, mut th)
+        return UserClass_Meth { r: l.at(i, 0xfcda07c, vm)? }
     }
-    let m: UserClass_Meth = UserClass.find(this, Interpreter.selector(i, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let sf = th.open(1, 2, vm)?
+    let m: UserClass_Meth = UserClass.find(this, Interpreter.selector(i, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     try {
         {
-            let n: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.bySelector_(vm).keep(sf + 1, vm), Math.max_int_int(this.bySelector_(vm).len(0xea4ef5c, vm)?, i + 64), vm, mut th)?.r, C_UserClass_Meth, vm)?
+            th.more(sf, 1, 2, vm)
+            let n: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.bySelector_(vm).keep(sf, 1, vm), Math.max_int_int(this.bySelector_(vm).len(0xea4ef5c, vm)?, i + 64), vm, mut th)?.r, C_UserClass_Meth, vm)?
             n.set(i, m.r, C_UserClass_Meth, 0x6930b51, vm)?
             this.bySelector_set(n, vm)
+            th.sp = sf + 1
         }
     } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
         vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -623,7 +742,6 @@ pub fn UserClass.bySelector(this: UserClass, i: i32, vm: VM, mut th: Th) -> User
 // 0 not initialized, 1 at it, 2 done, 3 failed
 /// Runs the static initializers if nobody has.
 pub fn UserClass.start_(c: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if c.nn(0x95fa21a)?.user_(vm).r != 0 {
         if c.nn(0x95fa21a)?.user_(vm).nn(0x71d7051)?.state_(vm) != 2 {
             UserClass.initialize(c.nn(0x95fa21a)?.user_(vm).nn(0xfc00cc5)?, vm, mut th)?
@@ -631,7 +749,7 @@ pub fn UserClass.start_(c: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } 
     } else if !Class.isArray(c.nn(0x527e18a)?, vm) {
         Reflection.start_(Class.id(c.nn(0x121860d)?, vm), Reflection.on(vm, mut th)?, mut th)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn UserClass.ready(this: UserClass, vm: VM) {
@@ -641,22 +759,24 @@ pub fn UserClass.start_(c: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 
 @overflow(wrap)
 pub fn UserClass.initialize(this: UserClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         {
+            let sf = th.open(2, 2, vm)?
             while (this.state_(vm) == 1) && (this.initializer_(vm).r != Thread.currentThread(vm, mut th).r) {
+                th.poll(vm)
                 try {
                     Object.wait(Object { r: this.r }, vm, mut th)?
                 } catch { ee3 => {
-                    th.sp = sf + 4
-                    vm.drop(sf, sf + 4)
-                    let xx4: Throwable = caught(ee3, sf, vm, mut th)
-                    if InterruptedException.is(xx4.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx4.r }
-                        Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf + 1, vm).nn(0xecaa2d5)?, vm, mut th)?
+                    th.sp = sf + 2
+                    vm.drop(sf, sf + 2)
+                    let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                    if InterruptedException.is(xx3.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx3.r }
+                        Thread.interrupt_v(Thread.currentThread(vm, mut th).keep(sf, 1, vm).nn(0xecaa2d5)?, vm, mut th)?
                     } else { fail ee3 }
                 } }
             }
@@ -666,117 +786,152 @@ pub fn UserClass.initialize(this: UserClass, vm: VM, mut th: Th) needs { Os } fa
                 th.sp = sf; return ()
             }
             if this.state_(vm) == 3 {
-                fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoClassDefFoundError.new_Str_Throwable(cat2(S_Could_not_initialize_class, this.name_(vm), vm, mut th)?.keep(sf + 2, vm), Throwable { r: ({ let _ = Throwable.on(vm, mut th)?; ExceptionInInitializerError.new_Str(this.failure_(vm).keep(sf, vm), vm, mut th)? }).r }.keep(sf + 1, vm), vm, mut th)? }).r)
+                UserClass.initialize_x1(this, vm, mut th)?
+                th.sp = sf; return ()
             }
             this.state_set(1, vm)
             this.initializer_set(Thread.currentThread(vm, mut th), vm)
+            th.sp = sf
         }
-    } catch { ee5 => {
-        if ff2 { fail ee5 }
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        vm.st(sf, ee5.ref())
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee4
     } }
     mm1.exit(vm, mut th)
+    let base2: u32 = th.sp
     try {
         {
-            let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf, vm)
+            let sf = th.open(4, 4, vm)?
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: this.fields_(vm).r }.nn(0x25a414d)?, vm, mut th)?.keep(sf, 0, vm)
             while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
-                let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+                th.poll(vm)
+                let v: UserClass_Fld = UserClass_Fld.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
                 if UserClass_Fld.isStatic(v.nn(0xe996ac8)?, vm) && (v.nn(0x1db32a0)?.constant_(vm).r != 0) {
                     if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
                         this.values_(vm).set(v.nn(0xf902fe4)?.at_(vm), v.nn(0x1db32a0)?.constant_(vm).r, C_Object, 0x8cf3099, vm)?
                     } else {
-                        this.prims_(vm).keep(sf + 3, vm).set(v.nn(0xf902fe4)?.at_(vm), Interpreter.bits(v.nn(0x7a992b9)?.kind_(vm), v.nn(0x1db32a0)?.constant_(vm).keep(sf + 2, vm), vm, mut th)?, 0x18396bb, vm)?
+                        this.prims_(vm).keep(sf, 3, vm).set(v.nn(0xf902fe4)?.at_(vm), Interpreter.bits(v.nn(0x7a992b9)?.kind_(vm), v.nn(0x1db32a0)?.constant_(vm).keep(sf, 2, vm), vm, mut th)?, 0x18396bb, vm)?
                     }
                 }
             }
+            th.sp = sf
         }
         if (this.access_(vm) & 512) == 0 {
             if this.sup_(vm).r != 0 {
-                UserClass.start_(this.sup_(vm).keep(sf, vm), vm, mut th)?
+                let sf = th.open(1, 1, vm)?
+                UserClass.start_(this.sup_(vm).keep(sf, 0, vm), vm, mut th)?
+                th.sp = sf
             }
             {
-                let arr_: Arr = this.ifs_(vm).keep(sf, vm)
+                let sf = th.open(2, 2, vm)?
+                let arr_: Arr = this.ifs_(vm).keep(sf, 0, vm)
                 let len_: i32 = arr_.len(0xecac649, vm)?
                 let i_: i32 = 0
                 while i_ < len_ {
+                    th.poll(vm)
                     let i: Class = Class { r: arr_.at(i_, 0x0449d62, vm)? }
                     if i.nn(0xe369524)?.user_(vm).r != 0 {
-                        UserClass.startForDefaults(i.nn(0xe369524)?.user_(vm).keep(sf + 1, vm).nn(0x11e3859)?, vm, mut th)?
+                        UserClass.startForDefaults(i.nn(0xe369524)?.user_(vm).keep(sf, 1, vm).nn(0x11e3859)?, vm, mut th)?
                     }
                     i_ = i_ + 1
                 }
+                th.sp = sf
             }
         }
         let m: UserClass_Meth = UserClass_Meth.cast(Map.get_v(this.own_(vm).nn(0xeeaf002)?, Object { r: S_clinit_V.r }, vm, mut th)?.r, vm)?
         if m.r != 0 {
-            Interpreter.invoke_(m.keep(sf + 2, vm), false, Arr.new(1, C_Object, vm, mut th)?.keep(sf + 1, vm), LongArr.new(1, vm, mut th)?.keep(sf, vm), 0, vm, mut th)?
+            let sf = th.open(3, 3, vm)?
+            Interpreter.invoke_(m.keep(sf, 2, vm), false, Arr.new(1, C_Object, vm, mut th)?.keep(sf, 1, vm), LongArr.new(1, vm, mut th)?.keep(sf, 0, vm), 0, vm, mut th)?
+            th.sp = sf
         }
         UserClass.done(this, 2, vm, mut th)?
-    } catch { ee6 => {
-        th.sp = sf + 4
-        vm.drop(sf, sf + 4)
-        let xx7: Throwable = caught(ee6, sf, vm, mut th)
-        if Throwable.is(xx7.r, vm) {
-            let t: Throwable = xx7.keep(sf + 1, vm)
-            this.failure_set(cat5(S_Exception__5201, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_in_thread, Thread.getName(Thread.currentThread(vm, mut th).nn(0xcdbe50d)?, vm).keep(sf + 2, vm), S__e28e, vm, mut th)?, vm)
-            UserClass.done(this, 3, vm, mut th)?
-            if Error.is(t.r, vm) {
-                fail thrown(Error.cast(t.r, vm)?.nn(0x703b865)?.r)
-            }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ExceptionInInitializerError.new_Throwable(t, vm, mut th)? }).r)
-        } else { fail ee6 }
+    } catch { ee5 => {
+        th.sp = base2
+        UserClass.initialize_x2(this, ee5, vm, mut th)?
+        return ()
     } }
-    th.sp = sf; return ()
+    return ()
+}
+
+// A part of initialize that ends with an exception.
+@cold fn UserClass.initialize_x1(this: UserClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoClassDefFoundError.new_Str_Throwable(cat2(S_Could_not_initialize_class, this.name_(vm), vm, mut th)?.keep(sf, 3, vm), Throwable { r: ({ let _ = Throwable.on(vm, mut th)?; ExceptionInInitializerError.new_Str(this.failure_(vm).keep(sf, 1, vm), vm, mut th)? }).r }.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// A part of initialize that ends with an exception.
+@cold fn UserClass.initialize_x2(this: UserClass, ee5: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee5.ref())
+    th.begun(sf, vm)?
+    let xx5: Throwable = caught(ee5, sf + 2, vm, mut th)
+    if Throwable.is(xx5.r, vm) {
+        let t: Throwable = xx5.keep(sf, 3, vm)
+        this.failure_set(cat5(S_Exception__5201, Str.valueOf_Object(Object { r: t.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_in_thread, Thread.getName(Thread.currentThread(vm, mut th).nn(0xcdbe50d)?, vm).keep(sf, 4, vm), S__e28e, vm, mut th)?, vm)
+        UserClass.done(this, 3, vm, mut th)?
+        if Error.is(t.r, vm) {
+            fail thrown(Error { r: t.r }.r)
+        }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ExceptionInInitializerError.new_Throwable(t, vm, mut th)? }).r)
+    } else { fail ee5 }
 }
 
 @overflow(wrap)
 pub fn UserClass.startForDefaults(this: UserClass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
     {
-        let arr_: Arr = this.ifs_(vm).keep(sf, vm)
+        let sf = th.enter(2, 2, vm)?
+        let arr_: Arr = this.ifs_(vm).keep(sf, 0, vm)
         let len_: i32 = arr_.len(0xecac649, vm)?
         let i_: i32 = 0
         while i_ < len_ {
+            th.poll(vm)
             let i: Class = Class { r: arr_.at(i_, 0x0449d62, vm)? }
             if i.nn(0xe369524)?.user_(vm).r != 0 {
-                UserClass.startForDefaults(i.nn(0xe369524)?.user_(vm).keep(sf + 1, vm).nn(0x11e3859)?, vm, mut th)?
+                UserClass.startForDefaults(i.nn(0xe369524)?.user_(vm).keep(sf, 1, vm).nn(0x11e3859)?, vm, mut th)?
             }
             i_ = i_ + 1
         }
+        th.sp = sf
     }
     {
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.meths_(vm).r }.nn(0xfa84da6)?, vm, mut th)?.keep(sf, vm)
+        let sf = th.open(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.meths_(vm).r }.nn(0xfa84da6)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0xee96087)?, vm, mut th)? {
+            th.poll(vm)
             let m: UserClass_Meth = UserClass_Meth.cast(Iterator.next_v(i_.nn(0x407091f)?, vm, mut th)?.r, vm)?
             if !UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm) && !UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm) {
-                UserClass.start_(this.self__(vm).keep(sf + 1, vm), vm, mut th)?
+                UserClass.start_(this.self__(vm).keep(sf, 1, vm), vm, mut th)?
                 th.sp = sf; return ()
             }
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn UserClass.done(this: UserClass, s: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         this.state_set(s, vm)
         Object.notifyAll(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 // Static initializers
@@ -799,7 +954,7 @@ pub fn UserClass.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
 @derive(Copy, Eq) pub struct UserClass_Meth { pub r: u32 }
 pub const UserClass_Meth.null: UserClass_Meth = UserClass_Meth { r: 0 }
 @inline(always) pub fn UserClass_Meth.nn(this: UserClass_Meth, site: u64) -> UserClass_Meth fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UserClass_Meth.keep(this: UserClass_Meth, at: u32, vm: VM) -> UserClass_Meth { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UserClass_Meth.keep(this: UserClass_Meth, sf: u32, k: u64, vm: VM) -> UserClass_Meth { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UserClass_Meth.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UserClass_Meth }
 @inline(always) pub fn UserClass_Meth.cast(o: u32, vm: VM) -> UserClass_Meth fails { Ex } { if o != 0 && !UserClass_Meth.is(o, vm) { fail badCast(o, C_UserClass_Meth, vm) }; UserClass_Meth { r: o } }
 @inline(always) pub fn UserClass_Meth.owner_(this: UserClass_Meth, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -870,32 +1025,33 @@ pub fn UserClass_Meth.new(vm: VM, mut th: Th) -> UserClass_Meth needs { Os } fai
 
 @overflow(wrap)
 pub fn UserClass_Meth.shape(this: UserClass_Meth, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(2, 2, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     let n: i32 = if UserClass_Meth.isStatic(this, vm) { 0i32 } else { 1 }
     let i: i32 = 1
-    while Str.charAt(this.desc_(vm).keep(sf + 1, vm).nn(0xcba6454)?, i, vm, mut th)? != ')' {
-        let c: u16 = Str.charAt(this.desc_(vm).keep(sf + 2, vm).nn(0xcba6454)?, i, vm, mut th)?
+    while Str.charAt(this.desc_(vm).nn(0xcba6454)?, i, vm, mut th)? != ')' {
+        th.poll(vm)
+        let c: u16 = Str.charAt(this.desc_(vm).nn(0xcba6454)?, i, vm, mut th)?
         let _ = StringBuilder.append_char(b.nn(0x030dbde)?, if c == '[' { 'L' } else { c }, vm, mut th)?
         n = n + (if (c == 'J') || (c == 'D') { 2i32 } else { 1 })
-        i = UserClass.skip(this.desc_(vm).keep(sf + 2, vm), i, UserClass.on(vm, mut th)?, mut th)?
+        i = UserClass.skip(this.desc_(vm).keep(sf, 1, vm), i, UserClass.on(vm, mut th)?, mut th)?
     }
     this.types_set(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, vm)
     this.slots_set(n, vm)
-    this.ret_set(if Str.charAt(this.desc_(vm).keep(sf + 1, vm).nn(0xcba6454)?, i + 1, vm, mut th)? == '[' { 'L' } else { Str.charAt(this.desc_(vm).keep(sf + 2, vm).nn(0xcba6454)?, i + 1, vm, mut th)? }, vm)
+    this.ret_set(if Str.charAt(this.desc_(vm).nn(0xcba6454)?, i + 1, vm, mut th)? == '[' { 'L' } else { Str.charAt(this.desc_(vm).nn(0xcba6454)?, i + 1, vm, mut th)? }, vm)
     th.sp = sf; return ()
 }
 
 pub fn UserClass_Meth.toString(this: UserClass_Meth, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    return leave(cat4(Class.getName(this.owner_(vm).keep(sf, vm).nn(0x196202c)?, vm, mut th)?.keep(sf + 3, vm), S__6df7, this.name_(vm).keep(sf + 2, vm), this.desc_(vm).keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(4, 4, vm)?
+    return leave(cat4(Class.getName(this.owner_(vm).keep(sf, 0, vm).nn(0x196202c)?, vm, mut th)?.keep(sf, 3, vm), S__6df7, this.name_(vm).keep(sf, 2, vm), this.desc_(vm).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 // class java.lang.UserClass$Fld
 @derive(Copy, Eq) pub struct UserClass_Fld { pub r: u32 }
 pub const UserClass_Fld.null: UserClass_Fld = UserClass_Fld { r: 0 }
 @inline(always) pub fn UserClass_Fld.nn(this: UserClass_Fld, site: u64) -> UserClass_Fld fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UserClass_Fld.keep(this: UserClass_Fld, at: u32, vm: VM) -> UserClass_Fld { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UserClass_Fld.keep(this: UserClass_Fld, sf: u32, k: u64, vm: VM) -> UserClass_Fld { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UserClass_Fld.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UserClass_Fld }
 @inline(always) pub fn UserClass_Fld.cast(o: u32, vm: VM) -> UserClass_Fld fails { Ex } { if o != 0 && !UserClass_Fld.is(o, vm) { fail badCast(o, C_UserClass_Fld, vm) }; UserClass_Fld { r: o } }
 @inline(always) pub fn UserClass_Fld.owner_(this: UserClass_Fld, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Class { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -945,7 +1101,7 @@ pub fn UserClass_Fld.new(vm: VM, mut th: Th) -> UserClass_Fld needs { Os } fails
 @derive(Copy, Eq) pub struct UserClass_Compiled { pub r: u32 }
 pub const UserClass_Compiled.null: UserClass_Compiled = UserClass_Compiled { r: 0 }
 @inline(always) pub fn UserClass_Compiled.nn(this: UserClass_Compiled, site: u64) -> UserClass_Compiled fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn UserClass_Compiled.keep(this: UserClass_Compiled, at: u32, vm: VM) -> UserClass_Compiled { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn UserClass_Compiled.keep(this: UserClass_Compiled, sf: u32, k: u64, vm: VM) -> UserClass_Compiled { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UserClass_Compiled.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UserClass_Compiled }
 @inline(always) pub fn UserClass_Compiled.cast(o: u32, vm: VM) -> UserClass_Compiled fails { Ex } { if o != 0 && !UserClass_Compiled.is(o, vm) { fail badCast(o, C_UserClass_Compiled, vm) }; UserClass_Compiled { r: o } }
 @inline(always) pub fn UserClass_Compiled.meths_(this: UserClass_Compiled, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -959,8 +1115,8 @@ pub const UserClass_Compiled.null: UserClass_Compiled = UserClass_Compiled { r: 
     return ()
 }
 pub fn UserClass_Compiled.new(vm: VM, mut th: Th) -> UserClass_Compiled needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = UserClass_Compiled { r: alloc(C_UserClass_Compiled, 3, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = UserClass_Compiled { r: alloc(C_UserClass_Compiled, 3, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)

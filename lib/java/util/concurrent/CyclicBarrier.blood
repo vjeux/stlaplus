@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct CyclicBarrier { pub r: u32 }
 pub const CyclicBarrier.null: CyclicBarrier = CyclicBarrier { r: 0 }
 @inline(always) pub fn CyclicBarrier.nn(this: CyclicBarrier, site: u64) -> CyclicBarrier fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn CyclicBarrier.keep(this: CyclicBarrier, at: u32, vm: VM) -> CyclicBarrier { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CyclicBarrier.keep(this: CyclicBarrier, sf: u32, k: u64, vm: VM) -> CyclicBarrier { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CyclicBarrier.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_CyclicBarrier || (k >= CLASS_COUNT && vm.isUser(k, C_CyclicBarrier)) }
 @inline(always) pub fn CyclicBarrier.cast(o: u32, vm: VM) -> CyclicBarrier fails { Ex } { if o != 0 && !CyclicBarrier.is(o, vm) { fail badCast(o, C_CyclicBarrier, vm) }; CyclicBarrier { r: o } }
 @inline(always) @overflow(wrap) pub fn CyclicBarrier.parties_(this: CyclicBarrier, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -25,25 +25,24 @@ pub const CyclicBarrier.null: CyclicBarrier = CyclicBarrier { r: 0 }
     return ()
 }
 pub fn CyclicBarrier.new_int(a0: i32, vm: VM, mut th: Th) -> CyclicBarrier needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = CyclicBarrier { r: alloc(C_CyclicBarrier, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = CyclicBarrier { r: alloc(C_CyclicBarrier, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn CyclicBarrier.init_int_Runnable(this: CyclicBarrier, n: i32, barrierAction: Runnable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if n <= 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
     }
     this.parties_set({ let t1: i32 = n; this.count_set(t1, vm); t1 }, vm)
     this.action_set(barrierAction, vm)
-    th.sp = sf; return ()
+    return ()
 }
 pub fn CyclicBarrier.new_int_Runnable(a0: i32, a1: Runnable, vm: VM, mut th: Th) -> CyclicBarrier needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = CyclicBarrier { r: alloc(C_CyclicBarrier, 6, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = CyclicBarrier { r: alloc(C_CyclicBarrier, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init_int_Runnable(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -60,22 +59,24 @@ pub fn CyclicBarrier.breakIt(this: CyclicBarrier, vm: VM, mut th: Th) needs { Os
 
 @overflow(wrap)
 pub fn CyclicBarrier.await(this: CyclicBarrier, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
+    let base1: u32 = th.sp
     try {
         if this.broken_(vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; BrokenBarrierException.new(vm, mut th)? }).r)
+            CyclicBarrier.await_x1(vm, mut th)?
+            return 0
         }
         if Thread.interrupted(vm, mut th)? {
-            CyclicBarrier.breakIt(this, vm, mut th)?
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+            CyclicBarrier.await_x2(this, vm, mut th)?
+            return 0
         }
         let i: i32 = { let t1: i32 = this.count_(vm) - 1; this.count_set(t1, vm); t1 }
         let r: i32 = this.round_(vm)
         if i == 0 {
             let ok: bool = false
+            let base2: u32 = th.sp
             try {
                 {
                     if this.action_(vm).r != 0 {
@@ -84,8 +85,8 @@ pub fn CyclicBarrier.await(this: CyclicBarrier, vm: VM, mut th: Th) -> i32 needs
                     ok = true
                 }
             } catch { ee4 => {
-                th.sp = sf + 1
-                vm.drop(sf, sf + 1)
+                th.sp = base2
+                let sf = th.begin(1, vm)
                 vm.st(sf, ee4.ref())
                 {
                     if !ok {
@@ -104,40 +105,74 @@ pub fn CyclicBarrier.await(this: CyclicBarrier, vm: VM, mut th: Th) -> i32 needs
             Object.notifyAll(Object { r: this.r }, vm, mut th)?
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(0, sf, mut th)
+            return 0
         }
         while this.round_(vm) == r {
+            let base3: u32 = th.sp
             try {
                 Object.wait(Object { r: this.r }, vm, mut th)?
             } catch { ee5 => {
-                th.sp = sf + 1
-                vm.drop(sf, sf + 1)
-                let xx6: Throwable = caught(ee5, sf, vm, mut th)
-                if InterruptedException.is(xx6.r, vm) {
-                    let e: InterruptedException = InterruptedException { r: xx6.r }
-                    if this.round_(vm) == r {
-                        CyclicBarrier.breakIt(this, vm, mut th)?
-                    }
-                    fail thrown(e.nn(0xaea58cd)?.r)
-                } else { fail ee5 }
+                th.sp = base3
+                CyclicBarrier.await_x3(this, r, ee5, vm, mut th)?
+                return 0
             } }
         }
         if this.broken_(vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; BrokenBarrierException.new(vm, mut th)? }).r)
+            CyclicBarrier.await_x4(vm, mut th)?
+            return 0
         }
-        let rr7: i32 = i
+        let rr6: i32 = i
         ff2 = true
         mm1.exit(vm, mut th)
-        return leave(rr7, sf, mut th)
-    } catch { ee8 => {
-        if ff2 { fail ee8 }
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        vm.st(sf, ee8.ref())
+        return rr6
+    } catch { ee7 => {
+        if ff2 { fail ee7 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee7.ref())
         mm1.exit(vm, mut th)
-        fail ee8
+        fail ee7
     } }
     return 0
+}
+
+// A part of await that ends with an exception.
+@cold fn CyclicBarrier.await_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BrokenBarrierException.new(vm, mut th)? }).r)
+}
+
+// A part of await that ends with an exception.
+@cold fn CyclicBarrier.await_x2(this: CyclicBarrier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    CyclicBarrier.breakIt(this, vm, mut th)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InterruptedException.new(vm, mut th)? }).r)
+}
+
+// A part of await that ends with an exception.
+@cold fn CyclicBarrier.await_x3(this: CyclicBarrier, r: i32, ee5: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee5.ref())
+    th.begun(sf, vm)?
+    let xx5: Throwable = caught(ee5, sf + 2, vm, mut th)
+    if InterruptedException.is(xx5.r, vm) {
+        let e: InterruptedException = InterruptedException { r: xx5.r }
+        if this.round_(vm) == r {
+            CyclicBarrier.breakIt(this, vm, mut th)?
+        }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else { fail ee5 }
+}
+
+// A part of await that ends with an exception.
+@cold fn CyclicBarrier.await_x4(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; BrokenBarrierException.new(vm, mut th)? }).r)
 }
 
 @inline(always) pub fn CyclicBarrier.getParties(this: CyclicBarrier, vm: VM) -> i32 {
@@ -172,21 +207,21 @@ pub fn CyclicBarrier.isBroken(this: CyclicBarrier, vm: VM, mut th: Th) -> bool n
 }
 
 pub fn CyclicBarrier.reset(this: CyclicBarrier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if this.count_(vm) != this.parties_(vm) {
             CyclicBarrier.breakIt(this, vm, mut th)?
         }
         this.broken_set(false, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }

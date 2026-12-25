@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct PipedOutputStream { pub r: u32 }
 pub const PipedOutputStream.null: PipedOutputStream = PipedOutputStream { r: 0 }
 @inline(always) pub fn PipedOutputStream.nn(this: PipedOutputStream, site: u64) -> PipedOutputStream fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn PipedOutputStream.keep(this: PipedOutputStream, at: u32, vm: VM) -> PipedOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn PipedOutputStream.keep(this: PipedOutputStream, sf: u32, k: u64, vm: VM) -> PipedOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn PipedOutputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_PipedOutputStream || (k >= CLASS_COUNT && vm.isUser(k, C_PipedOutputStream)) }
 @inline(always) pub fn PipedOutputStream.cast(o: u32, vm: VM) -> PipedOutputStream fails { Ex } { if o != 0 && !PipedOutputStream.is(o, vm) { fail badCast(o, C_PipedOutputStream, vm) }; PipedOutputStream { r: o } }
 @inline(always) pub fn PipedOutputStream.in__(this: PipedOutputStream, vm: VM) -> PipedInputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; PipedInputStream { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
@@ -29,89 +29,117 @@ pub fn PipedOutputStream.new(vm: VM, mut th: Th) -> PipedOutputStream needs { Os
     return ()
 }
 pub fn PipedOutputStream.new_PipedInputStream(a0: PipedInputStream, vm: VM, mut th: Th) -> PipedOutputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = PipedOutputStream { r: alloc(C_PipedOutputStream, 2, vm, mut th)? }.keep(sf, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = PipedOutputStream { r: alloc(C_PipedOutputStream, 2, vm, mut th)? }.keep(sf, 0, vm)
     this.init_PipedInputStream(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 pub fn PipedOutputStream.connect(this: PipedOutputStream, snk: PipedInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if snk.r == 0 {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+            PipedOutputStream.connect_x1(vm, mut th)?
+            return ()
         }
-        if (this.in__(vm).r != 0) || snk.nn(0x6ebd1b4)?.connected_(vm) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Already_connected, vm, mut th)? }).r)
+        if (this.in__(vm).r != 0) || snk.connected_(vm) {
+            PipedOutputStream.connect_x2(vm, mut th)?
+            return ()
         }
         this.in__set(snk, vm)
-        snk.nn(0xbe83649)?.connected_set(true, vm)
+        snk.connected_set(true, vm)
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
-@inline(always) pub fn PipedOutputStream.open(this: PipedOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+// A part of connect that ends with an exception.
+@cold fn PipedOutputStream.connect_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of connect that ends with an exception.
+@cold fn PipedOutputStream.connect_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Already_connected, vm, mut th)? }).r)
+}
+
+pub fn PipedOutputStream.open(this: PipedOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.in__(vm).r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Pipe_not_connected, vm, mut th)? }).r)
+        PipedOutputStream.open_x1(vm, mut th)?
+        return ()
     }
     return ()
 }
 
+// A part of open that ends with an exception.
+@cold fn PipedOutputStream.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Pipe_not_connected, vm, mut th)? }).r)
+}
+
 pub fn PipedOutputStream.write_int(this: PipedOutputStream, c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     PipedOutputStream.open(this, vm, mut th)?
-    PipedInputStream.receive(this.in__(vm).keep(sf, vm).nn(0xc2cb058)?, c, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    PipedInputStream.receive(this.in__(vm).keep(sf, 0, vm).nn(0xc2cb058)?, c, vm, mut th)?
     th.sp = sf; return ()
 }
 
 @overflow(wrap)
 pub fn PipedOutputStream.write_bytes_int_int(this: PipedOutputStream, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     PipedOutputStream.open(this, vm, mut th)?
     InputStream.check(off, n, b.len(0x4cceb80, vm)?, vm, mut th)?
     {
         let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
         while i < n {
-            { let t1: PipedInputStream = this.in__(vm).keep(sf, vm); let t2: i32 = b.at(off + i, 0xecfd447, vm)?.to_i32(); PipedInputStream.receive(t1.nn(0xc2cb058)?, t2, vm, mut th)? }
+            { let t1: PipedInputStream = this.in__(vm).keep(sf, 0, vm); let t2: i32 = b.at(off + i, 0xecfd447, vm)?.to_i32(); PipedInputStream.receive(t1.nn(0xc2cb058)?, t2, vm, mut th)? }
             i = i + 1
         }
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn PipedOutputStream.flush(this: PipedOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let mm1: Object = Object { r: this.r }
     mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
     try {
         if this.in__(vm).r != 0 {
-            PipedInputStream.wakeReader(this.in__(vm).keep(sf, vm).nn(0xb28ef53)?, vm, mut th)?
+            let sf = th.open(1, 1, vm)?
+            PipedInputStream.wakeReader(this.in__(vm).keep(sf, 0, vm).nn(0xb28ef53)?, vm, mut th)?
+            th.sp = sf
         }
     } catch { ee3 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
+        th.sp = base1
+        let sf = th.begin(1, vm)
         vm.st(sf, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
     mm1.exit(vm, mut th)
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn PipedOutputStream.close(this: PipedOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if this.in__(vm).r != 0 {
-        PipedInputStream.ended(this.in__(vm).keep(sf, vm).nn(0x35307ba)?, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        PipedInputStream.ended(this.in__(vm).keep(sf, 0, vm).nn(0x35307ba)?, vm, mut th)?
+        th.sp = sf
     }
-    th.sp = sf; return ()
+    return ()
 }

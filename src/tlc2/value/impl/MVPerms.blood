@@ -10,7 +10,7 @@ namespace stla
 @derive(Copy, Eq) pub struct MVPerms { pub r: u32 }
 pub const MVPerms.null: MVPerms = MVPerms { r: 0 }
 @inline(always) pub fn MVPerms.nn(this: MVPerms, site: u64) -> MVPerms fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn MVPerms.keep(this: MVPerms, at: u32, vm: VM) -> MVPerms { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MVPerms.keep(this: MVPerms, sf: u32, k: u64, vm: VM) -> MVPerms { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MVPerms.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MVPerms || (k >= CLASS_COUNT && vm.isUser(k, C_MVPerms)) }
 @inline(always) pub fn MVPerms.cast(o: u32, vm: VM) -> MVPerms fails { Ex } { if o != 0 && !MVPerms.is(o, vm) { fail badCast(o, C_MVPerms, vm) }; MVPerms { r: o } }
 
@@ -20,29 +20,32 @@ pub const MVPerms.null: MVPerms = MVPerms { r: 0 }
 
 @overflow(wrap)
 pub fn MVPerms.permutationSubgroup(enumerable: Enumerable, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(8, vm)?
-    let v_Enum: ValueEnumeration = Enumerable.elements_v(enumerable.nn(0x6387730)?, vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(8, 8, vm)?
+    let v_Enum: ValueEnumeration = Enumerable.elements_v(enumerable.nn(0x6387730)?, vm, mut th)?.keep(sf, 0, vm)
     let sz: i32 = Enumerable.size_v(enumerable.nn(0x6e411d7)?, vm, mut th)? - 1
-    let perms: Set_util = Set_util.new_int(sz, vm, mut th)?.keep(sf + 1, vm)
-    let permVec: Vect = Vect.new_int(sz, vm, mut th)?.keep(sf + 2, vm)
+    let perms: Set_util = Set_util.new_int(sz, vm, mut th)?.keep(sf, 1, vm)
+    let permVec: Vect = Vect.new_int(sz, vm, mut th)?.keep(sf, 2, vm)
     // Compute the group generators:
     let elem: Value = Value.null
-    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf + 3, vm); elem }).r != 0) {
-        let fcn: FcnRcdValue = FcnRcdValue.cast(Value.toFcnRcd_v(elem.nn(0x848eb12)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm)
+    while (({ elem = ValueEnumeration.nextElement_v(v_Enum.nn(0xf67a8ef)?, vm, mut th)?.keep(sf, 3, vm); elem }).r != 0) {
+        th.poll(vm)
+        let fcn: FcnRcdValue = FcnRcdValue.cast(Value.toFcnRcd_v(elem.nn(0x848eb12)?, vm, mut th)?.r, vm)?.keep(sf, 4, vm)
         if fcn.r == 0 {
-            Assert_util.fail__Str(S_The_symmetry_operator_must_specify_a_s, vm, mut th)?
+            MVPerms.permutationSubgroup_x1(vm, mut th)?
+            return leave(Arr.null, sf, mut th)
         }
-        fcn = FcnRcdValue.snapshot(fcn.nn(0xf0d3058)?, vm, mut th)?.keep(sf + 4, vm)
-        let perm: IMVPerm = IMVPerm { r: MVPerm.new(vm, mut th)?.r }.keep(sf + 5, vm)
+        fcn = FcnRcdValue.snapshot(fcn, vm, mut th)?.keep(sf, 4, vm)
+        let perm: IMVPerm = IMVPerm { r: MVPerm.new(vm, mut th)?.r }.keep(sf, 5, vm)
         {
             let i: i32 = 0
             while i < fcn.nn(0x071c895)?.domain_(vm).len(0xa73bf71, vm)? {
                 let dval: IValue = IValue { r: Value { r: fcn.nn(0x071c895)?.domain_(vm).at(i, 0x4d4362b, vm)? }.r }
                 let rval: IValue = IValue { r: Value { r: fcn.nn(0x80c1949)?.values_(vm).at(i, 0x37e4697, vm)? }.r }
                 if ModelValue.is(dval.r, vm) && ModelValue.is(rval.r, vm) {
-                    { let t1: IMVPerm = perm; let t2: IModelValue = IModelValue { r: ModelValue.cast(dval.r, vm)?.r }.keep(sf + 7, vm); let t3: IModelValue = IModelValue { r: ModelValue.cast(rval.r, vm)?.r }.keep(sf + 6, vm); IMVPerm.put_v(t1.nn(0xd146050)?, t2, t3, vm, mut th)? }
+                    IMVPerm.put_v(perm.nn(0xd146050)?, IModelValue { r: ModelValue { r: dval.r }.r }.keep(sf, 7, vm), IModelValue { r: ModelValue { r: rval.r }.r }.keep(sf, 6, vm), vm, mut th)?
                 } else {
-                    Assert_util.fail__Str(S_Symmetry_function_must_have_model_valu, vm, mut th)?
+                    MVPerms.permutationSubgroup_x2(vm, mut th)?
+                    return leave(Arr.null, sf, mut th)
                 }
                 i = i + 1
             }
@@ -55,15 +58,18 @@ pub fn MVPerms.permutationSubgroup(enumerable: Enumerable, vm: VM, mut th: Th) -
     let gsz: i32 = Vect.size(permVec.nn(0x2a4ee80)?, vm)
     let sz0: i32 = 0
     loop {
+        th.poll(vm)
         let sz1: i32 = Vect.size(permVec.nn(0x2a4ee80)?, vm)
         {
             let i: i32 = 0
             while i < gsz {
-                let perm1: IMVPerm = IMVPerm.cast(Vect.elementAt(permVec.nn(0xb71ee22)?, i, vm)?.r, vm)?.keep(sf + 4, vm)
+                th.poll(vm)
+                let perm1: IMVPerm = IMVPerm.cast(Vect.elementAt(permVec.nn(0xb71ee22)?, i, vm)?.r, vm)?.keep(sf, 4, vm)
                 {
                     let j: i32 = sz0
                     while j < sz1 {
-                        let perm: IMVPerm = ({ let t4: IMVPerm = perm1; let t5: IMVPerm = IMVPerm.cast(Vect.elementAt(permVec.nn(0xb71ee22)?, j, vm)?.r, vm)?.keep(sf + 5, vm); IMVPerm.compose_v(t4.nn(0xa192aae)?, t5, vm, mut th)? }).keep(sf + 5, vm)
+                        th.poll(vm)
+                        let perm: IMVPerm = ({ let t1: IMVPerm = perm1; let t2: IMVPerm = IMVPerm.cast(Vect.elementAt(permVec.nn(0xb71ee22)?, j, vm)?.r, vm)?.keep(sf, 5, vm); IMVPerm.compose_v(t1.nn(0xa192aae)?, t2, vm, mut th)? }).keep(sf, 5, vm)
                         if ((IMVPerm.size_v(perm.nn(0x56b5378)?, vm, mut th)? > 0) && (Set_util.put_v(perms.nn(0x258492f)?, Object { r: perm.r }, vm, mut th)?.r == 0)) {
                             Vect.addElement(permVec.nn(0x53778bb)?, Object { r: perm.r }, vm, mut th)?
                         }
@@ -79,14 +85,31 @@ pub fn MVPerms.permutationSubgroup(enumerable: Enumerable, vm: VM, mut th: Th) -
         sz0 = sz1
     }
     // Finally, put all the elements in an array ready for use:
-    let res: Arr = Arr.new(Vect.size(permVec.nn(0x2a4ee80)?, vm), C_IMVPerm, vm, mut th)?.keep(sf + 4, vm)
-    let permEnum: Enumeration = Vect.elements_v(permVec.nn(0x717e10a)?, vm, mut th)?.keep(sf + 5, vm)
+    let res: Arr = Arr.new(Vect.size(permVec.nn(0x2a4ee80)?, vm), C_IMVPerm, vm, mut th)?.keep(sf, 4, vm)
+    let permEnum: Enumeration = Vect.elements_v(permVec.nn(0x717e10a)?, vm, mut th)?.keep(sf, 5, vm)
     {
         let i: i32 = 0
         while i < res.len(0xf4b004b, vm)? {
+            th.poll(vm)
             res.set(i, IMVPerm.cast(Enumeration.nextElement_v(permEnum.nn(0x6b8d97f)?, vm, mut th)?.r, vm)?.r, C_IMVPerm, 0x23bc0a8, vm)?
             i = i + 1
         }
     }
     return leave(res, sf, mut th)
+}
+
+// A part of permutationSubgroup that ends with an exception.
+@cold fn MVPerms.permutationSubgroup_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str(S_The_symmetry_operator_must_specify_a_s, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// A part of permutationSubgroup that ends with an exception.
+@cold fn MVPerms.permutationSubgroup_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    Assert_util.fail__Str(S_Symmetry_function_must_have_model_valu, vm, mut th)?
+    th.sp = sf; return ()
 }

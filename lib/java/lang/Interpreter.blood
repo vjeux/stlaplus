@@ -9,7 +9,7 @@ namespace stla
 @derive(Copy, Eq) pub struct Interpreter { pub r: u32 }
 pub const Interpreter.null: Interpreter = Interpreter { r: 0 }
 @inline(always) pub fn Interpreter.nn(this: Interpreter, site: u64) -> Interpreter fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn Interpreter.keep(this: Interpreter, at: u32, vm: VM) -> Interpreter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Interpreter.keep(this: Interpreter, sf: u32, k: u64, vm: VM) -> Interpreter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Interpreter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Interpreter }
 @inline(always) pub fn Interpreter.cast(o: u32, vm: VM) -> Interpreter fails { Ex } { if o != 0 && !Interpreter.is(o, vm) { fail badCast(o, C_Interpreter, vm) }; Interpreter { r: o } }
 @inline(always) pub fn Interpreter.names_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[58].load(std.sync.Ordering.Relaxed) } }
@@ -29,32 +29,36 @@ pub fn Interpreter.new(vm: VM, mut th: Th) -> Interpreter needs { Os } fails { E
 
 /// Name and types of a method that classes of the user can override, by the number that the program uses.
 pub fn Interpreter.selector(i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Interpreter.names_(vm).r == 0 {
-        Interpreter.names_set(Str.split_Str(Interpreter.selectors(vm, mut th)?.keep(sf, vm).nn(0xea3d87a)?, S__2e2a, vm, mut th)?, vm)
+        let sf = th.enter(1, 1, vm)?
+        Interpreter.names_set(Str.split_Str(Interpreter.selectors(vm, mut th)?.keep(sf, 0, vm).nn(0xea3d87a)?, S__2e2a, vm, mut th)?, vm)
+        th.sp = sf
     }
-    return leave(Str { r: Interpreter.names_(vm).at(i, 0x6b09f7b, vm)? }, sf, mut th)
+    return Str { r: Interpreter.names_(vm).at(i, 0x6b09f7b, vm)? }
 }
 
 /// The runtime comes here for a call from the program.
 pub fn Interpreter.fromProgram(selector: i32, r: Arr, p: LongArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
-    Interpreter.invoke_(UserClass.bySelector(Object.getClass(Object { r: r.at(0, 0x4a49386, vm)? }.keep(sf, vm).nn(0x229026b)?, vm, mut th)?.nn(0xbf915fc)?.user_(vm).keep(sf + 1, vm).nn(0x0be3b50)?, selector, vm, mut th)?.keep(sf + 2, vm), true, r, p, 0, vm, mut th)?
+    let sf = th.enter(3, 3, vm)?
+    Interpreter.invoke_(UserClass.bySelector(Object.getClass(Object { r: r.at(0, 0x4a49386, vm)? }.keep(sf, 0, vm).nn(0x229026b)?, vm, mut th)?.nn(0xbf915fc)?.user_(vm).keep(sf, 1, vm).nn(0x0be3b50)?, selector, vm, mut th)?.keep(sf, 2, vm), true, r, p, 0, vm, mut th)?
     th.sp = sf; return ()
 }
 
 /// `direct`: do not look for a method that overrides this one.
 @overflow(wrap)
 pub fn Interpreter.invoke_(m: UserClass_Meth, direct: bool, r: Arr, p: LongArr, base: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(5, vm)?
-    let m: UserClass_Meth = m.keep(sf, vm)
+    let m: UserClass_Meth = m
+    let sf = th.enter(2, 5, vm)?
     if (!direct && !UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm)) && !UserClass_Meth.isPrivate(m.nn(0x6c9e3c2)?, vm) {
         if (Object { r: r.at(base, 0x4a49386, vm)? }.r == 0) {
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+            Interpreter.invoke__x1(vm, mut th)?
+            th.sp = sf; return ()
         }
-        let c: UserClass = Object.getClass(Object { r: r.at(base, 0x4a49386, vm)? }.keep(sf + 1, vm).nn(0xcf42a07)?, vm, mut th)?.nn(0xbf915fc)?.user_(vm)
+        let c: UserClass = Object.getClass(Object { r: r.at(base, 0x4a49386, vm)? }.keep(sf, 1, vm).nn(0xcf42a07)?, vm, mut th)?.nn(0xbf915fc)?.user_(vm)
         if c.r != 0 {
-            m = ({ let t1: UserClass = c.keep(sf + 4, vm); let t2: Str = cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf + 2, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 3, vm); UserClass.find(t1.nn(0x4dfc9a6)?, t2, vm, mut th)? }).keep(sf, vm)
+            th.more(sf, 2, 5, vm)
+            m = UserClass.find(c.keep(sf, 4, vm), cat2(m.nn(0x6c788d4)?.name_(vm).keep(sf, 2, vm), m.nn(0x94f9e2d)?.desc_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+            th.sp = sf + 2
         }
     }
     if m.nn(0x067262a)?.kind_(vm) != UserClass.BYTECODE {
@@ -62,21 +66,22 @@ pub fn Interpreter.invoke_(m: UserClass_Meth, direct: bool, r: Arr, p: LongArr, 
         th.sp = sf; return ()
     }
     if m.nn(0x5a6121c)?.code_(vm).r == 0 {
-        fail thrown((if UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm) { LinkageError { r: ({ let _ = Throwable.on(vm, mut th)?; AbstractMethodError.new_Str(UserClass_Meth.toString(m.nn(0x0ecde1b)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r } } else { LinkageError { r: ({ let _ = Throwable.on(vm, mut th)?; UnsatisfiedLinkError.new_Str(UserClass_Meth.toString(m.nn(0x0ecde1b)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r } }).r)
+        Interpreter.invoke__x2(m, vm, mut th)?
+        th.sp = sf; return ()
     }
     if (m.nn(0x83deb22)?.flags_(vm) & 32) == 0 {
         Interpreter.run(m, r, p, base, vm, mut th)?
         th.sp = sf; return ()
     }
-    let mm1: Object = (if UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm) { Object { r: m.nn(0x984e7f3)?.owner_(vm).r } } else { Object { r: r.at(base, 0x4a49386, vm)? } }).nn(0x55df294)?.keep(sf + 1, vm)
+    let mm1: Object = (if UserClass_Meth.isStatic(m.nn(0x06167e3)?, vm) { Object { r: m.nn(0x984e7f3)?.owner_(vm).r } } else { Object { r: r.at(base, 0x4a49386, vm)? } }).nn(0x55df294)?.keep(sf, 1, vm)
     mm1.enter(vm, mut th)?
     try {
         {
             Interpreter.run(m, r, p, base, vm, mut th)?
         }
     } catch { ee3 => {
-        th.sp = sf + 5
-        vm.drop(sf + 2, sf + 5)
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
         vm.st(sf + 2, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
@@ -85,20 +90,42 @@ pub fn Interpreter.invoke_(m: UserClass_Meth, direct: bool, r: Arr, p: LongArr, 
     th.sp = sf; return ()
 }
 
+// A part of invoke_ that ends with an exception.
+@cold fn Interpreter.invoke__x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+}
+
+// A part of invoke_ that ends with an exception.
+@cold fn Interpreter.invoke__x2(m: UserClass_Meth, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, m.r)
+    th.begun(sf, vm)?
+    fail thrown((if UserClass_Meth.isAbstract(m.nn(0xe11d7cb)?, vm) { LinkageError { r: ({ let _ = Throwable.on(vm, mut th)?; AbstractMethodError.new_Str(UserClass_Meth.toString(m.nn(0x0ecde1b)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r } } else { LinkageError { r: ({ let _ = Throwable.on(vm, mut th)?; UnsatisfiedLinkError.new_Str(UserClass_Meth.toString(m.nn(0x0ecde1b)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r } }).r)
+}
+
 pub fn Interpreter.bits(kind: u16, v: Object, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if Character.is(v.r, vm) {
-        let c: u16 = Character.charValue(Character.cast(v.r, vm)?.nn(0x4583c1b)?, vm)
-        return leave(if kind == 'F' { ({ let _ = Float.on(vm, mut th)?; Float.floatToRawIntBits(c.to_f32()) }).to_i64() } else { if kind == 'D' { { let _ = Double.on(vm, mut th)?; Double.doubleToRawLongBits(c.to_f64()) } } else { c.to_i64() } }, sf, mut th)
+        let c: u16 = Character.charValue(Character { r: v.r }, vm)
+        return if kind == 'F' { ({ let _ = Float.on(vm, mut th)?; Float.floatToRawIntBits(c.to_f32()) }).to_i64() } else { if kind == 'D' { { let _ = Double.on(vm, mut th)?; Double.doubleToRawLongBits(c.to_f64()) } } else { c.to_i64() } }
     }
     if Boolean.is(v.r, vm) {
-        return leave((if Boolean.booleanValue(Boolean.cast(v.r, vm)?.nn(0xb1e09b5)?, vm) { 1i32 } else { 0 }).to_i64(), sf, mut th)
+        return (if (Boolean.booleanValue(Boolean { r: v.r }, vm)) { 1i32 } else { 0 }).to_i64()
     }
     if v.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
+        Interpreter.bits_x1(vm, mut th)?
+        return 0
     }
-    let n: Number = Number.cast(v.r, vm)?.keep(sf, vm)
-    return leave(if kind == 'F' { ({ let t1: f32 = Number.floatValue_v(n.nn(0xfc7214b)?, vm, mut th)?; let _ = Float.on(vm, mut th)?; Float.floatToRawIntBits(t1) }).to_i64() } else { if kind == 'D' { { let t2: f64 = Number.doubleValue_v(n.nn(0x8816f09)?, vm, mut th)?; let _ = Double.on(vm, mut th)?; Double.doubleToRawLongBits(t2) } } else { Number.longValue_v(n.nn(0x632a2bc)?, vm, mut th)? } }, sf, mut th)
+    let n: Number = Number.cast(v.r, vm)?
+    return if kind == 'F' { ({ let t1: f32 = Number.floatValue_v(n.nn(0xfc7214b)?, vm, mut th)?; let _ = Float.on(vm, mut th)?; Float.floatToRawIntBits(t1) }).to_i64() } else { if kind == 'D' { { let t2: f64 = Number.doubleValue_v(n.nn(0x8816f09)?, vm, mut th)?; let _ = Double.on(vm, mut th)?; Double.doubleToRawLongBits(t2) } } else { Number.longValue_v(n.nn(0x632a2bc)?, vm, mut th)? } }
+}
+
+// A part of bits that ends with an exception.
+@cold fn Interpreter.bits_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new(vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -167,20 +194,22 @@ pub fn Interpreter.box(kind: u16, v: i64, vm: VM, mut th: Th) -> Object needs { 
 
 @overflow(wrap)
 pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(9, vm)?
     let locals: i32 = m.nn(0x7ae8e25)?.locals_(vm)
     let sp: i32 = locals
     let pc: i32 = 0
     let at: i32 = 0
-    let r: Arr = Arr.new((locals + m.nn(0xc636cd1)?.stack_(vm)) + 1, C_Object, vm, mut th)?.keep(sf, vm)
-    let p: LongArr = LongArr.new((locals + m.nn(0xc636cd1)?.stack_(vm)) + 1, vm, mut th)?.keep(sf + 1, vm)
+    let sf = th.enter(8, 8, vm)?
+    let r: Arr = Arr.new((locals + m.nn(0xc636cd1)?.stack_(vm)) + 1, C_Object, vm, mut th)?.keep(sf, 0, vm)
+    let p: LongArr = LongArr.new((locals + m.nn(0xc636cd1)?.stack_(vm)) + 1, vm, mut th)?.keep(sf, 1, vm)
     System.arraycopy(Object { r: from_.r }, base, Object { r: r.r }, 0, m.nn(0xcdd1c19)?.slots_(vm), System.on(vm, mut th)?, mut th)?
     System.arraycopy(Object { r: prims.r }, base, Object { r: p.r }, 0, m.nn(0xcdd1c19)?.slots_(vm), System.on(vm, mut th)?, mut th)?
-    let c: ByteArr = m.nn(0x5a6121c)?.code_(vm).keep(sf + 2, vm)
-    let k: ClassReader = m.nn(0x984e7f3)?.owner_(vm).nn(0x9bb765a)?.user_(vm).nn(0xbe41108)?.file_(vm).keep(sf + 3, vm)
+    let c: ByteArr = m.nn(0x5a6121c)?.code_(vm).keep(sf, 2, vm)
+    let k: ClassReader = m.nn(0x984e7f3)?.owner_(vm).nn(0x9bb765a)?.user_(vm).nn(0xbe41108)?.file_(vm).keep(sf, 3, vm)
     loop {
+        th.poll(vm)
         try {
             loop {
+                th.poll(vm)
                 at = pc
                 let op: i32 = c.at({ let t1: i32 = pc; pc = t1 + 1; t1 }, 0xf9e521e, vm)?.to_i32() & 255
                 match op {
@@ -214,14 +243,14 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                         {
                             let i: i32 = if op == 18 { c.at(pc, 0xf9e521e, vm)?.to_i32() & 255 } else { Interpreter.u2(c, pc, vm)? }
                             pc = pc + (if op == 18 { 1i32 } else { 2 })
-                            let o: Object = ClassReader.constant(k.nn(0x96f6dd1)?, i, vm, mut th)?.keep(sf + 4, vm)
+                            let o: Object = ClassReader.constant(k.nn(0x96f6dd1)?, i, vm, mut th)?
                             if op == 20 {
-                                p.set(sp, Interpreter.bits(if Double.is(o.r, vm) { 68u16 } else { 'J' }, o, vm, mut th)?, 0xda322e2, vm)?
+                                p.set(sp, Interpreter.bits(if Double.is(o.r, vm) { 68u16 } else { 'J' }, o.keep(sf, 4, vm), vm, mut th)?, 0xda322e2, vm)?
                                 sp = sp + 2
                             } else if Integer.is(o.r, vm) {
-                                p.set({ let t8: i32 = sp; sp = t8 + 1; t8 }, Integer.intValue(Integer.cast(o.r, vm)?.nn(0x7827c21)?, vm).to_i64(), 0xda322e2, vm)?
+                                p.set({ let t8: i32 = sp; sp = t8 + 1; t8 }, Integer.intValue(Integer { r: o.r }, vm).to_i64(), 0xda322e2, vm)?
                             } else if Float.is(o.r, vm) {
-                                p.set({ let t9: i32 = sp; sp = t9 + 1; t9 }, Interpreter.f_float(Float.floatValue(Float.cast(o.r, vm)?.nn(0x8b97cf3)?, vm), vm, mut th)?, 0xda322e2, vm)?
+                                p.set({ let t9: i32 = sp; sp = t9 + 1; t9 }, Interpreter.f_float(Float.floatValue(Float { r: o.r }, vm), vm, mut th)?, 0xda322e2, vm)?
                             } else {
                                 r.set({ let t10: i32 = sp; sp = t10 + 1; t10 }, o.r, C_Object, 0x9cd02ad, vm)?
                             }
@@ -325,11 +354,11 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                     }
                     81 => {
                         sp = sp - 3
-                        FloatArr.cast(Object { r: r.at(sp, 0x4a49386, vm)? }.r, vm)?.keep(sf + 4, vm).set(p.at(sp + 1, 0xaab15fb, vm)?.to_i32(), Interpreter.f_long(p.at(sp + 2, 0xaab15fb, vm)?, vm, mut th)?, 0xa5cc7ed, vm)?
+                        FloatArr.cast(Object { r: r.at(sp, 0x4a49386, vm)? }.r, vm)?.keep(sf, 4, vm).set(p.at(sp + 1, 0xaab15fb, vm)?.to_i32(), Interpreter.f_long(p.at(sp + 2, 0xaab15fb, vm)?, vm, mut th)?, 0xa5cc7ed, vm)?
                     }
                     82 => {
                         sp = sp - 4
-                        DoubleArr.cast(Object { r: r.at(sp, 0x4a49386, vm)? }.r, vm)?.keep(sf + 4, vm).set(p.at(sp + 1, 0xaab15fb, vm)?.to_i32(), Interpreter.d_long(p.at(sp + 2, 0xaab15fb, vm)?, vm, mut th)?, 0x15e08c9, vm)?
+                        DoubleArr.cast(Object { r: r.at(sp, 0x4a49386, vm)? }.r, vm)?.keep(sf, 4, vm).set(p.at(sp + 1, 0xaab15fb, vm)?.to_i32(), Interpreter.d_long(p.at(sp + 2, 0xaab15fb, vm)?, vm, mut th)?, 0x15e08c9, vm)?
                     }
                     83 => {
                         sp = sp - 3
@@ -614,7 +643,7 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                     }
                     178 => {
                         {
-                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t40: ClassReader = k; let t41: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t40.nn(0x96f6dd1)?, t41, vm, mut th)? }).r, vm)?.keep(sf + 4, vm)
+                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t40: ClassReader = k; let t41: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t40.nn(0x96f6dd1)?, t41, vm, mut th)? }).r, vm)?.keep(sf, 4, vm)
                             pc = pc + 2
                             Interpreter.get(v, Object.null, r, p, sp, vm, mut th)?
                             sp = sp + (if (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D') { 2i32 } else { 1 })
@@ -625,51 +654,54 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                             let v: UserClass_Fld = UserClass_Fld.cast(({ let t42: ClassReader = k; let t43: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t42.nn(0x96f6dd1)?, t43, vm, mut th)? }).r, vm)?
                             pc = pc + 2
                             sp = sp - (if (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D') { 2i32 } else { 1 })
-                            Interpreter.put(v.keep(sf + 4, vm), Object.null, r, p, sp, vm, mut th)?
+                            Interpreter.put(v.keep(sf, 4, vm), Object.null, r, p, sp, vm, mut th)?
                         }
                     }
                     180 => {
                         {
-                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t44: ClassReader = k; let t45: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t44.nn(0x96f6dd1)?, t45, vm, mut th)? }).r, vm)?.keep(sf + 4, vm)
+                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t44: ClassReader = k; let t45: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t44.nn(0x96f6dd1)?, t45, vm, mut th)? }).r, vm)?.keep(sf, 4, vm)
                             pc = pc + 2
-                            let o: Object = Object { r: r.at({ let t46: i32 = sp - 1; sp = t46; t46 }, 0x4a49386, vm)? }.keep(sf + 5, vm)
+                            let o: Object = Object { r: r.at({ let t46: i32 = sp - 1; sp = t46; t46 }, 0x4a49386, vm)? }
                             if o.r == 0 {
-                                fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+                                Interpreter.run_x1(k, m, at, vm, mut th)?
+                                th.sp = sf; return ()
                             }
-                            Interpreter.get(v, o, r, p, sp, vm, mut th)?
+                            Interpreter.get(v, o.keep(sf, 5, vm), r, p, sp, vm, mut th)?
                             sp = sp + (if (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D') { 2i32 } else { 1 })
                         }
                     }
                     181 => {
                         {
-                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t47: ClassReader = k; let t48: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t47.nn(0x96f6dd1)?, t48, vm, mut th)? }).r, vm)?.keep(sf + 4, vm)
+                            let v: UserClass_Fld = UserClass_Fld.cast(({ let t47: ClassReader = k; let t48: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t47.nn(0x96f6dd1)?, t48, vm, mut th)? }).r, vm)?
                             pc = pc + 2
                             sp = sp - (if (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D') { 3i32 } else { 2 })
-                            let o: Object = Object { r: r.at(sp, 0x4a49386, vm)? }.keep(sf + 5, vm)
+                            let o: Object = Object { r: r.at(sp, 0x4a49386, vm)? }
                             if o.r == 0 {
-                                fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+                                Interpreter.run_x2(k, m, at, vm, mut th)?
+                                th.sp = sf; return ()
                             }
-                            Interpreter.put(v, o, r, p, sp + 1, vm, mut th)?
+                            Interpreter.put(v.keep(sf, 5, vm), o.keep(sf, 4, vm), r, p, sp + 1, vm, mut th)?
                         }
                     }
                     182 | 183 | 184 | 185 => {
                         {
-                            let t: UserClass_Meth = UserClass_Meth.cast(({ let t49: ClassReader = k; let t50: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t49.nn(0x96f6dd1)?, t50, vm, mut th)? }).r, vm)?.keep(sf + 4, vm)
+                            let t: UserClass_Meth = UserClass_Meth.cast(({ let t49: ClassReader = k; let t50: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t49.nn(0x96f6dd1)?, t50, vm, mut th)? }).r, vm)?.keep(sf, 4, vm)
                             pc = pc + (if op == 185 { 4i32 } else { 2 })
                             sp = sp - t.nn(0x2828cf9)?.slots_(vm)
                             if op == 184 {
                                 if t.nn(0x60c970b)?.kind_(vm) == UserClass.BYTECODE {
-                                    UserClass.start_(t.nn(0xf2a58d4)?.owner_(vm).keep(sf + 5, vm), UserClass.on(vm, mut th)?, mut th)?
+                                    UserClass.start_(t.nn(0xf2a58d4)?.owner_(vm).keep(sf, 5, vm), UserClass.on(vm, mut th)?, mut th)?
                                 }
                                 Calls.byClass(t, m, r, p, sp, Calls.on(vm, mut th)?, mut th)?
-                            } else if ((op == 183) && Str.equals(t.nn(0xc6cf9b4)?.name_(vm).keep(sf + 5, vm).nn(0x0452608)?, Object { r: S_init__3ea5.r }, vm, mut th)?) {
+                            } else if ((op == 183) && Str.equals(t.nn(0xc6cf9b4)?.name_(vm).keep(sf, 5, vm).nn(0x0452608)?, Object { r: S_init__3ea5.r }, vm, mut th)?) {
                                 Calls.construct(t, r, p, sp, Calls.on(vm, mut th)?, mut th)?
                             } else {
                                 if (Object { r: r.at(sp, 0x4a49386, vm)? }.r == 0) {
-                                    fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+                                    Interpreter.run_x3(k, m, at, vm, mut th)?
+                                    th.sp = sf; return ()
                                 }
                                 if t.nn(0xdb3bd8c)?.asks_(vm) {
-                                    Calls.asking(t, op == 183, m.nn(0x984e7f3)?.owner_(vm).keep(sf + 6, vm), r, p, sp, Calls.on(vm, mut th)?, mut th)?
+                                    Calls.asking(t, op == 183, m.nn(0x984e7f3)?.owner_(vm).keep(sf, 6, vm), r, p, sp, Calls.on(vm, mut th)?, mut th)?
                                 } else {
                                     Interpreter.invoke_(t, op == 183, r, p, sp, vm, mut th)?
                                 }
@@ -685,36 +717,32 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                         }
                     }
                     187 => {
-                        r.set({ let t53: i32 = sp; sp = t53 + 1; t53 }, Calls.allocate(Class.cast(({ let t51: ClassReader = k; let t52: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t51.nn(0x96f6dd1)?, t52, vm, mut th)? }).r, vm)?.keep(sf + 4, vm), Calls.on(vm, mut th)?, mut th)?.r, C_Object, 0x9cd02ad, vm)?
+                        r.set({ let t53: i32 = sp; sp = t53 + 1; t53 }, Calls.allocate(Class.cast(({ let t51: ClassReader = k; let t52: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t51.nn(0x96f6dd1)?, t52, vm, mut th)? }).r, vm)?.keep(sf, 4, vm), Calls.on(vm, mut th)?, mut th)?.r, C_Object, 0x9cd02ad, vm)?
                         pc = pc + 2
                     }
                     188 => {
-                        r.set(sp - 1, Array.newInstance_Class_int(Class.primitive(if Str.charAt(S_ZCFDBSIJ, c.at(pc, 0xf9e521e, vm)?.to_i32() - 4, vm, mut th)? == 'I' { 0 } else { Str.indexOf_int(S_IJBCSZDF, Str.charAt(S_ZCFDBSIJ, c.at(pc, 0xf9e521e, vm)?.to_i32() - 4, vm, mut th)?.to_i32(), vm, mut th)? }).keep(sf + 4, vm), p.at(sp - 1, 0xaab15fb, vm)?.to_i32(), vm, mut th)?.r, C_Object, 0x9cd02ad, vm)?
+                        r.set(sp - 1, Array.newInstance_Class_int(Class.primitive(if Str.charAt(S_ZCFDBSIJ, c.at(pc, 0xf9e521e, vm)?.to_i32() - 4, vm, mut th)? == 'I' { 0 } else { Str.indexOf_int(S_IJBCSZDF, Str.charAt(S_ZCFDBSIJ, c.at(pc, 0xf9e521e, vm)?.to_i32() - 4, vm, mut th)?.to_i32(), vm, mut th)? }).keep(sf, 4, vm), p.at(sp - 1, 0xaab15fb, vm)?.to_i32(), vm, mut th)?.r, C_Object, 0x9cd02ad, vm)?
                         pc = pc + 1
                     }
                     189 => {
-                        r.set(sp - 1, Array.newInstance_Class_int(Class.cast(({ let t54: ClassReader = k; let t55: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t54.nn(0x96f6dd1)?, t55, vm, mut th)? }).r, vm)?.keep(sf + 4, vm), p.at(sp - 1, 0xaab15fb, vm)?.to_i32(), vm, mut th)?.r, C_Object, 0x9cd02ad, vm)?
+                        r.set(sp - 1, Array.newInstance_Class_int(Class.cast(({ let t54: ClassReader = k; let t55: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t54.nn(0x96f6dd1)?, t55, vm, mut th)? }).r, vm)?.keep(sf, 4, vm), p.at(sp - 1, 0xaab15fb, vm)?.to_i32(), vm, mut th)?.r, C_Object, 0x9cd02ad, vm)?
                         pc = pc + 2
                     }
                     190 => {
                         p.set(sp - 1, Raw.length(Object { r: r.at(sp - 1, 0x4a49386, vm)? }, vm)?.to_i64(), 0xda322e2, vm)?
                     }
                     191 => {
-                        {
-                            let t: Throwable = Throwable.cast(Object { r: r.at(sp - 1, 0x4a49386, vm)? }.r, vm)?.keep(sf + 4, vm)
-                            if t.r == 0 {
-                                fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
-                            }
-                            fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t)? }).nn(0xf0ddfe8)?.r)
-                        }
+                        Interpreter.run_x4(r, sp, k, m, at, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                     192 => {
                         {
-                            let o: Object = Object { r: r.at(sp - 1, 0x4a49386, vm)? }.keep(sf + 4, vm)
+                            let o: Object = Object { r: r.at(sp - 1, 0x4a49386, vm)? }.keep(sf, 4, vm)
                             if o.r != 0 {
-                                let t: Class = Class.cast(({ let t56: ClassReader = k; let t57: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t56.nn(0x96f6dd1)?, t57, vm, mut th)? }).r, vm)?.keep(sf + 5, vm)
+                                let t: Class = Class.cast(({ let t56: ClassReader = k; let t57: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t56.nn(0x96f6dd1)?, t57, vm, mut th)? }).r, vm)?.keep(sf, 5, vm)
                                 if !Class.isInstance(t.nn(0x4ddc74a)?, o, vm, mut th)? {
-                                    fail thrown(Calls.badCast_(o, t, Calls.on(vm, mut th)?, mut th)?.nn(0x4abb0d9)?.r)
+                                    Interpreter.run_x5(o, t, vm, mut th)?
+                                    th.sp = sf; return ()
                                 }
                             }
                             pc = pc + 2
@@ -722,22 +750,23 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                     }
                     193 => {
                         {
-                            let o: Object = Object { r: r.at(sp - 1, 0x4a49386, vm)? }.keep(sf + 4, vm)
-                            p.set(sp - 1, (if ((o.r != 0) && Class.isInstance(Class.cast(({ let t58: ClassReader = k; let t59: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t58.nn(0x96f6dd1)?, t59, vm, mut th)? }).r, vm)?.keep(sf + 5, vm).nn(0xd1ce700)?, o, vm, mut th)?) { 1i32 } else { 0 }).to_i64(), 0xda322e2, vm)?
+                            let o: Object = Object { r: r.at(sp - 1, 0x4a49386, vm)? }.keep(sf, 4, vm)
+                            p.set(sp - 1, (if ((o.r != 0) && Class.isInstance(Class.cast(({ let t58: ClassReader = k; let t59: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t58.nn(0x96f6dd1)?, t59, vm, mut th)? }).r, vm)?.keep(sf, 5, vm).nn(0xd1ce700)?, o, vm, mut th)?) { 1i32 } else { 0 }).to_i64(), 0xda322e2, vm)?
                             pc = pc + 2
                         }
                     }
                     194 => {
                         {
-                            let o: Object = Object { r: r.at({ let t60: i32 = sp - 1; sp = t60; t60 }, 0x4a49386, vm)? }.keep(sf + 4, vm)
+                            let o: Object = Object { r: r.at({ let t60: i32 = sp - 1; sp = t60; t60 }, 0x4a49386, vm)? }
                             if o.r == 0 {
-                                fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+                                Interpreter.run_x6(k, m, at, vm, mut th)?
+                                th.sp = sf; return ()
                             }
-                            Raw.enter_(o, vm, mut th)?
+                            Raw.enter_(o.keep(sf, 4, vm), vm, mut th)?
                         }
                     }
                     195 => {
-                        Raw.exit_(Object { r: r.at({ let t61: i32 = sp - 1; sp = t61; t61 }, 0x4a49386, vm)? }.keep(sf + 4, vm), vm, mut th)?
+                        Raw.exit_(Object { r: r.at({ let t61: i32 = sp - 1; sp = t61; t61 }, 0x4a49386, vm)? }.keep(sf, 4, vm), vm, mut th)?
                     }
                     196 => {
                         {
@@ -768,7 +797,7 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                         {
                             let n: i32 = c.at(pc + 2, 0xf9e521e, vm)?.to_i32() & 255
                             sp = sp - n
-                            r.set(sp, Calls.arrays_Class_longs_int_int(Class.cast(({ let t66: ClassReader = k; let t67: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t66.nn(0x96f6dd1)?, t67, vm, mut th)? }).r, vm)?.keep(sf + 4, vm), p, sp, n, Calls.on(vm, mut th)?, mut th)?.r, C_Object, 0x9cd02ad, vm)?
+                            r.set(sp, Calls.arrays_Class_longs_int_int(Class.cast(({ let t66: ClassReader = k; let t67: i32 = Interpreter.u2(c, pc, vm)?; ClassReader.constant(t66.nn(0x96f6dd1)?, t67, vm, mut th)? }).r, vm)?.keep(sf, 4, vm), p, sp, n, Calls.on(vm, mut th)?, mut th)?.r, C_Object, 0x9cd02ad, vm)?
                             sp = sp + 1
                             pc = pc + 3
                         }
@@ -783,32 +812,35 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
                         pc = at + Interpreter.i4(c, pc, vm)?
                     }
                     _ => {
-                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; VerifyError.new_Str(cat4(S_instruction__a918, Str.valueOf_int(op, Str.on(vm, mut th)?, mut th)?.keep(sf + 5, vm), S_in__355a, Str.valueOf_Object(Object { r: m.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 6, vm), vm, mut th)? }).r)
+                        Interpreter.run_x7(op, m, vm, mut th)?
+                        th.sp = sf; return ()
                     }
                 }
             }
         } catch { ee1 => {
-            th.sp = sf + 9
-            vm.drop(sf + 4, sf + 9)
-            let xx2: Throwable = caught(ee1, sf + 4, vm, mut th)
-            if Throwable.is(xx2.r, vm) {
-                let e: Throwable = xx2.keep(sf + 5, vm)
+            th.sp = sf + 8
+            vm.drop(sf + 4, sf + 8)
+            let xx1: Throwable = caught(ee1, sf + 4, vm, mut th)
+            if Throwable.is(xx1.r, vm) {
+                let e: Throwable = xx1
                 let op: i32 = c.at(at, 0xf9e521e, vm)?.to_i32() & 255
                 let to: i32 = -1
                 // The array instructions leave the check to the code above.
-                let t: Throwable = (if NullPointerException.is(e.r, vm) && ((((op >= 46) && (op <= 53)) || ((op >= 79) && (op <= 86))) || (op == 190)) { Throwable { r: ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.r } } else { e }).keep(sf + 6, vm)
-                let h: IntArr = m.nn(0x9153f10)?.handlers_(vm).keep(sf + 7, vm)
+                let t: Throwable = (if NullPointerException.is(e.r, vm) && ((((op >= 46) && (op <= 53)) || ((op >= 79) && (op <= 86))) || (op == 190)) { Throwable { r: ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.r } } else { e }).keep(sf, 5, vm)
+                let h: IntArr = m.nn(0x9153f10)?.handlers_(vm).keep(sf, 6, vm)
                 {
                     let i: i32 = 0
                     while (i < h.len(0x9a3de8a, vm)?) && (to < 0) {
-                        if (((at >= h.at(i, 0x90bf41c, vm)?) && (at < h.at(i + 1, 0x90bf41c, vm)?)) && ((h.at(i + 3, 0x90bf41c, vm)? == 0) || Class.isInstance(Class.cast(({ let t70: ClassReader = k; let t71: i32 = h.at(i + 3, 0x90bf41c, vm)?; ClassReader.constant(t70.nn(0x96f6dd1)?, t71, vm, mut th)? }).r, vm)?.keep(sf + 8, vm).nn(0xd1ce700)?, Object { r: t.r }, vm, mut th)?)) {
+                        th.poll(vm)
+                        if (((at >= h.at(i, 0x90bf41c, vm)?) && (at < h.at(i + 1, 0x90bf41c, vm)?)) && ((h.at(i + 3, 0x90bf41c, vm)? == 0) || Class.isInstance(Class.cast(({ let t70: ClassReader = k; let t71: i32 = h.at(i + 3, 0x90bf41c, vm)?; ClassReader.constant(t70.nn(0x96f6dd1)?, t71, vm, mut th)? }).r, vm)?.keep(sf, 7, vm).nn(0xd1ce700)?, Object { r: t.r }, vm, mut th)?)) {
                             to = h.at(i + 2, 0x90bf41c, vm)?
                         }
                         i = i + 4
                     }
                 }
                 if to < 0 {
-                    fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t)? }).nn(0xf0ddfe8)?.r)
+                    Interpreter.run_x8(t, vm, mut th)?
+                    th.sp = sf; return ()
                 }
                 sp = locals
                 r.set({ let t72: i32 = sp; sp = t72 + 1; t72 }, Object { r: t.r }.r, C_Object, 0x9cd02ad, vm)?
@@ -816,6 +848,85 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
             } else { fail ee1 }
         } }
     }
+    th.sp = sf
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x1(k: ClassReader, m: UserClass_Meth, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, k.r)
+    vm.st(sf + 1, m.r)
+    th.begun(sf, vm)?
+    fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x2(k: ClassReader, m: UserClass_Meth, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, k.r)
+    vm.st(sf + 1, m.r)
+    th.begun(sf, vm)?
+    fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x3(k: ClassReader, m: UserClass_Meth, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, k.r)
+    vm.st(sf + 1, m.r)
+    th.begun(sf, vm)?
+    fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+}
+
+// A part of run that ends with an exception.
+@cold @overflow(wrap) fn Interpreter.run_x4(r: Arr, sp: i32, k: ClassReader, m: UserClass_Meth, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, r.r)
+    vm.st(sf + 1, k.r)
+    vm.st(sf + 2, m.r)
+    th.begun(sf, vm)?
+    {
+        let t: Throwable = Throwable.cast(Object { r: r.at(sp - 1, 0x4a49386, vm)? }.r, vm)?.keep(sf, 3, vm)
+        if t.r == 0 {
+            fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+        }
+        fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t)? }).nn(0xf0ddfe8)?.r)
+    }
+    th.sp = sf; return ()
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x5(o: Object, t: Class, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, o.r)
+    vm.st(sf + 1, t.r)
+    th.begun(sf, vm)?
+    fail thrown(Calls.badCast_(o, t, Calls.on(vm, mut th)?, mut th)?.nn(0x4abb0d9)?.r)
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x6(k: ClassReader, m: UserClass_Meth, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, k.r)
+    vm.st(sf + 1, m.r)
+    th.begun(sf, vm)?
+    fail thrown(ClassReader.nullAt_(k.nn(0x577e187)?, m, at, vm, mut th)?.nn(0x14b8e39)?.r)
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x7(op: i32, m: UserClass_Meth, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, m.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; VerifyError.new_Str(cat4(S_instruction__a918, Str.valueOf_int(op, Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_in__355a, Str.valueOf_Object(Object { r: m.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of run that ends with an exception.
+@cold fn Interpreter.run_x8(t: Throwable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, t.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Reflection.on(vm, mut th)?; Reflection.sneak(t)? }).nn(0xf0ddfe8)?.r)
 }
 
 @inline(always) pub fn Interpreter.holds(k: i32, a: i32, b: i32) -> bool {
@@ -833,7 +944,6 @@ pub fn Interpreter.run(m: UserClass_Meth, from_: Arr, prims: LongArr, base: i32,
 /// dup_x1, dup_x2, dup2, dup2_x1, dup2_x2: copies the top `n` places below the `under` ones that follow.
 @overflow(wrap)
 pub fn Interpreter.dup(op: i32, r: Arr, p: LongArr, sp: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let n: i32 = if op < 92 { 1i32 } else { 2 }
     let under: i32 = if op == 92 { 0 } else { if (op == 90) || (op == 93) { 1i32 } else { 2 } }
     let from_: i32 = (sp - n) - under
@@ -841,7 +951,7 @@ pub fn Interpreter.dup(op: i32, r: Arr, p: LongArr, sp: i32, vm: VM, mut th: Th)
     System.arraycopy(Object { r: p.r }, from_, Object { r: p.r }, from_ + n, n + under, System.on(vm, mut th)?, mut th)?
     System.arraycopy(Object { r: r.r }, sp, Object { r: r.r }, from_, n, System.on(vm, mut th)?, mut th)?
     System.arraycopy(Object { r: p.r }, sp, Object { r: p.r }, from_, n, System.on(vm, mut th)?, mut th)?
-    return leave(sp + n, sf, mut th)
+    return sp + n
 }
 
 /// tableswitch and lookupswitch.
@@ -873,9 +983,9 @@ pub fn Interpreter.target(c: ByteArr, op: i32, at: i32, v: i32, vm: VM) -> i32 f
 
 // Fields of classes that are part of the program are words of the heap: of the object, or for static ones of no object.
 pub fn Interpreter.get(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, to: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if o.r == 0 {
-        UserClass.start_(v.nn(0x0c75481)?.owner_(vm).keep(sf, vm), UserClass.on(vm, mut th)?, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        UserClass.start_(v.nn(0x0c75481)?.owner_(vm).keep(sf, 0, vm), UserClass.on(vm, mut th)?, mut th)?
         if v.nn(0x8b2f90e)?.user_(vm).r != 0 {
             if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
                 r.set(to, Object { r: v.nn(0x8b2f90e)?.user_(vm).nn(0x7c1b001)?.values_(vm).at(v.nn(0xf902fe4)?.at_(vm), 0x9e1200f, vm)? }.r, C_Object, 0x9cd02ad, vm)?
@@ -889,10 +999,11 @@ pub fn Interpreter.get(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, to: i32,
             if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
                 r.set(to, x.r, C_Object, 0x9cd02ad, vm)?
             } else {
-                p.set(to, Interpreter.bits(v.nn(0x7a992b9)?.kind_(vm), x.keep(sf, vm), vm, mut th)?, 0xda322e2, vm)?
+                p.set(to, Interpreter.bits(v.nn(0x7a992b9)?.kind_(vm), x.keep(sf, 0, vm), vm, mut th)?, 0xda322e2, vm)?
             }
             th.sp = sf; return ()
         }
+        th.sp = sf
     }
     if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
         r.set(to, Raw.getObject(o, v.nn(0xf902fe4)?.at_(vm), vm).r, C_Object, 0x9cd02ad, vm)?
@@ -901,16 +1012,16 @@ pub fn Interpreter.get(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, to: i32,
     } else {
         p.set(to, Raw.getInt(o, v.nn(0xf902fe4)?.at_(vm), vm).to_i64(), 0xda322e2, vm)?
     }
-    th.sp = sf; return ()
+    return ()
 }
 
 pub fn Interpreter.put(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, from_: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     let vol: bool = UserClass_Fld.isVolatile(v.nn(0x9e80e6f)?, vm)
     let wide: bool = (v.nn(0x7a992b9)?.kind_(vm) == 'J') || (v.nn(0x7a992b9)?.kind_(vm) == 'D')
     let x: i64 = if (v.nn(0x7a992b9)?.kind_(vm) == 'L') || wide { p.at(from_, 0xaab15fb, vm)? } else { Interpreter.cut(v.nn(0x7a992b9)?.kind_(vm), p.at(from_, 0xaab15fb, vm)?.to_i32()).to_i64() }
     if o.r == 0 {
-        UserClass.start_(v.nn(0x0c75481)?.owner_(vm).keep(sf, vm), UserClass.on(vm, mut th)?, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        UserClass.start_(v.nn(0x0c75481)?.owner_(vm).keep(sf, 0, vm), UserClass.on(vm, mut th)?, mut th)?
         if v.nn(0x8b2f90e)?.user_(vm).r != 0 {
             if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
                 v.nn(0x8b2f90e)?.user_(vm).nn(0x7c1b001)?.values_(vm).set(v.nn(0xf902fe4)?.at_(vm), Object { r: r.at(from_, 0x4a49386, vm)? }.r, C_Object, 0x8d10cb6, vm)?
@@ -919,6 +1030,7 @@ pub fn Interpreter.put(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, from_: i
             }
             th.sp = sf; return ()
         }
+        th.sp = sf
     }
     if v.nn(0x7a992b9)?.kind_(vm) == 'L' {
         if vol {
@@ -937,5 +1049,5 @@ pub fn Interpreter.put(v: UserClass_Fld, o: Object, r: Arr, p: LongArr, from_: i
     } else {
         Raw.putInt(o, v.nn(0xf902fe4)?.at_(vm), x.to_i32(), vm)
     }
-    th.sp = sf; return ()
+    return ()
 }

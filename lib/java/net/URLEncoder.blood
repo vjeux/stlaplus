@@ -6,7 +6,7 @@ namespace stla
 @derive(Copy, Eq) pub struct URLEncoder { pub r: u32 }
 pub const URLEncoder.null: URLEncoder = URLEncoder { r: 0 }
 @inline(always) pub fn URLEncoder.nn(this: URLEncoder, site: u64) -> URLEncoder fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
-@inline(always) pub fn URLEncoder.keep(this: URLEncoder, at: u32, vm: VM) -> URLEncoder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn URLEncoder.keep(this: URLEncoder, sf: u32, k: u64, vm: VM) -> URLEncoder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn URLEncoder.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_URLEncoder || (k >= CLASS_COUNT && vm.isUser(k, C_URLEncoder)) }
 @inline(always) pub fn URLEncoder.cast(o: u32, vm: VM) -> URLEncoder fails { Ex } { if o != 0 && !URLEncoder.is(o, vm) { fail badCast(o, C_URLEncoder, vm) }; URLEncoder { r: o } }
 
@@ -21,34 +21,54 @@ pub fn URLEncoder.new(vm: VM, mut th: Th) -> URLEncoder needs { Os } fails { Ex 
 }
 
 pub fn URLEncoder.encode_Str_Str(s: Str, enc: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
     if enc.r == 0 {
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_charsetName, vm, mut th)? }).r)
+        URLEncoder.encode_Str_Str_x1(vm, mut th)?
+        return Str.null
     }
+    let base1: u32 = th.sp
     try {
-        return leave(URLEncoder.encode_Str_Charset(s, Charset.forName_Str(enc, Charset.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
+        let sf = th.enter(1, 1, vm)?
+        return leave(URLEncoder.encode_Str_Charset(s, Charset.forName_Str(enc, Charset.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     } catch { ee1 => {
-        th.sp = sf + 1
-        vm.drop(sf, sf + 1)
-        let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if IllegalCharsetNameException.is(xx2.r, vm) || UnsupportedCharsetException.is(xx2.r, vm) {
-            let e: IllegalArgumentException = IllegalArgumentException { r: xx2.r }
-            fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedEncodingException.new_Str(enc, vm, mut th)? }).r)
-        } else { fail ee1 }
+        th.sp = base1
+        URLEncoder.encode_Str_Str_x2(enc, ee1, vm, mut th)?
+        return Str.null
     } }
     return Str.null
 }
 
+// A part of encode_Str_Str that ends with an exception.
+@cold fn URLEncoder.encode_Str_Str_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NullPointerException.new_Str(S_charsetName, vm, mut th)? }).r)
+}
+
+// A part of encode_Str_Str that ends with an exception.
+@cold fn URLEncoder.encode_Str_Str_x2(enc: Str, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, enc.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if IllegalCharsetNameException.is(xx1.r, vm) || UnsupportedCharsetException.is(xx1.r, vm) {
+        let e: IllegalArgumentException = IllegalArgumentException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedEncodingException.new_Str(enc, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
 @overflow(wrap)
 pub fn URLEncoder.encode_Str_Charset(s: Str, charset: Charset, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
     let _ = Objects.requireNonNull_Object_Str(Object { r: charset.r }, S_charset, vm, mut th)?
-    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    let sf = th.enter(1, 2, vm)?
+    let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, 0, vm)
     {
-        let arr_: ByteArr = Str.getBytes_Charset(s.nn(0x98fc3fd)?, charset, vm, mut th)?.keep(sf + 1, vm)
+        th.more(sf, 1, 2, vm)
+        let arr_: ByteArr = Str.getBytes_Charset(s.nn(0x98fc3fd)?, charset, vm, mut th)?.keep(sf, 1, vm)
         let len_: i32 = arr_.len(0x0cd4057, vm)?
         let i_: i32 = 0
         while i_ < len_ {
+            th.poll(vm)
             let x: i8 = arr_.at(i_, 0xa4ac8dc, vm)?
             {
                 let v: u16 = (x.to_i32() & 255).to_u16()
@@ -57,11 +77,12 @@ pub fn URLEncoder.encode_Str_Charset(s: Str, charset: Charset, vm: VM, mut th: T
                 } else if v == ' ' {
                     let _ = StringBuilder.append_char(b.nn(0x030dbde)?, '+', vm, mut th)?
                 } else {
-                    let _ = { let t3: StringBuilder = ({ let t1: StringBuilder = StringBuilder.append_char(b.nn(0x030dbde)?, '%', vm, mut th)?.keep(sf + 2, vm); let t2: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(v.to_i32() >> 4, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t1.nn(0x434aaa7)?, t2, vm, mut th)? }).keep(sf + 3, vm); let t4: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(v.to_i32() & 15, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t3.nn(0x434aaa7)?, t4, vm, mut th)? }
+                    let _ = { let t3: StringBuilder = { let t1: StringBuilder = StringBuilder.append_char(b.nn(0x030dbde)?, '%', vm, mut th)?; let t2: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(v.to_i32() >> 4, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t1.nn(0x434aaa7)?, t2, vm, mut th)? }; let t4: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(v.to_i32() & 15, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t3.nn(0x434aaa7)?, t4, vm, mut th)? }
                 }
             }
             i_ = i_ + 1
         }
+        th.sp = sf + 1
     }
     return leave(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?, sf, mut th)
 }
