@@ -13,13 +13,6 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 | `library` | the modules that proofs can use, unchanged, with their licenses | `library` in tlapm, and three of the CommunityModules |
 | `own` | modules that stand for others: two that dune makes when it builds tlapm, and small replacements for `re2`, `eio_main`, tracing and threads | |
 
-**Known mistake, found on 24 December 2026, a fix is being tested:** the translator gets some recursive values wrong, namely functions behind a `let`
-(`let rec f = let x = ... in fun n -> ...`). In `tlapm` this concerns error messages with `--parser sany`: where a proof uses the name of something that has
-no definition (`BY DEF Named`, where `Named` is an assumption), or where the XML that SANY writes is not what `tlapm` expects, the message leaves out what
-is inside, for example `operands = []` where the original lists them. Some names of functions in these messages are wrong, too:
-`Xml.xml_to_entry_kind` for `Tlapm_lib__Xml.xml_to_entry_kind`. In the language server it concerns an operator that nothing calls, which overwrites the block
-that all empty arrays share. Exit codes and proof results were the same in everything that was compared; the comparisons below had none of these cases, so they did not show it.
-
 The proof manager starts the provers as separate programs with the same command lines as the original, and looks for its
 library and for them in `../lib/tlapm/stdlib` and `../lib/tlapm/backends` beside its own directory.
 
@@ -55,6 +48,8 @@ comparisons were made with Blood 0.0.22.
 | | 97 of them with 23 other sets of options: `--toolbox-vsn 2 --printallobs`, `-C`, `--summary`, `--strict`, `--verbose`, `--noflatten`, `--nonormal`, `--timing`, `-k`, `--stdin`, all flags of `--debug`, all options for fingerprints, wrong options and others | 97 each |
 | | 21 scenes with provers that never answer: time limits, `stop` and `kill` from the Toolbox, interrupts and other signals | 21 |
 | | 378 small modules, one for each message that an input can reach: errors in the syntax, in names, levels, instances, proofs and actions | 378 |
+| | the same 378 with SANY in Java as the parser for both | 378 |
+| | 6,000 answers of SANY with random damage, made from its answers for 512 of these modules: 4,295 are refused, 2,901 of these with a part of the answer in the message | 5,999 |
 | | 5,500 modules with random damage | 5,500 |
 | | 129 situations with 276 commands: fingerprints that are old, damaged or of another program, files that cannot be read, wrong options, variables of the environment, outputs that are closed or full | 129 |
 | | 432 proofs of Zenon that were made wrong on purpose and checked by Isabelle (`-C`): 124 changes do no harm and are accepted, with 260 tlapm names the proof that Isabelle rejected, and with 48 it ends with another error | 432 |
@@ -68,7 +63,7 @@ comparisons were made with Blood 0.0.22.
 | `zenon` | 521 obligations that tlapm made in these runs, and 5 other ways to write the proofs | see below |
 | | 134 situations with 165 commands: its options, its input languages, the ways to write a proof, and what it cannot write | 134 |
 | | 12,000 runs with inputs that have random damage, in its three languages | see below |
-| small programs | `tests/programs`, written for the parts of OCaml that these programs use: order of evaluation, numbers, times, signals, exceptions, a full stack | all |
+| small programs | `tests/programs`, written for the parts of OCaml that these programs use: order of evaluation, recursive values, numbers, times, signals, exceptions, a full stack | all |
 | | programs made at random | see below |
 
 Two more sets of options depend on time, and there the two programs do not always do the same. Each was run five times:
@@ -79,6 +74,19 @@ Two more sets of options depend on time, and there the two programs do not alway
   the port 2 modules differed each time, `PConProof` and `WellFoundedInduction_proofs`. The reason is the port's collector: it stops the
   program for longer than the original's. In the second module the original needs up to 0.034 seconds for an obligation and the port
   up to 0.124, and without its collector 0.026. With the usual limit of 5 seconds both modules are the same.
+
+**With which version.** On 25 December 2026 the translator got recursive values and the names of functions right, see the end of
+the next part. These comparisons were made again with the port as it is now, and all are the same, except where the table or
+the text says something else: the 579 modules; the same twice; with SANY as the parser; the sets of options for 97 of them; the
+provers that never answer; the 378 small modules, with SANY too; the damaged modules and answers of SANY; all situations; the
+sessions with 579 modules, those over TCP and the damaged ones; `translate`; the 521 obligations of Zenon; the small programs. Not made
+again are those with all other provers asked first, with real provers, the changed proofs, the four largest modules, Zenon with damaged
+inputs and with ordinary tables, and the tests of tla-ts. The Blood files of Zenon and `ptl_to_trp` are the same as before except for the
+numbers of their constants.
+
+Still running when this was written: programs made at random with recursive values (5 sets are through, with 23,630 lines, and all of them
+are the same), the older random programs (the translator of now writes the same Blood text for the 8 sets that were looked at), and
+tlapm's own tests.
 
 **What stood beside the port.** For `tlapm`, `tlapm_lsp`, `zenon` and `ptl_to_trp`: the original programs, built with OCaml
 5.5.2. In the runs with recorded answers both programs get the same answers, which come from the original provers: Z3, Zenon,
@@ -140,6 +148,10 @@ the same result in all of them: exit code, messages, and the input files for the
 recorded ones, with both programs. The other 252 are not, with both programs in the same way: the recordings come from an older
 `tlapm` and another version of Z3.
 
+**One damaged answer of SANY** is not the same. In it a module refers to itself, so reading it does not end. The port gives up after
+50 seconds with "Stack overflow". The original was still running after 27 minutes, with 20 GB of memory; this run goes on. Neither
+of them had printed anything until then.
+
 ## Whether anything was lost
 
 A translator can lose something without a sound: an expression whose value nobody uses can still raise an exception, print or
@@ -180,10 +192,30 @@ or call something; where code is left out behind something that always raises, a
 
 **The order.** What the parts of an expression do has to happen in the order in which OCaml's native compiler does it. When all
 changes to its tree are done, the translator looks at every pair of parts of which one can raise or change something and the
-other one can do that too, or reads what can change: 29,341 pairs, all in OCaml's order. Where operands are written into the
+other one can do that too, or reads what can change: 29,650 pairs, all in OCaml's order. Where operands are written into the
 text it looks again, at 4,289 pairs. Not looked at in this way are 16 calls with too few arguments, which were read one by one
 and have at most one part that does anything, 248 functions with default values and 26 objects; for those there are the small
 programs in `tests/programs`. The modules of the four programs also start in the order in which OCaml's linker puts them.
+
+**Where results go.** A recursive value that is no function, as in `let rec l = 1 :: l`, exists before it is complete: OCaml's
+compiler makes a block for it first, and puts the value into this block at the end. Which values need such a block, how large it
+is, and which ones are computed first is what the compiler itself says: the translator calls the part of it that decides this
+(`Value_rec_compiler`). Then it looks at each value that is put into a block. The block must have been made before, in the same
+function, for this value and no other. So no result can get into a block that something else has too, like the one that all empty
+arrays share. When the program runs, the port looks at size and tag again and stops if they do not fit.
+
+**Beside OCaml's own code.** The translator also lets OCaml's compiler make its own code for every unit (the form it calls Lambda),
+and compares two things that do not depend on any rule of the translator:
+
+- The blocks for recursive values: how many there are, of which kind and of which size. In the units that the four programs use
+  there are 49, and the compiled original has the same number in each of its files.
+- All texts, among them the names of exceptions, functions and source files, 12,657 when they are counted by unit, and all 926 places in a source file that an `Assert_failure` or a `Match_failure` names. Each one in
+  OCaml's code has to be in the translation and the other way round.
+
+The finished port was compared with the finished originals as well. Of the 8,369 texts in the port, 21 are in none of the four
+original files: 15 from the replacements in `own`, the directory where Zenon looks for its files, one for Windows, and 4 in code of
+`isabelle.ml` that OCaml throws away because its list is always empty. And a build that stops when something is written into constant data, which includes the block of
+the empty arrays, gave the same results for all 579 modules and for 97 sessions of the language server.
 
 **Modules of the libraries.** Only the ones that the programs refer to start in the port: 614 of the 971 modules in the original
 `tlapm_lsp` do not, 256 of 426 in `tlapm`, and one each in `zenon` and `ptl_to_trp`. In all four, one of these is the module that ends
@@ -221,6 +253,12 @@ noticed: by a stop on these programs or on the small ones in `tests/programs`, o
 refused as it should be. The other one is the order in which `let (lazy x, lazy y) = (a, b)` forces its two parts. A small
 program shows it, and these programs and the libraries that they use have no lazy patterns.
 
+7 more were made for the checks of where results go and of OCaml's own code, and all 7 were noticed: recursive values without a
+block, with one of another size, made after its use, with the block of another value, or in another order, and names of functions that
+are made up. The first 56 were run with the translator before the last change and still have to be repeated with this one. The
+translator from before that change, with the new comparison beside OCaml's code added to it, is stopped by it for each of the 21
+functions named below.
+
 **Programs made at random.** `tests/random_programs.ml` writes OCaml programs that raise, print, change and match all the time.
 50 sets of them, 4,809 files, gave 213,895 lines of results with OCaml's compiler: values, exceptions, and what was printed on
 the way. All were translated with the translator as it is now, and 3 of the lines are not the same.
@@ -230,7 +268,7 @@ a shift by 63 or more, were left out, and for the others the translator was told
 from one file of these sets and come from a lazy pattern in one of several cases. The other 6 sets have no such places, and all
 of their 25,262 lines are the same.
 
-**What this found.** These mistakes were in the translation, and were repaired:
+**What this found.** These mistakes were in the translation, and were repaired. The last four are from 24 and 25 December 2026:
 
 - `match a, b with` evaluated `b` first. OCaml evaluates everything from right to left, but not the parts of a tuple that is matched.
   `let (p, q) = (a, b)` matches each part as soon as it has it. A function that is not known was evaluated before its arguments,
@@ -240,6 +278,23 @@ of their 25,262 lines are the same.
 - When the stack was full, the port crashed. OCaml raises `Stack_overflow`, which tlapm reports. Now the port does that too, and
   goes as deep as the original or deeper.
 - 70 exceptions of libraries had shorter names in messages: `Eio.Fs.E` for `Eio__Fs.E`.
+- A recursive function behind a `let`, as in `let rec f = let x = ... in fun n -> ...`, did not get a block. A small program
+  for the collector showed it. The comparisons that were published with the first two versions of this directory had been made before
+  and had not shown it. Which of them were repeated with the corrected port is said above. There are 21 such functions:
+  - 18 print values in `src/sany/xml.ml`. They found `()` where the next function should have been, and calling that did nothing. So
+    with `--parser sany` some messages left out what is inside: for a damaged answer of SANY, but also for an ordinary module with
+    `BY DEF` and the name of an assumption such as `C = C`. Only the text of messages was wrong. The exit code was the same.
+  - Two read `DocumentSymbol` and `SelectionRange` in the language server's library. They read what a client gets as an answer, and
+    the server does not do that.
+  - One, an operator in the library `psq`, was written over the block that all empty arrays share, each time the language server
+    started. Then an empty array looks like a function: comparing it with `=` stops with an error, and its hash is another one.
+    A build that stops when an empty array gets to a comparison, a hash or structured output gave the same as the original for 579
+    modules and for 97 sessions of the server. So no empty array got there in these runs.
+- The values of a `let rec` were computed in the order of the source. OCaml first computes those that do not refer to the others.
+  This changed the order in two modules of `tlapm`, where nothing depends on it.
+- `__FUNCTION__` was `Xml.xml_to_entry_kind`, and OCaml says `Tlapm_lib__Xml.xml_to_entry_kind`. The same messages have these names.
+- Calling something that is no function did nothing. OCaml's type checker does not let that happen, but a mistake in the translation
+  would go on without a sound, as this one did. Now the program stops.
 - In the language server an exception that nobody catches is reported by the library Core, in its own words.
 - `--stretch nan`, and times that do not fit into the calendar, had other errors.
 
@@ -350,6 +405,7 @@ directories it wants.
 - `tests/commands.ml` lets provers hang and sends commands and signals to tlapm.
 - `tests/inline` has what it takes to translate and run the tests that stand in tlapm's sources, and its test programs: small
   modules in place of the libraries for tests.
+- `tests/sany_answers.ml` damages what SANY answers and compares what tlapm and its port say about it.
 - `tests/messages.ml` writes the modules that tlapm refuses, `tests/broken.ml` damages modules and inputs of Zenon, and
   `tests/broken_sessions.ml` the messages to the language server.
 - `tests/situations.ml` tries files, options, variables and outputs that are not as they should be, with all of these programs.

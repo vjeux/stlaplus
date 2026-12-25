@@ -458,6 +458,9 @@ let texts = ref 0
 (** What OCaml's compiler makes in advance for recursive values, by unit. *)
 let by_unit : (string * string list) list ref = ref []
 
+(** Tests for the pattern of a `let` that OCaml leaves out, since the type has no value that would not fit. *)
+let tested : (string * string, unit) Hashtbl.t = Hashtbl.create 5
+
 (** Units that are the same only without the cases that are never reached. *)
 let without_cases = ref 0
 
@@ -478,8 +481,11 @@ let pointless tree =
   let open Typedtree in
   let cases = Hashtbl.create 10 and inside = Hashtbl.create 10 and said = Hashtbl.create 10 in
   let redundant = ref [] in
-  let all = iter_typed ~each:{ pattern = (fun (type k) (p : k general_pattern) -> match p.pat_desc with Tpat_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | _ -> ()) }
-      (fun e -> Hashtbl.replace inside (number_of e) (); match e.exp_desc with Texp_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | _ -> ()) in
+  let all = iter_typed ~each:{ pattern = (fun (type k) (p : k general_pattern) -> Hashtbl.replace said (Compiler.place_of p.pat_loc) (); match p.pat_desc with Tpat_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | _ -> ()) }
+      (fun e ->
+        Hashtbl.replace inside (number_of e) ();
+        Hashtbl.replace said (Compiler.place_of e.exp_loc) ();
+        match e.exp_desc with Texp_constant (Const_string (s, _, _)) -> Hashtbl.replace said s () | Texp_assert (_, l) -> Hashtbl.replace said (Compiler.place_of l) () | _ -> ()) in
   let useless (l : (value general_pattern * bool) list) =
     let whole = { Tast_mapper.default with env = (fun _ e -> Load.env e) } in
     redundant := [];
@@ -516,7 +522,7 @@ let pointless tree =
 (** Compares a unit with the code that OCaml's compiler makes of all of it: the blocks that stand for recursive values, how many and of
     which size, and the texts, among them the names of exceptions, functions and places. This knows nothing of the rules in [Lower]. *)
 let compare_code ~imports name tree ~literals ~exceptions bodies =
-  let classes, labels = Compiler.objects tree in
+  let classes, labels = Compiler.objects tree and let_patterns = Compiler.let_patterns tree in
   let compare_with (cases, inside, said) =
     let code = Compiler.code ~without:cases ~imports name tree in
     (* What the cases that are never reached became. *)
@@ -525,7 +531,9 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let own = Hashtbl.create 10 and there = Hashtbl.create 100 and wrong = ref [] in
     let say fmt = Printf.ksprintf (fun s -> wrong := s :: !wrong) fmt in
     List.iter (fun s -> Hashtbl.replace there s ()) exceptions;
-    let rec text = function Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
+    let rec text = function
+      | Cblock (0, [ Cstr f; Cint line; Cint char ]) -> Hashtbl.replace there f (); Hashtbl.replace there (Compiler.place_text f line char) ()
+      | Cstr s -> Hashtbl.replace there s () | Cblock (_, l) -> List.iter text l | _ -> () in
     let stand_in name s n = if not (Hashtbl.mem away n) then Hashtbl.replace own n (what_stand_in (Names.ident name) s) in
     let rec node e =
       (match e.d with
@@ -542,7 +550,7 @@ let compare_code ~imports name tree ~literals ~exceptions bodies =
     let from, until = Hashtbl.find of_unit name in
     let translated s = let found = ref false in for n = from to until do match Hashtbl.find_opt made n with Some { d = Const (Cstr t); _ } when t = s -> found := true | _ -> () done; !found in
     Hashtbl.iter (fun s () -> if not (Hashtbl.mem there s || Hashtbl.mem labels s || Hashtbl.mem said s || translated s) then say "%s: the text %S is in OCaml's code, but not here" name s) (Compiler.texts ~used:true code);
-    Hashtbl.iter (fun s () -> if not (Hashtbl.mem known s || Hashtbl.mem !all_texts s || Hashtbl.mem said s) then say "%s: the text %S is here, but not in OCaml's code" name s) there;
+    Hashtbl.iter (fun s () -> if Hashtbl.mem let_patterns s && not (Hashtbl.mem known s) then Hashtbl.replace tested (name, s) () else if not (Hashtbl.mem known s || Hashtbl.mem !all_texts s || Hashtbl.mem said s) then say "%s: the text %S is here, but not in OCaml's code" name s) there;
     if theirs <> [] && not (List.mem_assoc name !by_unit) then by_unit := (name, theirs) :: !by_unit;
     !wrong, List.length theirs, Hashtbl.length known
   in
@@ -867,8 +875,9 @@ let finish ~verbose =
     prerr_newline ();
     List.iter (fun (u, l) -> Printf.eprintf "    in %s: %s\n" u (String.concat ", " l)) (List.sort compare !by_unit);
     Printf.eprintf "  %d values are put into a block that stands for them, each into one of its own\n" !filled;
-    Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts, counted by unit: all are here%s\n" !stand_ins !texts
-      (if !without_cases = 0 then "" else Printf.sprintf " (in %d units without what is in cases that are never reached)" !without_cases);
+    Printf.eprintf "  OCaml's own code has %d blocks that stand for recursive values and %d texts and places, counted by unit: all are here%s, and %d tests of a let for which OCaml has none\n" !stand_ins !texts
+      (if !without_cases = 0 then "" else Printf.sprintf " (in %d units without what is in cases that are never reached)" !without_cases)
+      (Hashtbl.length tested);
     prerr_endline ("  the same in what is left out: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) left_counts [])));
     prerr_endline ("  found again at their places: " ^ String.concat ", " (List.sort compare (Hashtbl.fold (fun what n l -> Printf.sprintf "%s: %d" what n :: l) counts [])))
   end;

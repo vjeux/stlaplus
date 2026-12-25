@@ -171,11 +171,25 @@ let stand_ins ~classes c =
     c;
   List.sort compare !l
 
-(** All texts in the code. With [~used] only those that are still there when the compiler has thrown away what nobody uses. *)
+(** A place in the source, as `Assert_failure` and `Match_failure` have it. *)
+let place_text file line char = Printf.sprintf "%s, line %d, character %d" file line char
+let place_of (l : Location.t) = let file, line, char = Location.get_pos_info l.loc_start in place_text file line char
+
+(** The places of the patterns of all `let`. *)
+let let_patterns (t : Typedtree.structure) =
+  let l = Hashtbl.create 100 in
+  let value_binding it (b : Typedtree.value_binding) = Hashtbl.replace l (place_of b.vb_pat.pat_loc) (); Tast_iterator.default_iterator.value_binding it b in
+  let it = { Tast_iterator.default_iterator with value_binding } in
+  it.structure it t;
+  l
+
+(** All texts in the code, and all places in the source. With [~used] only those that are still there when the compiler has thrown away what nobody uses. *)
 let texts ?(used = false) c =
   let c = if used then Simplif.simplify_lambda c else c in
   let l = Hashtbl.create 100 in
-  let rec constant = function Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
+  let rec constant = function
+    | Const_block (0, [ Const_immstring f; Const_int line; Const_int char ]) -> Hashtbl.replace l f (); Hashtbl.replace l (place_text f line char) ()
+    | Const_immstring s -> Hashtbl.replace l s () | Const_block (_, k) -> List.iter constant k | _ -> () in
   iter
     (function
       | Lprim (Pccall { prim_name; _ }, _, at) when prim_name = asks_name -> Hashtbl.replace l (Debuginfo.Scoped_location.string_of_scoped_location at) ()
