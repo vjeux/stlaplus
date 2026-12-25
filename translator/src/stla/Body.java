@@ -176,8 +176,7 @@ final class Body extends Emit {
   /** `!$assertionsDisabled && !condition`, which javac makes of `assert`. */
   static boolean assertion(JCExpression e) {
     e = TreeInfo.skipParens(e);
-    if (!(e instanceof JCBinary) || e.getTag() != JCTree.Tag.AND) return false;
-    e = TreeInfo.skipParens(((JCBinary) e).lhs);
+    if (e instanceof JCBinary && e.getTag() == JCTree.Tag.AND) e = TreeInfo.skipParens(((JCBinary) e).lhs);
     if (!(e instanceof JCUnary)) return false;
     Symbol f = TreeInfo.symbol(TreeInfo.skipParens(((JCUnary) e).arg));
     return f != null && f.name.toString().equals("$assertionsDisabled");

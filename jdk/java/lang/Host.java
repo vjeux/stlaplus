@@ -106,7 +106,13 @@ public final class Host {
     }
   }
   /** Java says this at the start. */
-  static void warn() { if (missing != null) System.err.println("WARNING: The encoding of the underlying platform's file system is not supported: " + missing); }
+  static void warn() {
+    byte[] b;
+    boolean given = false;
+    for (int i = 0; (b = Sys.option(i)) != null; i++) if (raw(b).startsWith("java.io.tmpdir=") || raw(b).equals("java.io.tmpdir")) given = true;
+    if (given && !new java.io.File(System.temp()).isDirectory()) System.err.println("WARNING: java.io.tmpdir directory does not exist");
+    if (missing != null) System.err.println("WARNING: The encoding of the underlying platform's file system is not supported: " + missing);
+  }
 
   private static final String LANGUAGES = " cz=cs he=iw hs=en id=in sh=sr su=fi ua=en C=en POSIX=en catalan=ca croatian=hr czech=cs danish=da dansk=da deutsch=de dutch=nl finnish=fi french=fr german=de"
       + " greek=el hebrew=he hrvatski=hr hungarian=hu icelandic=is italian=it japanese=ja norwegian=no polish=pl portuguese=pt romanian=ro russian=ru slovak=sk slovene=sl slovenian=sl"

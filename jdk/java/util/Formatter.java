@@ -107,7 +107,7 @@ public final class Formatter implements java.io.Closeable, java.io.Flushable {
     int ordinary = 0, last = -1;
     for (Part x : parse(f)) {
       if (x.c == 0) { put(f.substring(x.from, x.to)); continue; }
-      if (x.c == 'n') { put("\n"); continue; }
+      if (x.c == 'n') { put(System.lineSeparator()); continue; }
       if (x.c == '%') { pad("%", x); continue; }
       int at = x.has('<') ? last : x.index > 0 ? x.index - 1 : ordinary++;
       if (at < 0 || args != null && at >= args.length) throw new MissingFormatArgumentException(x.toString());

@@ -17,6 +17,9 @@ public final class CharBuffer extends Buffer implements CharSequence, Readable {
   @Override public CharBuffer clear() { super.clear(); return this; }
   @Override public CharBuffer position(int p) { super.position(p); return this; }
   public char get() { if (pos >= limit) throw new BufferUnderflowException(); return b[pos++]; }
+  public char get(int i) { return b[java.util.Objects.checkIndex(i, limit)]; }
+  public CharBuffer compact() { open(); int n = remaining(); System.arraycopy(b, pos, b, 0, n); pos = n; limit = b.length; return this; }
+  @Override public CharBuffer limit(int n) { super.limit(n); return this; }
   public CharBuffer get(char[] to, int off, int n) { if (n > remaining()) throw new BufferUnderflowException(); System.arraycopy(b, pos, to, off, n); pos += n; return this; }
   public CharBuffer put(char c) { open(); if (pos >= limit) throw new BufferOverflowException(); b[pos++] = c; return this; }
   public CharBuffer put(char[] from, int off, int n) { open(); if (n > remaining()) throw new BufferOverflowException(); System.arraycopy(from, off, b, pos, n); pos += n; return this; }

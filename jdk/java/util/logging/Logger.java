@@ -54,6 +54,7 @@ public class Logger {
   public void logp(Level level, String c, String m, String text, Throwable t) { if (isLoggable(level)) print(level, c, m, text, null, t); }
 
   public void log(Level level, String text) { logp(level, null, null, text); }
+  public void log(LogRecord r) { log((String) null, null, r); }
   public void log(Level level, Supplier<String> text) { logp(level, null, null, text); }
   public void log(Level level, String text, Object a) { logp(level, null, null, text, a); }
   public void log(Level level, String text, Object[] a) { logp(level, null, null, text, a); }
@@ -74,6 +75,7 @@ public class Logger {
   public void finest(Supplier<String> text) { log(Level.FINEST, text); }
 
   // The same, with who calls.
+  void log(String c, String m, LogRecord r) { if (isLoggable(r.getLevel())) print(r.getLevel(), c, m, r.getMessage(), null, r.getThrown()); }
   void log(String c, String m, Level level, String text) { logp(level, c, m, text); }
   void log(String c, String m, Level level, Supplier<String> text) { logp(level, c, m, text); }
   void log(String c, String m, Level level, String text, Object a) { logp(level, c, m, text, a); }

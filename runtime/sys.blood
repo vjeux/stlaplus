@@ -100,12 +100,13 @@ pub fn Sys.environment(vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } 
 pub fn Sys.isatty(fd: i32) -> bool needs { Os } { Os.isatty(fd) == 1 }
 pub fn Sys.getpid(vm: VM) -> i32 needs { Os } { Os.getpid() }
 /// The processors that the system lets this process use.
-pub fn Sys.processors() -> i32 needs { Os } {
+pub fn Sys.processors(vm: VM) -> i32 needs { Os } { if vm.machine.cores != 0 { vm.machine.cores.to_i32() } else { processors().to_i32() } }
+pub fn processors() -> u32 needs { Os } {
     let mask: Vec<u64> = std.Vec.filled<u64>(1024, 0)
-    if Os.affinity(0, 8192, mut mask) != 0 { return Os.sysconf(84).to_i32() }
+    if Os.affinity(0, 8192, mut mask) != 0 { return Os.sysconf(84).to_u32() }
     let n: u64 = 0
     for w in mask.view_of() { n += w.popcount() }
-    n.to_i32()
+    n.to_u32()
 }
 pub fn Sys.exit_(code: i32, vm: VM) needs { Os } { Os.exit(code) }
 pub fn Sys.random(b: ByteArr, vm: VM) -> i32 needs { Os } {
@@ -119,25 +120,96 @@ pub fn Machine.code(b: ByteArr, vm: VM) -> i64 needs { Os } { let t = vm.bytes(b
 pub fn Machine.free(at: i64, n: i64) needs { Os } { Os.codeFree(at.to_u64(), n.to_u64()) }
 /// Runs generated code on two arrays. Arrays never move, and the code reaches no others.
 pub fn Machine.run(at: i64, regs: LongArr, out: LongArr, vm: VM) -> i32 needs { Os } { let h = Os.heapAt(); Os.enter(at.to_u64(), h + (regs.r.to_u64() + 2) * 4, h + (out.r.to_u64() + 2) * 4).to_i32() }
-/// Bytes of the heap: 0 at most, 1 now, 2 in use.
-pub fn Sys.memory(what: i32, vm: VM) -> i64 { if what == 2 { (vm.ld(G_ALIVE).to_i64() + vm.ld(G_SPENT).to_i64()) * LINE.to_i64() * 4 } else { vm.size.to_i64() * 4 } }
-pub fn Sys.assertions(vm: VM) -> bool { !vm.noAssert }
+/// Bytes of the heap: 0 at most, 1 now, 2 in use, 3 of the machine.
+pub fn Sys.memory(what: i32, vm: VM) -> i64 { if what == 2 { (vm.ld(G_ALIVE).to_i64() + vm.ld(G_SPENT).to_i64()) * LINE.to_i64() * 4 } else if what == 0 && vm.machine.most != 0 { vm.machine.most.to_i64() } else if what == 3 && vm.machine.memory != 0 { vm.machine.memory.to_i64() } else { vm.size.to_i64() * 4 } }
+/// Whether the command line switches the assertions of a class on.
+pub fn Sys.asserted(name: ByteArr, vm: VM) -> bool { switchedOn(vm.told, vm.bytes(name.r, 0, vm.ld(name.r + 1))) }
+pub fn anyOn(told: Vec<Vec<u8>>) -> bool { for t in told { if t.len() > 1 && t[0] == 's' && t[1] == '+' { return true } }; false }
+/// The class itself comes first, then its package and those above it, then all classes; of equal ones the last. Classes of Java have none.
+pub fn switchedOn(told: Vec<Vec<u8>>, name: [u8]) -> bool {
+    if std.bytes.starts_with(name, "java.") { for t in told { if t.len() > 0 && t[0] == 'e' { return true } }; return false }
+    let on = false
+    let best: u64 = 0
+    for t in told {
+        if t.len() < 2 || t[0] != 's' { continue }
+        let k: u64 = 0
+        if t.len() == 2 { k = 1 } else {
+            let w = t.view_of()[3..t.len()]
+            let n = w.len()
+            if n >= 3 && std.bytes.eq(w[n - 3..n], "...") {
+                let p = w[0..n - 3]
+                if p.len() == 0 { if std.bytes.find_byte(name, 0, name.len(), '.') == name.len() { k = 2 } } else if name.len() > p.len() && name[p.len()] == '.' && samePath(p, name[0..p.len()]) { k = p.len() + 2 }
+            } else if samePath(w, name) { k = 18446744073709551615 }
+        }
+        if k != 0 && k >= best { best = k; on = t[1] == '+' }
+    }
+    on
+}
+/// Whether two names are the same, where the first one may have slashes for dots.
+fn samePath(a: [u8], b: [u8]) -> bool { if a.len() != b.len() { return false }; let i: u64 = 0; while i < a.len() { if a[i] != b[i] && !(a[i] == '/' && b[i] == '.') { return false }; i += 1 }; true }
+/// The i-th thing that the command line says, or null.
+pub fn Sys.told(i: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } { if i.to_u64() >= vm.told.len() { return ByteArr { r: 0 } }; newBytes(vm.told[i.to_u64()].view_of(), vm, mut th)? }
 pub fn Sys.logs(vm: VM) -> bool { vm.logs }
-pub fn Reflection.quiet(id: i32, off: bool, vm: VM) {
-    let i: u32 = 0
-    while i < 16 {
-        let c = vm.ld(G_QUIET + i)
-        if off && c == 0 { vm.st(G_QUIET + i, id.to_u32()); return () }
-        if !off && c == id.to_u32() { vm.st(G_QUIET + i, 0) }
-        i += 1
+pub fn Reflection.quiet(id: i32, off: bool, vm: VM) { vm.assertIn(id.to_u32(), !off) }
+pub fn VM.assertIn(vm: VM, cls: u32, on: bool) {
+    let w: [std.sync.Atomic<u32>] = vm.asserting.view_of()
+    let b = 1u32 << (cls % 32)
+    loop {
+        let old = w[(cls / 32).to_u64()].load(std.sync.Ordering.SeqCst)
+        let (_, ok) = w[(cls / 32).to_u64()].compare_exchange(old, if on { old | b } else { old & ~b }, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+        if ok { return () }
     }
 }
 /// Whether a failed assertion in this class counts.
 @cold pub fn VM.asserts(vm: VM, cls: u32) -> bool {
-    let i: u32 = 0
-    while i < 16 { if vm.ld(G_QUIET + i) == cls { return false }; i += 1 }
-    true
+    if cls >= CLASS_COUNT { return false }
+    let w: [std.sync.Atomic<u32>] = vm.asserting.view_of()
+    (w[(cls / 32).to_u64()].load(std.sync.Ordering.Relaxed) >> (cls % 32)) & 1 != 0
 }
+
+/// The memory is full: does what `-XX:OnOutOfMemoryError` says, the first time, and ends the program with `-XX:+ExitOnOutOfMemoryError`.
+@cold pub fn VM.full(vm: VM, why: u32) needs { Os } {
+    let text = if why == 0 { "java.lang.OutOfMemoryError: Java heap space\n" } else { "java.lang.OutOfMemoryError: Requested array size exceeds VM limit\n" }
+    for t in vm.told {
+        if t.len() < 1 { continue }
+        if t[0] == 'l' && vm.cas(G_FULL + 1, 0, 1) { say("Terminating due to "); say(text); Os.exit(3) }
+        if t[0] != 'h' || !vm.cas(G_FULL, 0, 1) { continue }
+        let h = t.view_of()[1..t.len()]
+        say("#\n# "); say(text); say("# -XX:OnOutOfMemoryError=\""); say(h); say("\"\n")
+        let i: u64 = 0
+        while i < h.len() {
+            let e = std.bytes.find_byte(h, i, h.len(), ';')
+            while i < e && h[i] == ' ' { i += 1 }
+            if i < e { vm.shell(h[i..e]) }
+            i = e + 1
+        }
+    }
+}
+fn say(b: [u8]) needs { Os } { let _ = try { Os.write(1, b)? } catch { std.os.Errno { .. } => 0i64 } }
+/// Lets the shell run a command, in which `%p` is the number of this process and `%%` a percent sign, and waits for it.
+fn VM.shell(vm: VM, b: [u8]) needs { Os } {
+    let c: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let next = if b[i] == '%' && i + 1 < b.len() { b[i + 1] } else { 0 }
+        if next == 'p' { let p = "${Os.getpid()}"; let q: [u8] = p; for x in q { c.push(x) }; i += 2; continue }
+        c.push(b[i])
+        i += if next == '%' { 2 } else { 1 }
+    }
+    say("#   Executing /bin/sh -c \""); say(c); say("\"...\n")
+    let a: Vec<u8> = Vec.new()
+    let sh: [u8] = "/bin/sh\0-c\0"
+    for x in sh { a.push(x) }
+    for x in c { a.push(x) }
+    a.push(0)
+    let actions: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Os.actions(mut actions)
+    let pid: i32 = 0
+    if Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(vm.env)) != 0 { return () }
+    let s: i32 = 0
+    loop { let r = try { Os.waitpid(pid, mut s, 0)? } catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }; if r != 0 { break } }
+}
+
 pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } { if i.to_u64() >= vm.options.len() { return ByteArr.null }; newBytes(vm.options[i.to_u64()], vm, mut th)? }
 /// The user's locale. If a part of it is not installed, it is `C`. 0 if there are no locales. This one belongs to nobody else, so the C library behaves as before.
 fn userLocale() -> u64 needs { Os } { let l = Os.newlocale(0x1fbf, "\0", 0); if l != 0 { l } else { Os.newlocale(0x1fbf, "C\0", 0) } }
@@ -247,7 +319,9 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     let a = vm.path(args)
     let e = vm.path(env)
     let d = vm.path(dir)
-    let inherit = fds.at(0, 0, vm)? != 0
+    let inherit = fds.at(0, 0, vm)? == 1
+    // The child reads what we read.
+    let input = fds.at(0, 0, vm)? == 2
     let merge = fds.at(1, 0, vm)? != 0
     let actions: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let pipes: Vec<i32> = [-1, -1, -1, -1, -1, -1]
@@ -256,7 +330,7 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     if !inherit {
         let k: u64 = 0
         while k < 3 { let two: [i32; 2] = [0; 2]; let _ = try { Os.pipe(mut two, 0x80000)? } catch { std.os.Errno { code } => return -code }; pipes[k * 2] = two[0]; pipes[k * 2 + 1] = two[1]; k += 1 }
-        let _ = Os.addDup(mut actions, pipes[0], 0)
+        if !input { let _ = Os.addDup(mut actions, pipes[0], 0) }
         let _ = Os.addDup(mut actions, pipes[3], 1)
         let _ = Os.addDup(mut actions, if merge { pipes[3] } else { pipes[5] }, 2)
     } else if merge { let _ = Os.addDup(mut actions, 1, 2) }
@@ -264,6 +338,7 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     let r = Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(e))
     if !inherit {
         for k in [0u64, 3, 5] { let _ = try { Os.close(pipes[k])? } catch { std.os.Errno { .. } => 0 } }
+        if r == 0 && input { let _ = try { Os.close(pipes[1])? } catch { std.os.Errno { .. } => 0 } }
         if r != 0 || merge { let _ = try { Os.close(pipes[4])? } catch { std.os.Errno { .. } => 0 } }
         if r != 0 { for k in [1u64, 2] { let _ = try { Os.close(pipes[k])? } catch { std.os.Errno { .. } => 0 } } }
     }
@@ -282,6 +357,8 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     if r <= 0 { -1 } else if (s & 0x7f) != 0 { 128 + (s & 0x7f) } else { (s >> 8) & 0xff }
 }
 pub fn Sys.kill(pid: i32, signal: i32, vm: VM) -> i32 needs { Os } { try { Os.kill(pid, signal)? } catch { std.os.Errno { code } => -code } }
+pub fn Sys.signal(n: i32, kind: i32) -> i32 needs { Os } { Os.signalSet(n, kind) }
+pub fn Sys.nextSignal(vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } { th.outside(vm); let n = Os.signalNext(); th.inside(vm); n }
 
 // Names of hosts, by the resolver of the C library.
 @overflow(wrap) fn u64At(b: [u8], i: u64) -> u64 { let v: u64 = 0; let k: u64 = 8; while k > 0 { k -= 1; v = (v << 8) | b[i + k].to_u64() }; v }

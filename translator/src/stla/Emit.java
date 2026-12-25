@@ -935,8 +935,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
       r.gc = r.nn = true;
       return as(r, ret);
     }
-    if (s.owner.flatName().contentEquals("java.lang.invoke.MethodHandle") && (s.name.contentEquals("invoke") || s.name.contentEquals("invokeExact"))) {
-      // MethodHandle.invoke takes and returns whatever the call says.
+    if (Build.byHandle(s)) {
       List<X> packed = new ArrayList<>();
       for (X a : args) packed.add(adapt(a, "Ljava.lang.Object;"));
       Seq q = seq(packed, true);
@@ -945,7 +944,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
       for (X a : q.xs) l.append(l.length() == 0 ? "" : ", ").append(a.p()).append(".r");
       X arr = new X("Arr." + (args.isEmpty() ? "new(0" : "from([" + l + "]") + ", C_Object, vm, mut th)?", "[Ljava.lang.Object;").with(q).impure();
       arr.gc = arr.nn = true;
-      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "invokeWithArguments", List.of("[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(block(q.pre, arr)), nulls.invoke(e.meth)), ret);
+      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "call", List.of("Ljava.lang.String;", "[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(constant(Build.handleCall(f, s), "Ljava.lang.String;"), block(q.pre, arr)), nulls.invoke(e.meth)), ret);
     }
     if (s.isConstructor()) {
       Cls o = w.cls(f, (ClassSymbol) s.owner);

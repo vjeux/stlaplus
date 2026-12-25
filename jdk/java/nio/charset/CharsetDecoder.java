@@ -12,6 +12,23 @@ public final class CharsetDecoder {
   public int unmappable() { return none; }
   public CharsetDecoder onMalformedInput(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); bad = a.kind; return this; }
   public CharsetDecoder onUnmappableCharacter(CodingErrorAction a) { if (a == null) throw new IllegalArgumentException("Null action"); none = a.kind; return this; }
+  /** How many characters a byte gives at most and mostly. */
+  public float maxCharsPerByte() { return 1; }
+  public float averageCharsPerByte() { return c.utf8() || c.most() < 2 ? 1 : c.most() == 4 && !c.utf8() ? 0.25f : 0.5f; }
+  // What the bytes before mean for the next ones: see Charset.decode.
+  private int state;
+  public CharsetDecoder reset() { state = 0; return this; }
+  public java.nio.charset.CoderResult flush(CharBuffer out) { return CoderResult.UNDERFLOW; }
+  /** Decodes what is there; bytes that begin a character stay in `in`, unless this is the end. */
+  public CoderResult decode(ByteBuffer in, CharBuffer out, boolean end) {
+    byte[] b = in.array();
+    int[] at = {in.position(), out.position(), state};
+    int n = c.decode(b, in.limit(), out.array(), out.limit(), at, end, bad, none);
+    in.position(at[0]);
+    out.position(at[1]);
+    state = at[2];
+    return n == 0 ? CoderResult.UNDERFLOW : n < 0 ? CoderResult.OVERFLOW : n >= 16 ? CoderResult.unmappableForLength(n - 16) : CoderResult.malformedForLength(n);
+  }
   public CharBuffer decode(ByteBuffer b) throws CharacterCodingException {
     byte[] in = new byte[b.remaining()];
     b.get(in);

@@ -5,6 +5,13 @@ import java.util.*;
 public class Attributes extends AbstractMap<Object, Object> {
   private final Map<String, String> m = new LinkedHashMap<>();
   public String getValue(String n) { return m.get(n.toLowerCase(java.util.Locale.ROOT)); }
+  /** From a file: the name has to be a right one, and a second one is worth a warning. */
+  void read(String n, String v) throws java.io.IOException {
+    boolean ok = !n.isEmpty() && n.length() <= 70;
+    for (int i = 0; i < n.length(); i++) { char c = n.charAt(i); if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-')) ok = false; }
+    if (!ok) throw new java.io.IOException("invalid header field name: " + n);
+    if (putValue(n, v) != null) java.util.logging.Logger.getLogger("java.util.jar").logp(java.util.logging.Level.WARNING, "java.util.jar.Attributes", "read", "Duplicate name in Manifest: " + n + ".\nEnsure that the manifest does not have duplicate entries, and\nthat blank lines separate individual sections in both your\nmanifest and in the META-INF/MANIFEST.MF entry in the jar file.");
+  }
   public String getValue(Name n) { return getValue(n.toString()); }
   public String putValue(String n, String v) { return m.put(n.toLowerCase(java.util.Locale.ROOT), v); }
   @SuppressWarnings({"unchecked", "rawtypes"}) public Set<Map.Entry<Object, Object>> entrySet() { return (Set) m.entrySet(); }

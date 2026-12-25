@@ -37,11 +37,6 @@ public final class Resources {
     String cp = System.getProperty("java.class.path", "");
     boolean self = false;
     if (!cp.isEmpty()) for (String s : cp.split(":", -1)) {
-      if (s.endsWith("/*") || s.equals("*")) {
-        File[] fs = new File(s.length() > 1 ? s.substring(0, s.length() - 2) : ".").listFiles();
-        if (fs != null) for (File f : fs) if (f.getName().endsWith(".jar") || f.getName().endsWith(".JAR")) next.add(given(f));
-        continue;
-      }
       File f = new File(s.isEmpty() ? "." : s);
       if (!f.getName().matches("tla2tools.*\\.jar")) next.add(given(f)); else if (!self) { next.add(new Entry(program(), given(f).at, false)); self = true; }
     }
@@ -56,23 +51,21 @@ public final class Resources {
       Entry e = next.poll();
       if (e == null) return null;
       if (!seen.add(e.at + (e.dir ? "/" : ""))) continue;
+      List<Entry> more;
+      // Java does not use a jar if its manifest has a class path and something wrong in it.
+      try { more = e.dir ? new ArrayList<>() : named(e); } catch (IOException x) { continue; }
       path.add(e);
-      if (e.dir) continue;
-      List<Entry> more = named(e);
       for (int k = more.size() - 1; k >= 0; k--) next.addFirst(more.get(k));
     }
     return path.get(i);
   }
   /** What the manifest of a jar names: addresses relative to the jar, with spaces between them. A directory ends with a slash. Addresses of other machines are left out. */
-  private static List<Entry> named(Entry e) {
+  private static List<Entry> named(Entry e) throws IOException {
     List<Entry> l = new ArrayList<>();
-    String cp = null;
-    try {
-      InputStream in = null;
-      if (e.file == program) { byte[] b = builtin("META-INF/MANIFEST.MF"); if (b != null) in = new ByteArrayInputStream(b); }
-      else { ZipFile z = jar(e.file); if (z != null && z.getEntry("META-INF/MANIFEST.MF") != null) in = z.getInputStream(z.getEntry("META-INF/MANIFEST.MF")); }
-      if (in != null) cp = new java.util.jar.Manifest(in).getMainAttributes().getValue("Class-Path");
-    } catch (IOException x) { }
+    byte[] b;
+    if (e.file == program) b = builtin("META-INF/MANIFEST.MF"); else { ZipFile z = jar(e.file); b = z == null ? null : z.manifest(); }
+    if (b == null || !Host.raw(b).toLowerCase(Locale.ROOT).contains("class-path: ")) return l;
+    String cp = manifest(e.file, b).getMainAttributes().getValue("Class-Path");
     if (cp == null) return l;
     for (StringTokenizer t = new StringTokenizer(cp); t.hasMoreTokens(); ) {
       String s = t.nextToken();
@@ -89,7 +82,18 @@ public final class Resources {
     }
     return l;
   }
-  /** `%20` and the like, in UTF-8. Null if one of them is wrong. */
+private static final Map<File, java.util.jar.Manifest> MANIFESTS = new HashMap<>();
+private static synchronized java.util.jar.Manifest manifest(File f, byte[] b) throws IOException { java.util.jar.Manifest m = MANIFESTS.get(f); if (m == null) MANIFESTS.put(f, m = new java.util.jar.Manifest(new ByteArrayInputStream(b))); return m; }
+/** For a class in a package Java needs the manifest of its jar, and does not load the class if something is wrong in it. */
+static void check(URL u) throws IOException {
+  int i = u.getProtocol().equals("jar") ? u.getFile().lastIndexOf("!/") : -1;
+  if (i < 0) return;
+  File f = new File(URI.create(u.getFile().substring(5, i)).getPath());
+  ZipFile z = jar(f);
+  byte[] b = z == null ? null : z.manifest();
+  if (b != null) manifest(f, b);
+}
+/** `%20` and the like, in UTF-8. Null if one of them is wrong. */
   private static String decoded(String s) {
     if (s.indexOf('%') < 0) return s;
     ByteArrayOutputStream o = new ByteArrayOutputStream();

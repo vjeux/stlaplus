@@ -13,13 +13,16 @@ public class ClassLoader {
   protected ClassLoader(ClassLoader up) { this.up = up; }
   public static ClassLoader getSystemClassLoader() { return ONE; }
   /** Whether `assert` statements in a class do something. */
-  public void setClassAssertionStatus(String name, boolean on) { Class<?> c = Class.program(name); if (c != null) Reflection.quiet(c.id(), !on); }
+  private final Map<String, Boolean> asserts = new HashMap<>();
+  Boolean switched(String name) { synchronized (asserts) { return asserts.get(name); } }
+  public void setClassAssertionStatus(String name, boolean on) { synchronized (asserts) { asserts.put(name, on); } Class<?> c = Class.program(name); if (c != null) Reflection.quiet(c.id(), !on); }
   public final ClassLoader getParent() { return up; }
 
   public Class<?> loadClass(String name) throws ClassNotFoundException {
     if (name == null) throw new NullPointerException();
     Class<?> c = Class.program(name);
     if (c != null) return c;
+    if (name.indexOf('/') >= 0 && this == ONE && (Class.program(name.replace('/', '.')) != null && !name.startsWith("java/") && !name.startsWith("sun/") && !name.startsWith("org/w3c/") && !name.startsWith("org/xml/") && !(name.startsWith("javax/") && !name.startsWith("javax/mail/")) || Resources.outside(name + ".class") != null)) throw new NoClassDefFoundError("IllegalName: " + name);
     synchronized (loaded) {
       c = loaded.get(name);
       if (c != null) return c;
@@ -37,7 +40,9 @@ public class ClassLoader {
   protected final Class<?> define(String name, URL u) throws ClassNotFoundException {
     if (u == null) throw new ClassNotFoundException(name);
     byte[] b;
-    try (InputStream in = u.openStream()) { b = in.readAllBytes(); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
+    try (InputStream in = u.openStream()) {
+      if (name.indexOf('.') >= 0) Resources.check(u);
+      b = in.readAllBytes(); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
     return ClassReader.define(this, name, b);
   }
   protected final Class<?> defineClass(String name, byte[] b, int at, int n) { return ClassReader.define(this, name, Arrays.copyOfRange(b, at, at + n)); }

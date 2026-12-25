@@ -1,0 +1,798 @@
+namespace stla
+
+// The options of `java`, as Java 21 reads them: first the launcher, then the virtual machine. What only tunes that machine has no effect here, but a wrong option is refused with
+// the same text and exit code. All of this was written from what Java prints for some thousand command lines (tests/lang/options). The list of the options -XX: is
+// resources/tables/options.txt.
+
+/// What the options say. If `ready` is not set, the program ends here with `code`.
+pub struct Options {
+    /// name=value, in order.
+    pub properties: Vec<Vec<u8>>
+    /// What Java calls the arguments of the machine.
+    pub given: Vec<Vec<u8>>
+    /// The class and its arguments. With `jar`, the first one is a file whose manifest names the class.
+    pub rest: Vec<Vec<u8>>
+    pub jar: bool
+    /// Nobody has named a class path.
+    pub lone: bool
+    /// The class is only loaded, not started.
+    pub dry: bool
+    /// `-ea`, `-ea:NAME`, `-da` and `-da:NAME` in order, as `+`, `+NAME`, `-` and `-NAME`.
+    pub switches: Vec<Vec<u8>>
+    /// `-esa`.
+    pub system: bool
+    /// Sizes in bytes. 0 stands for what nobody has said.
+    pub heap: u64
+    pub least: u64
+    pub stack: u64
+    pub ram: u64
+    /// `-XX:-UseContainerSupport` was there.
+    pub alone: bool
+    /// The collector that somebody chose, as a bit, or 0.
+    pub collector: u32
+    /// Parts of the memory in percent, as `-XX:MaxRAMPercentage` and `-XX:MinRAMPercentage` say.
+    pub percent: f64
+    pub small: f64
+    pub start: f64
+    /// One of the options for such parts was there.
+    pub free: bool
+    pub processors: u32
+    /// What the program may use: processors, and the machine's memory in bytes.
+    pub cores: u32
+    pub physical: u64
+    /// `-XX:+ExitOnOutOfMemoryError` and `-XX:OnOutOfMemoryError`.
+    pub last: bool
+    pub hook: Vec<u8>
+    /// Options of this program for its tests.
+    pub logs: bool
+    pub count: bool
+    pub stress: u32
+    /// Text for the error stream before the program starts; what ends it, if it does not start.
+    pub first: Vec<u8>
+    pub out: Vec<u8>
+    pub err: Vec<u8>
+    pub ready: bool
+    pub code: u8
+}
+
+/// The program ends before it has begun.
+struct Quit {}
+const FATAL: str = "Error: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit.\n"
+const VERSION: str = "sTLA+ version \"21.0.13\"\n"
+
+pub fn add(mut v: Vec<u8>, s: str) { append(mut v, s) }
+pub fn append(mut v: Vec<u8>, s: [u8]) { for c in s { v.push(c) } }
+pub fn equal(b: [u8], s: str) -> bool { std.bytes.eq(b, s) }
+pub fn begins(b: [u8], s: str) -> bool { std.bytes.starts_with(b, s) }
+pub fn after(b: [u8], n: u64) -> Vec<u8> { b[std.num.min<u64>(n, b.len())..b.len()].to_vec() }
+fn find(b: [u8], c: u8) -> u64 { let i: u64 = 0; while i < b.len() && b[i] != c { i += 1 }; i }
+pub fn joined(a: str, b: [u8]) -> Vec<u8> { let v: Vec<u8> = Vec.new(); add(mut v, a); append(mut v, b); v }
+fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12 }
+
+fn Options.quit(mut o: Options, parts: [[u8]]) fails { Quit } { for p in parts { append(mut o.err, p) }; o.code = 1; fail Quit {} }
+/// The machine refuses an option.
+fn Options.refuse(mut o: Options, parts: [[u8]]) fails { Quit } { for p in parts { append(mut o.err, p) }; add(mut o.err, "\n"); add(mut o.err, FATAL); o.code = 1; fail Quit {} }
+/// The machine starts, but not far.
+fn Options.broken(mut o: Options, s: str) fails { Quit } { add(mut o.out, "Error occurred during initialization of VM\n"); add(mut o.out, s); add(mut o.out, "\n"); o.code = 1; fail Quit {} }
+
+// ---------------------------------------------------------------- words
+
+/// The words of a file that `@FILE` names. Quotes keep blanks and end at the end of a line at the latest; in quotes a backslash stands before a letter or joins two lines; a hash
+/// begins a comment, and what stood in front of it without quotes is lost.
+fn words(t: [u8]) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = Vec.new()
+    // The word so far: what is certain, and behind it what a hash would drop.
+    let w: Vec<u8> = Vec.new()
+    let fresh: u64 = 0
+    let open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t[i]
+        i += 1
+        if quote != 0 {
+            if c == quote { quote = 0; fresh = w.len(); continue }
+            if c == '\n' || c == '\r' { quote = 0; all.push(cut(w)); w = Vec.new(); fresh = 0; open = false; continue }
+            if c != '\\' { w.push(c); continue }
+            if i == t.len() { return all }
+            let d = t[i]
+            i += 1
+            if d == '\n' || d == '\r' { while i < t.len() && blank(t[i]) { i += 1 }; if i == t.len() { return all }; continue }
+            w.push(if d == 'n' { '\n' } else if d == 'r' { '\r' } else if d == 't' { '\t' } else if d == 'f' { 12 } else { d })
+            continue
+        }
+        if blank(c) { if open { all.push(cut(w)); w = Vec.new(); fresh = 0; open = false }; continue }
+        if c == '#' {
+            while w.len() > fresh { let _ = w.pop() ?? 0 }
+            while i < t.len() && t[i] != '\n' && t[i] != '\r' { i += 1 }
+            i += 1
+            while i < t.len() && blank(t[i]) { i += 1 }
+            if i >= t.len() { return all }
+            continue
+        }
+        open = true
+        if c == '"' || c == '\'' { quote = c; fresh = w.len(); continue }
+        w.push(c)
+    }
+    if open { all.push(cut(w)) }
+    all
+}
+/// A word ends at a zero.
+fn cut(w: [u8]) -> Vec<u8> { w[0..find(w, 0)].to_vec() }
+
+/// The words of a variable: quotes keep blanks, nothing else has a meaning. False if a quote has no end.
+fn parts(t: [u8], mut all: Vec<Vec<u8>>) -> bool {
+    let w: Vec<u8> = Vec.new()
+    let open = false
+    let quote: u8 = 0
+    for c in t {
+        if quote != 0 { if c == quote { quote = 0 } else { w.push(c) }; continue }
+        if blank(c) || c == 11 { if open { all.push(w); w = Vec.new(); open = false }; continue }
+        open = true
+        if c == '"' || c == '\'' { quote = c } else { w.push(c) }
+    }
+    if open { all.push(w) }
+    quote == 0
+}
+
+/// A variable of the environment.
+fn variable(name: str) -> Option<Vec<u8>> needs { std.sys.Env } {
+    for e in std.os.environ_bytes() { let b = e.view_of(); let n = find(b, '='); if n < b.len() && equal(b[0..n], name) { return .Some(after(b, n + 1)) } }
+    .None
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// A size: decimal, or hexadecimal with 0x in front, and one letter for the unit. False if it is none, or needs more than 64 bits.
+fn sizeOf(b: [u8], mut to: u64) -> bool {
+    let i: u64 = 0
+    let radix: u64 = 10
+    if b.len() > 2 && b[0] == '0' && (b[1] == 'x' || b[1] == 'X') { radix = 16; i = 2 }
+    let v: u64 = 0
+    let from = i
+    while i < b.len() {
+        let c = b[i]
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if radix == 16 && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if radix == 16 && c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+        if d == 99 { break }
+        if v > (18446744073709551615 - d) / radix { return false }
+        v = v * radix + d
+        i += 1
+    }
+    if i == from { return false }
+    if i < b.len() {
+        let c = b[i]
+        let k: u64 = if c == 'k' || c == 'K' { 1024 } else if c == 'm' || c == 'M' { 1048576 } else if c == 'g' || c == 'G' { 1073741824 } else if c == 't' || c == 'T' { 1099511627776 } else { 0 }
+        if k == 0 || i + 1 < b.len() || v > 18446744073709551615 / k { return false }
+        v = v * k
+    }
+    to = v
+    true
+}
+/// A number with a point, as strtod reads it.
+fn real(b: [u8], mut to: f64) -> bool {
+    let t = if b.len() > 1 && b[0] == '+' { b[1..b.len()] } else { b }
+    if t.len() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') { let v: u64 = 0; if t[t.len() - 1] > 'f' || !sizeOf(t, mut v) { return false }; to = v.to_f64(); return true }
+    let any = false
+    for c in t { if c >= '0' && c <= '9' { any = true } else if !(c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { return false } }
+    if !any { return false }
+    let u: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < t.len() {
+        if t[i] == '.' && (i == 0 || t[i - 1] < '0' || t[i - 1] > '9') { u.push('0') }
+        u.push(t[i])
+        if t[i] == '.' && (i + 1 == t.len() || t[i + 1] < '0' || t[i + 1] > '9') { u.push('0') }
+        i += 1
+    }
+    let ok = true
+    to = try { std.num.parse_f64_bytes(u)? } catch { std.Malformed { .. } => { ok = false; 0.0 } }
+    ok
+}
+/// With six digits behind the point.
+fn fixed(v: f64) -> Vec<u8> {
+    let a = if v < 0.0 { 0.0 - v } else { v }
+    let k = (a * 1000000.0 + 0.5).to_u64()
+    let f: Vec<u8> = Vec.new()
+    let r = k % 1000000
+    let d: u64 = 100000
+    while d > 0 { f.push((r / d % 10).to_u8() + '0'); d /= 10 }
+    let s: Vec<u8> = Vec.new()
+    if v < 0.0 { s.push('-') }
+    add(mut s, "${k / 1000000}."); append(mut s, f)
+    s
+}
+/// A decimal number with a sign.
+fn whole(b: [u8], mut minus: bool, mut v: u64) { minus = b.len() > 0 && b[0] == '-'; let _ = sizeOf(if minus { b[1..b.len()] } else { b }, mut v) }
+fn atMost(an: bool, a: u64, bn: bool, b: u64) -> bool { if an != bn { return an || a == 0 && b == 0 }; if an { a >= b } else { a <= b } }
+
+// ---------------------------------------------------------------- the virtual machine
+
+/// The line of an option -XX: in the list, without its name; empty if there is none.
+fn flag(name: [u8]) -> Vec<u8> {
+    let t: [u8] = table("options.txt")
+    let i: u64 = 0
+    while i < t.len() {
+        let e = std.bytes.find_byte(t, i, t.len(), '\n')
+        let n = i + name.len()
+        if n < e && t[n] == ' ' && std.bytes.eq(t[i..n], name) { return t[n + 1..e].to_vec() }
+        i = e + 1
+    }
+    Vec.new()
+}
+/// The word with this number.
+fn word(b: [u8], k: u32) -> Vec<u8> {
+    let i: u64 = 0
+    let n: u32 = 0
+    loop {
+        let e = std.bytes.find_byte(b, i, b.len(), ' ')
+        if n == k { return b[i..e].to_vec() }
+        if e == b.len() { return Vec.new() }
+        n += 1
+        i = e + 1
+    }
+}
+/// How much two names have in common, as HotSpot counts it: pairs of letters.
+fn alike(a: [u8], b: [u8]) -> f32 {
+    let hit: u32 = 0
+    let i: u64 = 0
+    while i + 1 < a.len() {
+        let j: u64 = 0
+        while j + 1 < b.len() { if a[i] == b[j] && a[i + 1] == b[j + 1] { hit += 1; break }; j += 1 }
+        i += 1
+    }
+    2.0f32 * hit.to_f32() / (a.len() + b.len()).to_f32()
+}
+/// What the options -XX: have switched.
+struct Tuning { any: bool, diagnostic: bool, experimental: bool, collectors: u32, first: bool, most: f64, small: f64, start: f64, free: bool }
+
+/// An option -XX:, without these four characters.
+fn Options.tune(mut o: Options, s: [u8], mut t: Tuning) fails { Quit } {
+    // HotSpot reads what begins with a hash as a comment, and still says that it does not know it.
+    if begins(s, "#") { add(mut o.first, "Unrecognized VM option '"); append(mut o.first, s); add(mut o.first, "'\n"); return () }
+    let sign: u8 = if s.len() > 0 && (s[0] == '+' || s[0] == '-') { s[0] } else { 0 }
+    let b = if sign != 0 { s[1..s.len()] } else { s }
+    let e = find(b, '=')
+    let name = b[0..e]
+    let value = after(b, e + 1)
+    let line = flag(name)
+    if line.len() == 0 {
+        if t.any { return () }
+        add(mut o.err, "Unrecognized VM option '"); append(mut o.err, b); add(mut o.err, "'\n")
+        o.near(name)
+        add(mut o.err, FATAL); o.code = 1; fail Quit {}
+    }
+    let of = word(line, 0)
+    let kind = word(line, 1)
+    if equal(kind, "i") { add(mut o.first, "OpenJDK 64-Bit Server VM warning: Ignoring option "); append(mut o.first, name); add(mut o.first, "; support was removed in "); append(mut o.first, of); add(mut o.first, "\n"); return () }
+    if equal(kind, "o") || equal(kind, "w") { add(mut o.first, "OpenJDK 64-Bit Server VM warning: "); append(mut o.first, after(line, std.bytes.find(line, 0, line.len(), "Option "))); add(mut o.first, "\n"); if equal(kind, "o") { return () } }
+    if equal(kind, "v") { if t.any { return () }; return o.refuse(["Error: VM option '", name, "' is ", of, " and is available only in debug version of VM."])? }
+    let on = sign == '+'
+    if sign != '-' && !begins(name, "Unlock") {
+        if equal(kind, "d") && !t.diagnostic { return o.refuse(["Error: VM option '", name, "' is diagnostic and must be enabled via -XX:+UnlockDiagnosticVMOptions.\nError: The unlock option must precede '", name, "'."])? }
+        if equal(kind, "e") && !t.experimental { return o.refuse(["Error: VM option '", name, "' is experimental and must be enabled via -XX:+UnlockExperimentalVMOptions.\nError: The unlock option must precede '", name, "'."])? }
+    }
+    if equal(of, "bool") {
+        if sign == 0 { return o.refuse(["Missing +/- setting for VM option '", b, "'"])? }
+        if e < b.len() { return o.refuse(["Improperly specified VM option '", b, "'"])? }
+        if equal(name, "UnlockDiagnosticVMOptions") { t.diagnostic = on }
+        if equal(name, "UnlockExperimentalVMOptions") { t.experimental = on }
+        if equal(name, "ExitOnOutOfMemoryError") { o.last = on }
+        if equal(name, "UseContainerSupport") { o.alone = !on }
+        let k: u32 = if equal(name, "UseSerialGC") { 1 } else if equal(name, "UseParallelGC") { 2 } else if equal(name, "UseG1GC") { 4 } else if equal(name, "UseZGC") { 8 } else if equal(name, "UseShenandoahGC") { 16 } else if equal(name, "UseEpsilonGC") { 32 } else { 0 }
+        if k != 0 { t.collectors = if on { t.collectors | k } else { t.collectors & ~k } }
+        if k == 4 { t.first = on }
+        return ()
+    }
+    if sign != 0 { return o.refuse(["Unexpected +/- setting in VM option '", b, "'"])? }
+    if e == b.len() { return o.refuse(["Improperly specified VM option '", b, "'"])? }
+    if equal(of, "ccstr") || equal(of, "ccstrlist") { if equal(name, "OnOutOfMemoryError") { if value.len() > 0 { if o.hook.len() > 0 { o.hook.push('\n') }; append(mut o.hook, value) } }; return () }
+    let v: u64 = 0
+    if equal(name, "MaxHeapSize") { if !sizeOf(value, mut v) || v == 0 { return o.refuse(["Invalid maximum heap size: -XX:", s])? }; o.heap = v; return () }
+    if equal(name, "ReservedCodeCacheSize") && !sizeOf(value, mut v) { return o.refuse(["Invalid maximum code cache size: -XX:", s, "."])? }
+    let low = word(line, 2)
+    let high = word(line, 3)
+    if equal(of, "double") {
+        let d: f64 = 0.0
+        if !real(value, mut d) { return o.refuse(["Improperly specified VM option '", b, "'"])? }
+        let l: f64 = 0.0
+        let h: f64 = 0.0
+        if low.len() > 0 && high.len() < 30 && real(low, mut l) && real(high, mut h) && (d < l || d > h) { return o.refuse(["double ", name, "=", fixed(d), " is outside the allowed range [ ", fixed(l), " ... ", fixed(h), " ]\nImproperly specified VM option '", b, "'"])? }
+        if equal(name, "MaxRAMPercentage") || equal(name, "MinRAMPercentage") || equal(name, "InitialRAMPercentage") { o.free = true }
+        if equal(name, "InitialRAMPercentage") { o.start = d }
+        if equal(name, "MaxRAMPercentage") { o.percent = d }
+        if equal(name, "MinRAMPercentage") { o.small = d }
+        return ()
+    }
+    // Whole numbers: `int` and `intx` may be negative.
+    let minus = value.len() > 0 && value[0] == '-'
+    let signed = equal(of, "int") || equal(of, "intx")
+    let most: u64 = if equal(of, "int") { 2147483647 } else if equal(of, "uint") { 4294967295 } else if equal(of, "intx") { 9223372036854775807 } else { 18446744073709551615 }
+    let digits: Vec<u8> = after(value, if minus { 1 } else { 0 })
+    if minus && !signed || !sizeOf(digits, mut v) || v > most + (if minus { 1u64 } else { 0u64 }) { return o.refuse(["Improperly specified VM option '", b, "'"])? }
+    if low.len() > 0 {
+        let ln = false
+        let l: u64 = 0
+        let hn = false
+        let h: u64 = 0
+        whole(low, mut ln, mut l)
+        whole(high, mut hn, mut h)
+        if !atMost(ln, l, minus, v) || !atMost(minus, v, hn, h) { return o.refuse([of, " ", name, "=", if minus { "-" } else { "" }, "$v", " is outside the allowed range [ ", low, " ... ", high, " ]\nImproperly specified VM option '", b, "'"])? }
+    }
+    if equal(name, "ThreadStackSize") { o.stack = v * 1024 }
+    if equal(name, "MaxRAM") { o.ram = std.num.max<u64>(v, 1) }
+    if equal(name, "ActiveProcessorCount") { o.processors = if minus { 0 } else { v.to_u32() } }
+    if equal(name, "InitialHeapSize") { o.least = v }
+    // Two old names for parts of the memory. The new ones count, whatever their order is.
+    if equal(name, "MaxRAMFraction") || equal(name, "MinRAMFraction") || equal(name, "InitialRAMFraction") { o.free = true }
+    if equal(name, "InitialRAMFraction") && v > 0 { t.start = 100.0 / v.to_f64() }
+    if equal(name, "MaxRAMFraction") && v > 0 { t.most = 100.0 / v.to_f64() }
+    if equal(name, "MinRAMFraction") && v > 0 { t.small = 100.0 / v.to_f64() }
+}
+/// "Did you mean": the option that is most like a name, if one is like it at all.
+fn Options.near(mut o: Options, name: [u8]) {
+    let t: [u8] = table("options.txt")
+    let from: u64 = 0
+    let to: u64 = 0
+    let most: f32 = 0.0f32
+    let i: u64 = 0
+    while i < t.len() {
+        let end = std.bytes.find_byte(t, i, t.len(), '\n')
+        let k = std.bytes.find_byte(t, i, end, ' ')
+        if t[i] != '#' { let kind = word(t[i..end], 2); if equal(kind, "p") || equal(kind, "d") || equal(kind, "e") || equal(kind, "w") { let a = alike(t[i..k], name); if a > most { most = a; from = i; to = end } } }
+        i = end + 1
+    }
+    if most < 0.7f32 { return () }
+    let best = t[from..to]
+    let yes = equal(word(best, 1), "bool")
+    add(mut o.err, "Did you mean '")
+    if yes { add(mut o.err, "(+/-)") }
+    append(mut o.err, word(best, 0))
+    if !yes { add(mut o.err, "=<value>") }
+    add(mut o.err, "'? ")
+}
+
+/// One option of the virtual machine.
+fn Options.machine(mut o: Options, a: [u8], mut t: Tuning) needs { Os } fails { Quit } {
+    if !(begins(a, "-Djava.class.path") || begins(a, "-Dsun.java.command") || begins(a, "-Dsun.java.launcher")) { o.given.push(a.to_vec()) }
+    let v: u64 = 0
+    if begins(a, "-D") { o.properties.push(after(a, 2)); return () }
+    if begins(a, "-XX:Flags=") { let f = after(a, 10); let c = contents(f) ?? { return o.refuse(["Could not open settings file ", f])? }; let l: Vec<Vec<u8>> = Vec.new(); let _ = parts(c, mut l); for x in l { o.tune(x, mut t)? }; return () }
+    if begins(a, "-XX:") { return o.tune(after(a, 4), mut t)? }
+    if begins(a, "-Xmx") { if !sizeOf(after(a, 4), mut v) || v == 0 { return o.refuse(["Invalid maximum heap size: ", a])? }; o.heap = v; return () }
+    if begins(a, "-Xms") { if !sizeOf(after(a, 4), mut v) { return o.refuse(["Invalid initial heap size: ", a])? }; o.least = v; return () }
+    if begins(a, "-Xmn") { if !sizeOf(after(a, 4), mut v) || v == 0 { return o.refuse(["Invalid initial young generation size: ", a])? }; return () }
+    if begins(a, "-Xss") { if !sizeOf(after(a, 4), mut v) { return o.refuse(["Invalid thread stack size: ", a])? }; if v > 1073741824 { return o.refuse(["Invalid thread stack size: ", a, "\nThe specified size exceeds the maximum representable size."])? }; o.stack = v; return () }
+    if begins(a, "-Xmaxjitcodesize") { if !sizeOf(after(a, 16), mut v) { return o.refuse(["Invalid maximum code cache size: ", a, "."])? }; return () }
+    if begins(a, "-Xmaxf") || begins(a, "-Xminf") {
+        let d: f64 = 0.0
+        let max = begins(a, "-Xmaxf")
+        if !real(after(a, 6), mut d) { return o.refuse(["Bad ", if max { "max" } else { "min" }, " heap free percentage size: ", a])? }
+        if d < 0.0 || d > 1.0 { return o.refuse(["uintx ", if max { "MaxHeapFreeRatio" } else { "MinHeapFreeRatio" }, "=", "${(d * 100.0).to_u64()}", " is outside the allowed range [ 0 ... 100 ]"])? }
+        return ()
+    }
+    for x in ["-ea", "-enableassertions", "-da", "-disableassertions"] {
+        let n = x.len()
+        if equal(a, x) { o.switches.push(joined(if a[1] == 'e' { "+" } else { "-" }, [])); return () }
+        if a.len() > n && begins(a, x) && a[n] == ':' { o.switches.push(joined(if a[1] == 'e' { "+:" } else { "-:" }, after(a, n + 1))); return () }
+    }
+    if equal(a, "-esa") || equal(a, "-enablesystemassertions") { o.system = true; return () }
+    if equal(a, "-dsa") || equal(a, "-disablesystemassertions") { o.system = false; return () }
+    // Three of this program, for its tests.
+    if equal(a, "-Xheap") { o.count = true; return () }
+    if begins(a, "-Xstress=") { if !sizeOf(after(a, 9), mut v) { return o.refuse(["Unrecognized option: ", a])? }; o.stress = v.to_u32(); return () }
+    if equal(a, "-Xlog:exceptions") { o.logs = true; return () }
+    if equal(a, "-Xlog") || begins(a, "-Xlog:") || begins(a, "-Xloggc:") { return () }
+    if begins(a, "-Xlog") { return o.refuse(["Invalid -Xlog option '", a, "', see error log for details."])? }
+    if begins(a, "-Xbootclasspath/a:") { return () }
+    if begins(a, "-Xbootclasspath") { let e = find(a, ':'); if e < a.len() { append(mut o.out, a[0..e]); add(mut o.out, " is no longer a supported option.\n"); add(mut o.err, FATAL); o.code = 1; fail Quit {} } }
+    if begins(a, "-Xverify") { if equal(a, "-Xverify:none") { add(mut o.first, "OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.\n") } else if !(equal(a, "-Xverify") || equal(a, "-Xverify:all") || equal(a, "-Xverify:remote")) { return o.refuse(["Unrecognized verification option: ", a])? }; return () }
+    if begins(a, "-Xcheck") { if !equal(a, "-Xcheck:jni") { return o.refuse(["Unrecognized check option: ", a])? }; return () }
+    if equal(a, "-Xprof") { add(mut o.first, "OpenJDK 64-Bit Server VM warning: Ignoring option -Xprof; support was removed in 10.0\n"); return () }
+    if begins(a, "--illegal-access=") { add(mut o.first, "OpenJDK 64-Bit Server VM warning: Ignoring option "); append(mut o.first, a); add(mut o.first, "; support was removed in 17.0\n"); return () }
+    if begins(a, "--finalization=") { let f = after(a, 15); if !(equal(f, "enabled") || equal(f, "disabled")) { return o.refuse(["Invalid finalization value '", f, "', must be 'disabled' or 'enabled'."])? }; return () }
+    if equal(a, "-green") { return o.refuse(["Green threads support not available"])? }
+    if begins(a, "-verbose") { return () }
+    for x in ["-Xnoclassgc", "-Xbatch", "-Xrs", "-Xint", "-Xmixed", "-Xcomp", "-Xdebug", "-Xnoagent", "-Xshare:on", "-Xshare:off", "-Xshare:auto", "-native", "--enable-preview"] { if equal(a, x) { return () } }
+    for x in ["--add-reads=", "--add-exports=", "--add-opens=", "--add-modules=", "--enable-native-access=", "--limit-modules=", "--module-path=", "--upgrade-module-path=", "--patch-module="] { if begins(a, x) { return () } }
+    for x in ["-agentlib:", "-agentpath:", "-javaagent:", "-Xrun", "-Xshare:dump", "-Xinternalversion"] { if begins(a, x) { return o.quit(["Error: sTLA+ is no Java virtual machine and does not have the option ", a, "\n"])? } }
+    if t.any { return () }
+    o.refuse(["Unrecognized option: ", a])?
+}
+
+// ---------------------------------------------------------------- memory and processors
+
+/// A small file of the system without the line feed behind it; empty if there is none.
+fn small(p: [u8]) -> Vec<u8> needs { Os } { let c = contents(p) ?? { return Vec.new() }; let n = c.len(); while n > 0 && blank(c[n - 1]) { n -= 1 }; c.view_of()[0..n].to_vec() }
+fn put(a: [u8], b: [u8]) -> Vec<u8> { let v: Vec<u8> = a.to_vec(); append(mut v, b); v }
+/// A decimal number, or 0 if it is none.
+fn count(b: [u8]) -> u64 { for c in b { if c < '0' || c > '9' { return 0 } }; let v: u64 = 0; if sizeOf(b, mut v) { v } else { 0 } }
+/// Processors for a control group that may use `quota` in each `period`, or `all`.
+fn share(quota: u64, period: u64, all: u32) -> u32 { if quota == 0 || period == 0 { return all }; std.num.min<u64>((quota + period - 1) / period, all.to_u64()).to_u32() }
+
+/// Where a control group is: the directory of the mount, and the group's path in it.
+struct Group { base: Vec<u8>, path: Vec<u8> }
+fn Group.make(base: [u8], path: [u8], kind: str, mut warn: Vec<u8>) -> Group {
+    if std.bytes.find(path, 0, path.len(), "/../") < path.len() {
+        add(mut warn, "[0.001s][warning][os,container] Cgroup $kind controller path at '"); append(mut warn, base); add(mut warn, "' seems to have moved to '"); append(mut warn, path); add(mut warn, "', detected limits won't be accurate\n")
+        return Group { base: base.to_vec(), path: Vec.new() }
+    }
+    Group { base: base.to_vec(), path: if equal(path, "/") { Vec.new() } else { path.to_vec() } }
+}
+/// The processors for the group. Like Java, this takes the least number of all groups above it; if that is the one of the top, Java then reads the group below the top.
+fn Group.cores(g: Group, two: bool, all: u32) -> u32 needs { Os } {
+    let path = g.path.view_of()
+    let end = path.len()
+    let best = all
+    let at = path.len()
+    loop {
+        let n = g.coresAt(path[0..end], two, all)
+        if n < best { best = n; at = end }
+        if end == 0 { break }
+        end -= 1
+        while path[end] != '/' { end -= 1 }
+    }
+    if at == 0 && path.len() > 0 { let k: u64 = 1; while k < path.len() && path[k] != '/' { k += 1 }; return g.coresAt(path[0..k], two, all) }
+    best
+}
+fn Group.coresAt(g: Group, p: [u8], two: bool, all: u32) -> u32 needs { Os } {
+    let d = put(g.base, p)
+    if !two { return share(count(small(put(d, "/cpu.cfs_quota_us"))), count(small(put(d, "/cpu.cfs_period_us"))), all) }
+    let t = small(put(d, "/cpu.max"))
+    share(count(word(t, 0)), count(word(t, 1)), all)
+}
+/// The least memory of the group and those above it.
+fn Group.memory(g: Group, two: bool, all: u64) -> u64 needs { Os } {
+    let path = g.path.view_of()
+    let end = path.len()
+    let best = all
+    loop {
+        let n = count(small(put(put(g.base, path[0..end]), if two { "/memory.max" } else { "/memory.limit_in_bytes" })))
+        if n != 0 && n < best { best = n }
+        if end == 0 { return best }
+        end -= 1
+        while path[end] != '/' { end -= 1 }
+    }
+}
+/// For version 1: where the controller is mounted, and which part of the tree one sees there.
+fn mounted(kind: str, path: [u8], mut warn: Vec<u8>) -> Group needs { Os } {
+    let t = small("/proc/self/mountinfo")
+    let i: u64 = 0
+    while i < t.len() {
+        let e = std.bytes.find_byte(t, i, t.len(), '\n')
+        let l = t.view_of()[i..e]
+        i = e + 1
+        let k = std.bytes.find(l, 0, l.len(), " - cgroup ")
+        if k >= l.len() || !listed(word(l[k + 10..l.len()], 1), kind) { continue }
+        let root = word(l, 3)
+        let base = word(l, 4)
+        let g = Group.make(base, if std.bytes.eq(root, path) { "/" } else { path }, kind, mut warn)
+        if !equal(root, "/") { while g.path.len() > 0 && !there(put(g.base, g.path)) { let n: u64 = 1; while n < g.path.len() && g.path[n] != '/' { n += 1 }; g.path = after(g.path, n) } }
+        return g
+    }
+    Group { base: Vec.new(), path: Vec.new() }
+}
+/// Whether a word stands in a list with commas between.
+fn listed(l: [u8], w: str) -> bool { let i: u64 = 0; while i <= l.len() { let e = std.bytes.find_byte(l, i, l.len(), ','); if equal(l[i..e], w) { return true }; i = e + 1 }; false }
+
+/// Limits of containers: fewer processors, less memory.
+fn contained(mut cores: u32, mut memory: u64, mut warn: Vec<u8>) needs { Os } {
+    let c = small("/sys/fs/cgroup/cgroup.controllers")
+    let two = there("/sys/fs/cgroup/cgroup.controllers")
+    let list: Vec<u8> = Vec.new()
+    for x in c { list.push(if x == ' ' { ',' } else { x }) }
+    if two && !(listed(list, "cpu") && listed(list, "memory")) { return () }
+    let t = small("/proc/self/cgroup")
+    let i: u64 = 0
+    while i < t.len() {
+        let e = std.bytes.find_byte(t, i, t.len(), '\n')
+        let l = t.view_of()[i..e]
+        i = e + 1
+        let a = std.bytes.find_byte(l, 0, l.len(), ':')
+        if a >= l.len() { continue }
+        let b = std.bytes.find_byte(l, a + 1, l.len(), ':')
+        if b >= l.len() { continue }
+        let path = l[b + 1..l.len()]
+        if two {
+            if b != a + 1 { continue }
+            let m = Group.make("/sys/fs/cgroup", path, "memory", mut warn)
+            let p = Group.make("/sys/fs/cgroup", path, "cpu", mut warn)
+            memory = m.memory(true, memory)
+            cores = p.cores(true, cores)
+            return ()
+        }
+        if listed(l[a + 1..b], "memory") { let g = mounted("memory", path, mut warn); if g.base.len() > 0 { memory = g.memory(false, memory) } }
+        if listed(l[a + 1..b], "cpu") { let g = mounted("cpu", path, mut warn); if g.base.len() > 0 { cores = g.cores(false, cores) } }
+    }
+}
+
+/// The most memory that Java says it has, which is not all of the heap: `Runtime.maxMemory`. `kind` is the collector's bit, 0 stands for the one that TLC asks for.
+fn shown(kind: u32, heap: u64, least: u64) -> u64 {
+    let mega: u64 = 1048576
+    if kind == 4 {
+        let r: u64 = mega
+        while r < 32 * mega && r * 2048 < heap { r *= 2 }
+        let k = std.num.max<u64>(r, 2 * mega)
+        return (heap + k - 1) / k * k
+    }
+    if kind == 32 { return heap }
+    let h = (heap + 2 * mega - 1) / (2 * mega) * (2 * mega)
+    if kind == 8 { return h }
+    if kind == 16 {
+        let r: u64 = mega / 4
+        while r < 32 * mega && r * 4096 <= heap { r *= 2 }
+        return (heap + r - 1) / r * r
+    }
+    // One of the two spaces for survivors does not count.
+    if kind == 1 { let young = h / 3 / 65536 * 65536; return h - std.num.max<u64>(young / 10 / 65536 * 65536, 65536) }
+    let half = mega / 2
+    let s = (std.num.min<u64>(least, h) + 2 * mega - 1) / (2 * mega) * (2 * mega)
+    let now = s - std.num.max<u64>(s / 3 / half * half / 8 / half * half, half)
+    if s == h { return now }
+    std.num.max<u64>(now, h - std.num.max<u64>(h / 3 / half * half / 3 / half * half, half))
+}
+
+// ---------------------------------------------------------------- the launcher
+
+/// What a file holds; none if it can't be read.
+fn contents(path: [u8]) -> Option<Vec<u8>> needs { Os } {
+    let p: Vec<u8> = path.to_vec()
+    p.push(0)
+    let fd = try { Os.open(p, 0x80000, 0)? } catch { std.os.Errno { .. } => { return .None } }
+    let all: Vec<u8> = Vec.new()
+    let b: Vec<u8> = std.Vec.zeroed_u8(65536)
+    let good = true
+    loop {
+        let n = try { Os.read(fd, mut b)? } catch { std.os.Errno { .. } => { good = false; 0i64 } }
+        if n <= 0 { break }
+        append(mut all, b.view_of()[0..n.to_u64()])
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
+    if good { .Some(all) } else { .None }
+}
+fn there(path: [u8]) -> bool needs { Os } { let p: Vec<u8> = path.to_vec(); p.push(0); try { let fd = Os.open(p, 0x80000, 0)?; let _ = Os.close(fd)?; true } catch { std.os.Errno { .. } => false } }
+
+/// Options that have a word behind them, or a value behind `=`: their names, and what Java misses without it.
+fn needs2(a: [u8]) -> str {
+    for x in ["-cp", "-classpath", "--class-path"] { if equal(a, x) { return "class path" } }
+    for x in ["-p", "--module-path", "--upgrade-module-path"] { if equal(a, x) { return "module path" } }
+    for x in ["-m", "--module", "-d", "--describe-module"] { if equal(a, x) { return "module name" } }
+    for x in ["--add-modules", "--limit-modules", "--add-exports", "--add-opens", "--add-reads", "--patch-module", "--enable-native-access"] { if equal(a, x) { return "modules" } }
+    if equal(a, "--source") { "source" } else { "" }
+}
+/// Which of them the launcher does itself.
+fn own(a: [u8]) -> bool { for x in ["-cp", "-classpath", "--class-path", "-m", "--module", "-d", "--describe-module", "--source"] { if equal(a, x) { return true } }; false }
+
+/// Options that end the launcher's work, and may not come from a variable.
+fn last(a: [u8]) -> bool { for x in ["-jar", "-version", "--version", "-fullversion", "--full-version", "-help", "--help", "-h", "-?", "-X", "--help-extra", "--dry-run", "-m", "--module"] { if equal(a, x) { return true } }; begins(a, "--module=") }
+
+/// Reads the words as they come, `@FILE` replaced, up to the main class. `from` names the variable that they are from.
+fn Options.gather(mut o: Options, given: Vec<Vec<u8>>, from: str, mut to: Vec<Vec<u8>>, mut files: bool, mut state: u32) needs { Os } fails { Quit } {
+    let i: u64 = 0
+    while i < given.len() {
+        let a = given[i].view_of()
+        i += 1
+        // Behind the main class nothing has a meaning.
+        if state == 2 || !files || a.len() < 2 || a[0] != '@' { o.one(a, from, [], mut to, mut files, mut state)?; continue }
+        if a[1] == '@' { o.one(a[1..a.len()], from, [], mut to, mut files, mut state)?; continue }
+        let name = a[1..a.len()]
+        if !there(name) { return o.quit(["Error: could not open `", name, "'\n"])? }
+        let t = contents(name) ?? { return o.quit(["Error: Failed to read ", name, "\n"])? }
+        let first = true
+        for w in words(t) { o.one(w, from, a, mut to, mut files, mut state)?; first = false }
+    }
+}
+/// `state`: 0 for an option, 1 for the word behind one, 2 for the main class and all that follows.
+fn Options.one(mut o: Options, a: [u8], from: str, file: [u8], mut to: Vec<Vec<u8>>, mut files: bool, mut state: u32) fails { Quit } {
+    if state == 2 { to.push(a.to_vec()); return () }
+    if state == 1 { state = 0; to.push(a.to_vec()); return () }
+    let main = a.len() == 0 || a[0] != '-'
+    if from.len() > 0 {
+        if main { return o.quit(["Error: Cannot specify main class in environment variable ", from, "\n"])? }
+        if last(a) { return if file.len() > 0 { o.quit(["Error: Option ", a, " in ", file, " is not allowed in environment variable ", from, "\n"])? } else { o.quit(["Error: Option ", a, " is not allowed in environment variable ", from, "\n"])? } }
+    }
+    if equal(a, "--disable-@files") { files = false; return () }
+    if main { state = 2 } else if needs2(a).len() > 0 { state = 1 }
+    to.push(a.to_vec())
+}
+
+/// What to print instead of starting, in the order in which Java looks: 1 `-version`, 2 `--version`, 3 `-fullversion`, 4 `--full-version`, 5 `-help`, 6 `--help`, 7 `-X`, 8 `--help-extra`.
+fn Options.launcher(mut o: Options, a: Vec<Vec<u8>>, mut vm: Vec<Vec<u8>>, mut say: u32, mut show: u32) needs { Os } fails { Quit } {
+    let i: u64 = 0
+    while i < a.len() && a[i].len() > 0 && a[i][0] == '-' {
+        let x = a[i].view_of().to_vec()
+        i += 1
+        let e = find(x, '=')
+        let name = x[0..e].to_vec()
+        let what = needs2(name)
+        if what.len() > 0 && (e == x.len() || e > 2 && x[1] == '-') {
+            let v: Vec<u8> = after(x, e + 1)
+            let long = if equal(what, "modules") { "modules to be specified" } else if equal(what, "source") { "source version" } else if equal(what, "module name") { "module name" } else { "$what specification" }
+            if e == x.len() { if i == a.len() || a[i].len() > 0 && a[i][0] == '-' { return o.quit(["Error: ", x, " requires ", long, "\n"])? }; v = a[i].view_of().to_vec(); i += 1 } else if v.len() == 0 && !equal(name, "--class-path") && !equal(name, "--describe-module") && !equal(name, "--add-opens") { return o.quit(["Error: ", x, " requires ", if equal(what, "module path") { "modules to be specified" } else { long }, "\n"])? }
+            if equal(what, "class path") { o.lone = false; o.jar = false; vm.push(joined(PATH, expanded(v))); continue }
+            if own(name) { return o.quit(["Error: sTLA+ has no modules and does not compile Java, so it does not have the option ", x, "\n"])? }
+            let full: Vec<u8> = if equal(name, "-p") { joined("--module-path", []) } else { name }
+            full.push('=')
+            append(mut full, v)
+            vm.push(full)
+            continue
+        }
+        if equal(x, "-jar") { o.jar = true; if i == a.len() { add(mut o.first, "Error: -jar requires jar file specification\n") }; continue }
+        if equal(x, "--dry-run") { o.dry = true; continue }
+        if equal(x, "-showversion") { show = 1; continue }
+        if equal(x, "--show-version") { show = 2; continue }
+        // The first of these counts, and nothing behind it is read.
+        let k: u32 = if equal(x, "-version") { 1 } else if equal(x, "--version") { 2 } else if equal(x, "-fullversion") { 3 } else if equal(x, "--full-version") { 4 } else if equal(x, "-help") || equal(x, "-h") || equal(x, "-?") { 5 } else if equal(x, "--help") { 6 } else if equal(x, "-X") { 7 } else if equal(x, "--help-extra") { 8 } else { 0 }
+        if k != 0 { say = k; return () }
+        for y in ["-noasyncgc", "-checksource", "-cs"] { if equal(x, y) { add(mut o.first, "Warning: "); append(mut o.first, x); add(mut o.first, " option is no longer supported.\n"); k = 9 } }
+        if k != 0 || equal(x, "-Xdiag") || equal(x, "-XshowSettings") || begins(x, "-XshowSettings:") || begins(x, "-splash:") || equal(x, "-server") || equal(x, "-client") { continue }
+        if begins(x, "-version:") { add(mut o.first, "Error: Specifying an alternate JDK/JRE version is no longer supported.\n  The use of the flag '-version:' is no longer valid.\n  Please download and execute the appropriate version.\n") }
+        if begins(x, "-jre-restrict-search") || begins(x, "-jre-no-restrict-search") { add(mut o.first, "Error: Specifying an alternate JDK/JRE is no longer supported.\n  The related flags -jre-restrict-search | -jre-no-restrict-search are also no longer valid.\n") }
+        for y in ["--list-modules", "--show-module-resolution", "--validate-modules", "--show-resolved-modules"] { if equal(x, y) { return o.quit(["Error: sTLA+ has no modules, so it does not have the option ", x, "\n"])? } }
+        // Old names.
+        if equal(x, "-Xfuture") { add(mut o.first, "Warning: -Xfuture option is deprecated and may be removed in a future release.\n"); vm.push(joined("-Xverify:all", [])); continue }
+        let old = false
+        for y in [("-debug", "-Xdebug"), ("-noclassgc", "-Xnoclassgc"), ("-verify", "-Xverify:all"), ("-verifyremote", "-Xverify:remote"), ("-noverify", "-Xverify:none"), ("-verbosegc", "-verbose:gc")] { if equal(x, y.0) { vm.push(joined(y.1, [])); old = true } }
+        if old { continue }
+        for y in ["-ss", "-oss", "-ms", "-mx", "-t", "-tm"] { if begins(x, y) && !(equal(y, "-t") || equal(y, "-tm")) || equal(x, y) { vm.push(joined("-X", after(x, 1))); old = true; break } }
+        if !old { vm.push(x) }
+    }
+    while i < a.len() { o.rest.push(a[i].view_of().to_vec()); i += 1 }
+}
+const PATH: str = "-Djava.class.path="
+
+/// `-jar`: Java opens the file before it looks at any other option.
+fn Options.ahead(mut o: Options, a: Vec<Vec<u8>>) needs { Os } fails { Quit } {
+    let i: u64 = 0
+    let any = false
+    while i < a.len() && a[i].len() > 0 && a[i][0] == '-' { if equal(a[i], "-jar") { any = true }; if needs2(a[i]).len() > 0 && !(i + 1 < a.len() && equal(a[i + 1], "-jar")) { i += 1 }; i += 1 }
+    if !any || i >= a.len() { return () }
+    let f = a[i].view_of()
+    if !there(f) { return o.quit(["Error: Unable to access jarfile ", f, "\n"])? }
+    let k = manifest(f)
+    if k == 1 { return o.quit(["Error: Invalid or corrupt jarfile ", f, "\n"])? }
+}
+fn u16At(b: [u8], i: u64) -> u64 { if i + 2 > b.len() { 0 } else { b[i].to_u64() | b[i + 1].to_u64() << 8 } }
+fn u32At(b: [u8], i: u64) -> u64 { u16At(b, i) | u16At(b, i + 2) << 16 }
+/// 1 if a file is no zip file with a META-INF/MANIFEST.MF. Its end has to be where the last record says.
+fn manifest(f: [u8]) -> u32 needs { Os } {
+    let b = contents(f) ?? { return 1 }
+    if b.len() < 22 { return 1 }
+    let e = b.len() - 22
+    loop { if u32At(b, e) == 0x06054b50 && e + 22 + u16At(b, e + 20) == b.len() { break }; if e == 0 || b.len() - e > 65557 { return 1 }; e -= 1 }
+    let n = u16At(b, e + 10)
+    let size = u32At(b, e + 12)
+    if size > e { return 1 }
+    let i = e - size
+    while n > 0 && i + 46 <= e {
+        if u32At(b, i) != 0x02014b50 { return 1 }
+        let k = u16At(b, i + 28)
+        if i + 46 + k <= e && equal(b.view_of()[i + 46..i + 46 + k], "META-INF/MANIFEST.MF") { return 0 }
+        i += 46 + k + u16At(b, i + 30) + u16At(b, i + 32)
+        n -= 1
+    }
+    1
+}
+/// A class path in which `DIR/*` stands for all jars of a directory, as the launcher replaces it: only if there is no file with that name, and never if there is no jar.
+fn expanded(p: [u8]) -> Vec<u8> needs { Os } {
+    let r: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    loop {
+        let e = std.bytes.find_byte(p, i, p.len(), ':')
+        let x = p[i..e]
+        let l: Vec<u8> = Vec.new()
+        if x.len() > 0 && x[x.len() - 1] == '*' && (x.len() == 1 || x[x.len() - 2] == '/') && !there(x) { l = jars(x[0..x.len() - 1]) }
+        append(mut r, if l.len() > 0 { l.view_of() } else { x })
+        if e == p.len() { return r }
+        r.push(':')
+        i = e + 1
+    }
+}
+/// The jars of a directory in the order of the system, with `:` between them.
+fn jars(d: [u8]) -> Vec<u8> needs { Os } {
+    let r: Vec<u8> = Vec.new()
+    let p: Vec<u8> = if d.len() == 0 { joined(".", []) } else { d.to_vec() }
+    p.push(0)
+    let fd = try { Os.open(p, 0x90000, 0)? } catch { std.os.Errno { .. } => { return r } }
+    let b: Vec<u8> = std.Vec.zeroed_u8(65536)
+    loop {
+        let n = try { Os.getdents(fd, mut b)? } catch { std.os.Errno { .. } => 0i64 }
+        if n <= 0 { break }
+        let i: u64 = 0
+        while i + 19 < n.to_u64() {
+            let all = b.view_of()[i + 19..n.to_u64()]
+            let name = all[0..find(all, 0)]
+            let k = name.len()
+            if k >= 4 && (equal(name[k - 4..k], ".jar") || equal(name[k - 4..k], ".JAR")) && find(name, ':') == k { if r.len() > 0 { r.push(':') }; append(mut r, d); append(mut r, name) }
+            i += u16At(b, i + 16)
+        }
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
+    r
+}
+
+/// The memory that counts: what `-XX:MaxRAM` says, or all if one of the options for parts is there, and otherwise 128 GB at most.
+fn Options.counted(o: Options, ram: u64) -> u64 { if o.ram > 0 { o.ram } else if o.free { ram } else { std.num.min<u64>(ram, 137438953472) } }
+/// The heap that Java takes if nobody says how large it is: a quarter of the memory, or half on a small machine, but not less than 124.8 MB if the half is more.
+fn Options.part(o: Options, ram: u64) -> u64 needs { Os } {
+    let m = o.counted(ram)
+    let less = (m.to_f64() * (if o.small < 0.0 { 50.0 } else { o.small }) / 100.0).to_u64()
+    let usual: u64 = 130862280
+    if less < usual { return std.num.max<u64>(less, o.least) }
+    let h = std.num.max<u64>((m.to_f64() * (if o.percent < 0.0 { 25.0 } else { o.percent }) / 100.0).to_u64(), usual)
+    // Half of the addresses at most.
+    let limit = Os.limit()
+    if limit != 0 && limit / 2 < h { h = limit / 2 }
+    std.num.max<u64>(h, o.least)
+}
+
+/// Reads all of it: the variables, the arguments, files.
+pub fn options(args: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Env, Os } {
+    let o = Options { properties: Vec.new(), given: Vec.new(), rest: Vec.new(), jar: false, lone: true, dry: false, switches: Vec.new(), system: false, heap: 0, least: 0, stack: 0, ram: 0, alone: false, collector: 0, percent: -1.0, small: -1.0, start: -1.0, free: false, processors: 0, cores: 0, physical: 0, last: false, hook: Vec.new(), logs: false, count: false, stress: 0, first: Vec.new(), out: Vec.new(), err: Vec.new(), ready: false, code: 0 }
+    o.ready = try { o.all(args)?; true } catch { Quit {} => false }
+    o
+}
+fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>) needs { std.sys.Env, Os } fails { Quit } {
+    let a: Vec<Vec<u8>> = Vec.new()
+    let files = true
+    let state: u32 = 0
+    if variable("JDK_JAVA_OPTIONS") is .Some(v) {
+        add(mut o.first, "NOTE: Picked up JDK_JAVA_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n")
+        let l: Vec<Vec<u8>> = Vec.new()
+        if !parts(v, mut l) { return o.quit(["Error: Unmatched quote in environment variable JDK_JAVA_OPTIONS\n"])? }
+        o.gather(l, "JDK_JAVA_OPTIONS", mut a, mut files, mut state)?
+    }
+    let l: Vec<Vec<u8>> = Vec.new()
+    for x in args { l.push(x.view_of().to_vec()) }
+    o.gather(l, "", mut a, mut files, mut state)?
+    o.ahead(a)?
+    let vm: Vec<Vec<u8>> = Vec.new()
+    let say: u32 = 0
+    let show: u32 = 0
+    // The class path stands among the options of the machine: the last one counts.
+    o.lone = variable("CLASSPATH") is .None
+    if variable("CLASSPATH") is .Some(v) { vm.push(joined(PATH, expanded(v))) } else { vm.push(joined(PATH, ".")) }
+    o.launcher(a, mut vm, mut say, mut show)?
+    if say == 3 { add(mut o.err, "sTLA+ full version \"21.0.13\"\n"); fail Quit {} }
+    if say == 4 { add(mut o.out, "sTLA+ 21.0.13\n"); fail Quit {} }
+    if o.jar && o.rest.len() > 0 { vm.push(joined(PATH, o.rest[0].view_of())) }
+    // Now the machine. The two other variables come before and behind the arguments.
+    let t = Tuning { any: false, diagnostic: false, experimental: false, collectors: 0, first: true, most: -1.0, small: -1.0, start: -1.0, free: false }
+    let all: Vec<Vec<u8>> = Vec.new()
+    let bad = false
+    if variable("JAVA_TOOL_OPTIONS") is .Some(v) { add(mut o.first, "Picked up JAVA_TOOL_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in JAVA_TOOL_OPTIONS"])? } }
+    // Here stands the default of the class path.
+    let start = all.len()
+    for x in vm { if begins(x, "-XX:VMOptionsFile=") { let f = after(x, 18); let c = contents(f) ?? { return o.refuse(["Could not open options file '", f, "'"])? }; if !parts(c, mut all) { bad = true } } else { all.push(x.view_of().to_vec()) } }
+    if bad { return o.refuse(["Unmatched quote in the options file"])? }
+    if variable("_JAVA_OPTIONS") is .Some(v) { add(mut o.first, "Picked up _JAVA_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in _JAVA_OPTIONS"])? } }
+    for x in all { if equal(x, "-XX:+IgnoreUnrecognizedVMOptions") { t.any = true } else if equal(x, "-XX:-IgnoreUnrecognizedVMOptions") { t.any = false } }
+    let k: u64 = 0
+    for x in all { o.machine(x, mut t)?; if k > start && begins(x, PATH) { o.lone = false }; k += 1 }
+    if o.percent < 0.0 { o.percent = t.most }
+    if o.small < 0.0 { o.small = t.small }
+    if o.start < 0.0 { o.start = t.start }
+    o.collector = t.collectors
+    if t.collectors != 0 && t.collectors & (t.collectors - 1) != 0 { return o.broken("Multiple garbage collectors selected")? }
+    if t.collectors == 0 && !t.first { return o.broken("Garbage collector not selected (default collector explicitly disabled)")? }
+    if o.stack > 0 && o.stack < 139264 { add(mut o.out, "\nThe Java thread stack size specified is too small. Specify at least 136k\n"); add(mut o.err, FATAL); o.code = 1; fail Quit {} }
+    o.cores = processors()
+    let ram = physical()
+    if !o.alone { contained(mut o.cores, mut ram, mut o.out) }
+    if o.processors > 0 { o.cores = o.processors }
+    o.physical = ram
+    let said = o.heap != 0
+    if !said { o.heap = o.part(ram) }
+    if o.heap < 2097152 { return o.broken("Too small maximum heap")? }
+    // These two collectors take 8 MB at least, unless somebody says less.
+    if !said && t.collectors < 4 { o.heap = std.num.max<u64>(o.heap, 8388608) }
+    if o.least > 0 && o.least < 1048576 { return o.broken("Too small initial heap")? }
+    if o.least > o.heap { return o.broken("Initial heap size set to a larger value than the maximum heap size")? }
+    if o.heap > 93952409600000 { return o.broken("Could not reserve enough space for ${o.heap / 1024}KB object heap")? }
+    if o.least == 0 { o.least = std.num.min<u64>(o.heap, std.num.max<u64>(8388608, (o.counted(ram).to_f64() * (if o.start < 0.0 { 1.5625 } else { o.start }) / 100.0).to_u64())) }
+    if say == 1 { add(mut o.err, VERSION); fail Quit {} }
+    if say == 2 { add(mut o.out, "sTLA+ 21.0.13\n"); fail Quit {} }
+    if show == 1 { add(mut o.first, VERSION) }
+    if show == 2 { add(mut o.out, "sTLA+ 21.0.13\n") }
+    if say == 5 || say == 7 { add(mut o.err, USAGE); fail Quit {} }
+    if say == 6 || say == 8 { add(mut o.out, USAGE); fail Quit {} }
+    if o.rest.len() == 0 { add(mut o.err, USAGE); o.code = 1; fail Quit {} }
+}

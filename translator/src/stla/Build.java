@@ -231,6 +231,7 @@ void images() {
       @Override public void visitApply(JCMethodInvocation t) {
         super.visitApply(t);
         if (TreeInfo.symbol(t.meth) instanceof DynamicMethodSymbol) lambda(c, f, t, ++lambdaCount);
+        else if (byHandle(TreeInfo.symbol(t.meth))) lit(handleCall(f, TreeInfo.symbol(t.meth)));
         else if (logs(c, TreeInfo.symbol(t.meth))) { lit(c.flat); lit(in == null ? "<clinit>" : in.name.toString()); }
       }
     }.scan(c.decl);
@@ -264,6 +265,10 @@ void images() {
 
   /** A call that writes to a log says who calls, see `java.util.logging.Logger` in `jdk`. */
   static boolean logs(Cls c, Symbol s) { return s instanceof MethodSymbol && !s.isStatic() && !s.isConstructor() && s.owner.flatName().contentEquals("java.util.logging.Logger") && !c.flat.equals("java.util.logging.Logger"); }
+
+  /** `MethodHandle.invoke` and `invokeExact` take and return whatever the call says. What that is goes along as a text: `x` for the exact one or `i`, the types of the arguments, and the result. */
+  static boolean byHandle(Symbol s) { return s instanceof MethodSymbol && s.owner.flatName().contentEquals("java.lang.invoke.MethodHandle") && (s.name.contentEquals("invoke") || s.name.contentEquals("invokeExact")); }
+  static String handleCall(Front f, Symbol s) { return (s.name.contentEquals("invokeExact") ? "x " : "i ") + String.join(" ", Model.descs(f, s.type.getParameterTypes())) + " " + Model.desc(f, s.type.getReturnType()); }
 
   int lit(String s) { return literals.computeIfAbsent(s, k -> literals.size()); }
 

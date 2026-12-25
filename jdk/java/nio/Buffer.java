@@ -11,6 +11,7 @@ public abstract class Buffer {
   public final int remaining() { return Math.max(limit - pos, 0); }
   public final boolean hasRemaining() { return pos < limit; }
   public Buffer position(int p) { if (p < 0 || p > limit) throw new IllegalArgumentException("newPosition " + (p < 0 ? "< 0" : "> limit") + ": (" + p + (p < 0 ? " < 0)" : " > " + limit + ")")); pos = p; return this; }
+  public Buffer limit(int n) { if (n < 0 || n > size) throw new IllegalArgumentException("newLimit " + (n < 0 ? "< 0" : "> capacity") + ": (" + n + (n < 0 ? " < 0)" : " > " + size + ")")); limit = n; if (pos > n) pos = n; return this; }
   public Buffer flip() { limit = pos; pos = 0; return this; }
   public Buffer rewind() { pos = 0; return this; }
   public Buffer clear() { limit = size; pos = 0; return this; }

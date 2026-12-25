@@ -19,7 +19,7 @@ blood build --lto=thin -o stla
 ./stla repl
 ```
 
-A class name works too: `./stla tlc2.TLC MySpec`. `-Dname=value`, `-Xmx<size>`, `-Xss<size>`, `-ea` and `-cp <directories and jars>` go before the tool, as with `java`.
+A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -35,7 +35,7 @@ Try it: <https://vjeux.github.io/stlaplus/>
 
 - `src/` has one Blood file for each Java file of the TLA+ tools, with the same path, names, order and comments. A translator writes it from the syntax tree of the Java compiler, so to compare a file with its original, open both side by side.
 - `runtime/` is written by hand in Blood: memory and its collector, threads, monitors, files, sockets.
-- `jdk/` and `ext/` replace the parts of the Java library and of other libraries (Gson, LSP4J, JLine, JavaMail, prettier4j) that the tools use. They are written for this project, in Java, to behave like the originals. They are not ports of them. `lib/` has the Blood code made from them.
+- `jdk/` and `ext/` replace the parts of the Java library and of other libraries (Gson, LSP4J, JavaMail, prettier4j) that the tools use. They are written for this project, in Java, to behave like the originals. They are not ports of them, except for JLine, which is the original code. `lib/` has the Blood code made from all of them.
 - `gen/` has tables that the translator writes: classes, strings, calls that depend on the class, reflection.
 - `web/` has what the version for browsers needs instead of `runtime/native/`, and the page.
 - `translator/` is the translator, `tests/` the comparison with Java ([how to run it](tests/README.md)).
@@ -80,11 +80,12 @@ They have been compared with the originals one by one, and all together: with on
 
 ## What is missing
 
-- HTTPS, line editing in the REPL, and stack traces.
+- HTTPS and stack traces.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
 - Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
-- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 21 MB it is less, down to 12 GiB from 86 MB on.
-- Options of `java`: `-Xmx`, `-Xss`, `-cp`, `-D` and `-ea` work. Others that begin with `-X` are accepted without effect, also wrong ones, and options like `-server`, `-jar` or `@file` are taken for the name of the class.
+- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on.
+- Options of `java` that need a Java virtual machine: agents and modules are refused, and `-Xlog`, `-XX:+HeapDumpOnOutOfMemoryError` and `-XX:+PrintFlagsFinal` do nothing.
+- Started without `-XX:+UseParallelGC`, TLC says in Java that this would be faster. There is only one collector here, so that warning does not come, unless you name another one, such as `-XX:+UseSerialGC`.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
@@ -94,4 +95,4 @@ They have been compared with the originals one by one, and all together: with on
 
 ## License
 
-MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
+MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.

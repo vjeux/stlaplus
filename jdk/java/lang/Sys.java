@@ -26,11 +26,17 @@ public final class Sys {
   @Fx("gc io") public static native byte[] environment();
   @Fx("io") public static native boolean isatty(int fd);
   @Fx("vm io") public static native int getpid();
-  @Fx("io") public static native int processors();
+  @Fx("vm io") public static native int processors();
   @Fx("vm io") public static native void exit(int code);
   @Fx("vm io") public static native int random(byte[] b);
   @Fx("vm") public static native long memory(int what);
-  @Fx("vm") public static native boolean assertions();
+  /** Whether the command line switches the assertions of a class on. */
+  @Fx("vm") public static native boolean asserted(byte[] name);
+  /** What the command line says besides properties, or null: a letter, and the text. */
+  @Fx("gc") private static native byte[] told(int i);
+  /** All texts with this letter in front. */
+  public static java.util.List<String> all(char k) { java.util.List<String> l = new java.util.ArrayList<>(); byte[] b; for (int i = 0; (b = told(i)) != null; i++) if (b[0] == k) l.add(Host.text(b, 1, b.length - 1)); return l; }
+  public static boolean says(char k) { return !all(k).isEmpty(); }
   /** Whether exceptions are to be written down. */
   @Fx("vm") public static native boolean logs();
   /** The i-th `-Dkey=value` of the command line, or null. */
@@ -58,6 +64,10 @@ public final class Sys {
   @Fx("gc") public static native int spawn(byte[] args, byte[] env, byte[] dir, int[] fds);
   @Fx("gc") public static native int waitpid(int pid, boolean block);
   @Fx("vm io") public static native int kill(int pid, int signal);
+  /** Sets what a signal does: 0 what the system does with it, 1 nothing, 2 `nextSignal` answers it, 3 nothing, but only for this program and not for its children; -1 leaves it. Answers what it was, or below 0 if there are no signals. */
+  @Fx("io") public static native int signal(int n, int kind);
+  /** Waits for a signal. Answers its number, or below 0. */
+  @Fx("gc") public static native int nextSignal();
 
   private static final String TEXTS = "1 Operation not permitted;2 No such file or directory;4 Interrupted system call;5 Input/output error;9 Bad file descriptor;"
       + "11 Resource temporarily unavailable;12 Cannot allocate memory;13 Permission denied;16 Device or resource busy;17 File exists;18 Invalid cross-device link;"

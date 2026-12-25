@@ -209,6 +209,13 @@ public final class Files {
   }
   public static boolean isSameFile(Path a, Path b) throws IOException { if (a.equals(b)) return true; long[] s = look(a, true), t = look(b, true); if (s[8] != 0) throw error((int) s[8], a); if (t[8] != 0) throw error((int) t[8], b); return same(s, t); }
 
+  public static boolean isHidden(Path p) throws IOException { Path n = p.getFileName(); return n != null && n.toString().startsWith("."); }
+  public static DirectoryStream<Path> newDirectoryStream(Path p) throws IOException { return newDirectoryStream(p, x -> true); }
+  public static DirectoryStream<Path> newDirectoryStream(Path p, DirectoryStream.Filter<? super Path> f) throws IOException {
+    List<Path> l = new ArrayList<>();
+    for (Iterator<Path> i = list(p).iterator(); i.hasNext(); ) { Path x = i.next(); if (f.accept(x)) l.add(x); }
+    return new DirectoryStream<Path>() { @Override public Iterator<Path> iterator() { return l.iterator(); } @Override public void close() { } };
+  }
   public static Stream<Path> list(Path p) throws IOException {
     int fd = Sys.open(zero(p), 0x10000, 0);
     if (fd == -20) throw new NotDirectoryException(p.toString());

@@ -7,7 +7,7 @@ import java.util.*;
  * runs its methods, {@link ClassReader} fills it. Types are written as in class files, but with dots.
  */
 final class UserClass {
-  static final int BYTECODE = 0, COMPILED = 1, LAMBDA = 2, PROXY = 3;
+  static final int BYTECODE = 0, COMPILED = 1, LAMBDA = 2, PROXY = 3, HANDLE = 4;
 
   /** A method of a class that the user brought, or of one that is part of the program. */
   static final class Meth {
@@ -191,6 +191,16 @@ final class UserClass {
   /** The method that code means. */
   static Meth method(Class<?> c, String n, String desc) {
     String key = n + desc;
+    if (c == java.lang.invoke.MethodHandle.class && (n.equals("invoke") || n.equals("invokeExact"))) {
+      // They take whatever the call says: see MethodHandle.call.
+      Meth m = new Meth();
+      m.kind = HANDLE; m.owner = c; m.name = n; m.flags = 17; m.desc = desc;
+      m.shape();
+      StringBuilder b = new StringBuilder(n.equals("invoke") ? "i " : "x ");
+      for (String t : types(desc)) b.append(t).append(' ');
+      m.site = b.append(result(desc)).toString();
+      return m;
+    }
     if (c.isArray()) c = Object.class;
     for (Class<?> k = c; k != null; k = k.getSuperclass()) { Meth m = declared(k, key); if (m != null) return m; if (n.equals("<init>")) break; }
     Meth best = null;

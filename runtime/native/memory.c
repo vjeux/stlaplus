@@ -2,6 +2,8 @@
 // positions in the heap. The Blood side is in memory.blood.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
@@ -9,6 +11,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #if defined(__x86_64__)
 #include <xmmintrin.h>
 #endif
@@ -73,6 +76,31 @@ void stla_pipes(void) {
   sigemptyset(&a.sa_mask);
   sigaction(SIGPIPE, &a, 0);
   sigaction(SIGXFSZ, &a, 0);
+}
+
+/// Signals that the program hears of. A signal can come at any place, so all it does is to write its number into a pipe, and a thread waits at the other end.
+static int hear[2] = {-1, -1};
+static void heard(int s) { int e = errno; unsigned char b = (unsigned char) s; ssize_t n = write(hear[1], &b, 1); (void) n; errno = e; }
+int stla_signal_set(int s, int kind) {
+  struct sigaction a, old;
+  if (sigaction(s, 0, &old)) return -1;
+  if (kind >= 0) {
+    if (kind == 2 && hear[0] < 0 && pipe2(hear, O_CLOEXEC)) return -1;
+    memset(&a, 0, sizeof a);
+    a.sa_handler = kind == 0 ? SIG_DFL : kind == 1 ? SIG_IGN : kind == 2 ? heard : quiet;
+    a.sa_flags = SA_RESTART;
+    sigfillset(&a.sa_mask);
+    if (sigaction(s, &a, 0)) return -1;
+  }
+  return old.sa_handler == SIG_DFL ? 0 : old.sa_handler == SIG_IGN ? 1 : old.sa_handler == heard ? 2 : 3;
+}
+int stla_signal_next(void) {
+  unsigned char b;
+  for (;;) {
+    ssize_t n = read(hear[0], &b, 1);
+    if (n == 1) return b;
+    if (n == 0 || errno != EINTR) return -1;
+  }
 }
 
 /// How many addresses the program may use; 0 if there is no limit.

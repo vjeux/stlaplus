@@ -24,7 +24,9 @@ public final class System {
   @Fx("") public static native int identityHashCode(Object o);
   public static void exit(int code) { Runtime.getRuntime().exit(code); }
   public static void gc() { Runtime.getRuntime().gc(); }
-  public static String lineSeparator() { return "\n"; }
+  private static String separator;
+  /** What the property was at the start. */
+  public static String lineSeparator() { String s = separator; return s != null ? s : (separator = first("line.separator")); }
 
   public static synchronized Properties getProperties() { if (props == null) props = defaults(); return props; }
   private static String dir, temp;

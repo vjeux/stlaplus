@@ -50,23 +50,60 @@ final class Native {
   static void run(String cls, String[] args) throws Throwable {
     Thread t = Thread.currentThread();
     Host.warn();
+    sun.misc.Signal.begin(n -> Runtime.getRuntime().end(128 + n));
     try {
-      Class<?> c;
-      try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls + "\nCaused by: " + e); System.exit(1); return; }
+      String name = (Sys.says('j') ? inJar(cls) : tool(cls)).replace('/', '.');
+      // Without a class path Java looks in the working directory. The tools need none.
+      if (Sys.says('n') && Class.program(name) == null) System.setProperty("java.class.path", ".");
+      Class<?> c = null;
+      try { c = Class.forName(name, false, ClassLoader.getSystemClassLoader()); }
+      catch (NoClassDefFoundError | ClassNotFoundException e) { refuse("Error: Could not find or load main class " + name + "\nCaused by: " + e); }
+      catch (LinkageError e) { refuse("Error: LinkageError occurred while loading main class " + name + "\n\t" + e); }
       main(c, args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();
     System.exit(0);
   }
+  private static void refuse(String s) { System.err.println(s); System.exit(1); }
+  /** The class that the manifest of a jar names. Java's launcher reads the manifest in a way of its own, and then the library reads it again. */
+  private static String inJar(String f) {
+    byte[] b = null;
+    java.util.jar.Attributes a = null;
+    try { b = new java.util.zip.ZipFile(f).manifest(); } catch (java.io.IOException e) { refuse("Error: An unexpected error occurred while trying to open file " + f); }
+    if (b != null && !readable(b)) refuse("Error: Invalid or corrupt jarfile " + f);
+    if (b != null) try { a = new java.util.jar.Manifest(new java.io.ByteArrayInputStream(b)).getMainAttributes(); } catch (java.io.IOException e) { refuse("Error: An unexpected error occurred while trying to open file " + f); }
+    String c = a == null ? null : a.getValue("Main-Class");
+    if (c == null) refuse("no main manifest attribute, in " + f);
+    if (a.getValue("Launcher-Agent-Class") != null) refuse("Error: sTLA+ is no Java virtual machine and does not run the agent that " + f + " names");
+    if (a.getValue("JavaFX-Application-Class") != null) refuse("Error: JavaFX runtime components are missing, and are required to run this application");
+    return c.trim();
+  }
+  /** What the launcher wants of a manifest: each line up to the first empty one has a colon and a blank behind it, and a line that goes on with the one before has an end. */
+  private static boolean readable(byte[] b) {
+    int n = 0, i = 0;
+    while (n < b.length && b[n] != 0) n++;
+    while (i < n && b[i] != '\n' && b[i] != '\r') {
+      int e = end(b, i, n), c = i;
+      while (c < e && b[c] != ':') c++;
+      if (c + 1 >= e || b[c + 1] != ' ') return false;
+      i = next(b, e, n);
+      while (i < n && b[i] == ' ') { e = end(b, i, n); if (e == n) return false; i = next(b, e, n); }
+    }
+    return true;
+  }
+  private static int end(byte[] b, int i, int n) { while (i < n && b[i] != '\n' && b[i] != '\r') i++; return i; }
+  private static int next(byte[] b, int e, int n) { return e + 1 < n && b[e] == '\r' && b[e + 1] == '\n' ? e + 2 : Math.min(e + 1, n); }
 /** Calls the first `main` of a class or of those above it, or says what is wrong with it. */
 private static void main(Class<?> c, String[] args) throws Throwable {
+  boolean dry = Sys.says('d');
   for (Class<?> k = c; k != null; k = k.getSuperclass()) {
-    if (k.user == null) { if (Reflection.main(k.id(), args)) return; continue; }
+    if (k.isArray()) break;
+    if (k.user == null) { if (!Reflection.runs(k.id())) continue; if (!dry) { UserClass.start(c); Reflection.main(k.id(), args); } return; }
     for (UserClass.Meth m : k.user.meths) if (m.name.equals("main") && m.desc.startsWith("([Ljava.lang.String;)") && (m.flags & 1) != 0) {
       String please = "define the main method as:\n   public static void main(String[] args)";
       if (!m.isStatic()) System.err.println("Error: Main method is not static in class " + k.getName() + ", please " + please);
       else if (!m.desc.endsWith(")V")) System.err.println("Error: Main method must return a value of type void in class " + k.getName() + ", please \n" + please);
-      else { Calls.call(m, true, new Object[] {args}); return; }
+      else { if (!dry) { UserClass.start(c); Calls.call(m, true, new Object[] {args}); } return; }
       System.exit(1);
     }
   }

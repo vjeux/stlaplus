@@ -1,0 +1,2 @@
+public class As { static class In { static boolean on() { boolean b = false; assert b = true; return b; } } static boolean on() { boolean b = false; assert b = true; return b; }
+  public static void main(String[] a) { System.out.println("As=" + on() + " As$In=" + In.on() + " pk.P=" + pk.P.on() + " pk.sub.Q=" + pk.sub.Q.on() + " | " + As.class.desiredAssertionStatus() + " " + In.class.desiredAssertionStatus() + " " + pk.P.class.desiredAssertionStatus() + " " + String.class.desiredAssertionStatus()); } }

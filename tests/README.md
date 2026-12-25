@@ -70,6 +70,11 @@ The port of the tools is only right if Java's own rules arrive.
 - `lang/ClassPath.java`: jars that name other jars in their manifests. Its comment says how to run it.
 - `lang/Reset.java`: a connection that the other side breaks off.
 - `memory.c` tests `runtime/native/memory.c`.
+- `lang/options/Lines.java` runs some 1,300 command lines with Java and with the port: options, files with options, variables, class paths, jars that are damaged or have odd manifests, sizes of memory, assertions, classes that cannot be started, and what happens when the memory is full.
+- `lang/Signals.java`: what a signal does, with and without handlers, and what is done at the end of a program that one ends.
+- `repl/Sessions.java` types at the REPL, at a terminal or through a pipe, and compares what it answers and its history file.
+- `lang/Handles.java`: what `invoke` and `invokeExact` of a method handle say to each kind of method.
+- `lang/tables/Options.java` asks Java for all its `-XX:` options, their types, ranges and messages, and writes `resources/tables/options.txt`.
 
 ## Memory
 

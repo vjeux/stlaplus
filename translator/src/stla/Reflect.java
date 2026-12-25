@@ -31,6 +31,9 @@ final class Reflect {
     s.append("\npub fn Reflection.main_(id: i32, args: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {\n    match id.to_u32() {\n");
     for (Cls c : l) { Meth m = c.meths.get("main([Ljava.lang.String;)V"); if (m != null && m.isStatic && m.body != null) s.append("        C_").append(c.name).append(" => { ").append(call(c.name + "." + m.name, "args", m.fx)).append("; true }\n"); }
     s.append("        _ => false,\n    }\n}\n");
+    s.append("\npub fn Reflection.runs(id: i32) -> bool {\n    match id.to_u32() {\n");
+    for (Cls c : l) { Meth m = c.meths.get("main([Ljava.lang.String;)V"); if (m != null && m.isStatic && m.body != null) s.append("        C_").append(c.name).append(" => true,\n"); }
+    s.append("        _ => false,\n    }\n}\n");
     s.append("\npub fn Reflection.enumConstants(id: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {\n    Reflection.start_(id, vm, mut th)?\n    match id.to_u32() {\n");
     for (Cls c : l) { Meth m = c.meths.get("values()[L" + c.flat + ";"); if (c.isEnum && m != null && m.body != null) s.append("        C_").append(c.name).append(" => ").append(call(c.name + "." + m.name, "", m.fx)).append(",\n"); }
     s.append("        _ => Arr.null,\n    }\n}\n");

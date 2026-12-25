@@ -46,6 +46,7 @@ final class Calls {
     Object[] args = boxed(m.types, r, p, m.isStatic() ? base : base + 1);
     Object v;
     if (m.kind == UserClass.COMPILED) v = Reflection.invokeDirect(direct && m.direct >= 0 ? m.direct : m.number, self, args);
+    else if (m.kind == UserClass.HANDLE) try { v = ((java.lang.invoke.MethodHandle) self).call((String) m.site, args); } catch (Throwable t) { throw Reflection.<RuntimeException>sneak(t); }
     else if (m.kind == UserClass.LAMBDA) v = ((Lambda) m.site).call((Object[]) Raw.getObject(self, 1), args);
     else {
       Method k = (Method) m.site;

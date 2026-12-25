@@ -34,7 +34,7 @@ public class PrintWriter extends Writer {
   public void print(char[] v) { write(v); }
   public void print(String v) { write(String.valueOf(v)); }
   public void print(Object v) { write(String.valueOf(v)); }
-  public void println() { synchronized (lock) { write("\n"); if (autoFlush) flush(); } }
+  public void println() { synchronized (lock) { write(System.lineSeparator()); if (autoFlush) flush(); } }
   public void println(boolean v) { synchronized (lock) { print(v); println(); } }
   public void println(char v) { synchronized (lock) { print(v); println(); } }
   public void println(int v) { synchronized (lock) { print(v); println(); } }

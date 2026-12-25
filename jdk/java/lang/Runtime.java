@@ -12,18 +12,8 @@ public class Runtime {
   private boolean down;
 
   public static Runtime getRuntime() { return ONE; }
-  /** As many as the process may use, and not more than its control group gives time for: `cpu.max` has the time in each period. */
-  public int availableProcessors() {
-    int n = Sys.processors();
-    try {
-      for (String l : Files.readAllLines(Path.of("/proc/self/cgroup"))) {
-        if (!l.startsWith("0::")) continue;
-        String[] w = Files.readString(Path.of("/sys/fs/cgroup" + l.substring(3) + "/cpu.max")).trim().split(" ");
-        if (!w[0].equals("max")) { long quota = Long.parseLong(w[0]), period = Long.parseLong(w[1]); if (quota > 0 && period > 0) n = (int) Math.min(n, Math.max(1, (quota + period - 1) / period)); }
-      }
-    } catch (IOException | RuntimeException e) { }
-    return n;
-  }
+  /** As many as the process may use, and not more than its control groups give time for. */
+  public int availableProcessors() { return Sys.processors(); }
   public long maxMemory() { return Sys.memory(0); }
   public long totalMemory() { return Sys.memory(1); }
   public long freeMemory() { return Sys.memory(1) - Sys.memory(2); }
@@ -32,16 +22,15 @@ public class Runtime {
   public void addShutdownHook(Thread t) { synchronized (hooks) { check(); if (hooks.contains(t)) throw new IllegalArgumentException("Hook previously registered"); hooks.add(t); } }
   public boolean removeShutdownHook(Thread t) { synchronized (hooks) { check(); return hooks.remove(t); } }
   private static void allowed(int code) { SecurityManager s = System.getSecurityManager(); if (s != null) s.checkExit(code); }
-  public void exit(int code) {
-    allowed(code);
-    synchronized (hooks) {
-      if (!down) {
-        down = true;
-        for (Thread t : hooks) t.start();
-        for (Thread t : hooks) while (true) try { t.join(); break; } catch (InterruptedException e) { }
-        File.deleteAtExit();
-      }
-    }
+  public void exit(int code) { allowed(code); end(code); }
+  void end(int code) {
+    List<Thread> l = null;
+    synchronized (hooks) { if (!down) { down = true; l = new ArrayList<>(hooks); } }
+    // As in Java, who comes second waits for ever.
+    if (l == null) { Object o = new Object(); synchronized (o) { while (true) try { o.wait(); } catch (InterruptedException e) { } } }
+    for (Thread t : l) t.start();
+    for (Thread t : l) while (true) try { t.join(); break; } catch (InterruptedException e) { }
+    File.deleteAtExit();
     Sys.exit(code);
   }
   public void halt(int code) { allowed(code); Sys.exit(code); }

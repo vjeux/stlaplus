@@ -100,21 +100,31 @@ public final class Class<T> implements java.io.Serializable {
     throw new ClassCastException(toString());
   }
   @SuppressWarnings("unchecked") public T[] getEnumConstants() { return !isEnum() ? null : (T[]) (user != null ? Calls.enumConstants(user) : Reflection.enumConstants(id)); }
-  public boolean desiredAssertionStatus() { return Reflection.assertions(); }
+  public boolean desiredAssertionStatus() { Boolean b = getClassLoader() == null ? null : getClassLoader().switched(getName()); return b != null ? b : Sys.asserted(getName().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
 
   public static Class<?> forName(String name) throws ClassNotFoundException {
     if (name == null) throw new NullPointerException();
     return forName(name, true, ClassLoader.getSystemClassLoader());
   }
-/** The class of an array by its name, such as `[[I` or `[Ljava.lang.String;`. */
-private static Class<?> array(String name) throws ClassNotFoundException {
-  int k = 0, n = name.length();
-  while (k < n && name.charAt(k) == '[') k++;
-  if (k == n || !(k + 1 == n && "IJBCSZDF".indexOf(name.charAt(k)) >= 0 || name.charAt(k) == 'L' && name.charAt(n - 1) == ';' && k + 2 < n && name.indexOf('/') < 0)) throw new ClassNotFoundException(name.replace('/', '.'));
-  try { return Reflection.type(name); } catch (NoClassDefFoundError e) { throw new ClassNotFoundException(name); }
-}
-public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
-    Class<?> c = name.startsWith("[") ? array(name) : (l == null ? ClassLoader.getSystemClassLoader() : l).loadClass(name);
+  /** Whether HotSpot takes this for the name of a class: no part of it is empty, except for the last one, and it has no `;` and no `[`. */
+  private static boolean legal(String s) { return !s.isEmpty() && s.charAt(0) != '.' && s.indexOf("..") < 0 && s.indexOf(';') < 0 && s.indexOf('[') < 0; }
+  public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
+    if (name == null) throw new NullPointerException();
+    if (name.length() > 65535) throw new ClassNotFoundException(("Class name exceeds maximum length of 65535: " + name).substring(0, 1023));
+    if (name.indexOf('/') >= 0) throw new ClassNotFoundException(name);
+    if (l == null) l = ClassLoader.getSystemClassLoader();
+    int k = 0, n = name.length();
+    while (k < n && name.charAt(k) == '[') k++;
+    Class<?> c;
+    if (k == 0) {
+      if (!legal(name)) throw new ClassNotFoundException(name.replace('.', '/'));
+      c = l.loadClass(name);
+    } else {
+      boolean one = k + 1 == n && "IJBCSZDF".indexOf(name.charAt(k)) >= 0;
+      if (!one && !(k + 2 < n && name.charAt(k) == 'L' && name.charAt(n - 1) == ';' && legal(name.substring(k + 1, n - 1)))) throw new ClassNotFoundException(name.replace('.', '/'));
+      c = one ? primitive("IJBCSZDF".indexOf(name.charAt(k))) : l.loadClass(name.substring(k + 1, n - 1));
+      while (k-- > 0) c = java.lang.reflect.Array.newInstance(c, 0).getClass();
+    }
     if (start) UserClass.start(c);
     return c;
   }

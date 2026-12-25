@@ -29,8 +29,8 @@ final class ClassReader {
   private ClassReader(ClassLoader loader, String expected, byte[] b) {
     file = b;
     String shown = expected == null ? "Unknown" : expected;
+    if (b.length >= 4 && i4(0) != 0xcafebabe) throw new ClassFormatError("Incompatible magic value " + Integer.toUnsignedString(i4(0)) + " in class file " + shown);
     if (b.length < 10) throw new ClassFormatError("Truncated class file");
-    if (i4(0) != 0xcafebabe) throw new ClassFormatError("Incompatible magic value " + Integer.toUnsignedString(i4(0)) + " in class file " + shown);
     int minor = u2(4), major = u2(6), n = u2(8);
     if (major > 65) throw new UnsupportedClassVersionError(shown + " has been compiled by a more recent version of the Java Runtime (class file version " + major + "." + minor + "), this version of the Java Runtime only recognizes class file versions up to 65.0");
     at = new int[n];

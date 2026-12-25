@@ -15,6 +15,9 @@ public final class ByteBuffer extends Buffer {
   public ByteBuffer get(byte[] to, int off, int n) { if (n > remaining()) throw new BufferUnderflowException(); System.arraycopy(b, pos, to, off, n); pos += n; return this; }
   public ByteBuffer put(byte v) { if (pos >= limit) throw new BufferOverflowException(); b[pos++] = v; return this; }
   public ByteBuffer put(byte[] v) { if (v.length > remaining()) throw new BufferOverflowException(); System.arraycopy(v, 0, b, pos, v.length); pos += v.length; return this; }
+  public ByteBuffer put(byte[] v, int off, int n) { if (n > remaining()) throw new BufferOverflowException(); System.arraycopy(v, off, b, pos, n); pos += n; return this; }
+  public ByteBuffer compact() { int n = remaining(); System.arraycopy(b, pos, b, 0, n); pos = n; limit = b.length; return this; }
+  @Override public ByteBuffer limit(int n) { super.limit(n); return this; }
   public int getInt() { return (get() & 255) << 24 | (get() & 255) << 16 | (get() & 255) << 8 | get() & 255; }
   public long getLong() { return (long) getInt() << 32 | getInt() & 0xffffffffL; }
   public ByteBuffer putInt(int v) { if (remaining() < 4) throw new BufferOverflowException(); return put((byte) (v >> 24)).put((byte) (v >> 16)).put((byte) (v >> 8)).put((byte) v); }

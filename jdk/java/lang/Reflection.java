@@ -12,6 +12,8 @@ public final class Reflection {
   @Fx("gc io") static native void start(int id);
   /** Calls the class's `main`. False if it has none. */
   @Fx("gc io") static native boolean main(int id, String[] args);
+  /** Whether it has one. */
+  @Fx("") static native boolean runs(int id);
   @Fx("gc io") static native Object[] enumConstants(int id);
   @Fx("gc") private static native String describe(int id);
   @Fx("gc io") private static native Object call(int member, Object self, Object[] args);
@@ -30,7 +32,6 @@ public final class Reflection {
   }
   /** Switches the assertions of one class off or on. */
   @Fx("vm") static native void quiet(int id, boolean off);
-  static boolean assertions() { return Sys.assertions(); }
 
   @SuppressWarnings("unchecked") public static <E extends Throwable> RuntimeException sneak(Throwable t) throws E { throw (E) t; }
 

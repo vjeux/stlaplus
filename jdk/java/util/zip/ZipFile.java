@@ -8,6 +8,7 @@ import java.util.*;
 public class ZipFile implements Closeable {
   private final String name;
   private final byte[] b;
+  private long front;
   private final Map<String, ZipEntry> entries = new LinkedHashMap<>();
   public ZipFile(String name) throws IOException { this(new File(name)); }
   public ZipFile(File f) throws IOException {
@@ -16,7 +17,10 @@ public class ZipFile implements Closeable {
     int end = b.length - 22;
     while (end >= 0 && number(end, 4) != 0x06054b50) end--;
     if (end < 0) throw new ZipException("zip END header not found");
-    long at = number(end + 16, 4);
+    // Something may stand in front of the file: all places count from where it begins.
+    long at = end - number(end + 12, 4);
+    front = at - number(end + 16, 4);
+    if (at < 0 || front < 0) throw new ZipException("invalid END header (bad central directory " + (at < 0 ? "size)" : "offset)"));
     for (long n = number(end + 10, 2); n > 0; n--) {
       int p = (int) at, l = (int) number(p + 28, 2);
       if (number(p, 4) != 0x02014b50) throw new ZipException("invalid CEN header (bad signature)");
@@ -34,8 +38,14 @@ public class ZipFile implements Closeable {
   public int size() { return entries.size(); }
   public Enumeration<? extends ZipEntry> entries() { return Collections.enumeration(entries.values()); }
   public ZipEntry getEntry(String n) { return entries.get(n); }
+  /** META-INF/MANIFEST.MF, or null. Upper and lower case do not matter. */
+  public byte[] manifest() throws IOException {
+    ZipEntry e = getEntry("META-INF/MANIFEST.MF");
+    if (e == null) for (String s : entries.keySet()) if (s.equalsIgnoreCase("META-INF/MANIFEST.MF")) e = getEntry(s);
+    return e == null ? null : getInputStream(e).readAllBytes();
+  }
   public InputStream getInputStream(ZipEntry e) throws IOException {
-    int p = (int) e.at;
+    int p = (int) (front + e.at);
     ByteArrayInputStream in = new ByteArrayInputStream(b, p + 30 + (int) number(p + 26, 2) + (int) number(p + 28, 2), (int) e.packed);
     return e.method == ZipEntry.STORED ? in : new GZIPInputStream(in, true);
   }
