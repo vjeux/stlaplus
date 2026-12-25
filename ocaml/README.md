@@ -69,7 +69,11 @@ Two more sets of options depend on time, and there the two programs do not alway
 
 - With 8 provers at once (`--threads 8`) the order of the messages depends on which one ends first. When the original is compared with
   itself, 1 to 3 of the 97 modules differ, and with the port 4 or 5.
-@STRETCH@
+- With `--stretch 0.01` tlapm gives itself 0.05 seconds to prepare an obligation, so the result can depend on how busy the machine is.
+  With the collector that marks in steps the 97 modules were the same in three runs, one after the other. Before the last correction of
+  this collector there were three more, and in one of them `PConProof` and `WellFoundedInduction_proofs` differed. These two were then
+  run 8 more times on a busy machine: compared with the port 1 of the 16 results differed, and 2 of 16 when the original was compared
+  with itself. With the collector before, both differed every time.
 
 **With which version.** On 25 December 2026 the translator got recursive values and the names of functions right, see the end of
 the next part. These comparisons were made again with the port as it is now, and all are the same, except where the table or
@@ -330,12 +334,18 @@ more or less says nothing:
 
 How long the program stands still for its collector, at the longest, in one run each:
 
-| | Original | Port | Port before 25 December 2026 |
+| | Original | Port | Port with the collector before |
 |---|---|---|---|
-@PAUSES@
+| `PConProof` | 1.4 ms | 1.1 ms | 28 ms |
+| `WellFoundedInduction_proofs` | 2.9 ms | 1.7 ms | 101 ms |
+| `VoteProof` | 8.3 ms | 2.1 ms | 658 ms |
+| `BPConProof`, the largest module | 40.5 ms | 2.8 ms | 2,776 ms |
 
-The last line is the start of the program, which takes about 2 milliseconds longer. For `VoteProof` the original needs 0.93 GB of memory
-and the port 1.09 GB. The four programs are one file of 11.3 MB; the original ones have 15.7 MB for `tlapm` alone.
+The time for a whole module did not change: `VoteProof` took 32.9, 31.8 and 32.3 seconds of processor time with this collector and 33.4,
+33.2 and 32.7 with the one before. But it needs more memory: 1.27 GB for `VoteProof` where it was 1.08 before, and the original has
+0.93, and 5.8 GB for `BPConProof`.
+
+The last line is the start of the program, which takes about 2 milliseconds longer. The four programs are one file of 11.3 MB; the original ones have 15.7 MB for `tlapm` alone.
 
 ## Reading the translation
 
