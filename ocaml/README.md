@@ -25,10 +25,9 @@ channels, structured output, signals, effects, the automata for ocamllex and oca
 OCaml's, it copies what survives next to each other, except what local variables refer to, since it cannot change those. The
 heap can take half of the memory, or half of what `ulimit -v` allows. The stack can take a quarter of it, between 1 and 4 GB; when
 it is full, `Stack_overflow` is raised, as in OCaml.
-When the collector goes through everything, the program stands still, where OCaml does this in small steps. For `VoteProof` this
-happens 30 times and takes up to 0.7 seconds, for `BPConProof`, the largest module, 73 times and up to 2.7 seconds. One can notice
-it: tlapm gives itself 5 seconds to prepare an obligation for a prover. One obligation of `BPConProof` took 2.3 seconds with the
-original and 3.9 with the port, and on a busy machine the port once needed more than 5 and went on to the next prover.
+When the collector goes through everything, it marks what is alive in small steps, each after a collection of what is new, as OCaml
+does it. So the program never stands still for long, see below under Speed. Until all is marked, no memory is given back, so the
+port needs more of it than before.
 Functions in C that none of the programs needs are not there, BLAKE2 for example, or threads on several processors: a call of
 one of them stops the program and says which one it was.
 
@@ -70,10 +69,7 @@ Two more sets of options depend on time, and there the two programs do not alway
 
 - With 8 provers at once (`--threads 8`) the order of the messages depends on which one ends first. When the original is compared with
   itself, 1 to 3 of the 97 modules differ, and with the port 4 or 5.
-- With `--stretch 0.01` tlapm gives itself 0.05 seconds to prepare an obligation. The original with itself always gave the same, but with
-  the port 2 modules differed each time, `PConProof` and `WellFoundedInduction_proofs`. The reason is the port's collector: it stops the
-  program for longer than the original's. In the second module the original needs up to 0.034 seconds for an obligation and the port
-  up to 0.124, and without its collector 0.026. With the usual limit of 5 seconds both modules are the same.
+@STRETCH@
 
 **With which version.** On 25 December 2026 the translator got recursive values and the names of functions right, see the end of
 the next part. These comparisons were made again with the port as it is now, and all are the same, except where the table or
@@ -149,8 +145,8 @@ recorded ones, with both programs. The other 252 are not, with both programs in 
 `tlapm` and another version of Z3.
 
 **One damaged answer of SANY** is not the same. In it a module refers to itself, so reading it does not end. The port gives up after
-50 seconds with "Stack overflow". The original was still running after 27 minutes, with 20 GB of memory; this run goes on. Neither
-of them had printed anything until then.
+50 seconds with "Stack overflow". The original was still running after 49 minutes, when it was stopped; after 42 minutes it had 25 GB of
+memory. Neither of them had printed anything until then.
 
 ## Whether anything was lost
 
@@ -332,6 +328,12 @@ more or less says nothing:
 | `zenon`: 29 obligations that take it 0.4 seconds or more and end before its memory limit, processor time | 58.4, 53.3, 52.5 s | 57.8, 52.8, 51.8 s |
 | `ptl_to_trp`: 231 formulas, processor time | 0.1 s | 0.5 s |
 
+How long the program stands still for its collector, at the longest, in one run each:
+
+| | Original | Port | Port before 25 December 2026 |
+|---|---|---|---|
+@PAUSES@
+
 The last line is the start of the program, which takes about 2 milliseconds longer. For `VoteProof` the original needs 0.93 GB of memory
 and the port 1.09 GB. The four programs are one file of 11.3 MB; the original ones have 15.7 MB for `tlapm` alone.
 
@@ -418,4 +420,11 @@ directories it wants.
   none in 23,557 functions. To see whether it works, each of the 36,611 places that put a value on the stack of roots was left
   out in turn: it noticed 35,417 of them. Ten of the others were looked at, and those values do not need to be there.
 - With `STLA_OCAML=stress=1` in the environment the collector runs at every allocation and overwrites what is free, which
-  finds references that it does not know.
+  finds references that it does not know. With `STLA_OCAML=always=1,check=1` it marks all the time, and before it gives memory back it
+  searches everything again that the program can get at, with a table of its own, and stops the program if an object is not marked.
+  `slice=N` makes the steps smaller, `log=N` and `list=N` its lists, so that they are full. `stats=2` says how long the program stood still.
+- `tests/programs/marking.ml` moves references around while the collector marks, in every way in which a program can write or read
+  one, and looks whether each object is still what it was.
+- `tests/model` has the rules of marking in steps as a model for Blood's model checker: a program with 3 objects and a weak pointer that
+  changes them in every possible way, with a step of the collector between any two of its own. `blood test --release` in that directory
+  runs it, and it also puts 15 mistakes in, all of which have to be found.
