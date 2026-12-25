@@ -9,7 +9,7 @@ import util.UniqueString;
 
 /** For now the check of the compiler: runs the code of each action for each state, and compares the next states with TLC's own, in order. */
 public final class Engine {
-  boolean constrained, implies; final Kept kept = new Kept(); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
+  boolean constrained, implies; final Kept kept = new Kept(); final Pool pool = new Pool(heap() / 32); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
   public long states, same, asked, other, late; public final Map<String, Integer> why = new TreeMap<>(); public final Map<String, Long> hit = new TreeMap<>(); public String first;
   public Engine(Tool tool) { this.tool = tool; comp = new Compiler(tool, kept); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; }
   /** The fingerprint, or what TLC says when there is none. */
@@ -40,6 +40,15 @@ public final class Engine {
   static final long LEAST = 10L << 20;
   /** While code is made, it needs much more memory than afterwards. So only one worker at a time makes any. */
   private static final Object MAKING = new Object();
+  /** Instructions that were written for the code as it is now, also those that were dropped again. */
+  long wrote() { return 4 * ROOM - tries; }
+  /** About how many parts the values of a state have: the words, and the members of what is kept as it is. */
+  int parts(TLCState s) {
+    if (shapes == null) return 1;
+    int n = 0; UniqueString[] x = names(s);
+    for (int i = 0; i < shapes.length; i++) { n += shapes[i].words(); if (shapes[i].kind == Shape.HELD) { Value v = (Value) s.lookup(x[i]); n += v instanceof SetEnumValue ? ((SetEnumValue) v).elems.size() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values.length : v instanceof TupleValue ? ((TupleValue) v).elems.length : 1; } }
+    return n;
+  }
   /** Drops all code. */
   void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
   /** Whether at least one action can do something. */
@@ -73,13 +82,13 @@ public final class Engine {
   TLCState state(int action, TLCState s, int p) {
     V[] v = machs[action].shown.get((int) out[p]); int[] q = {p + 1}; UniqueString[] n = names(s);
     TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]);
-    for (int j = 0; j < v.length; j++) if (v[j] == old[j]) { t.bind(n[j], s.lookup(n[j])); q[0] += wide[j]; } else t.bind(n[j], V2.read(v[j], out, q, kept));
+    for (int j = 0; j < v.length; j++) if (v[j] == old[j]) { t.bind(n[j], s.lookup(n[j])); q[0] += wide[j]; } else t.bind(n[j], pool.read(v[j], out, q, kept));
     return t;
   }
   /** The state in a row: its level, and behind that its words. */
   TLCState state(long[] row, int at) {
     TLCState t = TLCState.Empty.createEmpty(); UniqueString[] n = names(t); int[] q = {at + 1};
-    for (int j = 0; j < old.length; j++) t.bind(n[j], V2.read(old[j], row, q, kept));
+    for (int j = 0; j < old.length; j++) t.bind(n[j], pool.read(old[j], row, q, kept));
     return level(t, (int) row[at]);
   }
   // TLC only lets a state follow another one, so one that is a level higher has to stand in front of it.
@@ -105,7 +114,7 @@ public final class Engine {
     List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>();
     if (!Code.run(codes[action].all, Arrays.copyOf(in, codes[action].regs), out, regs)) return null;
     List<TLCState> l = new ArrayList<>(out.size());
-    for (int k = 0; k < out.size(); k++) { TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]); for (int j = 0; j < shapes.length; j++) t.bind(s.getVars()[j].getName(), V2.build(out.get(k)[j], regs.get(k), kept)); l.add(t); }
+    for (int k = 0; k < out.size(); k++) { TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]); for (int j = 0; j < shapes.length; j++) { UniqueString x = s.getVars()[j].getName(); V v = out.get(k)[j]; t.bind(x, v == old[j] ? s.lookup(x) : V2.build(v, regs.get(k), kept)); } l.add(t); }
     return l;
   }
 
@@ -191,7 +200,7 @@ public final class Engine {
   /** The next state of `s` that has these words, from 1 on. */
   TLCState next(TLCState s, Action a, long[] w) {
     TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(a); UniqueString[] n = names(s); int[] q = {1};
-    for (int j = 0; j < old.length; j++) t.bind(n[j], V2.read(old[j], w, q, kept));
+    for (int j = 0; j < old.length; j++) t.bind(n[j], pool.read(old[j], w, q, kept));
     return t;
   }
   private Test test(int inputs, Part p) { Code c = code(old, inputs, p); Mach m = new Mach(c); long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }

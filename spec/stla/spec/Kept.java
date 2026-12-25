@@ -1,6 +1,7 @@
 package stla.spec;
 
 import java.util.Arrays;
+import tlc2.value.impl.StringValue;
 import tlc2.value.impl.Value;
 import util.UniqueString;
 
@@ -17,4 +18,7 @@ final class Kept {
   Value value(long k) { return values[(int) k]; }
   int add(UniqueString s) { int k = s.getTok(); if (k >= names.length) names = Arrays.copyOf(names, Math.max(k + 1, names.length * 2)); names[k] = s; return k; }
   UniqueString name(long k) { return names[(int) k]; }
+  /** Its value: one for all states, like the text of a specification. */
+  private StringValue[] texts = new StringValue[0];
+  StringValue text(long k) { if (texts.length < names.length) texts = Arrays.copyOf(texts, names.length); StringValue v = texts[(int) k]; return v != null ? v : (texts[(int) k] = new StringValue(names[(int) k])); }
 }

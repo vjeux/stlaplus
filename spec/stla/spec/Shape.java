@@ -45,6 +45,7 @@ public final class Shape {
 
   /** The list of both, in TLC's order; null if it can't be put in order or is too long. */
   static Value[] join(Value[] a, Value[] b) {
+    if (Math.max(a.length, b.length) > 63) return null;
     List<Value> l = new ArrayList<>(Arrays.asList(a));
     for (Value v : b) { int i = 0, c = 1; for (Value x : l) if (!fits(x, v)) return null; if (!fits(v, v)) return null; while (i < l.size() && (c = l.get(i).compareTo(v)) < 0) i++; if (i == l.size() || c != 0) l.add(i, v); }
     Value[] r = l.toArray(new Value[0]);

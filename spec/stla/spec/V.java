@@ -17,12 +17,12 @@ abstract class V {
   /** An untyped model value: its index. */
   static final class Mod extends V { final int r; Mod(int r) { this.r = r; } }
   /** Tuple, record or function with a domain that is known, in TLC's order. */
-  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
+  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; int words = -1, held; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;
   /** An enumerated set: one bit for each value of a list that is in TLC's order. */
   static final class Set extends V { final Value[] list; final int r; Set(Value[] list, int r) { this.list = list; this.r = r; } }
   /** A sequence whose length changes: the length, and as many elements as it can have. Those behind its end are all zeros. */
-  static final class Seq extends V { final int len; final V[] vals; Seq(int len, V[] vals) { this.len = len; this.vals = vals; } }
+  static final class Seq extends V { final int len; final V[] vals; int words = -1, held; Seq(int len, V[] vals) { this.len = len; this.vals = vals; } }
   /** The numbers from one to another, in TLC an interval. */
   static final class Range extends V { final int lo, hi; Range(int lo, int hi) { this.lo = lo; this.hi = hi; } }
   /** A set that is never listed, only asked for members: what it is, and its parts. */

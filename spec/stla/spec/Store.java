@@ -318,6 +318,7 @@ final class Store {
 
   /** Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is. */
   private boolean widen(long[] w) {
+    if (dear()) return false;
     Pack p = pack.with(w, 1), q = pack; long need = (long) parts * PART * (p.width - q.width) + table.length; if (left < need) { full = true; return false; }
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.width];
@@ -327,13 +328,15 @@ final class Store {
     } catch (OutOfMemoryError e) { full = true; return false; }
   }
 
-  /** How many rows were written again for new forms. */
+  /** How many words of rows were written again, for wider layouts and for new forms. */
   private long moved;
+  /** Whether writing them all once more would take most of the time. Then the states go back to TLC. */
+  private boolean dear() { long n = (long) size * engine.words; return (moved += n) > 4 * (n + 5000000); }
   /** Gives all rows forms that have room for `s`, too. False if that is not possible; then nothing has changed. */
   private boolean reform(TLCState s) {
     Shape[] to = engine.wider(s); if (to == null) return false;
     Fit f = Fit.of(engine.old, to, engine.kept); if (f == null) return false;
-    if ((moved += size) > 100L * (size + 100000)) return false; // that would take most of the time
+    if (dear()) return false;
     long[] u = new long[engine.words + 1], w = new long[f.words + 1]; int[] at = {1}; Pack.Seen seen = new Pack.Seen(f.words); Pack q = pack;
     for (int i = 0; i < to.length; i++) if (!to[i].write(Engine.value(s, i), w, at, engine.kept)) return false;
     seen.add(w, 1);

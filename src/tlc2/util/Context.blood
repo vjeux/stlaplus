@@ -35,6 +35,8 @@ pub const Context_util.null: Context_util = Context_util { r: 0 }
 @inline(always) pub fn Context_util.value_set(this: Context_util, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Context_util.next__(this: Context_util, vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Context_util.next__set(this: Context_util, v: Context_util, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Context_util.names_(this: Context_util, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Context_util.names_set(this: Context_util, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 4].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 5].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Context_util.Empty_(vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[2094].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Context_util.Empty_set(v: Context_util, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2094].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Context_util.BaseBranch_(vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[2095].load(std.sync.Ordering.Relaxed) } }
@@ -42,15 +44,23 @@ pub const Context_util.null: Context_util = Context_util { r: 0 }
 
 // A link list of name and value pairs. When adding <name, value> to the
 // context, we assume that name != null.
-@inline(always) pub fn Context_util.init(this: Context_util, name: SymbolNode, value: Object, next: Context_util, vm: VM) {
+// sTLA+: one bit for the name of this context and of all behind it. If the bit of a name is not set, it is in none of them, and nobody has to walk through the
+// chain. TLC does that for each use of an operator, and in a deep recursion the chain is long.
+@inline(always) @overflow(wrap) pub fn Context_util.bit(name: SymbolNode, vm: VM) -> i64 fails { Ex } {
+    return if name.r == 0 { 0i64 } else { 1i64 << SemanticNode.getUid(SemanticNode { r: name.r }.nn(0x8de33d6)?, vm).to_i64() }
+}
+
+@overflow(wrap)
+pub fn Context_util.init(this: Context_util, name: SymbolNode, value: Object, next: Context_util, vm: VM) fails { Ex } {
     this.name_set(name, vm)
     this.value_set(value, vm)
     this.next__set(next, vm)
+    this.names_set((if next.r == 0 { 0i64 } else { next.nn(0xdfd664c)?.names_(vm) }) | Context_util.bit(name, vm)?, vm)
     return ()
 }
 pub fn Context_util.new(a0: SymbolNode, a1: Object, a2: Context_util, vm: VM, mut th: Th) -> Context_util needs { Os } fails { Ex } {
-    let this = Context_util { r: alloc(C_Context_util, 4, vm, mut th)? }
-    this.init(a0, a1, a2, vm)
+    let this = Context_util { r: alloc(C_Context_util, 6, vm, mut th)? }
+    this.init(a0, a1, a2, vm)?
     published()
     return this
 }
@@ -73,7 +83,12 @@ pub fn Context_util.new(a0: SymbolNode, a1: Object, a2: Context_util, vm: VM, mu
 
 /// This method returns the value for the name var. It returns null if this
 /// context does not contain var.
+@overflow(wrap)
 pub fn Context_util.lookup_SymbolNode(this: Context_util, var: SymbolNode, vm: VM) -> Object fails { Ex } {
+    if (this.names_(vm) & Context_util.bit(var, vm)?) == 0i64 {
+        return Object.null
+    }
+    // sTLA+: a branch has no name and no value
     let cur: Context_util = this
     // Follow the linked list of Contexts (chain) starting at this context
     // until a Context has been reached whose name (SymbolNode) is identical
@@ -123,8 +138,13 @@ pub fn Context_util.lookupName(this: Context_util, f: Function, vm: VM, mut th: 
 ///            complete chain if false.
 /// @return value associated with the {@link SymbolNode} var or null if var
 ///         could not be found in the search along the Context "chain"
+@overflow(wrap)
 pub fn Context_util.lookup_SymbolNode_boolean(this: Context_util, var: SymbolNode, cutoff: bool, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
+    if (this.names_(vm) & Context_util.bit(var, vm)?) == 0i64 {
+        return leave(Object.null, sf, mut th)
+    }
+    // sTLA+: the same
     let cur: Context_util = this.keep(sf, vm)
     // Follow the linked list of Contexts (chain) starting at this context until a Context has been
     // reached whose name (SymbolNode) is identical to the searched for var. Stop if the Context's

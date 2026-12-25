@@ -89,6 +89,7 @@ public final class Main {
     for (String e : w.unreachable) System.err.println("UNREACHABLE " + e);
     for (Map.Entry<String, String> e : w.lost.entrySet()) System.err.println("LOST " + e.getValue() + "\t" + e.getKey());
     if (!bugs.isEmpty()) System.err.println(bugs.size() + " methods failed");
+    Files.deleteIfExists(out.resolve("missing.txt")); // of an earlier run
     if (!w.missing.isEmpty()) {
       StringBuilder s = new StringBuilder();
       for (Map.Entry<String, Integer> e : w.missing.entrySet()) s.append(e.getValue()).append('\t').append(e.getKey()).append('\t').append(w.missingAt.get(e.getKey())).append('\n');

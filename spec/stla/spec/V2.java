@@ -30,9 +30,15 @@ final class V2 {
   static int words(V v) {
     if (v instanceof V.Known) return 0;
     if (v instanceof V.Range) return 2;
-    if (v instanceof V.Fcn) { int n = 0; for (V x : ((V.Fcn) v).vals) n += words(x); return n; }
-    if (v instanceof V.Seq) { int n = 1; for (V x : ((V.Seq) v).vals) n += words(x); return n; }
+    if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; if (f.words < 0) { int n = 0; for (V x : f.vals) n += words(x); f.words = n; } return f.words; }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; if (s.words < 0) { int n = 1; for (V x : s.vals) n += words(x); s.words = n; } return s.words; }
     return 1;
+  }
+  /** Whether a part of it is TLC's value itself, and the word only its number in {@link Kept}. */
+  static boolean held(V v) {
+    if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; if (f.held == 0) { f.held = 1; for (V x : f.vals) if (held(x)) { f.held = 2; break; } } return f.held == 2; }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; if (s.held == 0) { s.held = 1; for (V x : s.vals) if (held(x)) { s.held = 2; break; } } return s.held == 2; }
+    return v instanceof V.Held;
   }
   static List<Integer> registers(V v, List<Integer> l) {
     if (v instanceof V.Int) l.add(((V.Int) v).r); else if (v instanceof V.Bool) l.add(((V.Bool) v).r); else if (v instanceof V.Str) l.add(((V.Str) v).r); else if (v instanceof V.Mod) l.add(((V.Mod) v).r);
@@ -57,22 +63,7 @@ final class V2 {
   }
   static V[] renumber(V[] l, int[] next) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = renumber(l[i], next); return r; }
   static V[] known(Value[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = new V.Known(l[i]); return r; }
-  /** Like {@link #build}, from words that stand one after the other, in the order of {@link #registers}. */
-  static Value read(V v, long[] w, int[] at, Kept kept) {
-    if (v instanceof V.Known) return ((V.Known) v).v;
-    if (v instanceof V.Int) return IntValue.gen((int) w[at[0]++]);
-    if (v instanceof V.Bool) return w[at[0]++] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
-    if (v instanceof V.Str) return new StringValue(kept.name(w[at[0]++]));
-    if (v instanceof V.Mod) return ModelValue.mvs[(int) w[at[0]++]];
-    if (v instanceof V.Held) return kept.value(w[at[0]++]);
-    if (v instanceof V.Set) return members((V.Set) v, w[at[0]++]);
-    if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
-    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, kept); else at[0] += words(s.vals[i]); return new TupleValue(e); }
-    V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
-    for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, kept);
-    return whole(f, e);
-  }
-  private static Value members(V.Set s, long bits) { ValueVec l = new ValueVec(Long.bitCount(bits)); for (int i = 0; i < s.list.length; i++) if ((bits >>> i & 1) != 0) l.addElement(s.list[i]); return new SetEnumValue(l, true); }
+  static Value members(V.Set s, long bits) { ValueVec l = new ValueVec(Long.bitCount(bits)); for (int i = 0; i < s.list.length; i++) if ((bits >>> i & 1) != 0) l.addElement(s.list[i]); return new SetEnumValue(l, true); }
   static Value build(V v, long[] r, Kept kept) {
     if (v instanceof V.Known) return ((V.Known) v).v;
     if (v instanceof V.Int) return IntValue.gen((int) r[((V.Int) v).r]);
@@ -87,7 +78,7 @@ final class V2 {
     for (int i = 0; i < e.length; i++) e[i] = build(f.vals[i], r, kept);
     return whole(f, e);
   }
-  private static Value whole(V.Fcn f, Value[] e) {
+  static Value whole(V.Fcn f, Value[] e) {
     if (f.kind == V.TUPLE) return new TupleValue(e);
     if (f.kind == V.INTERVAL) { if (f.interval == null) { int low = ((IntValue) f.dom[0]).val; f.interval = new IntervalValue(low, low + e.length - 1); } return new FcnRcdValue(f.interval, e); }
     if (f.kind == V.FUNCTION) return new FcnRcdValue(f.dom, e, true);

@@ -21,6 +21,9 @@ public final class Run {
   private long seen, next = FIRST;
   /** If the code would only ask, TLC does so many states before the next try with more forms. There are three tries. */
   private long idle; private int useless;
+  /** Parts of all states that came here, and those that were learnt from, together with the instructions made: learning takes many times as long for each as TLC's own work. So when it has
+   *  taken more than its share, TLC goes on alone until it has not. Else a value that has another form in each state would cost more than everything else. */
+  private long met, taught; private static final long SHARE = 50, ENOUGH = 200000;
   public long compiled, evaluated;
   private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); if (!STORE || TLCGlobals.getNumWorkers() != 1) done = null; }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
@@ -163,19 +166,21 @@ public final class Run {
     if (stored()) throw new IllegalStateException("a state that is not from the store");
     if (done != null) if (plain == null) done = null; else keep(s);
     if (off) { tool.getNextStates(to, s); return; }
+    int parts = engine.parts(s); met += parts;
     if (++seen <= next) {
       if (idle > 0) { idle--; tool.getNextStates(to, s); return; }
-      engine.learn(s);
+      if (taught > ENOUGH + met / SHARE) { next++; tool.getNextStates(to, s); return; }
+      engine.learn(s); taught += parts;
       tool.getNextStates(to, s); evaluated += actions.length;
       // Only after the next states are in the queue. While a worker holds a state, the others go on and may reach what lies behind it on
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
-      if (seen == next) try { engine.compile(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError e) { stop(); }
+      if (seen == next) try { engine.compile(); taught += engine.wrote(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError e) { stop(); }
       return;
     }
     if (machine && !engine.ready()) try { engine.compile(); machine = engine.machine(); } catch (OutOfMemoryError e) { stop(); tool.getNextStates(to, s); return; } // the store has taken other forms
     long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
     if (in == null) { // a value of another form: learn from some more states, then compile again
-      engine.learn(s); next = seen + Math.min(seen, 100000);
+      engine.learn(s); taught += parts; next = seen + Math.min(seen, 1000);
       tool.getNextStates(to, s); evaluated += actions.length;
       return;
     }

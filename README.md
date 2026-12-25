@@ -82,7 +82,7 @@ They have been compared with the originals one by one, and all together: with on
 
 - HTTPS, line editing in the REPL, and stack traces.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
-- An endless recursion in a temporal property, such as `op(n) == IF n = 0 THEN <>P ELSE op(n - 1)` that starts below 0: Java reports it in less than a second, the port after about 70 seconds. It goes seven times deeper than Java by default, and TLC's work for each level grows with the depth.
+- Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
 - Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 21 MB it is less, down to 12 GiB from 86 MB on.
 - Options of `java`: `-Xmx`, `-Xss`, `-cp`, `-D` and `-ea` work. Others that begin with `-X` are accepted without effect, also wrong ones, and options like `-server`, `-jar` or `@file` are taken for the name of the class.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.

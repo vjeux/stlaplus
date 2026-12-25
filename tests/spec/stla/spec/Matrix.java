@@ -63,7 +63,7 @@ public final class Matrix {
             try { Shape[] sh = new Shape[old.length]; boolean held = false; int words = 0; for (int y = 0; y < sh.length; y++) { sh[y] = Shape.of(Engine.value(z, y)); held |= sh[y].holds(); words += sh[y].words(); } if (held) { noRow++; continue; }
               Fit f = Fit.of(d, sh, n.kept); if (f == null) { noRow++; continue; } long[] r = new long[words + 1], t2 = new long[words + 1]; int[] at = {1}; boolean ok1 = true; for (int y = 0; y < sh.length && ok1; y++) ok1 = sh[y].write(Engine.value(z, y), r, at, n.kept); boolean ok2 = f.of(u, 1, t2, 1); rows++;
               if (f.words != words) { kind = "ROW LENGTH"; bad = f.words + " and " + words; } else if (ok1 != ok2 || ok1 && !Arrays.equals(r, t2)) { kind = "ROW"; bad = (ok1 ? Arrays.toString(r) : "none") + " by TLC's value " + Engine.value(z, 1) + ", " + (ok2 ? Arrays.toString(t2) : "none") + " by the words"; }
-              else if (ok1) { StringBuilder back = new StringBuilder(), as = new StringBuilder(); int[] b = {1}, nx = {1}; for (int y = 0; y < sh.length; y++) { back.append(V2.read(sh[y].value(nx), r, b, n.kept)).append('|'); as.append(Engine.value(z, y)).append('|'); } if (!back.toString().equals(as.toString())) { kind = "BACK"; bad = as + " became " + back; } }
+              else if (ok1) { StringBuilder back = new StringBuilder(), as = new StringBuilder(); int[] b = {1}, nx = {1}; for (int y = 0; y < sh.length; y++) { back.append(n.pool.read(sh[y].value(nx), r, b, n.kept)).append('|'); as.append(Engine.value(z, y)).append('|'); } if (!back.toString().equals(as.toString())) { kind = "BACK"; bad = as + " became " + back; } }
             } catch (Code.Ask e) { noRow++; }
           }
           if (kind == null) { same++; continue; }

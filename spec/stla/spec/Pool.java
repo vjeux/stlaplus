@@ -1,0 +1,54 @@
+package stla.spec;
+
+import java.util.Arrays;
+import tlc2.value.impl.*;
+
+/**
+ * Makes the values of a state from its words. A step of TLC makes only what it changes, so its states share all the rest, and a queue of large states needs little memory. States that
+ * are made from words have to share, too: what was made lately from the same words is taken again. All of it is sorted, so nobody changes it later.
+ */
+final class Pool {
+  private final IntValue[] numbers;
+  private final V[] of; private final long[][] words; private final Value[] made; private final int shift;
+  /** Words that all of these may have together, and those that they have. */
+  private final long most; private long used;
+  private static final int EACH = 8;
+  /** `bytes` is about what it may take: some 64 for each word. */
+  Pool(long bytes) {
+    most = Math.max(1024, bytes / 64); int k = 64 - Long.numberOfLeadingZeros(Math.min(most / EACH, 1 << 16) - 1), n = 1 << k; shift = 64 - k;
+    of = new V[n]; words = new long[n][]; made = new Value[n]; numbers = new IntValue[1 << Math.min(k + 3, 14)];
+  }
+  private IntValue number(int x) { int i = x & numbers.length - 1; IntValue v = numbers[i]; if (v == null || v.val != x) numbers[i] = v = IntValue.gen(x); return v; }
+
+  /** Like {@link V2#build}, from words that stand one after the other, in the order of {@link V2#registers}. */
+  Value read(V v, long[] w, int[] at, Kept kept) {
+    if (v instanceof V.Known) return ((V.Known) v).v;
+    if (v instanceof V.Int) return number((int) w[at[0]++]);
+    if (v instanceof V.Bool) return w[at[0]++] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
+    if (v instanceof V.Str) return kept.text(w[at[0]++]);
+    if (v instanceof V.Mod) return ModelValue.mvs[(int) w[at[0]++]];
+    if (v instanceof V.Held) return kept.value(w[at[0]++]);
+    int from = at[0], n = V2.words(v);
+    // The number of a value that is held means another one in the next state.
+    if (V2.held(v)) return make(v, w, at, kept);
+    long h = from; for (int i = from; i < from + n; i++) { h = (h ^ w[i]) * Pack.MIX; h ^= h >>> 32; }
+    int k = (int) (h * Pack.MIX >>> shift);
+    if (of[k] == v && same(words[k], w, from)) { at[0] = from + n; return made[k]; }
+    Value r = make(v, w, at, kept);
+    if (at[0] != from + n) throw new IllegalStateException("words of a value");
+    if (n > most / 4) return r;
+    used += n + EACH - (of[k] == null ? 0 : words[k].length + EACH);
+    if (used > most) { Arrays.fill(of, null); Arrays.fill(words, null); Arrays.fill(made, null); used = n + EACH; }
+    of[k] = v; words[k] = Arrays.copyOfRange(w, from, from + n); made[k] = r;
+    return r;
+  }
+  private static boolean same(long[] a, long[] w, int from) { for (int i = 0; i < a.length; i++) if (a[i] != w[from + i]) return false; return true; }
+  private Value make(V v, long[] w, int[] at, Kept kept) {
+    if (v instanceof V.Set) return V2.members((V.Set) v, w[at[0]++]);
+    if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, kept); else at[0] += V2.words(s.vals[i]); return new TupleValue(e); }
+    V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
+    for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, kept);
+    return V2.whole(f, e);
+  }
+}
