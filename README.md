@@ -23,6 +23,8 @@ A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go befor
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
+**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default, and meant for one worker: with several, it can be slower than without. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
+
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
 Your own Java classes work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
@@ -94,7 +96,7 @@ They have been compared with the originals one by one, and all together: with on
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
 - Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
-- Speed: it starts faster than Java, but long runs of the model checker take 1.2 to 1.7 times as long (six examples that take Java more than 17 seconds, one worker, built with the profile). The difference lies in evaluating expressions, where Java's compiler is faster.
+- Speed: it starts faster than Java, but long runs of the model checker take 1.2 to 1.7 times as long (six examples that take Java more than 17 seconds, one worker, built with the profile) without the compiler for specifications. The difference lies in evaluating expressions, where Java's compiler is faster.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 

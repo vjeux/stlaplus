@@ -12,7 +12,7 @@ import util.UniqueString;
  * the other, so a state is a row of bytes, and this class says which: those that are always the same, and those that depend on a word.
  */
 final class Print implements ValueConstants {
-  private static final int BYTES = 1, INT = 2, BOOL = 3, STR = 4, MOD = 5, HELD = 6, SET = 7, RANGE = 8, SEQ = 9;
+  private static final int BYTES = 1, INT = 2, BOOL = 3, STR = 4, MOD = 5, HELD = 6, SET = 7, RANGE = 8, SEQ = 9, ANY = 10;
   private int[] p = new int[16]; private int n;
   private final ByteArrayOutputStream same = new ByteArrayOutputStream(); private byte[] c;
   /** Where the constant pieces stand in the program, and their bytes as numbers of eight, the first one lowest. */
@@ -20,6 +20,8 @@ final class Print implements ValueConstants {
   private final long[] later = later();
   /** Where the bytes of the members of a set stand: for each list the first place, and one place more than it has members. */
   private final List<int[]> sets = new ArrayList<>();
+  /** For each member of each of these sets: the table for its length, and its fingerprint alone. Null where there is no such table. */
+  private final List<long[][]> over = new ArrayList<>(); private final List<long[]> alone = new ArrayList<>();
   /** Words of the state. */
   final int words;
 
@@ -27,6 +29,7 @@ final class Print implements ValueConstants {
     int k = 0;
     for (V v : state) { add(v); k += V2.registers(v, new ArrayList<>()).size(); }
     words = k; c = same.toByteArray();
+    for (int[] l : sets) { long[][] t = new long[l.length - 1][]; long[] v = new long[t.length]; for (int i = 0; i < t.length; i++) { int z = l[i + 1] - l[i]; t[i] = z > 8 ? zeros(z) : null; v[i] = FP64.Extend(0L, c, l[i], z); } over.add(t); alone.add(v); }
     eights = new long[c.length / 8 + 1]; int m = 0;
     for (int i : pieces) { p[i + 3] = m; for (int j = p[i + 1]; j + 8 <= p[i + 2]; j += 8) { long x = 0; for (int b = 7; b >= 0; b--) x = x << 8 | c[j + b] & 0xFF; eights[m++] = x; } }
   }
@@ -41,6 +44,21 @@ final class Print implements ValueConstants {
     long[] t = new long[2048];
     for (int b = 0; b < 256; b++) { t[b] = FP64.Extend(0L, (byte) b); for (int k = 1; k < 8; k++) t[k * 256 + b] = FP64.Extend(t[(k - 1) * 256 + b], (byte) 0); }
     polynomial = FP64.New(); return tables = t;
+  }
+  /**
+   * The same for any number of bytes that are known before: the fingerprint of `fp` and then the bytes `c` is that of `fp` and as many zeros, together with that of 0 and `c`. For the first part there is a table like
+   * `later` for each length, and the second one is a number. So a member of a set or a piece of constant bytes costs eight looks into a table, and not one for each byte.
+   */
+  private static long[][] tables2 = new long[0][]; private static int many2; private static long polynomial2;
+  private static synchronized long[] zeros(int n) {
+    if (polynomial2 != FP64.New()) { polynomial2 = FP64.New(); tables2 = new long[0][]; many2 = 0; }
+    if (n < tables2.length && tables2[n] != null) return tables2[n]; if (n >= 1 << 16 || many2 == 256) return null;
+    if (n >= tables2.length) tables2 = Arrays.copyOf(tables2, n + 1); long[] t = new long[2048], l = later(); byte[] none = new byte[n];
+    for (int k = 0; k < 8; k++) for (int b = 0; b < 256; b++) t[k * 256 + b] = FP64.Extend((long) b << 8 * k, none, 0, n);
+    many2++; return tables2[n] = t;
+  }
+  private static long skip(long[] t, long x) {
+    return t[(int) (x & 255)] ^ t[256 + (int) (x >>> 8 & 255)] ^ t[512 + (int) (x >>> 16 & 255)] ^ t[768 + (int) (x >>> 24 & 255)] ^ t[1024 + (int) (x >>> 32 & 255)] ^ t[1280 + (int) (x >>> 40 & 255)] ^ t[1536 + (int) (x >>> 48 & 255)] ^ t[1792 + (int) (x >>> 56)];
   }
   static long eight(long[] t, long fp, long y) {
     long x = y ^ fp;
@@ -90,12 +108,13 @@ final class Print implements ValueConstants {
     else if (v instanceof V.Str) { constant(() -> one(STRINGVALUE)); dynamic(STR); }
     else if (v instanceof V.Mod) { constant(() -> one(MODELVALUE)); dynamic(MOD); }
     else if (v instanceof V.Held) dynamic(HELD);
+    else if (v instanceof V.Any) dynamic(ANY);
     else if (v instanceof V.Range) { constant(() -> one(SETENUMVALUE)); dynamic(RANGE); }
     else if (v instanceof V.Set) {
       constant(() -> one(SETENUMVALUE));
       Value[] l = ((V.Set) v).list; int[] at = new int[l.length + 1];
       for (int i = 0; i < l.length; i++) { at[i] = same.size(); bytes(l[i]); }
-      at[l.length] = same.size(); sets.add(at); dynamic(SET, sets.size() - 1);
+      at[l.length] = same.size(); sets.add(at); dynamic(SET, sets.size() - 1, ((V.Set) v).w.length);
     } else if (v instanceof V.Seq) {
       V[] l = ((V.Seq) v).vals;
       constant(() -> one(FCNRCDVALUE)); dynamic(SEQ, l.length);
@@ -111,6 +130,13 @@ final class Print implements ValueConstants {
     }
   }
 
+  /** The bytes that TLC takes of a name: the lower half of each character. Each thread has a class of its own, so nobody else sees these. */
+  private byte[][] texts = new byte[64][];
+  private byte[] text(Kept kept, long k) {
+    int i = (int) k; if (i < texts.length && texts[i] != null) return texts[i]; if (i >= texts.length) texts = Arrays.copyOf(texts, Math.max(i + 1, texts.length * 2));
+    String s = kept.name(k).toString(); byte[] b = new byte[s.length()]; for (int j = 0; j < b.length; j++) b[j] = (byte) s.charAt(j); return texts[i] = b;
+  }
+  private static long long8(byte[] b, int i) { return b[i] & 255L | (b[i + 1] & 255L) << 8 | (b[i + 2] & 255L) << 16 | (b[i + 3] & 255L) << 24 | (b[i + 4] & 255L) << 32 | (b[i + 5] & 255L) << 40 | (b[i + 6] & 255L) << 48 | (long) b[i + 7] << 56; }
   private int at;
   /** The fingerprint of the state whose words begin at `from`. */
   long of(long[] w, int from, Kept kept) { at = from; return run(0, n, FP64.New(), w, kept); }
@@ -119,15 +145,16 @@ final class Print implements ValueConstants {
       case BYTES: { int a = p[i + 1], z = p[i + 2]; for (int k = p[i + 3]; z - a >= 8; a += 8) fp = eight(later, fp, eights[k++]); if (a < z) fp = FP64.Extend(fp, c, a, z - a); i += 4; break; }
       case INT: fp = four(later, fp, (int) w[at++]); i++; break;
       case BOOL: fp = FP64.Extend(fp, w[at++] != 0 ? 't' : 'f'); i++; break;
-      case STR: { String s = kept.name(w[at++]).toString(); fp = FP64.Extend(FP64.Extend(fp, s.length()), s); i++; break; }
+      case STR: { byte[] s = text(kept, w[at++]); int m = s.length, a = 0; fp = four(later, fp, m); for (; m - a >= 8; a += 8) fp = eight(later, fp, long8(s, a)); if (a < m) fp = FP64.Extend(fp, s, a, m - a); i++; break; }
       case MOD: fp = FP64.Extend(fp, ModelValue.mvs[(int) w[at++]].val.getTok()); i++; break;
       case HELD: fp = kept.value(w[at++]).fingerPrint(fp); i++; break;
+      case ANY: fp = kept.terms.print(Terms.form(w[at++]), fp); i++; break;
       case RANGE: { int lo = (int) w[at++], hi = (int) w[at++], k = new IntervalValue(lo, hi).size(); fp = FP64.Extend(fp, k); for (int j = 0; j < k; j++) fp = FP64.Extend(FP64.Extend(fp, INTVALUE), lo + j); i++; break; }
       case SET: {
-        int[] l = sets.get(p[i + 1]); long bits = w[at++];
-        fp = FP64.Extend(fp, Long.bitCount(bits));
-        for (; bits != 0; bits &= bits - 1) { int j = Long.numberOfTrailingZeros(bits); fp = FP64.Extend(fp, c, l[j], l[j + 1] - l[j]); }
-        i += 2; break;
+        int[] l = sets.get(p[i + 1]); long[][] t = over.get(p[i + 1]); long[] v = alone.get(p[i + 1]); int m = p[i + 2], k = 0; for (int j = 0; j < m; j++) k += Long.bitCount(w[at + j]);
+        fp = FP64.Extend(fp, k);
+        for (int b = 0; b < m; b++) for (long bits = w[at++]; bits != 0; bits &= bits - 1) { int j = b * V.EACH + Long.numberOfTrailingZeros(bits); long[] y = t[j]; fp = y != null ? skip(y, fp) ^ v[j] : FP64.Extend(fp, c, l[j], l[j + 1] - l[j]); }
+        i += 3; break;
       }
       case SEQ: {
         int k = p[i + 1], len = (int) w[at++]; fp = FP64.Extend(fp, len); i += 2;

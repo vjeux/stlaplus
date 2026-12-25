@@ -14,8 +14,12 @@ pub const UseOrHideNode.null: UseOrHideNode = UseOrHideNode { r: 0 }
 @inline(always) pub fn UseOrHideNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_UseOrHideNode || (k >= CLASS_COUNT && vm.isUser(k, C_UseOrHideNode)) }
 @inline(always) pub fn UseOrHideNode.cast(o: u32, vm: VM) -> UseOrHideNode fails { Ex } { if o != 0 && !UseOrHideNode.is(o, vm) { fail badCast(o, C_UseOrHideNode, vm) }; UseOrHideNode { r: o } }
 @inline(always) pub fn UseOrHideNode.facts_(this: UseOrHideNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
+/// Somebody can still use what was there, so it stays.
+pub fn UseOrHideNode.facts_put(this: UseOrHideNode, v: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + 14, v.r, vm, mut th)? }
 @inline(always) pub fn UseOrHideNode.facts_set(this: UseOrHideNode, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn UseOrHideNode.defs_(this: UseOrHideNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
+/// Somebody can still use what was there, so it stays.
+pub fn UseOrHideNode.defs_put(this: UseOrHideNode, v: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + 15, v.r, vm, mut th)? }
 @inline(always) pub fn UseOrHideNode.defs_set(this: UseOrHideNode, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn UseOrHideNode.isOnly_(this: UseOrHideNode, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn UseOrHideNode.isOnly_set(this: UseOrHideNode, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
@@ -57,20 +61,22 @@ pub const UseOrHideNode.null: UseOrHideNode = UseOrHideNode { r: 0 }
 /// The constructor.                                                       *
 pub fn UseOrHideNode.init(this: UseOrHideNode, kind: i32, stn: TreeNode, theFacts: Arr, theDefs: Arr, only: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     LevelNode.init(LevelNode { r: this.r }, kind, stn, vm, mut th)?
-    this.facts_set(Arr.null, vm)
-    this.defs_set(Arr.null, vm)
+    this.facts_put(Arr.null, vm, mut th)?
+    this.defs_put(Arr.null, vm, mut th)?
     this.stepName_set(UniqueString.null, vm)
-    this.facts_set(theFacts, vm)
-    this.defs_set(theDefs, vm)
+    this.facts_put(theFacts, vm, mut th)?
+    this.defs_put(theDefs, vm, mut th)?
     this.isOnly_set(only, vm)
     return ()
 }
 pub fn UseOrHideNode.new(a0: i32, a1: TreeNode, a2: Arr, a3: Arr, a4: bool, vm: VM, mut th: Th) -> UseOrHideNode needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     let this = UseOrHideNode { r: alloc(C_UseOrHideNode, 18, vm, mut th)? }.keep(sf, 0, vm)
+    Lasting.add(Object { r: this.r }, vm, mut th)?
+    th.sp = sf
     this.init(a0, a1, a2, a3, a4, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
 /// The following method was added 4 Mar 2009 to check the restriction     *
@@ -100,20 +106,19 @@ pub fn UseOrHideNode.factCheck(this: UseOrHideNode, errors: Errors, vm: VM, mut 
     return ()
 }
 
-pub fn UseOrHideNode.levelCheck(this: UseOrHideNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+@inline(always) pub fn UseOrHideNode.levelCheck(this: UseOrHideNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     // Level checking is performed by level-checking the facts.  Since the  *
     // defs should be defined operators, they have already been level       *
     // checked.                                                             *
     if (LevelNode { r: this.r }.levelChecked_(vm) >= iter) {
         return LevelNode { r: this.r }.levelCorrect_(vm)
     }
-    let sf = th.enter(1, 1, vm)?
-    return leave(LevelNode.levelCheckSubnodes_v(LevelNode { r: this.r }, iter, this.facts_(vm).keep(sf, 0, vm), errors, vm, mut th)?, sf, mut th)
+    return LevelNode.levelCheckSubnodes_v(LevelNode { r: this.r }, iter, this.facts_(vm), errors, vm, mut th)?
 }
 
 @overflow(wrap)
 pub fn UseOrHideNode.walkGraph(this: UseOrHideNode, semNodesTable: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, 2, vm)?
+    let sf = th.enter(1, 1, vm)?
     let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(semNodesTable.nn(0x9d305ef)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
@@ -122,13 +127,11 @@ pub fn UseOrHideNode.walkGraph(this: UseOrHideNode, semNodesTable: Hashtable, vi
     ExplorerVisitor.preVisit_v(visitor.nn(0x0f218a8)?, ExploreNode { r: this.r }, vm, mut th)?
     {
         let i: i32 = 0
-        th.more(sf, 1, 2, vm)
         while i < this.facts_(vm).len(0xadbf0a8, vm)? {
             th.poll(vm)
-            SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.keep(sf, 1, vm).nn(0x344bb8d)?, semNodesTable, visitor, vm, mut th)?
+            SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.nn(0x344bb8d)?, semNodesTable, visitor, vm, mut th)?
             i = i + 1
         }
-        th.sp = sf + 1
     }
     // Note: there's no need to walk the defs array because all the nodes   *
     // on it are walked from the nodes under which they appear.             *
@@ -165,7 +168,7 @@ pub fn UseOrHideNode.toString(this: UseOrHideNode, depth: i32, errors: Errors, v
         let i: i32 = 0
         while i < this.facts_(vm).len(0xadbf0a8, vm)? {
             th.poll(vm)
-            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.keep(sf, 1, vm).nn(0xfa92500)?, 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.nn(0xfa92500)?, 1, errors, vm, mut th)?.keep(sf, 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
             i = i + 1
         }
     }
@@ -174,7 +177,7 @@ pub fn UseOrHideNode.toString(this: UseOrHideNode, depth: i32, errors: Errors, v
         let i: i32 = 0
         while i < this.defs_(vm).len(0xdf39375, vm)? {
             th.poll(vm)
-            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: SymbolNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.r }.keep(sf, 1, vm).nn(0x048fddd)?, 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+            ret = cat2(ret, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: SymbolNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.r }.nn(0x048fddd)?, 1, errors, vm, mut th)?.keep(sf, 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
             i = i + 1
         }
     }
@@ -184,26 +187,26 @@ pub fn UseOrHideNode.toString(this: UseOrHideNode, depth: i32, errors: Errors, v
 @overflow(wrap)
 pub fn UseOrHideNode.getLevelElement(this: UseOrHideNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
     // SemanticNode.SymbolContext context = new SemanticNode.SymbolContext(context2);
-    let sf = th.enter(3, 5, vm)?
+    let sf = th.enter(3, 4, vm)?
     let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_UseOrHideNode, vm, mut th)?.keep(sf, 0, vm)
     let factse: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_facts, vm, mut th)?.keep(sf, 1, vm)
     let definitions: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_defs, vm, mut th)?.keep(sf, 2, vm)
     {
         let i: i32 = 0
-        th.more(sf, 3, 5, vm)
+        th.more(sf, 3, 4, vm)
         while i < this.facts_(vm).len(0xadbf0a8, vm)? {
             th.poll(vm)
-            let _ = { let t1: Node_java = Node_java { r: factse.r }; let t2: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.keep(sf, 3, vm).nn(0xe3f9499)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 4, vm); Node_java.appendChild_v(t1.nn(0x7676986)?, t2, vm, mut th)? }
+            let _ = { let t1: Node_java = Node_java { r: factse.r }; let t2: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: LevelNode { r: this.facts_(vm).at(i, 0x53c6761, vm)? }.r }.nn(0xe3f9499)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t1.nn(0x7676986)?, t2, vm, mut th)? }
             i = i + 1
         }
         th.sp = sf + 3
     }
     {
         let i: i32 = 0
-        th.more(sf, 3, 5, vm)
+        th.more(sf, 3, 4, vm)
         while i < this.defs_(vm).len(0xdf39375, vm)? {
             th.poll(vm)
-            let _ = { let t3: Node_java = Node_java { r: definitions.r }; let t4: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.keep(sf, 3, vm).nn(0xd53f124)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 4, vm); Node_java.appendChild_v(t3.nn(0xa86db01)?, t4, vm, mut th)? }
+            let _ = { let t3: Node_java = Node_java { r: definitions.r }; let t4: Node_java = Node_java { r: SymbolNode.export_v(SymbolNode { r: this.defs_(vm).at(i, 0xbb49f8b, vm)? }.nn(0xd53f124)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t3.nn(0xa86db01)?, t4, vm, mut th)? }
             i = i + 1
         }
         th.sp = sf + 3

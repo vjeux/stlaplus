@@ -13,7 +13,7 @@ import util.ToolIO;
  * too narrow on purpose, with a random seed.
  */
 public final class WholeT {
-  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c.all, r, out, regs) ? r : null; }
+  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c.all, r, out, regs, null) ? r : null; }
   /** The number of an EMIT. */
   static int which(Code c, V[] s) { return Math.max(0, which(c.all, s, new int[1])); }
   private static int which(List<Code.Ins> l, V[] s, int[] n) { for (Code.Ins i : l) { if (i.op == Code.EMIT) { if (i.state == s) return n[0]; n[0]++; } if (i.yes != null) { int k = which(i.yes, s, n); if (k >= 0) return k; } if (i.no != null) { int k = which(i.no, s, n); if (k >= 0) return k; } } return -1; }
@@ -37,7 +37,7 @@ public final class WholeT {
     Pack.Seen z = new Pack.Seen(n.words); List<long[]> rows = new ArrayList<>();
     for (TLCState s : all) { long[] w = n.read(s); if (w != null) { rows.add(w); if (rows.size() <= learn) z.add(w, 1); } }
     if (z.states == 0) { o.println("NO ROWS"); return; }
-    Pack p = Pack.of(n.shapes, z); long same = 0, asked = 0, narrow = 0, tests = 0, wider = 0; int size = 0, before = 0, regs = 0; String bad = null;
+    Pack p = Pack.of(n.shapes, z, false); long same = 0, asked = 0, narrow = 0, tests = 0, wider = 0; int size = 0, before = 0, regs = 0; String bad = null;
     if (rnd.nextInt(3) == 0) p = p.squeeze(rnd);
     Code w = null; Code[] t = null; List<Integer> of = null; V[] now = null; int[] at = {n.words + 1}; V[] old = new V[n.shapes.length]; int[] at0 = {1}; for (int i = 0; i < old.length; i++) old[i] = n.shapes[i].value(at0); now = V2.renumber(old, at); V[] next = now, one = old;
     Code[] plain = n.tests();

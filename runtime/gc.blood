@@ -78,6 +78,8 @@ pub const G_NOTE_AT: u32 = CONTROL + 15 * 16
 pub const G_RAW_LOCK: u32 = CONTROL + 16 * 16
 /// Whether somebody was told that the memory is full.
 pub const G_FULL: u32 = CONTROL + 17 * 16
+/// An array that does not keep its elements, see `java.lang.Lasting`.
+pub const G_WEAK: u32 = CONTROL + 17 * 16 + 8
 /// Where in `part` to look next for a gap of 2, 3 to 4, 5 to 8, ... 257 to 512 lines, 16 words apart.
 pub const G_GAPS: u32 = CONTROL + 18 * 16
 pub const GAPS: u32 = 9
@@ -355,14 +357,18 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     if !vm.cas(G_STOP, 0, th.id) { th.stopped(vm); return OTHER }
     let began = clockNanos(1)
     vm.setT(th.id, T_SP, th.sp)
+    // How many threads use up the memory.
+    let busy: u32 = 1
     let id: u32 = 1
+    while id < THREADS { if id != th.id && vm.t(id, T_STATE) == RUNNING { busy += 1 }; id += 1 }
+    id = 1
     while id < THREADS {
         let spins: u32 = 0
         while id != th.id && vm.t(id, T_STATE) == RUNNING { spins += 1; if spins > 2000 { vm.nap(20) } }
         id += 1
     }
     mark(vm)
-    sweep(vm)
+    sweep(busy, vm)
     if vm.gc.counts.len() > 0 { report(vm) }
     let _ = vm.add(G_ROUNDS, 1)
     th.sync(vm)
@@ -440,6 +446,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     while k < end { reach(vm.ld(o + vm.gc.refs[k]), color, vm, mut work); k += 1 }
 }
 @overflow(wrap) fn trace(color: u32, vm: VM, mut work: Vec<u32>) {
+    let weak = vm.ldv(G_WEAK)
     while work.len() > 0 {
         let o = work[work.len() - 1]
         work.truncate(work.len() - 1)
@@ -457,7 +464,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         } else if c == A_REF {
             let l = vm.ld(o + 1)
             n = l + 3
-            let i: u32 = 0
+            let i: u32 = if o == weak { l } else { 0 }
             while i < l { reach(vm.ld(o + 3 + i), color, vm, mut work); i += 1 }
         } else { n = arrayWords(c, vm.ld(o + 1)).to_u32() }
         if vm.gc.counts.len() > 0 { let k = if c >= CLASS_COUNT { 0 } else { c * 2 }; setAt(vm.gc.counts, k, at(vm.gc.counts, k) + 1); setAt(vm.gc.counts, k + 1, at(vm.gc.counts, k + 1) + n) }
@@ -465,10 +472,18 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         if n >= LARGE && at(vm.gc.blocks, o / BLOCK) == B_LARGE { continue }
         use(o / LINE, (o + n - 1) / LINE, vm)
     }
+    if weak == 0 { return () }
+    let i: u32 = 0
+    while i < vm.ld(weak + 1) {
+        let o = vm.ld(weak + 3 + i)
+        if o >= vm.start && (vm.ld(o) & COLOR_BIT) != color { vm.st(weak + 3 + i, 0) }
+        i += 1
+    }
 }
 
-/// Finds out which blocks are free, and which have room.
-@overflow(wrap) fn sweep(vm: VM) {
+/// Finds out which blocks are free, and which have room. All threads stand still during a collection, and `busy` of them use up the memory that it finds. So the more there are, the more
+/// they get before the next one: otherwise 16 threads would stand still 16 times as often as one, 5 to 20 % of the time. A third of the heap is what Java's collectors use for new objects.
+@overflow(wrap) fn sweep(busy: u32, vm: VM) {
     let color = vm.ld(G_COLOR)
     let top = vm.ldv(G_TOP)
     let parts: u32 = 0
@@ -507,7 +522,9 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     vm.stv(G_LARGE_AT, vm.gc.first)
     vm.stv(G_ALIVE, alive)
     vm.stv(G_SPENT, 0)
-    vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * LINES / 2)))
+    let room = (vm.gc.max - vm.gc.first) * LINES
+    let few = std.num.min<u32>(START_BUDGET, room / 2)
+    vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.max<u32>(few, std.num.min<u32>(START_BUDGET * std.num.min<u32>(busy, 32), room / 3))))
 }
 /// Writes what a collection has left, for `-Xheap`: blocks by use, lines and words with live objects, and the classes that take most.
 @overflow(wrap) fn report(vm: VM) needs { Os } {

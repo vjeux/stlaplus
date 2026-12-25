@@ -5,11 +5,13 @@ import tlc2.value.impl.*;
 
 /** What the compiler knows about a value: its form, and the registers with the rest. */
 abstract class V {
+  /** Whether all of it is listed and sorted, as far as somebody has asked: 1 yes, 2 no. */
+  byte plain;
   /** A value that is known when the code is made. */
-  static final class Known extends V { final Value v; Known(Value v) { this.v = v; } }
+  static final class Known extends V { final Value v; /** The same as bits, for the code with this number. */ Set set; int in; Known(Value v) { this.v = v; } }
   /** A value of TLC with a part that is not listed or not sorted. TLC fills in such parts when it needs them, and what it does afterwards can be another
    *  thing. So nobody may ask it for more than its members, and the code answers for nothing else. */
-  static final class Other extends V { final Value v; Other(Value v) { this.v = v; } }
+  static final class Other extends V { final Value v; /** The constant of the specification that has this value, or null if it was made here. */ final tla2sany.semantic.SymbolNode name; Other(Value v, tla2sany.semantic.SymbolNode name) { this.v = v; this.name = name; } }
   static final class Int extends V { final int r; Int(int r) { this.r = r; } }
   static final class Bool extends V { final int r; Bool(int r) { this.r = r; } }
   /** A string: the number of its text. */
@@ -19,16 +21,30 @@ abstract class V {
   /** Tuple, record or function with a domain that is known, in TLC's order. */
   static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; int words = -1, held; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;
-  /** An enumerated set: one bit for each value of a list that is in TLC's order. */
-  static final class Set extends V { final Value[] list; final int r; Set(Value[] list, int r) { this.list = list; this.r = r; } }
+  /** An enumerated set: one bit for each value of a list that is in TLC's order, 63 of them in a register: none is the number that stands for no answer. `r` is the first register, for lists with one. */
+  static final class Set extends V { final Value[] list; final int r; final int[] w; Set(Value[] list, int r) { this(list, new int[] {r}); } Set(Value[] list, int[] w) { if (w.length != words(list.length)) throw new IllegalStateException("words of a set"); this.list = list; this.w = w; r = w[0]; } }
+  static final int EACH = 63, MOST = 504;
+  static int words(int n) { return Math.max(1, (n + EACH - 1) / EACH); }
+  /** How many bits word number i of a set has. */
+  static int bits(int n, int i) { return Math.min(EACH, n - i * EACH); }
+  /** The place of a member in one number: its word, and behind that six bits for its bit. */
+  static int place(int i) { return i / EACH << 6 | i % EACH; }
+  /** A set with one member, which is only known later. */
+  static final class One extends V { final V of; One(V of) { this.of = of; } }
   /** A sequence whose length changes: the length, and as many elements as it can have. Those behind its end are all zeros. */
   static final class Seq extends V { final int len; final V[] vals; int words = -1, held; Seq(int len, V[] vals) { this.len = len; this.vals = vals; } }
   /** The numbers from one to another, in TLC an interval. */
   static final class Range extends V { final int lo, hi; Range(int lo, int hi) { this.lo = lo; this.hi = hi; } }
-  /** A set that is never listed, only asked for members: what it is, and its parts. */
-  static final class Lots extends V { static final int PRODUCT = 0, FUNCTIONS = 1, RECORDS = 2, SUBSETS = 3; final int kind; final V[] parts; final util.UniqueString[] names; Lots(int kind, V[] parts, util.UniqueString[] names) { this.kind = kind; this.parts = parts; this.names = names; } }
-  /** Seq(S) */
-  static final class SeqOf extends V { final V of; SeqOf(V of) { this.of = of; } }
-  /** Anything else: a place in the list of the values of the state. It can only be copied. */
+  /** A set that TLC does not list, only asks for members: what it is, and its parts. */
+  static final class Lots extends V { static final int PRODUCT = 0, FUNCTIONS = 1, RECORDS = 2, SUBSETS = 3, SEQUENCES = 4, CUP = 5, CAP = 6, DIFF = 7, UNION = 8, SET = 9; final int kind; final V[] parts; final util.UniqueString[] names; Lots(int kind, V[] parts, util.UniqueString[] names) { this.kind = kind; this.parts = parts; this.names = names; } }
+  /** {x \in S : p} for such a set. */
+  static final class Filter extends V { final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final V set; Filter(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, V set) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.set = set; } }
+  /** Any other value with a part that TLC does not list, or may not list: the expression for it, and TLC's EvalControl. */
+  static final class Open extends V { final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final int control; Open(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, int control) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.control = control; } }
+  /** A function as it was written, without a list of its values: TLC works out only what is asked for. `self`: the name that it has inside of itself, or null. */
+  static final class Lam extends V { final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1, doms; final tla2sany.semantic.SymbolNode self; /** The same with a list of its values, and where that is there. */ V list; Code in; int at; /** Whether it was made while a function was worked out that is applied. */ boolean kept; /** The form that its variable has, see `Compiler.goal`. */ Shape goal; Lam(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, V[] doms, tla2sany.semantic.SymbolNode self) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.doms = doms; this.self = self; } }
+  /** A value of any form: its word, see {@link Terms}. TLC has listed all of it. */
+  static final class Any extends V { final int r; Any(int r) { this.r = r; } }
+  /** A value that has no number, because a part of it is not listed: a place in the list of the values of the state. It can only be copied. */
   static final class Held extends V { final int r; Held(int r) { this.r = r; } }
 }

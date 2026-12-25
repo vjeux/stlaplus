@@ -11,12 +11,19 @@ import util.UniqueString;
  */
 final class Kept {
   private Value[] values = new Value[16]; private int n;
+  /** The numbers of values, and the answers to what the code has asked about them. */
+  Terms terms;
   private UniqueString[] names = new UniqueString[256];
   /** Forgets the values, but not the names: the code has some of them in it. */
   void clear() { Arrays.fill(values, 0, n, null); n = 0; }
   int add(Value v) { if (n == values.length) values = Arrays.copyOf(values, n * 2); values[n] = v; return n++; }
   Value value(long k) { return values[(int) k]; }
   int add(UniqueString s) { int k = s.getTok(); if (k >= names.length) names = Arrays.copyOf(names, Math.max(k + 1, names.length * 2)); names[k] = s; return k; }
+  /** Whether a name has a character that TLC's fingerprint takes only a part of; each one is looked at once. */
+  private byte[] wide = new byte[256];
+  boolean wide(UniqueString s) {
+    int k = s.getTok(); if (k >= wide.length) wide = Arrays.copyOf(wide, Math.max(k + 1, wide.length * 2)); if (wide[k] == 0) wide[k] = (byte) (Shape.wide(s.toString()) ? 2 : 1); return wide[k] == 2;
+  }
   UniqueString name(long k) { return names[(int) k]; }
   /** Its value: one for all states, like the text of a specification. */
   private StringValue[] texts = new StringValue[0];

@@ -1,88 +1,186 @@
 package tlc2.tool.impl;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import tla2sany.semantic.ExprOrOpArgNode;
+import tla2sany.semantic.FormalParamNode;
+import tla2sany.semantic.FrontEnd;
 import tla2sany.semantic.OpApplNode;
+import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
+import tlc2.tool.EvalControl;
 import tlc2.tool.IActionItemList;
 import tlc2.tool.INextStateFunctor;
 import tlc2.tool.TLCState;
 import tlc2.tool.coverage.CostModel;
 import tlc2.util.Context;
+import tlc2.value.impl.Enumerable;
+import tlc2.value.impl.EvaluatingValue;
+import tlc2.value.impl.FunctionValue;
+import tlc2.value.impl.LazyValue;
 import tlc2.value.impl.MethodValue;
 import tlc2.value.impl.OpLambdaValue;
+import tlc2.value.impl.OpRcdValue;
+import tlc2.value.impl.OpValue;
+import tlc2.value.impl.SetEnumValue;
+import tlc2.value.impl.StringValue;
+import tlc2.value.impl.UserValue;
 import tlc2.value.impl.Value;
+import tlc2.value.impl.ValueExcept;
 
 /**
- * TLC's evaluator for the compiler of specifications, which works constants out ahead of time: nobody may notice that. So it stops where
- * something could be printed, stored or drawn by chance, and after a number of steps.
+ * TLC's evaluator for the compiler of specifications, which works expressions out that nobody may notice: ahead of time, or once for many states. So it stops where something could be
+ * printed, stored or drawn by chance, where the level, the time or a file counts, and after a number of steps.
  */
 public final class QuietTool extends Tool {
   /** The end of an evaluation that did not get a value. */
-  public static final class Stop extends RuntimeException { Stop() { super("stopped", null, false, false); } }
-  private int left;
+  public static final class Stop extends RuntimeException { Stop(String why) { super(why, null, false, false); } }
+  private int left, depth;
+  /** An evaluation that is deeper than this is left to TLC: one without an end takes a second until the stack is full, and that again and again. */
+  private static final int DEEP = 5000;
+  /** Sets that are worked out when somebody goes through them may take so many steps. */
+  public void allow(int steps) { left = steps; }
+  /** What is left of them. */
+  public int left() { return left; }
+  /** Hands on the next states by an action. */
+  public void walk(Action a, TLCState s, INextStateFunctor to) { walking = true; depth = 0; try { getNextStates(to, s, a); } finally { walking = false; } }
+  private boolean walking;
+  /** While a constraint is worked out, TLC has not listed the values of the next state yet. */
+  public boolean early;
   public QuietTool(Tool other) { super(other); }
-  public Value value(SemanticNode expr, Context c, int steps, int control) { left = steps; return eval(expr, c, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD); }
-
-  /** The operators in Java that only look at their arguments. */
-  public static boolean pure(Object v) {
-    if (!(v instanceof MethodValue)) return v instanceof OpLambdaValue;
-    String s = v.toString();
-    int i = s.indexOf("tlc2.module."), j = s.indexOf('(', i);
-    if (i < 0 || j < 0) return false;
-    s = s.substring(s.lastIndexOf(' ', j) + 1, j);
-    return s.startsWith("tlc2.module.Naturals.") || s.startsWith("tlc2.module.Integers.") || s.startsWith("tlc2.module.Sequences.") || s.startsWith("tlc2.module.FiniteSets.")
-        || s.equals("tlc2.module.TLC.Assert") || s.equals("tlc2.module.TLC.MakeFcn") || s.equals("tlc2.module.TLC.CombineFcn") || s.equals("tlc2.module.TLC.SortSeq") || s.equals("tlc2.module.TLC.Permutations");
+  /** `nodes`: parts that have a value already. Each of them is looked at once, before anything else of the expression. */
+  public Value value(SemanticNode expr, Context c, TLCState s0, TLCState s1, int steps, int control, SemanticNode[] nodes, Value[] values) {
+    SemanticNode[] n = this.nodes; Value[] v = this.values; int d = depth; left = steps; depth = 0; this.nodes = nodes; this.values = values; first = 0;
+    try { return eval(expr, c, s0, s1, control, CostModel.DO_NOT_RECORD); } finally { this.nodes = n; this.values = v; first = 0; depth = d; }
   }
+  private SemanticNode[] nodes; private Value[] values; private int first;
+  /** Another way to work out the body of a loop for one member. The names of the member are the first ones of the context. Null if there is none, or not yet; then `was` hears of the result. */
+  public interface Body { Value of(Context c, int control); void was(Value v); }
+  public interface Bodies { Body body(SemanticNode e, int names); }
+  public Bodies bodies; private final int mine = FrontEnd.getToolId(); private static final boolean TWICE = Integer.getInteger("stla.compile.machine", 1) == 2;
+  private void loop(OpApplNode e, int op) {
+    if (bodies == null || e.getArgs().length != 1 || e.getArgs()[0].getToolObject(mine) != null || op != OPCODE_be && op != OPCODE_bf && op != OPCODE_sso && op != OPCODE_soa && op != OPCODE_bc && op != OPCODE_fc && op != OPCODE_nrfs) return;
+    int n = 0; if (e.getBdedQuantSymbolLists() == null) return; for (FormalParamNode[] l : e.getBdedQuantSymbolLists()) n += l.length; e.getArgs()[0].setToolObject(mine, bodies.body(e.getArgs()[0], n));
+  }
+
+  // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function.
+  private static final int PURE = 1, STRINGS = 2, FOLD = 4, FINITE = 8, EVAL = 16;
+  private static final String[] CLASSES = {"tlc2.module.Naturals", "tlc2.module.Integers", "tlc2.module.Sequences", "tlc2.module.FiniteSets", "tlc2.module.Bags", "tlc2.overrides.FiniteSetsExt", "tlc2.overrides.Functions", "tlc2.overrides.SequencesExt",
+      "tlc2.overrides.BagsExt", "tlc2.overrides.Bitwise", "tlc2.overrides.Combinatorics", "tlc2.overrides.DyadicRationals", "tlc2.overrides.Graphs", "tlc2.overrides.UndirectedGraphs", "tlc2.overrides.VectorClocks"};
+  private static final String[] METHODS = {"tlc2.module.TLC.Assert", "tlc2.module.TLC.MakeFcn", "tlc2.module.TLC.CombineFcn", "tlc2.module.TLC.SortSeq", "tlc2.module.TLC.Permutations", "tlc2.module.TLC.Any", "tlc2.module.TLCExt.tlcNoOp"};
+  private static final String[] FOLDS = {"tlc2.overrides.FiniteSetsExt.foldSet", "tlc2.overrides.Functions.foldFunction", "tlc2.overrides.Functions.foldFunctionOnSet", "tlc2.overrides.SequencesExt.foldSeq", "tlc2.overrides.BagsExt.foldBag"};
+  private static boolean in(String[] l, String s) { for (String x : l) if (x.equals(s)) return true; return false; }
+  /** The class and name of the method behind an operator. */
+  public static String method(Object v) { String s = methods.get(v); if (s != null) return s; s = v.toString(); int j = s.indexOf('('); s = j < 0 ? "" : s.substring(s.lastIndexOf(' ', j) + 1, j); if (v instanceof MethodValue || v instanceof EvaluatingValue) methods.put(v, s); return s; }
+  // There is one for each operator, and the compiler asks for it wherever one is used.
+  private static final Map<Object, String> methods = Collections.synchronizedMap(new IdentityHashMap<>()); private static final Map<Object, Integer> all = Collections.synchronizedMap(new IdentityHashMap<>());
+  private static int kind(Object v) {
+    if (v instanceof OpRcdValue) return PURE; if (!(v instanceof MethodValue || v instanceof EvaluatingValue)) return 0;
+    Integer k = all.get(v); if (k == null) all.put(v, k = kind1(v)); return k;
+  }
+  private static int kind1(Object v) {
+    if (v instanceof EvaluatingValue) return method(v).equals("tlc2.module.TLCEval.tlcEval") ? EVAL : 0;
+    String s = method(v), c = s.substring(0, Math.max(0, s.lastIndexOf('.')));
+    if (!in(CLASSES, c) && !in(METHODS, s)) return 0;
+    return PURE | (c.equals("tlc2.module.Sequences") && !s.endsWith(".Len") || s.equals("tlc2.overrides.SequencesExt.longestCommonPrefix") ? STRINGS : 0) | (in(FOLDS, s) ? FOLD : 0) | (s.equals("tlc2.module.FiniteSets.IsFiniteSet") ? FINITE : 0);
+  }
+  private final Map<Object, Integer> kinds = new IdentityHashMap<>();
+  private int known(Object v) { Integer k = kinds.get(v); if (k == null) kinds.put(v, k = kind(v)); return k; }
+  /** The operators in Java that only look at their arguments. */
+  public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
+  public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }
+  public static boolean finite(Object v) { return v instanceof MethodValue && (kind(v) & FINITE) != 0; }
+  public static boolean evaluates(Object v) { return v instanceof EvaluatingValue && kind(v) == EVAL; }
   /** TLC has strings in the order in which they were made. So who works something out ahead of time must not make a new one. */
-  public static boolean makes(Object v, Value[] args) { if (args.length > 0 && args[0] instanceof tlc2.value.impl.StringValue) { String s = v.toString(); return s.contains("tlc2.module.Sequences.") && !s.contains("tlc2.module.Sequences.Len("); } return false; }
+  public static boolean makes(Object v, Value[] args) { return args.length > 0 && (kind(v) & STRINGS) != 0 && strings(args[0]); }
+  private static boolean strings(Value v) { if (v instanceof SetEnumValue) { for (Value x : ((SetEnumValue) v).elems.toArray()) if (x instanceof StringValue) return true; } return v instanceof StringValue; }
 
   @Override public Value eval(SemanticNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
-    if (--left < 0) throw new Stop();
-    return evalImpl(expr, c, s0, s1, control, cm);
+    if (nodes != null && nodes[first] == expr) { Value v = values[first++]; if (first == nodes.length) nodes = null; return v; }
+    if (--left < 0) throw new Stop("too many steps"); if (depth > DEEP) { left = -1; throw new Stop("too many steps"); }
+    Body b = (Body) expr.getToolObject(mine); Value w = null; if (b != null) { w = b.of(c, control); if (w != null && !TWICE) return w; }
+    int d = depth++; Value v = evalImpl(expr, c, s0, s1, control, cm); depth = d; if (b != null) { b.was(v); if (w != null && !(w.equals(v) && w.toString().equals(v.toString()))) throw new IllegalStateException("code for " + expr.getLocation() + " gives " + w + ", TLC " + v); }
+    if (expr instanceof OpArgNode && v instanceof OpValue && !(v instanceof OpLambdaValue) && known(v) != PURE) throw new Stop("an operator in Java as an argument"); // who gets it calls it without asking here
+    return v;
   }
   @Override protected Value evalAppl(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     Value v = evalAppl1(expr, c, s0, s1, control, cm);
-    if (stla.spec.Shape.long_(v)) throw new Stop(); // whoever gets it may list it
+    if (stla.spec.Shape.long_(v)) throw new Stop("a long interval"); // whoever gets it may list it
     return v;
   }
   private Value evalAppl1(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     SymbolNode n = expr.getOperator();
     int op = BuiltInOPs.getOpCode(n.getName());
     if (op == 0) {
-      Object v = lookup(n, c, s0, false);
-      if (v instanceof tlc2.value.impl.OpValue && !pure(v)) throw new Stop();
-      if (v instanceof Value && !(v instanceof tlc2.value.impl.OpValue) && !(v instanceof tlc2.value.impl.LazyValue) && !stla.spec.Engine.listed((Value) v)) throw new Stop(); // TLC's own object must stay as it is
-      if (v instanceof MethodValue && v.toString().contains("tlc2.module.Sequences.")) { ExprOrOpArgNode[] a = expr.getArgs(); if (a.length > 0) { Value x = eval(a[0], c, s0, s1, control, cm); if (makes(v, new Value[] {x})) throw new Stop(); } }
+      Object v = lookup(n, c, s0, EvalControl.isPrimed(control));
+      if (v instanceof OpValue && !(v instanceof OpLambdaValue)) return java((OpValue) v, expr.getArgs(), c, s0, s1, control, cm);
+      if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue)) return n.getKind() == VariableDeclKind || stla.spec.Engine.listed((Value) v) || c.lookup(n) != null ? (Value) v : own(n);
       if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName());
     }
-    if (op == OPCODE_enabled || op == OPCODE_cdot || op == OPCODE_prime) throw new Stop();
+    if (op == OPCODE_cdot) throw new Stop("something that TLC has to do");
     if (op == OPCODE_exc) return except(expr, c, s0, s1, control, cm);
-    return evalApplImpl(expr, c, s0, s1, control, cm);
+    if (expr.getBdedQuantBounds() != null) loop(expr, op); return evalApplImpl(expr, c, s0, s1, control, cm);
   }
+  private Value java(OpValue v, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
+    int k = known(v); if (k == 0) throw new Stop("the method " + method(v));
+    Value[] a = new Value[args.length]; for (int i = 0; i < a.length; i++) a[i] = eval(args[i], c, s0, s1, control, cm);
+    return called(v, k, a, control);
+  }
+  /** What an operator in Java makes of these values. */
+  public Value called(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); return called(v, k, a, EvalControl.Clear); }
+  private Value called(OpValue v, int k, Value[] a, int control) {
+    if (k == EVAL) { Value x = a[0].toSetEnum(); if (x == null) x = a[0].toFcnRcd(); return x == null ? a[0] : x; }
+    if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) throw new Stop("a new string");
+    if ((k & FOLD) != 0) for (Value x : a) if (early || x instanceof Enumerable && !stla.spec.Engine.steady(x) || x instanceof FunctionValue && !stla.spec.Engine.steady(((FunctionValue) x).getDomain())) throw new Stop("a set in an order that can change");
+    return v.eval(a, control);
+  }
+  /** What TLC has for a name of the specification, made again: its own object must stay as it is. */
+  public Value own(SymbolNode n) {
+    used = true; Value v = made.get(n); if (v != null) return v;
+    if (!(n instanceof OpDefNode) || ((OpDefNode) n).getArity() != 0) throw new Stop("something that TLC has to do");
+    v = evalImpl(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); v.deepNormalize(); made.put(n, v); return v;
+  }
+  private final Map<SymbolNode, Value> made = new IdentityHashMap<>(); private boolean used;
+  /** Whether the last thing that was worked out has filled something into one of these values which is not there yet in TLC's own. TLC has to do that itself, since it changes what comes later. */
+  public boolean filled() {
+    if (!used) return false; used = false; boolean r = false;
+    for (java.util.Iterator<Map.Entry<SymbolNode, Value>> i = made.entrySet().iterator(); i.hasNext(); ) { Map.Entry<SymbolNode, Value> m = i.next(); if (!tlc2.value.impl.Filled.in(m.getValue())) continue; Object v = lookup(m.getKey(), Context.Empty, false); if (v instanceof Value && !(v instanceof LazyValue) && !tlc2.value.impl.Filled.more(m.getValue(), (Value) v)) continue; i.remove(); r = true; }
+    return r;
+  }
+  /** The same from outside of an evaluation. */
+  public Value own(SymbolNode n, int steps) { left = steps; return own(n); }
   /** As in `Tool`, but it stops where TLC writes a warning: the place is not in the domain. */
   private Value except(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     ExprOrOpArgNode[] args = expr.getArgs();
-    Value f = eval(args[0], c, s0, s1, control, cm);
+    Value r = eval(args[0], c, s0, s1, control, cm);
     for (int i = 1; i < args.length; i++) {
-      SemanticNode[] path = ((OpApplNode) ((OpApplNode) args[i]).getArgs()[0]).getArgs();
+      ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); SemanticNode[] path = ((OpApplNode) p[0]).getArgs();
       Value[] l = new Value[path.length];
       for (int j = 0; j < l.length; j++) l[j] = eval(path[j], c, s0, s1, control, cm);
-      if (f.select(l) == null) throw new Stop();
-      if (args.length > 2) break; // the others are looked at one by one below
+      Value at = r.select(l); if (at == null) throw new Stop("EXCEPT outside of the domain");
+      r = r.takeExcept(new ValueExcept(l, eval(p[1], c.cons(EXCEPT_AT, at), s0, s1, control, cm)));
     }
-    if (args.length > 2) throw new Stop();
-    return evalApplImpl(expr, c, s0, s1, control, cm);
+    return r;
   }
 
   @Override protected Value setSource(SemanticNode expr, Value value) { return value; }
-  @Override protected TLCState getNextStates(Action action, SemanticNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { throw new Stop(); }
-  @Override protected TLCState getNextStatesAppl(Action action, OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { throw new Stop(); }
-  @Override protected TLCState processUnchanged(Action action, SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { throw new Stop(); }
-  @Override public TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { throw new Stop(); }
-  @Override protected TLCState enabledAppl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { throw new Stop(); }
-  @Override protected TLCState enabledUnchanged(SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { throw new Stop(); }
+  @Override protected TLCState getNextStates(Action action, SemanticNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { if (!walking) throw new Stop("something that TLC has to do"); if (--left < 0) throw new Stop("too many steps"); return getNextStatesImpl(action, pred, acts, c, s0, s1, nss, cm); }
+  @Override protected TLCState getNextStatesAppl(Action action, OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { known(pred, c, s0); return getNextStatesApplImpl(action, pred, acts, c, s0, s1, nss, cm); }
+  @Override protected TLCState processUnchanged(Action action, SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, INextStateFunctor nss, CostModel cm) { warned(getVar(expr, c, false, toolId), s0, s1); return processUnchangedImpl(action, expr, acts, c, s0, s1, nss, cm); }
+  private static void warned(SymbolNode v, TLCState s0, TLCState s1) { if (v == null) return; tlc2.value.IValue x = s0.lookup(v.getName()), y = s1.lookup(v.getName()); if (y != null && !y.equals(x)) throw new Stop("a warning of TLC"); }
+  /** Stops at an operator in Java that does more than to look at its arguments, and at an action of two steps. */
+  private void known(OpApplNode pred, Context c, TLCState s0) {
+    int op = BuiltInOPs.getOpCode(pred.getOperator().getName()); if (op == 0) { Object v = lookup(pred.getOperator(), c, s0, false); if (v instanceof OpValue && !(v instanceof OpLambdaValue) && known(v) != PURE) throw new Stop("something that TLC has to do"); }
+    if (op == OPCODE_cdot) throw new Stop("something that TLC has to do");
+  }
+  @Override public TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { if (--left < 0) throw new Stop("too many steps"); return enabledImpl(pred, (ActionItemList) acts, c, s0, s1, cm); }
+  @Override protected TLCState enabledAppl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) {
+    known(pred, c, s0); return enabledApplImpl(pred, acts, c, s0, s1, cm);
+  }
+  @Override protected TLCState enabledUnchanged(SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { warned(getVar(expr, c, true, toolId), s0, s1); return enabledUnchangedImpl(expr, acts, c, s0, s1, cm); }
 }

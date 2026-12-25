@@ -6,7 +6,7 @@ import util.UniqueString;
 
 /** The form that the values of a variable had so far. A value of another form goes to TLC's evaluator. */
 public final class Shape {
-  static final int INT = 0, BOOL = 1, STR = 2, MOD = 3, FCN = 4, SET = 5, HELD = 6, SEQ = 7, RANGE = 8;
+  static final int INT = 0, BOOL = 1, STR = 2, MOD = 3, FCN = 4, SET = 5, HELD = 6, SEQ = 7, RANGE = 8, ANY = 9;
   int kind, form;
   Value[] list;
   Shape[] parts;
@@ -26,7 +26,7 @@ public final class Shape {
     return v instanceof SetEnumValue && wide(((SetEnumValue) v).elems.toArray());
   }
   private static boolean wide(Value[] l) { for (Value v : l) if (wide(v)) return true; return false; }
-  private static boolean wide(String s) { for (int i = 0; i < s.length(); i++) if (s.charAt(i) > 255) return true; return false; }
+  static boolean wide(String s) { for (int i = 0; i < s.length(); i++) if (s.charAt(i) > 255) return true; return false; }
   /** Whether TLC can compare two values without an error, whatever is in them. They are sorted already. */
   static boolean fits(Value a, Value b) {
     int k = atom(a);
@@ -45,11 +45,15 @@ public final class Shape {
 
   /** The list of both, in TLC's order; null if it can't be put in order or is too long. */
   static Value[] join(Value[] a, Value[] b) {
-    if (Math.max(a.length, b.length) > 63) return null;
-    List<Value> l = new ArrayList<>(Arrays.asList(a));
-    for (Value v : b) { int i = 0, c = 1; for (Value x : l) if (!fits(x, v)) return null; if (!fits(v, v)) return null; while (i < l.size() && (c = l.get(i).compareTo(v)) < 0) i++; if (i == l.size() || c != 0) l.add(i, v); }
+    if (Math.max(a.length, b.length) > V.MOST) return null; if (a == b || b.length == 0 && all(a)) return a;
+    List<Value> l = new ArrayList<>(Arrays.asList(a)); int i = 0;
+    for (Value v : b) {
+      int c = 1; for (; i < l.size(); i++) { if (!fits(l.get(i), v)) return null; c = l.get(i).compareTo(v); if (c >= 0) break; }
+      if (i < l.size() && c == 0) continue; if (!fits(v, v)) return null; for (Value x : l) if (!fits(x, v)) return null; l.add(i, v);
+    }
+    if (l.size() == a.length) return a;
     Value[] r = l.toArray(new Value[0]);
-    return r.length > 63 ? null : r;
+    return r.length > V.MOST ? null : r;
   }
   static Value[] elements(SetEnumValue s) { V2.sorted(s); return s.elems.toArray(); }
 
@@ -64,30 +68,53 @@ public final class Shape {
     if (f != null) {
       Shape s = new Shape(FCN); s.form = f.kind; s.list = f.dom; s.parts = new Shape[f.vals.length];
       for (int i = 0; i < f.vals.length; i++) s.parts[i] = any(((V.Known) f.vals[i]).v);
-      return s;
+      return s.even();
     }
     if (v instanceof SetEnumValue) { Value[] l = join(new Value[0], elements((SetEnumValue) v)); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
-    return new Shape(HELD);
+    return new Shape(Compiler.plain(v) ? ANY : HELD);
   }
+  /** The values of a function are often of one kind. Then each of them gets the room that one of them needs: else each would grow on its own, and all code would be made again each time. */
+  private Shape even() {
+    if (form == V.RECORD || parts.length < 2) return this; Shape u = parts[0]; int n = 0; boolean some = false;
+    for (Shape p : parts) { if (p != u) u = join(u, p); n += p.words(); some |= p.numbered(); }
+    if (u.holds() || u.numbered() && !some || u.words() * parts.length > (form == V.TUPLE ? n : 2 * n + 8)) return this; Arrays.fill(parts, u); size = -1; return this;
+  }
+  /** Two forms that have nothing in common. */
+  private static Shape mixed(Shape a, Shape b) { return new Shape(a.holds() || b.holds() ? HELD : ANY); }
   /** Tuples of different lengths: room for one element more than any had so far. */
   private static Shape seq(Shape a, Shape b) {
     Shape e = null; int n = 0;
     for (Shape s : new Shape[] {a, b}) { n = Math.max(n, s.kind == SEQ ? s.parts.length : s.parts.length + 1); for (Shape p : s.parts) if (p != null) e = e == null ? p : join(e, p); }
-    if (n > 12 || e != null && e.holds()) return new Shape(HELD);
+    // Where the elements have numbers, or many words together, one number for all of it is less work.
+    if (n > 12 || e != null && (e.holds() || e.kind == ANY || e.words() * n > 24)) return mixed(a, b);
     Shape s = new Shape(SEQ); s.parts = new Shape[n]; Arrays.fill(s.parts, e); return s;
   }
   /** Whether a part of it is kept as TLC's value. */
   boolean holds() { if (kind == HELD) return true; if (parts != null) for (Shape p : parts) if (p != null && p.holds()) return true; return false; }
+  /** Whether it can need more room when other states come. */
+  boolean grows() { if (kind == SET || kind == SEQ) return true; if (kind == FCN) for (Shape p : parts) if (p.grows()) return true; return false; }
+  /** Whether a part of it is the number of a value. */
+  boolean numbered() { if (kind == ANY) return true; if (parts != null) for (Shape p : parts) if (p != null && p.numbered()) return true; return false; }
   private boolean tuple() { return kind == SEQ || kind == FCN && form == V.TUPLE; }
-  static Shape join(Shape a, Shape b) {
+  static Shape join(Shape a, Shape b) { return join(a, b, false); }
+  /** `last`: what has changed gets a form that has room for all values. */
+  static Shape join(Shape a, Shape b, boolean last) {
+    if (last && (a.kind == SET || a.kind == SEQ || a.tuple() && b.tuple() && a.parts.length != b.parts.length) && !a.has(b)) return mixed(a, b);
     if (a.tuple() && b.tuple() && (a.kind == SEQ || b.kind == SEQ || a.parts.length != b.parts.length)) return seq(a, b);
     if (a.kind == RANGE && b.kind == RANGE) return a;
     if (a.kind == b.kind) {
-      if (a.kind < FCN || a.kind == HELD) return a;
+      if (a.kind < FCN || a.kind == HELD || a.kind == ANY) return a;
       if (a.kind == SET) { Value[] l = join(a.list, b.list); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
-      else if (a.form == b.form && V2.same(a.list, b.list)) { Shape s = new Shape(FCN); s.form = a.form; s.list = a.list; s.parts = new Shape[a.parts.length]; for (int i = 0; i < s.parts.length; i++) s.parts[i] = join(a.parts[i], b.parts[i]); return s; }
+      else if (a.form == b.form && V2.same(a.list, b.list)) { Shape s = new Shape(FCN); s.form = a.form; s.list = a.list; s.parts = new Shape[a.parts.length]; for (int i = 0; i < s.parts.length; i++) s.parts[i] = join(a.parts[i], b.parts[i], last); return s.even(); }
     }
-    return new Shape(HELD);
+    return mixed(a, b);
+  }
+
+  /** Whether all values of the other form have room in this one. */
+  private boolean has(Shape b) {
+    if (this == b) return true; if (kind == SEQ) { if (!b.tuple() || b.parts.length > parts.length) return false; for (Shape p : b.parts) if (p != null && (parts[0] == null || !parts[0].has(p))) return false; return true; }
+    if (kind != b.kind) return false; if (kind == SET) { Value[] l = join(list, b.list); return l != null && l.length == list.length; }
+    if (kind != FCN) return true; if (form != b.form || parts.length != b.parts.length || !V2.same(list, b.list)) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].has(b.parts[i])) return false; return true;
   }
 
   /** The values of a function, record or tuple that has this form and domain, else null. */
@@ -108,15 +135,16 @@ public final class Shape {
   }
   private int size = -1;
   int words() { return size >= 0 ? size : (size = count()); }
-  private int count() { if (kind == RANGE) return 2; if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
+  private int count() { if (kind == RANGE) return 2; if (kind == SET) return V.words(list.length); if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
   V value(int[] next) {
     switch (kind) {
       case INT: return new V.Int(next[0]++);
       case BOOL: return new V.Bool(next[0]++);
       case STR: return new V.Str(next[0]++);
       case MOD: return new V.Mod(next[0]++);
-      case SET: return new V.Set(list, next[0]++);
+      case SET: { int[] w = new int[V.words(list.length)]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Set(list, w); }
       case HELD: return new V.Held(next[0]++);
+      case ANY: return new V.Any(next[0]++);
       case RANGE: { int r = next[0]; next[0] += 2; return new V.Range(r, r + 1); }
       case SEQ: { int n = next[0]++; V[] v = new V[parts.length == 0 || parts[0] == null ? 0 : parts.length]; for (int i = 0; i < v.length; i++) v[i] = parts[i].value(next); return new V.Seq(n, v); }
       default: { V[] v = new V[parts.length]; for (int i = 0; i < v.length; i++) v[i] = parts[i].value(next); return new V.Fcn(form, list, v); }
@@ -127,9 +155,10 @@ public final class Shape {
     switch (kind) {
       case INT: if (!(v instanceof IntValue)) return false; r[at[0]++] = ((IntValue) v).val; return true;
       case BOOL: if (!(v instanceof BoolValue)) return false; r[at[0]++] = ((BoolValue) v).val ? 1 : 0; return true;
-      case STR: if (!(v instanceof StringValue) || wide(v)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
+      case STR: if (!(v instanceof StringValue) || kept.wide(((StringValue) v).val)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
       case MOD: if (atom(v) != 3) return false; r[at[0]++] = ((ModelValue) v).index; return true;
       case HELD: r[at[0]++] = kept.add(v); return true;
+      case ANY: try { r[at[0]++] = kept.terms.of(v); return true; } catch (Code.Ask e) { return false; }
       case RANGE: if (!(v instanceof IntervalValue)) return false; { IntervalValue i = (IntervalValue) v; if ((long) i.high - i.low >= Integer.MAX_VALUE) throw new Code.Ask("an interval that TLC finds too long"); boolean none = i.low > i.high; r[at[0]++] = none ? 1 : i.low; r[at[0]++] = none ? 0 : i.high; return true; }
       case SEQ: {
         if (!(v instanceof TupleValue)) return false;
@@ -139,13 +168,14 @@ public final class Shape {
         for (int i = 0; i < parts.length; i++) if (parts[i] != null) { if (i < e.length) { if (!parts[i].write(e[i], r, at, kept)) return false; } else { int n = parts[i].words(); Arrays.fill(r, at[0], at[0] + n, 0); at[0] += n; } }
         return true;
       }
-      case SET: {
+      case SET: try {
         if (!(v instanceof SetEnumValue)) return false;
-        Value[] e = elements((SetEnumValue) v); long bits = 0; int j = 0;
+        Value[] e = elements((SetEnumValue) v); int from = at[0], j = 0; at[0] += V.words(list.length); Arrays.fill(r, from, at[0], 0);
+        if (list.length > 8 && atom(list[0]) == 0) { Lists.One o = kept.terms.lists.of(list); for (Value x : e) { int k = o.place(kept.terms.of(x)); if (k < 0) return false; r[from + k / V.EACH] |= 1L << k % V.EACH; } return true; }
         // All members of the list can be compared with each other. So can `x` as soon as it is one of them: equal values have the same form.
-        for (Value x : e) { for (; ; j++) { if (j == list.length) return false; Value y = list[j]; if (x == y) break; if (!fits(x, y)) return false; if (y.equals(x)) break; } bits |= 1L << j++; }
-        r[at[0]++] = bits; return true;
-      }
+        for (Value x : e) { for (; ; j++) { if (j == list.length) return false; Value y = list[j]; if (x == y) break; if (!fits(x, y)) return false; if (y.equals(x)) break; } r[from + j / V.EACH] |= 1L << j % V.EACH; j++; }
+        return true;
+      } catch (Code.Ask e) { return false; }
       default: { Value[] l = values(v); if (l == null) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].write(l[i], r, at, kept)) return false; return true; }
     }
   }

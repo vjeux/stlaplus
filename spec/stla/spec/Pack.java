@@ -5,19 +5,30 @@ import java.util.*;
 /**
  * How the words of a state lie in a few words of 64 bits: each of them has a place of its own, and no place goes from one word into the next.
  * Equal states always have equal bits. A value that has no place needs a wider layout, and then all rows are written again.
+ *
+ * A word of {@link Terms} is two numbers: the class of the value, which is all that counts for equality, and its form, which says how TLC prints it. The forms stand behind the words that are
+ * compared. So a state that is equal to one that is there already is found, and the first one stays, with its forms, as in TLC.
  */
 final class Pack {
   /** For each word of a state: where it lies, how many bits it has there, and the number that the bits 0 stand for. */
   final int[] word, shift, bits; final long[] low;
-  /** Words of a row. */
-  final int width;
+  /** Words of a row that are compared, and all of them. */
+  final int width, total; /** Words up to the forms. */ final int body;
+  /** For each word of a state that is one of {@link Terms}: where its form lies; -1 for the others. */
+  final int[] form;
   /** Words that are alike, as the entries of a function are, have the same number. `more` says for each number whether one of them has already needed more bits. */
   private final int[] group; private final boolean[] more;
-  private Pack(int[] bits, long[] low, int[] group, boolean[] more) {
-    this.bits = bits; this.low = low; this.group = group; this.more = more; word = new int[bits.length]; shift = new int[bits.length];
-    int w = 0, s = 0;
+  /** Which words are those of {@link Terms}. */
+  private final boolean[] any;
+  /** Whether a row begins with a word for the key: the class of what TLC takes the fingerprint of, if that is not the state itself. Then only this word is compared. */
+  final boolean keyed;
+  private Pack(int[] bits, long[] low, int[] group, boolean[] more, boolean[] any, boolean keyed) {
+    this.keyed = keyed; this.any = any; this.bits = bits; this.low = low; this.group = group; this.more = more; word = new int[bits.length]; shift = new int[bits.length];
+    int w = keyed ? 1 : 0, s = 0;
     for (int i = 0; i < bits.length; i++) { if (s + bits[i] > 64) { w++; s = 0; } word[i] = w; shift[i] = s; s += bits[i]; }
-    width = w + 1;
+    body = w + 1; width = keyed ? 1 : body; form = new int[bits.length]; Arrays.fill(form, -1);
+    int f = 0; for (int i = 0; i < bits.length; i++) if (this.any[i]) form[i] = f++;
+    total = body + (f + 1) / 2;
   }
 
   /** What is known about the words before the first layout: the smallest and the largest number seen. */
@@ -31,12 +42,14 @@ final class Pack {
     if (s == null) return;
     switch (s.kind) {
       case Shape.BOOL: bits[at[0]++] = 1; return;
-      case Shape.SET: bits[at[0]++] = Math.max(1, s.list.length); return;
+      case Shape.SET: for (int i = 0; i < s.words(); i++) bits[at[0]++] = Math.max(1, V.bits(s.list.length, i)); return;
       case Shape.SEQ: bits[at[0]++] = need(s.parts.length); for (Shape p : s.parts) fixed(p, at, bits); return;
       case Shape.FCN: for (Shape p : s.parts) fixed(p, at, bits); return;
+      case Shape.ANY: bits[at[0]++] = 32; return;
       default: at[0] += s.words();
     }
   }
+  private static void any(Shape s, int[] at, boolean[] any) { if (s == null) return; if (s.kind == Shape.ANY) any[at[0]] = true; if (s.kind == Shape.SEQ) at[0]++; if (s.kind == Shape.SEQ || s.kind == Shape.FCN) { for (Shape p : s.parts) any(p, at, any); return; } at[0] += s.words(); }
   /** The place of a word in a form, whatever the entry of a function or sequence is that it belongs to. */
   private static final class Kind { int number = -1; private Kind each; private final Map<Integer, Kind> parts = new HashMap<>(); Kind each() { return each == null ? each = new Kind() : each; } Kind part(int i) { return parts.computeIfAbsent(i, x -> new Kind()); } }
   private static int alike(Shape s, Kind k, int[] at, int[] group, int n) {
@@ -49,53 +62,59 @@ final class Pack {
   private static int need(long n) { return Math.max(1, 64 - Long.numberOfLeadingZeros(n)); }
 
   /** A layout for these forms with room for what was seen, and for more where that costs no word. */
-  static Pack of(Shape[] shapes, Seen seen) {
+  static Pack of(Shape[] shapes, Seen seen, boolean keyed) {
     int n = seen.min.length; int[] bits = new int[n]; long[] low = new long[n], room = new long[n]; int[] at = {0};
     for (Shape s : shapes) fixed(s, at, bits);
     if (at[0] != n) throw new IllegalStateException("words of a state");
     int[] all = bits.clone();
     for (int i = 0; i < n; i++) if (bits[i] == 0) { low[i] = Math.min(0, seen.min[i]); room[i] = seen.max[i] - low[i]; all[i] = Math.min(need(room[i]) + 1, 33); }
     int[] group = new int[n]; at[0] = 0; int k = 0; Kind top = new Kind(); for (int i = 0; i < shapes.length; i++) k = alike(shapes[i], top.part(i), at, group, k);
-    Pack p = new Pack(all, low, group, new boolean[k]);
+    boolean[] any = new boolean[n]; at[0] = 0; for (Shape s : shapes) any(s, at, any);
+    Pack p = new Pack(all, low, group, new boolean[k], any, keyed);
     // One bit more for each number, as long as the rows do not become longer.
     for (int more = 1; more < 32; more++) {
-      int[] b = all.clone(); boolean any = false;
-      for (int i = 0; i < n; i++) if (bits[i] == 0 && b[i] < 33) { b[i]++; any = true; }
-      if (!any) break;
-      Pack q = new Pack(b, low, group, p.more); if (q.width > p.width) break;
+      int[] b = all.clone(); boolean one = false;
+      for (int i = 0; i < n; i++) if (bits[i] == 0 && b[i] < 33) { b[i]++; one = true; }
+      if (!one) break;
+      Pack q = new Pack(b, low, group, p.more, any, keyed); if (q.body > p.body) break;
       p = q; all = b;
     }
     return p;
   }
   /** For tests: some numbers get fewer bits. */
-  Pack squeeze(Random r) { int[] b = bits.clone(); for (int i = 0; i < b.length; i++) if (b[i] > 4 && r.nextInt(3) == 0) b[i] = 1 + r.nextInt(3); return new Pack(b, low.clone(), group, more); }
+  Pack squeeze(Random r) { int[] b = bits.clone(); for (int i = 0; i < b.length; i++) if (b[i] > 4 && !any[i] && r.nextInt(3) == 0) b[i] = 1 + r.nextInt(3); return new Pack(b, low.clone(), group, more, any, keyed); }
   /** A layout in which this state has a place, too. When a second one of some words that are alike needs more bits, all of them get them: else each could come on its own, and all rows
    *  would be written again each time. */
   Pack with(long[] w, int from) {
-    int[] b = bits.clone(); long[] l = low.clone(); boolean[] m = more.clone(), all = new boolean[m.length]; boolean any = false;
+    int[] b = bits.clone(); long[] l = low.clone(); boolean[] m = more.clone(), all = new boolean[m.length]; boolean one = false;
     for (int i = 0; i < b.length; i++) {
       long x = w[from + i], top = l[i] + (b[i] == 64 ? -1L : (1L << b[i]) - 1);
-      if (b[i] == 64 || x >= l[i] && x <= top) continue;
+      if (b[i] == 64 || any[i] || x >= l[i] && x <= top) continue;
       l[i] = Math.min(l[i], x); b[i] = Math.min(64, need(Math.max(top, x) - l[i]) + 2);
-      if (m[group[i]]) all[group[i]] = any = true; m[group[i]] = true;
+      if (m[group[i]]) all[group[i]] = one = true; m[group[i]] = true;
     }
-    if (any) {
+    if (one) {
       long[] lo = new long[m.length], hi = new long[m.length]; boolean[] some = new boolean[m.length];
       for (int i = 0; i < b.length; i++) { int g = group[i]; if (b[i] > 62) all[g] = false; if (!all[g]) continue; long top = l[i] + (1L << b[i]) - 1; lo[g] = some[g] ? Math.min(lo[g], l[i]) : l[i]; hi[g] = some[g] ? Math.max(hi[g], top) : top; some[g] = true; }
       for (int i = 0; i < b.length; i++) if (all[group[i]]) { l[i] = lo[group[i]]; b[i] = need(hi[group[i]] - l[i]); }
     }
-    return new Pack(b, l, group, m);
+    return new Pack(b, l, group, m, any, keyed);
   }
 
   /** Whether all words have a place. */
-  boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (bits[i] < 64 && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
+  boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (bits[i] < 64 && !any[i] && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
   /** Writes a row; false if a word has no place. */
   boolean pack(long[] w, int from, long[] row, int to) {
-    for (int i = 0; i < width; i++) row[to + i] = 0;
-    for (int i = 0; i < bits.length; i++) { long x = w[from + i] - low[i]; if (bits[i] < 64 && x >>> bits[i] != 0) return false; row[to + word[i]] |= x << shift[i]; }
+    for (int i = 0; i < total; i++) row[to + i] = 0;
+    for (int i = 0; i < bits.length; i++) {
+      long x = w[from + i]; if (any[i]) { row[to + body + form[i] / 2] |= x >>> 32 << 32 * (form[i] & 1); x &= 0xffffffffL; }
+      x -= low[i]; if (bits[i] < 64 && x >>> bits[i] != 0) return false; row[to + word[i]] |= x << shift[i];
+    }
+    if (keyed) row[to] = w[from + bits.length];
     return true;
   }
-  void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; w[to + i] = x + low[i]; } }
+  void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }
+  boolean any(int i) { return any[i]; }
 
   /** The hash of a row. The code has the same steps, see {@link Whole}. */
   static final long MIX = 0x9e3779b97f4a7c15L;

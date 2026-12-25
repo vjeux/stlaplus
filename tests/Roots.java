@@ -13,7 +13,7 @@ import java.util.stream.*;
  *
  * A reference is safe while the collector runs if it is in a word of the shadow stack that belongs to the frame, or if it can be reached from an argument (which the caller keeps)
  * through fields that never change. All others are lost when something is called that can collect, and it is a mistake if the code uses them later, or hands them to a function that
- * can collect.
+ * can collect. Objects of some classes are registered when they are made and never collected (`lasting` in gen/classes.blood); that this happens is checked too.
  *
  * `without`: takes away single words that keep something, and says whether it notices. `program`: how much the native stack can grow before a thread looks whether it ends.
  */
@@ -273,7 +273,7 @@ public class Roots {
     /** The arguments that it can be reached from, if it is fixed. */
     final BitSet of;
     V(boolean ref, boolean fixed, boolean lost, Keeps at, String type) { this(ref, fixed, lost, at, type, NOBODY); }
-    V(boolean ref, boolean fixed, boolean lost, Keeps at, String type, BitSet of) { this.ref = ref; this.fixed = fixed; this.lost = lost; this.at = at; this.type = type; this.of = of; }
+    V(boolean ref, boolean fixed, boolean lost, Keeps at, String type, BitSet of) { boolean stays = ref && stay.contains(type); this.ref = ref; this.fixed = fixed || stays; this.lost = lost && !stays; this.at = at; this.type = type; this.of = of; }
     static V argument(String t, int i, boolean kept) { BitSet b = new BitSet(); b.set(i); return new V(true, kept, false, NONE, t, b); }
     static BitSet union(BitSet a, BitSet b) { if (a.equals(b)) return a; BitSet c = (BitSet) a.clone(); c.or(b); return c; }
     static final Keeps NONE = new Keeps(List.of(new BitSet()));
@@ -342,7 +342,46 @@ public class Roots {
       for (Fn g : to) { f.gcs |= g.gcs; if (!out) f.gc |= g.gc; }
     }
   }
-  static final Map<String, List<Fn>> byLast = new HashMap<>();
+ static final Map<String, List<Fn>> byLast = new HashMap<>();
+  /** Classes whose objects are never collected, because each one is registered when it is made: a reference to one is always safe. And their arrays that are registered before another one takes their place. */
+  static final java.util.Set<String> stay = new HashSet<>(), replaced = new HashSet<>();
+  /** Reads which classes these are, and whether all objects and arrays are registered. */
+  static int stays(Path classes, List<Fn> l) throws IOException {
+    String t = Files.readString(classes);
+    Matcher m = Pattern.compile("pub fn lasting\\(c: u32, vm: VM\\) -> bool \\{ (.*) \\}").matcher(t);
+    if (!m.find()) return 0;
+    Map<Integer, String> name = new HashMap<>(); Map<String, Integer> number = new HashMap<>();
+    for (Matcher k = Pattern.compile("pub const C_(\\w+): u32 = (\\d+)").matcher(t); k.find(); ) { name.put(Integer.parseInt(k.group(2)), k.group(1)); number.put(k.group(1), Integer.parseInt(k.group(2))); }
+    java.util.Set<Integer> top = new HashSet<>();
+    for (Matcher k = Pattern.compile("C_(\\w+)").matcher(m.group(1)); k.find(); ) top.add(number.get(k.group(1)));
+    // Number, superclass, last class below, words, places of references, interfaces, flags, name.
+    Map<Integer, String[]> of = new HashMap<>();
+    for (String r : t.substring(t.indexOf("CLASS_TABLE: str = \"") + 20, t.indexOf('"', t.indexOf("CLASS_TABLE: str = \"") + 21)).split("\\\\n")) { String[] f = r.split(" "); of.put(Integer.parseInt(f[0]), f); }
+    for (int c : of.keySet()) { boolean in = false; for (int k = c; k != 0 && of.containsKey(k); k = Integer.parseInt(of.get(k)[1])) { in |= top.contains(k); for (String i : of.get(k)[5].split(",")) in |= !i.equals("-") && top.contains(Integer.parseInt(i)); } if (in) stay.add(name.get(c)); }
+    int bad = 0, made = 0;
+    for (Fn f : l) {
+      String[] n = f.name.split("\\.", 2);
+      for (int i = f.from; i < f.to - 4; i++) {
+        String k = f.toks[i].s;
+        // `alloc(C_X, `: only a function that registers the object at once.
+        if (k.equals("alloc") && f.toks[i + 2].s.startsWith("C_") && stay.contains(f.toks[i + 2].s.substring(2))) {
+          made++;
+          String next = Arrays.stream(f.toks, i, Math.min(i + 42, f.to)).map(y -> y.s).collect(Collectors.joining(" "));
+          if (!next.matches("alloc \\( \\w+ , \\d+ , vm , mut th \\) \\? \\} \\. keep \\( sf , 0 , vm \\) Lasting \\. add \\( Object \\{ r : this \\. r \\} , vm , mut th \\) \\? .*")) { bad++; System.out.println(f.file + ":" + f.toks[i].line + ": " + f.name + ": an object that stays is not registered"); }
+        }
+      }
+    }
+    // Fields that are written by `_put`, which registers what was there. Who writes one in another way makes a mistake, see `change`.
+    for (Fn f : l) if (f.field != null && !f.isStatic && f.ret.endsWith("Arr") && stay.contains(f.name.substring(0, f.name.indexOf('.')))) {
+      String n = f.name.substring(f.name.indexOf('.') + 1);
+      Fn g = fns.get(f.name.substring(0, f.name.length() - n.length()) + n + "put");
+      if (g == null) continue;
+      if (!Arrays.stream(g.toks, g.from, g.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ replace \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? \\}")) { bad++; System.out.println(g.name + " does not register what was there"); }
+      replaced.add(f.name);
+    }
+    System.out.printf("%d classes whose objects stay, made in %d functions, %d arrays that others can replace%n", stay.size(), made, replaced.size());
+    return bad;
+  }
   static final java.util.Set<String> mutable = Collections.synchronizedSet(new HashSet<>());
   static boolean verbose, setters = true;
   /** The constructors: what `new` functions call for their new object, and what these call for it. */
@@ -369,7 +408,9 @@ public class Roots {
     }
   }
   /** The runtime does the same in `ofChars`, with a new object, and what reflection writes keeps the old value: see Reflection.keep. */
-  static void change(String fn, Fn f) { if (f.name.matches("member[0-9]+") && Arrays.stream(f.toks, f.from, f.to).anyMatch(t -> t.s.equals("keep"))) return; String n = fn.substring(0, fn.length() - (fn.endsWith("_set") ? 3 : 4)); Fn g = fns.get(n); if (g != null && g.field != null && mutable.add(n) && verbose) System.out.println("changes " + n + " in " + f.name); }
+  /** Reflection keeps what it overwrites. */
+  static boolean keeps(Fn f) { return f.name.matches("member[0-9]+") && Arrays.stream(f.toks, f.from, f.to).anyMatch(t -> t.s.equals("keep")); }
+  static void change(String fn, Fn f) { if (keeps(f)) return; String n = fn.substring(0, fn.length() - (fn.endsWith("_set") ? 3 : 4)); Fn g = fns.get(n); if (g != null && g.field != null && mutable.add(n) && verbose) System.out.println("changes " + n + " in " + f.name); }
   static final Map<String, Integer> unknown = new TreeMap<>();
 
   static final class Flow {
@@ -643,6 +684,7 @@ public class Roots {
         held.add(hold(self));
       }
       else if (setters && (fn.endsWith("_set") || fn.endsWith("_init")) && !f.name.startsWith(fn.substring(0, fn.indexOf('.') + 1) + "clinit")) change(fn, f);
+      if (fn.endsWith("_set") && replaced.contains(fn.substring(0, fn.length() - 3)) && !keeps(f)) say(k.line, "puts another array into a field and does not register what was there");
       for (Node a : k.args) { held.add(hold(eval(a))); if (s == null) return V.plain("?"); }
       if (fn.endsWith(".cast") || fn.endsWith(".is")) {
         V v = drop(held.get(0), k.line, "an argument");
@@ -678,6 +720,7 @@ public class Roots {
       }
       if (g.field != null) {
         if (!isRef(g.ret)) return V.plain(g.ret);
+        if (replaced.contains(g.name)) return V.fixed(g.ret);
         if (mutable.contains(g.name)) return V.fresh(g.ret);
         if (g.isStatic) return V.fixed(g.ret);
         // A constructor can still change its own fields.
@@ -800,6 +843,7 @@ public class Roots {
       try { f.body = p.block(); } catch (RuntimeException x) { if (bad++ < 20) System.out.println("CANNOT READ " + f.name + ": " + x); }
     }
     makers(gen);
+    int late = stays(dir.resolve("gen/classes.blood"), gen);
     // Who sets fields.
     List<Fn> work = gen.stream().filter(f -> f.body != null).toList();
     work.parallelStream().forEach(f -> { try { new Flow(f, false, null).run(); } catch (RuntimeException x) { } });
@@ -837,9 +881,9 @@ public class Roots {
     out.stream().limit(Integer.getInteger("top", 60)).forEach(System.out::println);
     if (verbose) unknown.entrySet().stream().sorted((x, y) -> y.getValue() - x.getValue()).limit(60).forEach(e -> System.out.println("unknown " + e.getKey() + " " + e.getValue()));
     System.out.printf("%d functions can collect and come back, %d collect only before an exception, %d never come back, %d need their arguments after a collection, %d return what their arguments hold%n", work.stream().filter(f -> f.gc).count(), work.stream().filter(f -> f.gcs && !f.gc).count(), work.stream().filter(f -> f.never).count(), work.stream().filter(f -> f.asks).count(), work.stream().filter(f -> f.tight && isRef(f.ret)).count());
-    System.out.printf("%d mistakes, %d functions could not be read, %.1f s%n", out.size(), bad, (System.nanoTime() - t0) / 1e9);
+    System.out.printf("%d mistakes, %d functions could not be read, %.1f s%n", out.size() + late, bad, (System.nanoTime() - t0) / 1e9);
     if (System.getProperty("program") != null) stack(work, hand, System.getProperty("program"));
     if (Integer.getInteger("without") != null) without(work, Integer.getInteger("without"));
-    System.exit(out.isEmpty() && bad == 0 ? 0 : 1);
+    System.exit(out.isEmpty() && bad == 0 && late == 0 ? 0 : 1);
   }
 }

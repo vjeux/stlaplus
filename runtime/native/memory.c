@@ -140,7 +140,7 @@ size_t stla_code(const uint8_t *code, size_t n) {
 }
 void stla_code_free(size_t at, size_t n) { munmap((void *) at, n); }
 size_t stla_heap(void) { return (size_t) heap; }
-uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out) { return ((uint64_t (*)(uint64_t *, uint64_t *)) at)(regs, out); }
+uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) { return ((uint64_t (*)(uint64_t *, uint64_t *, uint64_t *)) at)(regs, out, table); }
 
 /// The first 12 bits of 1 / x. Java's functions begin with this instruction, and some of their results depend on what the processor makes of it.
 uint32_t stla_reciprocal(uint32_t x) {

@@ -79,9 +79,9 @@ final class Tests {
     for (Batch b : r) {
       if (b.always) continue;
       int n = b.kind == Live.STEP ? enabled.length : 0; b.code = Whole.test(b.plain, p, b.kind == Live.STEP ? 2 : 1, n); Mach m = new Mach(b.code, false); b.bytes = m.n; b.at = Machine.code(m.code()); if (b.at == 0) return null;
-      if (regs.length < b.code.regs) regs = new long[b.code.regs * 2];
+      if (regs.length < b.code.slots) regs = new long[b.code.slots * 2];
     }
-    if (regs.length < 2 * p.width + 1 + enabled.length) regs = new long[2 * p.width + 1 + enabled.length];
+    if (regs.length < 2 * p.total + 1 + enabled.length) regs = new long[2 * p.total + 1 + enabled.length];
     return r.toArray(new Batch[0]);
   }
 
@@ -89,7 +89,7 @@ final class Tests {
 
   private boolean open, ready;
   /** Lets a batch answer for entry `i`, on the rows in `regs`. */
-  private void ask(Batch b, int i) { if (i >= b.says.length) b.says = Arrays.copyOf(b.says, i * 2); long r = ready && !b.always && Machine.run(b.at, regs, NONE) == 1 ? regs[0] : -1; b.says[i] = r; if (r < 0) open = true; }
+  private void ask(Batch b, int i) { if (i >= b.says.length) b.says = Arrays.copyOf(b.says, i * 2); long r = -1; if (ready && !b.always) try { if (Machine.go(b.at, regs, NONE, engine.terms, b.code) == 1) r = regs[0]; } catch (Terms.Full e) { } b.says[i] = r; if (r < 0) open = true; }
 
   /**
    * Says to {@link Live} what the tests say about state `me` and the next states in its list. `s` is the state as TLC's object, if there is one. False if TLC has to do it.
@@ -114,6 +114,64 @@ final class Tests {
     }
     return true;
   }
+  /**
+   * With a view or symmetry: what the tests say about the present state `me` and about each next state in `kin`, in the order `o`. `s` is the state as an object, if there is one. Null if TLC has to do it, or if there is no memory.
+   */
+  Alike.Near near(Store t, int me, TLCState s, Kin kin, int[] o) {
+    int n = kin.n, w = t.width(); open = false; ready = made == t.layout(); if (regs.length < 2 * w + 1 + enabled.length) regs = new long[2 * w + 1 + enabled.length];
+    t.row(me, regs, 1); for (Batch b : enabled) ask(b, 0); long[] on = new long[enabled.length]; boolean closed = false; for (int j = 0; j < on.length; j++) { on[j] = enabled[j].says[0]; closed |= on[j] < 0; }
+    byte[] one = new byte[live.ones.size()]; TLCState z = s;
+    try {
+      for (Batch b : states) ask(b, 0); for (Batch[] l : nodes) for (Batch b : l) ask(b, 0);
+      if (open || Run.MACHINE == 2) z = s != null ? s : t.state(me);
+      long[] st = new long[live.stateWords]; for (Batch b : states) set(st, b, open(b, 0, z, null, one, null)); long[] in = new long[nodes.length]; for (int i = 0; i < in.length; i++) in[i] = nodes(nodes[i], 0, z);
+      Alike.Near r = new Alike.Near(st, in, live.tell(step(t, me, null, -1, z, on, closed, one)));
+      for (int i : o) {
+        TLCState y = null; boolean have = ready && kin.row(i, made, regs, 1); for (Batch[] l : nodes) for (Batch b : l) if (have) ask(b, 0); else no(b);
+        long[] x = new long[nodes.length]; for (int j = 0; j < x.length; j++) { if (y == null && asks(nodes[j])) y = kin.state(i); x[j] = nodes(nodes[j], 0, y); }
+        r.add(kin.number[i], i, x, live.tell(step(t, me, kin, i, z, on, closed, one)));
+        if (y != null || open) { if (z == null) z = t.state(me); asked++; } else coded++;
+      }
+      return r;
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (Run.MACHINE == 2 && e instanceof IllegalStateException) throw e; Run.mine(e); return null; }
+  }
+  private static void no(Batch b) { b.says[0] = -1; }
+  private static boolean asks(Batch[] l) { if (Run.MACHINE == 2) return true; for (Batch b : l) if (b.says[0] < 0) return true; return false; }
+  /** The answer of a batch at entry `i`, from TLC if the code asks. */
+  private long open(Batch b, int i, TLCState s, TLCState y, byte[] one, byte[] two) {
+    long r = b.says[i]; if (r >= 0 && Run.MACHINE == 2) { long q = tlc(b, s, y); if (q != r) throw new IllegalStateException("temporal test " + b.kind + " from " + b.from + ": machine code " + r + ", TLC " + q + " for\n" + s + "\n" + y); }
+    return r >= 0 ? r : tlc(b, s, y, one, two);
+  }
+  private long nodes(Batch[] l, int i, TLCState s) { long r = 0; byte[] one = null; for (Batch b : l) { if (b.says[i] < 0 && one == null) one = new byte[live.ones.size()]; r |= open(b, i, s, null, one, null) << b.from; } return r; }
+  /** What is said about the step from `me` to the next state `i`, or to itself. */
+  private long[] step(Store t, int me, Kin kin, int i, TLCState s, long[] on, boolean closed, byte[] one) {
+    long[] r = new long[live.stepWords]; if (steps.length == 0) return r;
+    int w = t.width(); boolean have = ready && !closed; if (have) { t.row(me, regs, 1); if (kin == null) t.row(me, regs, w + 1); else have = kin.row(i, made, regs, w + 1); System.arraycopy(on, 0, regs, 2 * w + 1, on.length); }
+    for (Batch b : steps) if (have) ask(b, 0); else no(b);
+    TLCState y = null, x = s; byte[] two = null; if (asks(steps)) { if (x == null) x = t.state(me); y = kin == null ? x : kin.state(i); two = new byte[live.twos.size()]; }
+    for (Batch b : steps) set(r, b, open(b, 0, x, y, one, two)); return r;
+  }
+  private static void set(long[] w, Batch b, long x) { int i = b.from >> 6, j = b.from & 63; w[i] |= x << j; if (j + b.size > 64) w[i + 1] |= x >>> 64 - j; }
+
+  /** Says with which nodes a behavior can begin in the initial states from number `from` on. False if TLC has to do that. */
+  boolean first(Store t, int from, int n) {
+    if (!live.room(n)) return false; ready = made == t.layout(); if (regs.length < t.width() + 1) regs = new long[t.width() + 1];
+    try {
+      for (int k = from; k < n; k++) {
+        TLCState s = null; boolean all = true; if (nodes.length > 0) t.row(k, regs, 1);
+        for (Batch[] l : nodes) {
+          if (l.length == 0) continue;
+          Live.Side x = l[0].s; long m = 0; boolean asks = false; for (Batch b : l) { ask(b, 0); asks |= b.says[0] < 0; m |= b.says[0] << b.from; }
+          // TLC looks only at the nodes with which a behavior can begin. If one of the others fails, that comes later, when the state is a next state.
+          if (asks || Run.MACHINE == 2) { if (s == null) s = t.state(k); long q = 0; for (long y = x.first; y != 0; y &= y - 1) { int i = Long.numberOfTrailingZeros(y); if (x.o.getTableau().getNode(i).isConsistent(s, tool)) q |= 1L << i; } if (!asks && (m & x.first) != q) throw new IllegalStateException("nodes " + m + " for an initial state, TLC " + q); if (asks) { m = q; all = false; } }
+          live.begin(x, k, m); if (!asks) live.tell(x, Live.NODE, 0, x.nodes, k, m);
+        }
+        if (all) live.know(k);
+      }
+      return true;
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (Run.MACHINE == 2 && e instanceof IllegalStateException) throw e; Run.mine(e); return false; }
+  }
+
   /** What TLC says to one test. */
   private boolean tlc(Batch b, int i, TLCState s, TLCState t) { for (Parts x : parts(b, i)) if (!x.node.eval(tool, s, t)) return false; return true; }
   private long tlc(Batch b, TLCState s, TLCState t) { long r = 0; for (int i = 0; i < b.size; i++) if (tlc(b, i, s, t)) r |= 1L << i; return r; }
@@ -146,7 +204,7 @@ final class Tests {
     long[] u = new long[b.plain.regs]; System.arraycopy(one, 1, u, 1, engine.words); boolean closed = false;
     if (two != null) { System.arraycopy(two, 1, u, engine.words + 1, engine.words); for (int j = 0; j < enabled.length; j++) { u[2 * engine.words + 1 + j] = enabled[j].says[0]; closed |= enabled[j].says[0] < 0; } }
     if (closed) return;
-    q = Code.run(b.plain.all, u, null, null) ? u[0] : -1; String c = "" + r; if (r >= 0) try { c = "" + tlc(b, s, y); } catch (RuntimeException e) { c = "an error: " + e.getMessage(); }
+    q = Code.run(b.plain.all, u, null, null, engine.terms) ? u[0] : -1; String c = "" + r; if (r >= 0) try { c = "" + tlc(b, s, y); } catch (RuntimeException e) { c = "an error: " + e.getMessage(); }
     if (q != r || !c.equals("" + r)) throw new IllegalStateException("temporal test " + b.kind + " from " + b.from + ": machine code " + r + ", interpreter " + q + ", TLC " + c + " for\n" + s + "\n" + y);
   }
 }

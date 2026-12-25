@@ -14,7 +14,30 @@ pub fn Object.getClass(this: Object, vm: VM, mut th: Th) -> Class needs { Os } f
     let i: u32 = 1
     while i < n { vm.st(r + i, vm.ld(this.r + i)); i += 1 }
     published()
-    Object { r: r }
+    made(Object { r: r }, c, vm, mut th)?
+}
+/// An object that no constructor made. If it is one that stays, it has to be registered like those that one made, see `java.lang.Lasting`.
+fn made(o: Object, c: u32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    if !lasting(c, vm) { return o }
+    let sf = th.begin(1, vm)
+    let _ = o.keep(sf, 0, vm)
+    th.begun(sf, vm)?
+    Lasting.add(o, vm, mut th)?
+    leave(o, sf, mut th)
+}
+/// Puts another array into the field at `a` of an object that stays. The one that was there stays too: a method that uses it does not tell the collector.
+pub fn replace(a: u32, v: u32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    loop {
+        let old = vm.ld(a)
+        if old != 0 && old != v {
+            let sf = th.begin(1, vm)
+            vm.st(sf, old)
+            th.begun(sf, vm)?
+            Lasting.add(Object { r: old }, vm, mut th)?
+            th.sp = sf
+        }
+        if vm.cas(a, old, v) { return () }
+    }
 }
 
 // ---------------------------------------------------------------- classes
@@ -324,7 +347,8 @@ pub fn lossy(b: [u8]) -> str { std.bytes.to_str(b) ?? "?" }
 
 // ---------------------------------------------------------------- serialization
 
-pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); Object { r: alloc(k, if k >= CLASS_COUNT { c.words_(vm).to_u32() } else { vm.gc.words[k] }, vm, mut th)? } }
+pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); let r = alloc(k, if k >= CLASS_COUNT { c.words_(vm).to_u32() } else { vm.gc.words[k] }, vm, mut th)?; made(Object { r: r }, k, vm, mut th)? }
+pub fn Raw.collect(a: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } { vm.stv(G_WEAK, a.r); th.collect(vm); vm.stv(G_WEAK, 0) }
 pub fn Raw.getInt(o: Object, at: i32, vm: VM) -> i32 { vm.getI(o.r, at.to_u32()) }
 pub fn Raw.getLong(o: Object, at: i32, vm: VM) -> i64 { vm.getJ(o.r, at.to_u32()) }
 pub fn Raw.getObject(o: Object, at: i32, vm: VM) -> Object { Object { r: vm.getL(o.r, at.to_u32()) } }

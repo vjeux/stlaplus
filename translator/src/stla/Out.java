@@ -166,6 +166,7 @@ final class Out {
       s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append('(').append(self).append("vm: VM) -> ").append(t).append(" { ");
       s.append(getter(v, t, base, off)).append(" }\n");
       if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, Model.wide(v.ty) ? "Relaxed" : "Release")).append(" }\n");
+      if (b.replaced(v) && called.contains(v.name + "put")) s.append("/// Somebody can still use what was there, so it stays.\npub fn ").append(n).append('.').append(v.name).append("put(this: ").append(n).append(", v: ").append(t).append(", vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + ").append(v.off).append(", v.r, vm, mut th)? }\n");
       if (called.contains(v.name + "set")) s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "SeqCst" : "Relaxed")).append(" }\n");
     }
   }
@@ -274,7 +275,12 @@ final class Out {
     if (args.endsWith(", ")) args = args.substring(0, args.length() - 2);
     String init = "this." + m.name + "(" + args + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
     s.append("pub fn ").append(c.name).append('.').append(m.name.replaceFirst("^init", "new")).append('(').append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(Body.effects(fx)).append(" {\n");
-    if ((m.fx & Model.GC) != 0) {
+    if (b.lasts(c)) {
+      s.append("    let sf = th.enter(1, 1, vm)?\n");
+      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
+      s.append("    Lasting.add(Object { r: this.r }, vm, mut th)?\n    th.sp = sf\n");
+      s.append("    ").append(init).append("\n    published()\n    return this\n}\n");
+    } else if ((m.fx & Model.GC) != 0) {
       s.append("    let sf = th.enter(1, 1, vm)?\n");
       s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
       s.append("    ").append(init).append("\n    published()\n    return leave(this, sf, mut th)\n}\n");
@@ -345,6 +351,7 @@ final class Out {
     s.append("\npub const CLASS_COUNT: u32 = ").append(b.classCount).append('\n');
     s.append("pub const STATICS_END: u32 = ").append(b.staticEnd).append('\n');
     s.append("pub const CLASS_WORDS: u32 = ").append(words).append('\n');
+    s.append("\n/// Whether objects of a class stay in memory, see Build.LASTING in the translator.\npub fn lasting(c: u32, vm: VM) -> bool { ").append(b.lasting().isEmpty() ? "false" : b.lasting().stream().map(k -> "vm.isSub(c, C_" + k.name + ")").collect(Collectors.joining(" || "))).append(" }\n");
     s.append("\n// For each class: number, superclass, last class below it, words, words with references, all interfaces, flags, name.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
     s.append("pub const CLASS_TABLE: str = \"");
     for (Cls c : l) {

@@ -30,6 +30,7 @@ final class V2 {
   static int words(V v) {
     if (v instanceof V.Known) return 0;
     if (v instanceof V.Range) return 2;
+    if (v instanceof V.Set) return ((V.Set) v).w.length;
     if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; if (f.words < 0) { int n = 0; for (V x : f.vals) n += words(x); f.words = n; } return f.words; }
     if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; if (s.words < 0) { int n = 1; for (V x : s.vals) n += words(x); s.words = n; } return s.words; }
     return 1;
@@ -42,7 +43,7 @@ final class V2 {
   }
   static List<Integer> registers(V v, List<Integer> l) {
     if (v instanceof V.Int) l.add(((V.Int) v).r); else if (v instanceof V.Bool) l.add(((V.Bool) v).r); else if (v instanceof V.Str) l.add(((V.Str) v).r); else if (v instanceof V.Mod) l.add(((V.Mod) v).r);
-    else if (v instanceof V.Set) l.add(((V.Set) v).r); else if (v instanceof V.Held) l.add(((V.Held) v).r); else if (v instanceof V.Range) { l.add(((V.Range) v).lo); l.add(((V.Range) v).hi); }
+    else if (v instanceof V.Set) for (int r : ((V.Set) v).w) l.add(r); else if (v instanceof V.Any) l.add(((V.Any) v).r); else if (v instanceof V.Held) l.add(((V.Held) v).r); else if (v instanceof V.Range) { l.add(((V.Range) v).lo); l.add(((V.Range) v).hi); }
     else if (v instanceof V.Fcn) for (V x : ((V.Fcn) v).vals) registers(x, l); else if (v instanceof V.Seq) { l.add(((V.Seq) v).len); for (V x : ((V.Seq) v).vals) registers(x, l); }
     else if (!(v instanceof V.Known)) throw new IllegalStateException("a description without registers");
     return l;
@@ -53,7 +54,8 @@ final class V2 {
     if (v instanceof V.Bool) return new V.Bool(next[0]++);
     if (v instanceof V.Str) return new V.Str(next[0]++);
     if (v instanceof V.Mod) return new V.Mod(next[0]++);
-    if (v instanceof V.Set) return new V.Set(((V.Set) v).list, next[0]++);
+    if (v instanceof V.Set) { int[] w = new int[((V.Set) v).w.length]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Set(((V.Set) v).list, w); }
+    if (v instanceof V.Any) return new V.Any(next[0]++);
     if (v instanceof V.Held) return new V.Held(next[0]++);
     if (v instanceof V.Range) { int r = next[0]; next[0] += 2; return new V.Range(r, r + 1); }
     if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; return new V.Fcn(f.kind, f.dom, renumber(f.vals, next)); }
@@ -63,15 +65,19 @@ final class V2 {
   }
   static V[] renumber(V[] l, int[] next) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = renumber(l[i], next); return r; }
   static V[] known(Value[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = new V.Known(l[i]); return r; }
-  static Value members(V.Set s, long bits) { ValueVec l = new ValueVec(Long.bitCount(bits)); for (int i = 0; i < s.list.length; i++) if ((bits >>> i & 1) != 0) l.addElement(s.list[i]); return new SetEnumValue(l, true); }
+  static Value members(V.Set s, long[] r) {
+    int n = 0; for (int w : s.w) n += Long.bitCount(r[w]); ValueVec l = new ValueVec(n);
+    for (int j = 0; j < s.w.length; j++) for (long b = r[s.w[j]]; b != 0; b &= b - 1) l.addElement(s.list[j * V.EACH + Long.numberOfTrailingZeros(b)]); return new SetEnumValue(l, true);
+  }
   static Value build(V v, long[] r, Kept kept) {
     if (v instanceof V.Known) return ((V.Known) v).v;
     if (v instanceof V.Int) return IntValue.gen((int) r[((V.Int) v).r]);
     if (v instanceof V.Bool) return r[((V.Bool) v).r] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
     if (v instanceof V.Str) return new StringValue(kept.name(r[((V.Str) v).r]));
     if (v instanceof V.Mod) return ModelValue.mvs[(int) r[((V.Mod) v).r]];
+    if (v instanceof V.Any) return kept.terms.value(r[((V.Any) v).r]);
     if (v instanceof V.Held) return kept.value(r[((V.Held) v).r]);
-    if (v instanceof V.Set) return members((V.Set) v, r[((V.Set) v).r]);
+    if (v instanceof V.Set) return members((V.Set) v, r);
     if (v instanceof V.Range) return new IntervalValue((int) r[((V.Range) v).lo], (int) r[((V.Range) v).hi]);
     if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; Value[] e = new Value[(int) r[s.len]]; for (int i = 0; i < e.length; i++) e[i] = build(s.vals[i], r, kept); return new TupleValue(e); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];

@@ -236,7 +236,7 @@ abstract class Emit {
   String temp() { return "t" + (++temps); }
 
   X keep(X x) {
-    if (!frame || !Model.isRef(x.ty) || x.root) return x;
+    if (!frame || !Model.isRef(x.ty) || x.root || b.lasts(x.ty)) return x;
     fx |= Model.VM;
     X r = new X(keep(x.p(), slot()), x.ty).with(x);
     r.root = true; r.nn = x.nn; r.pure = x.pure;
@@ -244,7 +244,7 @@ abstract class Emit {
   }
 
   /** Something that can collect was put before this expression after it was emitted, so the locals in it need slots. */
-  void behindGc(X x) { for (Symbol s : x.reads) if (Model.isRef(Model.desc(f, s.type))) m.slotted.add(s); }
+  void behindGc(X x) { for (Symbol s : x.reads) if (Model.isRef(Model.desc(f, s.type)) && !b.lasts(Model.desc(f, s.type))) m.slotted.add(s); }
 
   /** Operands evaluated left to right. A value that must outlive a later one, or the call itself, is kept. */
   static final class Seq { String pre = ""; List<X> xs; List<X> all; }
@@ -351,6 +351,7 @@ abstract class Emit {
   final Set<JCTree> visited = Collections.newSetFromMap(new IdentityHashMap<>());
   X made(JCTree e, X x) {
     visited.add(e);
+    if (b.lasts(x.ty)) x.fixed();
     // A cast that changes nothing, and a plus sign, have the code of what is behind them.
     if (!x.pure && !x.s.equals("()")) { List<JCTree> l = made.computeIfAbsent(x.s, k -> new ArrayList<>()); if (l.isEmpty() || !within(e, l.get(l.size() - 1))) l.add(e); }
     return x;
@@ -546,7 +547,7 @@ abstract class Emit {
     fx |= Model.VM;
     X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
     r.pure = o.pure;
-    r.root = o.root && (v.fin || v.neverReassigned) && !m.ctor;
+    r.root = o.root && (v.fin || v.neverReassigned ? !m.ctor : b.lasts(v));
     r.fixed = o.fixed && r.root;
     r.mem = true;
     r.nn = v.jname.startsWith("this$");
@@ -789,6 +790,7 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     Set<Symbol> writes = Set.of();
     boolean gc, storeFails;
     boolean starts; // storing runs a class initializer first
+    boolean replaces; // storing registers what was there, and that can collect
     Set<Symbol> reads = Set.of();
   }
 
@@ -876,6 +878,11 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     fx |= Model.VM;
     if (!fo.nn) p.storeFails = true;
     boolean making = v.vol && m.ctor && fo.isThis;
+    if (b.replaced(v)) {
+      p.replaces = p.storeFails = true;
+      p.store = x -> (twice ? fo : checked(fo, text)).p() + "." + v.name + "put(" + x.s + ", vm, mut th)?";
+      return p;
+    }
     // `o.f += v` finds out that `o` is null when it reads `f`.
     p.store = x -> (twice ? fo : checked(fo, text)).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
     return p;
@@ -894,6 +901,8 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
     r.gc = p.gc || v.gc;
     r.reads = X.union(p.reads, v.reads);
     r.writes = X.union(p.writes, v.writes);
+    // From then on the object keeps what it got.
+    if (p.replaces) { v = keep(v).fixed(); gcPoint(); r.gc = true; }
     if (!value) {
       // `obj.f = v`: the null check comes after v.
       if (!p.pre.isEmpty() && p.storeFails && !v.pure) { String tmp = holdIn(p, v); X y = new X(tmp, t); r.s = p.pre + p.store.apply(y); }

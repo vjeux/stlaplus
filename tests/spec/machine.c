@@ -9,8 +9,8 @@ JNIEXPORT jlong JNICALL Java_stla_spec_Machine_code(JNIEnv *e, jclass c, jbyteAr
   return mprotect(p, n, PROT_READ | PROT_EXEC) ? 0 : (jlong) p;
 }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_free(JNIEnv *e, jclass c, jlong at, jlong n) { munmap((void *) at, n); }
-JNIEXPORT jint JNICALL Java_stla_spec_Machine_run(JNIEnv *e, jclass c, jlong at, jlongArray regs, jlongArray out) {
-  jlong *r = (*e)->GetPrimitiveArrayCritical(e, regs, 0), *o = (*e)->GetPrimitiveArrayCritical(e, out, 0);
-  jint k = ((jint (*)(jlong *, jlong *)) at)(r, o);
-  (*e)->ReleasePrimitiveArrayCritical(e, out, o, 0); (*e)->ReleasePrimitiveArrayCritical(e, regs, r, 0); return k;
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_run__J_3J_3J_3J(JNIEnv *e, jclass c, jlong at, jlongArray regs, jlongArray out, jlongArray table) {
+  jlong *r = (*e)->GetPrimitiveArrayCritical(e, regs, 0), *o = (*e)->GetPrimitiveArrayCritical(e, out, 0), *t = (*e)->GetPrimitiveArrayCritical(e, table, 0);
+  jint k = ((jint (*)(jlong *, jlong *, jlong *)) at)(r, o, t);
+  (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0);  (*e)->ReleasePrimitiveArrayCritical(e, out, o, 0); (*e)->ReleasePrimitiveArrayCritical(e, regs, r, 0); return k;
 }

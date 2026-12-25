@@ -85,14 +85,14 @@ final class Body extends Emit {
     String n = m.name + "_x" + (tails + 1);
     while (c.used.contains(n)) n += "_";
     StringBuilder ps = new StringBuilder(self[0] ? "this: " + c.name + ", " : ""), as = new StringBuilder(self[0] ? "this, " : ""), head = new StringBuilder();
-    if (self[0]) head.append("    vm.st(").append(k.at(k.slot())).append(", this.r)\n");
-    boolean refs = self[0];
+    boolean refs = self[0] && !b.lasts(c);
+    if (refs) head.append("    vm.st(").append(k.at(k.slot())).append(", this.r)\n");
     for (Symbol s : used) {
       X x = local(s);
       k.names.put(s, x.s); k.taken.add(s);
       ps.append(x.s).append(": ").append(bty(x.ty)).append(", ");
       as.append(x.s).append(", ");
-      if (Model.isRef(x.ty)) { refs = true; head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(x.s).append(".r)\n"); }
+      if (Model.isRef(x.ty) && !b.lasts(x.ty)) { refs = true; head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(x.s).append(".r)\n"); }
     }
     if (error != null) { ps.append(error).append(": Ex, "); as.append(error).append(", "); head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(error).append(".ref())\n"); }
     code.accept(k);
@@ -151,7 +151,7 @@ final class Body extends Emit {
     // What the caller keeps, and null, need no place. A value that comes later does.
     if (k != null && (init == null || init.fixed)) v += LATER + "" + k;
     else if (k != null) { fx |= Model.VM; v = keep(init.p(), k); }
-    if (Model.isRef(t)) given(s, init == null ? new X("", t).fixed() : init);
+    if (Model.isRef(t)) given(s, init == null || b.lasts(t) ? new X("", t).fixed() : init);
     // The slot can hold a value from an earlier round of a loop. It only keeps an object alive for longer.
     return "let " + n + ": " + bty(t) + " = " + v;
   }
@@ -528,7 +528,7 @@ final class Body extends Emit {
     boolean fin = false;
     for (Level v : levels) { fin |= v instanceof Fin; if (v instanceof Loop) ((Loop) v).left = true; }
     X x = s.expr == null ? null : ex(s.expr, m.ret);
-    if (x != null && Model.isRef(m.ret) && !x.fixed) m.loose = true;
+    if (x != null && Model.isRef(m.ret) && !x.fixed && !b.lasts(m.ret)) m.loose = true;
     if (fin && x != null && !(x.pure && x.reads.isEmpty() && x.k != null)) {
       String r = fresh("r");
       // The finalizer can give the local another value.
@@ -1028,7 +1028,9 @@ final class Body extends Emit {
     Fld v = c.fieldByName.get(d.name.toString());
     X x = ex(d.init, v.ty);
     fx |= Model.VM;
-    line(v.isStatic ? c.name + "." + v.name + "set(" + x.s + ", vm)" : "this." + v.name + "set(" + x.s + ", vm)");
+    // A constructor of a superclass can have called a method that sets it.
+    if (b.replaced(v)) { line("this." + v.name + "put(" + keep(x).s + ", vm, mut th)?"); gcPoint(); }
+    else line(v.isStatic ? c.name + "." + v.name + "set(" + x.s + ", vm)" : "this." + v.name + "set(" + x.s + ", vm)");
     slots = keep;
   }
 

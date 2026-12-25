@@ -390,6 +390,8 @@ public class ModelChecker extends AbstractChecker
         }
 		try {
 			tool.getInitStates(functor);
+			if (functor.start != null) { functor.start.end(numberOfInitialStates); } // sTLA+: for tests
+		} catch (stla.spec.Start.Done done) { // sTLA+: code has made all others
 		} catch (DoInitFunctor.InvariantViolatedException ive) {
 			this.errState = functor.errState;
 			return functor.returnValue;
@@ -1138,7 +1140,55 @@ public class ModelChecker extends AbstractChecker
 	 * An implementation of {@link IStateFunctor} for
 	 * {@link ModelChecker#doInit(boolean)}.
 	 */
-	private class DoInitFunctor implements IStateFunctor {
+	private class DoInitFunctor implements IStateFunctor, stla.spec.Start.To {
+
+		// sTLA+: with `-Dstla.compile=true`, code makes the initial states after the first ones; else null
+		private final stla.spec.Start start;
+
+		/** sTLA+: what {@link #addElement(TLCState)} does with a new state that is inside of the constraints, if all tests hold. */
+		@Override
+		public void put(final TLCState curState, final long fp) {
+			if (errState != null) { return; }
+			try {
+				if (!theFPSet.put(fp)) {
+					allStateWriter.writeState(curState);
+					((Worker) workers[0]).writeState(curState, fp);
+					theStateQueue.enqueue(curState);
+					if (checkLiveness) {
+						liveCheck.addInitState(tool.noDebug(), curState, fp);
+					}
+				}
+			} catch (Throwable t) {
+				this.errState = curState;
+				this.e = t;
+			}
+		}
+
+		@Override
+		public boolean direct() {
+			final stla.spec.Run r = ((Worker) workers[0]).compiled();
+			return r != null && errState == null && (!checkLiveness || r.lives()) && allStateWriter.isNoop() && r.first(theFPSet, theStateQueue, trace);
+		}
+
+		@Override
+		public boolean store(final stla.spec.Start s) {
+			return direct() && ((Worker) workers[0]).compiled().first(theFPSet, theStateQueue, trace, s);
+		}
+
+		@Override
+		public boolean only() {
+			return checkLiveness;
+		}
+
+		@Override
+		public void count(final long n) {
+			for (long i = 0; i < n; i++) {
+				if (Long.bitCount(numberOfInitialStates) == 1 && numberOfInitialStates > 1) {
+					MP.printMessage(EC.TLC_COMPUTING_INIT_PROGRESS, Long.toString(numberOfInitialStates));
+				}
+				numberOfInitialStates++;
+			}
+		}
 
 		@SuppressWarnings("serial")
 		public class InvariantViolatedException extends RuntimeException {
@@ -1167,6 +1217,7 @@ public class ModelChecker extends AbstractChecker
 		public DoInitFunctor(ITool tool, boolean forceChecks) {
 			this.forceChecks = forceChecks;
 			this.tool = tool;
+			this.start = forceChecks ? null : stla.spec.Start.of(tool, allStateWriter);
 		}
 
 		/* (non-Javadoc)
@@ -1211,6 +1262,7 @@ public class ModelChecker extends AbstractChecker
 						if (checkLiveness) {
 							liveCheck.addInitState(tool.noDebug(), curState, fp);
 						}
+						if (start != null) { start.learn(curState, fp); } // sTLA+
 					}
 				}
 				// Check properties of the state:
@@ -1254,6 +1306,7 @@ public class ModelChecker extends AbstractChecker
 				this.errState = curState;
 				this.e = e;
 			}
+			if (start != null && errState == null) { start.after(numberOfInitialStates, this); } // sTLA+
 			return returnValue;
 		}
 	}

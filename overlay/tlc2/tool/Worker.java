@@ -548,6 +548,12 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.raf.writeLong(fp);
 		return this.lastPtr;
 	}
+	/** The same for an initial state, as {@link #writeState(TLCState, long)} does. */
+	public final synchronized long initial(final long fp) throws IOException {
+		return this.record(1L, myGetId(), fp);
+	}
+	/** For the initial states that code has made. */
+	final stla.spec.Run compiled() { return this.compiled; }
 	/** Some next states of the present one are done: how many there were, how many of them were new, and their level. */
 	public final void some(final long generated, final int unseen, final int level) {
 		this.statesGenerated += generated;

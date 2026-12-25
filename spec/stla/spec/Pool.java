@@ -27,6 +27,7 @@ final class Pool {
     if (v instanceof V.Bool) return w[at[0]++] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
     if (v instanceof V.Str) return kept.text(w[at[0]++]);
     if (v instanceof V.Mod) return ModelValue.mvs[(int) w[at[0]++]];
+    if (v instanceof V.Any) return kept.terms.value(w[at[0]++]);
     if (v instanceof V.Held) return kept.value(w[at[0]++]);
     int from = at[0], n = V2.words(v);
     // The number of a value that is held means another one in the next state.
@@ -44,7 +45,7 @@ final class Pool {
   }
   private static boolean same(long[] a, long[] w, int from) { for (int i = 0; i < a.length; i++) if (a[i] != w[from + i]) return false; return true; }
   private Value make(V v, long[] w, int[] at, Kept kept) {
-    if (v instanceof V.Set) return V2.members((V.Set) v, w[at[0]++]);
+    if (v instanceof V.Set) { V.Set s = (V.Set) v; int n = 0; for (int i = 0; i < s.w.length; i++) n += Long.bitCount(w[at[0] + i]); ValueVec l = new ValueVec(n); for (int i = 0; i < s.w.length; i++) for (long b = w[at[0]++]; b != 0; b &= b - 1) l.addElement(s.list[i * V.EACH + Long.numberOfTrailingZeros(b)]); return new SetEnumValue(l, true); }
     if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
     if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, kept); else at[0] += V2.words(s.vals[i]); return new TupleValue(e); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];

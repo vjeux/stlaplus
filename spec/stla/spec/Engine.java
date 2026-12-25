@@ -9,22 +9,32 @@ import util.UniqueString;
 
 /** For now the check of the compiler: runs the code of each action for each state, and compares the next states with TLC's own, in order. */
 public final class Engine {
-  boolean constrained, implies; final Kept kept = new Kept(); final Pool pool = new Pool(heap() / 32); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
+  boolean constrained, implies; final Kept kept = new Kept(); final Terms terms = new Terms(kept, heap() / 4); final Forms forms = new Forms(terms, kept); { kept.terms = terms; } final Pool pool = new Pool(heap() / 32); final Tool tool; final Compiler comp; final Action[] actions; Shape[] shapes; Code[] codes, tests; int words; Mach[] machs; long[] at; long[] regs, out = new long[4096]; final Action[] invariants;
   public long states, same, asked, other, late; public final Map<String, Integer> why = new TreeMap<>(); public final Map<String, Long> hit = new TreeMap<>(); public String first;
-  public Engine(Tool tool) { this.tool = tool; comp = new Compiler(tool, kept); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; }
+  public Engine(Tool tool) { this.tool = tool; comp = new Compiler(tool, kept, terms, forms); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; ahead = new Ahead(this); comp.q.engine = this; comp.quiet.bodies = new Hot(this); Run.report(this); }
   /** The fingerprint, or what TLC says when there is none. */
   static String print(Value v) { try { return String.valueOf(v.fingerPrint(1)); } catch (RuntimeException e) { return String.valueOf(e.getMessage()); } }
   static Value value(TLCState s, int i) { return (Value) s.lookup(s.getVars()[i].getName()); }
 
   /** Whether all parts of a value are listed and sorted. */
   public static boolean listed(Value v) { return Compiler.plain(v); }
+  /** Whether TLC goes through a set in the same order before and after it has listed it. */
+  public static boolean steady(Value v) { return Questions.steady(v); }
   /** The registers for a state; null if it has another form. */
   long[] read(TLCState s) { return read(s, new long[words + 1]); }
   long[] read(TLCState s, long[] in) {
+    if (terms.full) return null;
     int[] at = {1}; kept.clear();
     UniqueString[] n = names(s);
-    try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, kept)) return null; } catch (Code.Ask e) { return null; }
+    try { for (int i = 0; i < shapes.length; i++) if (!shapes[i].write((Value) s.lookup(n[i]), in, at, kept)) return null; } catch (Code.Ask | Terms.Full e) { return null; }
     return in;
+  }
+  /** With VIEW or SYMMETRY: what TLC takes the fingerprint of; null if that is the state. Only the store knows it, so it is only there for the store. */
+  Keys keys;
+  /** The words of a state for the store, and its key behind them. */
+  long[] all(TLCState s) {
+    long[] w = read(s, new long[words + 2]); if (w == null || keys == null) return w;
+    try { w[words + 1] = keys.of(s); return w; } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { return null; }
   }
   /** Instructions that all code may have together, and that may be written for it: code must not take a large part of the memory, or of the time. */
   private static final long ROOM = Math.max(5000, Math.min(500000, heap() / 10000)); private long left = ROOM, tries = 4 * ROOM;
@@ -59,7 +69,7 @@ public final class Engine {
   boolean machine() { synchronized (MAKING) { try { return load(); } catch (LinkageError e) { free(); return false; } } }
   private boolean load() {
     free(); machs = new Mach[codes.length]; at = new long[codes.length]; int most = 0;
-    for (int i = 0; i < codes.length; i++) { machs[i] = new Mach(codes[i]); at[i] = Machine.code(machs[i].code()); if (at[i] == 0) { free(); return false; } most = Math.max(most, codes[i].regs); }
+    for (int i = 0; i < codes.length; i++) { machs[i] = new Mach(codes[i]); at[i] = Machine.code(machs[i].code()); if (at[i] == 0) { free(); return false; } most = Math.max(most, codes[i].slots); }
     regs = new long[Math.max(most, words + 1)];
     later = new Tests[codes.length][]; for (int i = 0; i < later.length; i++) { later[i] = new Tests[machs[i].states.size()]; for (int j = 0; j < later[i].length; j++) later[i][j] = new Tests(); }
     return true;
@@ -71,7 +81,7 @@ public final class Engine {
     while (true) {
       if (out.length < m.most + 2) { out = new long[m.most * 2 + 2]; }
       out[0] = 2; out[1] = out.length - m.most;
-      k = Machine.run(at[action], regs, out);
+      try { k = Machine.go(at[action], regs, out, terms, codes[action]); } catch (Terms.Full e) { k = 0; regs[0] = 0; }
       if (k != 2) { done = k != 0; break; }
       if (out.length * 2L > WORDS) { done = false; return false; } // TLC takes them one after the other
       out = new long[out.length * 2];
@@ -112,7 +122,7 @@ public final class Engine {
   /** The next states by the code of an action, in TLC's order; null if it asks. */
   List<TLCState> run(int action, TLCState s, long[] in) {
     List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>();
-    if (!Code.run(codes[action].all, Arrays.copyOf(in, codes[action].regs), out, regs)) return null;
+    if (!Code.run(codes[action].all, Arrays.copyOf(in, codes[action].regs), out, regs, terms)) return null;
     List<TLCState> l = new ArrayList<>(out.size());
     for (int k = 0; k < out.size(); k++) { TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]); for (int j = 0; j < shapes.length; j++) { UniqueString x = s.getVars()[j].getName(); V v = out.get(k)[j]; t.bind(x, v == old[j] ? s.lookup(x) : V2.build(v, regs.get(k), kept)); } l.add(t); }
     return l;
@@ -122,31 +132,43 @@ public final class Engine {
   public boolean learn(TLCState s) {
     int n = s.getVars().length; boolean changed = shapes == null; kept.clear();
     if (shapes == null) shapes = new Shape[n];
-    for (int i = 0; i < n; i++) try { Value v = value(s, i); if (shapes[i] == null) { shapes[i] = Shape.of(v); continue; } long[] r = new long[shapes[i].words()]; if (!shapes[i].write(v, r, new int[1], kept)) { shapes[i] = Shape.join(shapes[i], Shape.of(v)); changed = true; } } catch (Code.Ask x) { shapes[i] = new Shape(Shape.HELD); changed = true; }
-    if (changed) { free(); codes = null; } // the words of a state mean something else from now on
+    for (int i = 0; i < n; i++) try { Value v = value(s, i); if (shapes[i] == null) { shapes[i] = Shape.of(v); continue; } long[] r = new long[shapes[i].words()]; if (!shapes[i].write(v, r, new int[1], kept)) { shapes[i] = Shape.join(shapes[i], Shape.of(v)); changed = true; } } catch (Code.Ask | Terms.Full x) { shapes[i] = new Shape(Shape.HELD); changed = true; }
+    if (changed) { free(); codes = null; layout(); } // the words of a state mean something else from now on
     return changed;
   }
-  /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. */
-  Shape[] wider(TLCState s) {
+  final Ahead ahead;
+  /** The same with states that lie behind this one, as far as TLC lists their values. */
+  void look(TLCState s) {
+    Shape[] l = shapes.clone(); for (Shape x : l) if (x == null || x.holds()) return; boolean some = false; for (Shape x : l) some |= x.grows(); if (!some) return;
+    ahead.walk(s, FAR, t -> join(l, t)); boolean more = false; for (int i = 0; i < l.length; i++) more |= l[i] != shapes[i]; if (more) take(l);
+  }
+  private static final int FAR = 300;
+  /** Gives forms room for a state that TLC may come to, unless that needs another kind of form. */
+  private void join(Shape[] l, TLCState t) { for (int i = 0; i < l.length; i++) try { Value v = value(t, i); if (l[i].numbered() || l[i].write(v, new long[l[i].words()], new int[1], kept)) continue; Shape x = Shape.join(l[i], Shape.of(v)); if (!x.holds() && !x.numbered()) l[i] = x; } catch (Code.Ask | Terms.Full e) { } }
+  /** The same, but only where the forms have no room for the state. */
+  boolean widen(TLCState s) { return read(s) == null && learn(s); }
+  /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. `last`: where something has to change, it gets a form that has room for all values. */
+  Shape[] wider(TLCState s, boolean last) {
     Shape[] l = shapes.clone(); kept.clear();
-    for (int i = 0; i < l.length; i++) try { Value v = value(s, i); if (!l[i].write(v, new long[l[i].words()], new int[1], kept)) l[i] = Shape.join(l[i], Shape.of(v)); } catch (Code.Ask x) { return null; }
+    for (int i = 0; i < l.length; i++) try { Value v = value(s, i); if (!l[i].write(v, new long[l[i].words()], new int[1], kept)) l[i] = Shape.join(l[i], Shape.of(v), last); } catch (Code.Ask | Terms.Full x) { return null; }
     for (Shape x : l) if (x.holds()) return null;
-    return l;
+    boolean some = false; for (int i = 0; i < l.length; i++) some |= l[i] != shapes[i] && l[i].grows(); if (some) ahead.walk(s, FAR, t -> join(l, t)); return l;
   }
   /** Takes other forms. There is no code for them yet. */
   void take(Shape[] l) { free(); codes = null; shapes = l; layout(); }
   private void layout() {
+    for (Shape x : shapes) if (x == null) return;
     words = 0; wide = new int[shapes.length]; for (int i = 0; i < wide.length; i++) words += wide[i] = shapes[i].words();
     old = new V[shapes.length]; int[] at = {1};
     for (int i = 0; i < old.length; i++) old[i] = shapes[i].value(at);
   }
-  void compile() { synchronized (MAKING) { compile1(); } }
+  void compile() { int o = Run.doing(Run.MAKING); try { synchronized (MAKING) { compile1(); } } finally { Run.doing(o); } }
   private void compile1() {
     layout(); V[] old = this.old; left = ROOM; tries = 4 * ROOM;
     codes = new Code[actions.length];
     for (int i = 0; i < actions.length; i++) {
       int j = i;
-      codes[i] = code(old, () -> { if (comp.shared(actions, j, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]); });
+      codes[i] = code(old, words + 1, i, () -> { if (comp.shared(actions, j, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]); });
     }
     tests = null;
   }
@@ -184,10 +206,10 @@ public final class Engine {
    *  next state, for a step those of the state in front of them. Null where there is nothing to test. */
   Code[] tests() {
     ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions(); int n = 2 * words + 1; int[] at = {words + 1}; V[] one = old, two = V2.renumber(old, at);
-    return new Code[] {a.length == 0 ? null : check(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
-        b.length == 0 ? null : check(one, n, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
-        c.length == 0 ? null : check(one, n, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
-        invariants.length == 0 ? null : check(one, words + 1, () -> comp.result(comp.all(comp.code.constant(1), invariants, one, null)))};
+    int k = actions.length; return new Code[] {a.length == 0 ? null : check(one, words + 1, k, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
+        b.length == 0 ? null : check(one, n, k + 1, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
+        c.length == 0 ? null : check(one, n, k + 2, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
+        invariants.length == 0 ? null : check(one, words + 1, k + 3, () -> comp.result(comp.all(comp.code.constant(1), invariants, one, null)))};
   }
   /** What TLC says to the same tests. */
   boolean holds(int test, TLCState s, TLCState t) {
@@ -207,33 +229,60 @@ public final class Engine {
   /** 1 or 0: what a test says about the next state at `p`. 2: TLC has to look itself. */
   int look(Test t, int action, int p) {
     if (t == null) return 2;
-    if (regs.length < t.code.regs) { long[] n = new long[t.code.regs]; System.arraycopy(regs, 0, n, 0, words + 1); regs = n; }
+    if (regs.length < t.code.slots) { long[] n = new long[t.code.slots]; System.arraycopy(regs, 0, n, 0, words + 1); regs = n; }
     System.arraycopy(out, p + 1, regs, words + 1, machs[action].states.get((int) out[p]).length);
-    return Machine.run(t.at, regs, out) == 1 ? (int) regs[0] : 2;
+    try { return Machine.go(t.at, regs, out, terms, t.code) == 1 ? (int) regs[0] : 2; } catch (Terms.Full e) { return 2; }
   }
   private long[] work = new long[64];
   private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[action].states.get((int) out[p]).length); }
   /** The same by the interpreter. */
-  int slow(Test t, long[] in, int action, int p) { if (t == null) return 2; fill(t, in, action, p); return Code.run(t.code.all, work, new ArrayList<>(), new ArrayList<>()) ? (int) work[0] : 2; }
+  int slow(Test t, long[] in, int action, int p) { if (t == null) return 2; fill(t, in, action, p); return Code.run(t.code.all, work, new ArrayList<>(), new ArrayList<>(), terms) ? (int) work[0] : 2; }
   interface Part { void write(); }
   /** The code of one action or test. */
-  Code code(V[] old, Part p) { return code(old, words + 1, p); }
+  Code code(V[] old, Part p) { return code(old, words + 1, -1, p); }
   /** The same for something that is only true or false. */
-  Code check(V[] old, int inputs, Part p) { comp.test = true; try { return code(old, inputs, p); } finally { comp.test = false; } }
-  Code code(V[] old, int inputs, Part p) {
-    Code c = comp.code = new Code(inputs, (int) Math.max(0, Math.min(60000, Math.min(left, tries)))); comp.old = old; comp.deep = 0;
-    try { p.write(); c.verify(inputs); left -= c.size; tries -= c.size; return c; }
-    catch (Code.Ask e) { try { c.ask(e); c.verify(inputs); left -= c.size; tries -= c.size; return c; } catch (RuntimeException | StackOverflowError x) { } }
-    catch (RuntimeException | StackOverflowError e) { } // also what TLC's own classes throw, for a part that TLC may never look at
-    tries -= c.size; c = comp.code = new Code(inputs, 100); c.ask(new Code.Ask("something that can't be compiled")); return c;
+  Code check(V[] old, int inputs, Part p) { return check(old, inputs, -1, p); }
+  private Code check(V[] old, int inputs, int which, Part p) { comp.test = true; try { return code(old, inputs, which, p); } finally { comp.test = false; } }
+  private Code code(int inputs, int limit) { Code c = new Code(inputs, limit); c.terms = terms; return c; }
+  /** Whether code is being written. */
+  boolean writing;
+  /** Why there was no such code the last time. */
+  String none;
+  /** Code for something else than the actions and what is tested: it has room of its own. Null if there is none, or if it would always ask. */
+  Code extra(V[] old, int inputs, Part p) { long l = left, t = tries; left = Compiler.ROOM; tries = 2 * Compiler.ROOM; try { Code c = code(old, inputs, p); none = "" + c.asks; return Code.always(c.all) ? null : c; } finally { left = l; tries = t; } }
+  Code code(V[] old, int inputs, Part p) { return code(old, inputs, -1, p); }
+  /** `which`: the number of an action, or of a test behind them; -1 for something that comes only once. */
+  private Code code(V[] old, int inputs, int which, Part p) { boolean w = writing; writing = true; try { return write(old, inputs, which, p); } finally { writing = w; } }
+  /** The way in which each of them was written the last time. When a form grows, a way that was too long then is so again, and to find that out takes most of the time. */
+  private int[] ways; private Notes[][] notes;
+  private Code write(V[] old, int inputs, int which, Part p) {
+    if (ways == null) { ways = new int[actions.length + 4]; notes = new Notes[ways.length][Compiler.HARD + 1]; }
+    comp.old = old; comp.shapes = shapes;
+    // If the code gets long, less of it is written out, and TLC is asked for more. The shortest one counts, unless it asks for things that will hardly come again.
+    Code best = null;
+    for (int hard = which < 0 ? 0 : ways[which]; hard <= Compiler.HARD && (best == null || best.size > LONG); hard++) {
+      Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(Compiler.ROOM, Math.min(left, tries)))); comp.begin(hard); boolean good = false;
+      Notes o = which < 0 ? null : notes[which][hard]; if (o == null) { o = new Notes(); if (which >= 0) notes[which][hard] = o; } comp.notes = o; o.begin();
+      try { p.write(); c.verify(inputs); good = true; }
+      catch (Code.Ask e) { try { c.ask(e); c.verify(inputs); good = true; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); } }
+      catch (Terms.Full | IllegalStateException e) { throw e; }
+      catch (RuntimeException | StackOverflowError e) { Run.mine(e); } // also what TLC's own classes throw, for a part that TLC may never look at
+      if (good) o.end(); tries -= c.size + c.wasted / 4; if (good && (best == null || c.heavy <= best.heavy && c.size < best.size)) { best = c; if (which >= 0) ways[which] = hard; }
+    }
+    if (best != null) { left -= best.size; return best; }
+    Code c = comp.code = code(inputs, 100); c.ask(new Code.Ask("something that can't be compiled")); return c;
   }
+  /** Code that is longer is written in other ways, too. */
+  private static final int LONG = 6000;
+  /** Why the last run of the interpreter has asked. */
+  private String why(Code c) { String s = c.reasons.get(Code.asked); if (!s.equals("something that TLC has to do")) return s; s = comp.q.why(terms.no).replace('\n', ' ').replaceAll("[,={}]", ";"); return s.length() > 300 ? s.substring(0, 300) : s; }
   public long right, open, wrong;
   /** Compares the invariants with TLC's. */
   void test(TLCState s, long[] in) {
     if (tests == null) { tests = new Code[invariants.length]; for (int i = 0; i < tests.length; i++) { int j = i; tests[i] = check(old, words + 1, () -> comp.test(invariants[j])); } }
     for (int i = 0; i < tests.length; i++) {
       long[] r = Arrays.copyOf(in, tests[i].regs);
-      if (!Code.run(tests[i].all, r, null, null)) { open++; hit.merge("invariant: " + tests[i].reasons.get(Code.asked), 1L, Long::sum); continue; }
+      if (!Code.run(tests[i].all, r, null, null, terms)) { open++; hit.merge("invariant: " + why(tests[i]), 1L, Long::sum); continue; }
       String t, h = r[0] != 0 ? "true" : "false";
       try { t = String.valueOf(tool.isValid(invariants[i], s)); } catch (RuntimeException e) { t = "an error: " + e.getMessage(); }
       if (t.equals(h)) right++; else { wrong++; if (first == null) first = "invariant " + tool.getInvNames()[i] + " in\n" + s + "\nTLC " + t + ", here " + h; }
@@ -275,7 +324,7 @@ public final class Engine {
     for (int i = 0; i < actions.length; i++) {
       List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>();
       long[] r = Arrays.copyOf(in, codes[i].regs);
-      if (!Code.run(codes[i].all, r, out, regs)) { asked++; hit.merge(codes[i].reasons.get(Code.asked), 1L, Long::sum); continue; }
+      if (!Code.run(codes[i].all, r, out, regs, terms)) { asked++; hit.merge(why(codes[i]), 1L, Long::sum); continue; }
       StateVec t; String bad = null;
       try { t = tool.getNextStates(actions[i], s); } catch (RuntimeException e) { t = null; bad = "TLC fails: " + e.getMessage(); }
       if (t != null) {

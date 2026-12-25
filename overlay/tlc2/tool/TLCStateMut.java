@@ -51,6 +51,8 @@ public final class TLCStateMut extends TLCState implements Serializable {
    * symmetry assumption.
    */
   private static IMVPerm[] perms = null;
+  /** sTLA+: for the compiler, which has to find the same representative. */
+  public static IMVPerm[] permutations() { return perms; }
 
   private TLCStateMut(IValue[] vals) { this.values = vals; }
   

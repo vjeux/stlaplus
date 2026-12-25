@@ -1,0 +1,56 @@
+package stla.spec;
+
+import java.util.*;
+import tlc2.value.impl.*;
+
+/** LookT LIBRARY SEED COUNT: random code with questions, loops and cells, by the machine and by the interpreter. Everything that comes out has to be the same, also when the tables run full and start again. */
+public final class LookT {
+  static Random r; static Code c; static List<Integer> have; static List<Integer> cells; static int deep, inputs; static Terms t; static Terms.Question[] q;
+  static int pick() { return have.get(r.nextInt(have.size())); }
+  static void write(int n) {
+    int mark = have.size();
+    for (int k = 0; k < n; k++) switch (r.nextInt(deep > 2 ? 9 : 13)) {
+      case 0: have.add(c.constant(r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(20) - 5)); break;
+      case 1: case 2: { int[] ops = {Code.ADD, Code.SUB, Code.MUL, Code.AND, Code.OR, Code.XOR, Code.EQ, Code.LT}; have.add(c.op(ops[r.nextInt(ops.length)], pick(), pick())); break; }
+      case 3: have.add(c.pick(c.op(Code.LT, pick(), pick()), pick(), pick())); break;
+      case 4: case 5: case 6: have.add(c.look(q[r.nextInt(q.length)], c.op(Code.AND, pick(), c.constant(r.nextInt(4) == 0 ? 0xffff : 31)), r.nextBoolean() ? pick() : c.constant(r.nextInt(4)))); break;
+      case 7: if (!cells.isEmpty()) c.set(cells.get(r.nextInt(cells.size())), pick()); break;
+      case 8: if (!cells.isEmpty()) have.add(c.get(cells.get(r.nextInt(cells.size())))); else cells.add(c.cell(pick())); break;
+      case 9: case 10: { deep++; int count = c.op(Code.AND, pick(), c.constant(r.nextInt(4) == 0 ? 15 : 3)), size = have.size(), cs = cells.size(); c.loop(count, i -> { have.add(i); write(1 + r.nextInt(5)); }); while (have.size() > size) have.remove(have.size() - 1); while (cells.size() > cs) cells.remove(cells.size() - 1); deep--; break; }
+      case 11: { deep++; int size = have.size(), cs = cells.size(); c.when(c.op(Code.LT, pick(), pick()), () -> write(1 + r.nextInt(5))); while (have.size() > size) have.remove(have.size() - 1); while (cells.size() > cs) cells.remove(cells.size() - 1); deep--; break; }
+      default: emit();
+    }
+    if (deep > 0) while (have.size() > mark) have.remove(have.size() - 1);
+  }
+  static void emit() { Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = new V[1 + r.nextInt(4)]; for (int k = 0; k < i.state.length; k++) i.state[k] = new V.Int(pick()); c.add(i); }
+  static String show(List<Code.Ins> l, String in) { StringBuilder b = new StringBuilder(); for (Code.Ins i : l) { b.append(in).append(i.op).append(" to ").append(i.op == Code.MOVE ? i.k : i.to).append(" from ").append(i.a).append(" ").append(i.b).append(" ").append(i.c).append(" k ").append(i.k); if (i.state != null) for (V v : i.state) b.append(" r").append(((V.Int) v).r); b.append("\n"); if (i.yes != null) b.append(show(i.yes, in + "  ")); if (i.no != null) b.append(in).append("else\n").append(show(i.no, in + "  ")); } return b.toString(); }
+  static List<Code.Ins> within(List<Code.Ins> l, Code.Ins x) { return l; }
+  public static void main(String[] a) throws Exception {
+    System.load(a[0]); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]), same = 0, asks = 0, looks = 0, loops = 0, late = 0; long misses = 0;
+    for (int k = 0; k < count; k++) {
+      r = new Random(seed * 1000003 + k); r.nextInt(); Kept kept = new Kept(); long room = r.nextInt(3) == 0 ? 30000 : 4000000; t = new Terms(kept, room); kept.terms = t; Terms other = new Terms(new Kept(), room);
+      q = new Terms.Question[3]; Terms.Question[] p = new Terms.Question[3];
+      for (int i = 0; i < 3; i++) { int x = i; q[i] = question(x); p[i] = question(x); if (x == 2) q[i].sure = p[i].sure = true; t.number(q[i]); other.number(p[i]); }
+      inputs = 1 + 1 + r.nextInt(5); c = new Code(inputs, 5000); c.terms = t; have = new ArrayList<>(); cells = new ArrayList<>(); for (int i = 1; i < inputs; i++) have.add(i); deep = 0;
+      try { write(4 + r.nextInt(25)); emit(); } catch (Code.Ask e) { c.ask(e); } catch (Code.TooLong e) { late++; continue; }
+      c.verify(inputs); if (r.nextBoolean()) { Clean.drop(c); c.verify(inputs); }
+      Mach m = new Mach(c, false); long at = Machine.code(m.code()); if (c.looks) looks++;
+      boolean bad = false;
+      for (int s = 0; s < 6 && !bad; s++) {
+        long[] in = new long[Math.max(m.slots, inputs) + 1], u = new long[c.regs]; for (int i = 1; i < inputs; i++) in[i] = u[i] = r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(40) - 8;
+        List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); String x, y;
+        try { x = Code.run(c.all, u, out, regs, other) ? "ends" : "asks " + Code.asked; } catch (Terms.Full e) { x = "full"; }
+        long[] o = new long[Math.max(4096, m.most * 4) + 2]; int w;
+        try { while (true) { o[0] = 2; o[1] = o.length - m.most; w = Machine.go(at, in.clone(), o, t, c); if (w != 2) break; if (o.length > 1 << 22) break; o = new long[o.length * 2]; } long[] g = in.clone(); if (w == 0) { o[0] = 2; Machine.go(at, g, o, t, c); y = "asks " + g[0]; } else y = w == 1 ? "ends" : "too much"; } catch (Terms.Full e) { y = "full"; }
+        if (x.equals("full") || y.equals("full")) { late++; break; }
+        if (!x.equals(y)) { bad = true; System.out.println("DIFFERENT " + seed + "/" + k + ": interpreter " + x + ", machine " + y); break; }
+        if (x.startsWith("asks")) { asks++; continue; }
+        int z = 2; for (int i = 0; i < out.size() && !bad; i++) { V[] v = out.get(i); z++; for (V b : v) if (o[z++] != regs.get(i)[((V.Int) b).r]) bad = true; } if (z != o[0]) bad = true;
+        if (bad) { System.out.println("DIFFERENT " + seed + "/" + k + ": results of " + out.size()); if (Boolean.getBoolean("show")) { System.out.println(show(c.all, "")); for (int i = 0; i < out.size(); i++) { for (V b : out.get(i)) System.out.print(regs.get(i)[((V.Int) b).r] + " "); System.out.println(); } System.out.println(Arrays.toString(Arrays.copyOf(o, (int) Math.min(40, o[0]))) + " in " + Arrays.toString(in)); return; } } else same++;
+      }
+      Machine.free(at, m.n); misses += t.dropped;
+    }
+    System.out.println(count + " programs: " + same + " runs the same, " + asks + " ask the same, " + looks + " programs with questions, " + late + " without room, tables emptied " + misses + " times");
+  }
+  static Terms.Question question(int x) { return new Terms.Question() { @Override long answer(long a, long b) { return x == 0 ? a * 31 + b : x == 1 ? (a + b & 7) == 3 ? Terms.NO : a ^ b : a - b & 63; } }; }
+}

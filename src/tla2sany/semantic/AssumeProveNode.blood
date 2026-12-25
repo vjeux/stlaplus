@@ -94,10 +94,14 @@ pub const AssumeProveNode.null: AssumeProveNode = AssumeProveNode { r: 0 }
 @inline(always) pub fn AssumeProveNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AssumeProveNode || (k >= CLASS_COUNT && vm.isUser(k, C_AssumeProveNode)) }
 @inline(always) pub fn AssumeProveNode.cast(o: u32, vm: VM) -> AssumeProveNode fails { Ex } { if o != 0 && !AssumeProveNode.is(o, vm) { fail badCast(o, C_AssumeProveNode, vm) }; AssumeProveNode { r: o } }
 @inline(always) pub fn AssumeProveNode.assumes_(this: AssumeProveNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
+/// Somebody can still use what was there, so it stays.
+pub fn AssumeProveNode.assumes_put(this: AssumeProveNode, v: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + 14, v.r, vm, mut th)? }
 @inline(always) pub fn AssumeProveNode.assumes_set(this: AssumeProveNode, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn AssumeProveNode.prove_(this: AssumeProveNode, vm: VM) -> ExprNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ExprNode { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn AssumeProveNode.prove_set(this: AssumeProveNode, v: ExprNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn AssumeProveNode.inScopeOfDecl_(this: AssumeProveNode, vm: VM) -> BoolArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BoolArr { r: m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed) } }
+/// Somebody can still use what was there, so it stays.
+pub fn AssumeProveNode.inScopeOfDecl_put(this: AssumeProveNode, v: BoolArr, vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + 16, v.r, vm, mut th)? }
 @inline(always) pub fn AssumeProveNode.inScopeOfDecl_set(this: AssumeProveNode, v: BoolArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn AssumeProveNode.inProof_(this: AssumeProveNode, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn AssumeProveNode.inProof_set(this: AssumeProveNode, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
@@ -146,7 +150,7 @@ pub const AssumeProveNode.null: AssumeProveNode = AssumeProveNode { r: 0 }
 /// The Constructor.                                                       *
 pub fn AssumeProveNode.init(this: AssumeProveNode, stn: TreeNode, gl: ThmOrAssumpDefNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     LevelNode.init(LevelNode { r: this.r }, ASTConstants.AssumeProveKind, stn, vm, mut th)?
-    this.assumes_set(Arr.null, vm)
+    this.assumes_put(Arr.null, vm, mut th)?
     this.prove_set(ExprNode.null, vm)
     this.inProof_set(true, vm)
     this.suffices_set(false, vm)
@@ -157,9 +161,11 @@ pub fn AssumeProveNode.init(this: AssumeProveNode, stn: TreeNode, gl: ThmOrAssum
 pub fn AssumeProveNode.new(a0: TreeNode, a1: ThmOrAssumpDefNode, vm: VM, mut th: Th) -> AssumeProveNode needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     let this = AssumeProveNode { r: alloc(C_AssumeProveNode, 21, vm, mut th)? }.keep(sf, 0, vm)
+    Lasting.add(Object { r: this.r }, vm, mut th)?
+    th.sp = sf
     this.init(a0, a1, vm, mut th)?
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
 /// The methods for finding the descendants.                               *
@@ -191,88 +197,86 @@ pub fn AssumeProveNode.new(a0: TreeNode, a1: ThmOrAssumpDefNode, vm: VM, mut th:
 /// reasonable, but I don't know if it's really correct.  -   LL           *
 @overflow(wrap)
 pub fn AssumeProveNode.levelCheck(this: AssumeProveNode, iter: i32, errors: Errors, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
     // Return immediately if this this.levelCheck(i) has already been       *
     // invoked for i >= iter.                                               *
     if (LevelNode { r: this.r }.levelChecked_(vm) >= iter) {
-        return LevelNode { r: this.r }.levelCorrect_(vm)
+        return leave(LevelNode { r: this.r }.levelCorrect_(vm), sf, mut th)
     }
     LevelNode { r: this.r }.levelChecked_set(iter, vm)
     LevelNode { r: this.r }.levelCorrect_set(true, vm)
     // Level check assumptions.                                             *
     {
         let i: i32 = 0
-        let sf = th.enter(1, 1, vm)?
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            if ((LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r != 0) && !LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0xbb085c7)?, iter, errors, vm, mut th)?) {
+            if ((LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r != 0) && !LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0xbb085c7)?, iter, errors, vm, mut th)?) {
                 LevelNode { r: this.r }.levelCorrect_set(false, vm)
             }
             i = i + 1
         }
-        th.sp = sf
     }
     // end for
     // Level check prove expression                                         *
-    let sf = th.enter(3, 3, vm)?
-    let _ = LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0x7049414)?, iter, errors, vm, mut th)?
+    let _ = LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.prove_(vm).r }.nn(0x7049414)?, iter, errors, vm, mut th)?
     // Calculate level.                                                     *
-    LevelNode { r: this.r }.level_set(LevelNode.getLevel_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0x2a78045)?, vm, mut th)?, vm)
+    LevelNode { r: this.r }.level_set(LevelNode.getLevel_v(LevelNode { r: this.prove_(vm).r }.nn(0x2a78045)?, vm, mut th)?, vm)
     {
         let i: i32 = 0
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            let _ = LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0xbb085c7)?, iter, errors, vm, mut th)?
+            let _ = LevelNode.levelCheck_int_Errors_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0xbb085c7)?, iter, errors, vm, mut th)?
             // Must call levelCheck before calling getLevel.                    *
-            if (LevelNode.getLevel_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0xf29e00f)?, vm, mut th)? > LevelNode { r: this.r }.level_(vm)) {
-                LevelNode { r: this.r }.level_set(LevelNode.getLevel_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 1, vm).nn(0xf29e00f)?, vm, mut th)?, vm)
+            if (LevelNode.getLevel_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0xf29e00f)?, vm, mut th)? > LevelNode { r: this.r }.level_(vm)) {
+                LevelNode { r: this.r }.level_set(LevelNode.getLevel_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0xf29e00f)?, vm, mut th)?, vm)
             }
             i = i + 1
         }
     }
     // Calculate levelParams and allParams.                                 *
     //    this.levelParams = new HashSet();
-    let _ = { let t1: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.levelParams_(vm).r }.keep(sf, 2, vm); let t2: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0xe38394a)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t1.nn(0x440282d)?, t2, vm, mut th)? }
-    let _ = { let t3: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.allParams_(vm).r }.keep(sf, 2, vm); let t4: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0x6cda656)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t3.nn(0x6cf53eb)?, t4, vm, mut th)? }
+    let _ = { let t1: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.levelParams_(vm).r }.keep(sf, 1, vm); let t2: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.prove_(vm).r }.nn(0xe38394a)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t1.nn(0x440282d)?, t2, vm, mut th)? }
+    let _ = { let t3: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.allParams_(vm).r }.keep(sf, 1, vm); let t4: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.prove_(vm).r }.nn(0x6cda656)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t3.nn(0x6cf53eb)?, t4, vm, mut th)? }
     {
         let i: i32 = 0
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            let _ = { let t5: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.levelParams_(vm).r }.keep(sf, 2, vm); let t6: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0x71718db)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t5.nn(0x440282d)?, t6, vm, mut th)? }
-            let _ = { let t7: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.allParams_(vm).r }.keep(sf, 2, vm); let t8: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0x2562af4)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t7.nn(0x6cf53eb)?, t8, vm, mut th)? }
+            let _ = { let t5: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.levelParams_(vm).r }.keep(sf, 1, vm); let t6: Collection = Collection { r: LevelNode.getLevelParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0x71718db)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t5.nn(0x440282d)?, t6, vm, mut th)? }
+            let _ = { let t7: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.allParams_(vm).r }.keep(sf, 1, vm); let t8: Collection = Collection { r: LevelNode.getAllParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0x2562af4)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t7.nn(0x6cf53eb)?, t8, vm, mut th)? }
             i = i + 1
         }
     }
     // for i
     // Calculate levelConstraints.                                          *
     //    this.levelConstraints = new SetOfLevelConstraints();
-    { let t9: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 2, vm); let t10: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0xdd5ff22)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfLevelConstraints.putAll(t9.nn(0xdc3f223)?, t10, vm, mut th)? }
+    { let t9: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 1, vm); let t10: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.prove_(vm).r }.nn(0xdd5ff22)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfLevelConstraints.putAll(t9.nn(0xdc3f223)?, t10, vm, mut th)? }
     {
         let i: i32 = 0
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            { let t11: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 2, vm); let t12: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0x5e9d84d)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfLevelConstraints.putAll(t11.nn(0xdc3f223)?, t12, vm, mut th)? }
+            { let t11: SetOfLevelConstraints = LevelNode { r: this.r }.levelConstraints_(vm).keep(sf, 1, vm); let t12: Map = Map { r: LevelNode.getLevelConstraints_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0x5e9d84d)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfLevelConstraints.putAll(t11.nn(0xdc3f223)?, t12, vm, mut th)? }
             i = i + 1
         }
     }
     // Calculate argLevelConstraints.                                       *
     //    this.argLevelConstraints = new SetOfArgLevelConstraints();
-    { let t13: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 2, vm); let t14: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0x085e79a)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfArgLevelConstraints.putAll(t13.nn(0xb32046d)?, t14, vm, mut th)? }
+    { let t13: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 1, vm); let t14: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.prove_(vm).r }.nn(0x085e79a)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfArgLevelConstraints.putAll(t13.nn(0xb32046d)?, t14, vm, mut th)? }
     {
         let i: i32 = 0
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            { let t15: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 2, vm); let t16: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0x2611ce7)?, vm, mut th)?.r }.keep(sf, 1, vm); SetOfArgLevelConstraints.putAll(t15.nn(0xb32046d)?, t16, vm, mut th)? }
+            { let t15: SetOfArgLevelConstraints = LevelNode { r: this.r }.argLevelConstraints_(vm).keep(sf, 1, vm); let t16: Map = Map { r: LevelNode.getArgLevelConstraints_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0x2611ce7)?, vm, mut th)?.r }.keep(sf, 0, vm); SetOfArgLevelConstraints.putAll(t15.nn(0xb32046d)?, t16, vm, mut th)? }
             i = i + 1
         }
     }
     // Calculate argLevelParamams.                                          *
     //    this.argLevelParams = new HashSet();
-    let _ = { let t17: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 2, vm); let t18: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.prove_(vm).r }.keep(sf, 0, vm).nn(0x24a6adf)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t17.nn(0xf548280)?, t18, vm, mut th)? }
+    let _ = { let t17: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 1, vm); let t18: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.prove_(vm).r }.nn(0x24a6adf)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t17.nn(0xf548280)?, t18, vm, mut th)? }
     {
         let i: i32 = 0
         while i < this.assumes_(vm).len(0x0428ff0, vm)? {
             th.poll(vm)
-            let _ = { let t19: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 2, vm); let t20: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.keep(sf, 0, vm).nn(0x1b9dc01)?, vm, mut th)?.r }.keep(sf, 1, vm); AbstractCollection.addAll_v(t19.nn(0xf548280)?, t20, vm, mut th)? }
+            let _ = { let t19: AbstractCollection = AbstractCollection { r: LevelNode { r: this.r }.argLevelParams_(vm).r }.keep(sf, 1, vm); let t20: Collection = Collection { r: LevelNode.getArgLevelParams_v(LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.nn(0x1b9dc01)?, vm, mut th)?.r }.keep(sf, 0, vm); AbstractCollection.addAll_v(t19.nn(0xf548280)?, t20, vm, mut th)? }
             i = i + 1
         }
     }
@@ -353,7 +357,7 @@ pub fn AssumeProveNode.getChildren(this: AssumeProveNode, vm: VM, mut th: Th) ->
 
 @overflow(wrap)
 pub fn AssumeProveNode.walkGraph(this: AssumeProveNode, h: Hashtable, visitor: ExplorerVisitor, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, 2, vm)?
+    let sf = th.enter(1, 1, vm)?
     let uid: Integer = Integer.valueOf_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if (Hashtable.get_v(h.nn(0x06f3ea6)?, Object { r: uid.r }, vm, mut th)?.r != 0) {
         th.sp = sf; return ()
@@ -363,10 +367,10 @@ pub fn AssumeProveNode.walkGraph(this: AssumeProveNode, h: Hashtable, visitor: E
     let i: i32 = 0
     while i < this.assumes_(vm).len(0x0428ff0, vm)? {
         th.poll(vm)
-        SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r }.keep(sf, 1, vm).nn(0xa0a232d)?, h, visitor, vm, mut th)?
+        SemanticNode.walkGraph_v(SemanticNode { r: LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r }.nn(0xa0a232d)?, h, visitor, vm, mut th)?
         i = i + 1
     }
-    SemanticNode.walkGraph_v(SemanticNode { r: this.prove_(vm).r }.keep(sf, 1, vm).nn(0x5e629ac)?, h, visitor, vm, mut th)?
+    SemanticNode.walkGraph_v(SemanticNode { r: this.prove_(vm).r }.nn(0x5e629ac)?, h, visitor, vm, mut th)?
     ExplorerVisitor.postVisit_v(visitor.nn(0x33977e4)?, ExploreNode { r: this.r }, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -381,17 +385,17 @@ pub fn AssumeProveNode.toString(this: AssumeProveNode, depth: i32, errors: Error
     }
     let assumeStr: Str = S__0000
     let i: i32 = 0
-    let sf = th.open(7, 7, vm)?
+    let sf = th.open(6, 6, vm)?
     while i < this.assumes_(vm).len(0x0428ff0, vm)? {
         th.poll(vm)
-        assumeStr = cat2(assumeStr, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r }.keep(sf, 1, vm).nn(0xef9f8d4)?, depth - 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+        assumeStr = cat2(assumeStr, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: LevelNode { r: this.assumes_(vm).at(i, 0x4603e49, vm)? }.r }.nn(0xef9f8d4)?, depth - 1, errors, vm, mut th)?.keep(sf, 1, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm)
         i = i + 1
     }
     let goalStr: Str = S_null
     if this.goal_(vm).r != 0 {
         goalStr = Strings_utilities.indent(4, ThmOrAssumpDefNode.toString(this.goal_(vm).nn(0x0831361)?, 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
     }
-    return leave(cat6(cat8(S_AssumeProveNode__5347, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 4, vm), S__2c64, if this.isBoxAssumeProve_(vm) { S__f377 } else { S__0000 }, S_Assumes, assumeStr, S__2c64, if this.isBoxAssumeProve_(vm) { S__f377 } else { S__0000 }, vm, mut th)?.keep(sf, 6, vm), S_Prove, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.prove_(vm).r }.keep(sf, 2, vm).nn(0x1a27d94)?, depth - 1, errors, vm, mut th)?.keep(sf, 3, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 5, vm), S_Goal, goalStr, if this.suffices_(vm) { S_SUFFICES__62d2 } else { S__0000 }, vm, mut th)?, sf, mut th)
+    return leave(cat6(cat8(S_AssumeProveNode__5347, SemanticNode.toString_int_Errors(SemanticNode { r: LevelNode { r: this.r }.r }, depth, errors, vm, mut th)?.keep(sf, 3, vm), S__2c64, if this.isBoxAssumeProve_(vm) { S__f377 } else { S__0000 }, S_Assumes, assumeStr, S__2c64, if this.isBoxAssumeProve_(vm) { S__f377 } else { S__0000 }, vm, mut th)?.keep(sf, 5, vm), S_Prove, Strings_utilities.indent(4, SemanticNode.toString_int_Errors_v(SemanticNode { r: this.prove_(vm).r }.nn(0x1a27d94)?, depth - 1, errors, vm, mut th)?.keep(sf, 2, vm), Strings_utilities.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S_Goal, goalStr, if this.suffices_(vm) { S_SUFFICES__62d2 } else { S__0000 }, vm, mut th)?, sf, mut th)
     // Seems to print stn.getLocation() where stn is the
     // corresponding syntax tree node.
 }
@@ -399,27 +403,27 @@ pub fn AssumeProveNode.toString(this: AssumeProveNode, depth: i32, errors: Error
 /// End fields and methods implementing the ExplorerNode interface:        *
 @overflow(wrap)
 pub fn AssumeProveNode.getLevelElement(this: AssumeProveNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
-    let sf = th.enter(6, 6, vm)?
+    let sf = th.enter(4, 4, vm)?
     let e: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_AssumeProveNode, vm, mut th)?.keep(sf, 0, vm)
     let antecedent: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_assumes, vm, mut th)?.keep(sf, 1, vm)
     let succedent: Element = Document.createElement_v(doc.nn(0x7da6c90)?, S_prove, vm, mut th)?.keep(sf, 2, vm)
-    let assumes: Arr = AssumeProveNode.getAssumes(this, vm).keep(sf, 3, vm)
+    let assumes: Arr = AssumeProveNode.getAssumes(this, vm)
     {
         let i: i32 = 0
         while i < assumes.len(0x54e8219, vm)? {
             th.poll(vm)
-            let _ = { let t1: Node_java = Node_java { r: antecedent.r }; let t2: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: assumes.at(i, 0xd18a1d0, vm)? }.keep(sf, 4, vm).nn(0x9c5b809)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 5, vm); Node_java.appendChild_v(t1.nn(0x418f6ac)?, t2, vm, mut th)? }
+            let _ = { let t1: Node_java = Node_java { r: antecedent.r }; let t2: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: assumes.at(i, 0xd18a1d0, vm)? }.nn(0x9c5b809)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t1.nn(0x418f6ac)?, t2, vm, mut th)? }
             i = i + 1
         }
     }
-    let _ = { let t3: Node_java = Node_java { r: succedent.r }; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: AssumeProveNode.getProve(this, vm).r }.keep(sf, 4, vm).nn(0xdfe4219)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 5, vm); Node_java.appendChild_v(t3.nn(0x4be0661)?, t4, vm, mut th)? }
+    let _ = { let t3: Node_java = Node_java { r: succedent.r }; let t4: Node_java = Node_java { r: SemanticNode.export_v(SemanticNode { r: AssumeProveNode.getProve(this, vm).r }.nn(0xdfe4219)?, doc, context, filter, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t3.nn(0x4be0661)?, t4, vm, mut th)? }
     let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, Node_java { r: antecedent.r }, vm, mut th)?
     let _ = Node_java.appendChild_v(Node_java { r: e.r }.nn(0x9423196)?, Node_java { r: succedent.r }, vm, mut th)?
     if AssumeProveNode.isSuffices_v(this, vm, mut th)? {
-        let _ = { let t5: Node_java = Node_java { r: e.r }; let t6: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_suffices, vm, mut th)?.r }.keep(sf, 4, vm); Node_java.appendChild_v(t5.nn(0x9423196)?, t6, vm, mut th)? }
+        let _ = { let t5: Node_java = Node_java { r: e.r }; let t6: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_suffices, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t5.nn(0x9423196)?, t6, vm, mut th)? }
     }
     if this.isBoxAssumeProve_(vm) {
-        let _ = { let t7: Node_java = Node_java { r: e.r }; let t8: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_boxed, vm, mut th)?.r }.keep(sf, 4, vm); Node_java.appendChild_v(t7.nn(0x9423196)?, t8, vm, mut th)? }
+        let _ = { let t7: Node_java = Node_java { r: e.r }; let t8: Node_java = Node_java { r: Document.createElement_v(doc.nn(0x7da6c90)?, S_boxed, vm, mut th)?.r }.keep(sf, 3, vm); Node_java.appendChild_v(t7.nn(0x9423196)?, t8, vm, mut th)? }
     }
     return leave(e, sf, mut th)
 }

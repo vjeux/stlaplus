@@ -2,7 +2,8 @@ namespace stla
 
 // Translated from stla/spec/Clean.java
 
-// What becomes of the values of a piece of code. Code has no loops, so whatever reads a value stands behind all that writes it.
+// What becomes of the values of a piece of code. Whatever reads a value stands behind all that writes it, but for cells: these are written before a loop, and read and written again in it
+// (`Code.cell`). What is read in a loop and written before it is needed until the end of the loop, because there may be another round.
 // class stla.spec.Clean
 @derive(Copy, Eq) pub struct Clean { pub r: u32 }
 pub const Clean.null: Clean = Clean { r: 0 }
@@ -18,12 +19,14 @@ pub const Clean.null: Clean = Clean { r: 0 }
 @inline(always) pub fn Clean.to_set(this: Clean, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Clean.at_(this: Clean, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Clean.at_set(this: Clean, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Clean.read_(this: Clean, vm: VM) -> BitSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BitSet { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Clean.read_set(this: Clean, v: BitSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Clean.used_(this: Clean, vm: VM) -> BitSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BitSet { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Clean.used_set(this: Clean, v: BitSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Clean.loop__(this: Clean, vm: VM) -> BitSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BitSet { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Clean.loop__set(this: Clean, v: BitSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
 
 // How often each register is read; the places in the text where it is touched first and last, -1 for never.
 pub fn Clean.init(this: Clean, regs: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.read_set(BitSet.new(vm, mut th)?, vm)
+    this.used_set(BitSet.new(vm, mut th)?, vm)
     this.uses_set(IntArr.new(regs, vm, mut th)?, vm)
     this.from__set(IntArr.new(regs, vm, mut th)?, vm)
     this.to_set(IntArr.new(regs, vm, mut th)?, vm)
@@ -33,7 +36,7 @@ pub fn Clean.init(this: Clean, regs: i32, vm: VM, mut th: Th) needs { Os } fails
 }
 pub fn Clean.new(a0: i32, vm: VM, mut th: Th) -> Clean needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Clean { r: alloc(C_Clean, 6, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Clean { r: alloc(C_Clean, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -68,18 +71,28 @@ pub fn Clean.drop_List_java(this: Clean, l: List_java, vm: VM, mut th: Th) needs
                             break
                         }
                     }
+                    Code.LOOP => {
+                        // The next round may read a cell further up than it is written.
+                        Clean.cells(this, i.nn(0x7fb0bdc)?.yes_(vm).keep(sf, 1, vm), vm, mut th)?
+                        Clean.drop_List_java(this, i.nn(0x7fb0bdc)?.yes_(vm).keep(sf, 1, vm), vm, mut th)?
+                        if (Collection.isEmpty_v(Collection { r: i.nn(0x7fb0bdc)?.yes_(vm).r }.keep(sf, 1, vm).nn(0xba9fdc7)?, vm, mut th)?) {
+                            jmp = 1
+                            break
+                        }
+                        let t1: IntArr = this.uses_(vm); let t2: i32 = i.nn(0x9a951a6)?.a_(vm); t1.set(t2, t1.at(t2, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                    }
                     Code.EMIT => {
                         {
                             let i_: Iterator = Iterable.iterator_v(Iterable { r: Clean.words(i, vm, mut th)?.r }.keep(sf, 1, vm).nn(0xccca917)?, vm, mut th)?.keep(sf, 1, vm)
                             while Iterator.hasNext_v(i_.nn(0xbef91ab)?, vm, mut th)? {
                                 th.poll(vm)
                                 let r: i32 = Integer.intValue(Integer.cast(Iterator.next_v(i_.nn(0x10d3a42)?, vm, mut th)?.r, vm)?.nn(0x600cc41)?, vm)
-                                let t1: IntArr = this.uses_(vm); t1.set(r, t1.at(r, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                                let t3: IntArr = this.uses_(vm); t3.set(r, t3.at(r, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                             }
                         }
                     }
                     Code.RESULT => {
-                        let t2: IntArr = this.uses_(vm); let t3: i32 = i.nn(0x9a951a6)?.a_(vm); t2.set(t3, t2.at(t3, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                        let t4: IntArr = this.uses_(vm); let t5: i32 = i.nn(0x9a951a6)?.a_(vm); t4.set(t5, t4.at(t5, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                     }
                     Code.IF => {
                         {
@@ -96,7 +109,7 @@ pub fn Clean.drop_List_java(this: Clean, l: List_java, vm: VM, mut th: Th) needs
                                 jmp = 1
                                 break
                             }
-                            let t4: IntArr = this.uses_(vm); let t5: i32 = i.nn(0x9a951a6)?.a_(vm); t4.set(t5, t4.at(t5, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                            let t6: IntArr = this.uses_(vm); let t7: i32 = i.nn(0x9a951a6)?.a_(vm); t6.set(t7, t6.at(t7, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                         }
                     }
                     _ => {
@@ -108,12 +121,12 @@ pub fn Clean.drop_List_java(this: Clean, l: List_java, vm: VM, mut th: Th) needs
                             if i.nn(0x83a3951)?.op_(vm) == Code.CONST {
                                 break
                             }
-                            let t6: IntArr = this.uses_(vm); let t7: i32 = i.nn(0x9a951a6)?.a_(vm); t6.set(t7, t6.at(t7, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                            let t8: IntArr = this.uses_(vm); let t9: i32 = i.nn(0x9a951a6)?.a_(vm); t8.set(t9, t8.at(t9, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                             if i.nn(0x83a3951)?.op_(vm) != Code.MOVE {
-                                let t8: IntArr = this.uses_(vm); let t9: i32 = i.nn(0x0c69495)?.b_(vm); t8.set(t9, t8.at(t9, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                                let t10: IntArr = this.uses_(vm); let t11: i32 = i.nn(0x0c69495)?.b_(vm); t10.set(t11, t10.at(t11, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                             }
                             if i.nn(0x83a3951)?.op_(vm) == Code.PICK {
-                                let t10: IntArr = this.uses_(vm); let t11: i32 = i.nn(0x7e3d784)?.c_(vm); t10.set(t11, t10.at(t11, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                                let t12: IntArr = this.uses_(vm); let t13: i32 = i.nn(0x7e3d784)?.c_(vm); t12.set(t13, t12.at(t13, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
                             }
                         }
                     }
@@ -125,7 +138,7 @@ pub fn Clean.drop_List_java(this: Clean, l: List_java, vm: VM, mut th: Th) needs
                 j = j - 1
                 continue
             }
-            let _ = { let t13: List_java = l; let t14: i32 = { let t12: i32 = k - 1; k = t12; t12 }; let t15: Object = Object { r: i.r }; List_java.set_v(t13.nn(0xe6dacb6)?, t14, t15, vm, mut th)? }
+            let _ = { let t15: List_java = l; let t16: i32 = { let t14: i32 = k - 1; k = t14; t14 }; let t17: Object = Object { r: i.r }; List_java.set_v(t15.nn(0xe6dacb6)?, t16, t17, vm, mut th)? }
             j = j - 1
         }
         th.sp = sf
@@ -133,6 +146,29 @@ pub fn Clean.drop_List_java(this: Clean, l: List_java, vm: VM, mut th: Th) needs
     let sf = th.open(1, 1, vm)?
     Collection.clear_v(Collection { r: List_java.subList_v(l.nn(0x9baf9ed)?, 0, k, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x9674190)?, vm, mut th)?
     th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Clean.cells(this: Clean, l: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if l.r != 0 {
+        {
+            let sf = th.enter(3, 3, vm)?
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }, vm, mut th)?.keep(sf, 0, vm)
+            while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+                th.poll(vm)
+                let i: Code_Ins = Code_Ins.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+                {
+                    if i.nn(0x83a3951)?.op_(vm) == Code.MOVE {
+                        let t1: IntArr = this.uses_(vm); let t2: i32 = i.nn(0x9a951a6)?.a_(vm); t1.set(t2, t1.at(t2, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
+                    }
+                    Clean.cells(this, i.nn(0x7fb0bdc)?.yes_(vm).keep(sf, 2, vm), vm, mut th)?
+                    Clean.cells(this, i.nn(0x491db73)?.no_(vm).keep(sf, 2, vm), vm, mut th)?
+                }
+            }
+            th.sp = sf
+        }
+    }
+    return ()
 }
 
 @overflow(wrap)
@@ -152,11 +188,16 @@ pub fn Clean.words(i: Code_Ins, vm: VM, mut th: Th) -> List_java needs { Os } fa
         }
         th.sp = sf + 1
     }
+    if i.nn(0xed6f42d)?.key_(vm) >= 0 {
+        th.more(sf, 1, 2, vm)
+        let _ = { let t1: List_java = l; let t2: Object = Object { r: Integer.valueOf_int(i.nn(0xed6f42d)?.key_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); List_java.add_Object_v(t1.nn(0x08a22e0)?, t2, vm, mut th)? }
+        th.sp = sf + 1
+    }
     return leave(l, sf, mut th)
 }
 
 /// From where to where each value is needed. Reads and writes of one instruction count as the same place, so its result never overlaps with what it
-/// reads. A value is never written again after somebody has read it: `Whole` relies on that when it uses results again.
+/// reads. A value is never written again after somebody has read it, unless it was a MOVE, as for cells: `Whole` relies on that when it uses results again.
 pub fn Clean.life(c: Code, vm: VM, mut th: Th) -> Clean needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     let l: Clean = Clean.new(c.nn(0x32f1f5d)?.regs_(vm), vm, mut th)?.keep(sf, 0, vm)
@@ -164,19 +205,29 @@ pub fn Clean.life(c: Code, vm: VM, mut th: Th) -> Clean needs { Os } fails { Ex 
     return leave(l, sf, mut th)
 }
 
+@inline(always) pub fn Clean.read(this: Clean, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Clean.copy_(this, r, vm, mut th)?
+    BitSet.set_int_v(this.used_(vm).nn(0x0de5ecd)?, r, vm, mut th)?
+    return ()
+}
+
 @overflow(wrap)
-pub fn Clean.read(this: Clean, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Clean.copy_(this: Clean, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let t1: IntArr = this.uses_(vm); t1.set(r, t1.at(r, 0xc37694d, vm)? + 1, 0xc895a86, vm)?
     if this.from__(vm).at(r, 0xd8b1401, vm)? < 0 {
         this.from__(vm).set(r, this.at_(vm), 0xddd053a, vm)?
     }
     this.to_(vm).set(r, this.at_(vm), 0x9228930, vm)?
-    BitSet.set_int_v(this.read_(vm).nn(0xfcdae2f)?, r, vm, mut th)?
+    if this.loop__(vm).r != 0 {
+        let sf = th.open(1, 1, vm)?
+        BitSet.set_int_v(this.loop__(vm).keep(sf, 0, vm).nn(0xd284420)?, r, vm, mut th)?
+        th.sp = sf
+    }
     return ()
 }
 
 pub fn Clean.write(this: Clean, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if BitSet.get_v(this.read_(vm).nn(0x543864a)?, r, vm, mut th)? {
+    if BitSet.get_v(this.used_(vm).nn(0x65436e8)?, r, vm, mut th)? {
         Clean.write_x1(vm, mut th)?
         return ()
     }
@@ -194,10 +245,11 @@ pub fn Clean.write(this: Clean, r: i32, vm: VM, mut th: Th) needs { Os } fails {
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_register_is_written_after_it_was_rea, vm, mut th)? }).r)
 }
 
+// What the loops around the present place have read.
 @overflow(wrap)
 pub fn Clean.look(this: Clean, l: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     {
-        let sf = th.enter(3, 3, vm)?
+        let sf = th.enter(4, 4, vm)?
         let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }.nn(0x3a75514)?, vm, mut th)?.keep(sf, 0, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
             th.poll(vm)
@@ -239,8 +291,35 @@ pub fn Clean.look(this: Clean, l: List_java, vm: VM, mut th: Th) needs { Os } fa
                         }
                     }
                     Code.MOVE => {
-                        Clean.read(this, i.nn(0x9a951a6)?.a_(vm), vm, mut th)?
+                        Clean.copy_(this, i.nn(0x9a951a6)?.a_(vm), vm, mut th)?
                         Clean.write(this, i.nn(0x0cdeefc)?.k_(vm).to_i32(), vm, mut th)?
+                    }
+                    Code.LOOP => {
+                        {
+                            Clean.read(this, i.nn(0x9a951a6)?.a_(vm), vm, mut th)?
+                            Clean.write(this, i.nn(0xfd47d0d)?.to_(vm), vm, mut th)?
+                            let start: i32 = this.at_(vm)
+                            let outer: BitSet = this.loop__(vm).keep(sf, 2, vm)
+                            this.loop__set(BitSet.new(vm, mut th)?, vm)
+                            { let t1: BitSet = this.loop__(vm).keep(sf, 3, vm); let t2: i32 = i.nn(0x9a951a6)?.a_(vm); BitSet.set_int_v(t1.nn(0xd284420)?, t2, vm, mut th)? }
+                            { let t3: BitSet = this.loop__(vm).keep(sf, 3, vm); let t4: i32 = i.nn(0xfd47d0d)?.to_(vm); BitSet.set_int_v(t3.nn(0xd284420)?, t4, vm, mut th)? }
+                            Clean.look(this, i.nn(0x7fb0bdc)?.yes_(vm).keep(sf, 3, vm), vm, mut th)?
+                            this.at_set(this.at_(vm) + 1, vm)
+                            {
+                                let r: i32 = BitSet.nextSetBit_v(this.loop__(vm).keep(sf, 3, vm).nn(0x1df21e8)?, 0, vm, mut th)?
+                                while r >= 0 {
+                                    th.poll(vm)
+                                    if this.from__(vm).at(r, 0xd8b1401, vm)? <= start {
+                                        this.to_(vm).set(r, this.at_(vm), 0x9228930, vm)?
+                                        if outer.r != 0 {
+                                            BitSet.set_int_v(outer, r, vm, mut th)?
+                                        }
+                                    }
+                                    r = BitSet.nextSetBit_v(this.loop__(vm).keep(sf, 3, vm).nn(0x1df21e8)?, r + 1, vm, mut th)?
+                                }
+                            }
+                            this.loop__set(outer, vm)
+                        }
                     }
                     _ => {
                         Clean.read(this, i.nn(0x9a951a6)?.a_(vm), vm, mut th)?

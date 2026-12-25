@@ -20,6 +20,8 @@ final class Bits {
     if (s + n > 64) { w++; x |= parts[(int) (w >> BITS)][(int) w & PART - 1] << 64 - s; }
     return n == 64 ? x : x & (1L << n) - 1;
   }
+  /** All bits of a record are 0 again. */
+  void clear(int record) { for (int at = 0; at < each; at += 64) { int n = Math.min(64, each - at); long b = (long) record * each + at, w = b >> 6, m = n == 64 ? -1L : (1L << n) - 1; int s = (int) b & 63; parts[(int) (w >> BITS)][(int) w & PART - 1] &= ~(m << s); if (s + n > 64) { w++; parts[(int) (w >> BITS)][(int) w & PART - 1] &= ~(m >>> 64 - s); } } }
   /** Sets the bits that are 1 in `x`. */
   void set(int record, int at, int n, long x) {
     if (x == 0) return;

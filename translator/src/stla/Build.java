@@ -479,6 +479,19 @@ void images() {
 
   // ---------------------------------------------------------------- virtual calls
 
+  /**
+   * Classes whose objects stay: nodes of the syntax tree, their names, and counters for them. Nobody needs to tell the collector where the code still uses one, so references to them need no
+   * place. Each object registers itself when it is made, see `java.lang.Lasting`.
+   */
+  private static final String[] LASTING = {"tla2sany.semantic.SemanticNode", "util.UniqueString", "tlc2.tool.coverage.CostModel"};
+  private final Map<Cls, Boolean> lasting = new java.util.concurrent.ConcurrentHashMap<>();
+  List<Cls> lasting() { List<Cls> l = new ArrayList<>(); for (String s : LASTING) if (w.classes.get(s) != null) l.add(w.classes.get(s)); return l; }
+  boolean lasts(Cls c) { return lasting.computeIfAbsent(c, k -> lasting().stream().anyMatch(k::isSubOf)); }
+  boolean lasts(String ty) { if (ty.charAt(0) != 'L') return false; Cls c = w.byDesc(ty); return c != null && lasts(c); }
+  /** An array that such an object has. Another one can take its place, but then the old one is registered, and stays too. */
+  boolean lasts(Fld v) { return !v.isStatic && !v.vol && v.ty.charAt(0) == '[' && lasts(v.cls); }
+  /** Whether such an array gets there by a function that registers what was there: `FIELD_put`. */
+  boolean replaced(Fld v) { return lasts(v) && !v.fin && !v.neverReassigned; }
   /** Whether a class from outside of the program can have a class as its superclass. */
   static boolean open(Cls c) {
     if (c.missing || c.lambda != null || c.decl == null || c.decl.sym.name.isEmpty() || (c.flags & (Flags.PRIVATE | Flags.FINAL | Flags.ENUM)) != 0) return false;

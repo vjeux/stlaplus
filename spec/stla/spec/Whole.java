@@ -17,7 +17,7 @@ final class Whole {
   /** Behind the words of the states there may be some that are taken as they are. */
   private final int more;
   private Whole(Pack p, int rows, int limit) { this(p, rows, 0, limit); }
-  private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; to = new Code(p.width * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
+  private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; to = new Code(p.total * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
 
   /** For each EMIT the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
@@ -38,7 +38,7 @@ final class Whole {
     Code r = w.done(); actions.addAll(w.actions); return r;
   }
   /** The registers that the code reads whatever happens. */
-  private static void uses(List<Code.Ins> l, java.util.Set<Integer> r) { for (Code.Ins i : l) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: break; case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
+  private static void uses(List<Code.Ins> l, java.util.Set<Integer> r) { for (Code.Ins i : l) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: case Code.TRY: break; case Code.LOOP: case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
   static Code test(Code c, Pack pack, int rows) { return test(c, pack, rows, 0); }
   static Code test(Code c, Pack pack, int rows, int more) {
@@ -57,10 +57,11 @@ final class Whole {
   /** The register with word `i` (from 0) of the states, taken out of the row if it does not stand anywhere yet. */
   private int word(int i) {
     Integer r = places.get(i); if (r != null) return r;
-    int k = i % pack.bits.length, in = 1 + i / pack.bits.length * pack.width + pack.word[k], x = in, b = pack.bits[k];
+    int k = i % pack.bits.length, row = 1 + i / pack.bits.length * pack.total, in = row + pack.word[k], x = in, b = pack.bits[k];
     if (pack.shift[k] > 0) x = op(Code.SHR, x, constant(pack.shift[k]));
     if (b + pack.shift[k] < 64) x = op(Code.AND, x, constant((1L << b) - 1));
     if (pack.low[k] != 0) x = op(Code.ADD, x, constant(pack.low[k]));
+    if (pack.any(k)) { int f = row + pack.body + pack.form[k] / 2; f = (pack.form[k] & 1) == 0 ? op(Code.SHL, f, constant(32)) : op(Code.SHL, op(Code.SHR, f, constant(32)), constant(32)); x = op(Code.OR, f, x); }
     places.put(i, x); undo.add(() -> places.remove(i)); return x;
   }
   private int constant(long k) { Integer r = numbers.get(k); if (r != null) return r; int n = to.regs++; to.consts.put(n, k); first.add(new Code.Ins(Code.CONST, n, 0, 0, 0, k)); numbers.put(k, n); return n; }
@@ -89,7 +90,7 @@ final class Whole {
   private int not(int a) { return op(Code.XOR, a, constant(1)); }
   private int same(long kind, long args, int a, int b, int c) {
     Map<Long, Integer> m = made.computeIfAbsent(kind, k -> new HashMap<>()); Integer r = m.get(args); if (r != null) return r;
-    int o = (int) (kind & 255), n = to.put(o, a, b, c, 0); m.put(args, n); undo.add(() -> m.remove(args)); long t = most(o, a, b, c); if (t >= 0) tops.put(n, t);
+    int o = (int) (kind & 255), n = to.regs++; to.add(new Code.Ins(o, n, a, b, c, o == Code.LOOK ? kind >>> 8 : 0)); m.put(args, n); undo.add(() -> m.remove(args)); long t = most(o, a, b, c); if (t >= 0) tops.put(n, t);
     if (o == Code.ADD) { Long x = to.known(a), y = to.known(b); if (y != null) adds.put(n, new long[] {a, y}); else if (x != null) adds.put(n, new long[] {b, x}); }
     return n;
   }
@@ -114,7 +115,7 @@ final class Whole {
       default: return -1;
     }
   }
-  private int reg(int r) { if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.width * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
+  private int reg(int r) { if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
   private void copy(List<Code.Ins> l) {
     for (Code.Ins i : l) switch (i.op) {
@@ -132,10 +133,15 @@ final class Whole {
         to.add(n); break;
       }
       case Code.COUNT: map[i.to] = op(Code.COUNT, reg(i.a), reg(i.a)); break;
+      case Code.LOOK: map[i.to] = same(Code.LOOK + (i.k << 8), (long) reg(i.a) << 32 | reg(i.b), reg(i.a), reg(i.b), 0); break;
+      case Code.LOOP: {
+        // What is written in the loop and was there before it: nothing that was worked out from it may be used again. These are only copied, see `Code.get`.
+        moves(i.yes); int a = reg(i.a); map[i.to] = to.regs++; Code.Ins n = new Code.Ins(Code.LOOP, map[i.to], a, 0, 0, 0); n.yes = block(i.yes); if (!n.yes.isEmpty()) to.add(n); break;
+      }
       default: map[i.to] = op(i.op, reg(i.a), reg(i.b));
     }
   }
-  private void moves(List<Code.Ins> l) { if (l != null) for (Code.Ins i : l) { if (i.op == Code.MOVE && map[(int) i.k] == 0) map[(int) i.k] = to.regs++; if (i.op == Code.IF) { moves(i.yes); moves(i.no); } } }
+  private void moves(List<Code.Ins> l) { if (l != null) for (Code.Ins i : l) { if (i.op == Code.MOVE && map[(int) i.k] == 0) map[(int) i.k] = to.regs++; if (i.op == Code.IF) { moves(i.yes); moves(i.no); } if (i.op == Code.LOOP) moves(i.yes); } }
   private List<Code.Ins> block(List<Code.Ins> l) {
     if (l == null) return null;
     List<Code.Ins> old = to.cur, r = new ArrayList<>(); List<Runnable> u = undo; undo = new ArrayList<>(); to.cur = r;
@@ -148,8 +154,9 @@ final class Whole {
     Fit f = Fit.of(e.state, shapes, kept);
     if (f == null) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NO_PLACE)); return; }
     List<Integer> regs = new ArrayList<>(); for (V v : e.state) V2.registers(v, regs);
-    int n = pack.width; long[] full = new long[n]; for (int t = 0; t < pack.bits.length; t++) full[pack.word[t]] |= mask(t) << pack.shift[t];
+    int n = pack.body; long[] full = new long[n]; if (pack.keyed != e.key >= 0) throw new IllegalStateException("a state without its key"); for (int t = 0; t < pack.bits.length; t++) full[pack.word[t]] |= mask(t) << pack.shift[t];
     long[] known = new long[n], keep = new long[n]; int[] sum = new int[n]; int wrong = constant(0), high = constant(0);
+    int more = pack.total - n; int[] forms = new int[2 * more];
     for (Fit.Step s : f.steps()) {
       int t = s.to, from = s.from < 0 ? -1 : regs.get(s.from);
       if (s.kind == Fit.RANGE) {
@@ -159,6 +166,7 @@ final class Whole {
         for (int j = 0; j < 2; j++) { int q = place(v[j], t + j, known, sum, high); if (q < 0) return; high = q; }
         continue;
       }
+      if (t >= 0 && pack.any(t)) forms[pack.form[t]] = s.kind == Fit.COPY ? reg(from) : s.kind == Fit.CONST ? constant(s.k) : s.kind == Fit.BEHIND ? pick(op(Code.LT, constant(s.place), reg(from)), constant(s.k), constant(0)) : 0;
       if (s.kind == Fit.COPY && from == t + 1) { keep[pack.word[t]] |= mask(t) << pack.shift[t]; continue; } // as it was
       int v;
       switch (s.kind) {
@@ -179,19 +187,22 @@ final class Whole {
         case Fit.MOST: wrong = op(Code.OR, wrong, op(Code.LT, constant(s.limit), reg(from))); continue;
         default: wrong = op(Code.OR, wrong, not(op(Code.EQ, reg(from), constant(s.limit)))); continue;
       }
+      if (pack.any(t)) v = op(Code.AND, v, constant(0xffffffffL));
       int q = place(v, t, known, sum, high); if (q < 0) return; high = q;
     }
     if (!to.is(wrong, 0)) ask(wrong, NO_PLACE);
     if (!to.is(high, 0)) ask(high, NARROW);
-    V[] row = new V[n + 1]; int h = 0;
-    for (int w = 0; w < n; w++) {
+    V[] row = new V[n + more + 1]; int h = 0;
+    for (int w = 0; w < more; w++) { int x = forms[2 * w] == 0 ? constant(0) : op(Code.SHR, forms[2 * w], constant(32)), y = forms[2 * w + 1] == 0 ? constant(0) : op(Code.SHL, op(Code.SHR, forms[2 * w + 1], constant(32)), constant(32)); row[n + w] = new V.Int(op(Code.OR, x, y)); }
+    if (pack.keyed) { h = op(Code.AND, reg(e.key), constant(0xffffffffL)); row[0] = new V.Int(h); }
+    for (int w = pack.keyed ? 1 : 0; w < n; w++) {
       int x = keep[w] == 0 ? constant(known[w]) : keep[w] == full[w] ? 1 + w : op(Code.AND, 1 + w, constant(keep[w]));
       if (keep[w] != 0 && known[w] != 0) x = op(Code.OR, x, constant(known[w]));
       if (sum[w] != 0) x = op(Code.OR, x, sum[w]);
       row[w] = new V.Int(x);
-      if (w == 0) h = x; else { h = op(Code.MUL, h, constant(Pack.MIX)); h = op(Code.XOR, h, op(Code.XOR, op(Code.SHR, h, constant(32)), x)); }
+      if (pack.keyed) continue; if (w == 0) h = x; else { h = op(Code.MUL, h, constant(Pack.MIX)); h = op(Code.XOR, h, op(Code.XOR, op(Code.SHR, h, constant(32)), x)); }
     }
-    h = op(Code.XOR, h, op(Code.SHR, h, constant(32))); row[n] = new V.Int(op(Code.MUL, h, constant(Pack.MIX)));
+    h = op(Code.XOR, h, op(Code.SHR, h, constant(32))); row[n + more] = new V.Int(op(Code.MUL, h, constant(Pack.MIX)));
     Code.Ins o = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); o.state = row; to.add(o); actions.add(action);
   }
   /** Puts a value into its place. What is set in the result is too much for one of the places; -1 if the code asks here for certain. */

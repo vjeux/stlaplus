@@ -1,0 +1,549 @@
+package stla.spec;
+
+import java.util.*;
+import tla2sany.semantic.*;
+import tlc2.tool.*;
+import tlc2.tool.coverage.CostModel;
+import tlc2.tool.impl.QuietTool;
+import tlc2.util.Context;
+import tlc2.value.impl.*;
+import util.UniqueString;
+
+/**
+ * What the code asks {@link Terms}, and who answers: TLC's own classes. A question puts values together from the words of the code, lets TLC do one thing with them, and gives the result as a
+ * word again. So the rules of the language are written down only once, in TLC.
+ */
+final class Questions {
+  /** What an answer is: the word of a value, a number, 1 or 0; or the word of a set with all its members in order, for a loop: nobody else sees that one. */
+  static final int ANY = 0, INT = 1, BOOL = 2, LIST = 3, ORDER = 4;
+  /** TLC does something with values. Null, or anything thrown: it does it itself. */
+  interface Does { Value of(Value[] v); }
+
+  final Terms terms; final QuietTool quiet; final Kept kept; Engine engine;
+  /** Whether an operator in Java goes through a set as TLC holds it, in another order or with members that come twice. */
+  boolean folds;
+  Questions(Terms terms, QuietTool quiet, Kept kept) { this.terms = terms; terms.about = this; this.quiet = quiet; this.kept = kept; }
+
+  /** `s.member(x)` on the form of `x`, as far as nothing can fail: else this asks, and TLC looks itself. */
+  private boolean among(Value s, int x) {
+    int k = terms.kind(x);
+    if (s instanceof IntervalValue) { if (k != Terms.INT) throw no("no number"); int v = terms.atom(x); return v >= ((IntervalValue) s).low && v <= ((IntervalValue) s).high; }
+    if (s instanceof SetEnumValue) return terms.has(formed.computeIfAbsent(s, v -> Terms.form(terms.of(v))), x);
+    if (s instanceof UserValue) { Object u = ((UserValue) s).userObj; if (k == Terms.INT && u instanceof tlc2.module.Naturals) return terms.atom(x) >= 0; if (k == Terms.INT && u instanceof tlc2.module.Integers || k == Terms.STR && u instanceof tlc2.module.Strings) return true; throw no("no short way"); }
+    if (s instanceof SetOfFcnsValue) {
+      SetOfFcnsValue f = (SetOfFcnsValue) s; if (!terms.function(x)) throw no("no function"); if (!terms.equal(formed.computeIfAbsent(f.domain, v -> Terms.form(terms.of(v))), terms.domain(x))) return false;
+      for (int i = 0, n = terms.count(x); i < n; i++) if (!among(f.range, terms.entry(x, i))) return false; return true;
+    }
+    if (s instanceof SetOfRcdsValue) {
+      SetOfRcdsValue r = (SetOfRcdsValue) s; if (k != Terms.RECORD) throw no("no record"); if (terms.count(x) != r.names.length) return false;
+      for (int i = 0; i < r.names.length; i++) if (terms.atom(terms.argument(x, i)) != kept.add(r.names[i]) || !among(r.values[i], terms.entry(x, i))) return false; return true;
+    }
+    if (s instanceof SetOfTuplesValue) { Value[] l = ((SetOfTuplesValue) s).sets; if (k != Terms.TUPLE) throw no("no tuple"); if (terms.count(x) != l.length) return false; for (int i = 0; i < l.length; i++) if (!among(l[i], terms.entry(x, i))) return false; return true; }
+    if (s instanceof SubsetValue && !(s instanceof KSubsetValue)) { if (k != Terms.SET && (k != Terms.RANGE || terms.count(x) > 10000)) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!among(((SubsetValue) s).set, terms.member(x, i))) return false; return true; }
+    if (s instanceof SetCupValue) return among(((SetCupValue) s).set1, x) || among(((SetCupValue) s).set2, x);
+    if (s instanceof SetCapValue) return among(((SetCapValue) s).set1, x) && among(((SetCapValue) s).set2, x);
+    if (s instanceof SetDiffValue) return among(((SetDiffValue) s).set1, x) && !among(((SetDiffValue) s).set2, x);
+    throw no("no short way");
+  }
+  private final Map<Value, Integer> formed = new IdentityHashMap<>();
+
+  // ---------------------------------------------------------------- values from words
+
+  /** How to put one value together. */
+  abstract static class Part { abstract Value make(long[] w); /** The number of its form without the value itself. Asks if there is no such way. */ int form(long[] w) { throw no("no short way"); }
+    /** `s.member(x)` for this set and the value with form `x`. */ boolean has(Terms t, long[] w, int x) { return t.has(form(w), x); } }
+  private final class Constant extends Part { final Value v; private int f; Constant(Value v) { this.v = v; } @Override Value make(long[] w) { return v; } @Override int form(long[] w) { return f != 0 ? f : (f = Terms.form(terms.of(v))); } @Override boolean has(Terms t, long[] w, int x) { return among(v, x); } }
+  /** A constant that is made again each time, see `renew`. */
+  private final class Again extends Part { final java.util.function.Supplier<Value> value; Again(java.util.function.Supplier<Value> v) { value = v; } @Override Value make(long[] w) { return value.get(); } }
+  /** What TLC has for a name of the specification, made again: its own object must stay as it is. */
+  private final class Own extends Part { final SymbolNode name; Own(SymbolNode n) { name = n; } @Override Value make(long[] w) { return quiet.own(name); } @Override boolean has(Terms t, long[] w, int x) { quiet.allow(Integer.MAX_VALUE); return among(quiet.own(name), x); } }
+  /** A description whose registers are places in the list of words. It has no parts that are descriptions. */
+  private final class Put extends Part { final V like; Put(V like) { this.like = like; } @Override Value make(long[] w) { return V2.build(like, w, kept); }
+    @Override int form(long[] w) {
+      if (like instanceof V.Any) return Terms.form(w[((V.Any) like).r]); if (like instanceof V.Int) return terms.atom(Terms.INT, (int) w[((V.Int) like).r]); if (like instanceof V.Bool) return terms.atom(Terms.BOOL, w[((V.Bool) like).r] != 0 ? 1 : 0);
+      if (like instanceof V.Str) return terms.atom(Terms.STR, (int) w[((V.Str) like).r]); if (like instanceof V.Mod) return terms.atom(Terms.MOD, (int) w[((V.Mod) like).r]);
+      if (like instanceof V.Set) {
+        V.Set s = (V.Set) like; if (members == null) { members = new int[s.list.length]; for (int i = 0; i < members.length; i++) members[i] = Terms.form(terms.of(s.list[i])); }
+        int n = 0; for (int r : s.w) n += Long.bitCount(w[r]); int[] f = new int[n]; n = 0; for (int j = 0; j < s.w.length; j++) for (long b = w[s.w[j]]; b != 0; b &= b - 1) f[n++] = members[j * V.EACH + Long.numberOfTrailingZeros(b)]; return terms.tuple(Terms.SET, f, n);
+      }
+      return Terms.form(terms.of(make(w)));
+    }
+    /** For a set with bits: the forms of all that can be in it, in TLC's order. */
+    private int[] members;
+  }
+  private static int[] forms(Part[] p, int n, long[] w) { int[] r = new int[n]; for (int i = 0; i < n; i++) r[i] = p[i].form(w); return r; }
+  private static Value[] make(Part[] p, int n, long[] w) { Value[] r = new Value[n]; for (int i = 0; i < n; i++) r[i] = p[i].make(w); return r; }
+  private final class Function extends Part { final V.Fcn like; final Part[] parts; private int[] head; Function(V.Fcn l, Part[] p) { like = l; parts = p; }
+    @Override int form(long[] w) {
+      int[] v = forms(parts, parts.length, w); if (like.kind == V.TUPLE) return terms.tuple(Terms.TUPLE, v, v.length);
+      if (head == null) { Value[] d = like.dom; head = new int[like.kind == V.INTERVAL ? 1 : d.length]; for (int i = 0; i < head.length; i++) head[i] = like.kind == V.INTERVAL ? d.length == 0 ? 1 : ((IntValue) d[0]).val : like.kind == V.RECORD ? kept.add(((StringValue) d[i]).val) : Terms.form(terms.of(d[i])); }
+      return terms.function(like.kind == V.INTERVAL ? Terms.INTERVAL : like.kind == V.RECORD ? Terms.RECORD : Terms.FUNCTION, head, v);
+    }
+ @Override Value make(long[] w) { return V2.whole(like, Questions.make(parts, parts.length, w)); } }
+  private final class Sequence extends Part { @Override int form(long[] w) { int[] v = forms(parts, (int) w[len], w); return terms.tuple(Terms.TUPLE, v, v.length); } final int len; final Part[] parts; Sequence(int n, Part[] p) { len = n; parts = p; } @Override Value make(long[] w) { return new TupleValue(Questions.make(parts, (int) w[len], w)); } }
+  private final class Single extends Part { final Part of; Single(Part p) { of = p; } @Override int form(long[] w) { return terms.listed(new int[] {of.form(w)}, 1); } @Override Value make(long[] w) { return new SetEnumValue(new Value[] {of.make(w)}, true); } }
+  /** A set that TLC keeps as it was written. */
+  private final class Lots extends Part {
+    final V.Lots like; final Part[] parts; Lots(V.Lots l, Part[] p) { like = l; parts = p; }
+    @Override boolean has(Terms t, long[] w, int x) {
+      int k = t.kind(x);
+      switch (like.kind) {
+        case V.Lots.PRODUCT: if (k != Terms.TUPLE) throw no("no tuple"); if (t.count(x) != parts.length) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].has(t, w, t.entry(x, i))) return false; return true;
+        case V.Lots.FUNCTIONS: if (!t.function(x)) throw no("no function"); if (!t.equal(parts[0].form(w), t.domain(x))) return false; for (int i = 0, n = t.count(x); i < n; i++) if (!parts[1].has(t, w, t.entry(x, i))) return false; return true;
+        case V.Lots.RECORDS: if (k != Terms.RECORD) throw no("no record"); if (t.count(x) != parts.length) return false; for (int i = 0; i < parts.length; i++) if (t.atom(t.argument(x, i)) != kept.add(like.names[i]) || !parts[i].has(t, w, t.entry(x, i))) return false; return true;
+        case V.Lots.SUBSETS: if (k != Terms.SET && (k != Terms.RANGE || t.count(x) > 10000)) throw no("no set"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[0].has(t, w, t.member(x, i))) return false; return true;
+        case V.Lots.CUP: return parts[0].has(t, w, x) || parts[1].has(t, w, x);
+        case V.Lots.CAP: return parts[0].has(t, w, x) && parts[1].has(t, w, x);
+        case V.Lots.DIFF: return parts[0].has(t, w, x) && !parts[1].has(t, w, x);
+        case V.Lots.SEQUENCES: if (k != Terms.TUPLE) throw no("no sequence"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[0].has(t, w, t.entry(x, i))) return false; return true;
+        default: throw no("no short way");
+      }
+    }
+    @Override Value make(long[] w) {
+      Value[] v = Questions.make(parts, parts.length, w);
+      switch (like.kind) {
+        case V.Lots.PRODUCT: return new SetOfTuplesValue(v);
+        case V.Lots.FUNCTIONS: return new SetOfFcnsValue(v[0], v[1]);
+        case V.Lots.RECORDS: return new SetOfRcdsValue(like.names.clone(), v, true);
+        case V.Lots.SUBSETS: return new SubsetValue(v[0]);
+        case V.Lots.CUP: return Compiler.reduce(ToolGlobals.OPCODE_cup, v[0], v[1]);
+        case V.Lots.CAP: return Compiler.reduce(ToolGlobals.OPCODE_cap, v[0], v[1]);
+        case V.Lots.DIFF: return Compiler.reduce(ToolGlobals.OPCODE_setdiff, v[0], v[1]);
+        case V.Lots.UNION: { Value u = UnionValue.union(v[0]); if (u instanceof SetEnumValue) once((SetEnumValue) v[0], (SetEnumValue) u); return u; }
+        case V.Lots.SET: return new SetEnumValue(v, false);
+        default: return tlc2.module.Sequences.Seq(v[0]);
+      }
+    }
+  }
+  /**
+   * TLC takes the sets of a UNION in the order in which they were written or found, unless it has sorted them already. Here they are sorted. That only makes a difference where members are equal but not
+   * the same, like 0..0 and {0}: the first one stays.
+   */
+  private void once(SetEnumValue sets, SetEnumValue all) {
+    Map<Integer, Long> m = new HashMap<>();
+    for (Value s : sets.elems.toArray()) for (Value x : ((SetEnumValue) s).elems.toArray()) { long w = terms.of(x); Long o = m.putIfAbsent((int) w, w); if (o != null && o != w) throw no("equal members of a union that are not the same"); }
+  }
+  /** Something for TLC's evaluator. */
+  private final class Plan extends Part {
+    final SemanticNode expr; final Names names; final Part[] now, then; final int steps, control; final SemanticNode[] nodes; final Part[] given;
+    Plan(SemanticNode e, Names n, Reader r, int steps, int control, SemanticNode[] nodes, Part[] given) { expr = e; names = n; now = r.read[0]; then = r.read[1]; this.steps = steps; this.control = control; this.nodes = nodes; this.given = given; }
+    @Override Value make(long[] w) { return quiet.value(expr, names.make(w), state(now, w), state(then, w), steps, control, nodes, given == null ? null : Questions.make(given, given.length, w)); }
+  }
+  private static TLCState state(Part[] p, long[] w) {
+    TLCState s = null;
+    for (int i = 0; i < p.length; i++) if (p[i] != null) { if (s == null) s = TLCState.Empty.createEmpty(); s.bind(s.getVars()[i].getName(), p[i].make(w)); }
+    return s == null ? TLCState.Empty : s;
+  }
+  /** Names, and what stands for them: a part, another expression with its own names, or what TLC has. `scope`: the same for the compiler. */
+  private final class Names {
+    final SymbolNode[] name; final Object[] what; final Compiler.Scope scope;
+    Names(SymbolNode[] n, Object[] w, Compiler.Scope s) { name = n; what = w; scope = s; }
+    Context make(long[] w) {
+      Context c = Context.Empty;
+      for (int i = name.length - 1; i >= 0; i--) { Object x = what[i]; c = c.cons(name[i], x instanceof Part ? ((Part) x).make(w) : x instanceof Later ? ((Later) x).make(w) : x); }
+      return c;
+    }
+  }
+  /** An argument or a definition: TLC works it out when it is needed. */
+  private final class Later {
+    final SemanticNode expr; final Reader in; final boolean kept; Names names; Later(SemanticNode e, Reader r, boolean k) { expr = e; in = r; kept = k; }
+    /** If TLC has worked it out for f[x] already, it has a function in it without a list of its values. */
+    LazyValue make(long[] w) { LazyValue v = new LazyValue(expr, names.make(w), CostModel.DO_NOT_RECORD); if (kept) v.getValue(quiet, state(in.read[0], w), state(in.read[1], w), EvalControl.KeepLazy); return v; }
+  }
+
+  static final int INPUTS = 64;
+  /** The words of one question, each register once; and in `key` everything else that it depends on. */
+  final class Words {
+    final Compiler comp; final List<Integer> regs = new ArrayList<>(); final StringBuilder key = new StringBuilder();
+    /** Whether one of the words is the number of a value. */
+    boolean any;
+    /** Whether all values can stand in the registers of code for this question alone: its words from 1 on, and from `INPUTS` on numbers that are known. */
+    boolean alone = true; final List<Long> fixed = new ArrayList<>();
+    private int own(int r) {
+      Long x = comp.code.known(r); if (x != null) { int i = fixed.indexOf(x); if (i < 0) { i = fixed.size(); fixed.add(x); } return INPUTS + i; }
+      int i = regs.indexOf(r); if (i < 0 || i >= INPUTS - 1) { alone = false; return 0; } return i + 1;
+    }
+    private V[] own(V[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = own(l[i]); return r; }
+    V own(V v) {
+      if (v instanceof V.Known) return v; if (v instanceof V.Any) return new V.Any(own(((V.Any) v).r)); if (v instanceof V.Int) return new V.Int(own(((V.Int) v).r)); if (v instanceof V.Bool) return new V.Bool(own(((V.Bool) v).r));
+      if (v instanceof V.Str) return new V.Str(own(((V.Str) v).r)); if (v instanceof V.Mod) return new V.Mod(own(((V.Mod) v).r)); if (v instanceof V.Range) return new V.Range(own(((V.Range) v).lo), own(((V.Range) v).hi)); if (v instanceof V.One) return new V.One(own(((V.One) v).of));
+      if (v instanceof V.Set) { int[] w = ((V.Set) v).w.clone(); for (int i = 0; i < w.length; i++) w[i] = own(w[i]); return new V.Set(((V.Set) v).list, w); }
+      if (v instanceof V.Seq) return new V.Seq(own(((V.Seq) v).len), own(((V.Seq) v).vals)); if (v instanceof V.Fcn) return new V.Fcn(((V.Fcn) v).kind, ((V.Fcn) v).dom, own(((V.Fcn) v).vals));
+      alone = false; return v;
+    }
+    Words(Compiler comp) { this.comp = comp; }
+    int at(int r) { int i = regs.indexOf(r); if (i < 0) { i = regs.size(); regs.add(r); } return i; }
+    private int put(char c, int r) { Long k = comp.code.known(r); if (k != null) { key.append('=').append(c).append(k).append(' '); return -1; } int i = at(r); key.append(c).append(i).append(' '); return i; }
+    private void list(Value[] l) { key.append('[').append(content(l)).append(']'); }
+    private Part[] parts(V[] l) { Part[] r = new Part[l.length]; for (int i = 0; i < l.length; i++) r[i] = part(l[i]); return r; }
+    private Part atom(char c, int r, java.util.function.IntFunction<V> like) { int i = put(c, r); if (i >= 0) return new Put(like.apply(i)); long[] w = {comp.code.known(r)}; Value v = V2.build(like.apply(0), w, kept); return new Constant(v); }
+    /** The part for a description. */
+    Part part(V v) {
+      if (v instanceof V.Known) { Value x = ((V.Known) v).v; key.append('k').append(terms.of(x)).append(' '); return new Constant(x); }
+      if (v instanceof V.Other) { SymbolNode n = ((V.Other) v).name; key.append('o').append(number(n == null ? ((V.Other) v).v : n)).append(' '); if (n != null) return new Own(n); Value x = ((V.Other) v).v; if (!loose(x)) return new Constant(x); if (!renew.containsKey(x)) throw no("a set that is not sorted yet"); return new Again(renew.get(x)); }
+      if (v instanceof V.Any) { any |= comp.code.known(((V.Any) v).r) == null; return atom('a', ((V.Any) v).r, V.Any::new); }
+      if (v instanceof V.Int) return atom('i', ((V.Int) v).r, V.Int::new);
+      if (v instanceof V.Bool) return atom('b', ((V.Bool) v).r, V.Bool::new);
+      if (v instanceof V.Str) return atom('s', ((V.Str) v).r, V.Str::new);
+      if (v instanceof V.Mod) return atom('m', ((V.Mod) v).r, V.Mod::new);
+      if (v instanceof V.Range) { int l = ((V.Range) v).lo, h = ((V.Range) v).hi; key.append('r'); return new Put(new V.Range(must(l), must(h))); }
+      if (v instanceof V.Set) { Value[] l = ((V.Set) v).list; list(l); int[] w = ((V.Set) v).w.clone(); for (int i = 0; i < w.length; i++) w[i] = must(w[i]); return new Put(new V.Set(l, w)); }
+      if (v instanceof V.One) { key.append('1'); Part x = part(((V.One) v).of); return new Single(x); }
+      if (v instanceof V.Seq) { key.append("q("); int n = must(((V.Seq) v).len); Part[] l = parts(((V.Seq) v).vals); key.append(')'); return new Sequence(n, l); }
+      if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; key.append('f').append(f.kind); list(f.dom); key.append('('); Part[] l = parts(f.vals); key.append(')'); return new Function(f, l); }
+      if (v instanceof V.Lots) { V.Lots s = (V.Lots) v; key.append('L').append(s.kind); if (s.names != null) for (UniqueString n : s.names) key.append(n.getTok()).append(','); key.append('('); Part[] l = parts(s.parts); key.append(')'); return new Lots(s, l); }
+      if (v instanceof V.Lam) { V.Lam f = (V.Lam) v; return plan(f.expr, f.scope, f.s0, f.s1, EvalControl.KeepLazy); }
+      if (v instanceof V.Filter) { V.Filter f = (V.Filter) v; return plan(f.expr, f.scope, f.s0, f.s1, EvalControl.Clear); }
+      if (v instanceof V.Open) { V.Open f = (V.Open) v; return plan(f.expr, f.scope, f.s0, f.s1, f.control); }
+      throw new Code.Ask("a value that can't be put into a question");
+    }
+    /** A register that has a place also if it is known: a part of something larger. */
+    private int must(int r) { int i = at(r); key.append(i).append(' '); return i; }
+    private Part plan(SemanticNode e, Compiler.Scope c, V[] s0, V[] s1, int control) { key.append('p').append(control).append(',').append(number(e)).append('('); Reader r = new Reader(this, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); key.append(')'); return new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); }
+  }
+  /** A number for a list of values: the same for lists with the same values. */
+  private int content(Value[] l) { return terms.lists.of(l).id; }
+  private final Map<Object, Integer> numbers = new IdentityHashMap<>();
+  int number(Object o) { Integer n = numbers.get(o); if (n == null) numbers.put(o, n = numbers.size() + 1); return n; }
+
+  // ---------------------------------------------------------------- questions
+
+  final class Work extends Terms.Question {
+    final Part[] parts; final int n, want; final Does does; final boolean early = quiet.early; final Short_ quick;
+    Work(Part[] parts, int n, int want, Does does, Short_ quick) { this.parts = parts; this.n = n; this.want = want; this.does = does; this.quick = quick; }
+    /** Writes code for it, and the numbers that stand behind the inputs; null if that is not possible, or if it is there already. */
+    Engine.Part write; List<Long> fixed;
+    private Alone alone;
+    /** How often TLC's evaluator has worked it out, how long that took, and why there was no code for it. */
+    int times; long took; String open;
+    private long slow(long[] w) { long t = System.nanoTime(); times++; try { return tlc(w); } finally { took += System.nanoTime() - t; } }
+    @Override long answer(long a, long b) {
+      long[] w = words(a, b, n);
+      if (sets != 0) {
+        long d; try { d = part(w) ? 1 : 0; } catch (Code.Ask e) { return slow(w); } check(d, w); return d;
+      }
+      Alone own = alone; // it can ask this question again, for other words
+      if (own != null) { long r = own.of(w); if (own.good) return r; open = own.why(); if (own.bad()) alone = null; return slow(w); }
+      if (write != null && !engine.writing) {
+        // TLC's evaluator takes much longer than code, but code has to be made. So that is done when the evaluator has taken about as long.
+        if (times > (Run.MACHINE == 2 ? 1 : 10) && (Run.MACHINE == 2 || took > 3000000)) { Engine.Part p = write; write = null; alone = Alone.of(Questions.this, this, p); return answer(a, b); }
+        return slow(w);
+      }
+      if (quick == null) return slow(w);
+      long d; try { d = quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
+      check(d, w); return d;
+    }
+    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
+    /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
+    int sets;
+    private boolean part(long[] w) { int x = parts[0].form(w); if (sets == 1) return parts[1].has(terms, w, x); if (!terms.set(x) || terms.count(x) > 10000) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!parts[1].has(terms, w, terms.member(x, i))) return false; return true; }
+    long tlc(long[] w) {
+      boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE);
+      try { long r = word(does.of(make(parts, parts.length, w)), want); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (RuntimeException | StackOverflowError e) { why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; }
+    }
+  }
+  /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
+  List<String> report() {
+    List<String> l = new ArrayList<>(); Map<Integer, Object> of = new HashMap<>(); for (Map.Entry<Object, Integer> e : numbers.entrySet()) of.put(e.getValue(), e.getKey());
+    for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue() instanceof Work && ((Work) e.getValue()).times > 0) {
+      Work w = (Work) e.getValue(); String k = e.getKey(), at = ""; java.util.regex.Matcher m = java.util.regex.Pattern.compile("^recall\\d(?:keep)?(?:early)? (\\d+)").matcher(k); if (m.find() && of.get(Integer.parseInt(m.group(1))) instanceof SemanticNode) at = "" + ((SemanticNode) of.get(Integer.parseInt(m.group(1)))).getLocation();
+      l.add(w.took / 1000 + "\t" + w.times + "\t" + (at.isEmpty() ? k.replaceAll("[ ,].*", "") + ": no short way" : w.open != null ? w.open.replace('\n', ' ').replace('\t', ' ') : "seldom") + "\t" + (at.isEmpty() ? k.length() > 80 ? k.substring(0, 80) : k : at));
+    }
+    return l;
+  }
+  /** What a question is about, for messages. */
+  static String what(Terms t, long k) { Questions q = t.about; return q == null ? "question " + k : q.why(k); }
+  /** For each question what came up when it had no answer for the first time. */
+  private final Map<Integer, Throwable> why = new HashMap<>();
+  String why(long k) { for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue().number == k) { Throwable t = why.get((int) k); return (t == null ? "" : t + " in ") + e.getKey(); } return "question " + k; }
+  private long word(Value r, int want) {
+    if (r == null) return Terms.NO;
+    switch (want) {
+      case INT: return r instanceof IntValue ? ((IntValue) r).val : Terms.NO;
+      case BOOL: return r instanceof BoolValue ? ((BoolValue) r).val ? 1 : 0 : Terms.NO;
+      case LIST: { Value l = list(r); return l == null ? Terms.NO : terms.of(l); }
+      case ORDER: { if (!(r instanceof Enumerable) || !steady(r)) return Terms.NO; Value l = list(r); return l == null ? Terms.NO : terms.of(l); }
+      default: return terms.of(whole(r));
+    }
+  }
+  /** The words behind the two of a question. */
+  private long[] words(long a, long b, int n) {
+    long[] w = new long[Math.max(2, n)]; w[0] = a; w[1] = b; if (n <= 2) return w;
+    w[n - 1] = b; for (int i = n - 2; i > 0; i--) { w[i] = terms.pair.second(a); a = terms.pair.first(a); } w[0] = a; return w;
+  }
+  private final Map<String, Terms.Question> made = new HashMap<>();
+  private static boolean constant(Compiler c, Words k) { for (int r : k.regs) if (c.code.known(r) == null) return false; return true; }
+  /** The register with the answer of `does` for these values. `name` says what it does. */
+  /** The same as `Does`, on the forms: the answer as a word. Asks where TLC fails, and where there is no such way. */
+  interface Short_ { long of(Terms t, int[] f); }
+  private static Short_ quick(String name, int want) {
+    if (want == ANY) switch (name) {
+      case "": return (t, f) -> t.word(f[0]);
+      case "s" + ToolGlobals.OPCODE_cup: return (t, f) -> t.word(t.cup(f[0], f[1]));
+      case "s" + ToolGlobals.OPCODE_cap: return (t, f) -> t.word(t.cap(f[0], f[1], true));
+      case "s" + ToolGlobals.OPCODE_setdiff: return (t, f) -> t.word(t.cap(f[0], f[1], false));
+      case "set": return (t, f) -> t.word(t.enumerated(f));
+      case "at": return (t, f) -> t.word(t.apply(f[0], f[1]));
+      case "except": return (t, f) -> t.word(t.except(f[0], f[1], f[2]));
+      case "domain": return (t, f) -> { if (!t.function(f[0])) throw no("not a function"); return t.word(t.domain(f[0])); };
+      default: return null;
+    }
+    if (want == BOOL) switch (name) {
+      case "=": return (t, f) -> t.equal(f[0], f[1]) ? 1 : 0;
+      default: return null;
+    }
+    return null;
+  }
+  int ask(Compiler comp, String name, int want, Does does, V... l) {
+    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; return x; }, want);
+  }
+  private boolean later;
+  private int ask(Compiler comp, Words k, java.util.function.Supplier<Terms.Question> make, int want) {
+    Code code = comp.code; String s = k.key.toString(); Terms.Question q = made.get(s); if (q == null) { made.put(s, q = make.get()); terms.number(q); }
+    int n = k.regs.size(), a = n == 0 ? code.constant(0) : k.regs.get(0); if (later) a = code.later(code.known(a)); for (int i = 1; i < n - 1; i++) a = code.pair(a, k.regs.get(i));
+    int r = code.look(q, a, n < 2 ? code.constant(0) : k.regs.get(n - 1));
+    if (code.known(r) == null) { if (want == INT) code.span(r, Integer.MIN_VALUE, Integer.MAX_VALUE); else if (want == BOOL) code.span(r, 0, 1); }
+    return r;
+  }
+  /** Something that needs no value of TLC. */
+  private int direct(Code code, String name, Terms.Question q, int a, int b) { Terms.Question o = made.get(name); if (o == null) { made.put(name, o = q); terms.number(o); } return code.look(o, a, b); }
+
+  // Sets and functions as numbers.
+  int count(Code code, int set) { int r = direct(code, "count", new Terms.Question() { @Override long answer(long a, long b) { int f = Terms.form(a); return terms.set(f) ? terms.count(f) : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, Integer.MAX_VALUE); return r; }
+  int nth(Code code, int set, int i) { return direct(code, "nth", new Terms.Question() { @Override long answer(long a, long b) { return terms.word(terms.member(Terms.form(a), (int) b)); } }, set, i); }
+  /** The members of a set whose bits are 1, in a set of up to 63. */
+  int some(Code code, int set, int bits) { return direct(code, "some", new Terms.Question() { @Override long answer(long a, long b) {
+    int f = Terms.form(a), n = terms.count(f), m = 0; if (n > 63) return Terms.NO; int[] p = new int[Long.bitCount(b)]; for (int i = 0; i < n; i++) if ((b >>> i & 1) != 0) p[m++] = terms.member(f, i); return terms.word(terms.tuple(Terms.SET, p, m)); } }, set, bits); }
+  /** Part number i of a tuple with n of them, or a function that TLC takes for one. */
+  int part(Code code, int tuple, int n, int i) { return direct(code, "part" + n, new Terms.Question() { @Override long answer(long a, long b) { Value t = terms.value(a).toTuple(); return t instanceof TupleValue && ((TupleValue) t).elems.length == n ? terms.of(((TupleValue) t).elems[(int) b]) : Terms.NO; } }, tuple, code.constant(i)); }
+  /** The place of a value in a list, see `V.place`; -1 if it is not there. Every member has to be one that TLC can compare it with, and one that is equal has to be the same: 0..0 has no place where {0} is. */
+  int index(Code code, Value[] list, int v) {
+    String s = "index" + content(list); long[] w = new long[list.length]; if (!made.containsKey(s)) for (int i = 0; i < w.length; i++) w[i] = terms.of(list[i]);
+    int r = direct(code, s, new Terms.Question() { @Override long answer(long a, long b) { int at = -1; Value x = terms.value(a); for (int i = 0; i < w.length; i++) if ((int) w[i] == (int) a) { if (w[i] != a) return Terms.NO; at = i; } for (Value y : list) if (!alike(x, y, false)) return Terms.NO; return at < 0 ? at : V.place(at); } }, v, code.constant(0));
+    if (code.known(r) == null) code.span(r, -1, Math.max(0, V.place(Math.max(0, list.length - 1)))); return r;
+  }
+  /** The members of a set as bits of a list, see `V.Set`: word number `j`. All other members have to be comparable with those of the list, but nobody hears of them. */
+  int bits(Code code, Value[] list, int set, int j) { Among q = among(list); return direct(code, "bits" + content(list), new Terms.Question() { @Override long answer(long a, long b) { return q.of(a) ? q.bits[(int) b] : Terms.NO; } }, set, code.constant(j)); }
+  /** Whether all members of a set have a place in a list. `how` = 1: a model value has none, so it is no such set; 2: an interval is none either. */
+  int inside(Code code, Value[] list, int set, int how) { Among q = among(list); int r = direct(code, "inside" + how + "," + content(list), new Terms.Question() { @Override long answer(long a, long b) { int k = terms.kind(Terms.form(a)); return how == 1 && k == Terms.MOD || how == 2 && k == Terms.RANGE ? 0 : q.of(a) ? q.all ? 1 : 0 : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, 1); return r; }
+  private final Map<Integer, Among> lists = new HashMap<>();
+  private Among among(Value[] l) { return lists.computeIfAbsent(content(l), k -> new Among(l)); }
+  /** The place of each member of the last set in a list. */
+  private final class Among {
+    final Value[] list; final long[] w, bits; boolean all; private long last = Terms.NO; private boolean good; private final Map<Integer, Integer> at = new HashMap<>();
+    Among(Value[] l) { list = l; w = new long[l.length]; bits = new long[V.words(l.length)]; for (int i = 0; i < w.length; i++) at.put((int) (w[i] = terms.of(l[i])), i); }
+    /** False where TLC has to look itself. */
+    boolean of(long a) {
+      if (a == last) return good; last = a; good = false; int f = Terms.form(a); if (!terms.set(f) || terms.count(f) > 10000) return false; Arrays.fill(bits, 0); all = true;
+      for (int i = 0, n = terms.count(f); i < n; i++) {
+        long x = terms.word(terms.member(f, i)); Integer k = at.get((int) x); if (k != null) { if (w[k] != x) return false; bits[k / V.EACH] |= 1L << k % V.EACH; continue; }
+        all = false; Value v = terms.value(x); for (Value y : list) if (!alike(v, y, false)) return false;
+      }
+      return good = true;
+    }
+  }
+  /** What stands at a place of a list. */
+  int from(Code code, Value[] list, int i) {
+    String s = "from" + content(list); long[] w = new long[list.length]; if (!made.containsKey(s)) for (int k = 0; k < w.length; k++) w[k] = terms.of(list[k]);
+    return direct(code, s, new Terms.Question() { { sure = true; } @Override long answer(long a, long b) { return w[(int) a]; } }, i, code.constant(0));
+  }
+  /** Values that were put together in a chain of pairs, from `NIL` on. */
+  static final long NIL = -1;
+  private Value[] chain(long p) { ArrayDeque<Value> l = new ArrayDeque<>(); for (; p != NIL; p = terms.pair.first(p)) l.addFirst(terms.value(terms.pair.second(p))); return l.toArray(new Value[0]); }
+  /** The set of all in a chain. */
+  int set(Code code, int chain) { return direct(code, "set", new Terms.Question() { @Override long answer(long a, long b) { return terms.of(whole(new SetEnumValue(chain(a), false))); } }, chain, code.constant(0)); }
+  /** The same if they are in TLC's order already. */
+  int ordered(Code code, int chain) { return direct(code, "ordered", new Terms.Question() { @Override long answer(long a, long b) { int n = 0; for (long p = a; p != NIL; p = terms.pair.first(p)) n++; int[] f = new int[n]; for (long p = a; p != NIL; p = terms.pair.first(p)) f[--n] = Terms.form(terms.pair.second(p)); return terms.word(terms.tuple(Terms.SET, f, f.length)); } }, chain, code.constant(0)); }
+  int tuple(Code code, int chain) { return direct(code, "tuple", new Terms.Question() { @Override long answer(long a, long b) { return terms.of(new TupleValue(chain(a))); } }, chain, code.constant(0)); }
+  /** The function with a domain that is listed, and with the values in a chain, in the order of the domain. */
+  int function(Code code, int domain, int chain) { return direct(code, "function", new Terms.Question() { @Override long answer(long a, long b) {
+    Value[] v = chain(b); Value d = terms.value(a); return terms.of(whole(d instanceof IntervalValue ? new FcnRcdValue((IntervalValue) d, v) : new FcnRcdValue(((SetEnumValue) d).elems.toArray(), v, true))); } }, domain, chain); }
+
+  // ---------------------------------------------------------------- recall
+
+  /** The names that an expression needs, for one question. States: 0 is the one that it stands in, 1 the next one. */
+  private final class Reader {
+    final Compiler comp; final Words k; final V[][] states, own; final Part[][] read; private final Map<Compiler.Lazy, Compiler.Lazy> lazies = new IdentityHashMap<>();
+    Reader(Words k, V[] s0, V[] s1) { this.comp = k.comp; this.k = k; states = new V[][] {s0, s1}; int n = TLCState.Empty.getVars().length; read = new Part[][] {new Part[n], new Part[n]}; own = new V[][] {new V[n], s1 == null ? null : new V[n]}; }
+    private void variable(int state, SymbolNode n) {
+      int i = n.getName().getVarLoc(); V[] s = states[state]; if (i < 0 || s != null && s.length > read[state].length) throw new Code.Ask("a variable that is not known");
+      if (read[state][i] != null) return; if (s == null || s[i] == null) { k.key.append('u').append(state).append(',').append(i).append(' '); return; } // TLC fails if it gets there
+      k.key.append('v').append(state).append(',').append(i).append('='); read[state][i] = k.part(s[i]); own[state][i] = k.own(s[i]);
+    }
+    /** `at`: in which states it is looked at. */
+    Names names(Compiler.Uses u, Compiler.Scope c, int at) {
+      return names(comp.needs(u, c), at);
+    }
+    private Names names(Compiler.Needs u, int at) {
+      for (int i = 0; i < u.vars.length; i++) { int m = Compiler.in(at, u.in[i]); if ((m & Compiler.NOW) != 0) variable(0, u.vars[i]); if ((m & Compiler.THEN) != 0) variable(1, u.vars[i]); }
+      SymbolNode[] name = new SymbolNode[u.bound.length]; Object[] what = new Object[name.length], mine = new Object[name.length];
+      for (int i = 0; i < name.length; i++) { Compiler.Scope s = u.bound[i]; name[i] = s.name; k.key.append('n').append(number(s.name)).append('='); what[i] = value(s.value, Compiler.in(at, u.at[i])); mine[i] = same; }
+      Compiler.Scope t = Compiler.Scope.Empty; for (int i = name.length - 1; i >= 0; i--) t = t.cons(name[i], mine[i]); return new Names(name, what, t);
+    }
+    /** What the last call of `value` stands for in the compiler. */
+    private Object same;
+    private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
+    private Object value(Object v, int at) {
+      if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); }
+      if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
+      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { k.key.append(z.kept ? "kept" : ""); Later l = new Later(z.expr, this, z.kept); l.names = names(comp.needs(z), at); k.key.append(')'); Compiler.Lazy y = lazies.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope); y.kept = z.kept; lazies.put(z, y); } same = y; return l; } finally { depth--; } }
+      if (v instanceof V) return part((V) v);
+      if (v instanceof OpValue && !QuietTool.pure(v)) throw new Code.Ask("an operator in Java", true);
+      k.key.append('d').append(number(v)).append(' '); same = v; return v;
+    }
+    private int depth;
+  }
+  private Part[] given(Words k, V[] v) { if (v == null) return null; k.key.append("given "); return k.parts(v); }
+  /** Whether an expression reads only one word, and that is the number of a value. */
+  boolean few(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, SemanticNode[] nodes, V[] given) {
+    Words k = new Words(comp); int n = 0; try { given(k, given); new Reader(k, s0, s1).names(comp.uses(e, nodes), c, Compiler.NOW); } catch (Code.Ask x) { return false; } for (int r : k.regs) if (comp.code.known(r) == null) n++; return k.any && n == 1;
+  }
+  /** What TLC's evaluator makes of an expression: a question whose words are all that it reads. `nodes`: parts of it that have the values `given` already. */
+  int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, int control, SemanticNode[] nodes, V[] given) {
+    Words k = new Words(comp); k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(quiet.early ? "early " : " ").append(number(e)).append(' '); Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW); if (k.regs.size() > 4) comp.code.heavy++;
+    later = constant(comp, k); try { return ask(comp, k, () -> {
+      Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, v -> v[0], null); if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); x.fixed = k.fixed; } return x;
+    }, want); } finally { later = false; }
+  }
+  /** How many words an expression reads; a large number if nobody can say. */
+  int reads(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1) { Words k = new Words(comp); int n = 0; try { new Reader(k, s0, s1).names(comp.uses(e), c, Compiler.NOW); } catch (Code.Ask x) { return Integer.MAX_VALUE; } for (int r : k.regs) if (comp.code.known(r) == null) n++; return n; }
+  /** The value of an expression that reads nothing that is only known later, in TLC's form; null if it does, or if that takes too long. */
+  Value constant(Compiler comp, SemanticNode e, Compiler.Scope c, V[] s0, V[] s1, int steps, int control) {
+    if (!comp.fixed(e, c, s0, s1)) return null;
+    Words k = new Words(comp); k.key.append(control).append(',').append(number(e)).append(' '); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); if (!constant(comp, k)) return null;
+    for (int x : k.regs) k.key.append(' ').append(comp.code.known(x)); String s = k.key.toString(); Value v = constants.get(s); if (v != null) return v; String bad = failed.get(s); if (bad != null) throw new Failed(bad); if (comp.steps <= 0) return null;
+    long[] w = new long[k.regs.size()]; for (int i = 0; i < w.length; i++) w[i] = comp.code.known(k.regs.get(i));
+    try { v = new Plan(e, n, r, Math.min(steps, comp.steps), control, null, null).make(w); } 
+    catch (QuietTool.Stop x) { if (quiet.left() >= 0) { failed.put(s, "" + x.getMessage()); throw x; } comp.steps -= steps; return null; }
+    catch (Code.Ask | Terms.Full | IllegalStateException x) { throw x; } catch (RuntimeException | StackOverflowError x) { failed.put(s, "" + x.getMessage()); throw x; }
+    if (quiet.filled()) throw new Code.Ask("a constant that TLC lists now", true);
+    comp.steps -= Math.max(1000, steps - quiet.left()); quiet.allow(steps); constants.put(s, v); if (settle(v)) { Plan again = new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); renew.put(v, () -> again.make(w)); } return v;
+  }
+  /** How to make a constant again that has something in it which TLC has not sorted. TLC works it out each time, and whoever looks at it sorts it: so nobody may get the one that is kept here. */
+  private final Map<Value, java.util.function.Supplier<Value>> renew = new IdentityHashMap<>();
+  /** Sorts what is in a new value, wherever that loses nothing (see `hides`): then nobody can notice it. Answers whether there is something else in it. */
+  private static boolean settle(Value v) {
+    if (v instanceof SetEnumValue) {
+      SetEnumValue s = (SetEnumValue) v; Value[] l = s.elems.toArray(); boolean r = settle(l); if (r || s.isNormalized()) return r;
+      // To sort them, TLC lists the members, too, and that can be noticed.
+      if (l.length > 1) { for (Value x : l) if (!Compiler.plain(x)) return true; try { if (hides(l, (SetEnumValue) new SetEnumValue(l, false).normalize())) return true; } catch (RuntimeException e) { return true; } }
+      s.normalize(); return false;
+    }
+    if (v instanceof TupleValue) return settle(((TupleValue) v).elems);
+    if (v instanceof RecordValue) { boolean r = settle(((RecordValue) v).values); if (!v.isNormalized()) v.normalize(); return r; }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; if (settle(f.values) | f.domain != null && settle(f.domain)) return true; if (v.isNormalized()) return false; for (Value x : f.domain) if (!Compiler.plain(x)) return true; try { v.normalize(); } catch (RuntimeException e) { return true; } return false; }
+    if (v instanceof SubsetValue) return settle(((SubsetValue) v).set);
+    if (v instanceof UnionValue) return settle(((UnionValue) v).set);
+    if (v instanceof SetCupValue) return settle(((SetCupValue) v).set1) | settle(((SetCupValue) v).set2);
+    if (v instanceof SetCapValue) return settle(((SetCapValue) v).set1) | settle(((SetCapValue) v).set2);
+    if (v instanceof SetDiffValue) return settle(((SetDiffValue) v).set1) | settle(((SetDiffValue) v).set2);
+    if (v instanceof SetOfFcnsValue) return settle(((SetOfFcnsValue) v).domain) | settle(((SetOfFcnsValue) v).range);
+    if (v instanceof SetOfRcdsValue) return settle(((SetOfRcdsValue) v).values);
+    if (v instanceof SetOfTuplesValue) return settle(((SetOfTuplesValue) v).sets);
+    return v instanceof SetPredValue && settle(((SetPredValue) v).inVal);
+  }
+  private static boolean settle(Value[] l) { boolean r = false; for (Value v : l) r |= settle(v); return r; }
+  /** Whether there is something in a value that is not sorted. */
+  static boolean loose(Value v) {
+    if (v instanceof SetEnumValue) return !v.isNormalized() || loose(((SetEnumValue) v).elems.toArray());
+    if (v instanceof TupleValue) return loose(((TupleValue) v).elems);
+    if (v instanceof RecordValue) return !v.isNormalized() || loose(((RecordValue) v).values);
+    if (v instanceof FcnRcdValue) return !v.isNormalized() || loose(((FcnRcdValue) v).values) || ((FcnRcdValue) v).domain != null && loose(((FcnRcdValue) v).domain);
+    if (v instanceof SubsetValue) return loose(((SubsetValue) v).set);
+    if (v instanceof UnionValue) return loose(((UnionValue) v).set);
+    if (v instanceof SetCupValue) return loose(((SetCupValue) v).set1) || loose(((SetCupValue) v).set2);
+    if (v instanceof SetCapValue) return loose(((SetCapValue) v).set1) || loose(((SetCapValue) v).set2);
+    if (v instanceof SetDiffValue) return loose(((SetDiffValue) v).set1) || loose(((SetDiffValue) v).set2);
+    if (v instanceof SetOfFcnsValue) return loose(((SetOfFcnsValue) v).domain) || loose(((SetOfFcnsValue) v).range);
+    if (v instanceof SetOfRcdsValue) return loose(((SetOfRcdsValue) v).values);
+    if (v instanceof SetOfTuplesValue) return loose(((SetOfTuplesValue) v).sets);
+    return v instanceof SetPredValue && loose(((SetPredValue) v).inVal);
+  }
+  private static boolean loose(Value[] l) { for (Value v : l) if (loose(v)) return true; return false; }
+  private final Map<String, Value> constants = new HashMap<>();
+  /** What TLC said where there is no value: the same parts come again and again, and a new error takes long. */
+  private final Map<String, String> failed = new HashMap<>(); private static final class Failed extends RuntimeException { Failed(String s) { super(s, null, false, false); } }
+  // ---------------------------------------------------------------- lists
+
+  private static Code.Ask no(String why) { return new Code.Ask(why); }
+  private static final int SETS = 1, FUNCTIONS = 2;
+  private static int sort(Value v) { return v instanceof SetEnumValue || v instanceof IntervalValue ? SETS : v instanceof TupleValue || v instanceof RecordValue || v instanceof FcnRcdValue ? FUNCTIONS : 0; }
+  /** Whether TLC can compare two listed values, and all that is in them, in any order without an error. `strict`: and one stands for the other when it is compared with something else: model values
+   *  can be compared with everything, but nothing else can. */
+  static boolean alike(Value a, Value b) { return alike(a, b, true); }
+  private static boolean alike(Value a, Value b, boolean strict) {
+    if (a instanceof ModelValue || b instanceof ModelValue) return !strict || a instanceof ModelValue && b instanceof ModelValue;
+    if (a instanceof IntValue) return b instanceof IntValue; if (a instanceof StringValue) return b instanceof StringValue; if (a instanceof BoolValue) return b instanceof BoolValue;
+    int s = sort(a); if (s == 0 || s != sort(b)) return false;
+    if (s == SETS) { if (a instanceof IntervalValue && b instanceof IntervalValue) return true; if (Shape.long_(a) || Shape.long_(b)) return false; return all(members(a), members(b), strict); }
+    if (a instanceof RecordValue && b instanceof RecordValue) { RecordValue x = (RecordValue) a, y = (RecordValue) b; for (int i = 0; i < x.names.length; i++) for (int j = 0; j < y.names.length; j++) if (x.names[i].equals(y.names[j]) && !alike(x.values[i], y.values[j], strict)) return false; return true; }
+    if (a instanceof RecordValue || b instanceof RecordValue) return false;
+    if (a instanceof TupleValue && b instanceof TupleValue) { Value[] x = values(a), y = values(b); for (int i = 0; i < x.length && i < y.length; i++) if (!alike(x[i], y[i], strict)) return false; return true; }
+    if (!all(values(a), values(b), strict)) return false; Value[] d = arguments(a), e = arguments(b); return d == null && e == null || (d == null ? numbers(e) : e == null ? numbers(d) : all(d, e, strict));
+  }
+  private static boolean numbers(Value[] l) { for (Value v : l) if (!(v instanceof IntValue)) return false; return true; }
+  private static Value[] members(Value v) { return v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : ((IntervalValue) v).low > ((IntervalValue) v).high ? new Value[0] : new Value[] {IntValue.gen(((IntervalValue) v).low)}; }
+  private static Value[] values(Value v) { return v instanceof TupleValue ? ((TupleValue) v).elems : ((FcnRcdValue) v).values; }
+  /** Null: numbers. */
+  private static Value[] arguments(Value v) { return v instanceof FcnRcdValue ? ((FcnRcdValue) v).domain : null; }
+  /** Whether that holds for all members of two lists, and within each of them. */
+  private static boolean all(Value[] x, Value[] y, boolean strict) { Value[] l = Arrays.copyOf(x, x.length + y.length); System.arraycopy(y, 0, l, x.length, y.length); return same(l, strict); }
+  static boolean same(Value[] l) { return same(l, true); }
+  private static boolean same(Value[] l, boolean strict) {
+    Value f = null; boolean simple = true; for (Value v : l) if (!(v instanceof ModelValue) || strict) { if (f == null) f = v; if (sort(v) != 0) { simple = false; break; } if (!alike(f, v, strict)) return false; }
+    if (simple) return true; if (l.length > 1 << 10) return false; for (int i = 0; i < l.length; i++) for (int j = 0; j <= i; j++) if (!alike(l[i], l[j], strict)) return false; return true;
+  }
+
+  /** The same value sorted, as it will be as soon as somebody compares it or stores it. It asks where a part of it is not listed: TLC keeps it like that, and it can fail or show itself in another way. */
+  static Value whole(Value v) { Value w = sorted(v); if (w == null) throw no("a value that TLC does not list: " + v.getClass().getSimpleName()); return w; }
+  /** The same, or null. */
+  static Value sorted(Value v) {
+    if (Compiler.plain(v)) return v;
+    if (v instanceof TupleValue) { Value[] l = sorted(((TupleValue) v).elems); return l == null ? null : new TupleValue(l); }
+    if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; Value[] l = sorted(r.values); return l == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()).normalize(); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; Value[] l = sorted(f.values); if (l == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = sorted(f.domain); return d == null ? null : new FcnRcdValue(d, l, false).normalize(); }
+    if (v instanceof SetEnumValue) { Value[] l = sorted(((SetEnumValue) v).elems.toArray()); if (l == null) return null; SetEnumValue s = (SetEnumValue) new SetEnumValue(l, false).normalize(); return hides(l, s) ? null : s; }
+    return null;
+  }
+  /**
+   * TLC sorts a set only when it needs its members in order. Until then it has all that was written, equal members too, and UNION looks at each of them: `UNION {{1}, 1..1}` stays as it was written, because one of the two
+   * is an interval, and what is in it twice counts twice. A set with a number is sorted. So there is none for a set that loses something by that which was written in another way than the member that stays.
+   */
+  static boolean hides(Value[] l, SetEnumValue s) {
+    int n = s.elems.size(); if (n == l.length) return false;
+    for (Value x : l) { if (x instanceof IntValue || x instanceof StringValue || x instanceof ModelValue || x instanceof BoolValue) continue; int lo = 0, hi = n - 1; while (lo < hi) { int i = lo + hi >>> 1; if (s.elems.elementAt(i).compareTo(x) < 0) lo = i + 1; else hi = i; } if (!written(x, s.elems.elementAt(lo))) return true; }
+    return false;
+  }
+  /** Whether two sorted values that are equal were also written in the same way: they are printed and listed alike. */
+  static boolean written(Value a, Value b) {
+    if (a == b) return true;
+    if (a instanceof SetEnumValue) return b instanceof SetEnumValue && written(((SetEnumValue) a).elems.toArray(), ((SetEnumValue) b).elems.toArray());
+    if (a instanceof TupleValue) return b instanceof TupleValue && written(((TupleValue) a).elems, ((TupleValue) b).elems);
+    if (a instanceof RecordValue) return b instanceof RecordValue && written(((RecordValue) a).values, ((RecordValue) b).values);
+    if (a instanceof FcnRcdValue) { if (!(b instanceof FcnRcdValue)) return false; FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && written(f.values, g.values) && (f.intv != null || written(f.domain, g.domain)); }
+    return a.getClass() == b.getClass();
+  }
+  private static boolean written(Value[] a, Value[] b) { if (a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!written(a[i], b[i])) return false; return true; }
+  private static Value[] sorted(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = sorted(l[i])) == null) return null; return r; }
+  /** Whether TLC goes through a set in the same order before and after it has listed it. */
+  static boolean steady(Value v) {
+    if (Compiler.plain(v)) return true; if (!(v instanceof Enumerable)) return false;
+    ValueEnumeration n = ((Enumerable) v).elements(); Value a = null, b; int k = 0;
+    while ((b = n.nextElement()) != null) { if (++k > 1 << 20) return false; b.deepNormalize(); if (a != null && a.compareTo(b) >= 0) return false; a = b; }
+    return true;
+  }
+  /** Asks if sets of a UNION that TLC does not list have equal members that are not the same, wherever it is in `v`: the first one stays, but the order of the sets is not known here, see `once`. */
+  private static void unions(Value v) {
+    if (v instanceof SetCupValue) { unions(((SetCupValue) v).set1); unions(((SetCupValue) v).set2); } else if (v instanceof SetCapValue) { unions(((SetCapValue) v).set1); unions(((SetCapValue) v).set2); } else if (v instanceof SetDiffValue) unions(((SetDiffValue) v).set1); else if (v instanceof SetPredValue) unions(((SetPredValue) v).inVal);
+    if (!(v instanceof UnionValue) || !(((UnionValue) v).set instanceof SetEnumValue)) return; ValueVec l = new ValueVec();
+    for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y)); } }
+    if (l.size() > 1 && hides(l.toArray(), (SetEnumValue) new SetEnumValue(l.toArray(), false).normalize())) throw no("equal members of a union that are not the same");
+  }
+  /** A set as a list for loops over it. Nobody else gets it, so TLC may have it in any form, and it can be long. */
+  static Value list(Value v) {
+    if (v instanceof IntervalValue && !Shape.wide(v)) return v; if (Compiler.plain(v) && v instanceof SetEnumValue) return v; if (!(v instanceof Enumerable)) return null; unions(v);
+    ValueVec l = new ValueVec(); ValueEnumeration n = ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED); Value a = null, b;
+    while ((b = n.nextElement()) != null) { if (l.size() == 1 << 17) return null; b = whole(b); if (a != null && a.compareTo(b) >= 0) { if (a.equals(b)) continue; return null; } l.addElement(a = b); }
+    return new SetEnumValue(l, true);
+  }
+}

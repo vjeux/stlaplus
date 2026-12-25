@@ -228,7 +228,7 @@ final class Reflect {
         e.fx |= Model.THR;
         Emit.X was = new Emit.X("", "Ljava.lang.Object;");
         String first = v.isStatic ? e.init(c, was) : "vm", at = v.isStatic ? c.name : "o", keep = "";
-        if (Model.isRef(v.ty) && (v.fin || v.neverReassigned)) {
+        if (Model.isRef(v.ty) && (v.fin || v.neverReassigned || b.lasts(v))) {
           // The code of the program takes it that nothing else is ever written there, and does not hold what it reads.
           was.s = "Object { r: " + at + "." + v.name + "(vm).r }";
           keep = e.call(w.classes.get("java.lang.Reflection").meths.get("keep(Ljava.lang.Object;)V"), null, List.of(was), null).s + "; ";

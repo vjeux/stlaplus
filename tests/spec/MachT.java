@@ -54,7 +54,7 @@ public class MachT {
         for (int t = 0; t < 10; t++) {
           long[] g = new long[Math.max(c.regs, m.slots)]; for (int j = 1; j <= in; j++) g[j] = r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(3) == 0 ? r.nextInt() : r.nextInt(6) - 1;
           for (int j = 0; j < m.slots; j++) w.putLong(j <= in ? g[j] : r.nextLong()); // nothing may read what nobody has written
-          List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); boolean ok = Code.run(c.all, g, out, regs); if (!ok) asks++;
+          List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); boolean ok = Code.run(c.all, g, out, regs, null); if (!ok) asks++;
           w.putInt(ok ? 1 : 0); w.putLong(ok ? g[0] : Code.asked); int at = w.position(); w.putInt(0); int k = 0;
           if (ok) for (int e = 0; e < out.size(); e++) {
             if (out.get(e) == null) { marks++; w.putLong(-1 - regs.get(e)[0]); w.putLong(regs.get(e)[1]); k += 2; continue; }

@@ -8,4 +8,6 @@ package stla.spec;
 interface States {
   /** TLC goes on alone from here on: it gets all states, and `Live.back` their fingerprints. Nobody works on a state at the same time. */
   void leave() throws java.io.IOException;
+  /** The number of a state that TLC has made, or -1 if it is not known. With a view or symmetry, that of the first one that is alike. */
+  int number(tlc2.tool.TLCState s);
 }
