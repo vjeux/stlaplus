@@ -354,7 +354,8 @@ Random programs and small tests found these, too. The four programs have no such
 parameters, where the memory, the place on the stack of roots and the variables of outer functions count too. In the machine code there are
 220 of them from the translated programs to functions that are not known, and a few groups of functions that call each other like this:
 in the reader of format strings, in the manual pages of Cmdliner, and `normalize` in `m_elab.ml`. They go as deep as their input is
-long, and no input was found with which it matters. When the stack is full, the program ends with `Stack_overflow` where the original goes on.
+long, and in the language server it matters: each proof leaves about 70 KB behind.
+A session with 2,000 proofs grew to 170 MB, where the original stays at 34 MB. The answers are the same. This is being changed. When the stack is full, the program ends with `Stack_overflow` where the original goes on.
 
 `==` can say something else than in the original for constants, and for what a small function
 makes from constants. OCaml keeps equal ones only once within a module, also equal floats; the port does that for some of them

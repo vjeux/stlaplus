@@ -88,7 +88,7 @@ They have been compared with the originals one by one, and all together: with on
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: names of languages and countries (`Locale.getDisplayLanguage`), currencies, and sorting by the rules of a language (`Collator`).
-- Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
+- Speed: it starts faster than Java, but long runs of the model checker take mostly two to four times as long. With 4 workers, the eight slowest of 64 models took 1.5 to 4.1 times as long. The difference lies in evaluating expressions: Java's compiler does that four to six times as fast for the simplest ones.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
