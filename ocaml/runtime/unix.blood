@@ -89,16 +89,16 @@ fn signal_set(w: u64) -> SignalSet { let s = SignalSet { w: [0; 16] }; s.w[0] = 
 /// takes those without a handler, which end the program or do nothing.
 const FIBER_SIGNALS: u64 = 0x6016a07
 fn VM.has_fibers(vm: VM) -> bool { vm.turn.len() > 0 }
-pub fn block_signals() -> u64 needs { Os } { let old = signal_set(0); let _ = Os.sigprocmask(0, signal_set(FIBER_SIGNALS), mut old); old.w[0] }
+@inline(never) pub fn block_signals() -> u64 needs { Os } { let old = signal_set(0); let _ = Os.sigprocmask(0, signal_set(FIBER_SIGNALS), mut old); old.w[0] }
 /// For the thread that starts the others.
-pub fn VM.allow_signals(vm: VM) needs { Os } {
+@inline(never) pub fn VM.allow_signals(vm: VM) needs { Os } {
     let old = signal_set(0)
     let set = vm.ld(G_SIGNAL_SET)
     let _ = Os.sigprocmask(2, signal_set(vm.ld(G_SIGNAL_MASK) | set | (if vm.ld(G_SIGNAL_FD) == 0 { 0 } else { bit(SIGCHLD) })), mut old)
 }
 
 /// Blocks the signals with handlers, and makes the descriptor for them.
-@overflow(wrap) fn VM.watch(vm: VM, set: u64) needs { Os } {
+@inline(never) @overflow(wrap) fn VM.watch(vm: VM, set: u64) needs { Os } {
     let old = signal_set(0)
     let all = signal_set(set | bit(SIGCHLD))
     if vm.has_fibers() {
@@ -126,7 +126,7 @@ pub fn VM.allow_signals(vm: VM) needs { Os } {
 fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
 
 /// Notes which signals came. True if a handler should run.
-@overflow(wrap) pub fn VM.take_signals(vm: VM) -> bool needs { Os } {
+@inline(never) @overflow(wrap) pub fn VM.take_signals(vm: VM) -> bool needs { Os } {
     if vm.ld(G_SIGNAL_FD) == 0 { return false }
     let info = SignalInfo { signo: 0, rest: [0; 31] }
     loop {
@@ -148,7 +148,7 @@ pub fn VM.before_wait(vm: VM, sp: u64) needs { Os } fails { Ex } { if vm.take_si
         if !a.is_int() { let _ = vm.apply1(vm.f(a, 0), V.int(signal_name(sig)), sp)? }
     }
 }
-@overflow(wrap) pub fn caml_install_signal_handler(signo: i64, action: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) @overflow(wrap) pub fn caml_install_signal_handler(signo: i64, action: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, action)
     let sig = signal_number(signo)
     if sig <= 0 || sig >= 65 { fail vm.invalid_arg("Sys.signal: unavailable signal", sp + 1) }
@@ -179,7 +179,7 @@ pub fn VM.before_wait(vm: VM, sp: u64) needs { Os } fails { Ex } { if vm.take_si
 // ---------------------------------------------------------------- processes
 
 /// Starts a program. The new process gets the signals as this one got them. Gives its number, or the error as a negative one.
-@overflow(wrap) fn VM.start(vm: VM, path: [u8], args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, search: bool, files: Vec<i32>, defaults: u64) -> i32 needs { Os } {
+@inline(never) @overflow(wrap) fn VM.start(vm: VM, path: [u8], args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, search: bool, files: Vec<i32>, defaults: u64) -> i32 needs { Os } {
     let act = SpawnFiles { w: [0; 10] }
     let _ = Os.files_init(mut act)
     // Prepare the redirections for stdin, stdout, stderr
@@ -199,7 +199,7 @@ pub fn VM.before_wait(vm: VM, sp: u64) needs { Os } fails { Ex } { if vm.take_si
     }
     vm.start_with(path, args, env, search, mut act, defaults)
 }
-@overflow(wrap) pub fn VM.start_with(vm: VM, path: [u8], args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, search: bool, mut act: SpawnFiles, defaults: u64) -> i32 needs { Os } {
+@inline(never) @overflow(wrap) pub fn VM.start_with(vm: VM, path: [u8], args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, search: bool, mut act: SpawnFiles, defaults: u64) -> i32 needs { Os } {
     let attrs = SpawnAttrs { w: [0; 42] }
     let _ = Os.attrs_init(mut attrs)
     let mask = signal_set(vm.ld(G_SIGNAL_MASK))
@@ -222,7 +222,7 @@ fn VM.texts(vm: VM, a: V, name: str, sp: u64) -> Vec<Vec<u8>> needs { Os } fails
     while i < vm.words(a) { l.push(vm.unix_path(vm.f(a, i), name, sp)?); i += 1 }
     l
 }
-pub fn caml_unix_spawn(executable: V, args: V, optenv: V, usepath: bool, redirect: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_spawn(executable: V, args: V, optenv: V, usepath: bool, redirect: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     vm.root(sp, executable)
     let path = vm.unix_path(executable, "create_process", sp + 1)?
     let l = vm.texts(args, "create_process", sp + 1)?
@@ -233,7 +233,7 @@ pub fn caml_unix_spawn(executable: V, args: V, optenv: V, usepath: bool, redirec
     pid.to_i64()
 }
 /// `system`: runs a command in the shell. While it waits, this process does not react to the keys that end a program.
-pub fn VM.run_shell(vm: VM, command: Vec<u8>) -> i32 needs { Os } {
+@inline(never) pub fn VM.run_shell(vm: VM, command: Vec<u8>) -> i32 needs { Os } {
     let ignore = SignalAction { handler: 1, mask: signal_set(0), flags: 0, pad: 0, restorer: 0 }
     let int = ignore
     let quit = ignore
@@ -259,7 +259,7 @@ pub fn VM.run_shell(vm: VM, command: Vec<u8>) -> i32 needs { Os } {
         else { vm.new1(2, V.int(signal_name(s & 0x7f)), sp) }
     vm.tuple2(V.int(pid.to_i64()), st, sp)
 }
-@overflow(wrap) pub fn caml_unix_waitpid(flags: V, pid_req: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) @overflow(wrap) pub fn caml_unix_waitpid(flags: V, pid_req: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let f: i32 = 0
     let l = flags
     while !l.is_int() { f = f | (if vm.f(l, 0).i() == 0 { 1 } else { 2 }); l = vm.f(l, 1) }
@@ -277,7 +277,7 @@ pub fn VM.run_shell(vm: VM, command: Vec<u8>) -> i32 needs { Os } {
         any = vm.take_signals()
     }
 }
-pub fn caml_unix_kill(pid: i64, signal: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_kill(pid: i64, signal: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
     let _ = try { Os.kill(pid.to_i32(), signal_number(signal))? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "kill", UNIT, sp) } }
     if vm.take_signals() { vm.run_signals(sp)? }
 }
@@ -285,18 +285,18 @@ pub fn caml_unix_getpid(u: V) -> i64 needs { Os } { Os.getpid().to_i64() }
 
 // ---------------------------------------------------------------- files
 
-pub fn caml_unix_close(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.close(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "close", UNIT, sp) } } }
+@inline(never) pub fn caml_unix_close(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.close(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "close", UNIT, sp) } } }
 fn VM.cloexec(vm: VM, o: V) -> bool { o != NONE && vm.f(o, 0) == TRUE }
-pub fn caml_unix_dup(cloexec: V, fd: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_dup(cloexec: V, fd: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     let r = try { Os.fcntl(fd.to_i32(), if vm.cloexec(cloexec) { 1030 } else { 0 }, 0)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "dup", UNIT, sp) } }
     r.to_i64()
 }
-pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let p = Pair { a: 0, b: 0 }
     let _ = try { Os.pipe(mut p, if vm.cloexec(cloexec) { 0x80000 } else { 0 })? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "pipe", UNIT, sp) } }
     vm.tuple2(V.int(p.a.to_i64()), V.int(p.b.to_i64()), sp)
 }
-@overflow(wrap) pub fn caml_unix_read(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+@inline(never) @overflow(wrap) pub fn caml_unix_read(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     let n = if len > 65536 { 65536 } else { len }
     vm.root(sp, buf)
     vm.before_wait(sp + 1)?
@@ -307,7 +307,7 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
     r
 }
 /// Waits for descriptors. `poll` does the work, which has no limit for their numbers; the original has one.
-@overflow(wrap) pub fn caml_unix_select(readfds: V, writefds: V, exceptfds: V, timeout: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) @overflow(wrap) pub fn caml_unix_select(readfds: V, writefds: V, exceptfds: V, timeout: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, readfds)
     vm.root(sp + 1, writefds)
     vm.root(sp + 2, exceptfds)
@@ -378,13 +378,13 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
 }
 /// Check that the given file descriptor has "stream semantics" and can therefore be used as part of buffered I/O. Things that
 /// don't have "stream semantics" include block devices and UDP (datagram) sockets.
-fn stream_error(fd: i32) -> i32 needs { Os } {
+@inline(never) fn stream_error(fd: i32) -> i32 needs { Os } {
     let s = empty_stat()
     let _ = try { Os.fstat(fd, mut s)? } catch { std.os.Errno { code } => { return code } }
     let kind = s.mode & 0xf000
     if kind == 0x8000 || kind == 0x2000 || kind == 0x1000 || kind == 0xc000 { 0 } else { EINVAL }
 }
-pub fn caml_unix_inchannel_of_filedescr(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let e = stream_error(fd.to_i32()); if e != 0 { fail vm.unix_error(e, "in_channel_of_descr", UNIT, sp) }; vm.open_channel(fd, false, sp) }
+@inline(never) pub fn caml_unix_inchannel_of_filedescr(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let e = stream_error(fd.to_i32()); if e != 0 { fail vm.unix_error(e, "in_channel_of_descr", UNIT, sp) }; vm.open_channel(fd, false, sp) }
 pub fn caml_unix_outchannel_of_filedescr(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let e = stream_error(fd.to_i32()); if e != 0 { fail vm.unix_error(e, "out_channel_of_descr", UNIT, sp) }; vm.open_channel(fd, true, sp) }
 /// Make sure the integer part of the result is always equal to [seconds].
 @overflow(wrap) fn timestamp(t: TimeSpec) -> f64 { let s = t.s.to_f64(); let x = s + t.n.to_f64() / 1e9; if x == s + 1.0 { std.f64.from_bits(x.to_bits() - 1) } else { x } }
@@ -402,13 +402,13 @@ pub fn caml_unix_stat(path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let _ = try { Os.stat(p, mut s)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "stat", path, sp + 1) } }
     vm.stats(s, sp + 1)
 }
-pub fn caml_unix_fstat(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let s = empty_stat(); let _ = try { Os.fstat(fd.to_i32(), mut s)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fstat", UNIT, sp) } }; vm.stats(s, sp) }
-pub fn caml_unix_fsync(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.fsync(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fsync", UNIT, sp) } } }
-pub fn caml_unix_unlink(path: V, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.root(sp, path); let p = vm.unix_path(path, "unlink", sp + 1)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "unlink", path, sp + 1) } } }
+@inline(never) pub fn caml_unix_fstat(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let s = empty_stat(); let _ = try { Os.fstat(fd.to_i32(), mut s)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fstat", UNIT, sp) } }; vm.stats(s, sp) }
+@inline(never) pub fn caml_unix_fsync(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.fsync(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fsync", UNIT, sp) } } }
+@inline(never) pub fn caml_unix_unlink(path: V, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.root(sp, path); let p = vm.unix_path(path, "unlink", sp + 1)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "unlink", path, sp + 1) } } }
 /// Reading and writing give EAGAIN instead of waiting.
-pub fn caml_unix_set_nonblock(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let e = set_blocking(fd.to_i32(), false); if e != 0 { fail vm.unix_error(e, "set_nonblock", UNIT, sp) } }
+@inline(never) pub fn caml_unix_set_nonblock(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let e = set_blocking(fd.to_i32(), false); if e != 0 { fail vm.unix_error(e, "set_nonblock", UNIT, sp) } }
 pub fn caml_unix_clear_nonblock(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let e = set_blocking(fd.to_i32(), true); if e != 0 { fail vm.unix_error(e, "clear_nonblock", UNIT, sp) } }
-@overflow(wrap) pub fn caml_unix_single_write(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+@inline(never) @overflow(wrap) pub fn caml_unix_single_write(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     let n = if len > 65536 { 65536 } else { len }
     let b = vm.text(buf, ofs.to_u64(), n.to_u64())
     try { Os.write(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "single_write", UNIT, sp) } }
@@ -421,7 +421,7 @@ pub fn caml_unix_environment(u: V, vm: VM, sp: u64) -> V {
     while i < vm.env.len() { let s = vm.string(vm.env[i], sp + 1); vm.set(a, i, s); i += 1 }
     if vm.env.len() == 0 { V.ATOM } else { a }
 }
-pub fn caml_unix_mkdir(path: V, perm: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_mkdir(path: V, perm: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, path)
     let p = vm.unix_path(path, "mkdir", sp + 1)?
     let _ = try { Os.mkdir(p, perm.to_u32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "mkdir", path, sp + 1) } }
@@ -429,14 +429,14 @@ pub fn caml_unix_mkdir(path: V, perm: i64, vm: VM, sp: u64) needs { Os } fails {
 
 // ---------------------------------------------------------------- time
 
-@overflow(wrap) fn clock_us() -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(1, mut t); t.s * 1000000 + t.n / 1000 }
-pub fn caml_unix_gettimeofday(u: V) -> f64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); t.s.to_f64() + (t.n / 1000).to_f64() / 1e6 }
+@inline(never) @overflow(wrap) fn clock_us() -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(1, mut t); t.s * 1000000 + t.n / 1000 }
+@inline(never) pub fn caml_unix_gettimeofday(u: V) -> f64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); t.s.to_f64() + (t.n / 1000).to_f64() / 1e6 }
 pub fn caml_unix_time(u: V) -> f64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); t.s.to_f64() }
 fn empty_tm() -> Tm { Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, pad: 0, gmtoff: 0, zone: 0 } }
 fn VM.tm(vm: VM, t: Tm, sp: u64) -> V { vm.new(0, [V.int(t.sec.to_i64()), V.int(t.min.to_i64()), V.int(t.hour.to_i64()), V.int(t.mday.to_i64()), V.int(t.mon.to_i64()), V.int(t.year.to_i64()), V.int(t.wday.to_i64()), V.int(t.yday.to_i64()), V.bool(t.isdst != 0)], sp) }
-pub fn caml_unix_localtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [truncated(t)]; if Os.localtime(c, mut r) == 0 { fail vm.unix_error(EOVERFLOW, "localtime", UNIT, sp) }; vm.tm(r, sp) }
+@inline(never) pub fn caml_unix_localtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [truncated(t)]; if Os.localtime(c, mut r) == 0 { fail vm.unix_error(EOVERFLOW, "localtime", UNIT, sp) }; vm.tm(r, sp) }
 pub fn caml_unix_gmtime(t: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let r = empty_tm(); let c: [i64; 1] = [truncated(t)]; if Os.gmtime(c, mut r) == 0 { fail vm.unix_error(EOVERFLOW, "gmtime", UNIT, sp) }; vm.tm(r, sp) }
-pub fn caml_unix_mktime(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_mktime(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let r = empty_tm()
     r.sec = vm.f(t, 0).i().to_i32()
     r.min = vm.f(t, 1).i().to_i32()
@@ -457,7 +457,7 @@ fn truncated(f: f64) -> i64 { if f >= -9223372036854775808.0 && f < 922337203685
 /// Round time up so that if [sec] is small but not 0, we end up with a non-0 timeval.
 @overflow(wrap) fn timeval(sec: f64) -> TimeVal { let s = sec.trunc(); let us = ((sec - s) * 1e6).ceil(); if us >= 1e6 { TimeVal { s: truncated(s) + 1, us: 0 } } else { TimeVal { s: truncated(s), us: truncated(us) } } }
 fn seconds(t: TimeVal) -> f64 { t.s.to_f64() + t.us.to_f64() / 1e6 }
-pub fn caml_unix_setitimer(which: i64, new: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_setitimer(which: i64, new: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let z = TimeVal { s: 0, us: 0 }
     let old = Timer { interval: z, value: z }
     let t = Timer { interval: timeval(vm.fget(new, 0)), value: timeval(vm.fget(new, 1)) }
@@ -468,7 +468,7 @@ pub fn caml_unix_setitimer(which: i64, new: V, vm: VM, sp: u64) -> V needs { Os 
 // ---------------------------------------------------------------- the rest
 
 /// An address of the internet in its four or sixteen bytes. `Unix` reads two of them when it starts.
-pub fn caml_unix_inet_addr_of_string(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@inline(never) pub fn caml_unix_inet_addr_of_string(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let t = vm.c_string(s)
     let b: Vec<u8> = std.Vec.zeroed_u8(16)
     if Os.inet_pton(2, t, mut b) > 0 { return vm.string(b.view_of()[0..4], sp) }
@@ -476,4 +476,4 @@ pub fn caml_unix_inet_addr_of_string(s: V, vm: VM, sp: u64) -> V needs { Os } fa
     fail vm.failwith("inet_addr_of_string", sp)
 }
 /// From src/sysconf_stubs.c of tlapm (Copyright (C) 2008-2010 INRIA and Microsoft Corporation, BSD 2-Clause).
-pub fn sysconf_nprocs(u: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { let n = Os.sysconf(84); if n == -1 { fail vm.failwith("Sysconf.nprocs : sysconf() system call failed", sp) }; n }
+@inline(never) pub fn sysconf_nprocs(u: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { let n = Os.sysconf(84); if n == -1 { fail vm.failwith("Sysconf.nprocs : sysconf() system call failed", sp) }; n }
