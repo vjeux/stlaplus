@@ -161,7 +161,7 @@ public final class Start {
     if (op == 0) {
       Object v; try { v = comp.lookup(e.getOperator(), c); } catch (Code.Ask x) { throw new Late(x.getMessage()); }
       if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) throw new Late("a recursive predicate"); return plan(d.getBody(), rest, comp.call(d, args, c), have, deep + 1); } }
-      else if (v instanceof Compiler.Lazy) return plan(((Compiler.Lazy) v).expr, rest, ((Compiler.Lazy) v).scope, have, deep + 1);
+      else if (v instanceof Compiler.Lazy) { comp.use((Compiler.Lazy) v, true); return plan(((Compiler.Lazy) v).expr, rest, ((Compiler.Lazy) v).scope, have, deep + 1); }
       else return test(e, rest, c, have, deep);
     }
     switch (op) {

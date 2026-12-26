@@ -392,9 +392,10 @@ final class Questions {
     private Object same;
     private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
     private Object value(Object v, int at) {
+      if (v instanceof Compiler.Lazy) comp.use((Compiler.Lazy) v, false);
       if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); }
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
-      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { k.key.append(z.kept ? "kept" : ""); Later l = new Later(z.expr, this, z.kept); l.names = names(comp.needs(z), at); k.key.append(')'); Compiler.Lazy y = lazies.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope); y.kept = z.kept; lazies.put(z, y); } same = y; return l; } finally { depth--; } }
+      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { k.key.append(z.kept ? "kept" : ""); Later l = new Later(z.expr, this, z.kept); l.names = names(comp.needs(z), at); k.key.append(')'); Compiler.Lazy y = lazies.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; lazies.put(z, y); } same = y; return l; } finally { depth--; } }
       if (v instanceof V) return part((V) v);
       if (v instanceof OpValue && !QuietTool.pure(v)) throw new Code.Ask("an operator in Java", true);
       k.key.append('d').append(number(v)).append(' '); same = v; return v;

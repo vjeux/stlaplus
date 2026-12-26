@@ -30,7 +30,9 @@ final class Compiler implements ToolGlobals {
   }
   /** An argument or definition that TLC works out when it is needed. */
   static final class Lazy {
-    final SemanticNode expr; final Scope scope; Lazy(SemanticNode e, Scope s) { expr = e; scope = s; }
+    final SemanticNode expr; final Scope scope; Lazy(SemanticNode e, Scope s, boolean keeps) { expr = e; scope = s; this.keeps = keeps; }
+    /** Whether TLC keeps its value for the next one who asks: that of an argument of an operator. A name of a LET has no `LazyValue` in an action, and what an instance puts in place of a name is not kept. See `use`. */
+    final boolean keeps; private boolean asked, walked; private byte several;
     /** The value that it had last, and where that is there: in the code `in`, in what is written into `list`, for the states `s0` and `s1`. */
     private V value; private Code in; private int list; private V[] s0, s1;
     /** Whether it looks at the next state, if somebody has asked already. `kept`: TLC has applied a function that is made here, and keeps it without a list of its values. */
@@ -80,8 +82,19 @@ final class Compiler implements ToolGlobals {
   }
   private void reaches(Action a) { uses(a.pred); for (Context c = a.con; !c.isEmpty(); c = c.next()) if (c.getValue() instanceof LazyValue) uses(((LazyValue) c.getValue()).expr); else if (QuietTool.folds(c.getValue())) q.folds = true; }
 
+  /**
+   * TLC keeps the value of an argument when somebody has asked for it. If the argument then stands as a part of an action, that value is one way (`LazyValue.getCachedValue` in `Tool.getNextStates`, and the same in `getInitStates`). As long as there is
+   * none, TLC goes through the expression of the argument, and makes a next state for each way in which it is true. It also counts what TLC has done behind this place, for the way before. So where an argument that can have several ways is used in both
+   * manners, TLC does all of it: the second one of the two asks, and nobody comes through both without it.
+   */
+  void use(Lazy z, boolean walks) {
+    if (!z.keeps) return; if (walks) z.walked = true; else z.asked = true; if (z.walked && z.asked && several(z)) throw ask("an argument that is a part of the action and a value, too", true);
+  }
+  private boolean several(Lazy z) { if (z.several == 0) { boolean one; try { one = once(z.expr, z.scope, 0) && !turned; } catch (Code.Ask x) { one = false; } z.several = (byte) (one ? 2 : 1); } return z.several == 1; }
+
   /** The value of a name. As in TLC it is worked out where it is used first, and what uses it later gets the same registers, as long as it is written behind that place. */
   V lazy(Lazy z, V[] s0, V[] s1, int want) {
+    use(z, false);
     if (s1 != null && !steps(z)) s1 = null;
     if (z.value != null && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list)) return z.value;
     boolean k = keep; keep |= z.kept; int m = made; V r; try { r = eval(z.expr, z.scope, s0, s1, want); if (keep && made != m) z.kept = true; } finally { keep = k; }
@@ -288,21 +301,21 @@ final class Compiler implements ToolGlobals {
     for (int i = l.size() - 1; i >= 0; i--) {
       SymbolNode n = l.get(i).getName(); Object v = l.get(i).getValue();
       if (n == null) throw ask("a branch of a context", true);
-      if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; Lazy y = lazies.get(z); if (y == null) lazies.put(z, y = new Lazy(z.expr, scope(z.con))); s = s.cons(n, y); }
+      if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; Lazy y = lazies.get(z); if (y == null) lazies.put(z, y = new Lazy(z.expr, scope(z.con), true)); s = s.cons(n, y); }
       else if (v instanceof Value && !(v instanceof OpValue)) s = s.cons(n, plain((Value) v) ? new V.Known((Value) v) : new V.Other(fresh((Value) v), null));
       else s = s.cons(n, v);
     }
     return s;
   }
-  Object argument(ExprOrOpArgNode e, Scope c) { return e instanceof ExprNode ? new Lazy(e, c) : lookup(((OpArgNode) e).getOp(), c); }
+  Object argument(ExprOrOpArgNode e, Scope c, boolean keeps) { return e instanceof ExprNode ? new Lazy(e, c, keeps) : lookup(((OpArgNode) e).getOp(), c); }
   Scope call(OpDefNode d, ExprOrOpArgNode[] args, Scope c) {
     FormalParamNode[] f = d.getParams();
     Scope r = c;
-    for (int i = 0; i < args.length; i++) r = r.cons(f[i], argument(args[i], c));
+    for (int i = 0; i < args.length; i++) r = r.cons(f[i], argument(args[i], c, true));
     return r;
   }
-  Scope subst(Subst[] l, Scope c) { Scope r = c; for (Subst s : l) r = r.cons(s.getOp(), argument(s.getExpr(), c)); return r; }
-  Scope lets(LetInNode e, Scope c) { Scope r = c; for (OpDefNode d : e.getLets()) if (d.getArity() == 0) r = r.cons(d, new Lazy(d.getBody(), r)); return r; }
+  Scope subst(Subst[] l, Scope c) { Scope r = c; for (Subst s : l) r = r.cons(s.getOp(), argument(s.getExpr(), c, false)); return r; }
+  Scope lets(LetInNode e, Scope c) { Scope r = c; for (OpDefNode d : e.getLets()) if (d.getArity() == 0) r = r.cons(d, new Lazy(d.getBody(), r, false)); return r; }
 
   // ---------------------------------------------------------------- next states
 
@@ -515,7 +528,7 @@ final class Compiler implements ToolGlobals {
           if (!d.getInRecursive()) { next(d.getBody(), rest, call(d, args, c), now); return; }
           if (once(e, c, 0) && !turned) { given(e, rest, c, now); return; } again(d, () -> { next(d.getBody(), rest, call(d, args, c), now); return null; }); return;
         }
-      } else if (v instanceof Lazy) { Lazy z = (Lazy) v; next(z.expr, rest, z.scope, now); return; }
+      } else if (v instanceof Lazy) { Lazy z = (Lazy) v; use(z, true); next(z.expr, rest, z.scope, now); return; }
       else { given(e, rest, c, now); return; }
     }
     switch (op) {
@@ -574,7 +587,7 @@ final class Compiler implements ToolGlobals {
     if (e instanceof SubstInNode) return ways(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), now);
     if (!(e instanceof OpApplNode)) return truth(e, c, old, now);
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
-    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return ways(((Lazy) v).expr, ((Lazy) v).scope, now); if (!(v instanceof OpDefNode)) return truth(e, c, old, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0) && !turned) return truth(e, c, old, now); throw ask("a recursive operator"); } return ways(d.getBody(), call(d, args, c), now); } }
+    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) { use((Lazy) v, true); return ways(((Lazy) v).expr, ((Lazy) v).scope, now); } if (!(v instanceof OpDefNode)) return truth(e, c, old, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0) && !turned) return truth(e, c, old, now); throw ask("a recursive operator"); } return ways(d.getBody(), call(d, args, c), now); } }
     switch (op) {
       case OPCODE_cl: case OPCODE_land: { int r = ways(args[0], c, now); for (int i = 1; i < args.length; i++) { int j = i, k = r; r = lazily(some(k), () -> few(code.op(Code.MUL, k, ways(args[j], c, now))), 0); } return r; }
       case OPCODE_dl: case OPCODE_lor: { int r = code.constant(0); for (ExprOrOpArgNode x : args) r = few(code.op(Code.ADD, r, ways(x, c, now))); return r; }
@@ -609,7 +622,12 @@ final class Compiler implements ToolGlobals {
     if (e instanceof LetInNode) return once(((LetInNode) e).getBody(), lets((LetInNode) e, c), d + 1);
     if (e instanceof SubstInNode) return once(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), d + 1);
     if (!(e instanceof OpApplNode)) return true; OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
-    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return once(((Lazy) v).expr, ((Lazy) v).scope, d + 1); if (!(v instanceof OpDefNode)) return true; op = BuiltInOPs.getOpCode(((OpDefNode) v).getName()); if (op == 0) return ((OpDefNode) v).getInRecursive() && !met.add(v) || once(((OpDefNode) v).getBody(), call((OpDefNode) v, args, c), d + 1); }
+    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return once(((Lazy) v).expr, ((Lazy) v).scope, d + 1); if (!(v instanceof OpDefNode)) return true; op = BuiltInOPs.getOpCode(((OpDefNode) v).getName()); if (op == 0) {
+      OpDefNode f = (OpDefNode) v; if (!f.getInRecursive()) return once(f.getBody(), call(f, args, c), d + 1);
+      // Inside of itself it has one way if all that it passes on has one: the next round gets that in place of its arguments, and what an argument is differs from call to call.
+      if (!met.add(f)) { for (ExprOrOpArgNode x : args) if (x instanceof OpArgNode || !once(x, c, d + 1)) return false; return true; }
+      try { return once(f.getBody(), call(f, args, c), d + 1); } finally { met.remove(f); }
+    } }
     switch (op) {
       case OPCODE_dl: case OPCODE_lor: case OPCODE_be: case OPCODE_sa: case OPCODE_aa: case OPCODE_unchanged: case OPCODE_cdot: return false;
       case OPCODE_cl: case OPCODE_land: case OPCODE_bf: case OPCODE_nop: turned |= op == OPCODE_bf; for (ExprOrOpArgNode x : args) if (!once(x, c, d + 1)) return false; return true;
