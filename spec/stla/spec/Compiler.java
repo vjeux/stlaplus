@@ -513,7 +513,7 @@ final class Compiler implements ToolGlobals {
         op = BuiltInOPs.getOpCode(d.getName());
         if (op == 0) {
           if (!d.getInRecursive()) { next(d.getBody(), rest, call(d, args, c), now); return; }
-          if (once(e, c, 0)) { given(e, rest, c, now); return; } again(d, () -> { next(d.getBody(), rest, call(d, args, c), now); return null; }); return;
+          if (once(e, c, 0) && !turned) { given(e, rest, c, now); return; } again(d, () -> { next(d.getBody(), rest, call(d, args, c), now); return null; }); return;
         }
       } else if (v instanceof Lazy) { Lazy z = (Lazy) v; next(z.expr, rest, z.scope, now); return; }
       else { given(e, rest, c, now); return; }
@@ -574,7 +574,7 @@ final class Compiler implements ToolGlobals {
     if (e instanceof SubstInNode) return ways(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), now);
     if (!(e instanceof OpApplNode)) return truth(e, c, old, now);
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
-    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return ways(((Lazy) v).expr, ((Lazy) v).scope, now); if (!(v instanceof OpDefNode)) return truth(e, c, old, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0)) return truth(e, c, old, now); throw ask("a recursive operator"); } return ways(d.getBody(), call(d, args, c), now); } }
+    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return ways(((Lazy) v).expr, ((Lazy) v).scope, now); if (!(v instanceof OpDefNode)) return truth(e, c, old, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0) && !turned) return truth(e, c, old, now); throw ask("a recursive operator"); } return ways(d.getBody(), call(d, args, c), now); } }
     switch (op) {
       case OPCODE_cl: case OPCODE_land: { int r = ways(args[0], c, now); for (int i = 1; i < args.length; i++) { int j = i, k = r; r = lazily(some(k), () -> few(code.op(Code.MUL, k, ways(args[j], c, now))), 0); } return r; }
       case OPCODE_dl: case OPCODE_lor: { int r = code.constant(0); for (ExprOrOpArgNode x : args) r = few(code.op(Code.ADD, r, ways(x, c, now))); return r; }
@@ -598,9 +598,13 @@ final class Compiler implements ToolGlobals {
   /** A number of ways. Two of them always have room in one register, multiplied or added. Nobody waits for more than that. */
   private int few(int n) { long[] s = code.span(n); if (s == null || s[1] > Integer.MAX_VALUE) code.need(code.op(Code.LT, n, code.constant(1L << 31)), "more ways than anybody can wait for"); return n; }
   private final Set<Object> met = Collections.newSetFromMap(new IdentityHashMap<>());
-  /** Whether something in an action is only a condition: no variable gets a value in it, and there are not several ways to do it. */
+  /**
+   * Whether something in an action is only a condition: no variable gets a value in it, and there are not several ways to do it. Afterwards, `turned` says whether there is a \A in it: TLC goes through that in the order of `ways`, and not in the
+   * one of `truth`, which ends at the first member that is FALSE. An error or a print of another member would be missing.
+   */
+  private boolean turned;
   private boolean once(SemanticNode e, Scope c, int d) {
-    if (d > 40) return false; if (d == 0) { met.clear(); if (level(e, c, 0) >= LevelConstants.ActionLevel) return false; }
+    if (d > 40) return false; if (d == 0) { met.clear(); turned = false; if (level(e, c, 0) >= LevelConstants.ActionLevel) return false; }
     if (e instanceof LabelNode) return once(((LabelNode) e).getBody(), c, d + 1);
     if (e instanceof LetInNode) return once(((LetInNode) e).getBody(), lets((LetInNode) e, c), d + 1);
     if (e instanceof SubstInNode) return once(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), d + 1);
@@ -608,7 +612,7 @@ final class Compiler implements ToolGlobals {
     if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return once(((Lazy) v).expr, ((Lazy) v).scope, d + 1); if (!(v instanceof OpDefNode)) return true; op = BuiltInOPs.getOpCode(((OpDefNode) v).getName()); if (op == 0) return ((OpDefNode) v).getInRecursive() && !met.add(v) || once(((OpDefNode) v).getBody(), call((OpDefNode) v, args, c), d + 1); }
     switch (op) {
       case OPCODE_dl: case OPCODE_lor: case OPCODE_be: case OPCODE_sa: case OPCODE_aa: case OPCODE_unchanged: case OPCODE_cdot: return false;
-      case OPCODE_cl: case OPCODE_land: case OPCODE_bf: case OPCODE_nop: for (ExprOrOpArgNode x : args) if (!once(x, c, d + 1)) return false; return true;
+      case OPCODE_cl: case OPCODE_land: case OPCODE_bf: case OPCODE_nop: turned |= op == OPCODE_bf; for (ExprOrOpArgNode x : args) if (!once(x, c, d + 1)) return false; return true;
       case OPCODE_ite: return once(args[1], c, d + 1) && once(args[2], c, d + 1);
       case OPCODE_implies: return once(args[1], c, d + 1);
       case OPCODE_case: for (ExprOrOpArgNode x : args) if (!once(((OpApplNode) x).getArgs()[1], c, d + 1)) return false; return true;
@@ -1138,9 +1142,11 @@ final class Compiler implements ToolGlobals {
   }
   V nth(V.Seq s, int i, V like) { return i < s.vals.length ? s.vals[i] : zero(like); }
   int within(List<Code.Ins> l, Reg r) { int[] k = new int[1]; code.more(l, () -> k[0] = r.get()); return k[0]; }
+  /** Whether it is a string with a character that TLC's fingerprint takes only a part of. In a register nobody would see that any more, and such a value must not get into a state, see `Shape.wide`. */
+  private static boolean far(V v) { return v instanceof V.Known && ((V.Known) v).v instanceof StringValue && Shape.wide(((V.Known) v).v); }
   /** Whether one description of a fast form fits both. It writes nothing. */
   private boolean merges(V a, V b) {
-    if (a == b) return true; if (a instanceof V.Any || b instanceof V.Any) return a instanceof V.Any && b instanceof V.Any;
+    if (a == b) return true; if (far(a) || far(b)) return false; if (a instanceof V.Any || b instanceof V.Any) return a instanceof V.Any && b instanceof V.Any;
     int k = kind(a), l = kind(b); if (k != l || k == 0) return false; if (k < 5) return true;
     if (k == 5) { if (interval(a) || interval(b)) return interval(a) && interval(b); V.Set s = set(a), t = set(b); return s != null && t != null && terms.lists.join(s.list, t.list) != null; }
     if (a instanceof V.Seq || b instanceof V.Seq || tuple(a) != null && tuple(b) != null && tuple(a).vals.length != tuple(b).vals.length) {
@@ -1206,7 +1212,10 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.Any) { int r = ((V.Any) v).r, t = code.op(Code.EQ, r, code.constant(terms.of(BoolValue.ValTrue))); code.need(code.or(t, code.op(Code.EQ, r, code.constant(terms.of(BoolValue.ValFalse)))), "not a boolean"); return t; }
     if (v instanceof V.Bool) { int r = ((V.Bool) v).r; if (code.span(r) == null) code.span(r, 0, 1); return r; } if (isBool(v)) return code.constant(((BoolValue) ((V.Known) v).v).val ? 1 : 0); throw ask("not a boolean", true);
   }
-  int str(V v) { return v instanceof V.Str ? ((V.Str) v).r : v instanceof V.Known && ((V.Known) v).v instanceof StringValue ? code.constant(kept.add(((StringValue) ((V.Known) v).v).val)) : -1; }
+  /** The register of a string, or -1. In it nobody sees any more what characters it has, so one that must not get into a state has none, see `far`. */
+  int str(V v) { if (far(v)) throw ask("a string that TLC takes only a part of for its fingerprint"); return name(v); }
+  /** The same for a comparison: there, TLC takes all of it. */
+  private int name(V v) { return v instanceof V.Str ? ((V.Str) v).r : v instanceof V.Known && ((V.Known) v).v instanceof StringValue ? code.constant(kept.add(((StringValue) ((V.Known) v).v).val)) : -1; }
   int mod(V v) { return v instanceof V.Mod ? ((V.Mod) v).r : v instanceof V.Known && Shape.atom(((V.Known) v).v) == 3 ? code.constant(((ModelValue) ((V.Known) v).v).index) : -1; }
   /** 1 number, 2 string, 3 model value, 4 boolean, 5 set, 6 function, 0 not known. */
   static int kind(V v) {
@@ -1235,7 +1244,7 @@ final class Compiler implements ToolGlobals {
     if (k == 0 || l == 0) throw ask("values that can't be compared");
     if (k != l) { if (k == 3 || l == 3) { few(a); few(b); return code.constant(0); } throw ask("values that can't be compared", true); }
     if (k == 1) return code.op(Code.EQ, num(a), num(b));
-    if (k == 2) return code.op(Code.EQ, str(a), str(b));
+    if (k == 2) return code.op(Code.EQ, name(a), name(b));
     if (k == 3) return code.op(Code.EQ, mod(a), mod(b));
     if (k == 4) return code.op(Code.EQ, bool(a), bool(b));
     if (k == 5 && interval(a) && interval(b)) { V.Range x = range(a), y = range(b); countable(x); countable(y); int none = code.op(Code.LT, x.hi, x.lo); return code.pick(none, code.op(Code.LT, y.hi, y.lo), code.and(code.op(Code.EQ, x.lo, y.lo), code.op(Code.EQ, x.hi, y.hi))); }

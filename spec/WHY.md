@@ -56,7 +56,7 @@ TLC keeps the rest of a conjunction in a list and goes on with it when a part is
 | `A \/ B`, lists | each part with all that waits, in order; an error in `B` comes after the states of `A` | Same. If one part asks, the whole action asks, so no state is made twice. |
 | all variables have a value, and warnings are on | the rest is a plain formula: `A \/ B` gives one state, not two | Same, also with `-nowarning`. |
 | `\E x \in S : A` | all bounds first, left to right; first name fastest; sorted | Same. |
-| `\A x \in S : A` | first binding first, then the others from the last to the second | Same, also this order. The set has to be known. |
+| `\A x \in S : A` | first binding first, then the others from the last to the second; an expression takes them one after the other | Same, also this order, also where only the truth of a condition counts. The set has to be known. M25 |
 | `IF`, `CASE`, `=>` | only the part that is chosen; not a boolean, or a `CASE` without a true part: error | Same, or asks. |
 | `x' = e` | works out `e` also if `x'` has a value, then compares | Same. |
 | `x' \in S` | the members of `S` as they come. A listed set is sorted first. | Listed sets and intervals: same. Others: see section 2. M17 |
@@ -67,7 +67,8 @@ TLC keeps the rest of a conjunction in a list and goes on with it when a part is
 | `LET`, labels, `INSTANCE` with substitutions | no effect of their own | Same. |
 | `f[x]` as an action | with an action in the body: only the value for `x` | Asks if there is an action in it. |
 | `ENABLED` | | See section 10. |
-| recursive operators, `\cdot`, theorem names | | Ask. |
+| recursive operators | the body, as for any other definition | Same, for some rounds; what goes further asks. A condition without a second way and without `\A` is taken as an expression. M25 |
+| `\cdot`, theorem names | | Ask. |
 | the end | all variables need a value | A variable without one asks. So does a state with an unlisted value (M12), or one with a char above U+00FF in a string (M8). |
 
 TLC looks at the constraints before the fingerprint, and the fingerprint sorts the values. So a constraint that asks has to see TLC's own state, not one that was made from words, and the next states of one action can share values. `Store.tell` and `Run.clear` therefore decide the constraints for **all** next states of an action before the first one counts. If one of them asks, or if one is outside and its invariants or implied actions are not certain, TLC does the whole action. M7, M18
@@ -129,7 +130,7 @@ Left side first, then the right one, then `left.equals(right)`.
 - Order in `Store.one` and in `Worker.addElement`: constraints, action constraints, seen before, invariants, implied actions, into the queue. A state outside of the constraints counts as generated, and its invariants and implied actions are looked at again each time.
 - The code only says "all of them hold". If one does not, or asks, TLC does it, so the error, the trace and the counts at that moment are TLC's.
 - The store compares whole rows, TLC compares 64 bits. Two different states with the same fingerprint are one state for TLC and two for the store. With 10 million states the chance for that is about 1 in 370,000. This is the only known difference that stays.
-- TLC takes the low 8 bits of each char for the fingerprint, so `"a"` and `"š"` are one string there. Such strings have no place in a row. M8
+- TLC takes the low 8 bits of each char for the fingerprint, so `"a"` and `"š"` are one string there. Such strings have no place in a row, and none in a register (`Compiler.str`): the code asks when one comes out of an `IF`. Only comparisons take them, because there TLC takes all of the characters. M8
 - When the store gives up (memory, a form that has no place, a checkpoint, the end of the time), TLC gets the fingerprints, the records of the trace file at the same places, and the open states in the same order. M4, M10, M20
 - **Several workers.** The first one has the store, and the others stand still in TLC's queue, as if somebody had stopped it (`StateQueue.stopOthers`). TLC can have such a run, too: workers that are slow enough get no state. So the counts, the verdict, the prints and the trace are those of a run that TLC can have. Until the code is ready all of them work, and the states that they have done go into the store (`Run.together`). Whoever wants to stop the workers, for a checkpoint or for temporal properties, only has to wait for the first one meanwhile (`Store.Queue.suspendAll`). With temporal properties the first one begins alone, because `Live` knows the states by the order of one worker; as soon as the others go on, TLC has the graph (`Live.release`). Without a store, each worker has code of its own. M21, M22
 
@@ -212,3 +213,4 @@ What the matrix does not cover: values that are nested deeper than three levels,
 | M20 | States that the store gave back no longer shared their values, and needed much more memory | Values made from words are taken again: `Pool` |
 | M21 | Workers that waited in TLC's queue woke each other for ever, and the one that wanted to go on alone never saw all of them waiting | A signal of its own, as TLC has it for the thread that makes checkpoints |
 | M22 | With several workers, one that had waited for the store in vain made code of its own, and wanted to go on alone for that, as the first one does. Then all of them waited for each other | Only the first worker ever goes on alone |
+| M25 | Operators that use themselves were taken as plain expressions where they are a condition in an action. There, `\A` ends at the first member that is FALSE, so an error or a print of the last one was missing | Section 3 |
