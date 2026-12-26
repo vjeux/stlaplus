@@ -71,7 +71,7 @@ final class Sieve {
   /** The end of a round: a member for which the condition holds is put down with its numbers. */
   private void test(SetPredValue v, V x, int[] at) {
     int k = c.truth(v.pred, c.scope(v.con).cons((FormalParamNode) v.vars, x), none(), null); V[] n = new V[at.length]; for (int i = 0; i < n.length; i++) n[i] = new V.Int(at[i]);
-    c.code.when(k, () -> { Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = n; c.code.add(i); });
+    c.code.when(k, () -> { c.code.add(c.code.emit(n, -1)); });
   }
   private static V[] none() { return new V[tlc2.tool.TLCState.Empty.getVars().length]; }
   private interface To { void at(long[] w); }

@@ -6,7 +6,7 @@ The reference is tlaplus commit [`7c00e6c4f`](https://github.com/tlaplus/tlaplus
 
 ## Use
 
-You need Linux on x86-64 with the GNU C library, Clang 23, LLD and Blood 0.0.22. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
+You need Linux on x86-64 with the GNU C library, Clang 23, LLD and Blood 0.0.22, and the packages with the headers of the C library and GCC's files for the linker (`glibc-devel` and `gcc`, or `libc6-dev` and `gcc`). Building takes about 40 GB of memory and seven minutes on eight cores. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
 ```
 blood build --lto=thin --pgo use=stla.profdata -o stla
@@ -19,11 +19,13 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 ./stla repl
 ```
 
+**In place of Java:** with a link to it that is called `java`, the program does what `java` does with the tools: `java -version`, `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC MySpec`, `java -jar tla2tools.jar MySpec`, `java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC MySpec`. So scripts that call Java work as they are. It runs its own tools then, not those in the jar, so another version of TLC in there makes no difference.
+
 A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
-**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default. **It is not safe yet for results that matter: use it to look around, and run without it for the final answer.** All versions up to commit a0a6c5cf could miss states, count too many of them, or miss a violated invariant, an error of TLC or something that the specification prints, without any message. If you used the option with one of these, run those checks again without it. The fifteen kinds of mistakes that we know of are repaired; one case is open, in which an error shows the fields of a record in another order (see DESIGN.md). We are looking for more. With several workers, all of them search together with this code. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
+**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default. **It is not safe yet for results that matter: use it to look around, and run without it for the final answer.** All versions up to commit 6838ea17 could miss states, count too many of them, or miss a violated invariant, an error of TLC or something that the specification prints, without any message. If you used the option with one of these, run those checks again without it. The sixteen kinds of mistakes that we know of are repaired; one case is open, in which an error shows the fields of a record in another order (see DESIGN.md). We are looking for more. With several workers, all of them search together with this code. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 

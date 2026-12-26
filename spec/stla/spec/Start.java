@@ -233,7 +233,7 @@ public final class Start {
         case Fit.MAP: { int b = q.constant(0); for (int i = 0; i < s.map.length; i++) { int one = q.op(Code.AND, q.op(Code.SHR, r.get(s.from), q.constant(i)), q.constant(1)); if (s.map[i] < 0) q.need(q.not(one), "a member that has no place"); else b = q.op(Code.OR, b, q.op(Code.SHL, one, q.constant(s.map[i]))); } l[s.to] = new V.Int(b); break; }
         default: throw new Code.Ask("a value of another form");
       }
-      Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = l; q.add(i);
+      q.add(q.emit(l, -1));
     });
     if (Code.always(k.all)) { wide = x; throw new Late("a value that always asks: " + k.reasons); } return new One(x, load(k), k);
   }

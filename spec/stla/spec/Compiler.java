@@ -383,7 +383,7 @@ final class Compiler implements ToolGlobals {
   private void emit(V[] now) {
     for (V v : now) if (v == null) throw ask("a variable without a value", true);
     V[] s = now.clone(); for (int i = 0; i < s.length; i++) { if (!plain(s[i])) throw ask("a value that TLC does not list", true); if (s[i] != old[i] && shapes != null) s[i] = fit(s[i], shapes[i]); }
-    Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = s; if (keys != null) i.key = keys.of(this, s); code.add(i);
+    code.add(code.emit(s, keys != null ? keys.of(this, s) : -1));
   }
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;

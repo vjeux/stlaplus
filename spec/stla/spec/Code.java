@@ -115,6 +115,9 @@ final class Code {
    * for a value, or for a place in memory.
    */
   private static boolean plain(Ins i) { return i.op < READ || i.op == READ && i.k < 2; }
+  /** A next state. It has its number from here, and whoever wants to know something about it finds that by this number. So it does not matter which of them are left out later, as those behind an ASK: nobody counts them once more. */
+  Ins emit(V[] state, int key) { Ins i = new Ins(EMIT, 0, 0, 0, 0, emits++); i.state = state; i.key = key; return i; }
+  int emits;
   /** How many instructions were written that do more than to compute a register: those that branch, ask, or have a result. */
   int effects;
   /** The list that is being written, by number. What was computed in a list is there for all that is written into it later, and into those inside of it. */

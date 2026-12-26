@@ -36,7 +36,7 @@ final class Mach {
   private void parts(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.CALL) { boolean there = false; for (Part x : parts) there |= x.f == i.f; if (!there) { parts.add(new Part(i.f.code, i.f)); parts(i.f.code.all); } } parts(i.yes); parts(i.no); } }
   /** Words of the first array that the code uses; and where a question stands that has no answer yet, three words. */
   int slots, ask;
-  /** For each EMIT the registers that make up the state. */
+  /** For each EMIT, by its number, the registers that make up the state; null if it is not written, because nothing ever reaches it. */
   final List<int[]> states = new ArrayList<>();
   final List<V[]> shown = new ArrayList<>();
   /** Words of the array for next states that one of them takes: the number of its EMIT, and its registers. */
@@ -74,7 +74,7 @@ final class Mach {
   /** Whether the code only says that an answer is missing. It does not say which one, and it always begins at its start: somebody else asks all that it asks. */
   private final boolean once;
   Mach(Code c, boolean print, boolean fetch, boolean once) {
-    this.fetch = fetch; this.once = once;
+    this.fetch = fetch; this.once = once; for (int k = 0; k < c.emits; k++) { states.add(null); shown.add(null); }
     if (seen != null) seen.accept(c);
     parts.add(new Part(c, null)); parts(c.all); calls = parts.size() > 1; for (Part x : parts) looks |= looks(x.code.all); if (looks) pool--;
     int deep = 0; boolean out = widest(c.all); List<Integer> saved = new ArrayList<>();
@@ -275,7 +275,7 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
         if (asks(x, i.to)) { after(x, compare(i)); i = x; continue; }
         if (not(x, i.to) && once(x.to) && x.next != null) { Code.Ins y = x.next; if (asks(y, x.to)) { after(y, compare(i) ^ 1); i = y; continue; } }
       }
-      ins(i);
+      ins(i); if (i.op == Code.ASK) return; // nothing reaches what stands behind it
     }
   }
   /** An IF or PICK when the flags are there: it takes the first way under the condition `c`. */
@@ -353,11 +353,11 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       case Code.RESULT: { int r = RAX; if (!consts.containsKey(i.a) && place[i.a] < 16) r = place[i.a]; else load(RAX, i.a); mem(0x89, r, RDI, 0); return; }
       case Code.EMIT: {
         int[] r = i.words();
-        room(); put(0x4a, 0xc7, 0x04, 0xfe); word(states.size()); // mov qword [rsi + r15 * 8], the number
+        room(); put(0x4a, 0xc7, 0x04, 0xfe); word((int) i.k); // mov qword [rsi + r15 * 8], the number
         for (int k = 0; k < r.length; k++) { int v = r[k], x = RAX; if (!consts.containsKey(v) && place[v] < 16) x = place[v]; else load(RAX, v); out(0x89, x, k + 1); }
         if (fetch) { load(RAX, r[r.length - 1]); mem(0x8b, RCX, RDI, fetched * 8); put(0x48, 0xd3, 0xe8); mem(0x8b, RCX, RDI, (fetched + 1) * 8); put(0x0f, 0x18, 0x0c, 0xc1); } // shr rax, cl; prefetcht0 [rcx + rax * 8]
         put(0x49, 0x81, 0xc7); word(r.length + 1);
-        states.add(r); shown.add(i.state); return;
+        if (states.set((int) i.k, r) != null) throw new IllegalStateException("two next states have the same number"); shown.set((int) i.k, i.state); return;
       }
       default: throw new IllegalStateException("instruction " + i.op);
     }

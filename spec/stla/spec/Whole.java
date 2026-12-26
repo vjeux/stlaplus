@@ -21,7 +21,7 @@ final class Whole {
   private Whole(Pack p, int rows, int limit) { this(p, rows, 0, limit); }
   private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; places = new int[inputs]; to = new Code(p.total * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
 
-  /** For each EMIT the action that it belongs to. */
+  /** For each EMIT, by its number, the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
   /** And the words of the state, from 0 on, that are not certain to be as they were. */
   private final List<BitSet> changed = new ArrayList<>();
@@ -150,14 +150,14 @@ final class Whole {
   }
   private int reg(int r) { if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
-  /** With `fixed`: a branch that is always taken has asked. So nothing that stands behind it in this list is ever reached, and it can read what only the other branch would have written. */
+  /** The code has asked. So nothing that stands behind it in this list is ever reached, and with `fixed` it can read what only the other branch would have written. */
   private boolean ended;
   private void copy(Code.Text l) {
     for (Code.Ins i = l.first; i != null && !ended; i = i.next) switch (i.op) {
       case Code.CONST: map[i.to] = constant(i.k); break;
       case Code.PICK: map[i.to] = pick(reg(i.a), reg(i.b), reg(i.c)); break;
       case Code.MOVE: { int a = reg(i.a), k = (int) i.k; if (map[k] == 0) map[k] = to.regs++; to.add(new Code.Ins(Code.MOVE, 0, a, 0, 0, map[k])); break; }
-      case Code.ASK: to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, base + i.k)); ended = fixed != null; break;
+      case Code.ASK: asks(base + i.k); break;
       case Code.RESULT: to.add(new Code.Ins(Code.RESULT, 0, reg(i.a), 0, 0, 0)); break;
       case Code.EMIT: emit(i); break;
       case Code.IF: {
@@ -194,7 +194,7 @@ final class Whole {
   private void emit(Code.Ins e) {
     // A set with places in several words that has to go into another list, inside of a tuple or a record, has no steps: then TLC does the action, too.
     Fit f = Fit.of(e.state, shapes, kept); List<Fit.Step> steps = null; if (f != null) try { steps = f.steps(); } catch (Code.Ask x) { }
-    if (steps == null) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NO_PLACE)); return; }
+    if (steps == null) { asks(NO_PLACE); return; }
     int[] regs = e.words();
     int n = pack.body; long[] full = new long[n]; if (pack.keyed != e.key >= 0) throw new IllegalStateException("a state without its key"); for (int t = 0; t < pack.bits.length; t++) full[pack.word[t]] |= mask(t) << pack.shift[t];
     long[] known = new long[n], keep = new long[n]; int[] sum = new int[n]; int wrong = constant(0), high = constant(0);
@@ -233,8 +233,8 @@ final class Whole {
       if (pack.any(t)) v = op(Code.AND, v, constant(0xffffffffL));
       int q = place(v, t, known, sum, high); if (q < 0) return; high = q;
     }
-    if (!to.is(wrong, 0)) ask(wrong, NO_PLACE);
-    if (!to.is(high, 0)) ask(high, NARROW);
+    if (!to.is(wrong, 0)) ask(wrong, NO_PLACE); if (ended) return;
+    if (!to.is(high, 0)) ask(high, NARROW); if (ended) return;
     V[] row = new V[n + more + 1]; int h = 0;
     for (int w = 0; w < more; w++) { int x = forms[2 * w] == 0 ? constant(0) : op(Code.SHR, forms[2 * w], constant(32)), y = forms[2 * w + 1] == 0 ? constant(0) : op(Code.SHL, op(Code.SHR, forms[2 * w + 1], constant(32)), constant(32)); row[n + w] = new V.Int(op(Code.OR, x, y)); }
     if (pack.keyed) { h = op(Code.AND, reg(e.key), constant(0xffffffffL)); row[0] = new V.Int(h); }
@@ -247,18 +247,19 @@ final class Whole {
     }
     if (pack.fills()) h = constant(0); // `Keys.fill` writes it
     h = op(Code.XOR, h, op(Code.SHR, h, constant(32))); row[n + more] = new V.Int(op(Code.MUL, h, constant(Pack.MIX)));
-    Code.Ins o = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); o.state = row; to.add(o); actions.add(action); changed.add(other);
+    to.add(to.emit(row, -1)); actions.add(action); changed.add(other);
   }
   /** Puts a value into its place. What is set in the result is too much for one of the places; -1 if the code asks here for certain. */
   private int place(int v, int t, long[] known, int[] sum, int high) {
     Long c = to.known(v);
-    if (c != null) { long x = c - pack.low[t]; if (pack.bits[t] < 64 && x >>> pack.bits[t] != 0) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NARROW)); return -1; } known[pack.word[t]] |= x << pack.shift[t]; return high; }
+    if (c != null) { long x = c - pack.low[t]; if (pack.bits[t] < 64 && x >>> pack.bits[t] != 0) { asks(NARROW); return -1; } known[pack.word[t]] |= x << pack.shift[t]; return high; }
     if (pack.low[t] != 0) v = op(Code.SUB, v, constant(pack.low[t]));
-    c = to.known(v); if (c != null) { if (pack.bits[t] < 64 && c >>> pack.bits[t] != 0) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NARROW)); return -1; } known[pack.word[t]] |= c << pack.shift[t]; return high; }
+    c = to.known(v); if (c != null) { if (pack.bits[t] < 64 && c >>> pack.bits[t] != 0) { asks(NARROW); return -1; } known[pack.word[t]] |= c << pack.shift[t]; return high; }
     if (pack.bits[t] < 64) high = op(Code.OR, high, op(Code.SHR, v, constant(pack.bits[t])));
     if (pack.shift[t] > 0) v = op(Code.SHL, v, constant(pack.shift[t]));
     int w = pack.word[t]; sum[w] = sum[w] == 0 ? v : op(Code.OR, sum[w], v); return high;
   }
   private long mask(int t) { return pack.bits[t] == 64 ? -1L : (1L << pack.bits[t]) - 1; }
-  private void ask(int c, int why) { if (to.is(c, 1)) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, why)); return; } Code.Text l = new Code.Text(); l.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, why)); to.branch(c, l, null); }
+  private void asks(long why) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, why)); ended = true; }
+  private void ask(int c, int why) { if (to.is(c, 1)) { asks(why); return; } Code.Text l = new Code.Text(); l.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, why)); to.branch(c, l, null); }
 }
