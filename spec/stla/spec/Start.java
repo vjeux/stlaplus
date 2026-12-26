@@ -197,7 +197,9 @@ public final class Start {
   /** The names of a quantifier with their values, where these do not depend on the state. */
   private List<Compiler.Scope> scopes(OpApplNode e, Compiler.Scope c) {
     List<Compiler.Scope> l = new ArrayList<>(); V[] none = new V[vars]; Code k = engine.code(none, 1, () -> { l.clear(); l.addAll(comp.bindings(e, c, none)); });
-    if (Code.always(k.all)) throw new Late("a quantifier over a set that depends on the state: " + k.reasons); if (l.size() > 1000) throw new Late("many bindings"); return l;
+    if (Code.always(k.all)) throw new Late("a quantifier over a set that depends on the state: " + k.reasons); if (l.size() > 1000) throw new Late("many bindings");
+    // Only a value may go from here into the code of the steps: a register has something else there.
+    for (Compiler.Scope s : l) for (Compiler.Scope t = s; t != c; t = t.next) if (t.value instanceof V && !(t.value instanceof V.Known || t.value instanceof V.Other)) throw new Late("a quantifier over a set that only code works out"); return l;
   }
   private int plans; private Map<Compiler.Rest, Map<Long, Step>> behind = new IdentityHashMap<>();
   private Map<Long, Step> made(Compiler.Rest r) { return behind.computeIfAbsent(r, x -> new HashMap<>()); }
@@ -207,7 +209,7 @@ public final class Start {
     // As soon as all variables have a value, TLC takes the rest for its truth: one test.
     if (full(have)) return truth(rest, have);
     // Where two ways meet again, what comes behind is there already.
-    long mask = 0; for (int i = 0; i < vars; i++) if (have[i] != null) mask |= 1L << i & 63; if (vars > 63) return plan(rest.pred, rest.next, rest.scope, have, deep + 1);
+    long mask = 0; for (int i = 0; i < vars; i++) if (have[i] != null) mask |= 1L << i; if (vars > 63) return plan(rest.pred, rest.next, rest.scope, have, deep + 1);
     Map<Long, Step> m = made(rest); Step s = m.get(mask); if (s == null) { if (++plans > 3000) throw new Late("a long predicate"); m.put(mask, s = plan(rest.pred, rest.next, rest.scope, have, deep + 1)); } return s;
   }
   /** A predicate that gives no variable a value. */

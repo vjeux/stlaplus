@@ -84,8 +84,9 @@ final class Compiler implements ToolGlobals {
   V lazy(Lazy z, V[] s0, V[] s1, int want) {
     if (s1 != null && !steps(z)) s1 = null;
     if (z.value != null && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list)) return z.value;
-    boolean k = keep; keep |= z.kept; int f = code.effects, m = made; V r; try { r = eval(z.expr, z.scope, s0, s1, want); if (keep && made != m) z.kept = true; } finally { keep = k; }
-    z.value = r; z.in = code; z.s0 = s0; z.s1 = s1; z.list = r instanceof V.Known && code.effects == f ? 0 : code.list; return r;
+    boolean k = keep; keep |= z.kept; int m = made; V r; try { r = eval(z.expr, z.scope, s0, s1, want); if (keep && made != m) z.kept = true; } finally { keep = k; }
+    // Also a value that is known only counts from here on. What it was made of can have been worked out here for the first time, with a test that TLC fails at: elsewhere, somebody has to make that test, too.
+    z.value = r; z.in = code; z.s0 = s0; z.s1 = s1; z.list = code.list; return r;
   }
 
   /** The value of a name if it has been worked out before this place, and TLC would list it; else null. */
@@ -1115,7 +1116,7 @@ final class Compiler implements ToolGlobals {
    * another form: a tuple of two that is not there is a sequence of length 0, not of length 2. Else a state could have two rows, and would count twice.
    */
   private V.Seq seq(V v, Reg there) {
-    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; code.most.merge(s.len, s.vals.length, Math::min); return s; } V.Fcn f = tuple(v); if (f == null) throw ask("a sequence");
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; if (code.known(s.len) == null) code.most.merge(s.len, s.vals.length, Math::min); return s; } V.Fcn f = tuple(v); if (f == null) throw ask("a sequence");
     int n = code.constant(f.vals.length); return seq(there == null ? n : code.pick(there.get(), n, code.constant(0)), f.vals);
   }
   /** Whether a place of a sequence is before its end. */
@@ -2081,8 +2082,10 @@ final class Compiler implements ToolGlobals {
         for (V x : s.vals) for (V y : s.vals) if (!alike(x, y) || !zeros(x)) throw ask("a sequence of such values");
         code.need(code.or(none, code.and(code.op(Code.LT, code.constant(0), m), code.not(code.op(Code.LT, s.len, n)))), "a part outside of the sequence");
         int len = code.pick(none, code.constant(0), code.op(Code.ADD, code.op(Code.SUB, n, m), code.constant(1))); V[] w = new V[s.vals.length];
+        // It is not longer than the sequence only because of the test in front. `Cardinality(m..n)` is the same number, and stands where nobody has made that test. So the length has a register that nobody else gets.
+        if (code.known(len) == null) { int r = code.regs++; code.add(new Code.Ins(Code.ADD, r, len, code.constant(0), 0, 0)); len = r; } int size = len;
         for (int i = 0; i < w.length; i++) {
-          V r = zero(s.vals[i]); int used = code.op(Code.LT, code.constant(i), len);
+          V r = zero(s.vals[i]); int used = code.op(Code.LT, code.constant(i), size);
           for (int j = 0; i + j < w.length; j++) { int k = code.and(used, code.op(Code.EQ, m, code.constant(j + 1))); r = merge(s.vals[i + j], r, (p, q) -> code.pick(k, p, q), null, () -> used); }
           w[i] = r;
         }

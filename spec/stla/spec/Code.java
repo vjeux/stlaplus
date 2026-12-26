@@ -164,7 +164,7 @@ final class Code {
   int or(int a, int b) { return is(a, 1) ? a : is(b, 1) ? b : op(OR, a, b); }
   int pick(int c, int a, int b) { if (a == b || is(c, 1)) return a; if (is(c, 0)) return b; Long x = known(a), y = known(b); if (x != null && x.equals(y)) return a; int r = put(PICK, c, a, b, 0); either(r, a, b); return r; }
   void ask(Ask why) { asks.merge(String.valueOf(why.getMessage()), 1, Integer::sum); add(new Ins(ASK, 0, 0, 0, 0, reasons.size())); reasons.add(String.valueOf(why.getMessage())); }
-  /** The largest value that a register can have, where that is known. */
+  /** The largest value that a register can have, where that is known. It has to hold wherever the register can be read, and not only behind some test: the same register can stand for something else in another place. */
   final Map<Integer, Integer> most = new HashMap<>();
   final List<String> reasons = new ArrayList<>();
   /** The number of the question that ended the last run. */
