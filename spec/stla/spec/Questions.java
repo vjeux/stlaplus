@@ -584,6 +584,7 @@ final class Questions {
     if (v instanceof SetOfFcnsValue) return loose(((SetOfFcnsValue) v).domain) || loose(((SetOfFcnsValue) v).range);
     if (v instanceof SetOfRcdsValue) return loose(((SetOfRcdsValue) v).values);
     if (v instanceof SetOfTuplesValue) return loose(((SetOfTuplesValue) v).sets);
+    if (v instanceof FcnLambdaValue) return loose(((FcnLambdaValue) v).fcnRcd != null ? ((FcnLambdaValue) v).fcnRcd : ((FcnLambdaValue) v).getDomain());
     return v instanceof SetPredValue && loose(((SetPredValue) v).inVal);
   }
   private static boolean loose(Value[] l) { for (Value v : l) if (loose(v)) return true; return false; }
