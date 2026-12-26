@@ -409,6 +409,8 @@ final class Questions {
   /** What TLC's evaluator makes of an expression: a question whose words are all that it reads. `nodes`: parts of it that have the values `given` already. */
   int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, int control, SemanticNode[] nodes, V[] given) {
     Words k = new Words(comp); k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(quiet.early ? "early " : " ").append(number(e)).append(' '); Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW); if (k.regs.size() > 4) comp.code.heavy++;
+    // The words of a set or an interval have places also where they are known, see `must`. Code for the question counts on their values, so with other values there it is another question.
+    for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
     later = constant(comp, k); try { return ask(comp, k, () -> {
       Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, v -> v[0], null); if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); x.fixed = k.fixed; } return x;
     }, want); } finally { later = false; }

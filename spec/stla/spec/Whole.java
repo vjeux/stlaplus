@@ -157,13 +157,14 @@ final class Whole {
 
   /** Writes a next state as a row. */
   private void emit(Code.Ins e) {
-    Fit f = Fit.of(e.state, shapes, kept);
-    if (f == null) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NO_PLACE)); return; }
+    // A set with places in several words that has to go into another list, inside of a tuple or a record, has no steps: then TLC does the action, too.
+    Fit f = Fit.of(e.state, shapes, kept); List<Fit.Step> steps = null; if (f != null) try { steps = f.steps(); } catch (Code.Ask x) { }
+    if (steps == null) { to.add(new Code.Ins(Code.ASK, 0, 0, 0, 0, NO_PLACE)); return; }
     List<Integer> regs = new ArrayList<>(); for (V v : e.state) V2.registers(v, regs);
     int n = pack.body; long[] full = new long[n]; if (pack.keyed != e.key >= 0) throw new IllegalStateException("a state without its key"); for (int t = 0; t < pack.bits.length; t++) full[pack.word[t]] |= mask(t) << pack.shift[t];
     long[] known = new long[n], keep = new long[n]; int[] sum = new int[n]; int wrong = constant(0), high = constant(0);
     int more = pack.total - n; int[] forms = new int[2 * more]; BitSet other = new BitSet(); other.set(0, pack.bits.length);
-    for (Fit.Step s : f.steps()) {
+    for (Fit.Step s : steps) {
       int t = s.to, from = s.from < 0 ? -1 : regs.get(s.from);
       if (s.kind == Fit.RANGE) {
         int hi = regs.get(s.from + 1); if (from == t + 1 && hi == t + 2) { keep[pack.word[t]] |= mask(t) << pack.shift[t]; keep[pack.word[t + 1]] |= mask(t + 1) << pack.shift[t + 1]; other.clear(t, t + 2); continue; }
