@@ -6,10 +6,17 @@ The reference is tlaplus commit [`7c00e6c4f`](https://github.com/tlaplus/tlaplus
 
 ## Use
 
-You need Linux on x86-64 with the GNU C library, Clang 23, LLD and Blood 0.0.22, and the packages with the headers of the C library and GCC's files for the linker (`glibc-devel` and `gcc`, or `libc6-dev` and `gcc`). Building takes about 40 GB of memory and seven minutes on eight cores. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
+Download `stla-linux-x86_64.tar.gz` from the [releases](https://github.com/vjeux/stlaplus/releases), unpack it, and run it. It is one file, and you do not need Java:
 
 ```
-blood build --lto=thin --pgo use=stla.profdata -o stla
+curl -LO https://github.com/vjeux/stlaplus/releases/latest/download/stla-linux-x86_64.tar.gz
+tar xzf stla-linux-x86_64.tar.gz
+./stla/stla tlc MySpec
+```
+
+It needs Linux on x86-64 with the GNU C library 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9) and a processor with AVX2, which nearly all have since 2013. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
+
+```
 ./stla tlc MySpec          # model checker, same options as tlc2.TLC
 ./stla sany MySpec.tla     # parser
 ./stla pcal MySpec.tla     # PlusCal translator
@@ -19,9 +26,17 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 ./stla repl
 ```
 
-**In place of Java:** with a link to it that is called `java`, the program does what `java` does with the tools: `java -version`, `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC MySpec`, `java -jar tla2tools.jar MySpec`, `java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC MySpec`. So scripts that call Java work as they are. It runs its own tools then, not those in the jar, so another version of TLC in there makes no difference.
+**In place of Java:** with a link to it that is called `java`, the program does what `java` does with the tools: `java -version`, `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC MySpec`, `java -jar tla2tools.jar MySpec`, `java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC MySpec`. So scripts that call Java work as they are. It runs its own tools then, not those in the jar, so another version of TLC in there makes no difference. The extension for VS Code finds it if `tlaplus.java.home` is a folder where `bin/java` is this link; the commands that it runs work, but we have not tried it inside of VS Code yet.
 
 A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
+
+**To build it yourself,** you need Clang 23, LLD, Blood 0.0.22, and the packages with the headers of the C library and GCC's files for the linker (`glibc-devel` and `gcc`, or `libc6-dev` and `gcc`). It takes about 40 GB of memory and seven minutes on eight cores:
+
+```
+blood build --lto=thin --pgo use=stla.profdata -o stla
+```
+
+A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 

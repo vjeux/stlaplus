@@ -48,6 +48,16 @@ void *calloc(size_t n, size_t size) {
 // The heap stays until the program ends.
 void free(void *p) { if (p != heap || !p) __libc_free(p); }
 
+// The remainders of numbers with a point. The C library has a new version of these two since 2.38, which leaves `errno` alone; the results are the same, because they are always exact. With the old ones the program also runs where the C library is
+// older, from 2.34 on.
+#if defined(__x86_64__) && defined(__GLIBC__)
+__asm__(".symver stla_fmod, fmod@GLIBC_2.2.5\n.symver stla_fmodf, fmodf@GLIBC_2.2.5");
+extern double stla_fmod(double, double);
+extern float stla_fmodf(float, float);
+__attribute__((visibility("hidden"))) double fmod(double a, double b) { return stla_fmod(a, b); }
+__attribute__((visibility("hidden"))) float fmodf(float a, float b) { return stla_fmodf(a, b); }
+#endif
+
 /// Takes the addresses for the heap, of which the program uses the first `bytes`. Where the system limits addresses (`ulimit -v`), it
 /// takes no more than these. Then a wrong index, which only a mistake in the runtime could make, is not sure to stop the program.
 int stla_reserve(size_t most, size_t bytes) {
