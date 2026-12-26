@@ -50,7 +50,7 @@ final class Alike {
   int node(int x) { return owner.get(x) % each; }
   int nodes() { return owner.size; }
 
-  @SuppressWarnings("serial") private static final class Full extends RuntimeException { Full() { super(null, null, false, false); } }
+  @SuppressWarnings("serial") static final class Full extends RuntimeException { Full() { super(null, null, false, false); } }
   private void room(Ints l, long n) { if (n > Integer.MAX_VALUE - 64 || !live.take(l.needs(n))) throw new Full(); l.room(n); }
   private int find(int k, int t) { return number.get(k * each + t); }
   /** `recordNode` */
@@ -110,9 +110,11 @@ final class Alike {
     if (late && used == base) return true; // TLC adds no node without steps then
     int c = (used - base) / 2; room(succ, succ.size + c + 1L); room(said, said.size + c + 1L); room(order, order.size + 1L); if (!live.take(rows.needs(x + 1L))) throw new Full(); rows.room(x + 1L);
     start.set(x, succ.size); succ.add(c); said.add(0); for (int i = base; i < used; i += 2) { succ.add(work[i]); said.add(work[i + 1]); } used = base;
-    for (int w = 0; w < n.state.length; w++) rows.set(x, w * 64, Math.min(64, live.stateTests.size() - w * 64), n.state[w]);
+    for (int w = 0; w < n.state.length; w++) rows.set(x, w * Records.WORD, Math.min(Records.WORD, live.stateTests.size() - w * Records.WORD), n.state[w]);
     order.add(x); return true;
   }
+  /** A word of what the tests of states say for a node. */
+  long state(int x, int w) { return rows.get(x, w * Records.WORD, Math.min(Records.WORD, live.stateTests.size() - w * Records.WORD)); }
   private void push(int y, int step) { if (used + 2 > work.length) work = java.util.Arrays.copyOf(work, used * 2); work[used++] = y; work[used++] = step; }
 
   /** How many states TLC's graph has: those that are done, and with a tableau those that have got a node. */

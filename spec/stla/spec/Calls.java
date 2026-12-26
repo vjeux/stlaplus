@@ -10,6 +10,8 @@ import tlc2.value.impl.*;
  *
  * The forms of its arguments and of its result are found by writing the code until nothing changes any more: each call inside of it adds what it passes on, and has the result that is known so far. What has no
  * form of this kind stays a question: functions and sets that TLC keeps without a list, operators that change from one call to the next, and whatever looks at the next state.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: an operator that uses itself is written out if that comes to an end, else it is a function of machine code, whose forms are found in rounds.
  */
 final class Calls {
   private final Compiler c; Calls(Compiler c) { this.c = c; }
@@ -45,18 +47,18 @@ final class Calls {
     for (int i = 0; i < n.bound.length; i++) {
       Object v = n.bound[i].value; if (n.at[i] != Compiler.NOW) throw no("the next state");
       if (v instanceof OpDefNode) { ops.add(n.bound[i].name); is.add(v); continue; } if (!(v instanceof V || v instanceof Compiler.Lazy)) throw no("an operator in Java");
-      names.add(n.bound[i].name); a.add(v instanceof V ? (V) v : c.lazy((Compiler.Lazy) v, s0, s1, Questions.ANY));
+      names.add(n.bound[i].name); a.add(v instanceof V ? (V) v : c.lazy((Compiler.Lazy) v, s0, s1, Questions.ANY)); if (v instanceof Compiler.Lazy) c.passed((Compiler.Lazy) v);
     }
     for (int i = 0; i < n.vars.length; i++) { int k = n.vars[i].getName().getVarLoc(); if (n.in[i] != Compiler.NOW || k < 0 || s0 == null || k >= s0.length || s0[k] == null) throw no("the next state"); a.add(s0[k]); }
     Shape[] in = new Shape[a.size()]; for (int i = 0; i < in.length; i++) if ((in[i] = form(a.get(i))) == null) throw no("a value without a list");
-    One x = null; for (int i = open.size() - 1; i >= 0 && x == null; i--) if (open.get(i).d == d && open.get(i).want == want && alike(open.get(i), names, n.vars, ops, is)) { x = open.get(i); for (int j = i + 1; j < open.size(); j++) open.get(j).low = Math.min(open.get(j).low, i); }
+    One x = null; for (int i = open.size() - 1; i >= 0 && x == null; i--) if (open.get(i).d == d && open.get(i).want == want && open.get(i).test == c.test && alike(open.get(i), names, n.vars, ops, is)) { x = open.get(i); for (int j = i + 1; j < open.size(); j++) open.get(j).low = Math.min(open.get(j).low, i); }
     if (x != null) {
       int[] at = place(x, names); for (int i = 0; i < in.length; i++) add(x, at[i], a.get(i), in[i]);
       if (x.out == null) throw NOTHING; if (x.grown) { int first = c.code.regs; for (int i = x.out.words(); i > 0; i--) c.code.later(0); return x.out.value(new int[] {first}); }
       return run(x, at, a);
     }
     List<One> l = new ArrayList<>(done); for (One o : open) l.addAll(o.with);
-    for (One o : l) if (o.d == d && o.want == want && alike(o, names, n.vars, ops, is)) { int[] at = place(o, names); boolean fits = true; for (int i = 0; i < in.length; i++) { V v = a.get(i); int k = at[i]; fits &= o.same[k] != null ? same(o.same[k], v) : room(o.in[k], in[i]) && (!(v instanceof V.One) || o.any[k]); } if (fits) return run(o, at, a); }
+    for (One o : l) if (o.d == d && o.want == want && o.test == c.test && alike(o, names, n.vars, ops, is)) { int[] at = place(o, names); boolean fits = true; for (int i = 0; i < in.length; i++) { V v = a.get(i); int k = at[i]; fits &= o.same[k] != null ? same(o.same[k], v) : room(o.in[k], in[i]) && (!(v instanceof V.One) || o.any[k]); } if (fits) return run(o, at, a); }
     x = new One(d, want, c.test); x.names = names.toArray(new SymbolNode[0]); x.vars = n.vars; x.ops = ops.toArray(new SymbolNode[0]); x.is = is.toArray(); x.in = in; x.same = new V.Known[in.length]; x.any = new boolean[in.length];
     int[] at = new int[in.length]; for (int i = 0; i < in.length; i++) { at[i] = i; if (a.get(i) instanceof V.Known) x.same[i] = (V.Known) a.get(i); x.any[i] = a.get(i) instanceof V.One; }
     make(x); return run(x, at, a);
@@ -89,14 +91,15 @@ final class Calls {
         for (int i = 0; i < x.in.length; i++) if (x.any[i] && x.in[i].kind == Shape.SET && x.in[i].list.length == 0 && x.same[i] == null) x.in[i] = new Shape(Shape.ANY);
         int args = 0; for (int i = 0; i < x.in.length; i++) if (x.same[i] == null) args += x.in[i].words(); Shape was = x.out; Function f = x.f = new Function(x.d.getName().toString(), args, was == null ? 0 : was.words());
         Code k = new Code(f.inputs(), SIZE[c.hard()]); k.terms = c.terms;
-        c.apart(k, () -> {
+        // As long as nothing is known of what it gives, a way with a call of itself is not followed any further. If all ways have one, what the call passes on can still be more than before, and then the next round finds another way.
+        try { c.apart(k, () -> {
           int[] at = {Function.HEAD}; Compiler.Scope s = Compiler.Scope.Empty; V[] s0 = new V[c.old.length]; int n = x.names.length;
           for (int i = 0; i < x.ops.length; i++) s = s.cons(x.ops[i], x.is[i]);
           for (int i = 0; i < x.in.length; i++) { V v = x.same[i] != null ? x.same[i] : x.in[i].value(at); if (i < n) s = s.cons(x.names[i], v); else s0[x.vars[i - n].getName().getVarLoc()] = v; }
           V r = c.eval(x.d.getBody(), s, s0, null, x.want); if (x.want == Questions.BOOL) r = new V.Bool(c.bool(r)); Shape o = form(r); if (o == null) throw no("a value without a list"); if (r instanceof V.One) o = new Shape(Shape.ANY);
           if (x.out == null || !room(x.out, o)) { x.out = x.out == null ? o : join(x, x.out, o); x.grown = true; } if (x.grown) return;
           List<Integer> l = new ArrayList<>(); words(r, x.out, l); int[] in = new int[l.size()]; for (int i = 0; i < in.length; i++) in[i] = l.get(i); k.results(f, in); k.verify(f.inputs()); Clean.drop(k); f.code = k;
-        });
+        }); } catch (Code.Ask e) { if (e != NOTHING || !x.grown) throw e; }
         if (!x.grown) break;
       }
     } finally { open.remove(me); }
@@ -113,19 +116,20 @@ final class Calls {
   private static Shape form(V v) {
     if (v instanceof V.Known) return simple(Shape.of(((V.Known) v).v));
     if (v instanceof V.Int) return new Shape(Shape.INT); if (v instanceof V.Bool) return new Shape(Shape.BOOL); if (v instanceof V.Str) return new Shape(Shape.STR); if (v instanceof V.Mod) return new Shape(Shape.MOD);
-    if (v instanceof V.Range) return new Shape(Shape.RANGE); if (v instanceof V.Any || v instanceof V.Seq && Compiler.plain(v)) return new Shape(Shape.ANY);
+    if (v instanceof V.Place) { Shape s = new Shape(Shape.ONE); s.list = ((V.Place) v).list; return s; } if (v instanceof V.Range) return new Shape(Shape.RANGE); if (v instanceof V.Any || v instanceof V.Seq && Compiler.plain(v)) return new Shape(Shape.ANY);
     if (v instanceof V.Set || v instanceof V.One && Compiler.plain(v)) { Shape s = new Shape(Shape.SET); s.list = v instanceof V.Set ? ((V.Set) v).list : new Value[0]; return s; }
-    if (!(v instanceof V.Fcn)) return null; V.Fcn f = (V.Fcn) v; Shape s = new Shape(Shape.FCN); s.form = f.kind; s.list = f.dom; s.parts = new Shape[f.vals.length];
+    if (v instanceof V.Few) return new Shape(Shape.ANY); if (!(v instanceof V.Fcn)) return null; V.Fcn f = (V.Fcn) v; Shape s = new Shape(Shape.FCN); s.form = f.kind; s.list = f.dom; s.parts = new Shape[f.vals.length];
     for (int i = 0; i < s.parts.length; i++) { V x = f.vals[i]; s.parts[i] = x instanceof V.One ? new Shape(Shape.ANY) : form(x); if (s.parts[i] == null) return null; } return s;
   }
   /** Tuples of different lengths are numbers of values here. */
   private static Shape simple(Shape s) {
-    if (s.kind == Shape.SEQ) return new Shape(Shape.ANY); if (s.kind == Shape.HELD) return null; if (s.kind != Shape.FCN) return s;
+    if (s.kind == Shape.SEQ || s.kind == Shape.SETS) return new Shape(Shape.ANY); if (s.kind == Shape.HELD) return null; if (s.kind != Shape.FCN) return s;
     Shape r = new Shape(Shape.FCN); r.form = s.form; r.list = s.list; r.parts = new Shape[s.parts.length]; for (int i = 0; i < r.parts.length; i++) if ((r.parts[i] = simple(s.parts[i])) == null) return null; return r;
   }
   /** Whether all values of the other form have room in this one. */
   private boolean room(Shape a, Shape b) {
     if (a == b || a.kind == Shape.ANY) return true; if (a.kind != b.kind) return false;
+    if (a.kind == Shape.ONE) { for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
     if (a.kind == Shape.SET) { if (c.terms.lists.same(a.list, b.list) || b.list.length == 0) return true; if (a.list.length < b.list.length) return false; for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
     if (a.kind != Shape.FCN) return true; if (a.form != b.form || a.parts.length != b.parts.length || !V2.same(a.list, b.list)) return false; for (int i = 0; i < a.parts.length; i++) if (!room(a.parts[i], b.parts[i])) return false; return true;
   }
@@ -137,6 +141,7 @@ final class Calls {
       case Shape.STR: { int r = c.str(v); if (r < 0) throw no("no string"); l.add(r); return; }
       case Shape.MOD: { int r = c.mod(v); if (r < 0) throw no("no model value"); l.add(r); return; }
       case Shape.ANY: l.add(c.box(v)); return;
+      case Shape.ONE: l.add(c.spot(v, s.list)); return;
       case Shape.RANGE: { if (!Compiler.interval(v)) throw no("no interval"); V.Range r = c.range(v); int none = c.code.op(Code.LT, r.hi, r.lo); l.add(c.code.pick(none, c.code.constant(1), r.lo)); l.add(c.code.pick(none, c.code.constant(0), r.hi)); return; }
       case Shape.SET: { if (Compiler.interval(v)) throw no("an interval"); for (int r : c.move(c.set(c.fit(v, s)), s.list)) l.add(r); return; }
       case Shape.FCN: { V.Fcn f = Compiler.functions(v); if (f == null || f.kind != s.form || f.vals.length != s.parts.length) throw no("another function"); for (int i = 0; i < f.vals.length; i++) words(f.vals[i], s.parts[i], l); return; }

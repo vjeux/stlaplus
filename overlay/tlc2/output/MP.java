@@ -1931,12 +1931,14 @@ public class MP
         {
             // construct the message
             String message = getMessage(WARNING, errorCode, parameters);
+            if (!instance.warningHistory.contains(message) && stla.spec.Hush.kept()) { return; } // sTLA+: the compiler has evaluated this, not TLC
             // if the message has not been printed
             if (instance.warningHistory.put(message) == null)
             {
                 // print it
             	if (!isSuppressed(errorCode)) {
             		ToolIO.out.println(message);
+            		stla.spec.Hush.printed(errorCode, message, parameters); // sTLA+
             	}
             }
         }

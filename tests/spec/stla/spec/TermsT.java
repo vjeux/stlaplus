@@ -4,7 +4,8 @@ import java.util.*;
 import tlc2.value.impl.*;
 import util.UniqueString;
 
-/** TermsT SEED COUNT: numbers for random values, against what TLC says about the values themselves: equality, order, text, fingerprint, members and arguments, and that a value that comes back is the same one. */
+/** TermsT SEED COUNT: numbers for random values, against what TLC says about the values themselves: equality, order, text, fingerprint, members and arguments, and that a value that comes back is the same one. Append, Tail, SubSeq, \o and EXCEPT
+ * on the numbers have to give what TLC's operators give, or ask. */
 public final class TermsT {
   static Random r; static Value[] mod;
   static Value value(int d) {
@@ -36,8 +37,30 @@ public final class TermsT {
     return v;
   }
   static String text(Value v) { return v.toString(); }
+  interface Form { int of(); } interface Made { Value of(); } static long made, asked;
+  /** `f` has to give the number of what TLC makes, or to ask; and to ask where TLC fails. */
+  static void same(Terms t, String what, Form f, Made m) {
+    Value v; try { v = m.of(); } catch (RuntimeException e) { v = null; } int x; try { x = f.of(); } catch (Code.Ask e) { asked++; return; } if (v == null) throw new RuntimeException("TLC fails at " + what + ", and there is " + text(t.value(t.word(x)))); made++;
+    v.deepNormalize(); if (t.of(v) != t.word(x)) throw new RuntimeException(what + " is " + text(v) + " and not " + text(t.value(t.word(x)))); if (t.print(x, 17) != v.fingerPrint(17)) throw new RuntimeException("fingerprint of " + what);
+  }
+  /** Sequences that grow, get shorter and change, also long ones. */
+  static void rows(Terms t, List<Value> l) {
+    Value s = TupleValue.EmptyTuple; int most = r.nextInt(8) == 0 ? 700 : 12, one = r.nextInt(3);
+    for (int i = 0; i < 2 * most; i++) {
+      Value v = one == 0 ? IntValue.gen(r.nextInt(4)) : l.get(r.nextInt(l.size())), q = r.nextInt(6) == 0 ? l.get(r.nextInt(l.size())) : s, p = r.nextInt(3) == 0 ? l.get(r.nextInt(l.size())) : s; if (r.nextInt(9) == 0) q = new FcnRcdValue(new IntervalValue(1, ((TupleValue) s).elems.length), ((TupleValue) s).elems);
+      int f, g, h; try { f = Terms.form(t.of(q)); g = Terms.form(t.of(v)); h = Terms.form(t.of(p)); } catch (Code.Ask e) { continue; } int n = q instanceof TupleValue ? ((TupleValue) q).elems.length : 2, from = r.nextInt(n + 3) - 1, to = r.nextInt(n + 3) - 1; Value w = q, u = p; Value next = null;
+      switch (r.nextInt(8)) {
+        case 0: case 1: case 2: case 3: same(t, "Append(" + q + ", " + v + ")", () -> t.append(f, g), () -> tlc2.module.Sequences.Append(w, v)); if (q == s) next = tlc2.module.Sequences.Append(s, v); break;
+        case 4: same(t, "Tail(" + q + ")", () -> t.tail(f), () -> tlc2.module.Sequences.Tail(w)); if (q == s && n > 0 && r.nextInt(3) == 0) next = tlc2.module.Sequences.Tail(s); break;
+        case 5: same(t, "SubSeq(" + q + ", " + from + ", " + to + ")", () -> t.part(f, from, to), () -> tlc2.module.Sequences.SubSeq(w, IntValue.gen(from), IntValue.gen(to))); break;
+        case 6: same(t, q + " \\o " + p, () -> t.concat(f, h), () -> tlc2.module.Sequences.Concat(w, u)); if (q == s && p instanceof TupleValue && n < most / 2) next = tlc2.module.Sequences.Concat(s, p); break;
+        default: if (n > 0 && from > 0 && from <= n && q instanceof TupleValue) { Value[] e = ((TupleValue) q).elems.clone(); e[from - 1] = v; int x = Terms.form(t.of(IntValue.gen(from))); same(t, q + " with " + v + " at " + from, () -> t.except(f, x, g), () -> new TupleValue(e)); if (q == s) next = new TupleValue(e); }
+      }
+      if (next != null && ((TupleValue) next).elems.length <= most) s = next;
+    }
+  }
   public static void main(String[] a) {
-    long seed = Long.parseLong(a[0]); int count = Integer.parseInt(a[1]); tlc2.util.FP64.Init((int) (seed % 100)); long values = 0, none = 0, pairs = 0, equal = 0, fail = 0;
+    long seed = Long.parseLong(a[0]); int count = Integer.parseInt(a[1]); tlc2.util.FP64.Init((int) (seed % 100)); long values = 0, none = 0, pairs = 0, equal = 0, fail = 0, alike = 0;
     mod = new Value[] {ModelValue.make("m1"), ModelValue.make("m2"), ModelValue.make("m3")}; ModelValue.setValues();
     for (int k = 0; k < count; k++) {
       r = new Random(seed * 1000003 + k); r.nextInt(); Kept kept = new Kept(); Terms t = new Terms(kept, 1 << 26); kept.terms = t;
@@ -53,6 +76,7 @@ public final class TermsT {
         if (t.function(f)) { Value[] d = v instanceof FcnRcdValue ? ((FcnRcdValue) v).getDomainAsValues() : null; Value g = ((FunctionValue) v).getDomain(); if (!text(g).equals(text(t.value(t.word(t.domain(f)))))) throw new RuntimeException("domain of " + s); int m = v.size(); if (t.count(f) != m) throw new RuntimeException("arguments of " + s); ValueEnumeration n = ((Enumerable) g).elements(); for (int j = 0; j < m; j++) { Value z = n.nextElement(); if (!text(z).equals(text(t.value(t.word(t.argument(f, j)))))) throw new RuntimeException("argument " + j + " of " + s); Value u = ((FunctionValue) v).select(z); if (u == null || !text(u).equals(text(t.value(t.word(t.entry(f, j)))))) throw new RuntimeException("value " + j + " of " + s); } }
         for (int j = 0; j < l.size(); j++) {
           if ((prints.get(j) == fp) != ((int) x == (int) (long) w.get(j))) throw new RuntimeException("fingerprints and classes of " + s + " and " + text(l.get(j)));
+          int ty = t.type(f), tz = t.type(Terms.form(w.get(j))); if (ty != 0 && ty == tz) { alike++; try { v.equals(l.get(j)); l.get(j).equals(v); v.compareTo(l.get(j)); l.get(j).compareTo(v); } catch (RuntimeException e) { throw new RuntimeException("one type, but TLC can't compare " + s + " and " + text(l.get(j))); } }
           boolean same; try { same = v.equals(l.get(j)); } catch (RuntimeException e) { fail++; if ((int) x == (int) (long) w.get(j)) throw new RuntimeException("equal, but TLC fails: " + s + " and " + text(l.get(j))); continue; }
           pairs++; if (same) equal++; if (same != ((int) x == (int) (long) w.get(j))) throw new RuntimeException("run " + k + ": TLC says " + same + " for " + s + " and " + text(l.get(j)));
           if (Terms.form(x) == Terms.form(w.get(j)) && !(text(l.get(j)).equals(s) && l.get(j).getKind() == v.getKind())) throw new RuntimeException("one form for " + s + " and " + text(l.get(j)));
@@ -60,8 +84,9 @@ public final class TermsT {
         }
         l.add(v); w.add(x); prints.add(fp);
       }
+      if (!l.isEmpty()) rows(t, l);
     }
-    System.out.println(values + " values, " + none + " without a number, " + pairs + " pairs compared, " + equal + " equal, " + fail + " where TLC fails");
+    System.out.println(values + " values, " + none + " without a number, " + pairs + " pairs compared, " + equal + " equal, " + fail + " where TLC fails, " + alike + " of one type; " + made + " sequences made on the numbers, " + asked + " left to TLC");
   }
   /** Whether both are made of the same kinds all the way down. */
   static boolean inner(Value a, Value b) {

@@ -103,7 +103,7 @@ public final class QuietTool extends Tool {
   @Override public Value eval(SemanticNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     if (nodes != null && nodes[first] == expr) { Value v = values[first++]; if (first == nodes.length) nodes = null; return v; }
     if (--left < 0) throw new Stop("too many steps"); if (depth > DEEP) { left = -1; throw new Stop("too many steps"); }
-    Body b = (Body) expr.getToolObject(mine); Value w = null; if (b != null) { w = b.of(c, control); if (w != null && !TWICE) return w; }
+    Body b = (Body) expr.getToolObject(mine); Value w = null; if (b != null) { inner++; try { w = b.of(c, control); } finally { inner--; } if (w != null && !TWICE) return w; }
     int d = depth++; Value v = evalImpl(expr, c, s0, s1, control, cm); depth = d; if (b != null) { b.was(v); if (w != null && !(w.equals(v) && w.toString().equals(v.toString()))) throw new IllegalStateException("code for " + expr.getLocation() + " gives " + w + ", TLC " + v); }
     if (expr instanceof OpArgNode && v instanceof OpValue && !(v instanceof OpLambdaValue) && known(v) != PURE) throw new Stop("an operator in Java as an argument"); // who gets it calls it without asking here
     return v;
@@ -137,21 +137,34 @@ public final class QuietTool extends Tool {
     if (k == EVAL) { Value x = a[0].toSetEnum(); if (x == null) x = a[0].toFcnRcd(); return x == null ? a[0] : x; }
     if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) throw new Stop("a new string");
     if ((k & FOLD) != 0) for (Value x : a) if (early || x instanceof Enumerable && !stla.spec.Engine.steady(x) || x instanceof FunctionValue && !stla.spec.Engine.steady(((FunctionValue) x).getDomain())) throw new Stop("a set in an order that can change");
-    return v.eval(a, control);
+    Value r = v.eval(a, control); if (rough && a.length == 1 && r instanceof UserValue && ((UserValue) r).userObj instanceof tlc2.module.Sequences) of.put(r, a[0]); return r;
   }
+  /** For each Seq(S) that was made here while `rough` is set: the set S. TLC's own object keeps it to itself. */
+  private final Map<Value, Value> of = new IdentityHashMap<>(); public Value of(Value s) { return of.get(s); }
   /** What TLC has for a name of the specification, made again: its own object must stay as it is. */
   public Value own(SymbolNode n) {
     used = true; Value v = made.get(n); if (v != null) return v;
     if (!(n instanceof OpDefNode) || ((OpDefNode) n).getArity() != 0) throw new Stop("something that TLC has to do");
-    v = evalImpl(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); v.deepNormalize(); made.put(n, v); return v;
+    v = evalImpl(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); if (!rough) v.deepNormalize(); made.put(n, v); return v;
   }
+  /** Sets that are made again stay as they were written: for someone who only wants to know what can be in them. To sort a set of sets of functions, TLC lists all of these functions. */
+  public boolean rough;
   private final Map<SymbolNode, Value> made = new IdentityHashMap<>(); private boolean used;
   /** Whether the last thing that was worked out has filled something into one of these values which is not there yet in TLC's own. TLC has to do that itself, since it changes what comes later. */
   public boolean filled() {
-    if (!used) return false; used = false; boolean r = false;
+    boolean r = false; if (inner == 0) { r = found; found = false; } if (!used) return r; used = inner > 0;
     for (java.util.Iterator<Map.Entry<SymbolNode, Value>> i = made.entrySet().iterator(); i.hasNext(); ) { Map.Entry<SymbolNode, Value> m = i.next(); if (!tlc2.value.impl.Filled.in(m.getValue())) continue; Object v = lookup(m.getKey(), Context.Empty, false); if (v instanceof Value && !(v instanceof LazyValue) && !tlc2.value.impl.Filled.more(m.getValue(), (Value) v)) continue; i.remove(); r = true; }
-    return r;
+    if (inner > 0) found |= r; return r;
   }
+  /** The code for the body of a loop can ask this evaluator while it is still at work on something else. That one has to hear afterwards what was filled in before or meanwhile. */
+  private int inner; private boolean found;
+  /** Before such a question: what was filled in until now is not its doing. */
+  public void begin() { if (inner > 0) filled(); }
+  /**
+   * TLC looks for a value in a filter by its predicate, but as soon as it has a list of the members, it compares the value with them, and that can fail. When it makes the list depends on everything that came before.
+   * So this evaluator answers only if TLC can compare the value with whatever may be a member: then both ways come to the same.
+   */
+  public void meets(Value set, Value x) { if (!stla.spec.Engine.meets(set, x)) throw new Stop("a value that TLC may have to compare with the members of a filter"); }
   /** The same from outside of an evaluation. */
   public Value own(SymbolNode n, int steps) { left = steps; return own(n); }
   /** As in `Tool`, but it stops where TLC writes a warning: the place is not in the domain. */

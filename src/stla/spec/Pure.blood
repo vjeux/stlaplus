@@ -15,6 +15,10 @@ pub const Pure_spec.null: Pure_spec = Pure_spec { r: 0 }
 @inline(always) pub fn Pure_spec.tool_set(this: Pure_spec, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Pure_spec.seen_(this: Pure_spec, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Pure_spec.seen_set(this: Pure_spec, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Pure_spec.places_(this: Pure_spec, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Pure_spec.places_set(this: Pure_spec, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Pure_spec.warns_(this: Pure_spec, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Pure_spec.warns_set(this: Pure_spec, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 pub fn Pure_spec.init(this: Pure_spec, t: Tool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
@@ -24,13 +28,31 @@ pub fn Pure_spec.init(this: Pure_spec, t: Tool, vm: VM, mut th: Th) needs { Os }
 }
 pub fn Pure_spec.new(a0: Tool, vm: VM, mut th: Th) -> Pure_spec needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Pure_spec { r: alloc(C_Pure_spec, 3, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Pure_spec { r: alloc(C_Pure_spec, 5, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
-pub fn Pure_spec.all_(this: Pure_spec, c: Context_util, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+// If this is there, it gets the places of all expressions, as TLC writes them.
+// Whether something in what was looked at can warn.
+/// What has been seen once is not looked at again. That is only right as long as nothing was found: else a second expression with the same operator would be a harmless one.
+@inline(always) pub fn Pure_spec.answer(this: Pure_spec, b: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if !b {
+        Collection.clear_v(Collection { r: this.seen_(vm).r }.nn(0x4331ea8)?, vm, mut th)?
+    }
+    return b
+}
+
+@inline(always) pub fn Pure_spec.all_(this: Pure_spec, c: Context_util, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Pure_spec.answer(this, Pure_spec.all1(this, c, vm, mut th)?, vm, mut th)?
+}
+
+@inline(always) pub fn Pure_spec.of(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Pure_spec.answer(this, Pure_spec.of1(this, e, vm, mut th)?, vm, mut th)?
+}
+
+pub fn Pure_spec.all1(this: Pure_spec, c: Context_util, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let c: Context_util = c
     while !Context_util.isEmpty(c.nn(0xf79063e)?, vm) {
         th.poll(vm)
@@ -47,7 +69,7 @@ pub fn Pure_spec.value(this: Pure_spec, v: Object, vm: VM, mut th: Th) -> bool n
     let sf = th.enter(1, 1, vm)?
     if LazyValue.is(v.r, vm) {
         let z: LazyValue = LazyValue { r: v.r }
-        return leave(!Collection.add_v(Collection { r: this.seen_(vm).r }.nn(0xcf34cc9)?, Object { r: z.r }, vm, mut th)? || (Pure_spec.of(this, z.nn(0xb1eb0bd)?.expr_(vm), vm, mut th)? && Pure_spec.all_(this, z.nn(0x4f864ed)?.con_(vm), vm, mut th)?), sf, mut th)
+        return leave(!Collection.add_v(Collection { r: this.seen_(vm).r }.nn(0xcf34cc9)?, Object { r: z.r }, vm, mut th)? || (Pure_spec.of1(this, z.nn(0xb1eb0bd)?.expr_(vm), vm, mut th)? && Pure_spec.all1(this, z.nn(0x4f864ed)?.con_(vm), vm, mut th)?), sf, mut th)
     }
     if OpDefNode.is(v.r, vm) {
         return leave(Pure_spec.operator(this, OpDefNode { r: v.r }, vm, mut th)?, sf, mut th)
@@ -59,7 +81,7 @@ pub fn Pure_spec.value(this: Pure_spec, v: Object, vm: VM, mut th: Th) -> bool n
 }
 
 pub fn Pure_spec.operator(this: Pure_spec, d: OpDefNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return ((BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(SymbolNode { r: d.r }.nn(0xb8981bd)?, vm), BuiltInOPs.on(vm, mut th)?)? != 0) || !Collection.add_v(Collection { r: this.seen_(vm).r }.nn(0xcf34cc9)?, Object { r: d.r }, vm, mut th)?) || Pure_spec.of(this, SemanticNode { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }, vm, mut th)?
+    return ((BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(SymbolNode { r: d.r }.nn(0xb8981bd)?, vm), BuiltInOPs.on(vm, mut th)?)? != 0) || !Collection.add_v(Collection { r: this.seen_(vm).r }.nn(0xcf34cc9)?, Object { r: d.r }, vm, mut th)?) || Pure_spec.of1(this, SemanticNode { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }, vm, mut th)?
 }
 
 pub fn Pure_spec.symbol(this: Pure_spec, n: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -68,26 +90,33 @@ pub fn Pure_spec.symbol(this: Pure_spec, n: SymbolNode, vm: VM, mut th: Th) -> b
 }
 
 @overflow(wrap)
-pub fn Pure_spec.of(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, 1, vm)?
+pub fn Pure_spec.of1(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
     if e.r == 0 {
         return leave(true, sf, mut th)
+    }
+    if this.places_(vm).r != 0 {
+        th.more(sf, 1, 2, vm)
+        let _ = { let t1: Collection = Collection { r: this.places_(vm).r }.keep(sf, 1, vm); let t2: Object = Object { r: SemanticNode.toString_v(e, vm, mut th)?.r }.keep(sf, 0, vm); Collection.add_v(t1.nn(0xc08724b)?, t2, vm, mut th)? }
+        th.sp = sf + 1
     }
     match SemanticNode.getKind(e, vm) {
         ASTConstants.OpApplKind => {
             {
                 let a: OpApplNode = OpApplNode.cast(e.r, vm)?
+                let op: i32 = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(OpApplNode.getOperator(a.nn(0x6cb583f)?, vm).nn(0xb0a6ec5)?, vm), BuiltInOPs.on(vm, mut th)?)?
+                this.warns_set(bor(this.warns_(vm), (op == ToolGlobals.OPCODE_exc) || (op == ToolGlobals.OPCODE_unchanged)), vm)
                 if !Pure_spec.symbol(this, OpApplNode.getOperator(a.nn(0x6cb583f)?, vm), vm, mut th)? {
                     return leave(false, sf, mut th)
                 }
                 {
                     let arr_: Arr = OpApplNode.getArgs(a.nn(0x3575a8f)?, vm)
-                    let len_: i32 = arr_.len(0x0cd4057, vm)?
+                    let len_: i32 = arr_.len(0x9ce7d5e, vm)?
                     let i_: i32 = 0
                     while i_ < len_ {
                         th.poll(vm)
-                        let x: ExprOrOpArgNode = ExprOrOpArgNode { r: arr_.at(i_, 0x2471770, vm)? }
-                        if (!Pure_spec.of(this, SemanticNode { r: x.r }, vm, mut th)?) {
+                        let x: ExprOrOpArgNode = ExprOrOpArgNode { r: arr_.at(i_, 0xb485477, vm)? }
+                        if (!Pure_spec.of1(this, SemanticNode { r: x.r }, vm, mut th)?) {
                             return leave(false, sf, mut th)
                         }
                         i_ = i_ + 1
@@ -95,12 +124,12 @@ pub fn Pure_spec.of(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> boo
                 }
                 {
                     let arr_: Arr = OpApplNode.getBdedQuantBounds(a.nn(0x980e4dc)?, vm)
-                    let len_: i32 = arr_.len(0x0cd4057, vm)?
+                    let len_: i32 = arr_.len(0x9ce7d5e, vm)?
                     let i_: i32 = 0
                     while i_ < len_ {
                         th.poll(vm)
-                        let x: ExprNode = ExprNode { r: arr_.at(i_, 0x2471770, vm)? }
-                        if (!Pure_spec.of(this, SemanticNode { r: x.r }, vm, mut th)?) {
+                        let x: ExprNode = ExprNode { r: arr_.at(i_, 0xb485477, vm)? }
+                        if (!Pure_spec.of1(this, SemanticNode { r: x.r }, vm, mut th)?) {
                             return leave(false, sf, mut th)
                         }
                         i_ = i_ + 1
@@ -124,7 +153,7 @@ pub fn Pure_spec.of(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> boo
                         i_ = i_ + 1
                     }
                 }
-                return leave(Pure_spec.of(this, SemanticNode { r: LetInNode.getBody(LetInNode.cast(e.r, vm)?, vm).r }, vm, mut th)?, sf, mut th)
+                return leave(Pure_spec.of1(this, SemanticNode { r: LetInNode.getBody(LetInNode.cast(e.r, vm)?, vm).r }, vm, mut th)?, sf, mut th)
             }
         }
         ASTConstants.SubstInKind => {
@@ -136,17 +165,17 @@ pub fn Pure_spec.of(this: Pure_spec, e: SemanticNode, vm: VM, mut th: Th) -> boo
                     while i_ < len_ {
                         th.poll(vm)
                         let s: Subst = Subst { r: arr_.at(i_, 0x945da69, vm)? }
-                        if (!Pure_spec.of(this, SemanticNode { r: Subst.getExpr(s.nn(0x317cb84)?, vm).r }, vm, mut th)?) {
+                        if (!Pure_spec.of1(this, SemanticNode { r: Subst.getExpr(s.nn(0x317cb84)?, vm).r }, vm, mut th)?) {
                             return leave(false, sf, mut th)
                         }
                         i_ = i_ + 1
                     }
                 }
-                return leave(Pure_spec.of(this, SemanticNode { r: SubstInNode.getBody(SubstInNode.cast(e.r, vm)?, vm).r }, vm, mut th)?, sf, mut th)
+                return leave(Pure_spec.of1(this, SemanticNode { r: SubstInNode.getBody(SubstInNode.cast(e.r, vm)?, vm).r }, vm, mut th)?, sf, mut th)
             }
         }
         ASTConstants.LabelKind => {
-            return leave(Pure_spec.of(this, SemanticNode { r: LabelNode.getBody_v(LabelNode.cast(e.r, vm)?, vm, mut th)?.r }, vm, mut th)?, sf, mut th)
+            return leave(Pure_spec.of1(this, SemanticNode { r: LabelNode.getBody_v(LabelNode.cast(e.r, vm)?, vm, mut th)?.r }, vm, mut th)?, sf, mut th)
         }
         ASTConstants.OpArgKind => {
             return leave(Pure_spec.symbol(this, OpArgNode.getOp(OpArgNode.cast(e.r, vm)?, vm), vm, mut th)?, sf, mut th)

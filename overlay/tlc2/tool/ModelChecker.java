@@ -295,6 +295,7 @@ public class ModelChecker extends AbstractChecker
                 	return result;
                 }
 
+                stla.spec.Run.sum(this.trace, this.workers); // sTLA+: for tests
                 reportSuccess(this.theFPSet, getStatesGenerated());
             } else if (this.keepCallStack)
             {

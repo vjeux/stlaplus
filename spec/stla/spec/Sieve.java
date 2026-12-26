@@ -9,6 +9,8 @@ import tlc2.value.impl.*;
  * the parts of a member are places in lists of what they can be, loops go through all of them, and only those members become values for which P holds. The order is TLC's.
  *
  * It is only for a filter that depends on nothing but constants. Where the code asks for a single member, TLC does all of it.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: a filter over a large set of functions, records or tuples as loops, one for each part, the last one innermost.
  */
 final class Sieve {
   /** Fewer members are not worth it, and more would take long without an end in sight. */
@@ -77,7 +79,7 @@ final class Sieve {
   private boolean run(SetPredValue v, Engine.Part p, int words, To to) {
     Code k = engine.extra(none(), 1, p); if (k == null) return false; Clean.drop(k); Mach m = new Mach(k, false); long at = 0; long[] w = new long[words];
     if (Run.MACHINE > 0) try { at = Machine.code(m.code()); } catch (LinkageError e) { }
-    if (at == 0) { List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); if (!Code.run(k.all, new long[k.regs], out, regs, engine.terms)) return false; for (int i = 0; i < out.size(); i++) { for (int j = 0; j < words; j++) w[j] = regs.get(i)[((V.Int) out.get(i)[j]).r]; to.at(w); } return true; }
+    if (at == 0) { List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); if (!Code.run(k, new long[k.regs], out, regs, engine.terms)) return false; for (int i = 0; i < out.size(); i++) { for (int j = 0; j < words; j++) w[j] = regs.get(i)[((V.Int) out.get(i)[j]).r]; to.at(w); } return true; }
     try {
       long[] regs = new long[m.slots + 1], out = new long[1 << 14];
       while (true) { out[0] = 2; out[1] = out.length - m.most; int r = Machine.go(at, regs, out, engine.terms, k); if (r == 1) break; if (r != 2 || out.length * 2L > engine.lists) return false; out = new long[out.length * 4]; }

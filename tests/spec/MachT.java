@@ -13,7 +13,7 @@ public class MachT {
   static long number() { long[] v = {0, 1, -1, 2, 7, 63, 127, 128, -128, -129, 255, 1L << 31, (1L << 31) - 1, -(1L << 31), -(1L << 31) - 1, 0xffffffffL, 1L << 32, Long.MIN_VALUE, Long.MAX_VALUE, r.nextLong(), r.nextInt(), r.nextInt(10), 1L << r.nextInt(64), (1L << r.nextInt(64)) - 1}; return v[r.nextInt(v.length)]; }
   static int constant(List<Integer> have) { int k = c.constant(number()); if (r.nextInt(3) == 0) have.add(k); return k; }
   static int value(List<Integer> have) { return r.nextInt(5) == 0 ? constant(have) : any(have); }
-  static List<Code.Ins> inner(List<Integer> have, int d, int n, int... set) { List<Code.Ins> l = new ArrayList<>(), old = c.cur; List<Integer> h = new ArrayList<>(have); c.cur = l; list(h, d, n); for (int s : set) if (l.isEmpty() || l.get(l.size() - 1).op != Code.ASK) c.add(new Code.Ins(Code.MOVE, 0, any(h), 0, 0, s)); c.cur = old; return l; }
+  static Code.Text inner(List<Integer> have, int d, int n, int... set) { List<Integer> h = new ArrayList<>(have); return c.block(() -> { list(h, d, n); for (int s : set) if (c.cur.isEmpty() || c.cur.last.op != Code.ASK) c.add(new Code.Ins(Code.MOVE, 0, any(h), 0, 0, s)); }); }
   static void list(List<Integer> have, int d, int n) {
     for (int i = 0; i < n; i++) {
       int k = r.nextInt(30);
@@ -21,7 +21,9 @@ public class MachT {
       else if (k < 14) have.add(c.put(r.nextBoolean() ? Code.SHL : Code.SHR, value(have), r.nextInt(4) == 0 ? any(have) : c.constant(r.nextInt(64)), 0, 0));
       else if (k < 15) { int a = value(have); have.add(c.put(Code.COUNT, a, a, 0, 0)); }
       else if (k < 16) { long[] ds = {1, 2, 3, 5, 7, 100, 1 << 30, -3, 1L << 40}; have.add(c.put(r.nextBoolean() ? Code.DIV : Code.REM, c.put(Code.SHR, value(have), c.constant(1), 0, 0), c.constant(ds[r.nextInt(ds.length)]), 0, 0)); }
-      else if (k < 18) have.add(c.put(Code.PICK, value(have), value(have), value(have), 0));
+      else if (k < 17) have.add(c.put(Code.PICK, value(have), value(have), value(have), 0));
+      else if (k < 18) { long[] t = new long[1 + r.nextInt(40)]; long from = number(); int by = r.nextInt(3); for (int j = 0; j < t.length; j++) t[j] = by == 0 ? number() : by == 1 ? from + j * 3L : r.nextInt(4); int bits = c.op(Code.AND, value(have), c.constant(63)); have.add(c.table(t, c.pick(c.op(Code.LT, bits, c.constant(t.length)), bits, c.constant(0)))); }
+      else if (k < 19) for (int j = 0; j < 3; j++) { int u = value(have), v = value(have); switch (r.nextInt(9)) { case 0: have.add(c.pick(u, v, value(have))); break; case 1: have.add(c.not(c.op(r.nextBoolean() ? Code.EQ : Code.LT, u, v))); break; case 2: { int q = c.op(Code.EQ, u, v); have.add(c.pick(r.nextBoolean() ? q : c.not(q), c.constant(r.nextInt(2)), r.nextBoolean() ? c.constant(r.nextInt(2)) : c.op(Code.LT, v, u))); break; } case 3: have.add(c.op(r.nextBoolean() ? Code.SHL : Code.SHR, u, c.constant(r.nextInt(64)))); break; case 4: have.add(c.op(Code.EQ, c.op(Code.AND, u, c.constant(number())), c.constant(number()))); break; case 5: { long m = number(); have.add(c.op(Code.AND, c.op(Code.AND, u, c.constant(m)), c.constant(m | number()))); break; } default: { int[] ops = {Code.ADD, Code.SUB, Code.MUL, Code.AND, Code.OR, Code.XOR, Code.EQ, Code.LT}; have.add(c.op(ops[r.nextInt(ops.length)], u, v)); } } }
       else if (k < 25) { // a comparison, or its opposite, that something right behind it may use alone
         int one = c.constant(1), u = value(have), v = value(have), a = value(have), b = value(have), x = c.put(r.nextBoolean() ? Code.EQ : Code.LT, u, v, 0, 0);
         if (r.nextInt(3) == 0) x = r.nextBoolean() ? c.put(Code.XOR, x, one, 0, 0) : c.put(Code.XOR, one, x, 0, 0);
@@ -38,7 +40,7 @@ public class MachT {
       else if (k < 29 && tries && d > 1) { Code.Ins t = new Code.Ins(Code.TRY, c.regs++, 0, 0, 0, r.nextInt(50)); tries = false; t.yes = inner(have, d - 1, 2 + r.nextInt(10)); tries = true; c.add(t); }
     }
   }
-  static boolean ends(List<Code.Ins> l) { if (l == null || l.isEmpty()) return false; Code.Ins i = l.get(l.size() - 1); return i.op == Code.ASK || i.op == Code.IF && ends(i.yes) && ends(i.no); }
+  static boolean ends(Code.Text l) { if (l == null || l.isEmpty()) return false; Code.Ins i = l.last; return i.op == Code.ASK || i.op == Code.IF && ends(i.yes) && ends(i.no); }
   public static void main(String[] a) throws Exception {
     Path d = Path.of(a[0]); Files.createDirectories(d); int n = Integer.parseInt(a[2]); long bytes = 0; int asks = 0, emits = 0, marks = 0, memory = 0;
     try (java.io.OutputStream o = new java.io.BufferedOutputStream(Files.newOutputStream(d.resolve("cases.bin")))) {
@@ -50,7 +52,7 @@ public class MachT {
         if (!ends(c.all)) { if (r.nextInt(3) == 0) { int s = any(have); for (int v : have) s = c.put(Code.XOR, c.put(Code.MUL, s, c.constant(31), 0, 0), v, 0, 0); have.add(s); } c.add(new Code.Ins(Code.RESULT, 0, any(have), 0, 0, 0)); }
         if (r.nextBoolean()) Clean.drop(c);
         c.verify(in + 1); Mach m = new Mach(c, false); byte[] code = m.code(); bytes += code.length; if (m.slots > in + 1) memory++;
-        w.clear(); w.putInt(code.length); w.put(code); w.putInt(m.slots); w.putInt(m.most); w.putInt(10); // ten inputs
+        w.clear(); w.putInt(code.length); w.put(code); w.putInt(m.slots); w.putInt(m.most); w.putInt(10); w.putInt(in); // ten runs, and how many inputs each of them has
         for (int t = 0; t < 10; t++) {
           long[] g = new long[Math.max(c.regs, m.slots)]; for (int j = 1; j <= in; j++) g[j] = r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(3) == 0 ? r.nextInt() : r.nextInt(6) - 1;
           for (int j = 0; j < m.slots; j++) w.putLong(j <= in ? g[j] : r.nextLong()); // nothing may read what nobody has written
@@ -63,7 +65,7 @@ public class MachT {
           }
           w.putInt(at, k); for (int j = 1; j <= in; j++) w.putLong(g[j]);
         }
-        w.putInt(in); o.write(w.array(), 0, w.position());
+        o.write(w.array(), 0, w.position());
       }
     }
     System.out.println(n + " pieces of code, " + bytes + " bytes, " + memory + " with values in the array, " + asks + " runs ask, " + emits + " next states, " + marks + " marks");

@@ -66,7 +66,7 @@ public final class Start {
   /** TLC has generated `n` states. If the code can make all others, `to` gets them, and TLC's own way has to end. */
   public void after(long n, To to) {
     if (n != SOME || off) return;
-    off = true; if (!make(n, to)) return;
+    off = true; int o = Hush.stop(); try { if (!make(n, to)) return; } finally { Hush.back(o); }
     if (!CHECK) throw new Done();
   }
   /** For tests: TLC has come to its end. */
@@ -229,6 +229,7 @@ public final class Start {
       for (Fit.Step s : f.steps()) switch (s.kind) {
         case Fit.CONST: l[s.to] = new V.Int(q.constant(s.k)); break;
         case Fit.COPY: l[s.to] = new V.Int(r.get(s.from)); break;
+        case Fit.LIMIT: q.need(q.not(q.or(q.op(Code.LT, r.get(s.from), q.constant(s.least)), q.op(Code.LT, q.constant(s.limit), r.get(s.from)))), "a number out of its range"); break;
         case Fit.MAP: { int b = q.constant(0); for (int i = 0; i < s.map.length; i++) { int one = q.op(Code.AND, q.op(Code.SHR, r.get(s.from), q.constant(i)), q.constant(1)); if (s.map[i] < 0) q.need(q.not(one), "a member that has no place"); else b = q.op(Code.OR, b, q.op(Code.SHL, one, q.constant(s.map[i]))); } l[s.to] = new V.Int(b); break; }
         default: throw new Code.Ask("a value of another form");
       }

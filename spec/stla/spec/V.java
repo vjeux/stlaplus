@@ -16,7 +16,8 @@ abstract class V {
   /** A value of TLC with a part that is not listed or not sorted. TLC fills in such parts when it needs them, and what it does afterwards can be another
    *  thing. So nobody may ask it for more than its members, and the code answers for nothing else. */
   static final class Other extends V { final Value v; /** The constant of the specification that has this value, or null if it was made here. */ final tla2sany.semantic.SymbolNode name; Other(Value v, tla2sany.semantic.SymbolNode name) { this.v = v; this.name = name; } }
-  static final class Int extends V { final int r; Int(int r) { this.r = r; } }
+  /** `lo` and `hi`: what the register can have, where the form of a variable says so ({@link Shape#lo}) or where that was tested. */
+  static final class Int extends V { final int r; final long lo, hi; Int(int r) { this(r, Integer.MIN_VALUE, Integer.MAX_VALUE); } Int(int r, long lo, long hi) { this.r = r; this.lo = lo; this.hi = hi; } }
   static final class Bool extends V { final int r; Bool(int r) { this.r = r; } }
   /** A string: the number of its text. */
   static final class Str extends V { final int r; Str(int r) { this.r = r; } }
@@ -27,7 +28,9 @@ abstract class V {
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;
   /** An enumerated set: one bit for each value of a list that is in TLC's order, 63 of them in a register: none is the number that stands for no answer. `r` is the first register, for lists with one. */
   static final class Set extends V { final Value[] list; final int r; final int[] w; Set(Value[] list, int r) { this(list, new int[] {r}); } Set(Value[] list, int[] w) { if (w.length != words(list.length)) throw new IllegalStateException("words of a set"); this.list = list; this.w = w; r = w[0]; } }
-  static final int EACH = 63, MOST = 504;
+  /** One of some values that are known when the code is made, in TLC's order: its place in the list. Behind the end of a sequence that is 0. */
+  static final class Place extends V { final Value[] list; final int r; Place(Value[] list, int r) { this.list = list; this.r = r; } }
+  static final int EACH = 63, MOST = 256;
   static int words(int n) { return Math.max(1, (n + EACH - 1) / EACH); }
   /** How many bits word number i of a set has. */
   static int bits(int n, int i) { return Math.min(EACH, n - i * EACH); }
@@ -37,6 +40,26 @@ abstract class V {
   static final class One extends V { final V of; One(V of) { this.of = of; } }
   /** A sequence whose length changes: the length, and as many elements as it can have. Those behind its end are all zeros. */
   static final class Seq extends V { final int len; final V[] vals; int words = -1, held; Seq(int len, V[] vals) { this.len = len; this.vals = vals; } }
+  /**
+   * A set whose members can't have a bit each, such as a set of sets: some places, each with a member or without one. In a state it is a row: `len` says how many members there are, they stand in TLC's order, and all words behind the
+   * last one are 0. Else `len` is -1, `there` says for each place whether its member is there, and `run` has a number: the places with the same number stand in TLC's order and have different members. Places with other numbers can stand in any order and
+   * have equal members. What the description of a member says that is not there means nothing. `holes`: before a member there are at most so many places without one, in each run.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `FEW` and `SMALL`, from src/sets.blood and docs/engine.md, sections 3 and 5.
+   */
+  static final class Few extends V {
+    static final int SLOTS = 32, MOST = SLOTS; final int len; final int[] there, run; final V[] vals; final int holes;
+    Few(int len, V[] vals) { this(len, null, vals, null, 0); }
+    Few(int[] there, V[] vals, int[] run, int holes) { this(-1, there, vals, run, holes); }
+    private Few(int len, int[] there, V[] vals, int[] run, int holes) { this.len = len; this.there = there; this.vals = vals; this.run = run; this.holes = holes; }
+    boolean row() { return there == null; }
+    /** The registers in front of those of the members. */
+    int[] head() { return there == null ? new int[] {len} : there; }
+    /** The same with other registers. */
+    Few with(int[] head, V[] v) { return there == null ? new Few(head[0], v) : new Few(head, v, run, holes); }
+    /** Which members are there, if `head` has these values. */
+    boolean has(long[] head, int i) { return there == null ? i < head[0] : head[i] != 0; }
+  }
   /** The numbers from one to another, in TLC an interval. */
   static final class Range extends V { final int lo, hi; Range(int lo, int hi) { this.lo = lo; this.hi = hi; } }
   /** A set that TLC does not list, only asks for members: what it is, and its parts. */

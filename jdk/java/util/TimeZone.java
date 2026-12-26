@@ -16,49 +16,108 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   private String winterName, summerName;
   private TimeZone(String id, String w, String s) { this.id = id; winterName = w; summerName = s; }
 
-  /** `EST5EDT,M3.2.0,M11.1.0`: a zone in the notation of POSIX, which ends the files and may stand in TZ. */
+  /**
+   * `EST5EDT,M3.2.0,M11.1.0`: a zone in the notation of POSIX, which ends the files and may stand in TZ. Java leaves TZ to the C library, and that takes any text: what it can't read is left as it is, 0 at the beginning, and no
+   * offset gets larger than 24:59:59.
+   */
   private static final class Rule {
     private final String s;
     private int at;
     int winter, summer; // seconds east of Greenwich
     boolean both;
-    private final int[] kind = new int[2], month = new int[2], week = new int[2], day = new int[2], time = {7200, 7200};
-    /** Null if the text is no such zone. */
-    static Rule of(String s) { try { Rule r = new Rule(s); return r.at == s.length() ? r : null; } catch (RuntimeException e) { return null; } }
-    private Rule(String s) {
+    private final int[] kind = {'D', 'D'}, month = new int[2], week = new int[2], day = new int[2], time = new int[2];
+    Rule(String s) {
       this.s = s;
-      name();
-      winter = -clock();
-      if (at == s.length()) return;
+      if (!name() || !digit(c()) && c() != '+' && c() != '-' || !offset(0)) return;
+      if (c() == 0) return;
       both = true;
-      name();
-      summer = winter + 3600;
-      if (at < s.length() && s.charAt(at) != ',') summer = -clock();
-      if (at == s.length()) { kind[0] = kind[1] = 'M'; month[0] = 3; week[0] = 2; month[1] = 11; week[1] = 1; return; }
-      for (int i = 0; i < 2; i++) {
-        want(',');
-        char c = s.charAt(at);
-        kind[i] = c == 'M' || c == 'J' ? c : 'D';
-        if (kind[i] != 'D') at++;
-        if (c == 'M') { month[i] = number(); want('.'); week[i] = number(); want('.'); }
-        day[i] = number();
-        if (at < s.length() && s.charAt(at) == '/') { at++; time[i] = clock(); }
-      }
+      summer = 0;
+      if (name() && !offset(1)) summer = winter + 3600;
+      if (change(0)) change(1);
     }
-    private void want(char c) { if (s.charAt(at++) != c) throw new IllegalArgumentException(); }
-    private void name() {
+    /** The character that comes next; 0 at the end. */
+    private char c() { return at < s.length() ? s.charAt(at) : 0; }
+    private static boolean digit(char c) { return c >= '0' && c <= '9'; }
+    private static boolean letter(char c) { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'; }
+    /** At least three letters, or letters, digits and signs between < and >. */
+    private boolean name() {
       int a = at;
-      if (s.charAt(at) == '<') { at = s.indexOf('>', at) + 1; if (at < a + 5) throw new IllegalArgumentException(); return; }
-      while (at < s.length() && Character.toLowerCase(s.charAt(at)) >= 'a' && Character.toLowerCase(s.charAt(at)) <= 'z') at++;
-      if (at < a + 3) throw new IllegalArgumentException();
+      while (letter(c())) at++;
+      if (at >= a + 3) return true;
+      at = a;
+      if (c() != '<') return false;
+      at++;
+      while (letter(c()) || digit(c()) || c() == '+' || c() == '-') at++;
+      if (c() == '>' && at >= a + 4) { at++; return true; }
+      at = a;
+      return false;
     }
-    private int number() { int a = at; while (at < s.length() && s.charAt(at) >= '0' && s.charAt(at) <= '9') at++; return Integer.parseInt(s.substring(a, at)); }
-    private int clock() {
-      boolean neg = s.charAt(at) == '-';
-      if (neg || s.charAt(at) == '+') at++;
-      int v = number() * 3600;
-      for (int unit = 60; unit > 0 && at < s.length() && s.charAt(at) == ':'; unit /= 60) { at++; v += number() * unit; }
-      return neg ? -v : v;
+    /** What `scanf` takes for a short number: blanks and a sign may stand in front, and 16 bits of it count. -1 if there is none. */
+    private int number() {
+      int a = at;
+      while (c() == ' ' || c() >= '\t' && c() <= '\r') at++;
+      boolean minus = c() == '-';
+      if (minus || c() == '+') at++;
+      int b = at, v = 0;
+      while (digit(c())) v = v * 10 + s.charAt(at++) - '0';
+      if (at == b) { at = a; return -1; }
+      return (minus ? -v : v) & 0xffff;
+    }
+    /** Hours, minutes and seconds, as many as there are; -1 for the hours if there is nothing. */
+    private int[] clock() {
+      int[] v = {-1, 0, 0};
+      for (int i = 0; i < 3; i++) {
+        int a = at;
+        if (i > 0) { if (c() != ':') break; at++; }
+        int n = number();
+        if (n < 0) { at = a; break; }
+        v[i] = n;
+      }
+      return v;
+    }
+    private boolean offset(int i) {
+      boolean east = c() == '-';
+      if (east || c() == '+') at++;
+      int[] v = clock();
+      if (v[0] < 0) return false;
+      int n = Math.min(v[0], 24) * 3600 + Math.min(v[1], 59) * 60 + Math.min(v[2], 59);
+      if (i == 0) winter = summer = east ? n : -n; else summer = east ? n : -n;
+      return true;
+    }
+    /** When summer begins or ends. Without a text these are the days of the United States. */
+    private boolean change(int i) {
+      if (c() == ',') at++;
+      if (c() == 'J' || digit(c())) {
+        if (c() == 'J') { kind[i] = 'J'; at++; if (!digit(c())) return false; }
+        int n = 0;
+        while (digit(c())) n = Math.min(1000, n * 10 + s.charAt(at++) - '0');
+        if (n > 365 || kind[i] == 'J' && n == 0) return false;
+        day[i] = n;
+      } else if (c() == 'M') {
+        kind[i] = 'M';
+        // What is read of a day that is wrong in the end stays all the same.
+        int[][] to = {month, week, day};
+        for (int k = 0; k < 3; k++) {
+          if (k > 0 && c() != '.') return false;
+          at++;
+          int n = number();
+          if (n < 0) return false;
+          to[k][i] = n;
+        }
+        if (month[i] < 1 || month[i] > 12 || week[i] < 1 || week[i] > 5 || day[i] > 6) return false;
+      } else if (c() == 0) { kind[i] = 'M'; month[i] = i == 0 ? 3 : 11; week[i] = 2 - i; } else return false;
+      if (c() != 0 && c() != '/' && c() != ',') return false;
+      time[i] = 7200;
+      if (c() != '/') return true;
+      at++;
+      time[i] = 0;
+      if (c() == 0) return false;
+      boolean minus = c() == '-';
+      if (minus) at++;
+      int[] v = clock();
+      time[i] = (v[0] < 0 ? 2 : v[0]) * 3600 + v[1] * 60 + v[2];
+      if (minus) time[i] = -time[i];
+      return true;
     }
     /** When the i-th change happens in a year, in seconds of local time. */
     private long change(int i, int year) {
@@ -75,9 +134,9 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     }
     boolean summer(long t) {
       if (!both) return false;
-      int y = DateText.year(Math.floorDiv(t + winter, 86400L));
+      int y = DateText.year(Math.floorDiv(t, 86400L));
       long a = change(0, y) - winter, b = change(1, y) - summer;
-      return a < b ? t >= a && t < b : t >= a || t < b;
+      return a <= b ? t >= a && t < b : t >= a || t < b;
     }
   }
 
@@ -101,7 +160,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     if (size == 8) {
       int e = ab + be(b, at + 40) + be(b, at + 28) * 12 + be(b, at + 24) + be(b, at + 20) + 1, z = e;
       while (z < b.length && b[z] != '\n') z++;
-      if (z > e) rule = Rule.of(new String(b, e, z - e, java.nio.charset.StandardCharsets.ISO_8859_1));
+      if (z > e) rule = new Rule(new String(b, e, z - e, java.nio.charset.StandardCharsets.ISO_8859_1));
     }
     return true;
   }
@@ -188,7 +247,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   private static Rule old(String id) {
     if (!id.startsWith("SystemV/") || !OLD.contains(" " + id.substring(8) + " ")) return null;
     String s = id.substring(8);
-    return Rule.of(s.length() > 5 ? s + ",M4.5.0,M10.5.0" : s);
+    return new Rule(s.length() > 5 ? s + ",M4.5.0,M10.5.0" : s);
   }
   public static TimeZone getTimeZone(String ID) { TimeZone z = known(ID); return z != null ? z : gmt(); }
 
@@ -222,20 +281,24 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     if (dflt != null) return (TimeZone) dflt.clone();
     String told = System.getProperty("user.timezone"), id = told == null || told.isEmpty() ? system() : told;
     TimeZone z = id == null ? null : known(id);
-    if (z == null) { z = now(told == null || told.isEmpty() ? id : system()); id = z.id; }
+    if (z == null) { id = now(); z = custom(id); if (z == null) z = gmt(); }
     System.setProperty("user.timezone", id);
     dflt = z;
     return (TimeZone) z.clone();
   }
-  /** For one that Java does not know: only the hours that the machine is away from Greenwich now. */
-  private static TimeZone now(String id) {
+  /**
+   * The name for a zone that Java does not know: only how far the C library says the machine is away from Greenwich now. It is GMT if a clock shows the same hour and minute there, so a whole day is nothing. A name with more
+   * than 23 hours stays in the property, but as a zone it is GMT, too.
+   */
+  private static String now() {
     TimeZone z = gmt();
     String tz = System.getenv("TZ");
-    if (tz != null && tz.isEmpty()) return z;
-    Rule r = id == null ? null : Rule.of(id);
-    if (r != null) z.rule = r; else z.read(file(id == null ? "/etc/localtime" : id.startsWith("/") ? id : FILES + id));
-    int m = z.getOffset(System.currentTimeMillis()) / 60000;
-    return m == 0 ? gmt() : fixed(m * 60);
+    if (tz != null && tz.startsWith(":")) tz = tz.substring(1);
+    if (tz == null) z.read(file("/etc/localtime"));
+    else if (!tz.isEmpty() && !z.read(file(tz.startsWith("/") ? tz : FILES + tz))) z.rule = new Rule(tz);
+    long t = System.currentTimeMillis() / 1000;
+    int away = z.getOffset(t * 1000) / 1000;
+    return (t + away) / 60 % 1440 == t / 60 % 1440 ? "GMT" : "GMT" + DateText.zone(away, ":");
   }
   public static synchronized void setDefault(TimeZone zone) { dflt = zone == null ? null : (TimeZone) zone.clone(); }
   public boolean equals(Object o) { return o instanceof TimeZone && id.equals(((TimeZone) o).id); }

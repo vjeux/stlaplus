@@ -7,9 +7,14 @@ import tlc2.value.impl.*;
 public final class LookT {
   static Random r; static Code c; static List<Integer> have; static List<Integer> cells; static int deep, inputs; static Terms t; static Terms.Question[] q;
   static int pick() { return have.get(r.nextInt(have.size())); }
+  /** Values that both have, each with six members or more, so a place up to 7 is there in each of them. Some have a piece of their own. */
+  static long[] words; static int word() { int a = c.constant(words[r.nextInt(words.length)]); return r.nextInt(5) == 0 ? a : c.pick(c.op(Code.LT, pick(), pick()), a, word()); }
+  static long[] values(Terms t, Random r) {
+    long[] w = new long[8]; for (int i = 0; i < w.length; i++) { int m = i < 2 ? 70000 : 6 + r.nextInt(30); if (i < 2 && r.nextInt(10) > 0) m = 20; int[] p = new int[m]; int x = r.nextInt(100) - 50; for (int k = 0; k < m; k++) p[k] = t.atom(Terms.INT, x += 1 + r.nextInt(3)); w[i] = t.word(t.tuple(i % 2 == 0 ? Terms.SET : Terms.TUPLE, p, m)); } return w;
+  }
   static void write(int n) {
     int mark = have.size();
-    for (int k = 0; k < n; k++) switch (r.nextInt(deep > 2 ? 9 : 13)) {
+    for (int k = 0; k < n; k++) if (words != null && r.nextInt(5) == 0) { int w = word(); have.add(r.nextBoolean() ? c.read(w, c.op(Code.AND, pick(), c.constant(3)), 2 + r.nextInt(3)) : r.nextBoolean() ? c.kind(w) : c.parts(w)); } else switch (r.nextInt(deep > 2 ? 9 : 13)) {
       case 0: have.add(c.constant(r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(20) - 5)); break;
       case 1: case 2: { int[] ops = {Code.ADD, Code.SUB, Code.MUL, Code.AND, Code.OR, Code.XOR, Code.EQ, Code.LT}; have.add(c.op(ops[r.nextInt(ops.length)], pick(), pick())); break; }
       case 3: have.add(c.pick(c.op(Code.LT, pick(), pick()), pick(), pick())); break;
@@ -23,14 +28,14 @@ public final class LookT {
     if (deep > 0) while (have.size() > mark) have.remove(have.size() - 1);
   }
   static void emit() { Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = new V[1 + r.nextInt(4)]; for (int k = 0; k < i.state.length; k++) i.state[k] = new V.Int(pick()); c.add(i); }
-  static String show(List<Code.Ins> l, String in) { StringBuilder b = new StringBuilder(); for (Code.Ins i : l) { b.append(in).append(i.op).append(" to ").append(i.op == Code.MOVE ? i.k : i.to).append(" from ").append(i.a).append(" ").append(i.b).append(" ").append(i.c).append(" k ").append(i.k); if (i.state != null) for (V v : i.state) b.append(" r").append(((V.Int) v).r); b.append("\n"); if (i.yes != null) b.append(show(i.yes, in + "  ")); if (i.no != null) b.append(in).append("else\n").append(show(i.no, in + "  ")); } return b.toString(); }
-  static List<Code.Ins> within(List<Code.Ins> l, Code.Ins x) { return l; }
+  static String show(Code.Text l, String in) { StringBuilder b = new StringBuilder(); for (Code.Ins i = l.first; i != null; i = i.next) { b.append(in).append(i.op).append(" to ").append(i.op == Code.MOVE ? i.k : i.to).append(" from ").append(i.a).append(" ").append(i.b).append(" ").append(i.c).append(" k ").append(i.k); if (i.state != null) for (V v : i.state) b.append(" r").append(((V.Int) v).r); b.append("\n"); if (i.yes != null) b.append(show(i.yes, in + "  ")); if (i.no != null) b.append(in).append("else\n").append(show(i.no, in + "  ")); } return b.toString(); }
   public static void main(String[] a) throws Exception {
     System.load(a[0]); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]), same = 0, asks = 0, looks = 0, loops = 0, late = 0; long misses = 0;
     for (int k = 0; k < count; k++) {
-      r = new Random(seed * 1000003 + k); r.nextInt(); Kept kept = new Kept(); long room = r.nextInt(3) == 0 ? 30000 : 4000000; t = new Terms(kept, room); kept.terms = t; Terms other = new Terms(new Kept(), room);
+      r = new Random(seed * 1000003 + k); r.nextInt(); Kept kept = new Kept(); long room = r.nextInt(3) == 0 ? 30000 : 100000000; t = new Terms(kept, room); kept.terms = t; Terms other = new Terms(new Kept(), room);
       q = new Terms.Question[3]; Terms.Question[] p = new Terms.Question[3];
       for (int i = 0; i < 3; i++) { int x = i; q[i] = question(x); p[i] = question(x); if (x == 2) q[i].sure = p[i].sure = true; t.number(q[i]); other.number(p[i]); }
+      long o1 = r.nextLong(); words = null; if (room > 1000000) { words = values(t, new Random(o1)); if (!Arrays.equals(words, values(other, new Random(o1)))) throw new RuntimeException("other numbers for the same values"); }
       inputs = 1 + 1 + r.nextInt(5); c = new Code(inputs, 5000); c.terms = t; have = new ArrayList<>(); cells = new ArrayList<>(); for (int i = 1; i < inputs; i++) have.add(i); deep = 0;
       try { write(4 + r.nextInt(25)); emit(); } catch (Code.Ask e) { c.ask(e); } catch (Code.TooLong e) { late++; continue; }
       c.verify(inputs); if (r.nextBoolean()) { Clean.drop(c); c.verify(inputs); }
@@ -39,7 +44,7 @@ public final class LookT {
       for (int s = 0; s < 6 && !bad; s++) {
         long[] in = new long[Math.max(m.slots, inputs) + 1], u = new long[c.regs]; for (int i = 1; i < inputs; i++) in[i] = u[i] = r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(40) - 8;
         List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>(); String x, y;
-        try { x = Code.run(c.all, u, out, regs, other) ? "ends" : "asks " + Code.asked; } catch (Terms.Full e) { x = "full"; }
+        try { x = Code.run(c, u, out, regs, other) ? "ends" : "asks " + Code.asked; } catch (Terms.Full e) { x = "full"; }
         long[] o = new long[Math.max(4096, m.most * 4) + 2]; int w;
         try { while (true) { o[0] = 2; o[1] = o.length - m.most; w = Machine.go(at, in.clone(), o, t, c); if (w != 2) break; if (o.length > 1 << 22) break; o = new long[o.length * 2]; } long[] g = in.clone(); if (w == 0) { o[0] = 2; Machine.go(at, g, o, t, c); y = "asks " + g[0]; } else y = w == 1 ? "ends" : "too much"; } catch (Terms.Full e) { y = "full"; }
         if (x.equals("full") || y.equals("full")) { late++; break; }

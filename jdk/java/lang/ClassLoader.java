@@ -18,9 +18,12 @@ public class ClassLoader {
   public void setClassAssertionStatus(String className, boolean on) { synchronized (asserts) { asserts.put(className, on); } Class<?> c = Class.program(className); if (c != null) Reflection.quiet(c.id(), !on); }
   public final ClassLoader getParent() { return up; }
 
+  /** Classes of the program that somebody has asked for: to find one by its name, all of them are looked at. */
+  private static final Map<String, Class<?>> found = new HashMap<>();
+  private static Class<?> program(String name) { synchronized (found) { Class<?> c = found.get(name); if (c == null && (c = Class.program(name)) != null) found.put(name, c); return c; } }
   public Class<?> loadClass(String name) throws ClassNotFoundException {
     if (name == null) throw new NullPointerException();
-    Class<?> c = Class.program(name);
+    Class<?> c = program(name);
     if (c != null) return c;
     if (name.indexOf('/') >= 0 && this == ONE && (Class.program(name.replace('/', '.')) != null && !name.startsWith("java/") && !name.startsWith("sun/") && !name.startsWith("org/w3c/") && !name.startsWith("org/xml/") && !(name.startsWith("javax/") && !name.startsWith("javax/mail/")) || Resources.outside(name + ".class") != null)) throw new NoClassDefFoundError("IllegalName: " + name);
     synchronized (loaded) {

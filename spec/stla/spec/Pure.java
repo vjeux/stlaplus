@@ -3,6 +3,7 @@ package stla.spec;
 import java.util.*;
 import tla2sany.semantic.*;
 import tlc2.tool.BuiltInOPs;
+import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.QuietTool;
 import tlc2.tool.impl.Tool;
 import tlc2.util.Context;
@@ -15,31 +16,40 @@ import tlc2.value.impl.*;
 final class Pure {
   private final Tool tool; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
   Pure(Tool t) { tool = t; }
+  /** If this is there, it gets the places of all expressions, as TLC writes them. */
+  Set<String> places;
+  /** Whether something in what was looked at can warn. */
+  boolean warns;
 
-  boolean all(Context c) {
+  /** What has been seen once is not looked at again. That is only right as long as nothing was found: else a second expression with the same operator would be a harmless one. */
+  private boolean answer(boolean b) { if (!b) seen.clear(); return b; }
+  boolean all(Context c) { return answer(all1(c)); }
+  boolean of(SemanticNode e) { return answer(of1(e)); }
+
+  private boolean all1(Context c) {
     for (; !c.isEmpty(); c = c.next()) { Object v = c.getValue(); if (v != null && !value(v)) return false; }
     return true;
   }
   private boolean value(Object v) {
-    if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; return !seen.add(z) || of(z.expr) && all(z.con); }
+    if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; return !seen.add(z) || of1(z.expr) && all1(z.con); }
     if (v instanceof OpDefNode) return operator((OpDefNode) v);
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
     return v instanceof Value || v instanceof SymbolNode && !(v instanceof ThmOrAssumpDefNode);
   }
-  private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of(d.getBody()); }
+  private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
   private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.lookup(n, Context.Empty, false)); }
-  boolean of(SemanticNode e) {
-    if (e == null) return true;
+  private boolean of1(SemanticNode e) {
+    if (e == null) return true; if (places != null) places.add(e.toString());
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; if (!symbol(a.getOperator())) return false;
-        for (ExprOrOpArgNode x : a.getArgs()) if (!of(x)) return false;
-        for (ExprNode x : a.getBdedQuantBounds()) if (!of(x)) return false;
+        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); warns |= op == ToolGlobals.OPCODE_exc || op == ToolGlobals.OPCODE_unchanged; if (!symbol(a.getOperator())) return false;
+        for (ExprOrOpArgNode x : a.getArgs()) if (!of1(x)) return false;
+        for (ExprNode x : a.getBdedQuantBounds()) if (!of1(x)) return false;
         return true;
       }
-      case ASTConstants.LetInKind: { for (OpDefNode d : ((LetInNode) e).getLets()) if (!operator(d)) return false; return of(((LetInNode) e).getBody()); }
-      case ASTConstants.SubstInKind: { for (Subst s : ((SubstInNode) e).getSubsts()) if (!of(s.getExpr())) return false; return of(((SubstInNode) e).getBody()); }
-      case ASTConstants.LabelKind: return of(((LabelNode) e).getBody());
+      case ASTConstants.LetInKind: { for (OpDefNode d : ((LetInNode) e).getLets()) if (!operator(d)) return false; return of1(((LetInNode) e).getBody()); }
+      case ASTConstants.SubstInKind: { for (Subst s : ((SubstInNode) e).getSubsts()) if (!of1(s.getExpr())) return false; return of1(((SubstInNode) e).getBody()); }
+      case ASTConstants.LabelKind: return of1(((LabelNode) e).getBody());
       case ASTConstants.OpArgKind: return symbol(((OpArgNode) e).getOp());
       case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: case ASTConstants.AtNodeKind: return true;
       default: return false;

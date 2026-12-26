@@ -10,21 +10,33 @@ import tlc2.value.impl.*;
 final class Lists {
   private final Terms terms; Lists(Terms t) { terms = t; }
   static final class One {
-    final Value[] list; final int id; final long[] words; private final Map<Integer, Integer> at = new HashMap<>(); private final Map<One, Value[]> joined = new IdentityHashMap<>(); private final Map<One, int[]> places = new IdentityHashMap<>(); private byte good; /** Values that are not here, but can be compared with all that are. */ private final Set<Long> others = new HashSet<>();
-    private One(Value[] l, int n, List<Long> w) { list = l; id = n; words = new long[l.length]; for (int i = 0; i < l.length; i++) at.put((int) (words[i] = w.get(i)), i); }
+    final Value[] list; final int id; final long[] words; private final long hash; /** For more than a few: places, each plus 1, by the number that equal values have in common. */ private final int[] at; private final Map<One, Value[]> joined = new IdentityHashMap<>(); private final Map<One, int[]> places = new IdentityHashMap<>(); private byte good; /** Values that are not here, but can be compared with all that are. */ private final Set<Long> others = new HashSet<>();
+    private One(Value[] l, int n, long[] w, long h) {
+      list = l; id = n; words = w; hash = h; at = w.length > 8 ? new int[Integer.highestOneBit(w.length) * 4] : null; if (at == null) return; int m = at.length - 1;
+      for (int i = w.length - 1; i >= 0; i--) { int q = first((int) w[i]); while (at[q] != 0 && (int) w[at[q] - 1] != (int) w[i]) q = q + 1 & m; if (at[q] == 0) at[q] = i + 1; }
+    }
+    private int first(int c) { return (int) (c * Pack.MIX >>> 33) & at.length - 1; }
+    private boolean is(long[] w, int n, long h) { if (h != hash || n != words.length) return false; for (int i = 0; i < n; i++) if (w[i] != words[i]) return false; return true; }
     /** The place of the value with this word, -1 if there is none, -2 if it is written in another way there: 0..0 is not at the place of {0}. */
-    int place(long w) { Integer k = at.get((int) w); return k == null ? -1 : words[k] == w ? k : -2; }
+    int place(long w) { int k = alike(w); return k < 0 || words[k] == w ? k : -2; }
     /** The place of a value that is equal to this one, or -1. */
-    int alike(long w) { Integer k = at.get((int) w); return k == null ? -1 : k; }
+    int alike(long w) {
+      int c = (int) w; if (at == null) { for (int i = words.length - 1; i >= 0; i--) if ((int) words[i] == c) return i; return -1; }
+      for (int q = first(c), i; (i = at[q]) != 0; q = q + 1 & at.length - 1) if ((int) words[i - 1] == c) return i - 1; return -1;
+    }
     private boolean has(One o) { for (long w : o.words) if (place(w) < 0) return false; return true; }
     /** Whether TLC can compare all of them with each other. */
     private boolean good() { if (good == 0) good = (byte) (Shape.all(list) ? 1 : 2); return good == 1; }
   }
-  private final Map<Value[], One> known = new IdentityHashMap<>(); private final Map<List<Long>, One> all = new HashMap<>();
+  private final Map<Value[], One> known = new IdentityHashMap<>();
+  /** All lists, by their words. These have a hash of their own: both halves of a word are the same number for most values, so `Long.hashCode` gives 0 for them, and most lists would have the same one. */
+  private One[] all = new One[256]; private int many; private long[] row = new long[64];
   One of(Value[] l) {
-    One o = known.get(l); if (o != null) return o; List<Long> w = new ArrayList<>(l.length); for (Value v : l) w.add(terms.of(v));
-    o = all.get(w); if (o == null) all.put(w, o = new One(l, all.size() + 1, w)); if (known.size() > 1 << 16) known.clear(); known.put(l, o); return o;
+    One o = known.get(l); if (o != null) return o; int n = l.length; if (n > row.length) row = new long[2 * n]; long[] w = row; long h = n; for (int i = 0; i < n; i++) { h = (h ^ (w[i] = terms.of(l[i]))) * Pack.MIX; h ^= h >>> 32; }
+    int m = all.length - 1, q = (int) h & m; while ((o = all[q]) != null && !o.is(w, n, h)) q = q + 1 & m; if (o == null) { all[q] = o = new One(l, ++many, Arrays.copyOf(w, n), h); if (many * 2 > all.length) more(); }
+    if (known.size() > 1 << 16) known.clear(); known.put(l, o); return o;
   }
+  private void more() { One[] t = new One[2 * all.length]; int m = t.length - 1; for (One o : all) if (o != null) { int q = (int) o.hash & m; while (t[q] != null) q = q + 1 & m; t[q] = o; } all = t; }
   /** The same list, but the one that is here; null if TLC can't compare all of its values. */
   Value[] good(Value[] l) { One o = of(l); return o.good() ? o.list : null; }
   long word(Value v) { return terms.of(v); }

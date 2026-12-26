@@ -548,6 +548,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.raf.writeLong(fp);
 		return this.lastPtr;
 	}
+	/** Whether this worker has written down no state yet. */
+	public final synchronized boolean blank() throws IOException { return this.raf.getFilePointer() == 0L; }
 	/** The same for an initial state, as {@link #writeState(TLCState, long)} does. */
 	public final synchronized long initial(final long fp) throws IOException {
 		return this.record(1L, myGetId(), fp);
@@ -601,6 +603,12 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private int peeked;
 	/** How many next states all workers have found. */
 	public final long all() { long n = 0L; for (final IWorker w : this.tlc.workers) { n += ((Worker) w).getStatesGenerated(); } return n; }
+	/** For how many states they have counted the new ones among the next states, and how many these are; -1 if some had too many for that. And the highest level of a new state. */
+	public final long[] counted() {
+		long n = 0L, sum = 0L, deep = 0L;
+		for (final IWorker x : this.tlc.workers) { final Worker w = (Worker) x; deep = Math.max(deep, w.getMaxLevel()); for (final java.util.Map.Entry<Integer, Long> e : w.outDegree.getSamples().entrySet()) { n += e.getValue(); sum = sum < 0 || e.getKey() >= 31 ? -1L : sum + e.getKey() * e.getValue(); } }
+		return new long[] {n, sum, deep};
+	}
 	/** With temporal properties: how large the next set of next states will be, in units of {@link #INITIAL_CAPACITY}. */
 	public final int places() { return this.multiplier; }
 	public final void places(final int n) { this.multiplier = n; }

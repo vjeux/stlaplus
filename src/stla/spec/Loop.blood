@@ -5,6 +5,9 @@ namespace stla
 // The search of {@link Store} as machine code. It makes the next states of up to 64 states ahead, tells the processor to fetch their places in the table, and looks for them one after the other, in TLC's order: what `Store.expand` and
 // `Store.one` do. A state counts as known only if all words of its row are the same. The code comes back where something else has to happen, and says where it was. Then nothing of the next state at that place has happened yet.
 //
+// Several workers can run it at the same time (`shared`), each with words, lists and registers of its own. Then a row gets its place in the table by one instruction that no other processor can interrupt, and only if the place is still
+// empty. The row itself is written before. So whoever finds a number in the table also finds the row, and nobody has to wait for anybody.
+//
 // It has one argument, an array of numbers: the words below. rbx has its address, r12 that of the lists of next states, r13 that of the table, r14 that of the addresses of the rows; r15 is the number of rows, rbp the place in the lists.
 //
 // The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the search itself is machine code, it comes back where something else has to happen, and a state of one word stands in the table itself; up to symmetry, the words that are compared are made for all next states between making them and looking for them.
@@ -44,11 +47,19 @@ pub const Loop.CODE: i32 = 24
 pub const Loop.TEST: i32 = 25
 pub const Loop.AT: i32 = 32
 pub const Loop.DEGREE: i32 = 100
-pub const Loop.LENGTH: i32 = 132
+pub const Loop.EDGE: i32 = 132
+pub const Loop.FROM: i32 = 133
+pub const Loop.NEWS: i32 = 134
+pub const Loop.LAST: i32 = 135
+pub const Loop.ASKED: i32 = 136
+pub const Loop.NUMBER: i32 = 137
+pub const Loop.LENGTH: i32 = 138
 pub const Loop.DONE: i32 = 0
 pub const Loop.HERE: i32 = 1
 pub const Loop.BEFORE: i32 = 2
 pub const Loop.LISTED: i32 = 3
+pub const Loop.FULL: i32 = 4
+pub const Loop.TESTS: i32 = 5
 pub const Loop.CODE_SAYS: i32 = 10
 pub const Loop.MANY: i32 = 64
 pub const Loop.STATE: i32 = 0
@@ -62,26 +73,36 @@ pub const Loop.OUTSIDE: i32 = 40
 @inline(always) @overflow(wrap) pub fn Loop.step_set(this: Loop, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Loop.holds_(this: Loop, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Loop.holds_set(this: Loop, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Loop.apart_(this: Loop, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Loop.apart_set(this: Loop, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Loop.graph_(this: Loop, vm: VM) -> Graph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Graph { r: m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Loop.graph_set(this: Loop, v: Graph, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(v.r, std.sync.Ordering.Relaxed) }
 
 // The state in work, the number of rows, the first state that is not done now, and how many rows there is room for.
 // Words that the next states of all finished states took in the lists; the first state that has a list, and how many have one.
-// How many states get lists, and which of them is in work. PHASE is 1 if its code goes on where it was, 2 if it begins again, 3 if the words that are compared are in the lists now; STOP is 1 if the lists are all that is needed.
+// How many states get lists, and which of them is in work. PHASE is 1 if its code goes on where it was, 2 if it begins again, 3 if the words that are compared are in the lists now, 4 if the search goes on at PLACE; STOP is 1 if the lists are all that is needed.
 // The place in the lists, the end of this one, and the number of rows when the state began.
 // Addresses, which the runtime writes before each call.
 // The code for all next states, and that of the four tests.
 // Where the list of each state begins; how many states had 0, 1, ... new next states, the last one for all from 31 on.
-// Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`.
-// Results: all states up to LIMIT are done; somebody has to go on at PLACE; the constraints are not certain, and nothing of this state is done; the lists are there.
+// For the behavior graph: the next free word for records, and where the record of the present state begins; the next free word for what is said about the nodes of new states; and the last place for a record at which there is room for the next lists.
+// Whether a predicate has asked for the present state, and the number of the next state in work.
+// Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`; or, with `apart`, where the code for these stands, 0 if there are none. Then comes what
+// {@link Graph} says.
+// Results: all states up to LIMIT are done; somebody has to go on at PLACE; the constraints are not certain, and nothing of this state is done; the lists are there; there is no room for another row, if the code is shared; a predicate of a
+// temporal property asks: all next states of the state at HEAD are in the store, and nothing is said about it in the graph.
 // Results of the code for next states are given on with this number added.
 // A state outside of the constraints has this bit in its number.
 /// `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
 /// not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
-/// so the code comes back when the lists are there.
+/// so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
 @overflow(wrap)
-pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: i32, holds: IntArr, before: bool, deadlock: bool, fills: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: i32, holds: IntArr, before: bool, deadlock: bool, fills: bool, shared: bool, apart: bool, graph: Graph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Asm.init(Asm { r: this.r }, vm, mut th)?
     this.row_set(row, vm)
     this.holds_set(holds, vm)
+    this.apart_set(apart, vm)
+    this.graph_set(graph, vm)
     this.step_set(row + 2, vm)
     let filled: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let top: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
@@ -99,11 +120,11 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     {
         let sf = th.enter(1, 1, vm)?
         let arr_: IntArr = IntArr.from([Asm.RBX, Asm.RBP, Asm.R12, Asm.R13, Asm.R14, Asm.R15], vm, mut th)?.keep(sf, 0, vm)
-        let len_: i32 = arr_.len(0x3146a3a, vm)?
+        let len_: i32 = arr_.len(0xe18214f, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             th.poll(vm)
-            let r: i32 = arr_.at(i_, 0xe38776c, vm)?
+            let r: i32 = arr_.at(i_, 0x93c2e81, vm)?
             Asm.push_v(Asm { r: this.r }, r, vm, mut th)?
             i_ = i_ + 1
         }
@@ -127,6 +148,11 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RCX, Asm.RBX, 64, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, source, vm, mut th)?
     // ---------------------------------------------------------------- lists for the next states
+    if graph.r != 0 {
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, 1056, vm, mut th)?
+        Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RDX, Asm.RBX, 1080, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, done, vm, mut th)?
+    }
     Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 56, vm, mut th)?
     Asm.set_v(Asm { r: this.r }, 0i64, Asm.RBX, 64, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, 16, vm, mut th)?
@@ -165,33 +191,14 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDI, Asm.RBX, 168, vm, mut th)?
     Asm.move__v(Asm { r: this.r }, Asm.RSI, Asm.R12, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, 184, vm, mut th)?
-    Asm.call_v(Asm { r: this.r }, Asm.RBX, 192, vm, mut th)?
+    if !fills {
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 32, vm, mut th)?
+        Asm.move__v(Asm { r: this.r }, Asm.R8, Asm.R13, vm, mut th)?
+    }
+    Asm.call_int_int_v(Asm { r: this.r }, Asm.RBX, 192, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, 1i64, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, other, vm, mut th)?
-    // The processor can wait for many places at once, but not for all of these: so it hears of them while the next states of other states are made.
-    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R9, Asm.R12, 0, vm, mut th)?
-    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 80, vm, mut th)?
-    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RBP, Asm.RBX, Asm.RCX, 8, 256, vm, mut th)?
-    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 32, vm, mut th)?
-    if !fills {
-        let each: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
-        let mark: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
-        let end: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
-        Asm.here_v(Asm { r: this.r }, each, vm, mut th)?
-        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RBP, Asm.R9, vm, mut th)?
-        Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, end, vm, mut th)?
-        Asm.small_v(Asm { r: this.r }, Asm.CMP, Asm.R12, Asm.RBP, 8, 0, 0, vm, mut th)?
-        Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, mark, vm, mut th)?
-        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, (row + 1) * 8, vm, mut th)?
-        Asm.shr_int_v(Asm { r: this.r }, Asm.RAX, vm, mut th)?
-        Asm.fetch_v(Asm { r: this.r }, Asm.R13, Asm.RAX, 8, 0, vm, mut th)?
-        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP, this.step_(vm).to_i64(), vm, mut th)?
-        Asm.jump_int_v(Asm { r: this.r }, each, vm, mut th)?
-        Asm.here_v(Asm { r: this.r }, mark, vm, mut th)?
-        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP, 2i64, vm, mut th)?
-        Asm.jump_int_v(Asm { r: this.r }, each, vm, mut th)?
-        Asm.here_v(Asm { r: this.r }, end, vm, mut th)?
-    }
+    // This code has told the processor about the places in the table that are needed soon. It can wait for many of them at once, while the next states of other states are made.
     Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, 1i64, vm, mut th)?
     Asm.with_v(Asm { r: this.r }, Asm.ADD, Asm.RBX, 80, Asm.RAX, vm, mut th)?
     Asm.jump_int_v(Asm { r: this.r }, expand, vm, mut th)?
@@ -206,6 +213,14 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     if fills {
         Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, 3i64, vm, mut th)?
         Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, filled, vm, mut th)?
+    }
+    if shared {
+        let lists: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, 4i64, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, lists, vm, mut th)?
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RBP, Asm.RBX, 104, vm, mut th)?
+        Asm.jump_int_v(Asm { r: this.r }, entry, vm, mut th)?
+        Asm.here_v(Asm { r: this.r }, lists, vm, mut th)?
     }
     Asm.jump_int_v(Asm { r: this.r }, expand, vm, mut th)?
     Asm.here_v(Asm { r: this.r }, expanded, vm, mut th)?
@@ -333,6 +348,35 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
         Asm.here_v(Asm { r: this.r }, end, vm, mut th)?
         Loop.start_(this, vm, mut th)?
     }
+    if graph.r != 0 {
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1064, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RAX, 1i64, vm, mut th)?
+        Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1056, vm, mut th)?
+        Asm.set_v(Asm { r: this.r }, 0i64, Asm.RBX, 1088, vm, mut th)?
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 0, vm, mut th)?
+        Loop.place(this, vm, mut th)?
+        {
+            let j: i32 = 0
+            while j < row {
+                th.poll(vm)
+                Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RDX, j * 8, vm, mut th)?
+                Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, ((graph.two_(vm) + 1) + j) * 8, vm, mut th)?
+                if graph.enabled_(vm) > 0 {
+                    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, ((graph.one_(vm) + 1) + j) * 8, vm, mut th)?
+                }
+                j = j + 1
+            }
+        }
+        {
+            let i: i32 = 0
+            while i < graph.enabled_(vm) {
+                th.poll(vm)
+                Loop.says(this, i, graph.one_(vm), vm, mut th)?
+                Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, (((graph.two_(vm) + 1) + (2 * row)) + i) * 8, vm, mut th)?
+                i = i + 1
+            }
+        }
+    }
     if deadlock {
         Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RBP, Asm.RBX, 112, vm, mut th)?
         Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, here, vm, mut th)?
@@ -341,8 +385,11 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     let finished: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let next: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let probe: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let seen: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let behind: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let fresh: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let full: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let edge: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     Asm.here_v(Asm { r: this.r }, entry, vm, mut th)?
     Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RBP, Asm.RBX, 112, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, finished, vm, mut th)?
@@ -371,6 +418,7 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R13, Asm.RDI, 8, 0, vm, mut th)?
     Asm.test__v(Asm { r: this.r }, Asm.RAX, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, fresh, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, seen, vm, mut th)?
     if inside {
         Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, Asm.RSI, vm, mut th)?
         Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, behind, vm, mut th)?
@@ -381,6 +429,9 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
         Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, behind, vm, mut th)?
         Asm.move32_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, vm, mut th)?
         Asm.number_int_int_long_v(Asm { r: this.r }, Asm.SUB, Asm.RAX, 1i64, vm, mut th)?
+        if graph.r != 0 {
+            Asm.move__v(Asm { r: this.r }, Asm.R9, Asm.RAX, vm, mut th)?
+        }
         Loop.place(this, vm, mut th)?
         {
             let j: i32 = 0
@@ -393,6 +444,10 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
             }
         }
     }
+    if graph.r != 0 {
+        Asm.here_v(Asm { r: this.r }, edge, vm, mut th)?
+        Loop.edge(this, vm, mut th)?
+    }
     Asm.here_v(Asm { r: this.r }, next, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP, this.step_(vm).to_i64(), vm, mut th)?
     Asm.jump_int_v(Asm { r: this.r }, entry, vm, mut th)?
@@ -403,6 +458,15 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.jump_int_v(Asm { r: this.r }, probe, vm, mut th)?
     Asm.here_v(Asm { r: this.r }, fresh, vm, mut th)?
     let limits: bool = !before && ((holds.at(Loop.STATE, 0x1e38d26, vm)? >= 0) || (holds.at(Loop.STEP, 0x1e38d26, vm)? >= 0))
+    let enter: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    if (!limits && (holds.at(Loop.VALID, 0x1e38d26, vm)? >= 0)) && apart {
+        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, 0, vm, mut th)?
+        Asm.move32_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, vm, mut th)?
+        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RAX, 8, 1104, vm, mut th)?
+        Asm.test__v(Asm { r: this.r }, Asm.RAX, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, enter, vm, mut th)?
+    }
+    // no invariant depends on what has changed
     if limits || (holds.at(Loop.VALID, 0x1e38d26, vm)? >= 0) {
         Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RDI, Asm.RBX, 128, vm, mut th)?
         Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RSI, Asm.RBX, 136, vm, mut th)?
@@ -424,8 +488,9 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
         Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDI, Asm.RBX, 128, vm, mut th)?
         Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RSI, Asm.RBX, 136, vm, mut th)?
     }
+    Asm.here_v(Asm { r: this.r }, enter, vm, mut th)?
     Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R15, Asm.RBX, 24, vm, mut th)?
-    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, here, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, if shared { full } else { here }, vm, mut th)?
     Asm.move__v(Asm { r: this.r }, Asm.RAX, Asm.R15, vm, mut th)?
     Loop.place(this, vm, mut th)?
     {
@@ -445,16 +510,71 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.AND, Asm.RAX, 16383i64, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 0, vm, mut th)?
     Asm.store32_v(Asm { r: this.r }, Asm.RCX, Asm.RDX, Asm.RAX, 4, 0, vm, mut th)?
-    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15, 1i64, vm, mut th)?
-    if !inside {
-        Asm.shr_int_int_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
-        Asm.shl_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
-        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RSI, Asm.R15, vm, mut th)?
+    if shared {
+        // Another worker can have been faster. Then its state stands there now, which can be the same one; this row counts for nothing, and the next one takes its place.
+        if !inside {
+            Asm.shr_int_int_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
+            Asm.shl_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
+            Asm.lea_v(Asm { r: this.r }, Asm.RAX, Asm.R15, -1, 1, 1, vm, mut th)?
+            Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RSI, Asm.RAX, vm, mut th)?
+        }
+        Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, 0i64, vm, mut th)?
+        Asm.swap_v(Asm { r: this.r }, Asm.RSI, Asm.R13, Asm.RDI, 8, 0, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, seen, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15, 1i64, vm, mut th)?
+    } else {
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15, 1i64, vm, mut th)?
+        if !inside {
+            Asm.shr_int_int_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
+            Asm.shl_v(Asm { r: this.r }, Asm.RSI, 32, vm, mut th)?
+            Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RSI, Asm.R15, vm, mut th)?
+        }
+        Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RSI, Asm.R13, Asm.RDI, 8, 0, vm, mut th)?
     }
-    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RSI, Asm.R13, Asm.RDI, 8, 0, vm, mut th)?
-    Asm.jump_int_v(Asm { r: this.r }, next, vm, mut th)?
+    if graph.r != 0 {
+        Asm.number_int_long_v(Asm { r: this.r }, Asm.R9, 4294967296i64, vm, mut th)?
+        Asm.lea_v(Asm { r: this.r }, Asm.RAX, Asm.R15, -1, 1, -1, vm, mut th)?
+        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.R9, Asm.RAX, vm, mut th)?
+        Asm.jump_int_v(Asm { r: this.r }, edge, vm, mut th)?
+    } else {
+        Asm.jump_int_v(Asm { r: this.r }, next, vm, mut th)?
+    }
     // ---------------------------------------------------------------- the ends
     Asm.here_v(Asm { r: this.r }, finished, vm, mut th)?
+    if graph.r != 0 {
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1056, vm, mut th)?
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 1064, vm, mut th)?
+        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RAX, Asm.RCX, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.SUB, Asm.RAX, 1i64, vm, mut th)?
+        Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RCX, 8, 0, vm, mut th)?
+        if graph.steps_(vm) > 0 {
+            Loop.copy_(this, graph.two_(vm), graph.two_(vm) + row, vm, mut th)?
+        }
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 0, vm, mut th)?
+        Loop.step(this, vm, mut th)?
+        if graph.states_(vm) > 0 {
+            Loop.copy_(this, graph.two_(vm), graph.one_(vm), vm, mut th)?
+        }
+        {
+            let i: i32 = 0
+            while i < graph.states_(vm) {
+                th.poll(vm)
+                Loop.says(this, (graph.enabled_(vm) + graph.steps_(vm)) + i, graph.one_(vm), vm, mut th)?
+                Loop.note(this, Loop.EDGE, vm, mut th)?
+                i = i + 1
+            }
+        }
+        let said: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1088, vm, mut th)?
+        Asm.test__v(Asm { r: this.r }, Asm.RAX, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, said, vm, mut th)?
+        Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RBP, Asm.RBX, 104, vm, mut th)?
+        Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, Loop.TESTS.to_i64(), vm, mut th)?
+        Asm.jump_int_v(Asm { r: this.r }, out, vm, mut th)?
+        Asm.here_v(Asm { r: this.r }, said, vm, mut th)?
+        Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1056, vm, mut th)?
+        Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1064, vm, mut th)?
+    }
     Asm.move__v(Asm { r: this.r }, Asm.RAX, Asm.R15, vm, mut th)?
     Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RAX, Asm.RBX, 120, vm, mut th)?
     let all_: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
@@ -465,6 +585,9 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, Asm.RAX, 8, 800, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RDX, 1i64, vm, mut th)?
     Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, Asm.RAX, 8, 800, vm, mut th)?
+    if graph.r != 0 {
+        Asm.store_int_int_int_v(Asm { r: this.r }, Asm.R15, Asm.RBX, 120, vm, mut th)?
+    }
     Asm.move__v(Asm { r: this.r }, Asm.RDX, Asm.RBP, vm, mut th)?
     Loop.start_(this, vm, mut th)?
     Asm.op_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RDX, Asm.RBP, vm, mut th)?
@@ -481,6 +604,10 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RBP, Asm.RBX, 104, vm, mut th)?
     Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, Loop.HERE.to_i64(), vm, mut th)?
     Asm.jump_int_v(Asm { r: this.r }, out, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, full, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RBP, Asm.RBX, 104, vm, mut th)?
+    Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, Loop.FULL.to_i64(), vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, out, vm, mut th)?
     Asm.here_v(Asm { r: this.r }, done, vm, mut th)?
     Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, Loop.DONE.to_i64(), vm, mut th)?
     Asm.here_v(Asm { r: this.r }, out, vm, mut th)?
@@ -489,11 +616,11 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     {
         let sf = th.open(1, 1, vm)?
         let arr_: IntArr = IntArr.from([Asm.R15, Asm.R14, Asm.R13, Asm.R12, Asm.RBP, Asm.RBX], vm, mut th)?.keep(sf, 0, vm)
-        let len_: i32 = arr_.len(0x8385406, vm)?
+        let len_: i32 = arr_.len(0x740ff38, vm)?
         let i_: i32 = 0
         while i_ < len_ {
             th.poll(vm)
-            let r: i32 = arr_.at(i_, 0x35c6139, vm)?
+            let r: i32 = arr_.at(i_, 0x2650c6a, vm)?
             Asm.pop_v(Asm { r: this.r }, r, vm, mut th)?
             i_ = i_ + 1
         }
@@ -502,12 +629,137 @@ pub fn Loop.init(this: Loop, row: i32, key: i32, inside: bool, many: i32, hold: 
     Asm.back_v(Asm { r: this.r }, vm, mut th)?
     return ()
 }
-pub fn Loop.new(a0: i32, a1: i32, a2: bool, a3: i32, a4: i32, a5: IntArr, a6: bool, a7: bool, a8: bool, vm: VM, mut th: Th) -> Loop needs { Os } fails { Ex } {
+pub fn Loop.new(a0: i32, a1: i32, a2: bool, a3: i32, a4: i32, a5: IntArr, a6: bool, a7: bool, a8: bool, a9: bool, a10: bool, a11: Graph, vm: VM, mut th: Th) -> Loop needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Loop { r: alloc(C_Loop, 11, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(a0, a1, a2, a3, a4, a5, a6, a7, a8, vm, mut th)?
+    let this = Loop { r: alloc(C_Loop, 13, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, vm, mut th)?
     published()
     return leave(this, sf, mut th)
+}
+
+/// The next state at rbp has the number in r9, with bit 32 if it is new. This writes down the step and what the predicates say about it, and about a new state. Changes all registers but rbx, rbp and r12 to r15.
+@overflow(wrap)
+pub fn Loop.edge(this: Loop, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.graph_(vm).nn(0x197cc23)?.steps_(vm) > 0 {
+        {
+            let j: i32 = 0
+            while j < this.row_(vm) {
+                th.poll(vm)
+                Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, (1 + j) * 8, vm, mut th)?
+                Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, (((this.graph_(vm).nn(0x336a915)?.two_(vm) + 1) + this.row_(vm)) + j) * 8, vm, mut th)?
+                j = j + 1
+            }
+        }
+    }
+    Asm.move__v(Asm { r: this.r }, Asm.RAX, Asm.R9, vm, mut th)?
+    Loop.step(this, vm, mut th)?
+    if this.graph_(vm).nn(0x7ecad52)?.nodes_(vm) == 0 {
+        return ()
+    }
+    let old: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1096, vm, mut th)?
+    Asm.shr_int_int_v(Asm { r: this.r }, Asm.RAX, 32, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, old, vm, mut th)?
+    {
+        let j: i32 = 0
+        while j < this.row_(vm) {
+            th.poll(vm)
+            Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, (1 + j) * 8, vm, mut th)?
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, ((this.graph_(vm).nn(0x247867c)?.one_(vm) + 1) + j) * 8, vm, mut th)?
+            j = j + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.graph_(vm).nn(0x7ecad52)?.nodes_(vm) {
+            th.poll(vm)
+            Loop.says(this, ((this.graph_(vm).nn(0xa1e7887)?.enabled_(vm) + this.graph_(vm).nn(0x197cc23)?.steps_(vm)) + this.graph_(vm).nn(0x2a9f508)?.states_(vm)) + i, this.graph_(vm).nn(0x247867c)?.one_(vm), vm, mut th)?
+            let s: i32 = this.graph_(vm).nn(0x128d4e0)?.bit_(vm).at(i, 0x27c8c95, vm)? % 64
+            if s == 0 {
+                Loop.note(this, Loop.NEWS, vm, mut th)?
+                i = i + 1
+                continue
+            }
+            Asm.shl_v(Asm { r: this.r }, Asm.RAX, s, vm, mut th)?
+            Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, 1072, vm, mut th)?
+            Asm.op_int_int_int_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RAX, Asm.RBX, Asm.RCX, 8, -8, vm, mut th)?
+            Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RCX, 8, -8, vm, mut th)?
+            i = i + 1
+        }
+    }
+    Asm.here_v(Asm { r: this.r }, old, vm, mut th)?
+    return ()
+}
+
+/// Writes down a step: rax is the number of the state that it goes to, and its row stands beside that of the present state if there are pieces for steps.
+@overflow(wrap)
+pub fn Loop.step(this: Loop, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 1096, vm, mut th)?
+    if !this.graph_(vm).nn(0x7e271b9)?.packed_(vm) || (this.graph_(vm).nn(0x197cc23)?.steps_(vm) == 0) {
+        Loop.note(this, Loop.EDGE, vm, mut th)?
+    }
+    {
+        let i: i32 = 0
+        while i < this.graph_(vm).nn(0x197cc23)?.steps_(vm) {
+            th.poll(vm)
+            Loop.says(this, this.graph_(vm).nn(0xa1e7887)?.enabled_(vm) + i, this.graph_(vm).nn(0x336a915)?.two_(vm), vm, mut th)?
+            if this.graph_(vm).nn(0x7e271b9)?.packed_(vm) {
+                Asm.shl_v(Asm { r: this.r }, Asm.RAX, Records.LOW, vm, mut th)?
+                Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RAX, Asm.RBX, 1096, vm, mut th)?
+            }
+            Loop.note(this, Loop.EDGE, vm, mut th)?
+            i = i + 1
+        }
+    }
+    return ()
+}
+
+/// Copies the row that stands behind the word `from`.
+@overflow(wrap)
+pub fn Loop.copy_(this: Loop, from_: i32, to: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        let j: i32 = 1
+        while j <= this.row_(vm) {
+            th.poll(vm)
+            Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, (from_ + j) * 8, vm, mut th)?
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, (to + j) * 8, vm, mut th)?
+            j = j + 1
+        }
+    }
+    return ()
+}
+
+/// rax = what the piece of code with this number says, on the registers that begin at the word `regs`. If it asks, that is written down, and rax counts for nothing.
+@overflow(wrap)
+pub fn Loop.says(this: Loop, i: i32, regs: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let no: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let end: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    if this.graph_(vm).nn(0xd47621d)?.holds_(vm).at(i, 0x78db82a, vm)? > 0 {
+        Asm.set_v(Asm { r: this.r }, 0i64, Asm.RBX, (regs + this.graph_(vm).nn(0xd47621d)?.holds_(vm).at(i, 0x78db82a, vm)?) * 8, vm, mut th)?
+    }
+    Asm.lea_v(Asm { r: this.r }, Asm.RDI, Asm.RBX, -1, 1, regs * 8, vm, mut th)?
+    Asm.move__v(Asm { r: this.r }, Asm.RSI, Asm.R12, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, 184, vm, mut th)?
+    Asm.call_int_int_v(Asm { r: this.r }, Asm.RBX, (this.graph_(vm).nn(0xa5e6c78)?.code_(vm) + i) * 8, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, 1i64, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, no, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, regs * 8, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, end, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, no, vm, mut th)?
+    Asm.set_v(Asm { r: this.r }, 1i64, Asm.RBX, 1088, vm, mut th)?
+    Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, 0i64, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, end, vm, mut th)?
+    return ()
+}
+
+/// Writes rax to the place that stands in the word `at`, and goes on by one there. Changes rcx.
+@overflow(wrap)
+pub fn Loop.note(this: Loop, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, at * 8, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RCX, 8, 0, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RCX, 1i64, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RCX, Asm.RBX, at * 8, vm, mut th)?
+    return ()
 }
 
 /// rbp = where the list of the state in work begins. Changes rcx.
@@ -529,7 +781,7 @@ pub fn Loop.place(this: Loop, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.row_(vm) == 1 {
         Asm.lea_v(Asm { r: this.r }, Asm.RDX, Asm.RDX, Asm.RAX, 8, 0, vm, mut th)?
     } else {
-        Asm.times_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, this.row_(vm) * 8, vm, mut th)?
+        Asm.times_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, this.row_(vm) * 8, vm, mut th)?
         Asm.op_int_int_int_v(Asm { r: this.r }, Asm.ADD, Asm.RDX, Asm.RAX, vm, mut th)?
     }
     return ()
@@ -563,22 +815,42 @@ pub fn Loop.test_(this: Loop, i: i32, no: i32, vm: VM, mut th: Th) needs { Os } 
             j = j + 1
         }
     }
+    let own: bool = (i == Loop.VALID) && this.apart_(vm)
+    let none: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let end: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     if i == Loop.VALID {
         Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, 0, vm, mut th)?
         Asm.move32_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, vm, mut th)?
-        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RAX, 8, 1056, vm, mut th)?
-        Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R8, (o + this.row_(vm)) * 8, vm, mut th)?
+        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, Asm.RAX, 8, 1104, vm, mut th)?
+        if own {
+            Asm.test__v(Asm { r: this.r }, Asm.RAX, vm, mut th)?
+            Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, none, vm, mut th)?
+        } else {
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R8, (o + this.row_(vm)) * 8, vm, mut th)?
+        }
     }
-    if this.holds_(vm).at(i, 0x1ce36ec, vm)? > 0 {
+    if (this.holds_(vm).at(i, 0x1ce36ec, vm)? > 0) && !own {
         Asm.set_v(Asm { r: this.r }, 0i64, Asm.R8, this.holds_(vm).at(i, 0x1ce36ec, vm)? * 8, vm, mut th)?
     }
     Asm.move__v(Asm { r: this.r }, Asm.RDI, Asm.R8, vm, mut th)?
     Asm.move__v(Asm { r: this.r }, Asm.RSI, Asm.R12, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX, 184, vm, mut th)?
-    Asm.call_v(Asm { r: this.r }, Asm.RBX, (Loop.TEST + i) * 8, vm, mut th)?
+    if own {
+        Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.R12, Asm.RBP, 8, 0, vm, mut th)?
+        Asm.move32_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, vm, mut th)?
+        Asm.call_int_int_int_int_v(Asm { r: this.r }, Asm.RBX, Asm.RAX, 8, 1104, vm, mut th)?
+    } else {
+        Asm.call_int_int_v(Asm { r: this.r }, Asm.RBX, (Loop.TEST + i) * 8, vm, mut th)?
+    }
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX, 1i64, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, no, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RBX, 176, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX, Asm.RAX, 0, vm, mut th)?
+    if own {
+        Asm.jump_int_v(Asm { r: this.r }, end, vm, mut th)?
+        Asm.here_v(Asm { r: this.r }, none, vm, mut th)?
+        Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX, 1i64, vm, mut th)?
+    }
+    Asm.here_v(Asm { r: this.r }, end, vm, mut th)?
     return ()
 }

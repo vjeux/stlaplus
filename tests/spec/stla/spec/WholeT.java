@@ -13,10 +13,10 @@ import util.ToolIO;
  * too narrow on purpose, with a random seed.
  */
 public final class WholeT {
-  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c.all, r, out, regs, null) ? r : null; }
+  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c, r, out, regs, null) ? r : null; }
   /** The number of an EMIT. */
   static int which(Code c, V[] s) { return Math.max(0, which(c.all, s, new int[1])); }
-  private static int which(List<Code.Ins> l, V[] s, int[] n) { for (Code.Ins i : l) { if (i.op == Code.EMIT) { if (i.state == s) return n[0]; n[0]++; } if (i.yes != null) { int k = which(i.yes, s, n); if (k >= 0) return k; } if (i.no != null) { int k = which(i.no, s, n); if (k >= 0) return k; } } return -1; }
+  private static int which(Code.Text l, V[] s, int[] n) { for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.EMIT) { if (i.state == s) return n[0]; n[0]++; } if (i.yes != null) { int k = which(i.yes, s, n); if (k >= 0) return k; } if (i.no != null) { int k = which(i.no, s, n); if (k >= 0) return k; } } return -1; }
   public static void main(String[] a) throws Exception {
     tlc2.util.FP64.Init(1);
     int most = a.length > 2 ? Integer.parseInt(a[2]) : 2000; Random rnd = new Random(a.length > 3 ? Long.parseLong(a[3]) : 1);

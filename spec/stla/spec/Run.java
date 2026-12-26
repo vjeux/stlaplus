@@ -25,14 +25,17 @@ public final class Run {
     // Those of Java's own classes count for whoever has called them.
     for (StackTraceElement x : e.getStackTrace()) { String c = x.getClassName(); if (c.startsWith("java.") || c.startsWith("jdk.")) continue; if (c.startsWith("stla.spec.")) throw new IllegalStateException("a mistake in the compiler: " + e + " at " + x, e); return; }
   }
-  private static final int FIRST = Integer.getInteger("stla.compile.after", 200);
-  /** Where TLC needs long for a state, there is code earlier: after so many states and so many nanoseconds. To make it takes about as long. When it begins changes nothing that TLC finds or prints. */
-  private static final int SOME = System.getProperty("stla.compile.after") == null ? 20 : Integer.MAX_VALUE; private static final long LONG = 50000000; private long began;
+  /**
+   * So many states come before there is code. The forms are known from the analysis, so more of them would teach nothing.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: all code is made before the search, from docs/engine.md, section 1.
+   */
+  private static final int FIRST = Integer.getInteger("stla.compile.after", 1);
+  /** What several workers count in: there, the first one makes the code while the others go on. */
+  private static final int OTHERS = Integer.getInteger("stla.compile.after", 200); private long began;
   /** Null for one of several workers that does not know yet whether it needs code. */
   private Engine engine; private final Tool tool; private final Action[] actions;
   private long seen, next = FIRST;
-  /** If the code would only ask, TLC does so many states before the next try with more forms. There are three tries. */
-  private long idle; private int useless;
   /** Parts of all states that came here, and those that were learnt from, together with the instructions made: learning takes many times as long for each as TLC's own work. So when it has
    *  taken more than its share, TLC goes on alone until it has not. Else a value that has another form in each state would cost more than everything else. */
   private long met, taught; private static final long SHARE = 50, ENOUGH = 200000;
@@ -56,26 +59,29 @@ public final class Run {
       if (r == null) { r = new Run(tool); r.off = true; } // it has nothing to do with code, but it has to keep its states
     } finally { kind = ONE; }
     r.line = l; r.first = one; if (!one) r.done = new ArrayList<>(); l.runs.add(r); l.workers.add(w);
-    if (one && (r.live != null || ALONE >= 0)) l.begin(w);
+    if (one) l.begin(w);
     return r;
   }
   /** What the workers have together, if there are several and the first one may get a store; else null. */
   private Store.Queue line; private boolean first;
   /** How many states one of the others has done in TLC's way, in the hope that there will be a store soon. */
-  private long hoped; private static final long HOPE = 20L * FIRST;
+  private long hoped; private static final long HOPE = 20L * OTHERS;
   /** What all workers have done; null if one of them has not kept it. The others wait. */
   private java.util.List<TLCState> together() {
     boolean all = true; for (Run r : line.runs) all &= r.done != null; java.util.List<TLCState> l = all ? new ArrayList<>() : null;
     for (Run r : line.runs) { if (all) l.addAll(r.done); r.done = all ? new ArrayList<>() : null; } return l;
   }
-  /** `-Dstla.compile.alone=N`, for tests: the first worker does so many states alone as long as there is no store. Then all that TLC prints has to be the same as with one worker. */
+  /** `-Dstla.compile.alone=N`, for tests: the first worker does so many states alone as long as there is no store. If these are all, everything that TLC prints has to be the same as with one worker. */
   private static final long ALONE = Long.getLong("stla.compile.alone", -1);
-  /** With temporal properties, the others also wait for the first store: for so many states, and so many nanoseconds. */
-  private static final long PATIENCE = 2000000000L;
-  private boolean patient() { return ALONE >= 0 ? seen < ALONE : live != null && live.used() && line.hope && seen < 5L * FIRST && (seen == 0 || System.nanoTime() - began < PATIENCE); }
+  /**
+   * The others wait for the first store: for so many states, and so many nanoseconds. For most models it is there before they would have learnt anything, and they cost more than they do. After that time they begin, unless there are temporal
+   * properties, where that would be the end of the store: then they wait longer.
+   */
+  private static final long PATIENCE = 10000000, MORE = 2000000000;
+  private boolean patient() { return ALONE >= 0 ? seen < ALONE : (live == null || live.used()) && line.hope && seen < 5L * OTHERS && (seen == 0 || System.nanoTime() - began < (live == null ? PATIENCE : MORE)); }
   /** The first of several workers has no store now: whether the others shall go on. */
   private void others() throws java.io.IOException {
-    if (stored()) return; if (full || off || next == Long.MAX_VALUE) { line.hope = false; line.over = true; }
+    if (stored()) return; if (full || off) { line.hope = false; line.over = true; }
     if (!line.closed() || patient()) return;
     if (live != null) { live.release(); full = line.over = true; line.hope = false; }
     line.open();
@@ -103,6 +109,16 @@ public final class Run {
    * compare all lines.
    */
   public static boolean exact(tlc2.tool.fp.FPSet s) { return s instanceof Store.Set && ((Store.Set) s).exact() && !TLCGlobals.tool && !Boolean.getBoolean("stla.compile.estimate"); }
+  /**
+   * `-Dstla.compile.sum=true`, for tests, with and without the compiler: at the end there is a line with two numbers made from the fingerprints of all states, in whatever order they came. So a state with a wrong value is noticed, also if there are
+   * as many states as there should be.
+   */
+  private static final boolean SUM = Boolean.getBoolean("stla.compile.sum");
+  public static void sum(tlc2.tool.ConcurrentTLCTrace t, tlc2.tool.IWorker[] l) throws java.io.IOException {
+    if (!SUM) return; if (t instanceof Store.Trace) ((Store.Trace) t).complete(); long n = 0, a = 0, b = 0;
+    for (tlc2.tool.IWorker x : l) { Worker w = (Worker) x; w.flush(); Worker.Enumerator e = w.elements(); while (e.hasMoreFP()) { long fp = e.nextFP(); n++; a += fp * Pack.MIX; b ^= (fp ^ fp >>> 29) * Pack.MIX; } e.close(); }
+    tlc2.output.MP.printMessage(tlc2.output.EC.GENERAL, n + " states in all: " + Long.toHexString(a) + " " + Long.toHexString(b));
+  }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
     if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC) return c;
@@ -252,7 +268,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** For `Worker`: the state whose fingerprint it has got. */
   public TLCState state() { return engine.state(action, from, place); }
   /** Compares the machine code with the interpreter, and the fingerprints with TLC's. */
-  void verify(int i, TLCState s, long[] in) {
+  void verify(int i, TLCState s, long[] in) { int o = Hush.mute(); try { verify1(i, s, in); } finally { Hush.back(o); } }
+  private void verify1(int i, TLCState s, long[] in) {
     List<TLCState> a = engine.run(i, s, in), b = null;
     if (engine.done) {
       b = new ArrayList<>();
@@ -267,7 +284,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
         if (f != null && plain != null) { String x, y; try { x = "" + f.of(engine.out, p + 1, engine.kept); } catch (RuntimeException e) { x = "an error"; } try { y = "" + t.fingerPrint(); } catch (RuntimeException e) { y = "an error"; } if (!x.equals(y)) throw new IllegalStateException("fingerprint " + x + " and not " + y + " for\n" + t); }
       }
     }
-    if (!same(a, b)) throw new IllegalStateException("machine code and interpreter differ in action " + actions[i].getLocation() + " from\n" + s); if (b != null) engine.ahead.compare(i, s, b);
+    if (!same(a, b)) throw new IllegalStateException("machine code and interpreter differ in action " + actions[i].getLocation() + " from\n" + s); if (b != null) engine.judge.compare(i, s, b);
   }
   /** One of several workers begins with code of its own: it has waited for the store long enough. */
   private void late() { synchronized (Run.class) { if (Engine.share() < Engine.LEAST) off = true; else engine = new Engine(tool, Engine.share()); } }
@@ -278,7 +295,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (a != b || !c.equals("" + a)) throw new IllegalStateException(name + ": machine code " + a + ", interpreter " + b + ", TLC " + c + " for\n" + t);
   }
   private static boolean same(List<TLCState> a, List<TLCState> b) { if (a == null || b == null) return a == b; if (a.size() != b.size()) return false; for (int i = 0; i < a.size(); i++) if (!a.get(i).toString().equals(b.get(i).toString())) return false; return true; }
-  /** There was no memory for the code. From now on TLC does everything. */
+  /** There was no memory for the code, or it would only ask. From now on TLC does everything. */
   private boolean off;
   private void stop() { off = full = true; machine = false; if (line == null) done = null; engine.drop(); }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
@@ -289,9 +306,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (engine == null || off) { tool.getNextStates(to, s); return; }
     if (engine.terms.full) { stop(); tool.getNextStates(to, s); return; }
     int parts = engine.parts(s); met += parts;
-    if (++seen == 1) began = System.nanoTime(); else if (seen >= SOME && seen < next && next == FIRST && System.nanoTime() - began > LONG) next = seen;
+    if (++seen == 1) began = System.nanoTime();
     if (seen <= next) {
-      if (idle > 0) { idle--; tool.getNextStates(to, s); return; }
       if (taught > ENOUGH + met / SHARE) { next++; tool.getNextStates(to, s); return; }
       engine.learn(s); taught += parts;
       tool.getNextStates(to, s); evaluated += actions.length;
@@ -299,7 +315,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
       // What the others would do meanwhile is not worth much: the store needs a small part of that time for it. And it needs to know all of these states.
       if (seen == next && first && line.hope && !line.closed()) line.close(host);
-      if (seen == next) try { engine.look(s); engine.compile(); taught += engine.wrote(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError | Terms.Full e) { stop(); }
+      if (seen == next) try { engine.look(s); engine.compile(); taught += engine.wrote(); if (engine.helps()) machine = MACHINE > 0 && engine.machine(); else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); }
       return;
     }
     if (alone) { tool.getNextStates(to, s); return; }

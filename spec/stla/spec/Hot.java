@@ -30,7 +30,7 @@ final class Hot implements QuietTool.Bodies {
     private long[] w;
     private boolean write(Value[] v) { w = new long[slots]; int[] to = {1}; try { for (int i = 0; i < names; i++) if (!shapes[i].write(v[i], w, to, engine.kept)) return false; return true; } catch (Code.Ask e) { return false; } }
     private Value run() {
-      try { if (!(at == 0 ? Code.run(code.all, w, null, null, engine.terms) : Machine.go(at, w, out, engine.terms, code) == 1)) return null; } catch (Terms.Full e) { no = true; return null; }
+      try { if (!(at == 0 ? Code.run(code, w, null, null, engine.terms) : Machine.go(at, w, out, engine.terms, code) == 1)) return null; } catch (Terms.Full e) { no = true; return null; }
       return bool ? w[0] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse : engine.terms.value(w[0]);
     }
     private boolean make(Context c, int control) {

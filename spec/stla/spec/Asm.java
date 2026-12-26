@@ -54,6 +54,8 @@ class Asm {
     put(0x48 | r >> 3, 0xb8 | r & 7); word((int) k); word((int) (k >>> 32));
   }
   void lea(int r, int base, int index, int scale, int disp) { mem(true, r, base, index, scale, disp, 0x8d); }
+  /** Writes r if the word of memory is what rax has, else rax gets that word. No other processor comes in between. The flag for "equal" says whether r was written. */
+  void swap(int r, int base, int index, int scale, int disp) { put(0xf0); mem(true, r, base, index, scale, disp, 0x0f, 0xb1); }
   void op(int o, int r, int m) { reg(true, r, m, o << 3 | 3); }
   void op(int o, int r, int base, int disp) { mem(true, r, base, -1, 1, disp, o << 3 | 3); }
   void op(int o, int r, int base, int index, int scale, int disp) { mem(true, r, base, index, scale, disp, o << 3 | 3); }
@@ -70,12 +72,15 @@ class Asm {
   void shr(int r, int k) { reg(true, 5, r, 0xc1); put(k); }
   /** By the number in rcx. */
   void shr(int r) { reg(true, 5, r, 0xd3); }
+  /** r *= m. */
+  void times(int r, int m) { reg(true, r, m, 0x0f, 0xaf); }
   /** r = m * k. */
   void times(int r, int m, int k) { reg(true, r, m, 0x69); word(k); }
   /** Tells the processor that this place in memory is needed soon. */
   void fetch(int base, int index, int scale, int disp) { mem(false, 1, base, index, scale, disp, 0x0f, 0x18); }
   /** A call of the function whose place stands in memory. */
   void call(int base, int disp) { mem(false, 2, base, -1, 1, disp, 0xff); }
+  void call(int base, int index, int scale, int disp) { mem(false, 2, base, index, scale, disp, 0xff); }
   void push(int r) { if (r > 7) put(0x41); put(0x50 | r & 7); }
   void pop(int r) { if (r > 7) put(0x41); put(0x58 | r & 7); }
   void back() { put(0xc3); }

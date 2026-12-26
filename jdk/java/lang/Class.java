@@ -45,6 +45,8 @@ public final class Class<T> implements java.io.Serializable {
   @Fx("vm") private static native boolean elemBelow(int a, int b);
   @Fx("gc") private static native int find(String name);
   int id() { return id; }
+  /** The lines of `Reflection.describe`, once somebody has asked for them: TLC looks for a field of a module's class again for each of its methods. */
+  volatile String[] members;
 
   /** Whether this class C says that it implements Comparable&lt;C&gt;. */
   public boolean comparesItself() { return user != null ? user.compares : Reflection.compares(id); }

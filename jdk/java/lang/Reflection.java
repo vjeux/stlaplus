@@ -146,7 +146,9 @@ public final class Reflection {
   static List<String[]> members(Class<?> c, String kind) {
     List<String[]> l = new ArrayList<>();
     if (c.isArray() || c.isPrimitive() || c.user != null) return l;
-    for (String s : describe(c.id()).split("\n")) if (s.startsWith(kind)) l.add(s.split(" "));
+    String[] all = c.members;
+    if (all == null) c.members = all = describe(c.id()).split("\n");
+    for (String s : all) if (s.startsWith(kind)) l.add(s.split(" "));
     return l;
   }
   static Method[] methods(Class<?> c) {

@@ -7,9 +7,11 @@ import java.util.*;
  * it did counts, and TLC's evaluator does the state again.
  */
 final class Code {
-  static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, MOVE = 15,
+  static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, AT = 15, READ = 16, MOVE = 17,
       IF = 20, ASK = 21, EMIT = 22, RESULT = 23, TRY = 24, LOOK = 25, LOOP = 26, CALL = 27, RETURN = 28;
 
+  // AT: `to` gets the number at the place `a` of the table `k`, see `table`.
+  // READ: `to` gets the cell number `b` + `k` of the value with the word `a`, see `Terms.cells`. The code has to know that there is one, see `read`.
   // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
   // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
   // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1.
@@ -17,12 +19,31 @@ final class Code {
   static final class Ins {
     final int op, to, a, b, c;
     final long k;
-    List<Ins> yes, no;
+    Text yes, no;
+    /** The one behind it in its list. */
+    Ins next;
     V[] state;
     /** For EMIT: the number that stands for this state where TLC compares states by a view or up to symmetry; -1 where it compares the states themselves. */
     int key = -1;
     int[] in; Function f;
+    /** For EMIT: the registers of the state, and that of its key. */
+    private int[] words; int[] words() { if (words == null) { words = V2.registers(state); if (key >= 0) { words = Arrays.copyOf(words, words.length + 1); words[words.length - 1] = key; } } return words; }
     Ins(int op, int to, int a, int b, int c, long k) { this.op = op; this.to = to; this.a = a; this.b = b; this.c = c; this.k = k; }
+  }
+
+  /** Instructions one after the other. Each of them stands in one list only, so it knows the next one itself. */
+  static final class Text {
+    Ins first, last;
+    boolean isEmpty() { return first == null; }
+    int size() { int n = 0; for (Ins i = first; i != null; i = i.next) n++; return n; }
+    void add(Ins i) { if (first == null) first = i; else last.next = i; last = i; }
+    /** Takes over all of a list that nobody needs any more: at the end, or in front. */
+    void take(Text l) { if (l.first == null) return; if (first == null) first = l.first; else last.next = l.first; last = l.last; }
+    void front(Text l) { if (l.first == null) return; if (first == null) last = l.last; else l.last.next = first; first = l.first; }
+    /** Drops all behind an instruction, or everything if that is null. */
+    void cut(Ins i) { last = i; if (i == null) first = null; else i.next = null; }
+    /** What stands behind an instruction now, or everything if that is null. The list goes on behind the last one of these. */
+    Text behind(Ins i) { Text t = new Text(); t.first = i == null ? first : i.next; if (t.first != null) t.last = last; return t; }
   }
 
   /** The place where a formula can't be compiled. */
@@ -31,8 +52,8 @@ final class Code {
     Ask(String why) { this(why, false); } Ask(String why, boolean never) { this(why, never, false); } Ask(String why, boolean never, boolean open) { super(why, null, false, false); this.never = never; this.open = open; }
   }
 
-  final List<Ins> all = new ArrayList<>();
-  List<Ins> cur = all;
+  final Text all = new Text();
+  Text cur = all;
   int regs, size;
   /** Registers below this one have the words of the state. */
   final int inputs;
@@ -43,6 +64,8 @@ final class Code {
     private long[] v = new long[256]; private boolean[] there = new boolean[256];
     boolean containsKey(int r) { return r < there.length && there[r]; }
     Long get(int r) { return containsKey(r) ? v[r] : null; }
+    /** The value of a register that is known. */
+    long value(int r) { return v[r]; }
     void put(int r, long k) { if (r >= v.length) { int n = Math.max(r + 1, v.length * 2); v = Arrays.copyOf(v, n); there = Arrays.copyOf(there, n); } v[r] = k; there[r] = true; }
   }
   final Map<String, Integer> asks = new TreeMap<>();
@@ -50,11 +73,25 @@ final class Code {
   List<Compiler.Piece> pieces;
   /** One for each. */
   final int number = ++codes; private static volatile int codes;
-  Code(int inputs, int limit) { regs = this.inputs = inputs; this.limit = limit; }
+  /** `-Dstla.compile.apart=true`, for tests: each piece of code numbers its registers from somewhere else on. So a register that comes from another piece of code is not written here, and `verify` finds it. */
+  private static final boolean APART = Boolean.getBoolean("stla.compile.apart");
+  Code(int inputs, int limit) { regs = this.inputs = inputs; this.limit = room = limit; if (APART) regs += number * 337 % 4096; }
+
+  /** How much the compiler may still do for one way to write something. The code of functions that belong to it has the same one. */
+  static final class Effort {
+    /** Expressions that may still be looked at; and how many are left when an operator that uses itself has got as much as it may take. */
+    int left = Integer.MAX_VALUE, stop = 0; /** Whether a place that finds no more room asks there. Else nothing of the code is left. */ private boolean gives;
+    void begin(int n) { left = n; stop = 0; } void begin(boolean gives) { this.gives = gives; stop = 0; }
+    /** One more expression. */
+    void look() { if (--left < stop) throw left >= 0 || !gives ? new TooLong(true) : LARGE; }
+  }
+  Effort effort = new Effort();
 
   int put(int op, int a, int b, int c, long k) {
     long h = ((a * 31L + b) * 0x9e3779b97f4a7c15L ^ k + c) * 0x9e3779b97f4a7c15L + op; int m = numbersOf.length - 1, q = (int) (h ^ h >>> 32) & m, x;
-    for (; (x = 7 * q) >= 0 && same[x + 4] != 0; q = q + 1 & m) if (same[x] == op && same[x + 1] == a && same[x + 2] == b && same[x + 3] == c && numbersOf[q] == k) { if (there(same[x + 5])) return same[x + 4] - 1; break; }
+    // What was taken back leaves its place behind. The first one of these is taken, unless the same thing stands behind it.
+    int left = -1; for (; (x = 7 * q) >= 0 && same[x + 4] != 0; q = q + 1 & m) { boolean here = there(same[x + 5]); if (here && same[x] == op && same[x + 1] == a && same[x + 2] == b && same[x + 3] == c && numbersOf[q] == k) return same[x + 4] - 1; if (!here && left < 0) left = q; }
+    if (left >= 0) { q = left; x = 7 * q; }
     int r = regs++; add(new Ins(op, r, a, b, c, k)); if (same[x + 4] == 0) many++; same[x] = op; same[x + 1] = a; same[x + 2] = b; same[x + 3] = c; same[x + 4] = r + 1; same[x + 5] = list; same[x + 6] = (int) (h ^ h >>> 32); numbersOf[q] = k; if (many * 2 > numbersOf.length) wider(); return r;
   }
   /**
@@ -63,60 +100,99 @@ final class Code {
    */
   private int[] same = new int[7 * 256]; private long[] numbersOf = new long[256]; private int many;
   private void wider() {
-    int n = numbersOf.length, m = 2 * n - 1; int[] s = new int[14 * n]; long[] k = new long[2 * n];
-    for (int i = 0; i < n; i++) if (same[7 * i + 4] != 0) { int q = same[7 * i + 6] & m; while (s[7 * q + 4] != 0) q = q + 1 & m; System.arraycopy(same, 7 * i, s, 7 * q, 7); k[q] = numbersOf[i]; } same = s; numbersOf = k;
+    int n = numbersOf.length, some = 0; for (int i = 0; i < n; i++) if (same[7 * i + 4] != 0 && there(same[7 * i + 5])) some++; int w = some * 4 > n ? 2 * n : n, m = w - 1; int[] s = new int[7 * w]; long[] k = new long[w]; many = some;
+    for (int i = 0; i < n; i++) if (same[7 * i + 4] != 0 && there(same[7 * i + 5])) { int q = same[7 * i + 6] & m; while (s[7 * q + 4] != 0) q = q + 1 & m; System.arraycopy(same, 7 * i, s, 7 * q, 7); k[q] = numbersOf[i]; } same = s; numbersOf = k;
   }
-  void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) throw new TooLong(); if (i.op >= MOVE) effects++; cur.add(i); }
+  /**
+   * There is no more room at this place, and nothing of it is a question: TLC does what comes here.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `too_large` and `Q_LARGE`, from src/code.blood.
+   */
+  static final Ask LARGE = new Ask("too many operations", true); private final int room;
+  void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) { if (limit < room || !effort.gives) throw new TooLong(); if (plain(i)) throw LARGE; } if (!plain(i)) { effects++; if (flat) throw new Branch(); } cur.add(i); }
+  /**
+   * Whether it can also be done where nobody needs its result, so that no branch is necessary around it. The first two cells of a value are always there. Any other one only behind the test that says so: what stands there instead would be taken
+   * for a value, or for a place in memory.
+   */
+  private static boolean plain(Ins i) { return i.op < READ || i.op == READ && i.k < 2; }
   /** How many instructions were written that do more than to compute a register: those that branch, ask, or have a result. */
   int effects;
   /** The list that is being written, by number. What was computed in a list is there for all that is written into it later, and into those inside of it. */
-  int list; private int lists; private final BitSet open = new BitSet();
-  { open.set(0); }
+  int list; private int lists; private boolean[] open = new boolean[256];
+  { open[0] = true; }
   /** Whether what was computed in that list can be used now. */
-  boolean there(int list) { while (into[list] != 0) list = into[list] - 1; return open.get(list); }
+  boolean there(int list) { while (into[list] != 0) list = into[list] - 1; return open[list]; }
   /** Lists that became a part of another one. */
   private int[] into = new int[256];
-  private int next() { if (++lists >= into.length) into = Arrays.copyOf(into, lists * 2); return lists; }
-  private int enter(List<Ins> l) { int old = list; outer.push(branch); cur = l; branch = list = next(); open.set(list); return old; }
-  private void leave(List<Ins> l, int old) { open.clear(list); cur = l; list = old; branch = outer.pop(); }
+  private int next() { if (++lists >= into.length) { into = Arrays.copyOf(into, lists * 2); open = Arrays.copyOf(open, lists * 2); } return lists; }
+  private int enter(Text l) { int old = list; if (deep == outer.length) outer = Arrays.copyOf(outer, deep * 2); outer[deep++] = branch; cur = l; branch = list = next(); open[list] = true; return old; }
+  private void leave(Text l, int old) { open[list] = false; cur = l; list = old; branch = outer[--deep]; }
   /** The innermost list that is only run sometimes. */
-  int branch; private final ArrayDeque<Integer> outer = new ArrayDeque<>();
-  static final class TooLong extends RuntimeException { TooLong() { super("too long", null, false, false); } }
+  int branch; /** Those around it. */ private int[] outer = new int[64]; private int deep;
+  static final class TooLong extends RuntimeException { /** Whether too many expressions were looked at, and not too many instructions written. */ final boolean looks; TooLong() { this(false); } TooLong(boolean l) { super("too long", null, false, false); looks = l; } }
 
   /** Each number is written once, in front of everything else, see `verify`. It is no work for a machine, so it does not count. */
-  int constant(long k) { Integer o = numbers.get(k); if (o != null) return o; int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); consts.put(r, k); numbers.put(k, r); return r; }
+  int constant(long k) { int o = numbers.get(k); if (o >= 0) return o; int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); consts.put(r, k); span(r, k, k); numbers.put(k, r); return r; }
   /** Numbers that stand in the registers behind the inputs. */
-  void fix(List<Long> l) { for (long k : l) { int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); consts.put(r, k); numbers.putIfAbsent(k, r); } }
-  private final Map<Long, Integer> numbers = new HashMap<>(); private final List<Ins> first = new ArrayList<>();
+  void fix(List<Long> l) { regs = inputs; for (long k : l) { int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); consts.put(r, k); span(r, k, k); if (numbers.get(k) < 0) numbers.put(k, r); } if (APART) regs += number * 337 % 4096; }
+  private final Constants numbers = new Constants(); private final Text first = new Text();
   /** A number that nobody uses as long as the code is written. */
   int later(long k) { int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); return r; }
   Long known(int r) { return consts.get(r); }
   boolean is(int r, long k) { return consts.containsKey(r) && consts.v[r] == k; }
   int op(int op, int a, int b) {
-    Long x = known(a), y = known(b);
-    if (x != null && y != null) return constant(work(op, x, y));
+    boolean x = consts.containsKey(a), y = consts.containsKey(b);
+    if (x && y) return constant(work(op, consts.v[a], consts.v[b]));
     if (op == AND) { if (is(a, 0)) return a; if (is(b, 0)) return b; if (is(a, -1)) return b; if (is(b, -1)) return a; }
     if (op == OR) { if (is(a, 0)) return b; if (is(b, 0)) return a; }
     if (op == ADD && is(b, 0) || op == SUB && is(b, 0) || op == XOR && is(b, 0)) return a;
     if (op == MUL) { if (is(a, 1)) return b; if (is(b, 1)) return a; if (is(a, 0)) return a; if (is(b, 0)) return b; }
     if (op == EQ && a == b) return constant(1); if (op == LT && a == b) return constant(0); if ((op == AND || op == OR) && a == b) return a;
     if ((op == ADD || op == OR || op == XOR) && is(a, 0)) return b; if ((op == SHL || op == SHR) && is(b, 0)) return a;
-    if (a > b && (op == ADD || op == MUL || op == AND || op == OR || op == XOR || op == EQ)) { int z = a; a = b; b = z; y = x; }
+    if (a > b && (op == ADD || op == MUL || op == AND || op == OR || op == XOR || op == EQ)) { int z = a; a = b; b = z; boolean w = x; x = y; y = w; }
+    if (x || y) {
+      int v = x ? b : a; long k = consts.v[x ? a : b], m = may(v);
+      if (op == AND && (m & ~k) == 0) return v;
+      if (op == EQ && (k & ~m) != 0) return constant(0);
+      if (op == EQ && m == 1) return k == 1 ? v : not(v);
+      if (op == XOR && k == 1 && not0(v) > 0) return not0(v) - 1;
+    }
+    long can = may(op, a, b, y ? known(b) : null); if (can == 0) return constant(0);
     long[] s = span(a), t = span(b);
     if (s != null && t != null) {
       if (op == EQ && (s[1] < t[0] || t[1] < s[0])) return constant(0);
       if (op == LT) { if (s[1] < t[0]) return constant(1); if (s[0] >= t[1]) return constant(0); }
     }
-    long[] z = span(op, s, t, y); if (z != null && z[0] == z[1]) return constant(z[0]);
-    int r = put(op, a, b, 0, 0); if (z != null) span(r, z); return r;
+    long[] z = span(op, s, t, y && (op == SHL || op == SHR || op == DIV || op == REM) ? known(b) : null); if (z != null && z[0] == z[1]) return constant(z[0]);
+    int r = put(op, a, b, 0, 0); if (z != null) span(r, z); may(r, can);
+    if (op == XOR && (x || y) && consts.v[x ? a : b] == 1 && may(x ? b : a) == 1) { if (r >= nots.length) nots = Arrays.copyOf(nots, Math.max(r + 1, nots.length * 2)); nots[r] = (x ? b : a) + 1; } return r;
   }
   /** The least and the largest value that a register can have, where that is known. */
   private long[][] spans = new long[256][];
-  long[] span(int r) { return consts.containsKey(r) ? new long[] {consts.v[r], consts.v[r]} : r < spans.length ? spans[r] : null; }
+  long[] span(int r) { return r < spans.length ? spans[r] : null; }
   void span(int r, long low, long high) { span(r, new long[] {low, high}); }
-  private void span(int r, long[] s) { if (r >= spans.length) spans = Arrays.copyOf(spans, Math.max(r + 1, spans.length * 2)); spans[r] = s; }
+  private void span(int r, long[] s) { if (consts.containsKey(r) && s[0] != s[1]) return; if (r >= spans.length) spans = Arrays.copyOf(spans, Math.max(r + 1, spans.length * 2)); spans[r] = s; }
+  /** The bits of a register that can be 1. In the array they stand the other way round, so that 0 says nothing. */
+  private long[] mays = new long[256];
+  long may(int r) { Long k = known(r); if (k != null) return k; long m = r < mays.length ? ~mays[r] : -1; long[] s = span(r); return s != null && s[0] >= 0 ? m & ones(s[1]) : m; }
+  private void may(int r, long m) { if (m == -1) return; if (r >= mays.length) mays = Arrays.copyOf(mays, Math.max(r + 1, mays.length * 2)); mays[r] = ~m; }
+  /** The same for the result of an operation; `k`: its second operand if that is known. */
+  private long may(int op, int a, int b, Long k) {
+    switch (op) {
+      case EQ: case LT: return 1;
+      case COUNT: return 127;
+      case AND: return may(a) & may(b);
+      case OR: case XOR: return may(a) | may(b);
+      case SHL: return k != null && k >= 0 && k < 64 ? may(a) << k : -1;
+      case SHR: return k != null && k >= 0 && k < 64 ? may(a) >>> k : -1;
+      default: return -1;
+    }
+  }
+  /** For the opposite of something that is 0 or 1: what it is the opposite of, + 1. */
+  private int[] nots = new int[256];
+  private int not0(int r) { return r < nots.length ? nots[r] : 0; }
   /** A register that gets one value of two. */
-  void either(int r, int a, int b) { long[] s = span(a), t = span(b); if (s != null && t != null) span(r, Math.min(s[0], t[0]), Math.max(s[1], t[1])); }
+  void either(int r, int a, int b) { may(r, may(a) | may(b));  long[] s = span(a), t = span(b); if (s != null && t != null) span(r, Math.min(s[0], t[0]), Math.max(s[1], t[1])); }
   private static final long FAR = 1L << 61;
   private static boolean near(long[] s) { return s != null && s[0] >= -FAR && s[1] <= FAR; }
   private static boolean small(long[] s) { return s != null && s[0] >= -(1L << 31) && s[1] <= 1L << 31; }
@@ -162,41 +238,69 @@ final class Code {
   int not(int a) { return op(XOR, a, constant(1)); }
   int and(int a, int b) { return is(a, 1) ? b : is(b, 1) ? a : op(AND, a, b); }
   int or(int a, int b) { return is(a, 1) ? a : is(b, 1) ? b : op(OR, a, b); }
-  int pick(int c, int a, int b) { if (a == b || is(c, 1)) return a; if (is(c, 0)) return b; Long x = known(a), y = known(b); if (x != null && x.equals(y)) return a; int r = put(PICK, c, a, b, 0); either(r, a, b); return r; }
+  int pick(int c, int a, int b) { if (a == b) return a; if (known(c) != null) return known(c) != 0 ? a : b; Long x = known(a), y = known(b); if (x != null && x.equals(y)) return a; if (not0(c) > 0) return pick(not0(c) - 1, b, a);
+    if (may(c) == 1) { if (y != null && y == 0 && (may(a) & ~1) == 0) return op(AND, c, a); if (x != null && x == 1 && (may(b) & ~1) == 0) return op(OR, c, b); if (x != null && x == 0 && y != null && y == 1) return not(c); }
+    int r = put(PICK, c, a, b, 0); either(r, a, b); return r; }
   void ask(Ask why) { asks.merge(String.valueOf(why.getMessage()), 1, Integer::sum); add(new Ins(ASK, 0, 0, 0, 0, reasons.size())); reasons.add(String.valueOf(why.getMessage())); }
   /** The largest value that a register can have, where that is known. It has to hold wherever the register can be read, and not only behind some test: the same register can stand for something else in another place. */
   final Map<Integer, Integer> most = new HashMap<>();
   final List<String> reasons = new ArrayList<>();
   /** The number of the question that ended the last run. */
   static int asked;
+  /** The same number in a register that nobody else gets. What a test in front of this place says about it is not true for the number itself, which can stand in other places, too. */
+  int own(int r) { if (known(r) != null) return r; int n = regs++; add(new Ins(ADD, n, r, constant(0), 0, 0)); return n; }
   /** Goes on only if `c` is 1. */
-  void need(int c, String why) { if (is(c, 1)) return; if (is(c, 0)) throw new Ask(why); List<Ins> l = block(() -> { throw new Ask(why); }); branch(c, null, l); }
+  void need(int c, String why) { if (is(c, 1)) return; if (is(c, 0)) throw new Ask(why); Text l = block(() -> { throw new Ask(why); }); branch(c, null, l); }
   /** Writes the code of `r` into a list of its own. */
-  List<Ins> block(Runnable r) { List<Ins> old = cur, l = new ArrayList<>(); int n = enter(l); try { r.run(); } catch (Ask e) { ask(e); } finally { leave(old, n); } return l; }
+  Text block(Runnable r) { Text old = cur, l = new Text(); int n = enter(l); try { r.run(); } catch (Ask e) { ask(e); } finally { leave(old, n); } return l; }
   /** Why the last attempt was given up; `LONG`: there was no room for it. */
   Ask why; static final Ask LONG = new Ask("code that gets too long");
-  /** How many questions in it are about so many words that they will hardly come again. */
-  int heavy;
+  /** Places that ask in every case, although what stands there was to be remembered. */
+  int hopeless;
   /** Writes the code of `r`, up to `most` instructions. If it asks or gets too long, nothing of it is left, and the answer is false. */
   boolean attempt(int most, Runnable r) {
-    List<Ins> l = cur; int at = l.size(), had = size, did = effects, old = list, mine, end = limit, many = heavy; boolean less = most < limit - size, good = false; if (less) limit = size + most; list = mine = next(); open.set(mine);
+    Text l = cur; Ins at = l.last; int had = size, did = effects, old = list, mine, end = limit, vague = hopeless, next = regs; boolean less = most < limit - size, good = false; if (less) limit = size + most; list = mine = next(); open[mine] = true;
     try { r.run(); good = true; into[mine] = old + 1; return true; }
-    catch (Ask e) { why = e; return false; } catch (TooLong e) { if (!less || wasted > WASTE) throw e; why = LONG; return false; }
-    finally { open.clear(mine); list = old; limit = end; cur = l; if (!good) { l.subList(at, l.size()).clear(); wasted += size - had; size = had; effects = did; heavy = many; } }
+    catch (Ask e) { why = e; return false; } catch (TooLong e) { if (!less || size > end || e.looks) throw e; why = LONG; return false; }
+    finally { open[mine] = false; list = old; limit = end; cur = l; if (!good) { l.cut(at); wasted += size - had; size = had; effects = did; hopeless = vague; gone(next); } }
   }
   boolean attempt(Runnable r) { return attempt(Integer.MAX_VALUE, r); }
+  /** What was known of registers that are gone takes no more memory. Their numbers are not used again: so `verify` finds a register that somebody has kept, because nothing writes it. */
+  private void gone(int r) { for (int i = Math.min(regs, spans.length) - 1; i >= r; i--) spans[i] = null; if (!most.isEmpty()) most.keySet().removeIf(x -> x >= r); }
+  /** Whether nothing may be written now that does more than to compute a register. */
+  private boolean flat; boolean flat() { return flat; } private static final class Branch extends RuntimeException { Branch() { super("a branch", null, false, false); } }
+  /**
+   * Writes the code of `r` if it only computes registers. Else nothing of it is left, and the answer is false. The first branch, question or loop ends it: whatever is tried around that instead has one, too. To go on until the end would
+   * take twice the work, and for something inside of others that are tried like this, twice as much for each of them.
+   */
+  boolean flat(Runnable r) { boolean o = flat; flat = true; try { return attempt(r); } catch (Branch e) { return false; } finally { flat = o; } }
+  /** Writes the code of `r` as always, but what is worked out in it does not count as there afterwards. */
+  void perhaps(Runnable r) { int old = list, mine = list = next(); open[mine] = true; try { r.run(); } finally { open[mine] = false; list = old; } }
   /** Instructions that were written and thrown away again. */
   int wasted;
-  /** When so many were thrown away, there is no other try: then all of it has to become shorter. */
-  private static final int WASTE = 100000;
-  /** For something that is written once for each of `all` cases: gives up as soon as it is clear that there is no room for all of them. */
-  void room(int from, int done, int all) { if (done > 0 && (long) (size - from) * all / done > 2L * (limit - from)) throw new TooLong(); }
   /** Goes on with a list that was written before. */
-  void more(List<Ins> l, Runnable r) { List<Ins> old = cur; int n = enter(l); try { r.run(); } finally { leave(old, n); } }
+  void more(Text l, Runnable r) { Text old = cur; int n = enter(l); try { r.run(); } finally { leave(old, n); } }
   // ---------------------------------------------------------------- questions and loops
 
-  /** Set by `Mach`: how many words the first array needs, and which of them says where the code goes on; 0 if it asks nothing. */
-  int slots, hold;
+  /** Set by `Mach`: how many words the first array needs; which of them says where the code goes on, 0 if it asks nothing; and the first of three where it leaves a question that has no answer yet: its two values, and its number. */
+  int slots, hold, ask;
+  private static final List<long[]> tables = new ArrayList<>(); private static final Map<List<Long>, Integer> tabled = new HashMap<>();
+  static long[] table(long k) { synchronized (tables) { return tables.get((int) k); } }
+  /**
+   * The number at a place of a table that never changes. The place is always inside. Small tables stand in one constant, and those with equal steps need none at all.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `by_table` in src/code.blood.
+   */
+  int table(long[] t, int p) {
+    Long k = known(p); if (k != null) return constant(t[(int) (long) k]); long low = t[0], high = t[0]; boolean even = true; for (int i = 1; i < t.length; i++) { low = Math.min(low, t[i]); high = Math.max(high, t[i]); even &= t[i] - t[i - 1] == t[1] - t[0]; }
+    if (low == high) return constant(low); int r; boolean near = low >= -FAR && high <= FAR;
+    if (even && near) r = op(ADD, op(MUL, p, constant(t[1] - t[0])), constant(t[0])); else {
+      int w = near ? 64 - Long.numberOfLeadingZeros(high - low) : 64;
+      if (w * t.length <= 64) { long all = 0; for (int i = 0; i < t.length; i++) all |= t[i] - low << i * w; r = op(ADD, op(AND, op(SHR, constant(all), op(MUL, p, constant(w))), constant((1L << w) - 1)), constant(low)); }
+      else { List<Long> l = new ArrayList<>(); for (long y : t) l.add(y); int n; synchronized (tables) { Integer o = tabled.get(l); if (o == null) { tabled.put(l, o = tables.size()); tables.add(t.clone()); } n = o; } r = put(AT, p, p, 0, n); }
+    }
+    if (known(r) == null) span(r, low, high); return r;
+  }
   /** Whether anything in it asks a question. */
   boolean looks;
   /** The answer to a question about two words. Asks where the answer is that TLC has to do it. */
@@ -206,6 +310,24 @@ final class Code {
     if (x != null && y != null && q != terms.pair) { long v = terms.ask(q.number, x, y); if (v == Terms.NO) throw new Ask("something that TLC has to do"); return constant(v); }
     looks = true; int r = put(LOOK, a, b, 0, q.number); if (!q.sure) need(not(op(EQ, r, constant(Terms.NO))), "something that TLC has to do"); return r;
   }
+  /**
+   * A cell of a value, see `Terms.cells`: number `k`, and `i` more. It has to be there: whoever reads a part of a value has looked at its kind and at how many there are before, and this must be written behind that. Else the code would read
+   * something of another value, or nothing at all.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `row_at` and `fixed_word`, from src/seqs.blood.
+   */
+  int read(int word, int i, int k) {
+    Long x = known(word), y = known(i); if (y != null && y != 0) { k += (int) (long) y; i = constant(0); y = 0L; }
+    if (k < 2) throw new IllegalStateException("not a part of a value"); if (x != null && y != null) return constant(terms.cell(Terms.form(x), k)); return put(READ, word, i, 0, k);
+  }
+  /** What stands in the second cell: the type and the kind, and how many members or arguments there are. Values never change, so this is the same wherever it is read. */
+  int top(int word) { Long x = known(word); return x != null ? constant(terms.cell(Terms.form(x), 1)) : put(READ, word, constant(0), 0, 1); }
+  int kind(int word) { int r = op(AND, op(SHR, top(word), constant(32)), constant(15)); if (known(r) == null) span(r, 1, 15); return r; }
+  int parts(int word) { int r = op(AND, top(word), constant(0xffffffffL)); if (known(r) == null) span(r, 0, Integer.MAX_VALUE); return r; }
+  int type(int word) { return op(SHR, top(word), constant(36)); }
+  /** Whether a word is that of a set; the same for a function. */
+  int set(int word) { int k = kind(word); return and(op(LT, constant(Terms.RANGE - 1), k), op(LT, k, constant(Terms.SET + 1))); }
+  int function(int word) { return op(LT, constant(Terms.TUPLE - 1), kind(word)); }
   /** The first of the registers with the results of a function. Asks where the function does. */
   int call(Function f, int[] in) {
     for (Ins i : calls) if (i.f == f && Arrays.equals(i.in, in) && there(i.b)) return i.a;
@@ -224,7 +346,7 @@ final class Code {
   void loop(int count, java.util.function.IntConsumer body) {
     if (is(count, 0)) return;
     int i = regs++; long[] s = span(count); span(i, 0, s != null && s[1] > 0 ? s[1] - 1 : Integer.MAX_VALUE);
-    List<Ins> l = block(() -> body.accept(i)); if (l.isEmpty()) return;
+    Text l = block(() -> body.accept(i)); if (l.isEmpty()) return;
     Ins x = new Ins(LOOP, i, count, 0, 0, 0); x.yes = l; add(x);
   }
   /** Something that changes: `set` writes it, `get` gives its present value a register of its own, which stays as it is. */
@@ -232,79 +354,97 @@ final class Code {
   int get(int cell) { int r = regs++; add(new Ins(MOVE, 0, cell, 0, 0, r)); return r; }
   void set(int cell, int v) { add(new Ins(MOVE, 0, v, 0, 0, cell)); }
 
-  void branch(int c, List<Ins> yes, List<Ins> no) { Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
-  void when(int c, Runnable r) { if (is(c, 0)) return; if (is(c, 1)) { r.run(); return; } List<Ins> l = block(r); if (!l.isEmpty()) branch(c, l, null); }
+  void branch(int c, Text yes, Text no) { Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
+  void when(int c, Runnable r) { if (is(c, 0)) return; if (is(c, 1)) { r.run(); return; } Text l = block(r); if (!l.isEmpty()) branch(c, l, null); }
   /** Makes sure that on every way each register is written before something reads it. */
-  void verify(int inputs) { all.addAll(0, first); first.clear(); BitSet b = new BitSet(); b.set(0, inputs); verify(all, b); keeps(all, inputs); }
+  void verify(int inputs) { all.front(first); first.cut(null); verify(all, new Written(inputs, regs)); keeps(all, inputs); }
   /** Makes sure that no instruction writes into the registers of the state. So these are filled once for all the code that runs on a state. */
-  private static void keeps(List<Ins> l, int inputs) {
-    for (Ins i : l) switch (i.op) {
+  private static void keeps(Text l, int inputs) {
+    for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
       case ASK: case EMIT: case RESULT: case RETURN: break;
       case TRY: case LOOP: if (i.to < inputs) throw new IllegalStateException("a register of the state is written"); keeps(i.yes, inputs); break;
       case IF: if (i.yes != null) keeps(i.yes, inputs); if (i.no != null) keeps(i.no, inputs); break;
       default: if ((i.op == MOVE ? i.k : i.to) < inputs) throw new IllegalStateException("a register of the state is written");
     }
   }
-  private static void read(BitSet b, int r) { if (!b.get(r)) throw new IllegalStateException("register " + r + " is read before it is written"); }
-  private static void read(BitSet b, V v) { for (int r : V2.registers(v, new ArrayList<>())) read(b, r); }
+  /** The registers that are written for certain, and in which order: what a branch adds can be taken back. */
+  private static final class Written {
+    private final boolean[] b; private int[] log = new int[256]; int n; private final int[] mark; private int marks;
+    Written(int inputs, int regs) { b = new boolean[regs]; Arrays.fill(b, 0, inputs, true); mark = new int[regs]; }
+    void set(int r) { if (b[r]) return; b[r] = true; if (n == log.length) log = Arrays.copyOf(log, n * 2); log[n++] = r; }
+    void read(int r) { if (!b[r]) throw new IllegalStateException("register " + r + " is read before it is written"); }
+    /** Takes back all since there were `had`, and gives them. */
+    int[] back(int had) { int[] l = Arrays.copyOfRange(log, had, n); while (n > had) b[log[--n]] = false; return l; }
+    /** Both lists were written on their own ways: only what is in both is there afterwards. */
+    void both(int[] x, int[] y) { marks++; for (int r : x) mark[r] = marks; for (int r : y) if (mark[r] == marks) set(r); }
+  }
   /** False if nothing comes after this list. */
-  private static boolean verify(List<Ins> l, BitSet b) {
-    for (Ins i : l) switch (i.op) {
+  private static boolean verify(Text l, Written b) {
+    for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
       case CONST: b.set(i.to); break;
       case ASK: return false;
-      case EMIT: for (V v : i.state) read(b, v); if (i.key >= 0) read(b, i.key); break;
-      case RESULT: read(b, i.a); break;
-      case RETURN: for (int r : i.in) read(b, r); break;
-      case CALL: for (int r : i.in) read(b, r); b.set(i.to); b.set(i.a, i.a + i.f.results); break;
-      case TRY: verify(i.yes, (BitSet) b.clone()); break; // it may have ended anywhere
-      case LOOP: { read(b, i.a); BitSet x = (BitSet) b.clone(); x.set(i.to); verify(i.yes, x); break; } // it may not run at all
-      case MOVE: read(b, i.a); b.set((int) i.k); break;
+      case EMIT: for (int r : i.words()) b.read(r); break;
+      case RESULT: b.read(i.a); break;
+      case RETURN: for (int r : i.in) b.read(r); break;
+      case CALL: for (int r : i.in) b.read(r); b.set(i.to); for (int k = 0; k < i.f.results; k++) b.set(i.a + k); break;
+      case TRY: { int had = b.n; verify(i.yes, b); b.back(had); break; } // it may have ended anywhere
+      case LOOP: { b.read(i.a); int had = b.n; b.set(i.to); verify(i.yes, b); b.back(had); break; } // it may not run at all
+      case MOVE: b.read(i.a); b.set((int) i.k); break;
       case IF: {
-        read(b, i.a);
-        BitSet x = (BitSet) b.clone(), y = (BitSet) b.clone();
-        boolean p = i.yes == null || verify(i.yes, x), q = i.no == null || verify(i.no, y);
-        if (!p && !q) return false;
-        if (p && q) x.and(y); else if (q) x = y;
-        b.or(x); break;
+        b.read(i.a); int had = b.n;
+        boolean p = i.yes == null || verify(i.yes, b); int[] x = b.back(had); boolean q = i.no == null || verify(i.no, b);
+        if (!p && !q) return false; if (!p) break; int[] y = b.back(had); if (q) b.both(x, y); else for (int r : x) b.set(r); break;
       }
-      case PICK: read(b, i.a); read(b, i.b); read(b, i.c); b.set(i.to); break;
-      default: read(b, i.a); read(b, i.b); b.set(i.to);
+      case PICK: b.read(i.a); b.read(i.b); b.read(i.c); b.set(i.to); break;
+      default: b.read(i.a); b.read(i.b); b.set(i.to);
     }
     return true;
   }
   /** Whether TLC has to do it, whatever the state is; and whether that can happen, also because there is no room for an answer. */
-  static boolean always(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
-  static boolean asks(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
-  static boolean simple(List<Ins> l) { for (Ins i : l) if (i.op >= MOVE) return false; return true; }
-  String reason(List<Ins> l) { return reasons.get((int) l.get(l.size() - 1).k); }
-  static boolean ends(List<Ins> l) { return !l.isEmpty() && l.get(l.size() - 1).op == ASK; }
+  static boolean always(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
+  static boolean asks(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
+  static boolean simple(Text l) { for (Ins i = l.first; i != null; i = i.next) if (!plain(i)) return false; return true; }
+  String reason(Text l) { return reasons.get((int) l.last.k); }
+  static boolean ends(Text l) { return l.last != null && l.last.op == ASK; }
 
   /** The reference for all machines: does what the code says. Answers false if it asks. Questions get their answers at once. */
-  static boolean run(List<Ins> l, long[] r, List<V[]> out, List<long[]> regs, Terms terms) {
-    if (terms == null) return go(l, r, out, regs, null, 1);
+  static boolean run(Code c, long[] r, List<V[]> out, List<long[]> regs, Terms terms) {
+    Text l = c.all; if (terms == null) return go(c, l, r, out, regs, null, 1);
     long[] first = r.clone(); int n = out == null ? 0 : out.size();
-    for (int k = 0; ; k++) try { return go(l, r, out, regs, terms, 1); } catch (Again e) {
+    for (int k = 0; ; k++) try { return go(c, l, r, out, regs, terms, 1); } catch (Again e) {
       if (k > 2) throw new Terms.Full();
       System.arraycopy(first, 0, r, 0, r.length); while (out != null && out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); }
     }
   }
   /** All answers were dropped, and with them the numbers for pairs: the code runs again from its start. */
   private static final class Again extends RuntimeException { Again() { super("again", null, false, false); } }
-  private static boolean go(List<Ins> l, long[] r, List<V[]> out, List<long[]> regs, Terms terms, int deep) {
-    for (Ins i : l) switch (i.op) {
-      case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (!go(f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); break; }
+  /**
+   * For tests: what is known about a register is true wherever something is written into it, also where nobody uses it. A register that is found again stands for the same number at another place, where nobody may have made the test that a
+   * fact comes from. An answer that is missing says nothing: the code asks behind it.
+   */
+  private void holds(int r, long x) {
+    if (x == Terms.NO) return; Long k = known(r); long[] s = span(r); Integer m = most.get(r);
+    if (k != null && k != x || s != null && (x < s[0] || x > s[1]) || m != null && x > m || (x & ~may(r)) != 0) throw new IllegalStateException("register " + r + " is " + x + ", but the code knows " + (k != null ? "that it is " + k : s != null && (x < s[0] || x > s[1]) ? s[0] + " to " + s[1] : m != null && x > m ? "at most " + m : "only the bits " + Long.toHexString(may(r))));
+  }
+  /** For tests: runs the code once more, only to look at what is known about its registers. */
+  void facts(long[] r, Terms terms) { run(this, Arrays.copyOf(r, Math.max(r.length, regs)), new ArrayList<>(), new ArrayList<>(), terms); }
+  private static boolean go(Code c, Text l, long[] r, List<V[]> out, List<long[]> regs, Terms terms, int deep) {
+    for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
+      case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (!go(f.code, f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); break; }
       case RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
-      case LOOK: { int d = terms.dropped; r[i.to] = terms.ask(i.k, r[i.a], r[i.b]); if (terms.dropped != d) throw new Again(); break; }
-      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, out, regs, terms, deep)) return false; } break;
+      case LOOK: { int d = terms.dropped; r[i.to] = terms.ask(i.k, r[i.a], r[i.b]); if (terms.dropped != d) throw new Again(); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break; }
+      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (Run.MACHINE == 2) c.holds(i.to, k); if (!go(c, i.yes, r, out, regs, terms, deep)) return false; } break;
       case CONST: r[i.to] = i.k; break;
-      case PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; break;
-      case MOVE: r[(int) i.k] = r[i.a]; break;
-      case IF: { List<Ins> n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(n, r, out, regs, terms, deep)) return false; break; }
+      case AT: r[i.to] = table(i.k)[(int) r[i.a]]; if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
+      case READ: r[i.to] = terms.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
+      case PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
+      case MOVE: r[(int) i.k] = r[i.a]; if (Run.MACHINE == 2) c.holds((int) i.k, r[i.a]); break;
+      case IF: { Text n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(c, n, r, out, regs, terms, deep)) return false; break; }
       case ASK: asked = (int) i.k; return false;
       case EMIT: if (out != null) { out.add(i.state); regs.add(r.clone()); } break;
       case RESULT: r[0] = r[i.a]; break;
-      case TRY: { int n = out == null ? 0 : out.size(); if (!go(i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
-      default: r[i.to] = work(i.op, r[i.a], r[i.b]);
+      case TRY: { int n = out == null ? 0 : out.size(); if (!go(c, i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
+      default: r[i.to] = work(i.op, r[i.a], r[i.b]); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]);
     }
     return true;
   }

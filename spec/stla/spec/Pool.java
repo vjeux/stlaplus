@@ -28,6 +28,7 @@ final class Pool {
     if (v instanceof V.Str) return kept.text(w[at[0]++]);
     if (v instanceof V.Mod) return ModelValue.mvs[(int) w[at[0]++]];
     if (v instanceof V.Any) return kept.terms.value(w[at[0]++]);
+    if (v instanceof V.Place) return ((V.Place) v).list[(int) w[at[0]++]];
     if (v instanceof V.Held) return kept.value(w[at[0]++]);
     int from = at[0], n = V2.words(v);
     // The number of a value that is held means another one in the next state.
@@ -48,6 +49,7 @@ final class Pool {
     if (v instanceof V.Set) { V.Set s = (V.Set) v; int n = 0; for (int i = 0; i < s.w.length; i++) n += Long.bitCount(w[at[0] + i]); ValueVec l = new ValueVec(n); for (int i = 0; i < s.w.length; i++) for (long b = w[at[0]++]; b != 0; b &= b - 1) l.addElement(s.list[i * V.EACH + Long.numberOfTrailingZeros(b)]); return new SetEnumValue(l, true); }
     if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return new IntervalValue(lo, (int) w[at[0]++]); }
     if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; Value[] e = new Value[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) e[i] = read(s.vals[i], w, at, kept); else at[0] += V2.words(s.vals[i]); return new TupleValue(e); }
+    if (v instanceof V.Few) { V.Few f = (V.Few) v; long[] h = new long[f.head().length]; for (int i = 0; i < h.length; i++) h[i] = w[at[0]++]; ValueVec l = new ValueVec(f.vals.length); for (int i = 0; i < f.vals.length; i++) if (f.has(h, i)) l.addElement(read(f.vals[i], w, at, kept)); else at[0] += V2.words(f.vals[i]); return V2.few(f, l); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length];
     for (int i = 0; i < e.length; i++) e[i] = read(f.vals[i], w, at, kept);
     return V2.whole(f, e);

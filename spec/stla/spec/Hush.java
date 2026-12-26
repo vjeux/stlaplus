@@ -1,0 +1,42 @@
+package stla.spec;
+
+import java.util.Set;
+import tlc2.output.EC;
+
+/**
+ * Warnings of TLC's evaluator, where the compiler lets it work at another time or more often than TLC does, or leaves something out.
+ * TLC prints each warning once, but the very first one twice: that one has a line about `-nowarning` more, so when it comes again, its text is a new one. So it can be noticed how often something is evaluated:
+ * - What the compiler has evaluated must not print a warning: the evaluation ends there, and TLC does the state itself. So as long as there was no warning, nothing that was left out would have printed one.
+ * - From the first warning until the same one comes again, nothing may be left out in which it could come (`again`).
+ * - After that no warning is printed twice.
+ * `QuietTool` needs nothing of this: it stops in front of a warning.
+ */
+public final class Hush {
+  private Hush() { }
+  /** What becomes of a warning that would be printed: that is all right; the evaluation ends; or nobody gets it, for tests that compare everything with TLC. */
+  static final int PRINT = 0, STOP = 1, MUTE = 2;
+  // What this thread does with them, and whether one has ended an evaluation: TLC's evaluator catches exceptions on the way and throws others.
+  private static final ThreadLocal<int[]> now = ThreadLocal.withInitial(() -> new int[2]);
+  private static int set(int how) { int[] n = now.get(); int o = n[0]; if (o == PRINT) n[1] = 0; if (o != MUTE) n[0] = how; return o; }
+  /** While the compiler lets TLC's evaluator work. Answers with what has to be put back afterwards. */
+  static int stop() { return set(STOP); }
+  static int mute() { return set(MUTE); }
+  static void back(int how) { now.get()[0] = how; }
+  static boolean stopped() { return now.get()[1] != 0; }
+
+  /** For `MP`: a warning would be printed. Answers true if it must not. */
+  public static boolean kept() { int[] n = now.get(); if (n[0] == STOP) { n[1] = 1; throw new RuntimeException("a warning", null, false, false) { }; } return n[0] == MUTE; }
+  private static final String MORE = "\n(Use the -nowarning option to disable this warning.)";
+  /** The text of the first warning without that line, until it has been printed, and the place that it is about; null if it does not say so. */
+  private static volatile String again, place;
+  /** For `MP`: this warning has been printed. */
+  public static void printed(int code, String text, String... parameters) {
+    if (!text.endsWith(MORE)) { if (text.equals(again)) again = null; return; }
+    boolean at = code == EC.TLC_UNCHANGED_VARIABLE_CHANGED || code == EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD; if (!at && code != EC.TLC_WRONG_RECORD_FIELD_NAME && code != EC.TLC_WRONG_TUPLE_FIELD_NAME) return;
+    place = at && parameters.length > 0 ? parameters[parameters.length - 1] : null; again = text.substring(0, text.length() - MORE.length());
+  }
+  /** Whether there is a warning that TLC has printed and would print once more. */
+  static boolean again() { return again != null; }
+  /** Whether it could come from one of these places. */
+  static boolean again(Set<String> l) { String s = place; return again != null && (s == null || l.contains(s)); }
+}

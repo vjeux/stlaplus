@@ -1,8 +1,12 @@
 ---- MODULE ListedLater ----
-(* TLC keeps `t` as it is written, because one of the sets in it is not listed. So the filter is only worked out for {1}, and does not fail. *)
-EXTENDS Integers
-VARIABLES n, m, s
-Init == n = 0 /\ m = 0 /\ s = {{0}, {1}}
-Next == n < 50 /\ n' = n + 1 /\ m' \in 0..3 /\ s' \in {s, {{n % 4}, {1}}}
-Inv == LET t == UNION {s, SUBSET {2}} IN {1} \in {x \in t : IF n > 40 /\ x # {1} THEN 1 \div (n - n) = 1 ELSE TRUE}
+(* The same with a filter that depends on the state: Cardinality lists it, and then TLC compares x with its members. In `First` it is the other way round, and nothing fails. *)
+EXTENDS Integers, FiniteSets
+CONSTANTS m1, m2, m3
+VARIABLES n, x, y
+Some == {q \in [{m1, m2, m3} -> {1, 2}] : q[m1] = 1 + n - n}
+First(s) == x \in s \/ Cardinality(s) = 4
+Then(s) == Cardinality(s) = 4 /\ x \in s
+Init == n = 0 /\ x \in [0..2 -> {1, 2}] /\ y = 0
+Next == n < 40 /\ n' = n + 1 /\ x' = x /\ y' = (IF n > 5 /\ First(Some) THEN n % 2 ELSE IF n = 35 /\ Then(Some) THEN 1 ELSE y)
+Inv == n < 38 \/ Then(Some)
 ====

@@ -70,6 +70,14 @@ public class Orders {
       case 12: case 13: if (!selves.isEmpty()) return of(selves.toArray(new String[0])) + "(" + (1 + r.nextInt(2)) + ")"; return chain(d - 1); case 14: if (!ops.isEmpty()) return of(ops.toArray(new String[0])) + "(" + num(0) + ")"; return chain(d - 1); case 15: return "(" + chain(d - 1) + of(" = TRUE)", " # FALSE)"); default: return "(" + mark() + " /\\ " + chain(d - 1) + ")";
     }
   }
+  /** Always true, and made of parts that can be looked at one by one: the compiler takes such invariants apart and leaves out those parts that a step has not changed. */
+  private String holds(int d) {
+    String y = fresh(); if (d <= 0) { String e = p(2) ? chain(0) : cond(1); return of("(" + e + " \\/ TRUE)", "(" + e + " => TRUE)", "(" + e + " \\in BOOLEAN)", "(" + mark() + " \\/ n = 5)", "(" + mark() + " /\\ n \\in 0..70)"); }
+    switch (r.nextInt(6)) {
+      case 0: case 1: return "(" + holds(d - 1) + " /\\ " + holds(d - 1) + ")"; case 2: return "(\\A " + y + " \\in " + of("1..3", "{3, 1, 2}", "s", "DOMAIN t", "1..2") + " : " + with(y, NUM, () -> holds(d - 1)) + ")"; case 3: return "(\\A " + y + " \\in {a, b, c} : " + with(y, MOD, () -> holds(d - 1)) + ")";
+      case 4: return "(IF " + atom(0) + " THEN " + holds(d - 1) + " ELSE " + holds(d - 1) + ")"; default: return "(" + atom(0) + " => " + holds(d - 1) + ")";
+    }
+  }
   private String atom(int d) {
     switch (r.nextInt(9)) {
       case 0: case 1: return num(d - 1) + " # " + num(d - 1); case 2: return num(d - 1) + " < " + num(d - 1); case 3: return num(d - 1) + " \\in " + set(d - 1); case 4: return var("f") + "[" + mod() + "] > " + r.nextInt(3); case 5: return mod() + " = " + mod();
@@ -112,8 +120,8 @@ public class Orders {
     if (kind == 1) b.append("Init == n \\in 0..60 /\\ ").append(p(2) ? chain(1) : cond(d)).append(" /\\ s \\in {{1, 2}, {n % 5}} /\\ ").append(p(2) ? chain(1) : cond(d)).append(" /\\ t = <<n % 3>> /\\ f = [x \\in {a, b, c} |-> 0] /\\ u = {{1}} /\\ ").append(cond(d)).append(" /\\ w = <<>> /\\ ").append(cond(d)).append("\nNext == n = 0 /\\ Step\n");
     else { b.append("Init == n = 0 /\\ I\n"); int k = kind == 0 ? 2 + r.nextInt(2) : 1; for (int i = 0; i < k; i++) b.append("A").append(i).append(" == ").append(action(d)).append("\n"); next.clear(); b.append("Next == n < 60 /\\ (").append("Step"); for (int i = 0; i < k; i++) b.append(" \\/ A").append(i); b.append(")\n"); }
     next.clear(); StringBuilder c = new StringBuilder("CHECK_DEADLOCK FALSE\nCONSTANTS a = a b = b c = c\n"); String[] no = {" \\/ TRUE", " => TRUE", " \\in BOOLEAN"};
-    if (kind == 2) { b.append("Inv == ").append(p(2) ? chain(1) : cond(d)).append(of(no)).append("\nInv2 == \\A x \\in s : ").append(with("x", NUM, () -> cond(d - 1))).append(of(no)).append("\nCon == ").append(p(2) ? chain(1) : cond(d)).append(of(no)).append("\n"); c.append("INVARIANTS Inv Inv2\nCONSTRAINT Con\n"); next.addAll(Arrays.asList(VARS)); b.append("ACon == ").append(cond(d)).append(of(no)).append("\nProp == [][").append(cond(d)).append(of(no)).append("]_vars\n"); c.append("ACTION_CONSTRAINT ACon\nPROPERTY Prop\n"); next.clear(); }
-    if (kind == 3) { b.append("En == ENABLED (").append(action(d)).append(")").append(of(no)).append("\n"); next.clear(); b.append("En2 == ENABLED (").append(action(d - 1)).append(")").append(of(no)).append("\n"); next.clear(); c.append("INVARIANTS En En2\n"); }
+    if (kind == 2) { b.append("Inv == ").append(p(2) ? chain(1) : cond(d)).append(of(no)).append("\nInv2 == \\A x \\in s : ").append(with("x", NUM, () -> cond(d - 1))).append(of(no)).append("\nCon == ").append(p(2) ? chain(1) : cond(d)).append(of(no)).append("\n"); b.append("Inv3 == ").append(holds(2)).append("\nInv4 == ").append(holds(1)).append("\nCon2 == ").append(holds(1)).append("\n"); c.append("INVARIANTS Inv Inv2 Inv3 Inv4\nCONSTRAINTS Con Con2\n"); b.append("Always == []").append(holds(1)).append("\nOften == []<>").append(holds(1)).append("\n"); if (p(3)) c.append("PROPERTIES Always Often\n"); next.addAll(Arrays.asList(VARS)); b.append("ACon == ").append(cond(d)).append(of(no)).append("\nProp == [][").append(cond(d)).append(of(no)).append("]_vars\n"); c.append("ACTION_CONSTRAINT ACon\nPROPERTY Prop\n"); next.clear(); }
+    if (kind == 3) { b.append("En == (ENABLED (").append(action(d)).append("))").append(of(no)).append("\n"); next.clear(); b.append("En2 == (ENABLED (").append(action(d - 1)).append("))").append(of(no)).append("\n"); next.clear(); c.append("INVARIANTS En En2\n"); }
     Path q = null; b.append("Spec == Init /\\ [][Next]_vars\n====\n"); return b + "\0" + c + "SPECIFICATION Spec\n";
   }
   public static void main(String[] a) throws Exception {

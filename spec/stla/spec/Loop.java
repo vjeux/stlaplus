@@ -4,6 +4,9 @@ package stla.spec;
  * The search of {@link Store} as machine code. It makes the next states of up to 64 states ahead, tells the processor to fetch their places in the table, and looks for them one after the other, in TLC's order: what `Store.expand` and
  * `Store.one` do. A state counts as known only if all words of its row are the same. The code comes back where something else has to happen, and says where it was. Then nothing of the next state at that place has happened yet.
  *
+ * Several workers can run it at the same time (`shared`), each with words, lists and registers of its own. Then a row gets its place in the table by one instruction that no other processor can interrupt, and only if the place is still
+ * empty. The row itself is written before. So whoever finds a number in the table also finds the row, and nobody has to wait for anybody.
+ *
  * It has one argument, an array of numbers: the words below. rbx has its address, r12 that of the lists of next states, r13 that of the table, r14 that of the addresses of the rows; r15 is the number of rows, rbp the place in the lists.
  *
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the search itself is machine code, it comes back where something else has to happen, and a state of one word stands in the table itself; up to symmetry, the words that are compared are made for all next states between making them and looking for them.
@@ -13,19 +16,29 @@ final class Loop extends Asm {
   static final int HEAD = 0, SIZE = 1, LIMIT = 2, ROOM = 3, SHIFT = 4, MASK = 5;
   /** Words that the next states of all finished states took in the lists; the first state that has a list, and how many have one. */
   static final int WORDS = 6, AHEAD = 7, LISTS = 8;
-  /** How many states get lists, and which of them is in work. PHASE is 1 if its code goes on where it was, 2 if it begins again, 3 if the words that are compared are in the lists now; STOP is 1 if the lists are all that is needed. */
+  /** How many states get lists, and which of them is in work. PHASE is 1 if its code goes on where it was, 2 if it begins again, 3 if the words that are compared are in the lists now, 4 if the search goes on at PLACE; STOP is 1 if the lists are all that is needed. */
   static final int COUNT = 9, NEXT = 10, PHASE = 11, STOP = 12;
   /** The place in the lists, the end of this one, and the number of rows when the state began. */
   static final int PLACE = 13, END = 14, START = 15; private static final int SLOT = 16, HASH = 17;
   /** Addresses, which the runtime writes before each call. */
-  static final int ADDRESSES = 18; private static final int TABLE = 18, ROWS = 19, OUT = 20, REGS = 21, TREGS = 22, TERMS = 23;
+  static final int ADDRESSES = 18; static final int TABLE = 18, ROWS = 19, OUT = 20, REGS = 21, TREGS = 22, TERMS = 23;
   /** The code for all next states, and that of the four tests. */
   static final int CODE = 24, TEST = 25;
   /** Where the list of each state begins; how many states had 0, 1, ... new next states, the last one for all from 31 on. */
-  static final int AT = 32, DEGREE = 100, LENGTH = 132;
-  /** Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`. */
-  /** Results: all states up to LIMIT are done; somebody has to go on at PLACE; the constraints are not certain, and nothing of this state is done; the lists are there. */
-  static final int DONE = 0, HERE = 1, BEFORE = 2, LISTED = 3;
+  static final int AT = 32, DEGREE = 100;
+  /** For the behavior graph: the next free word for records, and where the record of the present state begins; the next free word for what is said about the nodes of new states; and the last place for a record at which there is room for the next lists. */
+  static final int EDGE = 132, FROM = 133, NEWS = 134, LAST = 135;
+  /** Whether a predicate has asked for the present state, and the number of the next state in work. */
+  private static final int ASKED = 136, NUMBER = 137; static final int LENGTH = 138;
+  /**
+   * Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`; or, with `apart`, where the code for these stands, 0 if there are none. Then comes what
+   * {@link Graph} says.
+   */
+  /**
+   * Results: all states up to LIMIT are done; somebody has to go on at PLACE; the constraints are not certain, and nothing of this state is done; the lists are there; there is no room for another row, if the code is shared; a predicate of a
+   * temporal property asks: all next states of the state at HEAD are in the store, and nothing is said about it in the graph.
+   */
+  static final int DONE = 0, HERE = 1, BEFORE = 2, LISTED = 3, FULL = 4, TESTS = 5;
   /** Results of the code for next states are given on with this number added. */
   static final int CODE_SAYS = 10;
   static final int MANY = 64;
@@ -33,14 +46,14 @@ final class Loop extends Asm {
   /** A state outside of the constraints has this bit in its number. */
   static final int OUTSIDE = 40;
 
-  private final int row, step; private final int[] holds;
+  private final int row, step; private final int[] holds; private final boolean apart; private final Graph graph;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
-   * so the code comes back when the lists are there.
+   * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
    */
-  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills) {
-    this.row = row; this.holds = holds; step = row + 2;
+  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph) {
+    this.row = row; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     for (int r : new int[] {RBX, RBP, R12, R13, R14, R15}) push(r); number(SUB, RSP, 8);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -49,6 +62,7 @@ final class Loop extends Asm {
     load(RAX, RBX, HEAD * 8); op(CMP, RAX, RBX, LIMIT * 8); jump(GE, done);
     move(RCX, RAX); op(SUB, RCX, RBX, AHEAD * 8); op(CMP, RCX, RBX, LISTS * 8); jump(L, source);
     // ---------------------------------------------------------------- lists for the next states
+    if (graph != null) { load(RDX, RBX, EDGE * 8); op(CMP, RDX, RBX, LAST * 8); jump(GE, done); }
     store(RAX, RBX, AHEAD * 8); set(0, RBX, LISTS * 8); load(RDX, RBX, LIMIT * 8); op(SUB, RDX, RAX);
     int few = label(); number(CMP, RDX, many); jump(LE, few); number(RDX, many); here(few); store(RDX, RBX, COUNT * 8);
     set(0, RBX, NEXT * 8); set(2, R12, 0);
@@ -59,15 +73,14 @@ final class Loop extends Asm {
     for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RSI, (1 + j) * 8); }
     if (hold > 0) set(0, RSI, hold * 8);
     here(again);
-    load(RDI, RBX, REGS * 8); move(RSI, R12); load(RDX, RBX, TERMS * 8); call(RBX, CODE * 8);
+    load(RDI, RBX, REGS * 8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (!fills) { load(RCX, RBX, SHIFT * 8); move(R8, R13); } call(RBX, CODE * 8);
     number(CMP, RAX, 1); jump(NE, other);
-    // The processor can wait for many places at once, but not for all of these: so it hears of them while the next states of other states are made.
-    load(R9, R12, 0); load(RCX, RBX, NEXT * 8); load(RBP, RBX, RCX, 8, AT * 8); load(RCX, RBX, SHIFT * 8);
-    if (!fills) { int each = label(), mark = label(), end = label(); here(each); op(CMP, RBP, R9); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
-      load(RAX, R12, RBP, 8, (row + 1) * 8); shr(RAX); fetch(R13, RAX, 8, 0); number(ADD, RBP, step); jump(each); here(mark); number(ADD, RBP, 2); jump(each); here(end); }
+    // This code has told the processor about the places in the table that are needed soon. It can wait for many of them at once, while the next states of other states are made.
     number(RAX, 1); with(ADD, RBX, NEXT * 8, RAX); jump(expand);
     here(other); set(1, RBX, PHASE * 8); number(ADD, RAX, CODE_SAYS); jump(out);
-    here(resume); set(0, RBX, PHASE * 8); number(CMP, RAX, 1); jump(E, again); if (fills) { number(CMP, RAX, 3); jump(E, filled); } jump(expand);
+    here(resume); set(0, RBX, PHASE * 8); number(CMP, RAX, 1); jump(E, again); if (fills) { number(CMP, RAX, 3); jump(E, filled); }
+    if (shared) { int lists = label(); number(CMP, RAX, 4); jump(NE, lists); load(RBP, RBX, PLACE * 8); jump(entry); here(lists); }
+    jump(expand);
     here(expanded);
     load(RAX, RBX, COUNT * 8); store(RAX, RBX, LISTS * 8); load(R9, R12, 0); store(R9, RBX, RAX, 8, AT * 8); load(RCX, RBX, SHIFT * 8);
     if (fills) {
@@ -104,9 +117,14 @@ final class Loop extends Asm {
       here(mark); number(ADD, RBP, 2); jump(each);
       here(end); start();
     }
+    if (graph != null) {
+      load(RAX, RBX, FROM * 8); number(ADD, RAX, 1); store(RAX, RBX, EDGE * 8); set(0, RBX, ASKED * 8);
+      load(RAX, RBX, HEAD * 8); place(); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RBX, (graph.two + 1 + j) * 8); if (graph.enabled > 0) store(RAX, RBX, (graph.one + 1 + j) * 8); }
+      for (int i = 0; i < graph.enabled; i++) { says(i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); }
+    }
     if (deadlock) { op(CMP, RBP, RBX, END * 8); jump(GE, here); }
     // ---------------------------------------------------------------- one of its next states
-    int finished = label(), next = label(), probe = label(), behind = label(), fresh = label();
+    int finished = label(), next = label(), probe = label(), seen = label(), behind = label(), fresh = label(), full = label(), edge = label();
     here(entry);
     op(CMP, RBP, RBX, END * 8); jump(GE, finished);
     small(CMP, R12, RBP, 8, 0, 0); jump(L, here); // an action that asks
@@ -116,14 +134,17 @@ final class Loop extends Asm {
     if (inside) { number(RSI, Long.MIN_VALUE); op(OR, RSI, R12, RBP, 8, 8); }
     here(probe);
     load(RAX, R13, RDI, 8, 0); test(RAX); jump(E, fresh);
+    here(seen);
     if (inside) { op(CMP, RAX, RSI); jump(NE, behind); }
     else { move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, behind);
-    move32(RAX, RAX); number(SUB, RAX, 1); place();
+    move32(RAX, RAX); number(SUB, RAX, 1); if (graph != null) move(R9, RAX); place();
     for (int j = 0; j < key; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); op(CMP, RAX, RDX, j * 8); jump(NE, behind); } }
+    if (graph != null) { here(edge); edge(); }
     here(next); number(ADD, RBP, step); jump(entry); // it is known, or counts for nothing
     here(behind); number(ADD, RDI, 1); op(AND, RDI, RBX, MASK * 8); jump(probe);
     here(fresh);
     boolean limits = !before && (holds[STATE] >= 0 || holds[STEP] >= 0);
+    int enter = label(); if (!limits && holds[VALID] >= 0 && apart) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); test(RAX); jump(E, enter); } // no invariant depends on what has changed
     if (limits || holds[VALID] >= 0) {
       store(RDI, RBX, SLOT * 8); store(RSI, RBX, HASH * 8);
       if (limits && holds[STATE] >= 0) { test(STATE, here); test(RAX); jump(E, next); }
@@ -131,23 +152,63 @@ final class Loop extends Asm {
       if (holds[VALID] >= 0) { test(VALID, here); test(RAX); jump(E, here); }
       load(RDI, RBX, SLOT * 8); load(RSI, RBX, HASH * 8);
     }
-    op(CMP, R15, RBX, ROOM * 8); jump(GE, here);
+    here(enter); op(CMP, R15, RBX, ROOM * 8); jump(GE, shared ? full : here);
     move(RAX, R15); place(); for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RDX, j * 8); }
     move(RDX, R15); shr(RDX, 10); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 8); move(RAX, R15); number(AND, RAX, 16383); load(RCX, RBX, HEAD * 8); store32(RCX, RDX, RAX, 4, 0);
-    number(ADD, R15, 1); if (!inside) { shr(RSI, 32); shl(RSI, 32); op(OR, RSI, R15); } store(RSI, R13, RDI, 8, 0);
-    jump(next);
+    if (shared) {
+      // Another worker can have been faster. Then its state stands there now, which can be the same one; this row counts for nothing, and the next one takes its place.
+      if (!inside) { shr(RSI, 32); shl(RSI, 32); lea(RAX, R15, -1, 1, 1); op(OR, RSI, RAX); } number(RAX, 0); swap(RSI, R13, RDI, 8, 0); jump(NE, seen); number(ADD, R15, 1);
+    } else { number(ADD, R15, 1); if (!inside) { shr(RSI, 32); shl(RSI, 32); op(OR, RSI, R15); } store(RSI, R13, RDI, 8, 0); }
+    if (graph != null) { number(R9, 1L << 32); lea(RAX, R15, -1, 1, -1); op(OR, R9, RAX); jump(edge); } else jump(next);
     // ---------------------------------------------------------------- the ends
     here(finished);
+    if (graph != null) {
+      load(RAX, RBX, EDGE * 8); load(RCX, RBX, FROM * 8); op(SUB, RAX, RCX); number(SUB, RAX, 1); store(RAX, RBX, RCX, 8, 0);
+      if (graph.steps > 0) copy(graph.two, graph.two + row); load(RAX, RBX, HEAD * 8); step();
+      if (graph.states > 0) copy(graph.two, graph.one); for (int i = 0; i < graph.states; i++) { says(graph.enabled + graph.steps + i, graph.one); note(EDGE); }
+      int said = label(); load(RAX, RBX, ASKED * 8); test(RAX); jump(E, said); store(RBP, RBX, PLACE * 8); number(RAX, TESTS); jump(out); here(said);
+      load(RAX, RBX, EDGE * 8); store(RAX, RBX, FROM * 8);
+    }
     move(RAX, R15); op(SUB, RAX, RBX, START * 8); int all = label(); number(CMP, RAX, 31); jump(LE, all); number(RAX, 31); here(all);
-    load(RDX, RBX, RAX, 8, DEGREE * 8); number(ADD, RDX, 1); store(RDX, RBX, RAX, 8, DEGREE * 8);
+    load(RDX, RBX, RAX, 8, DEGREE * 8); number(ADD, RDX, 1); store(RDX, RBX, RAX, 8, DEGREE * 8); if (graph != null) store(R15, RBX, START * 8);
     move(RDX, RBP); start(); op(SUB, RDX, RBP); with(ADD, RBX, WORDS * 8, RDX);
     number(RAX, 1); with(ADD, RBX, HEAD * 8, RAX); jump(top);
     here(early); start(); store(RBP, RBX, PLACE * 8); number(RAX, BEFORE); jump(out);
     here(here); store(RBP, RBX, PLACE * 8); number(RAX, HERE); jump(out);
+    here(full); store(RBP, RBX, PLACE * 8); number(RAX, FULL); jump(out);
     here(done); number(RAX, DONE);
     here(out); store(R15, RBX, SIZE * 8); number(ADD, RSP, 8); for (int r : new int[] {R15, R14, R13, R12, RBP, RBX}) pop(r); back();
   }
 
+  /**
+   * The next state at rbp has the number in r9, with bit 32 if it is new. This writes down the step and what the predicates say about it, and about a new state. Changes all registers but rbx, rbp and r12 to r15.
+   */
+  private void edge() {
+    if (graph.steps > 0) for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.two + 1 + row + j) * 8); }
+    move(RAX, R9); step(); if (graph.nodes == 0) return;
+    int old = label(); load(RAX, RBX, NUMBER * 8); shr(RAX, 32); jump(E, old);
+    for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.one + 1 + j) * 8); }
+    for (int i = 0; i < graph.nodes; i++) {
+      says(graph.enabled + graph.steps + graph.states + i, graph.one); int s = graph.bit[i] % 64; if (s == 0) { note(NEWS); continue; }
+      shl(RAX, s); load(RCX, RBX, NEWS * 8); op(OR, RAX, RBX, RCX, 8, -8); store(RAX, RBX, RCX, 8, -8);
+    }
+    here(old);
+  }
+  /** Writes down a step: rax is the number of the state that it goes to, and its row stands beside that of the present state if there are pieces for steps. */
+  private void step() {
+    store(RAX, RBX, NUMBER * 8); if (!graph.packed || graph.steps == 0) note(EDGE);
+    for (int i = 0; i < graph.steps; i++) { says(graph.enabled + i, graph.two); if (graph.packed) { shl(RAX, Records.LOW); op(OR, RAX, RBX, NUMBER * 8); } note(EDGE); }
+  }
+  /** Copies the row that stands behind the word `from`. */
+  private void copy(int from, int to) { for (int j = 1; j <= row; j++) { load(RAX, RBX, (from + j) * 8); store(RAX, RBX, (to + j) * 8); } }
+  /** rax = what the piece of code with this number says, on the registers that begin at the word `regs`. If it asks, that is written down, and rax counts for nothing. */
+  private void says(int i, int regs) {
+    int no = label(), end = label(); if (graph.holds[i] > 0) set(0, RBX, (regs + graph.holds[i]) * 8);
+    lea(RDI, RBX, -1, 1, regs * 8); move(RSI, R12); load(RDX, RBX, TERMS * 8); call(RBX, (graph.code + i) * 8);
+    number(CMP, RAX, 1); jump(NE, no); load(RAX, RBX, regs * 8); jump(end); here(no); set(1, RBX, ASKED * 8); number(RAX, 0); here(end);
+  }
+  /** Writes rax to the place that stands in the word `at`, and goes on by one there. Changes rcx. */
+  private void note(int at) { load(RCX, RBX, at * 8); store(RAX, RBX, RCX, 8, 0); number(ADD, RCX, 1); store(RCX, RBX, at * 8); }
   /** rbp = where the list of the state in work begins. Changes rcx. */
   private void start() { load(RCX, RBX, HEAD * 8); op(SUB, RCX, RBX, AHEAD * 8); load(RBP, RBX, RCX, 8, AT * 8); }
   /** rdx = the address of row rax. Changes rax. A piece has 1 << 14 rows, see `Store.BITS`; its address and that of the parents stand side by side. */
@@ -157,9 +218,11 @@ final class Loop extends Asm {
     load(R8, RBX, TREGS * 8); int o = 1;
     if (i == STEP || i == IMPLIED) { load(RAX, RBX, HEAD * 8); place(); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, R8, (o + j) * 8); } o += row; }
     for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, R8, (o + j) * 8); }
-    if (i == VALID) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); store(RAX, R8, (o + row) * 8); }
-    if (holds[i] > 0) set(0, R8, holds[i] * 8);
-    move(RDI, R8); move(RSI, R12); load(RDX, RBX, TERMS * 8); call(RBX, (TEST + i) * 8);
+    boolean own = i == VALID && apart; int none = label(), end = label();
+    if (i == VALID) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); if (own) { test(RAX); jump(E, none); } else store(RAX, R8, (o + row) * 8); }
+    if (holds[i] > 0 && !own) set(0, R8, holds[i] * 8);
+    move(RDI, R8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (own) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); call(RBX, RAX, 8, LENGTH * 8); } else call(RBX, (TEST + i) * 8);
     number(CMP, RAX, 1); jump(NE, no); load(RAX, RBX, TREGS * 8); load(RAX, RAX, 0);
+    if (own) { jump(end); here(none); number(RAX, 1); } here(end);
   }
 }

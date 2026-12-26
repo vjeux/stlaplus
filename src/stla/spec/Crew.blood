@@ -1,0 +1,1922 @@
+namespace stla
+
+// Translated from stla/spec/Crew.java
+
+// Several workers that search together on the rows of a {@link Store}: the thread that has the store, and helpers with threads of their own. TLC's other workers stand still all the time. They search in phases. A phase begins when enough
+// states wait, and it ends when none is left, or when something has to happen that only one can do while all others stand still: TLC looks at a state, the table grows, or somebody wants the workers to stop. Between two phases the store
+// goes on as with one worker. A phase begins with the thread that has the store, and whoever sees that more waits than the workers of now can take calls another one.
+//
+// - The states that wait are pieces of at most 64 rows, all of one level, in a list. A worker takes the first piece, or some of them if many wait. For each piece it makes the next states of all its states ({@link Loop}), and looks for them.
+//   The longer the code needs for a state, the smaller are the pieces.
+// - Each worker has a block of rows for the new states that it finds. They go to the end of the list as whole pieces, and at once if another worker has nothing to do.
+// - A state gets into the table by one instruction that no other processor can interrupt, and only if its place is still empty. Nothing ever leaves the table. So no state gets there twice, and a state is known by its whole row only, as
+//   with one worker.
+// - Before a worker looks for the next states of a piece, it knows how many there are, and there is room for all of them. So it never has to stop in the middle of a state for want of room.
+// - An answer that is missing in {@link Terms} is worked out by the worker that needs it, one at a time. The others go on: they see either the whole answer or none.
+//
+// TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
+// class stla.spec.Crew
+@derive(Copy, Eq) pub struct Crew { pub r: u32 }
+pub const Crew.null: Crew = Crew { r: 0 }
+@inline(always) pub fn Crew.nn(this: Crew, site: u64) -> Crew fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Crew.keep(this: Crew, sf: u32, k: u64, vm: VM) -> Crew { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Crew.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Crew }
+@inline(always) pub fn Crew.cast(o: u32, vm: VM) -> Crew fails { Ex } { if o != 0 && !Crew.is(o, vm) { fail badCast(o, C_Crew, vm) }; Crew { r: o } }
+pub const Crew.BITS: i32 = 14
+pub const Crew.PART: i32 = 16384
+pub const Crew.BLOCK: i32 = 64
+pub const Crew.MANY: i32 = 16
+@inline(always) @overflow(wrap) pub fn Crew.LARGE_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2071].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.LARGE_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2071].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.LEAST_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2072].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.LEAST_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2072].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.MOST_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2073].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.MOST_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2073].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.END_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2074].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.END_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2074].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+pub const Crew.HOLE: i32 = -3
+pub const Crew.LEFT: i32 = 0
+pub const Crew.GROW: i32 = 1
+pub const Crew.TLC: i32 = 2
+pub const Crew.TERMS: i32 = 3
+pub const Crew.STOP: i32 = 4
+pub const Crew.TESTED: i32 = 5
+pub const Crew.SLOW: i32 = 6
+@inline(always) pub fn Crew.WHY_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[2075].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.WHY_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2075].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.s_(this: Crew, vm: VM) -> Store { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Store { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.s_set(this: Crew, v: Store, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.size_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.size_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.hands_(this: Crew, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.hands_set(this: Crew, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.list_(this: Crew, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.list_set(this: Crew, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.next_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.next_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.end_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.end_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.waiting_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.waiting_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 7].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 8].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.portion_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.portion_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.each_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.each_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.begun_(this: Crew, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.begun_set(this: Crew, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.ending_(this: Crew, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn Crew.ending_set(this: Crew, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn Crew.busy_(this: Crew, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn Crew.busy_set(this: Crew, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn Crew.over_(this: Crew, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Crew.over_set(this: Crew, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.why_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.why_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.tested_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.tested_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.phases_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.phases_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.highest_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.highest_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.pieces_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 19].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 20].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.pieces_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 19].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 20].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.takes_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 21].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 22].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.takes_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 21].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 22].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.ends_(this: Crew, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 23].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.ends_set(this: Crew, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 23].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.bad_(this: Crew, vm: VM) -> Throwable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Throwable { r: m[this.r.to_u64() + 24].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.bad_set(this: Crew, v: Throwable, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 24].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.joined_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 25].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.joined_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 25].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.active_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 26].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.active_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 26].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.idle_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 27].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.idle_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 27].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Crew.top_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 28].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.top_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 28].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.most_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 29].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 30].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.most_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 29].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 30].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.given_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 31].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 32].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.given_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 31].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 32].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.states_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 33].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 34].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.states_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 33].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 34].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.done_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 35].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 36].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.done_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 35].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 36].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.before_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 37].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 38].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.before_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 37].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 38].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.made_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 39].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 40].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.made_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 39].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 40].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.run_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 41].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.run_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 41].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.credit_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 42].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.credit_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 42].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.asked_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 43].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 44].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.asked_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 43].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 44].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.vain_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 45].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.vain_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 45].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.moving_(this: Crew, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 46].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Crew.moving_set(this: Crew, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 46].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.NONE_(vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[2076].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.NONE_set(v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2076].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.alone_(this: Crew, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 47].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 48].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Crew.alone_set(this: Crew, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 47].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 48].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+pub const Crew.GAIN: f64 = 1.1f64
+@inline(always) @overflow(wrap) pub fn Crew.WHILE_(vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[2077].load(std.sync.Ordering.Relaxed).to_u64() | (m[2077 + 1].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.WHILE_set(v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[2077].store(w.to_u32(), std.sync.Ordering.Relaxed); m[2077 + 1].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.looks_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 49].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 50].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.looks_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 49].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 50].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.begin_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 51].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 52].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.begin_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 51].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 52].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.together_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 53].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 54].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.together_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 53].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 54].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.nanos_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 55].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 56].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.nanos_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 55].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 56].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.pause_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 57].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 58].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.pause_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 57].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 58].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.penalty_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 59].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 60].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.penalty_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 59].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 60].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.single_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 61].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 62].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.single_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 61].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 62].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.spent_(this: Crew, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 63].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 64].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew.spent_set(this: Crew, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 63].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 64].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.stale_(this: Crew, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 65].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Crew.stale_set(this: Crew, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 65].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.FAST_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2079].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Crew.FAST_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2079].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.parts_(this: Crew, vm: VM) -> Crew_Parts { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Crew_Parts { r: m[this.r.to_u64() + 66].load(std.sync.Ordering.SeqCst) } }
+@inline(always) pub fn Crew.parts_set(this: Crew, v: Crew_Parts, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 66].store(v.r, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Crew.deepest_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 67].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.deepest_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 67].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.LOOKS_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2080].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.LOOKS_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2080].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.old_(this: Crew, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 68].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.old_set(this: Crew, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 68].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.larger_(this: Crew, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 69].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.larger_set(this: Crew, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 69].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.narrower_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 70].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.narrower_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 70].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.times_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 71].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.times_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 71].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.slices_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 72].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.slices_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 72].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.slice_(this: Crew, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 73].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.slice_set(this: Crew, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 73].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew.late_(this: Crew, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 74].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew.late_set(this: Crew, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 74].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew.SLICES_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2081].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew.SLICES_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2081].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+// So many pieces a worker takes at most at once, and so many blocks of 64 rows it gets at most. The more there is to do, the less often the workers should have to wait for each other.
+// For tests: the most rows in a piece; how many states have to wait before a phase begins; it ends after so many pieces; and tables with so many places grow by the work of all.
+// What stands in `Store.parents` for a row without a state.
+// Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone.
+@overflow(wrap)
+pub fn Crew.init(this: Crew, s: Store, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.portion_set(Crew.MOST_(vm), vm)
+    this.each_set(1, vm)
+    this.begun_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+    this.ends_set(IntArr.new(Crew.WHY_(vm).len(0xb85a441, vm)?, vm, mut th)?, vm)
+    this.penalty_set(4096i64, vm)
+    this.stale_set(Crew.FAST_(vm), vm)
+    this.late_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
+    this.s_set(s, vm)
+    this.size_set(n, vm)
+    this.hands_set(Arr.new(n, C_Crew_Hand, vm, mut th)?, vm)
+    {
+        let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
+        while i < n {
+            this.hands_(vm).keep(sf, 0, vm).set(i, Crew_Hand.new(this, i, vm, mut th)?.r, C_Crew_Hand, 0x91d3fd0, vm)?
+            i = i + 1
+        }
+        th.sp = sf
+    }
+    this.list_set(LongArr.new((2 * Crew.front(this, vm)) + 64, vm, mut th)?, vm)
+    this.next_set({ let t1: i32 = Crew.front(this, vm); this.end_set(t1, vm); t1 }, vm)
+    return ()
+}
+pub fn Crew.new(a0: Store, a1: i32, vm: VM, mut th: Th) -> Crew needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Crew { r: alloc(C_Crew, 75, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+// ---------------------------------------------------------------- the states that wait
+// Pieces of rows. In front of the first one there is room for those that somebody gives back. During a phase, this and all that the workers share belongs to whoever has the monitor of this object.
+@inline(always) @overflow(wrap) pub fn Crew.front(this: Crew, vm: VM) -> i32 {
+    return (19 * this.size_(vm)) + 2
+}
+
+@inline(always) @overflow(wrap) pub fn Crew.piece(first: i32, n: i32, level: i32) -> i64 {
+    return ((first.to_i64() << 32i64) | (level.to_i64() << 8i64)) | n.to_i64()
+}
+
+@inline(always) @overflow(wrap) pub fn Crew.first(p: i64) -> i32 {
+    return (p.to_u64() >> 32i64.to_u64()).to_i64().to_i32()
+}
+
+@inline(always) @overflow(wrap) pub fn Crew.level(p: i64) -> i32 {
+    return (p.to_i32().to_u32() >> 8i32.to_u32()).to_i32()
+}
+
+@inline(always) @overflow(wrap) pub fn Crew.count(p: i64) -> i32 {
+    return p.to_i32() & 255
+}
+
+// So many states make a piece, which should take about 20 microseconds; and so many pieces have to wait for each worker before another one comes, enough for 100.
+/// How many states have to wait before a phase begins, if the store does so many in so many nanoseconds.
+@overflow(wrap)
+pub fn Crew.least(n: f64, nanos: f64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return if !Crew.FAST_(vm) || (nanos <= 0.0f64) { Crew.LEAST_(vm) } else { Math.max_double_double(Math.min_int_int(8, Crew.LEAST_(vm)).to_f64(), Math.min_double_double(Crew.LEAST_(vm).to_f64(), (n / nanos) * 100000.0f64, vm, mut th)?, vm, mut th)?.to_i32() }
+}
+
+/// Rows that come after all others.
+@overflow(wrap)
+pub fn Crew.add(this: Crew, first: i32, n: i32, level: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let first: i32 = first
+    let n: i32 = n
+    this.waiting_set(this.waiting_(vm) + n.to_i64(), vm)
+    while n > 0 {
+        th.poll(vm)
+        let k: i32 = Math.min_int_int(n, this.portion_(vm))
+        if this.end_(vm) == this.list_(vm).len(0xd9c762c, vm)? {
+            Crew.room(this, vm, mut th)?
+        }
+        this.list_(vm).set({ let t1: i32 = this.end_(vm); this.end_set(t1 + 1, vm); t1 }, Crew.piece(first, k, level), 0x21d8e7c, vm)?
+        first = first + k
+        n = n - k
+    }
+    return ()
+}
+
+/// At most 64 rows that come before all others.
+@overflow(wrap)
+pub fn Crew.front_int_int_int(this: Crew, first: i32, n: i32, level: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if n == 0 {
+        return ()
+    }
+    if this.next_(vm) == 0 {
+        Crew.room(this, vm, mut th)?
+    }
+    this.waiting_set(this.waiting_(vm) + n.to_i64(), vm)
+    this.list_(vm).set({ let t1: i32 = this.next_(vm) - 1; this.next_set(t1, vm); t1 }, Crew.piece(first, n, level), 0x21d8e7c, vm)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew.room(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let n: i32 = this.end_(vm) - this.next_(vm)
+    let f: i32 = Crew.front(this, vm)
+    let sf = th.enter(2, 2, vm)?
+    let l: LongArr = (if (2 * (n + f)) > this.list_(vm).len(0xd9c762c, vm)? { LongArr.new((2 * (n + f)) + 64, vm, mut th)? } else { this.list_(vm) }).keep(sf, 0, vm)
+    System.arraycopy(Object { r: this.list_(vm).r }.keep(sf, 1, vm), this.next_(vm), Object { r: l.r }, f, n, System.on(vm, mut th)?, mut th)?
+    this.list_set(l, vm)
+    this.next_set(f, vm)
+    this.end_set(f + n, vm)
+    th.sp = sf; return ()
+}
+
+/// The next piece for the store itself; 0 if there is none.
+@overflow(wrap)
+pub fn Crew.next(this: Crew, vm: VM) -> i64 fails { Ex } {
+    if this.next_(vm) == this.end_(vm) {
+        return 0i64
+    }
+    let p: i64 = this.list_(vm).at({ let t1: i32 = this.next_(vm); this.next_set(t1 + 1, vm); t1 }, 0x8315895, vm)?
+    this.waiting_set(this.waiting_(vm) - Crew.count(p).to_i64(), vm)
+    return p
+}
+
+@inline(always) pub fn Crew.waiting(this: Crew, vm: VM) -> i64 {
+    return this.waiting_(vm)
+}
+
+pub fn Crew.all_(this: Crew, vm: VM, mut th: Th) -> LongArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(Arrays.copyOfRange_longs_int_int(this.list_(vm).keep(sf, 0, vm), this.next_(vm), this.end_(vm), vm, mut th)?, sf, mut th)
+}
+
+// States that a worker could not do, and how many new states it had already found from each of them. The store does them before the next phase: they come first.
+/// The number for a row, once; -1 if it is none of these.
+pub fn Crew.begun(this: Crew, row: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if Map.isEmpty_v(this.begun_(vm).nn(0x7b9ff21)?, vm, mut th)? {
+        return -1
+    }
+    let sf = th.enter(1, 1, vm)?
+    let n: Integer = Integer.cast(({ let t1: Map = this.begun_(vm); let t2: Object = Object { r: Integer.valueOf_int(row, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.remove_Object_v(t1.nn(0x7352e3c)?, t2, vm, mut th)? }).r, vm)?
+    return leave(if n.r == 0 { -1 } else { Integer.intValue(n, vm) }, sf, mut th)
+}
+
+// ---------------------------------------------------------------- phases
+// How many workers take part in this phase, how many of these are not through with it, and how many have nothing to do at the moment.
+// The first row that belongs to no block; how many states the table may have; how many places in it are given away; the states in it, and how many of them are done.
+// Next states that TLC has not heard of yet.
+// How many rows a worker gets at once in this phase, and how many places in the table.
+/// Whether the workers may search together now, if so many states wait.
+@inline(always) pub fn Crew.ready(this: Crew, open: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return ((Map.isEmpty_v(this.begun_(vm).nn(0x7b9ff21)?, vm, mut th)? && (this.pause_(vm) <= 0i64)) && !this.stale_(vm)) && (open >= Crew.least(this.alone_(vm), 1.0f64, vm, mut th)?.to_i64())
+}
+
+/// How many more states the table should have room for when a phase begins.
+@inline(always) @overflow(wrap) pub fn Crew.wants(this: Crew, states: i64, vm: VM) -> i64 {
+    return Math.max_long_long(Math.max_long_long(1024i64, 2i64 * this.asked_(vm)) * Math.min_int_int(8, this.size_(vm)).to_i64(), states / 2i64)
+}
+
+// The most places that a worker has asked for in vain; and how many phases in a row have ended for want of room before anything was done.
+@inline(always) pub fn Crew.busy(this: Crew, vm: VM) -> bool {
+    return this.busy_(vm)
+}
+
+/// The store has its own numbers again.
+@inline(always) pub fn Crew.rests(this: Crew, vm: VM) {
+    this.busy_set(false, vm)
+    return ()
+}
+
+pub fn Crew.again(this: Crew, row: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let _ = { let t1: Map = this.begun_(vm); let t2: Object = Object { r: Integer.valueOf_int(row, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Object = Object { r: Integer.valueOf_int(n, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.put_v(t1.nn(0xeaa22d4)?, t2, t3, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+/// So many workers search together: as many as TLC would have, if there are so many processors. `-Dstla.compile.crew=N`, for tests: so many in any case; 0 or 1: the store works alone.
+pub fn Crew.workers(vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew, Math.min_int_int(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?, Runtime.availableProcessors_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x3b82465)?, vm, mut th)?), Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm)
+}
+
+pub fn Crew.states(this: Crew, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        let rr3: i64 = this.states_(vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    }
+    return 0
+}
+
+/// How many states were done in the last phase.
+@inline(always) @overflow(wrap) pub fn Crew.finished(this: Crew, vm: VM) -> i64 {
+    return this.done_(vm) - this.before_(vm)
+}
+
+@overflow(wrap)
+pub fn Crew.open(this: Crew, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        let rr3: i64 = Math.max_long_long(0i64, this.states_(vm) - this.done_(vm))
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    }
+    return 0
+}
+
+pub fn Crew.finish(this: Crew, w: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.ending_(vm) {
+        return ()
+    }
+    this.ending_set(true, vm)
+    this.why_set(w, vm)
+    Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    return ()
+}
+
+/// Somebody wants the workers to stop.
+pub fn Crew.stop(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        if this.busy_(vm) {
+            Crew.finish(this, Crew.STOP, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// The store does not need the helpers any more.
+@overflow(wrap)
+pub fn Crew.close(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        this.over_set(true, vm)
+        {
+            let arr_: Arr = this.hands_(vm)
+            let len_: i32 = arr_.len(0xecac649, vm)?
+            let i_: i32 = 0
+            let sf = th.open(3, 3, vm)?
+            while i_ < len_ {
+                let h: Crew_Hand = Crew_Hand { r: arr_.at(i_, 0x0449d62, vm)? }.keep(sf, 0, vm)
+                let mm3: Object = Object { r: h.r }.nn(0x64f27c5)?.keep(sf, 1, vm)
+                mm3.enter(vm, mut th)?
+                try {
+                    {
+                        Object.notify(Object { r: h.r }.nn(0xde99be6)?, vm, mut th)?
+                    }
+                } catch { ee5 => {
+                    th.sp = sf + 3
+                    vm.drop(sf + 2, sf + 3)
+                    vm.st(sf + 2, ee5.ref())
+                    mm3.exit(vm, mut th)
+                    fail ee5
+                } }
+                mm3.exit(vm, mut th)
+                i_ = i_ + 1
+            }
+            th.sp = sf
+        }
+        if this.phases_(vm) == 0 {
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return ()
+        }
+        let sf = th.open(4, 4, vm)?
+        let b: StringBuilder = StringBuilder.new_Str(cat7(S_crew_of, Str.valueOf_int(this.size_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_at_most__e831, Str.valueOf_int(this.highest_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_at_once, Str.valueOf_int(this.phases_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S_phases, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 0, vm)
+        {
+            let i: i32 = 0
+            while i < Crew.WHY_(vm).len(0xb85a441, vm)? {
+                th.poll(vm)
+                if this.ends_(vm).at(i, 0x514c0ce, vm)? > 0 {
+                    let _ = { let t3: StringBuilder = StringBuilder.append_char(({ let t1: StringBuilder = StringBuilder.append_Str(b.nn(0xbd466e4)?, S__c683, vm, mut th)?; let t2: Str = Str { r: Crew.WHY_(vm).at(i, 0x0a6897b, vm)? }.keep(sf, 1, vm); StringBuilder.append_Str(t1.nn(0xc1d9e6d)?, t2, vm, mut th)? }).nn(0x4613ece)?, ' ', vm, mut th)?; let t4: i32 = this.ends_(vm).at(i, 0x514c0ce, vm)?; StringBuilder.append_int(t3.nn(0xd4e5394)?, t4, vm, mut th)? }
+                }
+                i = i + 1
+            }
+        }
+        Run.count(StringBuilder.toString(StringBuilder.append_Str(StringBuilder.append_long(StringBuilder.append_Str(StringBuilder.append_long(StringBuilder.append_Str(b.nn(0xbd466e4)?, S__2947, vm, mut th)?.nn(0x1cab14d)?, this.pieces_(vm), vm, mut th)?.nn(0xdbfc117)?, S_pieces_taken, vm, mut th)?.nn(0x1cab14d)?, this.takes_(vm), vm, mut th)?.nn(0xdbfc117)?, S_times__da90, vm, mut th)?.nn(0x9fcbba8)?, vm, mut th)?.keep(sf, 1, vm), Run.on(vm, mut th)?, mut th)?
+        this.phases_set(0, vm)
+        th.sp = sf
+    } catch { ee6 => {
+        if ff2 { fail ee6 }
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        vm.st(sf + 1, ee6.ref())
+        mm1.exit(vm, mut th)
+        fail ee6
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// So many parts of the work wait. If they are enough for more than the workers of now, others come. Those that have nothing to do come first, and somebody else has told them.
+@overflow(wrap)
+pub fn Crew.more(this: Crew, parts: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        let i: i32 = 0
+        while (((i < 2) && (this.joined_(vm) < this.size_(vm))) && (this.idle_(vm) == 0)) && (parts > this.joined_(vm)) {
+            th.poll(vm)
+            this.joined_set(this.joined_(vm) + 1, vm)
+            this.active_set(this.active_(vm) + 1, vm)
+            this.highest_set(Math.max_int_int(this.highest_(vm), this.joined_(vm)), vm)
+            i = i + 1
+        }
+    }
+    return ()
+}
+
+/// They come now. To start a thread takes a while, so that is outside of the monitor. If there can't be so many threads, there are no more workers than that: one that can't come leaves at once.
+@overflow(wrap)
+pub fn Crew.call(this: Crew, from_: i32, to: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        let i: i32 = from_
+        let sf = th.enter(2, 2, vm)?
+        while i < to {
+            th.poll(vm)
+            if (!Crew_Hand.call(Crew_Hand { r: this.hands_(vm).at(i, 0x2089317, vm)? }.keep(sf, 0, vm).nn(0x1f4a305)?, vm, mut th)?) {
+                let mm1: Object = Object { r: this.r }
+                mm1.enter(vm, mut th)?
+                try {
+                    {
+                        this.size_set(Math.min_int_int(this.size_(vm), i), vm)
+                        Crew.leave_(this, vm, mut th)?
+                    }
+                } catch { ee3 => {
+                    th.sp = sf + 2
+                    vm.drop(sf + 1, sf + 2)
+                    vm.st(sf + 1, ee3.ref())
+                    mm1.exit(vm, mut th)
+                    fail ee3
+                } }
+                mm1.exit(vm, mut th)
+            }
+            i = i + 1
+        }
+        th.sp = sf
+    }
+    return ()
+}
+
+/// Whether there is no room for what they need, however often they try.
+@inline(always) pub fn Crew.stands(this: Crew, vm: VM) -> bool {
+    return this.vain_(vm) > 3
+}
+
+/// One phase. All states that wait are in the list. `rows`: how many rows are in use, with holes; `valid`: how many of them have a state. Afterwards {@link #top} and {@link #states} say the same.
+@overflow(wrap)
+pub fn Crew.search(this: Crew, rows: i32, valid: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.top_set(rows, vm)
+    this.most_set((this.s_(vm).nn(0x4637870)?.table_(vm).len(0x8ab0acf, vm)? / 2).to_i64(), vm)
+    this.states_set({ let t1: i64 = valid; this.given_set(t1, vm); t1 }, vm)
+    this.before_set({ let t2: i64 = valid - this.waiting_(vm); this.done_set(t2, vm); t2 }, vm)
+    this.tested_set(0, vm)
+    // All of them together ask for an eighth of the places at once.
+    this.run_set(Math.max_long_long(Crew.BLOCK.to_i64(), Math.min_long_long(1024i64, ldiv(this.most_(vm) - valid, 16i64 * this.size_(vm).to_i64())? & (-64i64))).to_i32(), vm)
+    this.credit_set(Math.max_long_long(Crew.BLOCK.to_i64(), Math.min_long_long(4096i64, ldiv(this.most_(vm) - valid, 8i64 * this.size_(vm).to_i64())?)).to_i32(), vm)
+    {
+        let i: i64 = rows.to_i64()
+        while i < (this.s_(vm).nn(0xbead79f)?.parts_(vm).to_i64() << Crew.BITS.to_i64()) {
+            Arrays.fill_ints_int_int_int(IntArr { r: this.s_(vm).nn(0x1ea51fc)?.parents_(vm).at((i >> Crew.BITS.to_i64()).to_i32(), 0x1aa535a, vm)? }, i.to_i32() & 16383, Crew.PART, Crew.HOLE, vm, mut th)?
+            i = ((i >> Crew.BITS.to_i64()) + 1i64) << Crew.BITS.to_i64()
+        }
+    }
+    // Where each part stands has to be written down before anybody can see one of its rows in the table. So there is room for all parts that can come.
+    let all_: i32 = (((this.most_(vm) + (this.size_(vm).to_i64() * this.run_(vm).to_i64())) >> Crew.BITS.to_i64()).to_i32() + this.s_(vm).nn(0xbead79f)?.parts_(vm)) + 2
+    if this.s_(vm).nn(0xede494b)?.places_(vm).len(0xa28aada, vm)? < (2 * all_) {
+        let t3: Store = this.s_(vm); let t4: LongArr = LongArr.new(2 * all_, vm, mut th)?; t3.nn(0x3daade0)?.places_set(t4, vm)
+        this.s_(vm).nn(0x502cc56)?.placed_set(0, vm)
+    }
+    if this.s_(vm).nn(0x00667c1)?.placed_(vm) < this.s_(vm).nn(0xbead79f)?.parts_(vm) {
+        Machine.places(this.s_(vm).nn(0xdb76adb)?.rows_(vm), this.s_(vm).nn(0x1ea51fc)?.parents_(vm), this.s_(vm).nn(0x00667c1)?.placed_(vm), this.s_(vm).nn(0xbead79f)?.parts_(vm), this.s_(vm).nn(0xede494b)?.places_(vm), vm)
+        let t5: Store = this.s_(vm); let t6: i32 = this.s_(vm).nn(0xbead79f)?.parts_(vm); t5.nn(0x502cc56)?.placed_set(t6, vm)
+    }
+    let sf = th.open(2, 2, vm)?
+    this.parts_set(Crew_Parts.new(this.s_(vm).nn(0xdb76adb)?.rows_(vm).keep(sf, 1, vm), this.s_(vm).nn(0x1ea51fc)?.parents_(vm).keep(sf, 0, vm), this.s_(vm).nn(0xbead79f)?.parts_(vm), vm, mut th)?, vm)
+    Terms.again(this.s_(vm).nn(0xbd64165)?.engine_(vm).nn(0xd11d2f2)?.terms_(vm).nn(0x41b7eac)?, vm, mut th)?
+    this.phases_set(this.phases_(vm) + 1, vm)
+    this.busy_set(true, vm)
+    this.begin_set(System.nanoTime(System.on(vm, mut th)?, mut th), vm)
+    Crew.all__boolean(this, false, vm, mut th)?
+    let t7: IntArr = this.ends_(vm); let t8: i32 = this.why_(vm); t7.set(t8, t7.at(t8, 0x514c0ce, vm)? + 1, 0x566b207, vm)?
+    Crew.judge(this, System.nanoTime(System.on(vm, mut th)?, mut th) - this.begin_(vm), vm)
+    this.vain_set(if (this.why_(vm) == Crew.GROW) && (this.done_(vm) == this.before_(vm)) { this.vain_(vm) + 1 } else { 0 }, vm)
+    {
+        let i: i32 = 0
+        while i < this.joined_(vm) {
+            th.poll(vm)
+            Crew_Hand.end(Crew_Hand { r: this.hands_(vm).at(i, 0x2089317, vm)? }.keep(sf, 0, vm).nn(0x51e6ffa)?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.joined_(vm) {
+            th.poll(vm)
+            Crew_Hand.rest(Crew_Hand { r: this.hands_(vm).at(i, 0x2089317, vm)? }.keep(sf, 0, vm).nn(0x70278ff)?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.joined_(vm) {
+            th.poll(vm)
+            Crew_Hand.stuck(Crew_Hand { r: this.hands_(vm).at(i, 0x2089317, vm)? }.keep(sf, 0, vm).nn(0x6de3a40)?, vm, mut th)?
+            i = i + 1
+        }
+    }
+    Worker.done_long_longs_int_int(this.s_(vm).nn(0x9a975e1)?.host_(vm).nn(0x4e42308)?, this.made_(vm), Crew.NONE_(vm), 0, 0, vm, mut th)?
+    this.made_set(0i64, vm)
+    if (this.states_(vm) - this.done_(vm)) != this.waiting_(vm) {
+        Crew.search_x1(this, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    th.sp = sf; return ()
+}
+
+// A part of search that ends with an exception.
+@cold fn Crew.search_x1(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat7(S_of__4dd0, Str.valueOf_long(this.states_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S_states__46b0, Str.valueOf_long(this.done_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_are_done_but, Str.valueOf_long(this.waiting_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_wait, vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
+}
+
+// Whether they fill a larger table now.
+/// The store's thread begins with something, others come, and it waits for the last one.
+@overflow(wrap)
+pub fn Crew.all__boolean(this: Crew, move_: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    {
+        {
+            this.moving_set(move_, vm)
+            this.ending_set(false, vm)
+            this.idle_set(0, vm)
+            this.joined_set({ this.active_set(1, vm); 1i32 }, vm)
+        }
+    }
+    mm1.exit(vm, mut th)
+    let base1: u32 = th.sp
+    try {
+        let sf = th.open(1, 1, vm)?
+        Crew_Hand.go(Crew_Hand { r: this.hands_(vm).at(0, 0x2089317, vm)? }.keep(sf, 0, vm).nn(0x927c47f)?, vm, mut th)?
+        th.sp = sf
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(2, vm)
+        let xx3: Throwable = caught(ee3, sf, vm, mut th)
+        if Throwable.is(xx3.r, vm) {
+            let e: Throwable = xx3
+            Crew.failed(this, e.keep(sf, 1, vm), vm, mut th)?
+        } else { fail ee3 }
+        th.sp = sf
+    } }
+    let mm4: Object = Object { r: this.r }
+    mm4.enter(vm, mut th)?
+    let base2: u32 = th.sp
+    try {
+        {
+            this.active_set(this.active_(vm) - 1, vm)
+            let sf = th.open(1, 1, vm)?
+            while this.active_(vm) > 0 {
+                try {
+                    Object.wait(Object { r: this.r }, vm, mut th)?
+                } catch { ee6 => {
+                    th.sp = sf + 1
+                    vm.drop(sf, sf + 1)
+                    let xx6: Throwable = caught(ee6, sf, vm, mut th)
+                    if InterruptedException.is(xx6.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx6.r }
+                    } else { fail ee6 }
+                } }
+            }
+            th.sp = sf
+        }
+    } catch { ee7 => {
+        th.sp = base2
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee7.ref())
+        mm4.exit(vm, mut th)
+        fail ee7
+    } }
+    mm4.exit(vm, mut th)
+    if this.bad_(vm).r != 0 {
+        Crew.all__boolean_x1(this, vm, mut th)?
+        return ()
+    }
+    return ()
+}
+
+// A part of all__boolean that ends with an exception.
+@cold fn Crew.all__boolean_x1(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str_Throwable(cat2(S_a_worker_has_failed, Str.valueOf_Object(Object { r: this.bad_(vm).r }.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 4, vm), this.bad_(vm).keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+@inline(always) pub fn Crew.top(this: Crew, vm: VM) -> i32 {
+    return this.top_(vm)
+}
+
+pub fn Crew.failed(this: Crew, e: Throwable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        if this.bad_(vm).r == 0 {
+            this.bad_set(e, vm)
+        }
+        Crew.finish(this, Crew.STOP, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew.leave_(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        if (({ let t1: i32 = this.active_(vm) - 1; this.active_set(t1, vm); t1 }) == 0) {
+            Object.notifyAll(Object { r: this.r }, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+// It must not take longer than with one worker. So the crew knows how many states the store has done alone in a nanosecond, when it did so last; 0 if nobody knows. Together they have to be so much faster, and they get so many nanoseconds
+// to show it, in one phase or in several.
+// For how many states the store works alone before the next phase, if they were not faster together: each time in a row for twice as many. And whether it has to do some states alone to know how fast that is now: a larger table is slower.
+// `-Dstla.compile.crew.while=N`, for tests: the time to show it, or 0 if there are phases in any case.
+/// The store has done some states alone.
+@overflow(wrap)
+pub fn Crew.alone(this: Crew, n: i64, nanos: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !Crew.FAST_(vm) {
+        return ()
+    }
+    this.pause_set(this.pause_(vm) - n, vm)
+    this.single_set(this.single_(vm) + n, vm)
+    this.spent_set(this.spent_(vm) + nanos, vm)
+    if (this.spent_(vm) <= (Crew.WHILE_(vm) / 10i64)) || (this.single_(vm) == 0i64) {
+        return ()
+    }
+    this.alone_set(this.single_(vm).to_f64() / this.spent_(vm).to_f64(), vm)
+    this.single_set({ this.spent_set(0i64, vm); 0i64 }, vm)
+    this.stale_set(false, vm)
+    this.portion_set(Math.max_double_double(1.0f64, Math.min_double_double(Crew.MOST_(vm).to_f64(), this.alone_(vm) * 20000.0f64, vm, mut th)?, vm, mut th)?.to_i32(), vm)
+    this.each_set(Math.max_double_double(1.0f64, (this.alone_(vm) * 100000.0f64) / this.portion_(vm).to_f64(), vm, mut th)?.to_i32(), vm)
+    return ()
+}
+
+/// Whether they would have to be faster, if they have done so many states in so many nanoseconds more than those that are written down.
+@inline(always) @overflow(wrap) pub fn Crew.slow(this: Crew, n: i64, t: i64, vm: VM) -> bool {
+    return ((Crew.FAST_(vm) && (this.alone_(vm) > 0.0f64)) && ((this.nanos_(vm) + t) > Crew.WHILE_(vm))) && ((this.together_(vm) + n).to_f64() < (((this.nanos_(vm) + t).to_f64() * this.alone_(vm)) * Crew.GAIN))
+}
+
+@overflow(wrap)
+pub fn Crew.judge(this: Crew, t: i64, vm: VM) {
+    if Crew.slow(this, this.done_(vm) - this.before_(vm), t, vm) {
+        this.pause_set(this.penalty_(vm), vm)
+        this.penalty_set(Math.min_long_long(this.penalty_(vm) * 2i64, 16777216i64), vm)
+        this.together_set({ this.nanos_set(0i64, vm); 0i64 }, vm)
+    } else if (this.nanos_(vm) + t) > Crew.WHILE_(vm) {
+        this.penalty_set(4096i64, vm)
+        this.together_set({ this.nanos_set(0i64, vm); 0i64 }, vm)
+    } else {
+        this.together_set(this.together_(vm) + (this.done_(vm) - this.before_(vm)), vm)
+        this.nanos_set(this.nanos_(vm) + t, vm)
+    }
+    this.stale_set(Crew.FAST_(vm) && (this.why_(vm) == Crew.GROW), vm)
+    return ()
+}
+
+/// The next pieces for a worker whose last ones are done. False if the phase is over.
+pub fn Crew.take(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let from_: i32 = 0
+    let to: i32 = 0
+    let r: bool = false
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            from_ = this.joined_(vm)
+            r = Crew.next_Crew_Hand(this, h, vm, mut th)?
+            to = this.joined_(vm)
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    if to > from_ {
+        Crew.call(this, from_, to, vm, mut th)?
+    }
+    return r
+}
+
+@overflow(wrap)
+pub fn Crew.next_Crew_Hand(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    Crew_Hand.tally(h.nn(0x9c0e71a)?, vm)?
+    if h.nn(0x013a557)?.me_(vm) == 0 {
+        Crew.look(this, vm, mut th)?
+    }
+    if ((Crew.END_(vm) > 0) && (({ let t1: i32 = this.tested_(vm) + 1; this.tested_set(t1, vm); t1 }) > Crew.END_(vm))) {
+        Crew.finish(this, Crew.TESTED, vm, mut th)?
+    }
+    if this.idle_(vm) > 0 {
+        Crew_Hand.close(h.nn(0xb70e035)?, vm, mut th)?
+    }
+    Crew.publish(this, h, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    while !this.ending_(vm) {
+        th.poll(vm)
+        if this.next_(vm) < this.end_(vm) {
+            // A large share for each of them only as long as enough is left for all.
+            let n: i32 = Math.max_int_int(1, Math.min_int_int(Crew.MANY, idiv(this.end_(vm) - this.next_(vm), 2 * this.joined_(vm))?))
+            this.takes_set(this.takes_(vm) + 1i64, vm)
+            let t2: Crew_Hand = h; let t3: i32 = { h.nn(0x283fa4b)?.has_set(0, vm); 0i32 }; t2.nn(0x2b7e52c)?.at_set(t3, vm)
+            while (({ let t4: i32 = n; n = t4 - 1; t4 }) > 0) {
+                let p: i64 = this.list_(vm).at(this.next_(vm), 0x8315895, vm)?
+                if Crew.level(p) >= Store.DEEP {
+                    break
+                }
+                this.next_set(this.next_(vm) + 1, vm)
+                this.waiting_set(this.waiting_(vm) - Crew.count(p).to_i64(), vm)
+                h.nn(0xfdc2abc)?.mine_(vm).set({ let t5: i32 = h.nn(0x2a3b027)?.has_(vm); h.has_set(t5 + 1, vm); t5 }, p, 0x22afa62, vm)?
+            }
+            this.pieces_set(this.pieces_(vm) + h.nn(0x2a3b027)?.has_(vm).to_i64(), vm)
+            Crew.more(this, idiv(this.end_(vm) - this.next_(vm), this.each_(vm))?, vm, mut th)?
+            if h.nn(0x2a3b027)?.has_(vm) > 0 {
+                return leave(true, sf, mut th)
+            }
+            Crew.finish(this, Crew.STOP, vm, mut th)?
+            break
+        }
+        // Nothing waits. What this worker has found itself comes first. If all others have nothing to do either, that was all.
+        if Crew_Hand.open(h.nn(0x0271220)?, vm)? > 0 {
+            Crew_Hand.close(h.nn(0xb70e035)?, vm, mut th)?
+            Crew.publish(this, h, vm, mut th)?
+            continue
+        }
+        if this.idle_(vm) == (this.active_(vm) - 1) {
+            Crew.finish(this, Crew.LEFT, vm, mut th)?
+            break
+        }
+        this.idle_set(this.idle_(vm) + 1, vm)
+        try {
+            Object.wait(Object { r: this.r }, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 1
+            vm.drop(sf, sf + 1)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if InterruptedException.is(xx1.r, vm) {
+                let e: InterruptedException = InterruptedException { r: xx1.r }
+            } else { fail ee1 }
+        } }
+        this.idle_set(this.idle_(vm) - 1, vm)
+    }
+    Crew_Hand.close(h.nn(0xb70e035)?, vm, mut th)?
+    Crew.publish(this, h, vm, mut th)?
+    return leave(false, sf, mut th)
+}
+
+/// The first worker comes by: somebody can want the workers to stop, TLC's reports need the numbers of now, and it can turn out that the store would be faster alone.
+@overflow(wrap)
+pub fn Crew.look(this: Crew, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if Store_Queue.wanted(this.s_(vm).nn(0xdb6d1b9)?.queue_(vm).nn(0x42bfbd0)?, vm) {
+        Crew.finish(this, Crew.STOP, vm, mut th)?
+        return ()
+    }
+    Worker.done_long_longs_int_int(this.s_(vm).nn(0x9a975e1)?.host_(vm).nn(0x4e42308)?, this.made_(vm), Crew.NONE_(vm), 0, this.deepest_(vm), vm, mut th)?
+    this.made_set(0i64, vm)
+    if ((lrem({ let t1: i64 = this.looks_(vm) + 1i64; this.looks_set(t1, vm); t1 }, Crew.LOOKS_(vm).to_i64())? == 0i64) && Crew.slow(this, this.done_(vm) - this.before_(vm), System.nanoTime(System.on(vm, mut th)?, mut th) - this.begin_(vm), vm)) {
+        Crew.finish(this, Crew.SLOW, vm, mut th)?
+    }
+    return ()
+}
+
+/// From now on, the pieces with new states of a worker wait for somebody.
+@overflow(wrap)
+pub fn Crew.publish(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if h.nn(0x728d5d4)?.news_(vm) == 0 {
+        return ()
+    }
+    {
+        let i: i32 = 0
+        while i < h.nn(0x728d5d4)?.news_(vm) {
+            th.poll(vm)
+            let p: i64 = h.nn(0x4fa892e)?.fresh_(vm).at(i, 0x0c8cf7f, vm)?
+            if this.end_(vm) == this.list_(vm).len(0xd9c762c, vm)? {
+                Crew.room(this, vm, mut th)?
+            }
+            this.list_(vm).set({ let t1: i32 = this.end_(vm); this.end_set(t1 + 1, vm); t1 }, p, 0x21d8e7c, vm)?
+            this.waiting_set(this.waiting_(vm) + Crew.count(p).to_i64(), vm)
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = Math.min_int_int(this.idle_(vm), h.nn(0x728d5d4)?.news_(vm))
+        while i > 0 {
+            Object.notify(Object { r: this.r }, vm, mut th)?
+            i = i - 1
+        }
+    }
+    h.nn(0x351d042)?.news_set(0, vm)
+    return ()
+}
+
+pub fn Crew.full(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        Crew.publish(this, h, vm, mut th)?
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// Others have nothing to do, so a worker gives away what it has not begun yet.
+@overflow(wrap)
+pub fn Crew.share(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        if (this.idle_(vm) == 0) || this.ending_(vm) {
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return ()
+        }
+        Crew_Hand.close(h.nn(0xb70e035)?, vm, mut th)?
+        Crew.publish(this, h, vm, mut th)?
+        let n: i32 = h.nn(0x2a3b027)?.has_(vm) - h.nn(0x4454e22)?.at_(vm)
+        while h.nn(0x2a3b027)?.has_(vm) > h.nn(0x4454e22)?.at_(vm) {
+            th.poll(vm)
+            let p: i64 = h.nn(0xfdc2abc)?.mine_(vm).at({ let t1: i32 = h.nn(0x2a3b027)?.has_(vm) - 1; h.has_set(t1, vm); t1 }, 0x5cc0ee9, vm)?
+            Crew.front_int_int_int(this, Crew.first(p), Crew.count(p), Crew.level(p), vm, mut th)?
+        }
+        {
+            let i: i32 = Math.min_int_int(this.idle_(vm), n)
+            while i > 0 {
+                Object.notify(Object { r: this.r }, vm, mut th)?
+                i = i - 1
+            }
+        }
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// The block of a worker is full: it gets another one. There is room for it, see `room`.
+@overflow(wrap)
+pub fn Crew.block(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        Crew_Hand.block(h.nn(0x16119b5)?, this.top_(vm), this.run_(vm), vm, mut th)?
+        this.top_set(this.top_(vm) + this.run_(vm), vm)
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// Whether a worker may find `n` new states. If there is no room for them, all have to stop, and the store makes more.
+@overflow(wrap)
+pub fn Crew.room_Crew_Hand_long(this: Crew, h: Crew_Hand, n: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        if this.ending_(vm) {
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return false
+        }
+        let want: i64 = Math.max_long_long(n, this.credit_(vm).to_i64()) - h.nn(0x036ac88)?.credit_(vm)
+        if (this.given_(vm) + want) > this.most_(vm) {
+            want = n - h.nn(0x036ac88)?.credit_(vm)
+        }
+        // The places that are given away and not used yet need rows, and each worker can leave a block that is not full.
+        if ((this.given_(vm) + want) > this.most_(vm)) || !Crew.rows(this, (this.top_(vm).to_i64() + ((this.given_(vm) + want) - this.states_(vm))) + (this.size_(vm).to_i64() * this.run_(vm).to_i64()), vm, mut th)? {
+            this.asked_set(Math.max_long_long(this.asked_(vm), n), vm)
+            Crew.finish(this, Crew.GROW, vm, mut th)?
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return false
+        }
+        this.given_set(this.given_(vm) + want, vm)
+        h.credit_set(h.nn(0x036ac88)?.credit_(vm) + want, vm)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return true
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    return false
+}
+
+@overflow(wrap)
+pub fn Crew.rows(this: Crew, n: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if n > 1073741824i64 {
+        return false
+    }
+    let base1: u32 = th.sp
+    try {
+        let sf = th.enter(3, 3, vm)?
+        while (this.s_(vm).nn(0xbead79f)?.parts_(vm).to_i64() << Crew.BITS.to_i64()) < n {
+            th.poll(vm)
+            let need: i64 = (16384i64 * this.s_(vm).nn(0x03c4e57)?.width_(vm).to_i64()) + 40960i64
+            if this.s_(vm).nn(0xde3e040)?.left_(vm) < need {
+                return leave(false, sf, mut th)
+            }
+            let k: i32 = this.s_(vm).nn(0xbead79f)?.parts_(vm)
+            if k == this.s_(vm).nn(0xdb76adb)?.rows_(vm).len(0x47a68c4, vm)? {
+                let a: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.s_(vm).nn(0xdb76adb)?.rows_(vm).keep(sf, 0, vm), 2 * k, vm, mut th)?.r, 2, vm)?.keep(sf, 0, vm)
+                let b: Arr = Arr.cast(Arrays.copyOf_Objects_int(this.s_(vm).nn(0x1ea51fc)?.parents_(vm).keep(sf, 1, vm), 2 * k, vm, mut th)?.r, 1, vm)?
+                this.s_(vm).nn(0x0da0b54)?.rows_set(a, vm)
+                this.s_(vm).nn(0xc7a7ffa)?.parents_set(b, vm)
+            }
+            let a: LongArr = LongArr.new(Crew.PART * this.s_(vm).nn(0x03c4e57)?.width_(vm), vm, mut th)?.keep(sf, 0, vm)
+            let b: IntArr = IntArr.new(Crew.PART, vm, mut th)?
+            Arrays.fill_ints_int(b, Crew.HOLE, vm)?
+            this.s_(vm).nn(0xdb76adb)?.rows_(vm).set(k, a.r, 2, 0x1a9b3a2, vm)?
+            this.s_(vm).nn(0x1ea51fc)?.parents_(vm).set(k, b.r, 1, 0x0b7fb93, vm)?
+            this.s_(vm).nn(0xd1c4638)?.parts_set(k + 1, vm)
+            let t1: Store = this.s_(vm); t1.left_set(t1.nn(0xde3e040)?.left_(vm) - need, vm)
+            Machine.places(this.s_(vm).nn(0xdb76adb)?.rows_(vm), this.s_(vm).nn(0x1ea51fc)?.parents_(vm), k, k + 1, this.s_(vm).nn(0xede494b)?.places_(vm), vm)
+            this.s_(vm).nn(0x502cc56)?.placed_set(k + 1, vm)
+            this.parts_set(Crew_Parts.new(this.s_(vm).nn(0xdb76adb)?.rows_(vm).keep(sf, 2, vm), this.s_(vm).nn(0x1ea51fc)?.parents_(vm).keep(sf, 1, vm), k + 1, vm, mut th)?, vm)
+        }
+        return leave(true, sf, mut th)
+    } catch { ee1 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
+            return leave(false, sf, mut th)
+        } else { fail ee1 }
+        th.sp = sf
+    } }
+    return false
+}
+
+// The old table in slices, and the next one that nobody has taken; and what did not fit into its slice of the new one.
+/// Several workers fill a table that is two or four times as large; `shift` is the one of the new table. Answers those for which there was no room where they should be.
+@overflow(wrap)
+pub fn Crew.move_(this: Crew, from_: LongArr, to: LongArr, shift: i32, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    this.old_set(from_, vm)
+    this.larger_set(to, vm)
+    this.narrower_set(shift, vm)
+    this.times_set({ let t1: i32 = idiv(to.len(0x2da8810, vm)?, from_.len(0x990ca3a, vm)?)?; let _ = Integer.on(vm, mut th)?; Integer.numberOfTrailingZeros(t1) }, vm)
+    this.slices_set(Math.max_int_int(1, idiv(from_.len(0x990ca3a, vm)?, Crew.SLICES_(vm))?), vm)
+    this.slice_set(0, vm)
+    Collection.clear_v(Collection { r: this.late_(vm).r }.nn(0x3403e5b)?, vm, mut th)?
+    Crew.all__boolean(this, true, vm, mut th)?
+    this.old_set({ this.larger_set(LongArr.null, vm); LongArr.null }, vm)
+    return this.late_(vm)
+}
+
+/// The next slice; -1 if there is none.
+@overflow(wrap)
+pub fn Crew.slice(this: Crew, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let from_: i32 = 0
+    let to: i32 = 0
+    let r: i32 = 0
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        {
+            if (this.slice_(vm) == this.slices_(vm)) || this.ending_(vm) {
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return -1
+            }
+            r = { let t1: i32 = this.slice_(vm); this.slice_set(t1 + 1, vm); t1 }
+            from_ = this.joined_(vm)
+            Crew.more(this, this.slices_(vm) - r, vm, mut th)?
+            to = this.joined_(vm)
+        }
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    if to > from_ {
+        Crew.call(this, from_, to, vm, mut th)?
+    }
+    return r
+}
+
+// Static initializers
+@overflow(wrap)
+pub fn Crew.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Crew.LARGE_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_large, 65536, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
+    Crew.LEAST_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_least, 256, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
+    Crew.MOST_set(Math.max_int_int(1, Math.min_int_int(Crew.BLOCK, Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_piece, Crew.BLOCK, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm))), vm)
+    Crew.END_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_end, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
+    Crew.WHY_set(Arr.from([S_nothing_left.r, S_more_room.r, S_TLC.r, S_answers.r, S_stopped.r, S_test.r, S_slow.r], C_Str, vm, mut th)?, vm)
+    Crew.NONE_set(LongArr.new(32, vm, mut th)?, vm)
+    Crew.WHILE_set(Long.longValue(Long.getLong_Str_long(S_stla_compile_crew_while, 2000000i64, Long.on(vm, mut th)?, mut th)?.nn(0xf30222b)?, vm), vm)
+    Crew.FAST_set(Crew.WHILE_(vm) > 0i64, vm)
+    Crew.LOOKS_set(if Crew.WHILE_(vm) < 100000i64 { 1i32 } else { 16 }, vm)
+    Crew.SLICES_set(Math.max_int_int(2, Crew.LARGE_(vm) / 8), vm)
+    return ()
+}
+@inline(always) pub fn Crew.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2070) { return vm }; Crew.start(vm, mut th)?; vm }
+@cold pub fn Crew.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2070, C_Crew, vm, mut th)? { return () }
+    try {
+        Crew.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2070, C_Crew, e, vm, mut th) } }
+    initEnd(2070, vm)
+}
+
+// ---------------------------------------------------------------- what the workers share during a phase
+// The rows as they are now. Whoever sees a row in the table also sees its part here.
+// class stla.spec.Crew$Parts
+@derive(Copy, Eq) pub struct Crew_Parts { pub r: u32 }
+pub const Crew_Parts.null: Crew_Parts = Crew_Parts { r: 0 }
+@inline(always) pub fn Crew_Parts.nn(this: Crew_Parts, site: u64) -> Crew_Parts fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Crew_Parts.keep(this: Crew_Parts, sf: u32, k: u64, vm: VM) -> Crew_Parts { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Crew_Parts.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Crew_Parts }
+@inline(always) pub fn Crew_Parts.cast(o: u32, vm: VM) -> Crew_Parts fails { Ex } { if o != 0 && !Crew_Parts.is(o, vm) { fail badCast(o, C_Crew_Parts, vm) }; Crew_Parts { r: o } }
+@inline(always) pub fn Crew_Parts.rows_(this: Crew_Parts, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Parts.rows_set(this: Crew_Parts, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Parts.parents_(this: Crew_Parts, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Parts.parents_set(this: Crew_Parts, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Parts.n_(this: Crew_Parts, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Parts.n_set(this: Crew_Parts, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Crew_Parts.init(this: Crew_Parts, r: Arr, p: Arr, n: i32, vm: VM) {
+    this.rows_set(r, vm)
+    this.parents_set(p, vm)
+    this.n_set(n, vm)
+    return ()
+}
+pub fn Crew_Parts.new(a0: Arr, a1: Arr, a2: i32, vm: VM, mut th: Th) -> Crew_Parts needs { Os } fails { Ex } {
+    let this = Crew_Parts { r: alloc(C_Crew_Parts, 4, vm, mut th)? }
+    this.init(a0, a1, a2, vm)
+    published()
+    return this
+}
+
+// ---------------------------------------------------------------- one worker
+// The first one is the thread that has the store.
+// class stla.spec.Crew$Hand
+@derive(Copy, Eq) pub struct Crew_Hand { pub r: u32 }
+pub const Crew_Hand.null: Crew_Hand = Crew_Hand { r: 0 }
+@inline(always) pub fn Crew_Hand.nn(this: Crew_Hand, site: u64) -> Crew_Hand fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Crew_Hand.keep(this: Crew_Hand, sf: u32, k: u64, vm: VM) -> Crew_Hand { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Crew_Hand.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Crew_Hand }
+@inline(always) pub fn Crew_Hand.cast(o: u32, vm: VM) -> Crew_Hand fails { Ex } { if o != 0 && !Crew_Hand.is(o, vm) { fail badCast(o, C_Crew_Hand, vm) }; Crew_Hand { r: o } }
+@inline(always) pub fn Crew_Hand.this_0_(this: Crew_Hand, vm: VM) -> Crew { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Crew { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.this_0_set(this: Crew_Hand, v: Crew, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.me_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.me_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.thread_(this: Crew_Hand, vm: VM) -> Thread { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Thread { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.thread_set(this: Crew_Hand, v: Thread, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.called_(this: Crew_Hand, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Crew_Hand.called_set(this: Crew_Hand, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.w_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.w_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.out_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.out_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.regs_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.regs_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.tregs_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.tregs_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.answers_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.answers_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.none_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.none_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.from__(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.from__set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.level_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.level_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.credit_(this: Crew_Hand, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 13].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.credit_set(this: Crew_Hand, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 13].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 14].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.mine_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.mine_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.fresh_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.fresh_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.has_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.has_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.at_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.at_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.news_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 19].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.news_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 19].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.filled_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 20].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.filled_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 20].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.base_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 21].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.base_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 21].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.did_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 22].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.did_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 22].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.deepest_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 23].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.deepest_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 23].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.left_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 24].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.left_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 24].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.stop_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 25].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.stop_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 25].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.deep_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 26].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.deep_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 26].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.stuck_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 27].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.stuck_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 27].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.found_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 28].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.found_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 28].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.asked_(this: Crew_Hand, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 29].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Crew_Hand.asked_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 29].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+pub fn Crew_Hand.init(this: Crew_Hand, this_0: Crew, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.this_0_set(this_0, vm)
+    this.none_set(LongArr.new(18, vm, mut th)?, vm)
+    this.level_set(-1, vm)
+    this.mine_set(LongArr.new(Crew.MANY, vm, mut th)?, vm)
+    this.fresh_set(LongArr.new(64, vm, mut th)?, vm)
+    this.stuck_set(-1, vm)
+    this.me_set(i, vm)
+    return ()
+}
+pub fn Crew_Hand.new(a0: Crew, a1: i32, vm: VM, mut th: Th) -> Crew_Hand needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Crew_Hand { r: alloc(C_Crew_Hand, 30, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+/// It takes part from now on. False if there can't be so many threads.
+pub fn Crew_Hand.call(this: Crew_Hand, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if this.thread_(vm).r == 0 {
+        let sf = th.enter(3, 3, vm)?
+        let t: Thread = Thread.new_Runnable_Str(Runnable { r: Crew_Hand_L1.new(this, vm, mut th)?.r }.keep(sf, 2, vm), cat2(S_helper, Str.valueOf_int(this.me_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm)
+        Thread.setDaemon(t.nn(0xea7a764)?, true, vm, mut th)?
+        try {
+            Thread.start__v(t.nn(0xd7be53f)?, vm, mut th)?
+        } catch { ee1 => {
+            th.sp = sf + 3
+            vm.drop(sf + 1, sf + 3)
+            let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+            if OutOfMemoryError.is(xx1.r, vm) {
+                let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
+                return leave(false, sf, mut th)
+            } else { fail ee1 }
+        } }
+        this.thread_set(t, vm)
+        th.sp = sf
+    }
+    let mm2: Object = Object { r: this.r }
+    mm2.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            this.called_set(true, vm)
+            Object.notify(Object { r: this.r }, vm, mut th)?
+        }
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm2.exit(vm, mut th)
+        fail ee4
+    } }
+    mm2.exit(vm, mut th)
+    return true
+}
+
+pub fn Crew_Hand.help(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    loop {
+        th.poll(vm)
+        let mm1: Object = Object { r: this.r }
+        mm1.enter(vm, mut th)?
+        let ff2: bool = false
+        try {
+            {
+                while !this.called_(vm) {
+                    if this.this_0_(vm).over_(vm) {
+                        ff2 = true
+                        mm1.exit(vm, mut th)
+                        th.sp = sf; return ()
+                    }
+                    try {
+                        Object.wait(Object { r: this.r }, vm, mut th)?
+                    } catch { ee3 => {
+                        th.sp = sf + 2
+                        vm.drop(sf, sf + 2)
+                        let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                        if InterruptedException.is(xx3.r, vm) {
+                            let e: InterruptedException = InterruptedException { r: xx3.r }
+                        } else { fail ee3 }
+                    } }
+                }
+                this.called_set(false, vm)
+            }
+        } catch { ee4 => {
+            if ff2 { fail ee4 }
+            th.sp = sf + 2
+            vm.drop(sf, sf + 2)
+            vm.st(sf, ee4.ref())
+            mm1.exit(vm, mut th)
+            fail ee4
+        } }
+        mm1.exit(vm, mut th)
+        try {
+            Crew_Hand.go(this, vm, mut th)?
+        } catch { ee5 => {
+            th.sp = sf + 2
+            vm.drop(sf, sf + 2)
+            let xx5: Throwable = caught(ee5, sf, vm, mut th)
+            if Throwable.is(xx5.r, vm) {
+                let e: Throwable = xx5
+                Crew.failed(this.this_0_(vm), e.keep(sf, 1, vm), vm, mut th)?
+            } else { fail ee5 }
+        } }
+        Crew.leave_(this.this_0_(vm), vm, mut th)?
+    }
+    th.sp = sf
+}
+
+// The words of {@link Loop}, the lists of next states, and the registers of the code: none of it shares a line of the processor's cache with that of another worker.
+// Its new states that nobody else knows of begin here and have this level. The next free row is in SIZE, and the end of the block in ROOM.
+// New states that it may still find.
+// The pieces that it has taken, how many, and the next one of them; and those with its new states that go to the others with the next visit there.
+/// Cuts whole pieces off its new states; `close` also takes what is left of them.
+pub fn Crew_Hand.cut(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    while Crew_Hand.open(this, vm)? >= this.this_0_(vm).portion_(vm) {
+        th.poll(vm)
+        Crew_Hand.cut_int(this, this.this_0_(vm).portion_(vm), vm, mut th)?
+    }
+    return ()
+}
+
+pub fn Crew_Hand.close(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Crew_Hand.cut(this, vm, mut th)?
+    if Crew_Hand.open(this, vm)? > 0 {
+        Crew_Hand.cut_int(this, Crew_Hand.open(this, vm)?, vm, mut th)?
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.cut_int(this: Crew_Hand, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.news_(vm) == this.fresh_(vm).len(0xf4fa2cf, vm)? {
+        Crew.full(this.this_0_(vm), this, vm, mut th)?
+    }
+    this.fresh_(vm).set({ let t4: i32 = this.news_(vm); this.news_set(t4 + 1, vm); t4 }, { let t1: i32 = this.from__(vm); let t2: i32 = n; let t3: i32 = this.level_(vm); let _ = Crew.on(vm, mut th)?; Crew.piece(t1, t2, t3) }, 0xaf19488, vm)?
+    this.from__set(this.from__(vm) + n, vm)
+    this.deepest_set(Math.max_int_int(this.deepest_(vm), this.level_(vm)), vm)
+    return ()
+}
+
+// New states in blocks that are full, where counting began in the present one, and states that it has done, since the last time that somebody counted; and the highest level of a new state.
+// What it could not do at the end: rows, their level, and the one that somebody else has to look at, or -1.
+@inline(always) @overflow(wrap) pub fn Crew_Hand.open(this: Crew_Hand, vm: VM) -> i32 fails { Ex } {
+    return this.w_(vm).at(Loop.SIZE, 0x75d753a, vm)?.to_i32() - this.from__(vm)
+}
+
+@inline(always) @overflow(wrap) pub fn Crew_Hand.used(this: Crew_Hand, vm: VM) -> i32 fails { Ex } {
+    return (this.filled_(vm) + this.w_(vm).at(Loop.SIZE, 0x75d753a, vm)?.to_i32()) - this.base_(vm)
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.begin(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let t: Store = this.this_0_(vm).s_(vm)
+    if this.w_(vm).r == 0 {
+        this.w_set(LongArr.new(170, vm, mut th)?, vm)
+        this.out_set(LongArr.new(4096, vm, mut th)?, vm)
+    }
+    if (this.regs_(vm).r == 0) || (this.regs_(vm).len(0x60a19a7, vm)? != (t.nn(0x0e57aa3)?.regs_(vm).len(0xd2b88f8, vm)? + 32)) {
+        this.regs_set(LongArr.new(t.nn(0x0e57aa3)?.regs_(vm).len(0xd2b88f8, vm)? + 32, vm, mut th)?, vm)
+    }
+    if (this.tregs_(vm).r == 0) || (this.tregs_(vm).len(0xfb40ae7, vm)? != (t.nn(0x3f387d2)?.tregs_(vm).len(0xcc085be, vm)? + 32)) {
+        this.tregs_set(LongArr.new(t.nn(0x3f387d2)?.tregs_(vm).len(0xcc085be, vm)? + 32, vm, mut th)?, vm)
+    }
+    if this.w_(vm).len(0x4eaaea1, vm)? != (t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? + 32) {
+        let sf = th.open(1, 1, vm)?
+        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 0, vm), t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? + 32, vm, mut th)?, vm)
+        th.sp = sf
+    }
+    let sf = th.open(2, 2, vm)?
+    System.arraycopy(Object { r: t.nn(0xa3740fe)?.words_(vm).r }.keep(sf, 1, vm), Loop.LENGTH, Object { r: this.w_(vm).r }.keep(sf, 0, vm), Loop.LENGTH, t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? - Loop.LENGTH, System.on(vm, mut th)?, mut th)?
+    // which conditions of the invariants have to be looked at
+    this.w_(vm).set(Loop.SHIFT, t.nn(0x4325778)?.shift_(vm).to_i64(), 0x3bc60b3, vm)?
+    this.w_(vm).set(Loop.MASK, (t.nn(0x756ca77)?.table_(vm).len(0x10119db, vm)? - 1).to_i64(), 0x3bc60b3, vm)?
+    this.w_(vm).set(Loop.CODE, t.nn(0xb4b82fc)?.code_(vm), 0x3bc60b3, vm)?
+    System.arraycopy(Object { r: t.nn(0xe989e19)?.testAt_(vm).r }, 0, Object { r: this.w_(vm).r }.keep(sf, 0, vm), Loop.TEST, 4, System.on(vm, mut th)?, mut th)?
+    if this.out_(vm).len(0x44d6f49, vm)? < (2 + (2 * t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm))) {
+        this.out_set(LongArr.new(2 + (2 * t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm)), vm, mut th)?, vm)
+    }
+    this.out_(vm).set(1, (this.out_(vm).len(0x44d6f49, vm)? - t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm)).to_i64(), 0x57ae3ae, vm)?
+    this.credit_set(0i64, vm)
+    let mm1: Object = Object { r: t.nn(0x85f44ce)?.engine_(vm).nn(0x2521c44)?.terms_(vm).r }.nn(0x623bedb)?
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            this.answers_set(t.nn(0x85f44ce)?.engine_(vm).nn(0x2521c44)?.terms_(vm).nn(0x5e226ce)?.table_(vm), vm)
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        vm.drop(sf, sf + 2)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    this.stuck_set(-1, vm)
+    this.left_set({ let t3: i32 = { let t2: i32 = { let t1: i32 = { this.news_set(0, vm); 0i32 }; this.at_set(t1, vm); t1 }; this.has_set(t2, vm); t2 }; this.stop_set(t3, vm); t3 }, vm)
+    th.sp = sf; return ()
+}
+
+/// What it has done since the last time.
+@overflow(wrap)
+pub fn Crew_Hand.tally(this: Crew_Hand, vm: VM) fails { Ex } {
+    let t1: Crew = this.this_0_(vm); t1.made_set(t1.made_(vm) + ldiv(this.w_(vm).at(Loop.WORDS, 0x75d753a, vm)?, (this.this_0_(vm).s_(vm).nn(0xe2abe94)?.width_(vm) + 2).to_i64())?, vm)
+    this.w_(vm).set(Loop.WORDS, 0i64, 0x3bc60b3, vm)?
+    let t2: Crew = this.this_0_(vm); t2.done_set(t2.done_(vm) + this.did_(vm).to_i64(), vm)
+    this.did_set(0, vm)
+    let n: i32 = Crew_Hand.used(this, vm)?
+    if n > 0 {
+        let t3: Crew = this.this_0_(vm); t3.states_set(t3.states_(vm) + n.to_i64(), vm)
+        this.credit_set(this.credit_(vm) - n.to_i64(), vm)
+    }
+    this.this_0_(vm).deepest_set(Math.max_int_int(this.this_0_(vm).deepest_(vm), this.deepest_(vm)), vm)
+    this.filled_set(0, vm)
+    this.base_set(this.w_(vm).at(Loop.SIZE, 0x75d753a, vm)?.to_i32(), vm)
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.block(this: Crew_Hand, k: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let w: LongArr = this.w_(vm).keep(sf, 0, vm)
+    Crew_Hand.close(this, vm, mut th)?
+    this.filled_set(this.filled_(vm) + (w.at(Loop.ROOM, 0x05086db, vm)?.to_i32() - this.base_(vm)), vm)
+    let t1: i32 = Loop.START; w.set(t1, w.at(t1, 0x05086db, vm)? + (k.to_i64() - w.at(Loop.ROOM, 0x05086db, vm)?), 0x34893c2, vm)?
+    this.from__set({ let t2: i32 = k; this.base_set(t2, vm); t2 }, vm)
+    w.set(Loop.SIZE, k.to_i64(), 0x34893c2, vm)?
+    w.set(Loop.ROOM, (k + n).to_i64(), 0x34893c2, vm)?
+    th.sp = sf; return ()
+}
+
+/// After a phase: TLC gets the numbers. A row that another worker was faster with has no state.
+@overflow(wrap)
+pub fn Crew_Hand.end(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.w_(vm).r == 0 {
+        return ()
+    }
+    let sf = th.enter(1, 1, vm)?
+    Worker.done_long_longs_int_int(this.this_0_(vm).s_(vm).nn(0xd55e7ca)?.host_(vm).nn(0x7f62864)?, 0i64, this.w_(vm).keep(sf, 0, vm), Loop.DEGREE, this.deepest_(vm), vm, mut th)?
+    this.deepest_set(0, vm)
+    let k: i32 = this.w_(vm).at(Loop.SIZE, 0x75d753a, vm)?.to_i32()
+    if k.to_i64() < this.w_(vm).at(Loop.ROOM, 0x75d753a, vm)? {
+        IntArr { r: this.this_0_(vm).s_(vm).nn(0x7df7fb9)?.parents_(vm).at(k >> Crew.BITS, 0x1ce1d93, vm)? }.set(k & 16383, Crew.HOLE, 0x2bf2028, vm)?
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.rest(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    while this.has_(vm) > this.at_(vm) {
+        th.poll(vm)
+        let p: i64 = this.mine_(vm).at({ let t1: i32 = this.has_(vm) - 1; this.has_set(t1, vm); t1 }, 0xcb7df5d, vm)?
+        Crew.front_int_int_int(this.this_0_(vm), { let _ = Crew.on(vm, mut th)?; Crew.first(p) }, { let _ = Crew.on(vm, mut th)?; Crew.count(p) }, { let _ = Crew.on(vm, mut th)?; Crew.level(p) }, vm, mut th)?
+    }
+    if this.stuck_(vm) < 0 {
+        Crew.front_int_int_int(this.this_0_(vm), this.left_(vm), this.stop_(vm) - this.left_(vm), this.deep_(vm), vm, mut th)?
+        return ()
+    }
+    Crew.front_int_int_int(this.this_0_(vm), this.stuck_(vm) + 1, (this.stop_(vm) - this.stuck_(vm)) - 1, this.deep_(vm), vm, mut th)?
+    Crew.front_int_int_int(this.this_0_(vm), this.left_(vm), this.stuck_(vm) - this.left_(vm), this.deep_(vm), vm, mut th)?
+    return ()
+}
+
+pub fn Crew_Hand.stuck(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.stuck_(vm) < 0 {
+        return ()
+    }
+    Crew.front_int_int_int(this.this_0_(vm), this.stuck_(vm), 1, this.deep_(vm), vm, mut th)?
+    let sf = th.enter(2, 2, vm)?
+    let _ = { let t1: Map = this.this_0_(vm).begun_(vm); let t2: Object = Object { r: Integer.valueOf_int(this.stuck_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Object = Object { r: Integer.valueOf_int(this.found_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.put_v(t1.nn(0x3bd7e71)?, t2, t3, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+pub fn Crew_Hand.go(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.this_0_(vm).moving_(vm) {
+        Crew_Hand.move_(this, vm, mut th)?
+    } else {
+        Crew_Hand.work(this, vm, mut th)?
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.work(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    // Without memory for that, there is no such worker, and the store sees how it goes on.
+    let base1: u32 = th.sp
+    try {
+        Crew_Hand.begin(this, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if OutOfMemoryError.is(xx1.r, vm) {
+            let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
+            let _ = Crew_Hand.give(this, Crew.GROW, vm, mut th)?
+            th.sp = sf; return ()
+        } else { fail ee1 }
+        th.sp = sf
+    } }
+    while Crew.take(this.this_0_(vm), this, vm, mut th)? {
+        th.poll(vm)
+        while (this.at_(vm) < this.has_(vm)) && !this.this_0_(vm).ending_(vm) {
+            th.poll(vm)
+            let p: i64 = this.mine_(vm).at({ let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }, 0xcb7df5d, vm)?
+            if (this.level_(vm) != (({ let _ = Crew.on(vm, mut th)?; Crew.level(p) }) + 1)) {
+                Crew_Hand.close(this, vm, mut th)?
+                this.level_set(({ let _ = Crew.on(vm, mut th)?; Crew.level(p) }) + 1, vm)
+            }
+            Crew_Hand.piece(this, p, vm, mut th)?
+            Crew_Hand.cut(this, vm, mut th)?
+            if this.this_0_(vm).idle_(vm) > 0 {
+                Crew.share(this.this_0_(vm), this, vm, mut th)?
+            }
+        }
+    }
+    return ()
+}
+
+/// Does the states of a piece, as far as the code can.
+@overflow(wrap)
+pub fn Crew_Hand.piece(this: Crew_Hand, p: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let w: LongArr = this.w_(vm).keep(sf, 0, vm)
+    let from_: i32 = { let _ = Crew.on(vm, mut th)?; Crew.first(p) }
+    let to: i32 = from_ + ({ let _ = Crew.on(vm, mut th)?; Crew.count(p) })
+    let n: i32 = this.this_0_(vm).s_(vm).nn(0xe2abe94)?.width_(vm) + 2
+    w.set(Loop.HEAD, from_.to_i64(), 0x34893c2, vm)?
+    while w.at(Loop.HEAD, 0x05086db, vm)? < to.to_i64() {
+        th.poll(vm)
+        let head: i32 = w.at(Loop.HEAD, 0x05086db, vm)?.to_i32()
+        w.set(Loop.AHEAD, head.to_i64(), 0x34893c2, vm)?
+        w.set(Loop.LISTS, 0i64, 0x34893c2, vm)?
+        w.set(Loop.LIMIT, to.to_i64(), 0x34893c2, vm)?
+        w.set(Loop.PHASE, 0i64, 0x34893c2, vm)?
+        w.set(Loop.STOP, 1i64, 0x34893c2, vm)?
+        this.asked_set(-1, vm)
+        let ok: bool = Crew_Hand.lists(this, head, vm, mut th)?
+        if ok {
+            let k: i64 = Crew_Hand.used(this, vm)?.to_i64() + ldiv(this.out_(vm).at(0, 0x528f275, vm)? - 2i64, n.to_i64())?
+            ok = !this.this_0_(vm).ending_(vm) && ((k <= this.credit_(vm)) || Crew.room_Crew_Hand_long(this.this_0_(vm), this, k, vm, mut th)?)
+        }
+        if ok {
+            w.set(Loop.STOP, 0i64, 0x34893c2, vm)?
+            w.set(Loop.LIMIT, head.to_i64() + w.at(Loop.LISTS, 0x05086db, vm)?, 0x34893c2, vm)?
+            ok = Crew_Hand.states(this, vm, mut th)?
+        }
+        if !ok {
+            this.left_set(w.at(Loop.HEAD, 0x05086db, vm)?.to_i32(), vm)
+            this.stop_set(to, vm)
+            this.deep_set({ let _ = Crew.on(vm, mut th)?; Crew.level(p) }, vm)
+            this.did_set(this.did_(vm) + (this.left_(vm) - from_), vm)
+            th.sp = sf; return ()
+        }
+    }
+    this.did_set(this.did_(vm) + (to - from_), vm)
+    th.sp = sf; return ()
+}
+
+pub fn Crew_Hand.search(this: Crew_Hand, vm: VM) -> i32 needs { Os } fails { Ex } {
+    let q: Crew_Parts = this.this_0_(vm).parts_(vm)
+    return Machine.search(this.this_0_(vm).s_(vm).nn(0x0916ec5)?.shared_(vm), this.w_(vm), this.this_0_(vm).s_(vm).nn(0xad29457)?.places_(vm), q.nn(0x79e4d8d)?.rows_(vm), q.nn(0xc3f7e37)?.parents_(vm), q.nn(0xc99a680)?.n_(vm), this.this_0_(vm).s_(vm).nn(0x28d1feb)?.table_(vm), this.out_(vm), this.regs_(vm), this.tregs_(vm), this.answers_(vm), this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0xb160411)?.cells_(vm), vm)
+}
+
+pub fn Crew_Hand.give(this: Crew_Hand, why: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.this_0_(vm).r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            Crew.finish(this.this_0_(vm), why, vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return false
+}
+
+/// Makes the next states of the states from `head` on, of all or of the first ones. Nobody can see anything of that yet.
+@overflow(wrap)
+pub fn Crew_Hand.lists(this: Crew_Hand, head: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let w: LongArr = this.w_(vm).keep(sf, 0, vm)
+    let most: i32 = this.this_0_(vm).s_(vm).nn(0x3d0960c)?.mach_(vm).nn(0x4f8bd30)?.most_(vm)
+    loop {
+        th.poll(vm)
+        let k: i32 = Crew_Hand.search(this, vm)?
+        if k == Loop.LISTED {
+            return leave(true, sf, mut th)
+        }
+        if k == 13 {
+            if !Crew_Hand.answer(this, this.regs_(vm).keep(sf, 1, vm), this.this_0_(vm).s_(vm).nn(0x4db92ec)?.whole_(vm).nn(0x7cc31c8)?.ask_(vm), vm, mut th)? {
+                this.stuck_set(head + w.at(Loop.NEXT, 0x05086db, vm)?.to_i32(), vm)
+                this.found_set(0, vm)
+                return leave(Crew_Hand.give(this, Crew.TERMS, vm, mut th)?, sf, mut th)
+            }
+        } else if k == 12 {
+            // As in `Store.go`: too many for the lists means fewer states ahead. If those of one state are too many, TLC does it.
+            if (this.out_(vm).len(0x44d6f49, vm)?.to_i64() * 2i64) > Math.max_int_int(16384, idiv(Engine.WORDS_(Engine.on(vm, mut th)?), this.this_0_(vm).size_(vm))?).to_i64() {
+                let i: i32 = w.at(Loop.NEXT, 0x05086db, vm)?.to_i32()
+                if i == 0 {
+                    this.stuck_set(head, vm)
+                    this.found_set(0, vm)
+                    return leave(Crew_Hand.give(this, Crew.TLC, vm, mut th)?, sf, mut th)
+                }
+                this.out_(vm).set(0, w.at(Loop.AT + i, 0x05086db, vm)?, 0x57ae3ae, vm)?
+                w.set(Loop.COUNT, i.to_i64(), 0x34893c2, vm)?
+                k = Crew_Hand.search2(this, vm)?
+                if k == Loop.LISTED {
+                    return leave(true, sf, mut th)
+                }
+                Crew_Hand.lists_x1(vm, mut th)?
+                return leave(false, sf, mut th)
+            }
+            try {
+                this.out_set(Arrays.copyOf_longs_int(this.out_(vm).keep(sf, 1, vm), Math.max_int_int(this.out_(vm).len(0x44d6f49, vm)? * 2, this.out_(vm).at(0, 0x528f275, vm)?.to_i32() + (2 * most)), vm, mut th)?, vm)
+            } catch { ee1 => {
+                th.sp = sf + 2
+                vm.drop(sf + 1, sf + 2)
+                let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+                if OutOfMemoryError.is(xx1.r, vm) {
+                    let e: OutOfMemoryError = OutOfMemoryError { r: xx1.r }
+                    this.stuck_set(head + w.at(Loop.NEXT, 0x05086db, vm)?.to_i32(), vm)
+                    this.found_set(0, vm)
+                    return leave(Crew_Hand.give(this, Crew.TLC, vm, mut th)?, sf, mut th)
+                } else { fail ee1 }
+            } }
+            this.out_(vm).set(1, (this.out_(vm).len(0x44d6f49, vm)? - most).to_i64(), 0x57ae3ae, vm)?
+        } else {
+            Crew_Hand.lists_x2(vm, mut th)?
+            return leave(false, sf, mut th)
+        }
+        w.set(Loop.PHASE, 1i64, 0x34893c2, vm)?
+    }
+    return false
+}
+
+// A part of lists that ends with an exception.
+@cold fn Crew_Hand.lists_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_lists_that_do_not_end, vm, mut th)? }).r)
+}
+
+// A part of lists that ends with an exception.
+@cold fn Crew_Hand.lists_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_the_code_for_a_whole_state_asks, vm, mut th)? }).r)
+}
+
+@inline(always) pub fn Crew_Hand.search2(this: Crew_Hand, vm: VM) -> i32 needs { Os } fails { Ex } {
+    this.w_(vm).set(Loop.PHASE, 2i64, 0x3bc60b3, vm)?
+    return Crew_Hand.search(this, vm)?
+}
+
+/// Looks for all of them. False if somebody else has to go on: then `stuck` says where, and nothing of the next state at that place has happened.
+@overflow(wrap)
+pub fn Crew_Hand.states(this: Crew_Hand, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let w: LongArr = this.w_(vm).keep(sf, 0, vm)
+    loop {
+        th.poll(vm)
+        let k: i32 = Crew_Hand.search(this, vm)?
+        if k == Loop.DONE {
+            return leave(true, sf, mut th)
+        }
+        if k == Loop.FULL {
+            Crew.block(this.this_0_(vm), this, vm, mut th)?
+            w.set(Loop.PHASE, 4i64, 0x34893c2, vm)?
+            continue
+        }
+        if (k != Loop.HERE) && (k != Loop.BEFORE) {
+            Crew_Hand.states_x1(k, vm, mut th)?
+            return leave(false, sf, mut th)
+        }
+        if !Crew_Hand.asks(this, k, vm, mut th)? {
+            this.stuck_set(w.at(Loop.HEAD, 0x05086db, vm)?.to_i32(), vm)
+            this.found_set((w.at(Loop.SIZE, 0x05086db, vm)? - w.at(Loop.START, 0x05086db, vm)?).to_i32(), vm)
+            return leave(Crew_Hand.give(this, Crew.TLC, vm, mut th)?, sf, mut th)
+        }
+        w.set(Loop.PHASE, (if k == Loop.HERE { 4i32 } else { 0 }).to_i64(), 0x34893c2, vm)?
+    }
+    return false
+}
+
+// A part of states that ends with an exception.
+@cold fn Crew_Hand.states_x1(k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat3(S_result__5459, Str.valueOf_int(k, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S_of_the_search, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// The place where the tests got their answers last.
+/// The code has stopped in front of a next state, or, if the constraints come first, of a state. Perhaps a test only needs an answer. So all tests get their answers here, and the code goes on. When it comes back to the same place, it is something else.
+@overflow(wrap)
+pub fn Crew_Hand.asks(this: Crew_Hand, k: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let p: i32 = this.w_(vm).at(Loop.PLACE, 0x75d753a, vm)?.to_i32()
+    let end: i32 = this.w_(vm).at(33 + (this.w_(vm).at(Loop.HEAD, 0x75d753a, vm)? - this.w_(vm).at(Loop.AHEAD, 0x75d753a, vm)?).to_i32(), 0x75d753a, vm)?.to_i32()
+    if (k == Loop.HERE) && ((p >= end) || (this.out_(vm).at(p, 0x528f275, vm)? < 0i64)) {
+        return false
+    }
+    let at: i32 = (2 * p) + (if k == Loop.HERE { 0i32 } else { 1 })
+    if at == this.asked_(vm) {
+        return false
+    }
+    this.asked_set(at, vm)
+    loop {
+        th.poll(vm)
+        if this.out_(vm).at(p, 0x528f275, vm)? >= 0i64 {
+            {
+                let i: i32 = 0
+                while i < 4 {
+                    th.poll(vm)
+                    if (Code { r: this.this_0_(vm).s_(vm).nn(0x805a341)?.test__(vm).at(i, 0xb90bab1, vm)? }.r != 0) {
+                        Crew_Hand.look(this, i, p, vm, mut th)?
+                    }
+                    i = i + 1
+                }
+            }
+        }
+        p = p + (if this.out_(vm).at(p, 0x528f275, vm)? < 0i64 { 2 } else { this.this_0_(vm).s_(vm).nn(0xe2abe94)?.width_(vm) + 2 })
+        if !((k == Loop.BEFORE) && (p < end)) { break }
+    }
+    return true
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.look(this: Crew_Hand, i: i32, p: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let r: LongArr = this.tregs_(vm).keep(sf, 0, vm)
+    let n: i32 = this.this_0_(vm).s_(vm).nn(0xe2abe94)?.width_(vm)
+    let o: i32 = 1
+    if (i == Store.STEP) || (i == Store.IMPLIED) {
+        { let t1: Store = this.this_0_(vm).s_(vm); let t2: i32 = this.w_(vm).at(Loop.HEAD, 0x75d753a, vm)?.to_i32(); let t3: LongArr = r; Store.row(t1.nn(0x0a5fc66)?, t2, t3, 1, vm)? }
+        o = o + n
+    }
+    System.arraycopy(Object { r: this.out_(vm).r }.keep(sf, 1, vm), p + 1, Object { r: r.r }, o, n, System.on(vm, mut th)?, mut th)?
+    if i == Store.VALID {
+        r.set(o + n, this.this_0_(vm).s_(vm).nn(0x10388c7)?.masks_(vm).at(this.out_(vm).at(p, 0x528f275, vm)?.to_i32(), 0x5024374, vm)?, 0xf401e90, vm)?
+    }
+    let c: Code = Code { r: this.this_0_(vm).s_(vm).nn(0x805a341)?.test__(vm).at(i, 0xb90bab1, vm)? }.keep(sf, 1, vm)
+    if c.nn(0x9c14557)?.hold_(vm) > 0 {
+        r.set(c.nn(0x9c14557)?.hold_(vm), 0i64, 0xf401e90, vm)?
+    }
+    while Machine.exec(this.this_0_(vm).s_(vm).nn(0x30b9e85)?.testAt_(vm).at(i, 0xd452914, vm)?, r, this.none_(vm), this.answers_(vm), this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0xb160411)?.cells_(vm), vm) == 3 {
+        th.poll(vm)
+        if !Crew_Hand.answer(this, r, c.nn(0x58f33a7)?.ask_(vm), vm, mut th)? {
+            th.sp = sf; return ()
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// A slice of the old table goes into the larger one. No other worker writes there: a state stands at its place, or behind it with no empty place in between. So those that belong to this slice are in it, or right behind it. Where the new
+/// one has no room for one at the end of its slice, the store does that one afterwards.
+@overflow(wrap)
+pub fn Crew_Hand.move_(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        let i: i32 = 0
+        while (({ i = Crew.slice(this.this_0_(vm), vm, mut th)?; i }) >= 0) {
+            th.poll(vm)
+            Crew_Hand.move__int_int(this, ldiv(this.this_0_(vm).old_(vm).len(0xe40cb3e, vm)?.to_i64() * i.to_i64(), this.this_0_(vm).slices_(vm).to_i64())?.to_i32(), ldiv(this.this_0_(vm).old_(vm).len(0xe40cb3e, vm)?.to_i64() * (i + 1).to_i64(), this.this_0_(vm).slices_(vm).to_i64())?.to_i32(), vm, mut th)?
+        }
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn Crew_Hand.move__int_int(this: Crew_Hand, lo: i32, hi: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 3, vm)?
+    let o: LongArr = this.this_0_(vm).old_(vm).keep(sf, 0, vm)
+    let t: LongArr = this.this_0_(vm).larger_(vm).keep(sf, 1, vm)
+    let m: i32 = o.len(0xf494f6b, vm)? - 1
+    let z: i32 = this.this_0_(vm).narrower_(vm)
+    let stop: i32 = hi << this.this_0_(vm).times_(vm)
+    let in_: bool = Store.inside(this.this_0_(vm).s_(vm).nn(0x3878ec2)?, vm)
+    {
+        let q: i32 = lo
+        th.more(sf, 2, 3, vm)
+        loop {
+            th.poll(vm)
+            let x: i64 = o.at(q & m, 0x9dc9824, vm)?
+            if x == 0i64 {
+                if q >= hi {
+                    th.sp = sf; return ()
+                }
+                q = q + 1
+                continue
+            }
+            let h: i64 = if in_ { Pack.hash_long(x & Long.MAX_VALUE) } else { x }
+            let from_: i32 = (h.to_u64() >> (z + this.this_0_(vm).times_(vm)).to_i64().to_u64()).to_i64().to_i32()
+            if (from_ < lo) || (from_ >= hi) {
+                q = q + 1
+                continue
+            }
+            let k: i32 = (h.to_u64() >> z.to_i64().to_u64()).to_i64().to_i32()
+            while (k < stop) && (t.at(k, 0xde50d57, vm)? != 0i64) {
+                k = k + 1
+            }
+            if k < stop {
+                t.set(k, x, 0x0dd1a3e, vm)?
+            } else {
+                let mm1: Object = Object { r: this.this_0_(vm).late_(vm).r }.nn(0x8c30a76)?
+                mm1.enter(vm, mut th)?
+                try {
+                    {
+                        let _ = { let t1: List_java = this.this_0_(vm).late_(vm); let t2: Object = Object { r: Long.valueOf_long(x, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); List_java.add_Object_v(t1.nn(0xd426c93)?, t2, vm, mut th)? }
+                    }
+                } catch { ee3 => {
+                    th.sp = sf + 3
+                    vm.drop(sf + 2, sf + 3)
+                    vm.st(sf + 2, ee3.ref())
+                    mm1.exit(vm, mut th)
+                    fail ee3
+                } }
+                mm1.exit(vm, mut th)
+            }
+            q = q + 1
+        }
+        th.sp = sf + 2
+    }
+    th.sp = sf
+}
+
+/// Answers the question that the code has left in `r`. False if there is no room for the answer.
+pub fn Crew_Hand.answer(this: Crew_Hand, r: LongArr, at: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let t: Terms = this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm)
+    let mm1: Object = Object { r: t.r }.nn(0xffd0dd8)?
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        {
+            let ok: bool = Terms.shared(t.nn(0x1e6bfae)?, r, at, vm, mut th)?
+            this.answers_set(t.nn(0x756ca77)?.table_(vm), vm)
+            let rr3: bool = ok
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return rr3
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return false
+}
+
+// java.lang.Runnable for stla.spec.Crew$Hand.help()V
+@derive(Copy, Eq) pub struct Crew_Hand_L1 { pub r: u32 }
+pub const Crew_Hand_L1.null: Crew_Hand_L1 = Crew_Hand_L1 { r: 0 }
+@inline(always) pub fn Crew_Hand_L1.nn(this: Crew_Hand_L1, site: u64) -> Crew_Hand_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Crew_Hand_L1.keep(this: Crew_Hand_L1, sf: u32, k: u64, vm: VM) -> Crew_Hand_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Crew_Hand_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Crew_Hand_L1 }
+@inline(always) pub fn Crew_Hand_L1.cast(o: u32, vm: VM) -> Crew_Hand_L1 fails { Ex } { if o != 0 && !Crew_Hand_L1.is(o, vm) { fail badCast(o, C_Crew_Hand_L1, vm) }; Crew_Hand_L1 { r: o } }
+@inline(always) pub fn Crew_Hand_L1.c0_(this: Crew_Hand_L1, vm: VM) -> Crew_Hand { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Crew_Hand { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+pub fn Crew_Hand_L1.new(c0: Crew_Hand, vm: VM, mut th: Th) -> Crew_Hand_L1 needs { Os } fails { Ex } {
+    let this = Crew_Hand_L1 { r: alloc(C_Crew_Hand_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    published()
+    return this
+}
+pub fn Crew_Hand_L1.run(this: Crew_Hand_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Crew_Hand.help(this.c0_(vm).nn(0)?, vm, mut th)?
+    return ()
+}

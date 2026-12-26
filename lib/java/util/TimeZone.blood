@@ -13,8 +13,8 @@ pub const TimeZone.null: TimeZone = TimeZone { r: 0 }
 pub const TimeZone.SHORT: i32 = 0
 pub const TimeZone.LONG: i32 = 1
 pub const TimeZone.FILES: Str = S_usr_share_zoneinfo
-@inline(always) pub fn TimeZone.dflt_(vm: VM) -> TimeZone { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TimeZone { r: m[353].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn TimeZone.dflt_set(v: TimeZone, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[353].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TimeZone.dflt_(vm: VM) -> TimeZone { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TimeZone { r: m[354].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TimeZone.dflt_set(v: TimeZone, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[354].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn TimeZone.id_(this: TimeZone, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn TimeZone.id_set(this: TimeZone, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn TimeZone.from__(this: TimeZone, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
@@ -53,7 +53,12 @@ pub fn TimeZone.new(a0: Str, a1: Str, a2: Str, vm: VM, mut th: Th) -> TimeZone n
 }
 
 // seconds east of Greenwich
-// Null if the text is no such zone.
+// The character that comes next; 0 at the end.
+// At least three letters, or letters, digits and signs between < and >.
+// What `scanf` takes for a short number: blanks and a sign may stand in front, and 16 bits of it count. -1 if there is none.
+// Hours, minutes and seconds, as many as there are; -1 for the hours if there is nothing.
+// When summer begins or ends. Without a text these are the days of the United States.
+// What is read of a day that is wrong in the end stays all the same.
 // When the i-th change happens in a year, in seconds of local time.
 @inline(always) @overflow(wrap) pub fn TimeZone.be(b: ByteArr, i: i32, vm: VM) -> i32 fails { Ex } {
     return ((((b.at(i, 0xecfd447, vm)?.to_i32() & 255) << 24) | ((b.at(i + 1, 0xecfd447, vm)?.to_i32() & 255) << 16)) | ((b.at(i + 2, 0xecfd447, vm)?.to_i32() & 255) << 8)) | (b.at(i + 3, 0xecfd447, vm)?.to_i32() & 255)
@@ -158,7 +163,7 @@ pub fn TimeZone.read(this: TimeZone, b: ByteArr, vm: VM, mut th: Th) -> bool nee
         }
         if z > e {
             let sf = th.enter(1, 1, vm)?
-            this.rule_set(TimeZone_Rule.of(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, e, z - e, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, vm)
+            this.rule_set(TimeZone_Rule.new(({ let _ = Str.on(vm, mut th)?; Str.new_bytes_int_int_Charset(b, e, z - e, StandardCharsets.ISO_8859_1_(StandardCharsets.on(vm, mut th)?), vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?, vm)
             th.sp = sf
         }
     }
@@ -499,7 +504,7 @@ pub fn TimeZone.old(id: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } f
         return leave(TimeZone_Rule.null, sf, mut th)
     }
     let s: Str = Str.substring_int(id.nn(0xcbf61aa)?, 8, vm, mut th)?
-    return leave(TimeZone_Rule.of((if Str.length(s.nn(0xe85ccab)?, vm)? > 5 { cat2(s.keep(sf, 0, vm), S_M4_5_0_M10_5_0, vm, mut th)? } else { s }).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+    return leave(TimeZone_Rule.new((if Str.length(s.nn(0xe85ccab)?, vm)? > 5 { cat2(s.keep(sf, 0, vm), S_M4_5_0_M10_5_0, vm, mut th)? } else { s }).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn TimeZone.getTimeZone(v_ID: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
@@ -597,50 +602,52 @@ pub fn TimeZone.getDefault(vm: VM, mut th: Th) -> TimeZone needs { Os } fails { 
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
         }
-        let sf = th.open(4, 4, vm)?
-        let told: Str = System.getProperty_Str(S_user_timezone, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
-        let id: Str = (if (told.r == 0) || Str.isEmpty(told, vm)? { TimeZone.system(vm, mut th)? } else { told }).keep(sf, 1, vm)
-        let z: TimeZone = (if id.r == 0 { TimeZone.null } else { TimeZone.known(id, vm, mut th)? }).keep(sf, 2, vm)
+        let told: Str = System.getProperty_Str(S_user_timezone, System.on(vm, mut th)?, mut th)?
+        let sf = th.open(3, 3, vm)?
+        let id: Str = (if (told.r == 0) || Str.isEmpty(told, vm)? { TimeZone.system(vm, mut th)? } else { told }).keep(sf, 0, vm)
+        let z: TimeZone = (if id.r == 0 { TimeZone.null } else { TimeZone.known(id, vm, mut th)? }).keep(sf, 1, vm)
         if z.r == 0 {
-            z = TimeZone.now((if (told.r == 0) || Str.isEmpty(told, vm)? { id } else { TimeZone.system(vm, mut th)? }).keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
-            id = z.nn(0x54ecfc9)?.id_(vm).keep(sf, 1, vm)
+            id = TimeZone.now(vm, mut th)?.keep(sf, 0, vm)
+            z = TimeZone.custom(id, vm, mut th)?.keep(sf, 1, vm)
+            if z.r == 0 {
+                z = TimeZone.gmt(vm, mut th)?.keep(sf, 1, vm)
+            }
         }
         let _ = System.setProperty(S_user_timezone, id, System.on(vm, mut th)?, mut th)?
         TimeZone.dflt_set(z, vm)
-        let rr4: TimeZone = TimeZone.cast(TimeZone.clone_(z.nn(0xed6a5c3)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
+        let rr4: TimeZone = TimeZone.cast(TimeZone.clone_(z.nn(0xed6a5c3)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
         ff2 = true
         mm1.exit(vm, mut th)
         return leave(rr4, sf, mut th)
     } catch { ee5 => {
         if ff2 { fail ee5 }
         th.sp = base1
-        let sf = th.begin(4, vm)
-        vm.st(sf + 3, ee5.ref())
+        let sf = th.begin(3, vm)
+        vm.st(sf + 2, ee5.ref())
         mm1.exit(vm, mut th)
         fail ee5
     } }
     return TimeZone.null
 }
 
-/// For one that Java does not know: only the hours that the machine is away from Greenwich now.
+/// The name for a zone that Java does not know: only how far the C library says the machine is away from Greenwich now. It is GMT if a clock shows the same hour and minute there, so a whole day is nothing. A name with more
+/// than 23 hours stays in the property, but as a zone it is GMT, too.
 @overflow(wrap)
-pub fn TimeZone.now(id: Str, vm: VM, mut th: Th) -> TimeZone needs { Os } fails { Ex } {
-    let sf = th.enter(1, 3, vm)?
+pub fn TimeZone.now(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, 4, vm)?
     let z: TimeZone = TimeZone.gmt(vm, mut th)?.keep(sf, 0, vm)
-    let tz: Str = System.getenv_Str(S_TZ, System.on(vm, mut th)?, mut th)?
-    if (tz.r != 0) && Str.isEmpty(tz, vm)? {
-        return leave(z, sf, mut th)
+    let tz: Str = System.getenv_Str(S_TZ, System.on(vm, mut th)?, mut th)?.keep(sf, 1, vm)
+    if (tz.r != 0) && Str.startsWith_Str(tz, S__d891, vm)? {
+        tz = Str.substring_int(tz, 1, vm, mut th)?.keep(sf, 1, vm)
     }
-    let r: TimeZone_Rule = if id.r == 0 { TimeZone_Rule.null } else { TimeZone_Rule.of(id, vm, mut th)? }
-    if r.r != 0 {
-        z.nn(0xa8774e3)?.rule_set(r, vm)
-    } else {
-        th.more(sf, 1, 3, vm)
-        let _ = { let t1: TimeZone = z; let t2: ByteArr = TimeZone.file((if id.r == 0 { S_etc_localtime__2317 } else { if Str.startsWith_Str(id, S__0c2f, vm)? { id } else { cat2(TimeZone.FILES, id, vm, mut th)? } }).keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); TimeZone.read(t1.nn(0x1039830)?, t2, vm, mut th)? }
-        th.sp = sf + 1
+    if tz.r == 0 {
+        let _ = { let t1: TimeZone = z; let t2: ByteArr = TimeZone.file(S_etc_localtime__2317, vm, mut th)?.keep(sf, 2, vm); TimeZone.read(t1.nn(0x1039830)?, t2, vm, mut th)? }
+    } else if (!Str.isEmpty(tz, vm)? && !({ let t3: TimeZone = z; let t4: ByteArr = TimeZone.file((if Str.startsWith_Str(tz, S__0c2f, vm)? { tz } else { cat2(TimeZone.FILES, tz, vm, mut th)? }).keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); TimeZone.read(t3.nn(0x1039830)?, t4, vm, mut th)? })) {
+        let t5: TimeZone = z; let t6: TimeZone_Rule = TimeZone_Rule.new(tz, vm, mut th)?; t5.nn(0xa8774e3)?.rule_set(t6, vm)
     }
-    let m: i32 = ({ let t3: TimeZone = z; let t4: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th); TimeZone.getOffset(t3.nn(0x42cd138)?, t4, vm, mut th)? }) / 60000
-    return leave(if m == 0 { TimeZone.gmt(vm, mut th)? } else { TimeZone.fixed_int(m * 60, vm, mut th)? }, sf, mut th)
+    let t: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th) / 1000i64
+    let away: i32 = TimeZone.getOffset(z.nn(0x42cd138)?, t * 1000i64, vm, mut th)? / 1000
+    return leave(if (((t + away.to_i64()) / 60i64) % 1440i64) == ((t / 60i64) % 1440i64) { S_GMT } else { cat2(S_GMT, DateText.zone(away, S__d891, DateText.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)? }, sf, mut th)
 }
 
 pub fn TimeZone.setDefault(zone: TimeZone, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -670,7 +677,8 @@ pub fn TimeZone.hashCode(this: TimeZone, vm: VM, mut th: Th) -> i32 needs { Os }
     return leave(Str.hashCode(this.id_(vm).keep(sf, 0, vm).nn(0xad97b87)?, vm, mut th)?, sf, mut th)
 }
 
-// `EST5EDT,M3.2.0,M11.1.0`: a zone in the notation of POSIX, which ends the files and may stand in TZ.
+// `EST5EDT,M3.2.0,M11.1.0`: a zone in the notation of POSIX, which ends the files and may stand in TZ. Java leaves TZ to the C library, and that takes any text: what it can't read is left as it is, 0 at the beginning, and no
+// offset gets larger than 24:59:59.
 // class java.util.TimeZone$Rule
 @derive(Copy, Eq) pub struct TimeZone_Rule { pub r: u32 }
 pub const TimeZone_Rule.null: TimeZone_Rule = TimeZone_Rule { r: 0 }
@@ -699,76 +707,27 @@ pub const TimeZone_Rule.null: TimeZone_Rule = TimeZone_Rule { r: 0 }
 @inline(always) pub fn TimeZone_Rule.time_(this: TimeZone_Rule, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn TimeZone_Rule.time_set(this: TimeZone_Rule, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.r, std.sync.Ordering.Relaxed) }
 
-pub fn TimeZone_Rule.of(s: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { Os } fails { Ex } {
-    let base1: u32 = th.sp
-    try {
-        let r: TimeZone_Rule = TimeZone_Rule.new(s, vm, mut th)?
-        return if r.nn(0xc563888)?.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? { r } else { TimeZone_Rule.null }
-    } catch { ee1 => {
-        th.sp = base1
-        let sf = th.begin(1, vm)
-        let xx1: Throwable = caught(ee1, sf, vm, mut th)
-        if RuntimeException.is(xx1.r, vm) {
-            let e: RuntimeException = RuntimeException { r: xx1.r }
-            return leave(TimeZone_Rule.null, sf, mut th)
-        } else { fail ee1 }
-        th.sp = sf
-    } }
-    return TimeZone_Rule.null
-}
-
 @overflow(wrap)
 pub fn TimeZone_Rule.init(this: TimeZone_Rule, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.kind_set(IntArr.new(2, vm, mut th)?, vm)
+    this.kind_set(IntArr.from([68, 68], vm, mut th)?, vm)
     this.month_set(IntArr.new(2, vm, mut th)?, vm)
     this.week_set(IntArr.new(2, vm, mut th)?, vm)
     this.day_set(IntArr.new(2, vm, mut th)?, vm)
-    this.time_set(IntArr.from([7200, 7200], vm, mut th)?, vm)
+    this.time_set(IntArr.new(2, vm, mut th)?, vm)
     this.s_set(s, vm)
-    TimeZone_Rule.name(this, vm, mut th)?
-    this.winter_set(-TimeZone_Rule.clock(this, vm, mut th)?, vm)
-    if this.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? {
+    if (!TimeZone_Rule.name(this, vm, mut th)? || ((!TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?) && (TimeZone_Rule.c(this, vm, mut th)? != '+')) && (TimeZone_Rule.c(this, vm, mut th)? != '-'))) || !TimeZone_Rule.offset(this, 0, vm, mut th)? {
+        return ()
+    }
+    if TimeZone_Rule.c(this, vm, mut th)? == 0u16 {
         return ()
     }
     this.both_set(true, vm)
-    TimeZone_Rule.name(this, vm, mut th)?
-    this.summer_set(this.winter_(vm) + 3600, vm)
-    if (this.at_(vm) < Str.length(s.nn(0xe85ccab)?, vm)?) && (Str.charAt(s.nn(0xd49a419)?, this.at_(vm), vm, mut th)? != ',') {
-        this.summer_set(-TimeZone_Rule.clock(this, vm, mut th)?, vm)
+    this.summer_set(0, vm)
+    if TimeZone_Rule.name(this, vm, mut th)? && !TimeZone_Rule.offset(this, 1, vm, mut th)? {
+        this.summer_set(this.winter_(vm) + 3600, vm)
     }
-    if this.at_(vm) == Str.length(s.nn(0xe85ccab)?, vm)? {
-        this.kind_(vm).set(0, { this.kind_(vm).set(1, 77, 0x17e4e82, vm)?; 77i32 }, 0x17e4e82, vm)?
-        this.month_(vm).set(0, 3, 0x4cbd918, vm)?
-        this.week_(vm).set(0, 2, 0xd4824dc, vm)?
-        this.month_(vm).set(1, 11, 0x4cbd918, vm)?
-        this.week_(vm).set(1, 1, 0xd4824dc, vm)?
-        return ()
-    }
-    {
-        let i: i32 = 0
-        let sf = th.enter(1, 1, vm)?
-        while i < 2 {
-            th.poll(vm)
-            TimeZone_Rule.want(this, ',', vm, mut th)?
-            let c: u16 = Str.charAt(s.nn(0xd49a419)?, this.at_(vm), vm, mut th)?
-            this.kind_(vm).set(i, (if (c == 'M') || (c == 'J') { c } else { 'D' }).to_i32(), 0x17e4e82, vm)?
-            if this.kind_(vm).at(i, 0x12c5d49, vm)? != 68 {
-                this.at_set(this.at_(vm) + 1, vm)
-            }
-            if c == 'M' {
-                this.month_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0x4cbd918, vm)?
-                TimeZone_Rule.want(this, '.', vm, mut th)?
-                this.week_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xd4824dc, vm)?
-                TimeZone_Rule.want(this, '.', vm, mut th)?
-            }
-            this.day_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.number(this, vm, mut th)?, 0xebbac2e, vm)?
-            if (this.at_(vm) < Str.length(s.nn(0xe85ccab)?, vm)?) && (Str.charAt(s.nn(0xd49a419)?, this.at_(vm), vm, mut th)? == '/') {
-                this.at_set(this.at_(vm) + 1, vm)
-                this.time_(vm).keep(sf, 0, vm).set(i, TimeZone_Rule.clock(this, vm, mut th)?, 0x42262ed, vm)?
-            }
-            i = i + 1
-        }
-        th.sp = sf
+    if TimeZone_Rule.change_int(this, 0, vm, mut th)? {
+        let _ = TimeZone_Rule.change_int(this, 1, vm, mut th)?
     }
     return ()
 }
@@ -780,89 +739,185 @@ pub fn TimeZone_Rule.new(a0: Str, vm: VM, mut th: Th) -> TimeZone_Rule needs { O
     return leave(this, sf, mut th)
 }
 
-@overflow(wrap)
-pub fn TimeZone_Rule.want(this: TimeZone_Rule, c: u16, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if (({ let t2: Str = this.s_(vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }) != c) {
-        TimeZone_Rule.want_x1(vm, mut th)?
-        return ()
-    }
-    return ()
+@inline(always) pub fn TimeZone_Rule.c(this: TimeZone_Rule, vm: VM, mut th: Th) -> u16 needs { Os } fails { Ex } {
+    return if this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)? { Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? } else { 0u16 }
 }
 
-// A part of want that ends with an exception.
-@cold fn TimeZone_Rule.want_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.begin(1, vm)
-    th.begun(sf, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+@inline(always) pub fn TimeZone_Rule.digit(c: u16) -> bool {
+    return (c >= '0') && (c <= '9')
+}
+
+@inline(always) pub fn TimeZone_Rule.letter(c: u16) -> bool {
+    return ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))
 }
 
 @overflow(wrap)
-pub fn TimeZone_Rule.name(this: TimeZone_Rule, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn TimeZone_Rule.name(this: TimeZone_Rule, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let a: i32 = this.at_(vm)
-    if Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '<' {
-        this.at_set(Str.indexOf_int_int(this.s_(vm).nn(0x3f6b860)?, 62, this.at_(vm), vm, mut th)? + 1, vm)
-        if this.at_(vm) < (a + 5) {
-            TimeZone_Rule.name_x1(vm, mut th)?
-            return ()
-        }
-        return ()
-    }
-    while ((this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?) && (Character.toLowerCase_char(Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)?, Character.on(vm, mut th)?, mut th)? >= 'a')) && (Character.toLowerCase_char(Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)?, Character.on(vm, mut th)?, mut th)? <= 'z') {
-        th.poll(vm)
+    while TimeZone_Rule.letter(TimeZone_Rule.c(this, vm, mut th)?) {
         this.at_set(this.at_(vm) + 1, vm)
     }
-    if this.at_(vm) < (a + 3) {
-        TimeZone_Rule.name_x2(vm, mut th)?
-        return ()
+    if this.at_(vm) >= (a + 3) {
+        return true
     }
-    return ()
-}
-
-// A part of name that ends with an exception.
-@cold fn TimeZone_Rule.name_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.begin(1, vm)
-    th.begun(sf, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
-}
-
-// A part of name that ends with an exception.
-@cold fn TimeZone_Rule.name_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.begin(1, vm)
-    th.begun(sf, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new(vm, mut th)? }).r)
+    this.at_set(a, vm)
+    if TimeZone_Rule.c(this, vm, mut th)? != '<' {
+        return false
+    }
+    this.at_set(this.at_(vm) + 1, vm)
+    while ((TimeZone_Rule.letter(TimeZone_Rule.c(this, vm, mut th)?) || TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?)) || (TimeZone_Rule.c(this, vm, mut th)? == '+')) || (TimeZone_Rule.c(this, vm, mut th)? == '-') {
+        this.at_set(this.at_(vm) + 1, vm)
+    }
+    if (TimeZone_Rule.c(this, vm, mut th)? == '>') && (this.at_(vm) >= (a + 4)) {
+        this.at_set(this.at_(vm) + 1, vm)
+        return true
+    }
+    this.at_set(a, vm)
+    return false
 }
 
 @overflow(wrap)
 pub fn TimeZone_Rule.number(this: TimeZone_Rule, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let a: i32 = this.at_(vm)
-    while ((this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? >= '0')) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? <= '9') {
+    while (TimeZone_Rule.c(this, vm, mut th)? == ' ') || ((TimeZone_Rule.c(this, vm, mut th)? >= '\t') && (TimeZone_Rule.c(this, vm, mut th)? <= '\r')) {
         this.at_set(this.at_(vm) + 1, vm)
     }
-    let sf = th.enter(1, 1, vm)?
-    return leave(Integer.parseInt_Str(Str.substring_int_int(this.s_(vm).nn(0x08f7111)?, a, this.at_(vm), vm, mut th)?.keep(sf, 0, vm), Integer.on(vm, mut th)?, mut th)?, sf, mut th)
+    let minus: bool = TimeZone_Rule.c(this, vm, mut th)? == '-'
+    if minus || (TimeZone_Rule.c(this, vm, mut th)? == '+') {
+        this.at_set(this.at_(vm) + 1, vm)
+    }
+    let b: i32 = this.at_(vm)
+    let v: i32 = 0
+    while TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?) {
+        v = ((v * 10) + ({ let t2: Str = this.s_(vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }).to_i32()) - 48
+    }
+    if this.at_(vm) == b {
+        this.at_set(a, vm)
+        return -1
+    }
+    return (if minus { -v } else { v }) & 65535
 }
 
 @overflow(wrap)
-pub fn TimeZone_Rule.clock(this: TimeZone_Rule, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let neg: bool = Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '-'
-    if neg || (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == '+') {
-        this.at_set(this.at_(vm) + 1, vm)
-    }
-    let v: i32 = TimeZone_Rule.number(this, vm, mut th)? * 3600
+pub fn TimeZone_Rule.clock(this: TimeZone_Rule, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let v: IntArr = IntArr.from([-1, 0, 0], vm, mut th)?
     {
-        let unit: i32 = 60
-        while ((unit > 0) && (this.at_(vm) < Str.length(this.s_(vm).nn(0x1d1e258)?, vm)?)) && (Str.charAt(this.s_(vm).nn(0x1edae6f)?, this.at_(vm), vm, mut th)? == ':') {
-            th.poll(vm)
-            this.at_set(this.at_(vm) + 1, vm)
-            v = v + (TimeZone_Rule.number(this, vm, mut th)? * unit)
-            unit = unit / 60
+        let i: i32 = 0
+        while i < 3 {
+            let a: i32 = this.at_(vm)
+            if i > 0 {
+                if TimeZone_Rule.c(this, vm, mut th)? != ':' {
+                    break
+                }
+                this.at_set(this.at_(vm) + 1, vm)
+            }
+            let n: i32 = TimeZone_Rule.number(this, vm, mut th)?
+            if n < 0 {
+                this.at_set(a, vm)
+                break
+            }
+            v.set(i, n, 0xf461017, vm)?
+            i = i + 1
         }
     }
-    return if neg { -v } else { v }
+    return v
 }
 
 @overflow(wrap)
-pub fn TimeZone_Rule.change(this: TimeZone_Rule, i: i32, year: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+pub fn TimeZone_Rule.offset(this: TimeZone_Rule, i: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let east: bool = TimeZone_Rule.c(this, vm, mut th)? == '-'
+    if east || (TimeZone_Rule.c(this, vm, mut th)? == '+') {
+        this.at_set(this.at_(vm) + 1, vm)
+    }
+    let v: IntArr = TimeZone_Rule.clock(this, vm, mut th)?
+    if v.at(0, 0x456d5de, vm)? < 0 {
+        return false
+    }
+    let n: i32 = ((Math.min_int_int(v.at(0, 0x456d5de, vm)?, 24) * 3600) + (Math.min_int_int(v.at(1, 0x456d5de, vm)?, 59) * 60)) + Math.min_int_int(v.at(2, 0x456d5de, vm)?, 59)
+    if i == 0 {
+        this.winter_set({ let t1: i32 = if east { n } else { -n }; this.summer_set(t1, vm); t1 }, vm)
+    } else {
+        this.summer_set(if east { n } else { -n }, vm)
+    }
+    return true
+}
+
+@overflow(wrap)
+pub fn TimeZone_Rule.change_int(this: TimeZone_Rule, i: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if TimeZone_Rule.c(this, vm, mut th)? == ',' {
+        this.at_set(this.at_(vm) + 1, vm)
+    }
+    if (TimeZone_Rule.c(this, vm, mut th)? == 'J') || TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?) {
+        if TimeZone_Rule.c(this, vm, mut th)? == 'J' {
+            this.kind_(vm).set(i, 74, 0x17e4e82, vm)?
+            this.at_set(this.at_(vm) + 1, vm)
+            if !TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?) {
+                return false
+            }
+        }
+        let n: i32 = 0
+        while TimeZone_Rule.digit(TimeZone_Rule.c(this, vm, mut th)?) {
+            n = Math.min_int_int(1000, ((n * 10) + ({ let t2: Str = this.s_(vm); let t3: i32 = { let t1: i32 = this.at_(vm); this.at_set(t1 + 1, vm); t1 }; Str.charAt(t2.nn(0x1edae6f)?, t3, vm, mut th)? }).to_i32()) - 48)
+        }
+        if (n > 365) || ((this.kind_(vm).at(i, 0x12c5d49, vm)? == 74) && (n == 0)) {
+            return false
+        }
+        this.day_(vm).set(i, n, 0xebbac2e, vm)?
+    } else if TimeZone_Rule.c(this, vm, mut th)? == 'M' {
+        this.kind_(vm).set(i, 77, 0x17e4e82, vm)?
+        // What is read of a day that is wrong in the end stays all the same.
+        let to: Arr = Arr.from([this.month_(vm).r, this.week_(vm).r, this.day_(vm).r], 1, vm, mut th)?
+        {
+            let k: i32 = 0
+            while k < 3 {
+                if (k > 0) && (TimeZone_Rule.c(this, vm, mut th)? != '.') {
+                    return false
+                }
+                this.at_set(this.at_(vm) + 1, vm)
+                let n: i32 = TimeZone_Rule.number(this, vm, mut th)?
+                if n < 0 {
+                    return false
+                }
+                IntArr { r: to.at(k, 0xde41049, vm)? }.set(i, n, 0xae06681, vm)?
+                k = k + 1
+            }
+        }
+        if ((((this.month_(vm).at(i, 0xadfa331, vm)? < 1) || (this.month_(vm).at(i, 0xadfa331, vm)? > 12)) || (this.week_(vm).at(i, 0xcf633a3, vm)? < 1)) || (this.week_(vm).at(i, 0xcf633a3, vm)? > 5)) || (this.day_(vm).at(i, 0xf3d2887, vm)? > 6) {
+            return false
+        }
+    } else if TimeZone_Rule.c(this, vm, mut th)? == 0u16 {
+        this.kind_(vm).set(i, 77, 0x17e4e82, vm)?
+        this.month_(vm).set(i, if i == 0 { 3i32 } else { 11 }, 0x4cbd918, vm)?
+        this.week_(vm).set(i, 2 - i, 0xd4824dc, vm)?
+    } else {
+        return false
+    }
+    if ((TimeZone_Rule.c(this, vm, mut th)? != 0u16) && (TimeZone_Rule.c(this, vm, mut th)? != '/')) && (TimeZone_Rule.c(this, vm, mut th)? != ',') {
+        return false
+    }
+    this.time_(vm).set(i, 7200, 0x42262ed, vm)?
+    if TimeZone_Rule.c(this, vm, mut th)? != '/' {
+        return true
+    }
+    this.at_set(this.at_(vm) + 1, vm)
+    this.time_(vm).set(i, 0, 0x42262ed, vm)?
+    if TimeZone_Rule.c(this, vm, mut th)? == 0u16 {
+        return false
+    }
+    let minus: bool = TimeZone_Rule.c(this, vm, mut th)? == '-'
+    if minus {
+        this.at_set(this.at_(vm) + 1, vm)
+    }
+    let v: IntArr = TimeZone_Rule.clock(this, vm, mut th)?
+    this.time_(vm).set(i, (((if v.at(0, 0x456d5de, vm)? < 0 { 2 } else { v.at(0, 0x456d5de, vm)? }) * 3600) + (v.at(1, 0x456d5de, vm)? * 60)) + v.at(2, 0x456d5de, vm)?, 0x42262ed, vm)?
+    if minus {
+        this.time_(vm).set(i, -this.time_(vm).at(i, 0x3d071b4, vm)?, 0x42262ed, vm)?
+    }
+    return true
+}
+
+@overflow(wrap)
+pub fn TimeZone_Rule.change_int_int(this: TimeZone_Rule, i: i32, year: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     let d: i64 = 0
     if this.kind_(vm).at(i, 0x12c5d49, vm)? == 77 {
         d = { let t1: i32 = year; let t2: i32 = this.month_(vm).at(i, 0xadfa331, vm)?; let _ = DateText.on(vm, mut th)?; DateText.days(t1, t2, 1)? }
@@ -884,8 +939,8 @@ pub fn TimeZone_Rule.summer(this: TimeZone_Rule, t: i64, vm: VM, mut th: Th) -> 
     if !this.both_(vm) {
         return false
     }
-    let y: i32 = { let t1: i64 = Math.floorDiv_long_long(t + this.winter_(vm).to_i64(), 86400i64)?; let _ = DateText.on(vm, mut th)?; DateText.year(t1)? }
-    let a: i64 = TimeZone_Rule.change(this, 0, y, vm, mut th)? - this.winter_(vm).to_i64()
-    let b: i64 = TimeZone_Rule.change(this, 1, y, vm, mut th)? - this.summer_(vm).to_i64()
-    return if a < b { (t >= a) && (t < b) } else { (t >= a) || (t < b) }
+    let y: i32 = { let t1: i64 = Math.floorDiv_long_long(t, 86400i64)?; let _ = DateText.on(vm, mut th)?; DateText.year(t1)? }
+    let a: i64 = TimeZone_Rule.change_int_int(this, 0, y, vm, mut th)? - this.winter_(vm).to_i64()
+    let b: i64 = TimeZone_Rule.change_int_int(this, 1, y, vm, mut th)? - this.summer_(vm).to_i64()
+    return if a <= b { (t >= a) && (t < b) } else { (t >= a) || (t < b) }
 }

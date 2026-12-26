@@ -26,7 +26,7 @@ final class Keys {
   /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
   static Keys of(Engine e) {
     Tool t = e.tool; SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null;
-    if (v == null && p == null || p != null && p.length > 50000 || v != null && !new Pure(t).of(v)) return null; Keys k = new Keys(e, v, p); k.choose(); return k;
+    if (v == null && p == null || p != null && p.length > 50000) return null; Pure q = new Pure(t); if (v != null && !q.of(v)) return null; Keys k = new Keys(e, v, p); k.warns = q.warns; k.choose(); return k;
   }
   /** `-Dstla.compile.keys=false`: always the third way. */
   private static final boolean ROWS = !"false".equals(System.getProperty("stla.compile.keys"));
@@ -68,6 +68,18 @@ final class Keys {
     } catch (Code.Ask e) { r[i] = new Shape(Shape.ANY); } catch (Terms.Full e) { r[i] = new Shape(Shape.HELD); }
     return r;
   }
+  /**
+   * A list of values with all that the permutations make of them, in TLC's order; the same array if nothing is missing. Null if these are more than `most`, or if TLC can't compare each of them with each other one. A model value can be
+   * compared with everything.
+   */
+  Value[] close(Value[] l, int most) {
+    if (!images) return l; Mould m = new Mould(terms, new Mould.Known()); java.util.List<Integer> all = new java.util.ArrayList<>(); java.util.Set<Integer> in = new java.util.HashSet<>();
+    try {
+      for (Value v : l) { int f = Terms.form(terms.of(v)); if (in.add((int) terms.word(f))) all.add(f); }
+      for (int i = 0; i < all.size(); i++) { if (all.size() > most || !m.takes(all.get(i))) return null; for (int p : few) { int f = moved(all.get(i), p); if (in.add((int) terms.word(f))) all.add(f); } }
+      if (all.size() == l.length) return l; all.sort(terms::compare); Value[] r = new Value[all.size()]; for (int i = 0; i < r.length; i++) r[i] = terms.value(terms.word(all.get(i))); return r;
+    } catch (Code.Ask | Terms.Full e) { return null; }
+  }
   /** How many permutations there are, with the one that changes nothing; it has the number -1. */
   int count() { return to.length + 1; }
   int[] group(int i) { return groups.get(i); }
@@ -80,7 +92,7 @@ final class Keys {
    * that itself.
    */
   boolean fill(Pack p, long[] out, int at, int end) {
-    Images.Rows r = p.images(); int n = p.total; try { for (int i = at; i < end; ) if (out[i] < 0) i += 2; else { if (!r.key(out, i + 1)) return false; out[i + 1 + n] = p.hash(out, i + 1); i += n + 2; } } catch (Code.Ask e) { return false; } return true;
+    Images.Rows r = p.images(); int n = p.total; try { while ((at = r.known(out, at, end)) < end) { if (!r.key(out, at + 1)) return false; out[at + 1 + n] = p.hash(out, at + 1); at += n + 2; } } catch (Code.Ask e) { return false; } return true;
   }
   /** TLC's fingerprint of a row where its words are compared: `w` has the words of the state from 1 on, and may have others afterwards. */
   long print(long[] w, Front f) { least(w, f); if (one == null || one.of != engine.old) one = viewed(); return one.of(w); }
@@ -123,7 +135,10 @@ final class Keys {
     }
     return k & 0xffffffffL;
   }
-  private long view(TLCState s) { Value v = (Value) engine.tool.eval(view, Context.Empty, s); v.deepNormalize(); return terms.of(v); }
+  private long view(TLCState s) { if (!warns) return view1(s); int o = Hush.stop(); try { return view1(s); } finally { Hush.back(o); } }
+  private long view1(TLCState s) { Value v = (Value) engine.tool.eval(view, Context.Empty, s); v.deepNormalize(); return terms.of(v); }
+  /** Whether the view can print a warning. */
+  private boolean warns;
   /** TLC's fingerprint of all states with that key. The number of a class is that of one of its forms. */
   long print(long key) {
     long fp = FP64.New(); int f = (int) key; if (view != null) return terms.print(f, fp);
@@ -169,6 +184,35 @@ final class Keys {
   private int moved(int f, int p) {
     if (terms.kind(f) <= Terms.STR) return f;
     long k = (long) f * to.length + p + 1; int i = (int) (k * Pack.MIX >>> 40) & key.length - 1; if (key[i] == k) return made[i];
-    int r = terms.permute(f, to[p], x -> moved(x, p)); key[i] = k; made[i] = r; return r;
+    int r = terms.kind(f) == Terms.SET ? set(f, p) : terms.permute(f, to[p], x -> moved(x, p)); key[i] = k; made[i] = r; return r;
+  }
+  /** The same for a set: a member at a time, and then in order. */
+  private int set(int f, int p) {
+    int m = terms.count(f); int[] v = new int[m]; boolean other = false; for (int i = 0; i < m; i++) { int x = terms.member(f, i); v[i] = moved(x, p); other |= v[i] != x; } if (!other) return f;
+    if (m > 3) { int k = terms.kind(v[0]); if (orders[k] == null) orders[k] = new Order(); if (orders[k].sort(v)) return terms.tuple(Terms.SET, v, m); } return terms.listed(v, m);
+  }
+  /** By the kind of the first member, see `Terms`. */
+  private final Order[] orders = new Order[Terms.FUNCTION + 1];
+  /**
+   * Values of one kind that were members of sets, in TLC's order. Each of them can be compared with each other one, so each has a place, and to put the members of a new set in order it is enough to look at their places. To compare the
+   * values themselves takes long: that goes through all of their parts.
+   */
+  private final class Order {
+    private static final int MOST = 1 << 12;
+    private final Mould mould = new Mould(terms, new Mould.Known()); private int n;
+    /** Each of them has a number, by the class. By number: a form, and the place in the order. By place: the number. */
+    private final java.util.HashMap<Integer, Integer> numbers = new java.util.HashMap<>(); private int[] form = new int[64], place = new int[64], sorted = new int[64];
+    /** The number of a form; -1 if it can't be compared with all others, or if there are too many. */
+    private int number(int f) {
+      int c = (int) terms.word(f); Integer k = numbers.get(c); if (k != null) return k; if (n == MOST || mould.apart) return -1; if (!mould.takes(f)) { mould.apart = true; return -1; }
+      int lo = 0, hi = n; while (lo < hi) { int j = lo + hi >>> 1; if (terms.compare(f, form[sorted[j]]) < 0) hi = j; else lo = j + 1; }
+      if (n == form.length) { form = java.util.Arrays.copyOf(form, 2 * n); place = java.util.Arrays.copyOf(place, 2 * n); sorted = java.util.Arrays.copyOf(sorted, 2 * n); }
+      for (int j = n; j > lo; j--) place[sorted[j] = sorted[j - 1]] = j; sorted[lo] = n; place[n] = lo; form[n] = f; numbers.put(c, n); return n++;
+    }
+    /** Puts forms in order. False if it does not know how, or if two of them are equal: then nothing has changed. */
+    boolean sort(int[] v) {
+      int m = v.length; int[] at = new int[m]; for (int i = 0; i < m; i++) if ((at[i] = number(v[i])) < 0) return false; long[] l = new long[m]; for (int i = 0; i < m; i++) l[i] = (long) place[at[i]] << 32 | v[i];
+      for (int i = 1; i < m; i++) { long x = l[i]; int j = i; for (; j > 0 && l[j - 1] > x; j--) l[j] = l[j - 1]; l[j] = x; } for (int i = 1; i < m; i++) if (l[i] >>> 32 == l[i - 1] >>> 32) return false; for (int i = 0; i < m; i++) v[i] = (int) l[i]; return true;
+    }
   }
 }

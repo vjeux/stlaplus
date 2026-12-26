@@ -9,10 +9,10 @@ import java.util.*;
  *
  * Each way through it goes forward in the text, but for loops ({@link Clean}). A value stays in one place, a processor register or a word of the
  * array, from the first instruction that writes it to the last one that reads it. What overlaps never shares a place ({@link #allocate}).
- * rdx points at the table with the answers to questions ({@link Terms}); the code only reads it, but for the four words in front.
+ * rdx points at the table with the answers to questions ({@link Terms}); the code only reads it.
  *
  * Result: 1 at the end, 0 where TLC has to do it (the number of the reason is in place 0), 2 if there is no more room for next states, 3 if an answer is not in the table: the question
- * stands in the words 1 to 3 of the table. Then the code has put aside all that it has in processor registers, and where it was. When it is called again, it goes on from there.
+ * stands in the first array ({@link Code#ask}). Then the code has put aside all that it has in processor registers, and where it was. When it is called again, it goes on from there.
  *
  * A function ({@link Function}) has a frame of its own in the first array, behind that of its caller, and rdi points at it as long as the function runs. The place where the caller goes on stands in the
  * frame, too. So nothing of a call is anywhere but in this array, and the code can also stop inside of calls when an answer is missing.
@@ -25,17 +25,17 @@ final class Mach {
    *  work of one instruction, r15 has the word 0 of the array for next states. */
   private static final int[] POOL = {8, 9, 10, 11, 3, 5, 12, 13, 14}; private static final int FREE = 4;
   /** How many of them there are: r14 has the address of the table where the code asks questions. */
-  private int pool = POOL.length; private boolean looks;
+  private int pool = POOL.length; private boolean looks, calls;
   private byte[] b = new byte[512]; int n;
   private Code.Consts consts;
   /** For each register of the code: a processor register, or 16 and the place in the array, or -1. */
   private int[] place; private Clean life;
   /** The code itself, and each function that it calls. `frame`: the words that it has in the array; from `hold` on, there is room for the place where it goes on and for the processor registers that it uses. */
-  private static final class Part { final Code code; final Function f; Clean life; int[] place; int frame, hold, start, reload; final List<Integer> held = new ArrayList<>(), misses = new ArrayList<>(); Part(Code c, Function f) { code = c; this.f = f; } }
+  private static final class Part { final Code code; final Function f; Clean life; int[] place; int frame, hold, start, reload; final List<Integer> held = new ArrayList<>(); final List<int[]> misses = new ArrayList<>(); final List<Stub> stubs = new ArrayList<>(); Part(Code c, Function f) { code = c; this.f = f; } }
   private final List<Part> parts = new ArrayList<>(); private Part part; /** Calls whose target is not known yet: the place behind the jump, and the part. */ private final List<int[]> jumps = new ArrayList<>();
-  private void parts(List<Code.Ins> l) { if (l != null) for (Code.Ins i : l) { if (i.op == Code.CALL) { boolean there = false; for (Part x : parts) there |= x.f == i.f; if (!there) { parts.add(new Part(i.f.code, i.f)); parts(i.f.code.all); } } parts(i.yes); parts(i.no); } }
-  /** Words of the first array that the code uses. */
-  int slots;
+  private void parts(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.CALL) { boolean there = false; for (Part x : parts) there |= x.f == i.f; if (!there) { parts.add(new Part(i.f.code, i.f)); parts(i.f.code.all); } } parts(i.yes); parts(i.no); } }
+  /** Words of the first array that the code uses; and where a question stands that has no answer yet, three words. */
+  int slots, ask;
   /** For each EMIT the registers that make up the state. */
   final List<int[]> states = new ArrayList<>();
   final List<V[]> shown = new ArrayList<>();
@@ -43,45 +43,67 @@ final class Mach {
   int most;
   /** For each EMIT its fingerprint; null where that needs the state itself. */
   private Print[] prints;
-  // The TRY around the present instruction, and the jumps to its end. Jumps to the end of all, and to the answer that there is no room.
-  private Code.Ins around; private List<Integer> ends; private final List<Integer> exits = new ArrayList<>(), full = new ArrayList<>();
+  /** The TRY around the present instruction; and the jumps to the answer that there is no room. */
+  private Try around; private final List<Integer> full = new ArrayList<>();
+  private static final class Try { final Code.Ins of; int end; Try(Code.Ins i) { of = i; } }
+  /**
+   * What the code does where it asks, once for each reason and each TRY, and where that is jumped to from. All of them stand behind the code, so the usual way has no jumps over them.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `stub` and `place_stubs`, from src/code.blood.
+   */
+  private static final class Stub { final Try around; final long why; final List<Integer> from = new ArrayList<>(); Stub(Try t, long k) { around = t; why = k; } }
+  private List<Integer> stub(Code.Ins ask) { long why = part.f == null ? ask.k : 0; Try t = part.f == null ? around : null; for (int k = part.stubs.size() - 1; k >= 0; k--) { Stub s = part.stubs.get(k); if (s.around == t && s.why == why) return s.from; if (s.around != t) break; } Stub s = new Stub(t, why); part.stubs.add(s); return s.from; }
+  /** The stubs of a part. `close`: the end of the code, with the answer in rax. */
+  private void stubs(Part x, int close) {
+    part = x; consts = x.code.consts; place = x.place; life = x.life; if (x.f != null) { for (Stub s : x.stubs) for (int k : s.from) here(k); if (!x.stubs.isEmpty()) leave(0); return; }
+    // The ones of a TRY stand side by side, but for those in front of another one inside of it.
+    List<Stub> l = new ArrayList<>(); Set<Try> done = Collections.newSetFromMap(new IdentityHashMap<>()); for (Stub s : x.stubs) if (s.around == null) l.add(s); else if (done.add(s.around)) for (Stub y : x.stubs) if (y.around == s.around) l.add(y);
+    for (int i = 0; i < l.size(); i++) {
+      Stub s = l.get(i); for (int k : s.from) here(k); number(RAX, s.why); if (s.around == null) { mem(0x89, RAX, RDI, 0); number(RAX, 0); back(close); continue; }
+      List<Integer> same = new ArrayList<>(); while (i + 1 < l.size() && l.get(i + 1).around == s.around) { same.add(jump(0xe9)); Stub y = l.get(++i); for (int k : y.from) here(k); number(RAX, y.why); } for (int k : same) here(k);
+      with(0x8b, OUT, s.around.of.to); room(); out(0x89, RAX, 1); number(RAX, -1 - s.around.of.k); out(0x89, RAX, 0); put(0x49, 0x83, 0xc7, 2); back(s.around.end);
+    }
+  }
 
   Mach(Code c) { this(c, true); }
-  Mach(Code c, boolean print) {
-    parts.add(new Part(c, null)); parts(c.all); boolean calls = parts.size() > 1; for (Part x : parts) looks |= looks(x.code.all); if (looks) pool--;
+  /** For tests: gets each piece of code, see `tests/spec/Same.java`. Then nothing in the compiler goes by how long something takes. */
+  static java.util.function.Consumer<Code> seen;
+  Mach(Code c, boolean print) { this(c, print, false, false); }
+  /** Whether the code gets, in rcx and r8, how far the hash of a next state has to be shifted and where the table of states begins: then it tells the processor about each place there at once. Where these two stand in the array. */
+  private final boolean fetch; private int fetched;
+  /** Whether the code only says that an answer is missing. It does not say which one, and it always begins at its start: somebody else asks all that it asks. */
+  private final boolean once;
+  Mach(Code c, boolean print, boolean fetch, boolean once) {
+    this.fetch = fetch; this.once = once;
+    if (seen != null) seen.accept(c);
+    parts.add(new Part(c, null)); parts(c.all); calls = parts.size() > 1; for (Part x : parts) looks |= looks(x.code.all); if (looks) pool--;
     int deep = 0; boolean out = widest(c.all); List<Integer> saved = new ArrayList<>();
     for (Part x : parts) {
-      consts = x.code.consts; life = x.life = Clean.life(x.code); allocate(x.code.inputs); x.place = place; x.frame = slots;
+      consts = x.code.consts; life = x.life = Clean.life(x.code); allocate(x.code.inputs); x.place = place; x.frame = slots; if (x.f == null && fetch) { fetched = x.frame; x.frame += 2; }
       for (int k = 0; k < pool; k++) for (int p : place) if (p == POOL[k]) { x.held.add(p); break; } if (out && x.f == null) x.held.add(OUT);
-      if (looks || calls) { x.hold = x.frame; x.frame += x.held.size() + 1; } if (x.f == null && calls) x.frame += 2; else deep = Math.max(deep, x.frame);
+      if (looks || calls) { x.hold = x.frame; x.frame += x.held.size() + 1; } if (x.f == null && looks) { ask = x.frame; x.frame += 3; } if (x.f == null && calls) x.frame += 2; else deep = Math.max(deep, x.frame);
     }
     for (int k = FREE; k < POOL.length; k++) for (Part x : parts) if (x.held.contains(POOL[k])) { saved.add(POOL[k]); break; }
     if (looks) saved.add(TABLE); if (out) saved.add(OUT);
-    Part top = parts.get(0); slots = top.frame; int where = calls ? top.frame - 2 : top.hold; if (calls) slots += Function.DEEP * deep; if (looks) c.hold = where; c.slots = Math.max(c.regs, slots);
+    Part top = parts.get(0); slots = top.frame; int where = calls ? top.frame - 2 : top.hold; if (calls) slots += Function.DEEP * deep; if (once) c.hold = c.ask = 0; else if (looks) { c.hold = where; c.ask = ask; } c.slots = Math.max(c.regs, slots);
     for (int r : saved) push(r); if (calls) push(RDI);
     if (out) mem(0x8b, OUT, RSI, 0);
-    if (looks) rr(0x8b, TABLE, RDX);
-    int again = 0; if (looks) { mem(0x8b, RAX, RDI, where * 8); rr(0x85, RAX, RAX); again = jump(0x80 | NE); }
+    if (looks) rr(0x8b, TABLE, RDX); if (fetch) { mem(0x89, RCX, RDI, fetched * 8); mem(0x89, 8, RDI, (fetched + 1) * 8); }
+    int again = 0; if (looks && !once) { mem(0x8b, RAX, RDI, where * 8); rr(0x85, RAX, RAX); again = jump(0x80 | NE); }
     write(top);
     if (out) mem(0x89, OUT, RSI, 0);
-    number(RAX, 1); for (int k : exits) here(k); end(saved, calls);
+    number(RAX, 1); int close = n; end(saved, calls); stubs(top, close);
     if (!full.isEmpty()) { for (int k : full) here(k); number(RAX, 2); end(saved, calls); }
-    for (Part x : parts) if (x.f != null) { x.start = n; write(x); }
+    for (Part x : parts) if (x.f != null) { x.start = n; write(x); stubs(x, 0); }
     for (int[] x : jumps) { int d = parts.get(x[1]).start - x[0]; for (int k = 0; k < 4; k++) b[x[0] - 4 + k] = (byte) (d >> 8 * k); }
-    if (looks && !calls) {
-      // An answer is missing. rax has the place where the code goes on, from its start.
-      for (int k : top.misses) here(k); put(top); number(RAX, 3); end(saved, false);
-      here(again); put(0x31, 0xc9); mem(0x89, RCX, RDI, where * 8); reload(top); at(RAX);
-    } else if (looks) {
-      // The same inside of calls: rdi points at the frame of the function that asks. Its distance from the first frame stands there, with the place that brings back its registers.
-      for (Part x : parts) if (!x.misses.isEmpty()) { x.reload = n; reload(x); mem(0x8b, RAX, RDI, x.hold * 8); at(RAX); }
-      for (Part x : parts) if (!x.misses.isEmpty()) {
-        for (int k : x.misses) here(k); put(x); rr(0x8b, RCX, RDI); put(0x48, 0x8b, 0x3c, 0x24); rr(0x2b, RCX, RDI); // mov rdi, [rsp]
-        mem(0x89, RCX, RDI, (where + 1) * 8); number(RAX, x.reload); mem(0x89, RAX, RDI, where * 8); number(RAX, 3); end(saved, true);
-      }
-      here(again); put(0x31, 0xc9); mem(0x89, RCX, RDI, where * 8); mem(0x03, RDI, RDI, (where + 1) * 8); at(RAX);
+    for (Part x : parts) if (!x.misses.isEmpty()) missing(x, where, saved);
+    if (looks && !once) {
+      // An answer was missing. rax has the place where the code goes on, from its start. Inside of calls, rdi points at the frame of the function that has asked: its distance from the first frame stands there, with the place that brings back its registers.
+      for (Part x : parts) if (calls && !x.misses.isEmpty()) { x.reload = n; reload(x); mem(0x8b, RAX, RDI, x.hold * 8); at(RAX); }
+      for (Object[] r : reloads) { int k = (Integer) r[0], d = ((Part) r[1]).reload; for (int q = 0; q < 4; q++) b[k + q] = (byte) (d >> 8 * q); }
+      here(again); put(0x31, 0xc9); mem(0x89, RCX, RDI, where * 8); if (calls) mem(0x03, RDI, RDI, (where + 1) * 8); else reload(top); at(RAX);
     }
-    part = null; consts = c.consts; place = top.place;
+    tables(); part = null; consts = c.consts; place = top.place;
     life = null; if (!print) return;
     prints = new Print[shown.size()]; none = new boolean[prints.length];
   }
@@ -90,17 +112,19 @@ private void end(List<Integer> saved, boolean calls) { if (calls) pop(RCX); for 
 /** All that a part has in processor registers goes into its frame, and the place where it goes on; and back. */
 private void put(Part x) { mem(0x89, RAX, RDI, x.hold * 8); for (int i = 0; i < x.held.size(); i++) mem(0x89, x.held.get(i), RDI, (x.hold + 1 + i) * 8); }
 private void reload(Part x) { for (int i = 0; i < x.held.size(); i++) mem(0x8b, x.held.get(i), RDI, (x.hold + 1 + i) * 8); }
+/** The address of the first byte of all. */
+private void start(int r) { put(0x48 | (r >> 3) << 2, 0x8d, 0x05 | (r & 7) << 3); word(-(n + 4)); }
 /** Goes on at a place that is counted from the start of all. */
-private void at(int r) { put(0x48, 0x8d, 0x0d); word(-(n + 4)); rr(0x03, r, RCX); put(0xff, 0xe0 | r); } // lea rcx, [the first byte]
+private void at(int r) { start(RCX); rr(0x03, r, RCX); put(0xff, 0xe0 | r); }
 private boolean[] none;
-private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i : l) if (i.op == Code.LOOK || looks(i.yes) || looks(i.no)) return true; return false; }
+private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.LOOK || i.op == Code.READ || looks(i.yes) || looks(i.no)) return true; return false; }
   /** Made when it is needed first. */
   Print print(int i) { Print p = prints[i]; if (p == null && !none[i]) try { p = prints[i] = new Print(shown.get(i)); } catch (Code.Ask x) { none[i] = true; } return p; }
   /** How long the longest next state is. Answers whether there is anything that writes to the second array. */
-  private boolean widest(List<Code.Ins> l) {
+  private boolean widest(Code.Text l) {
     boolean r = false;
-    for (Code.Ins i : l) {
-      if (i.op == Code.EMIT) { int k = 1; for (V v : i.state) k += V2.registers(v, new ArrayList<>()).size(); if (i.key >= 0) k++; most = Math.max(most, k); r = true; }
+    for (Code.Ins i = l.first; i != null; i = i.next) {
+      if (i.op == Code.EMIT) { int k = 1 + i.words().length; most = Math.max(most, k); r = true; }
       if (i.op == Code.TRY) { most = Math.max(most, 2); r = true; }
       if (i.yes != null) r |= widest(i.yes); if (i.no != null) r |= widest(i.no);
     }
@@ -117,7 +141,9 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
     all.sort((x, y) -> life.from[x] != life.from[y] ? Integer.compare(life.from[x], life.from[y]) : Integer.compare(x, y));
     int[] holds = new int[pool]; Arrays.fill(holds, -1);
     for (int r : all) {
-      int k = -1, far = 0;
+      // The result of an instruction can take the register of the operand that it begins with, if this was the last one that reads it.
+      int k = -1, far = 0, a = life.like[r]; if (a >= 0 && a != r && life.to[a] == life.from[r] && !consts.containsKey(a)) for (int i = 0; i < holds.length; i++) if (holds[i] == a) k = i;
+      if (k >= 0) { holds[k] = r; place[r] = POOL[k]; continue; }
       for (int i = 0; i < holds.length; i++) { if (holds[i] >= 0 && life.to[holds[i]] < life.from[r]) holds[i] = -1; if (holds[i] < 0) { if (k < 0) k = i; } else if (holds[far] < 0 || life.to[holds[i]] > life.to[holds[far]]) far = i; }
       if (k < 0 && life.to[holds[far]] > life.to[r]) { place[holds[far]] = -2; k = far; }
       if (k < 0) place[r] = -2; else { holds[k] = r; place[r] = POOL[k]; }
@@ -181,20 +207,39 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
     rr(0x8b, RCX, RAX); put(0x48, 0xc1, 0xe9, 32); rr(0x33, RCX, RAX);
     int again = n; put(0x49, 0x23, 0x0e); // and rcx, [r14]
     put(0x48, 0xc1, 0xe1, 2); // shl rcx, 2
-    load(RAX, i.a); table(0x3b, RAX, 32); int other = jump(0x80 | NE);
-    load(RAX, i.b); table(0x3b, RAX, 40); int other2 = jump(0x80 | NE);
-    // cmp qword [r14 + rcx * 8 + 48], k
+    // cmp qword [r14 + rcx * 8 + 48], k. This word comes first, because it is the last one that `Terms.ask` writes: another worker can fill this place just now, and its other words only count when this one is there.
     if (i.k == (byte) i.k) put(0x49, 0x83, 0x7c, 0xce, 48, (int) i.k); else { put(0x49, 0x81, 0x7c, 0xce, 48); word((int) i.k); }
-    int found = jump(0x80 | E); here(other); here(other2);
-    put(0x49, 0x83, 0x7c, 0xce, 48, 0); int missed = jump(0x80 | E);
-    put(0x48, 0xc1, 0xe9, 2, 0x48, 0xff, 0xc1); back(again); // shr rcx, 2; inc rcx
-    here(missed); load(RAX, i.a); first(RAX, 8); load(RAX, i.b); first(RAX, 16); number(RAX, i.k); first(RAX, 24); number(RAX, start); part.misses.add(jump(0xe9));
-    here(found); int d = target(i.to); table(0x8b, d, 56); save(d, i.to);
+    int other = jump(0x80 | NE);
+    load(RAX, i.a); table(0x3b, RAX, 32); int other2 = jump(0x80 | NE);
+    load(RAX, i.b); table(0x3b, RAX, 40); int other3 = jump(0x80 | NE);
+    // Another place, or none, is for the end of the code.
+    part.misses.add(new int[] {other, other2, other3, again, start, i.a, i.b, (int) i.k});
+    int d = target(i.to); table(0x8b, d, 56); save(d, i.to);
   }
-  /** Writes one of the words in front of the table. */
-  private void first(int r, int disp) { put(0x49 | (r >> 3) << 2, 0x89, 0x46 | (r & 7) << 3, disp); }
+  /**
+   * What the questions of a part need where the answer does not stand at the first place: the next place, or, where that is empty, the end of this run. The question goes into the first frame, and the place where the code goes on, counted from its start.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: what is seldom needed stands behind the code, from src/code.blood.
+   */
+  private void missing(Part x, int where, List<Integer> saved) {
+    part = x; consts = x.code.consts; place = x.place; life = x.life; List<Integer> ends = new ArrayList<>();
+    for (int[] m : x.misses) {
+      here(m[0]); put(0x49, 0x83, 0x7c, 0xce, 48, 0); int none = jump(0x80 | E); // cmp qword [r14 + rcx * 8 + 48], 0
+      here(m[1]); here(m[2]); put(0x48, 0xc1, 0xe9, 2, 0x48, 0xff, 0xc1); back(m[3]); here(none); // shr rcx, 2; inc rcx
+      if (!once) {
+        int top = RDI; if (calls) { top = RCX; put(0x48, 0x8b, 0x0c, 0x24); } // mov rcx, [rsp]: the first frame
+        load(RAX, m[5]); mem(0x89, RAX, top, ask * 8); load(RAX, m[6]); mem(0x89, RAX, top, (ask + 1) * 8); number(RAX, m[7]); mem(0x89, RAX, top, (ask + 2) * 8); number(RAX, m[4]);
+      }
+      ends.add(jump(0xe9));
+    }
+    for (int k : ends) here(k); if (once) { number(RAX, 3); end(saved, calls); return; }
+    put(x); if (calls) { rr(0x8b, RCX, RDI); put(0x48, 0x8b, 0x3c, 0x24); rr(0x2b, RCX, RDI); mem(0x89, RCX, RDI, (where + 1) * 8); reloads.add(new Object[] {n + 3, x}); put(0x48, 0xc7, 0xc0); word(0); mem(0x89, RAX, RDI, where * 8); } // mov rdi, [rsp]; mov rax, the place that brings back the registers
+    number(RAX, 3); end(saved, calls);
+  }
+  /** Where the number of such a place goes, which is written later. */
+  private final List<Object[]> reloads = new ArrayList<>();
   private int jump(int op) { if (op == 0xe9) put(0xe9); else put(0x0f, op); word(0); return n; }
-  private void here(int from) { int d = n - from; b[from - 4] = (byte) d; b[from - 3] = (byte) (d >> 8); b[from - 2] = (byte) (d >> 16); b[from - 1] = (byte) (d >> 24); }
+  private void here(int from) { flags = -1; int d = n - from; b[from - 4] = (byte) d; b[from - 3] = (byte) (d >> 8); b[from - 2] = (byte) (d >> 16); b[from - 1] = (byte) (d >> 24); }
 
   // ---------------------------------------------------------------- instructions
 
@@ -202,13 +247,18 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
   private static final int E = 4, NE = 5, L = 12, G = 15;
   /** Compares, and answers under which condition the EQ or LT is 1. */
   private int compare(Code.Ins i) {
-    int a = i.a, b = i.b, c = i.op == Code.EQ ? E : L;
+    int a = i.a, b = i.b, c = i.op == Code.EQ ? E : L; if (i.op == Code.EQ && (zero(b) && flags(a) || zero(a) && flags(b))) return E;
     if (consts.containsKey(a) && !consts.containsKey(b)) { int t = a; a = b; b = t; if (c == L) c = G; }
     int r = RAX; if (!consts.containsKey(a) && place[a] < 16) r = place[a]; else load(RAX, a);
     alu(7, r, b); return c;
   }
+  /** The register whose value the flags of the processor tell something about, 0 or not, and the place in the text up to which that is so. */
+  private int flags = -1, told;
+  private boolean flags(int v) { return flags == v && told == n; }
+  private boolean zero(int v) { Long k = consts.get(v); return k != null && k == 0; }
   /** Sets the flags by a value that is 0 or not. */
   private int test(int v) {
+    if (flags(v)) return NE;
     if (consts.containsKey(v)) { load(RAX, v); rr(0x85, RAX, RAX); } else if (place[v] < 16) rr(0x85, place[v], place[v]); else { mem(0x83, 7, RDI, (place[v] - 16) * 8); put(0); }
     return NE;
   }
@@ -218,13 +268,12 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
   private static boolean asks(Code.Ins i, int v) { return (i.op == Code.IF || i.op == Code.PICK) && i.a == v; }
   private boolean not(Code.Ins i, int v) { Long k = consts.get(i.b), j = consts.get(i.a); return i.op == Code.XOR && (i.a == v && k != null && k == 1 || i.b == v && j != null && j == 1); }
 
-  private void list(List<Code.Ins> l) {
-    for (int j = 0; j < l.size(); j++) {
-      Code.Ins i = l.get(j);
-      if ((i.op == Code.EQ || i.op == Code.LT) && once(i.to) && j + 1 < l.size()) {
-        Code.Ins x = l.get(j + 1);
-        if (asks(x, i.to)) { after(x, compare(i)); j++; continue; }
-        if (not(x, i.to) && once(x.to) && j + 2 < l.size()) { Code.Ins y = l.get(j + 2); if (asks(y, x.to)) { after(y, compare(i) ^ 1); j += 2; continue; } }
+  private void list(Code.Text l) {
+    for (Code.Ins i = l.first; i != null; i = i.next) {
+      if ((i.op == Code.EQ || i.op == Code.LT) && once(i.to) && i.next != null) {
+        Code.Ins x = i.next;
+        if (asks(x, i.to)) { after(x, compare(i)); i = x; continue; }
+        if (not(x, i.to) && once(x.to) && x.next != null) { Code.Ins y = x.next; if (asks(y, x.to)) { after(y, compare(i) ^ 1); i = y; continue; } }
       }
       ins(i);
     }
@@ -236,11 +285,13 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
       if (consts.containsKey(i.b)) { number(RCX, consts.get(i.b)); rr(0x0f40 | c, d, RCX); } else with(0x0f40 | c, d, i.b);
       save(d, i.to); return;
     }
+    Code.Ins a = only(i.yes), b = only(i.no); if (a != null) { stub(a).add(jump(0x80 | c)); if (i.no != null) list(i.no); return; } if (b != null) { stub(b).add(jump(0x80 | c ^ 1)); if (i.yes != null) list(i.yes); return; }
     int no = jump(0x80 | c ^ 1);
     if (i.yes != null) list(i.yes);
     if (i.no != null) { int end = jump(0xe9); here(no); list(i.no); here(end); } else here(no);
   }
-  private void exit(int result) { number(RAX, result); exits.add(jump(0xe9)); }
+  /** Where nothing is done but to ask: that. */
+  private static Code.Ins only(Code.Text l) { return l != null && l.first != null && l.first.op == Code.ASK ? l.first : null; }
   private void room() { mem(0x3b, OUT, RSI, 8); full.add(jump(0x80 | L ^ 1)); }
   private void ins(Code.Ins i) {
     switch (i.op) {
@@ -248,7 +299,7 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
       case Code.ADD: case Code.SUB: case Code.AND: case Code.OR: case Code.XOR: {
         int k = i.op == Code.ADD ? 0 : i.op == Code.SUB ? 5 : i.op == Code.AND ? 4 : i.op == Code.OR ? 1 : 6, a = i.a, b = i.b, d = target(i.to);
         if (i.op != Code.SUB && consts.containsKey(a)) { int t = a; a = b; b = t; }
-        load(d, a); alu(k, d, b); save(d, i.to); return;
+        load(d, a); alu(k, d, b); save(d, i.to); flags = i.to; told = n; return;
       }
       case Code.MUL: {
         int a = i.a, b = i.b, d = target(i.to); if (consts.containsKey(a)) { int t = a; a = b; b = t; }
@@ -266,12 +317,18 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
       case Code.MOVE: { int d = target((int) i.k); load(d, i.a); save(d, (int) i.k); return; }
       case Code.TRY: {
         // Its register keeps where the next state goes that comes first.
-        save(OUT, i.to);
-        Code.Ins outer = around; List<Integer> o = ends; around = i; ends = new ArrayList<>();
-        list(i.yes); for (int j : ends) here(j);
-        around = outer; ends = o; return;
+        if (place[i.to] >= 0) save(OUT, i.to);
+        Try outer = around, t = around = new Try(i); list(i.yes); t.end = n; flags = -1; around = outer; return;
       }
       case Code.LOOK: look(i); return;
+      case Code.READ: {
+        // rcx = the place of the value, from the upper half of its word; rax = where all cells stand; mov d, [rax + rcx * 8 + k * 8]
+        Long w = consts.get(i.a); if (w != null) number(RCX, Terms.form(w)); else if (place[i.a] >= 16) { int m = (place[i.a] - 16) * 8 + 4; put(0x8b); if (m == (byte) m) put(0x4f, m); else { put(0x8f); word(m); } } else { load(RCX, i.a); put(0x48, 0xc1, 0xe9, 32); } // mov ecx, [rdi + m]; shr rcx, 32
+        put(0x49, 0x8b, 0x46, 8); // mov rax, [r14 + 8]
+        if (!consts.containsKey(i.b)) with(0x03, RCX, i.b); int d = target(i.to), disp = (int) i.k * 8; put(0x48 | (d >> 3) << 2, 0x8b); if (disp == (byte) disp) put(0x44 | (d & 7) << 3, 0xc8, disp); else { put(0x84 | (d & 7) << 3, 0xc8); word(disp); } save(d, i.to); return;
+      }
+      // lea rax, [rip + the table]; mov d, [rax + rcx * 8]
+      case Code.AT: { load(RCX, i.a); put(0x48, 0x8d, 0x05); word(0); tables.add(new int[] {n, (int) i.k}); int d = target(i.to); put(0x48 | (d >> 3) << 2, 0x8b, 0x04 | (d & 7) << 3, 0xc8); save(d, i.to); return; }
       case Code.CALL: {
         int to = 0; while (parts.get(to).f != i.f) to++; int next = part.frame, late = 0; Function f = i.f;
         if (part.f == null) number(RAX, 1); else { mem(0x8b, RAX, RDI, 0); put(0x48, 0xff, 0xc0, 0x48, 0x3d); word(Function.DEEP); late = jump(0x80 | L ^ 1); } // inc rax; cmp rax, DEEP
@@ -292,24 +349,28 @@ private static boolean looks(List<Code.Ins> l) { if (l != null) for (Code.Ins i 
         list(i.yes);
         load(RAX, i.to); put(0x48, 0xff, 0xc0); save(RAX, i.to); back(top); here(end); return;
       }
-      case Code.ASK:
-        if (part.f != null) { leave(0); return; }
-        if (around == null) { number(RAX, i.k); mem(0x89, RAX, RDI, 0); exit(0); return; }
-        with(0x8b, OUT, around.to); room();
-        number(RAX, -1 - around.k); out(0x89, RAX, 0); number(RAX, i.k); out(0x89, RAX, 1); put(0x49, 0x83, 0xc7, 2); ends.add(jump(0xe9)); return;
+      case Code.ASK: stub(i).add(jump(0xe9)); return;
       case Code.RESULT: { int r = RAX; if (!consts.containsKey(i.a) && place[i.a] < 16) r = place[i.a]; else load(RAX, i.a); mem(0x89, r, RDI, 0); return; }
       case Code.EMIT: {
-        List<Integer> r = new ArrayList<>(); for (V v : i.state) V2.registers(v, r); if (i.key >= 0) r.add(i.key);
-        room(); number(RAX, states.size()); out(0x89, RAX, 0);
-        for (int k = 0; k < r.size(); k++) { int v = r.get(k), x = RAX; if (!consts.containsKey(v) && place[v] < 16) x = place[v]; else load(RAX, v); out(0x89, x, k + 1); }
-        put(0x49, 0x81, 0xc7); word(r.size() + 1);
-        int[] p = new int[r.size()]; for (int k = 0; k < p.length; k++) p[k] = r.get(k);
-        states.add(p); shown.add(i.state); return;
+        int[] r = i.words();
+        room(); put(0x4a, 0xc7, 0x04, 0xfe); word(states.size()); // mov qword [rsi + r15 * 8], the number
+        for (int k = 0; k < r.length; k++) { int v = r[k], x = RAX; if (!consts.containsKey(v) && place[v] < 16) x = place[v]; else load(RAX, v); out(0x89, x, k + 1); }
+        if (fetch) { load(RAX, r[r.length - 1]); mem(0x8b, RCX, RDI, fetched * 8); put(0x48, 0xd3, 0xe8); mem(0x8b, RCX, RDI, (fetched + 1) * 8); put(0x0f, 0x18, 0x0c, 0xc1); } // shr rax, cl; prefetcht0 [rcx + rax * 8]
+        put(0x49, 0x81, 0xc7); word(r.length + 1);
+        states.add(r); shown.add(i.state); return;
       }
       default: throw new IllegalStateException("instruction " + i.op);
     }
   }
   /** Back to the caller. */
   private void leave(int good) { number(RAX, good); mem(0x89, RAX, RDI, 0); put(0xff, 0x67, 0x08); } // jmp [rdi + 8]
+  /** Where the address of a table is needed, and which one. They stand behind the code, each of them once. */
+  private final List<int[]> tables = new ArrayList<>();
+  private void tables() {
+    Map<Integer, Integer> at = new HashMap<>(); for (int[] x : tables) {
+      Integer q = at.get(x[1]); if (q == null) { at.put(x[1], q = n); for (long k : Code.table(x[1])) { word((int) k); word((int) (k >>> 32)); } }
+      int d = q - x[0]; for (int k = 0; k < 4; k++) b[x[0] - 4 + k] = (byte) (d >> 8 * k);
+    }
+  }
   byte[] code() { return Arrays.copyOf(b, n); }
 }
