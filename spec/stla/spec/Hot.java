@@ -15,7 +15,7 @@ final class Hot implements QuietTool.Bodies {
   private static final int FIRST = Run.MACHINE == 2 ? 20 : 500, TIMES = 12;
   @Override public QuietTool.Body body(SemanticNode e, int names) { return new One(e, names); }
   private final class One implements QuietTool.Body {
-    private final SemanticNode expr; private final int names; private Context rest; private int seen, made; private boolean no, truth;
+    private final SemanticNode expr; private final int names; private Context rest; private int seen, made; private boolean no, truth, /** Whether there is a boolean in the result of the code, or the number of a value. TLC works out some members itself, and these can be of the other kind. */ bool;
     private final Value[][] some; private Shape[] shapes; private Code code; private long at; private int slots; private final long[] out = new long[8];
     One(SemanticNode e, int n) { expr = e; names = n; some = new Value[32][n]; }
     /** What the evaluator has found for the last member: is it true or false? */
@@ -31,7 +31,7 @@ final class Hot implements QuietTool.Bodies {
     private boolean write(Value[] v) { w = new long[slots]; int[] to = {1}; try { for (int i = 0; i < names; i++) if (!shapes[i].write(v[i], w, to, engine.kept)) return false; return true; } catch (Code.Ask e) { return false; } }
     private Value run() {
       try { if (!(at == 0 ? Code.run(code.all, w, null, null, engine.terms) : Machine.go(at, w, out, engine.terms, code) == 1)) return null; } catch (Terms.Full e) { no = true; return null; }
-      return truth ? w[0] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse : engine.terms.value(w[0]);
+      return bool ? w[0] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse : engine.terms.value(w[0]);
     }
     private boolean make(Context c, int control) {
       Compiler comp = engine.comp;
@@ -43,7 +43,7 @@ final class Hot implements QuietTool.Bodies {
         Compiler.Scope s = comp.scope(r); for (int i = names - 1; i >= 0; i--) s = s.cons(name[i], x[i]); Compiler.Scope in = s; V[] none = new V[tlc2.tool.TLCState.Empty.getVars().length];
         Code k = engine.extra(none, n[0], () -> comp.result(comp.body(expr, in, none, truth, control))); if (k == null) return false;
         Clean.drop(k); at = 0; slots = k.regs; if (Run.MACHINE > 0) try { Mach m = new Mach(k); at = Machine.code(m.code()); slots = k.slots; } catch (LinkageError e) { }
-        code = k; return true;
+        code = k; bool = truth; return true;
       } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return false; }
     }
   }
