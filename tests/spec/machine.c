@@ -1,5 +1,6 @@
 // The runtime's three functions for machine code, for tests of the compiler in Java: gcc -shared -fPIC -I$JAVA_HOME/include -I$JAVA_HOME/include/linux
 #include <jni.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 JNIEXPORT jlong JNICALL Java_stla_spec_Machine_code(JNIEnv *e, jclass c, jbyteArray b) {
@@ -13,4 +14,17 @@ JNIEXPORT jint JNICALL Java_stla_spec_Machine_run__J_3J_3J_3J(JNIEnv *e, jclass 
   jlong *r = (*e)->GetPrimitiveArrayCritical(e, regs, 0), *o = (*e)->GetPrimitiveArrayCritical(e, out, 0), *t = (*e)->GetPrimitiveArrayCritical(e, table, 0);
   jint k = ((jint (*)(jlong *, jlong *, jlong *)) at)(r, o, t);
   (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0);  (*e)->ReleasePrimitiveArrayCritical(e, out, o, 0); (*e)->ReleasePrimitiveArrayCritical(e, regs, r, 0); return k;
+}
+// Here arrays can move between two calls, so their addresses are only written down for one of them.
+JNIEXPORT void JNICALL Java_stla_spec_Machine_places(JNIEnv *e, jclass c, jobjectArray rows, jobjectArray parents, jint from, jint to, jlongArray places) {}
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_search(JNIEnv *e, jclass c, jlong at, jlongArray words, jlongArray places, jobjectArray rows, jobjectArray parents, jint parts, jlongArray table, jlongArray out, jlongArray regs, jlongArray tregs, jlongArray terms) {
+  int n = 2 * parts + 7; if ((*e)->PushLocalFrame(e, n + 8)) return -1;
+  jarray *a = malloc(n * sizeof *a), first[7] = {table, places, out, regs, tregs, terms, words}; void **p = malloc(n * sizeof *p); memcpy(a, first, sizeof first);
+  for (int i = 0; i < parts; i++) { a[7 + 2 * i] = (*e)->GetObjectArrayElement(e, rows, i); a[8 + 2 * i] = (*e)->GetObjectArrayElement(e, parents, i); }
+  for (int i = 0; i < n; i++) p[i] = (*e)->GetPrimitiveArrayCritical(e, a[i], 0);
+  jlong *w = p[6], *q = p[1]; for (int i = 0; i < 6; i++) w[18 + i] = (jlong) p[i];
+  for (int i = 0; i < 2 * parts; i++) q[i] = (jlong) p[7 + i];
+  jint k = ((jint (*)(jlong *)) at)(w);
+  for (int i = n - 1; i >= 0; i--) (*e)->ReleasePrimitiveArrayCritical(e, a[i], p[i], 0);
+  free(p); free(a); (*e)->PopLocalFrame(e, 0); return k;
 }

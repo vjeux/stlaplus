@@ -14,7 +14,7 @@ namespace stla
 pub const StateQueue.null: StateQueue = StateQueue { r: 0 }
 @inline(always) pub fn StateQueue.nn(this: StateQueue, site: u64) -> StateQueue fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn StateQueue.keep(this: StateQueue, sf: u32, k: u64, vm: VM) -> StateQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn StateQueue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_StateQueue && k <= 3376) || (k >= CLASS_COUNT && vm.isUser(k, C_StateQueue)) }
+@inline(always) pub fn StateQueue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_StateQueue && k <= 3423) || (k >= CLASS_COUNT && vm.isUser(k, C_StateQueue)) }
 @inline(always) pub fn StateQueue.cast(o: u32, vm: VM) -> StateQueue fails { Ex } { if o != 0 && !StateQueue.is(o, vm) { fail badCast(o, C_StateQueue, vm) }; StateQueue { r: o } }
 @inline(always) @overflow(wrap) pub fn StateQueue.len_(this: StateQueue, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
 @inline(always) @overflow(wrap) pub fn StateQueue.len_set(this: StateQueue, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
@@ -26,6 +26,10 @@ pub const StateQueue.null: StateQueue = StateQueue { r: 0 }
 @inline(always) pub fn StateQueue.stop_set(this: StateQueue, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn StateQueue.mu_(this: StateQueue, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn StateQueue.mu_set(this: StateQueue, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn StateQueue.others_(this: StateQueue, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn StateQueue.others_set(this: StateQueue, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn StateQueue.alone_(this: StateQueue, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn StateQueue.alone_set(this: StateQueue, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn StateQueue.init(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.len_set(0i64, vm)
@@ -33,6 +37,7 @@ pub fn StateQueue.init(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails 
     this.finish_set(false, vm)
     this.stop_set(false, vm)
     this.mu_set(Object.new(vm, mut th)?, vm)
+    this.alone_set(Object.new(vm, mut th)?, vm)
     return ()
 }
 
@@ -351,6 +356,23 @@ pub fn StateQueue.isAvail(this: StateQueue, vm: VM, mut th: Th) -> bool needs { 
     while StateQueue.isEmpty_v(this, vm, mut th)? || this.stop_(vm) {
         th.poll(vm)
         this.numWaiting_set(this.numWaiting_(vm) + 1, vm)
+        if this.others_(vm) && (this.numWaiting_(vm) >= (TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? - 1)) {
+            let mm1: Object = this.alone_(vm).nn(0x5ff3936)?
+            mm1.enter(vm, mut th)?
+            try {
+                {
+                    Object.notify(this.alone_(vm).nn(0x90cc0e8)?, vm, mut th)?
+                }
+            } catch { ee3 => {
+                th.sp = sf + 2
+                vm.drop(sf, sf + 2)
+                vm.st(sf, ee3.ref())
+                mm1.exit(vm, mut th)
+                fail ee3
+            } }
+            mm1.exit(vm, mut th)
+        }
+        // sTLA+: see `stopOthers`
         // the last worker accessing notices that all other workers are
         // waiting. This indicates that all work is done.
         if this.numWaiting_(vm) >= TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? {
@@ -364,35 +386,35 @@ pub fn StateQueue.isAvail(this: StateQueue, vm: VM, mut th: Th) -> bool needs { 
             // notifying the checkpoint (mu.wait()) thread? In case
             // of distributed TLC, this is the main thread of
             // TLCServer.
-            let mm1: Object = this.mu_(vm).nn(0xd9e7524)?
-            mm1.enter(vm, mut th)?
+            let mm4: Object = this.mu_(vm).nn(0xd9e7524)?
+            mm4.enter(vm, mut th)?
             try {
                 {
                     Object.notify(this.mu_(vm).nn(0xf4f718d)?, vm, mut th)?
                     // trace(Action.AvailAllWaiting);
                 }
-            } catch { ee3 => {
+            } catch { ee6 => {
                 th.sp = sf + 2
                 vm.drop(sf, sf + 2)
-                vm.st(sf, ee3.ref())
-                mm1.exit(vm, mut th)
-                fail ee3
+                vm.st(sf, ee6.ref())
+                mm4.exit(vm, mut th)
+                fail ee6
             } }
-            mm1.exit(vm, mut th)
+            mm4.exit(vm, mut th)
         }
         try {
             // trace(Action.AvailWait);
             Object.wait(Object { r: this.r }, vm, mut th)?
-        } catch { ee4 => {
+        } catch { ee7 => {
             th.sp = sf + 2
             vm.drop(sf, sf + 2)
-            let xx4: Throwable = caught(ee4, sf, vm, mut th)
-            if Exception.is(xx4.r, vm) {
-                let e: Exception = Exception { r: xx4.r }
+            let xx7: Throwable = caught(ee7, sf, vm, mut th)
+            if Exception.is(xx7.r, vm) {
+                let e: Exception = Exception { r: xx7.r }
                 MP.printError_int_Str_Throwable(EC.GENERAL, S_making_a_worker_wait_for_a_state_from_t, Throwable { r: e.r }.keep(sf, 1, vm), MP.on(vm, mut th)?, mut th)?
                 // LL changed call 7 April 2012
                 System.exit_(1, System.on(vm, mut th)?, mut th)?
-            } else { fail ee4 }
+            } else { fail ee7 }
         } }
         this.numWaiting_set(this.numWaiting_(vm) - 1, vm)
         // trace(Action.AvailWoke);
@@ -426,14 +448,12 @@ pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } f
         //
         // synchronized(this.mu) does not block when the main thread waits on
         // this.mu in suspend all. We merely have to follow proper thread access.
-        let mm3: Object = this.mu_(vm).nn(0xd9e7524)?
+        let mm3: Object = this.alone_(vm).nn(0x5ff3936)?
         mm3.enter(vm, mut th)?
         let base2: u32 = th.sp
         try {
             {
-                // Technically notify() would do.
-                Object.notify(this.mu_(vm).nn(0xf4f718d)?, vm, mut th)?
-                // trace(Action.FinishAllNotifyMu);
+                Object.notify(this.alone_(vm).nn(0x90cc0e8)?, vm, mut th)?
             }
         } catch { ee5 => {
             th.sp = base2
@@ -443,13 +463,31 @@ pub fn StateQueue.finishAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } f
             fail ee5
         } }
         mm3.exit(vm, mut th)
+        // sTLA+: see `stopOthers`
+        let mm6: Object = this.mu_(vm).nn(0xd9e7524)?
+        mm6.enter(vm, mut th)?
+        let base3: u32 = th.sp
+        try {
+            {
+                // Technically notify() would do.
+                Object.notify(this.mu_(vm).nn(0xf4f718d)?, vm, mut th)?
+                // trace(Action.FinishAllNotifyMu);
+            }
+        } catch { ee8 => {
+            th.sp = base3
+            let sf = th.begin(1, vm)
+            vm.st(sf, ee8.ref())
+            mm6.exit(vm, mut th)
+            fail ee8
+        } }
+        mm6.exit(vm, mut th)
         // trace(Action.FinishAllEnd);
-    } catch { ee6 => {
+    } catch { ee9 => {
         th.sp = base1
         let sf = th.begin(1, vm)
-        vm.st(sf, ee6.ref())
+        vm.st(sf, ee9.ref())
         mm1.exit(vm, mut th)
-        fail ee6
+        fail ee9
     } }
     mm1.exit(vm, mut th)
     return ()
@@ -684,6 +722,82 @@ pub fn StateQueue.resumeAllStuck(this: StateQueue, vm: VM, mut th: Th) needs { O
         } }
         mm4.exit(vm, mut th)
     }
+    return ()
+}
+
+// sTLA+: what `stla.spec.Store` needs with several workers. One of them goes on alone, while the others wait here as if somebody had stopped the queue.
+// sTLA+: whether a worker waits until all others have stopped, and what it waits for. A waiting worker must not wake the others for that: they would wake each other for ever.
+/// sTLA+: stops all other workers, for one of them that has no state now. False if somebody else has stopped the queue, or if the search is over. Then nothing has happened. {@link #resumeAll()} lets them go on.
+@overflow(wrap)
+pub fn StateQueue.stopOthers(this: StateQueue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    {
+        {
+            if this.finish_(vm) || this.stop_(vm) {
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return false
+            }
+            this.stop_set({ this.others_set(true, vm); true }, vm)
+        }
+    }
+    mm1.exit(vm, mut th)
+    // As in `suspendAll`: the last worker counts itself first and calls then, and nobody can call between the look at the number and `wait`.
+    let mm3: Object = this.alone_(vm).nn(0x5ff3936)?
+    mm3.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            let sf = th.open(1, 1, vm)?
+            while (this.numWaiting_(vm) < (TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? - 1)) && !this.finish_(vm) {
+                th.poll(vm)
+                try {
+                    Object.wait(this.alone_(vm).nn(0x194de0f)?, vm, mut th)?
+                } catch { ee5 => {
+                    th.sp = sf + 1
+                    vm.drop(sf, sf + 1)
+                    let xx5: Throwable = caught(ee5, sf, vm, mut th)
+                    if InterruptedException.is(xx5.r, vm) {
+                        let e: InterruptedException = InterruptedException { r: xx5.r }
+                        // somebody else looks at that
+                    } else { fail ee5 }
+                } }
+            }
+            th.sp = sf
+        }
+    } catch { ee6 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee6.ref())
+        mm3.exit(vm, mut th)
+        fail ee6
+    } }
+    mm3.exit(vm, mut th)
+    let mm7: Object = Object { r: this.r }
+    mm7.enter(vm, mut th)?
+    let ff8: bool = false
+    {
+        {
+            this.others_set(false, vm)
+            let rr9: bool = !this.finish_(vm)
+            ff8 = true
+            mm7.exit(vm, mut th)
+            return rr9
+        }
+    }
+    return false
+}
+
+/// sTLA+: the same before the workers begin.
+pub fn StateQueue.stopAll(this: StateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    {
+        this.stop_set(true, vm)
+    }
+    mm1.exit(vm, mut th)
     return ()
 }
 

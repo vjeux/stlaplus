@@ -246,13 +246,19 @@ final class Questions {
   }
   /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
   List<String> report() {
-    List<String> l = new ArrayList<>(); Map<Integer, Object> of = new HashMap<>(); for (Map.Entry<Object, Integer> e : numbers.entrySet()) of.put(e.getValue(), e.getKey());
+    List<String> l = new ArrayList<>();
     for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue() instanceof Work && ((Work) e.getValue()).times > 0) {
-      Work w = (Work) e.getValue(); String k = e.getKey(), at = ""; java.util.regex.Matcher m = java.util.regex.Pattern.compile("^recall\\d(?:keep)?(?:early)? (\\d+)").matcher(k); if (m.find() && of.get(Integer.parseInt(m.group(1))) instanceof SemanticNode) at = "" + ((SemanticNode) of.get(Integer.parseInt(m.group(1)))).getLocation();
+      Work w = (Work) e.getValue(); String k = e.getKey(), at = place(k);
       l.add(w.took / 1000 + "\t" + w.times + "\t" + (at.isEmpty() ? k.replaceAll("[ ,].*", "") + ": no short way" : w.open != null ? w.open.replace('\n', ' ').replace('\t', ' ') : "seldom") + "\t" + (at.isEmpty() ? k.length() > 80 ? k.substring(0, 80) : k : at));
     }
     return l;
   }
+  /** Where the expression stands that a question is about; nothing for the others. */
+  private String place(String k) {
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^recall\\d(?:keep)?(?:early)? (\\d+)").matcher(k); if (!m.find()) return ""; int n = Integer.parseInt(m.group(1));
+    for (Map.Entry<Object, Integer> e : numbers.entrySet()) if (e.getValue() == n && e.getKey() instanceof SemanticNode) return "" + ((SemanticNode) e.getKey()).getLocation(); return "";
+  }
+  String place(Terms.Question q) { for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue() == q) { String k = e.getKey(), at = place(k); return at.isEmpty() ? k.length() > 60 ? k.substring(0, 60) : k : at; } return q.getClass().getSimpleName() + " " + q.number; }
   /** What a question is about, for messages. */
   static String what(Terms t, long k) { Questions q = t.about; return q == null ? "question " + k : q.why(k); }
   /** For each question what came up when it had no answer for the first time. */

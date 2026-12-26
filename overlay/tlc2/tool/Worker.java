@@ -82,7 +82,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.allStateWriter = this.tlc.allStateWriter;
 		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck);
+		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck, this.squeue);
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -583,6 +583,12 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		if (level > maxLevel) { maxLevel = level; }
 		this.outDegree.addSample(unseen);
 	}
+	/** Many states are done: how many next states they had, and from `from` on how many of them had 0, 1, ... new ones; the last of these 32 numbers is for all others. */
+	public final void done(final long generated, final long[] degrees, final int from, final int level) {
+		this.statesGenerated += generated;
+		if (level > maxLevel) { maxLevel = level; }
+		for (int i = 0; i < 32; i++) { for (long k = degrees[from + i]; k > 0; k--) { this.outDegree.addSample(i); } degrees[from + i] = 0; }
+	}
 	public final boolean checksDeadlock() { return this.checkDeadlock; }
 	/** For tests: what {@link ModelChecker#doPeriodicWork()} does for temporal properties, after a certain number of states instead of a certain time. */
 	public final void peek() {
@@ -593,6 +599,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		if (result != EC.NO_ERROR) { System.exit(EC.ExitStatus.errorConstantToExitStatus(result)); }
 	}
 	private int peeked;
+	/** How many next states all workers have found. */
+	public final long all() { long n = 0L; for (final IWorker w : this.tlc.workers) { n += ((Worker) w).getStatesGenerated(); } return n; }
 	/** With temporal properties: how large the next set of next states will be, in units of {@link #INITIAL_CAPACITY}. */
 	public final int places() { return this.multiplier; }
 	public final void places(final int n) { this.multiplier = n; }

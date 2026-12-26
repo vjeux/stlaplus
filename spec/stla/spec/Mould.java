@@ -1,0 +1,60 @@
+package stla.spec;
+
+import java.util.*;
+import java.util.function.IntBinaryOperator;
+
+/**
+ * What some values are made of, all of them together. TLC can compare any two of them if those parts that it would compare are of one kind. So it is enough that each new value fits in with all before it. Model values can be
+ * compared with everything.
+ *
+ * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: what the values are made of, all of them together, the test whether a new one fits in, and that nothing new gets in after one that does not, from src/keys.blood and docs/engine.md, section 15.
+ */
+final class Mould {
+  private final Terms terms; private final Known known; private final long own; private int kind; /** Of the members of sets or the arguments of functions. */ private Mould part; /** Of the values of functions, for each domain. */ private Map<Integer, Mould[]> values;
+  /** Whether a value did not fit in. What came before it can still be compared with each other, but nothing new gets in any more. */
+  boolean apart;
+  Mould(Terms t, Known k) { terms = t; known = k; own = (long) ++k.moulds << 32; }
+
+  /** Which forms fit into which of some moulds. */
+  static final class Known {
+    private long[] t = new long[256]; private int n, shift = 56, moulds;
+    private boolean has(long k) { int m = t.length - 1; for (int i = (int) (k * Pack.MIX >>> shift); t[i] != 0; i = i + 1 & m) if (t[i] == k) return true; return false; }
+    private void add(long k) {
+      if (++n * 2 > t.length) { long[] o = t; t = new long[o.length * 2]; shift--; for (long x : o) if (x != 0) put(x); } put(k);
+    }
+    private void put(long k) { int m = t.length - 1, i = (int) (k * Pack.MIX >>> shift); while (t[i] != 0) i = i + 1 & m; t[i] = k; }
+    /** Bytes for all of it, about. */
+    long size() { return t.length * 8L + moulds * 200L; }
+  }
+  /** Whether a form fits in. */
+  boolean takes(int f) { long k = own | (long) f << 1; if (known.has(k)) return true; if (!all(f)) return false; known.add(k); return true; }
+  /** Whether it has been found before that all fits in that the permutations make of this form. */
+  boolean has(int f) { return known.has(own | (long) f << 1 | 1); }
+  /**
+   * The same for a value and all that the permutations make of it. They move the members of a set and the values of a tuple or record one by one, so it is enough to look at each of these: a new set of old members needs no
+   * image. `image` has what a permutation makes of a class, for `n` permutations.
+   */
+  boolean takes(int f, IntBinaryOperator image, int n) {
+    if (has(f)) return true; if (!every(f, image, n)) return false; known.add(own | (long) f << 1 | 1); return true;
+  }
+  private boolean every(int f, IntBinaryOperator image, int n) {
+    int k = terms.kind(f); boolean set = k == Terms.SET, fixed = k == Terms.TUPLE || k == Terms.INTERVAL || k == Terms.RECORD;
+    if (!set && !fixed) { for (int p = 0; p < n; p++) if (!takes(image.applyAsInt(f, p))) return false; return true; }
+    int of = set ? Terms.SET : Terms.FUNCTION; if (kind != 0 && kind != of) return false; kind = of; if (part == null) part = new Mould(terms, known); int m = terms.count(f);
+    if (set) { for (int i = 0; i < m; i++) if (!part.takes(terms.member(f, i), image, n)) return false; return true; }
+    for (int i = 0; i < m; i++) if (!part.takes(terms.argument(f, i))) return false; if (m == 0) return true; Mould[] l = values(f, m);
+    for (int i = 0; i < m; i++) { if (l[i] == null) l[i] = new Mould(terms, known); if (!l[i].takes(terms.entry(f, i), image, n)) return false; } return true;
+  }
+  private Mould[] values(int f, int n) { if (values == null) values = new HashMap<>(); return values.computeIfAbsent((int) terms.word(terms.domain(f)), x -> new Mould[n]); }
+  private boolean all(int f) {
+    int k = terms.kind(f); if (k == Terms.MOD) return true; boolean set = terms.set(f), map = terms.function(f); if (!set && !map && k > Terms.STR) return false;
+    int of = set ? Terms.SET : map ? Terms.FUNCTION : k; if (kind != 0 && kind != of) return false; kind = of; if (!set && !map) return true;
+    if (part == null) part = new Mould(terms, known); int n = terms.count(f);
+    if (k == Terms.RANGE) return n == 0 || part.takes(terms.member(f, 0));
+    if (set) { for (int i = 0; i < n; i++) if (!part.takes(terms.member(f, i))) return false; return true; }
+    for (int i = 0; i < n; i++) if (!part.takes(terms.argument(f, i))) return false; if (n == 0) return true;
+    // The values of two functions are only compared if they have the same domain.
+    Mould[] l = values(f, n);
+    for (int i = 0; i < n; i++) { if (l[i] == null) l[i] = new Mould(terms, known); if (!l[i].takes(terms.entry(f, i))) return false; } return true;
+  }
+}

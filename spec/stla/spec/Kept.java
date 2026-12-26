@@ -13,12 +13,23 @@ final class Kept {
   private Value[] values = new Value[16]; private int n;
   /** The numbers of values, and the answers to what the code has asked about them. */
   Terms terms;
-  private UniqueString[] names = new UniqueString[256];
+  /**
+   * Names have numbers of our own: 1, 2, ... as they are met, the same ones for all workers. TLC's numbers go into the thousands, and a state would need more room for them. TLC puts names in order by its own numbers, see `order`.
+   */
+  private static int[] numbers = new int[1024]; private static int count;
+  private static synchronized int number(int k) { if (k >= numbers.length) numbers = Arrays.copyOf(numbers, Math.max(k + 1, numbers.length * 2)); if (numbers[k] == 0) numbers[k] = ++count; return numbers[k]; }
+  /** Those that this worker has met: our number for each of TLC's, 0 for the others; and the name for each of ours. */
+  private int[] mine = new int[256]; private UniqueString[] names = new UniqueString[64];
   /** Forgets the values, but not the names: the code has some of them in it. */
   void clear() { Arrays.fill(values, 0, n, null); n = 0; }
   int add(Value v) { if (n == values.length) values = Arrays.copyOf(values, n * 2); values[n] = v; return n++; }
   Value value(long k) { return values[(int) k]; }
-  int add(UniqueString s) { int k = s.getTok(); if (k >= names.length) names = Arrays.copyOf(names, Math.max(k + 1, names.length * 2)); names[k] = s; return k; }
+  int add(UniqueString s) {
+    int k = s.getTok(), m = k < mine.length ? mine[k] : 0; if (m > 0) return m;
+    if (k >= mine.length) mine = Arrays.copyOf(mine, Math.max(k + 1, mine.length * 2)); m = mine[k] = number(k); if (m >= names.length) names = Arrays.copyOf(names, Math.max(m + 1, names.length * 2)); names[m] = s; return m;
+  }
+  /** What TLC compares when it puts names in order. */
+  int order(long k) { return names[(int) k].getTok(); }
   /** Whether a name has a character that TLC's fingerprint takes only a part of; each one is looked at once. */
   private byte[] wide = new byte[256];
   boolean wide(UniqueString s) {

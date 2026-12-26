@@ -64,6 +64,16 @@ final class Terms {
       default: { int[] w = new int[m + 2]; w[0] = SET; w[1] = m; for (int i = 0; i < m; i++) w[2 + i] = argument(f, i); return add(w, m + 2); }
     }
   }
+  /** The form of a value from its words, for a description with registers that follow each other from `at` on. */
+  int form(V v, long[] w, int[] at) {
+    if (v instanceof V.Known) return form(of(((V.Known) v).v)); if (v instanceof V.Any) return form(w[at[0]++]); if (v instanceof V.Int) return atom(INT, (int) w[at[0]++]); if (v instanceof V.Bool) return atom(BOOL, (int) w[at[0]++]); if (v instanceof V.Str) return atom(STR, (int) w[at[0]++]); if (v instanceof V.Mod) return atom(MOD, (int) w[at[0]++]);
+    if (v instanceof V.Range) { int lo = (int) w[at[0]++]; return range(lo, (int) w[at[0]++]); }
+    if (v instanceof V.Set) { V.Set s = (V.Set) v; int n = 0, m = 0; for (int j = 0; j < s.w.length; j++) n += Long.bitCount(w[at[0] + j]); int[] p = new int[n]; long[] l = lists.of(s.list).words; for (int j = 0; j < s.w.length; j++) for (long b = w[at[0]++]; b != 0; b &= b - 1) p[m++] = form(l[j * V.EACH + Long.numberOfTrailingZeros(b)]); return tuple(SET, p, n); }
+    if (v instanceof V.Seq) { V.Seq s = (V.Seq) v; int n = (int) w[at[0]++]; int[] p = new int[n]; for (int i = 0; i < s.vals.length; i++) if (i < n) p[i] = form(s.vals[i], w, at); else at[0] += V2.words(s.vals[i]); return tuple(TUPLE, p, n); }
+    V.Fcn f = (V.Fcn) v; int m = f.vals.length; int[] p = new int[m], d; for (int i = 0; i < m; i++) p[i] = form(f.vals[i], w, at);
+    if (f.kind == V.TUPLE) return tuple(TUPLE, p, m); if (f.kind == V.INTERVAL) return function(INTERVAL, new int[] {((IntValue) f.dom[0]).val}, p);
+    d = new int[m]; if (f.kind == V.RECORD) for (int i = 0; i < m; i++) d[i] = kept.add(((StringValue) f.dom[i]).val); else { long[] l = lists.of(f.dom).words; for (int i = 0; i < m; i++) d[i] = form(l[i]); } return function(f.kind == V.RECORD ? RECORD : FUNCTION, d, p);
+  }
   int atom(int kind, int x) { return add(new int[] {kind, x}, 2); }
   int range(int low, int high) { return add(new int[] {RANGE, low > high ? 1 : low, low > high ? 0 : high}, 3); }
   /** A tuple, or a list of values as TLC goes through them. */
@@ -183,7 +193,9 @@ final class Terms {
 // TLC does, it asks for the rest, too: `Questions.Work` lets TLC do it then.
 
 private int[] tokens = new int[0];
-private int token(int model) { if (tokens.length == 0) { tokens = new int[ModelValue.mvs.length]; for (int i = 0; i < tokens.length; i++) tokens[i] = ModelValue.mvs[i].val.getTok(); } return tokens[model]; }
+/** What TLC compares for a string, see `Kept.order`. */
+int order(long name) { return kept.order(name); }
+int token(int model) { if (tokens.length == 0) { tokens = new int[ModelValue.mvs.length]; for (int i = 0; i < tokens.length; i++) tokens[i] = ModelValue.mvs[i].val.getTok(); } return tokens[model]; }
 private static boolean sets(int k) { return k == SET || k == RANGE; }
 private static boolean functions(int k) { return k >= TUPLE && k <= FUNCTION; }
 /** `f.compareTo(c)` */
@@ -191,7 +203,7 @@ int compare(int f, int c) {
   if (cls[f] == cls[c]) return 0;
   int a = at[f], b = at[c], j = data[a], k = data[b];
   if (k == MOD) return j == MOD ? token(data[a + 1]) - token(data[b + 1]) : 1; if (j == MOD) return -1;
-  if (j <= STR) { if (j != k) throw no(); return j == INT ? Integer.compare(data[a + 1], data[b + 1]) : data[a + 1] - data[b + 1]; }
+  if (j <= STR) { if (j != k) throw no(); return j == INT ? Integer.compare(data[a + 1], data[b + 1]) : j == BOOL ? data[a + 1] - data[b + 1] : kept.order(data[a + 1]) - kept.order(data[b + 1]); }
   int m, d;
   if (sets(j)) {
     if (!sets(k)) throw no(); m = count(f); d = m - count(c); if (d != 0) return d; if (j == RANGE && k == RANGE) return Integer.compare(data[a + 1], data[b + 1]);
@@ -202,7 +214,7 @@ int compare(int f, int c) {
   if (s && t) { if (x != y) return x < y ? -1 : 1; }
   else if (s) for (int i = 0; i < m; i++) { int e = argument(c, i); if (kind(e) != INT) throw no(); long v = atom(e); if (x + i != v) return x + i < v ? -1 : 1; }
   else if (t) for (int i = 0; i < m; i++) { int e = argument(f, i); if (kind(e) != INT) throw no(); long v = atom(e); if (v != y + i) return v < y + i ? -1 : 1; }
-  else if (j == RECORD && k == RECORD) { for (int i = 0; i < m; i++) if ((d = data[a + 2 + i] - data[b + 2 + i]) != 0) return d; }
+  else if (j == RECORD && k == RECORD) { for (int i = 0; i < m; i++) if ((d = kept.order(data[a + 2 + i]) - kept.order(data[b + 2 + i])) != 0) return d; }
   else for (int i = 0; i < m; i++) if ((d = compare(argument(f, i), argument(c, i))) != 0) return d;
   for (int i = 0; i < m; i++) if ((d = compare(entry(f, i), entry(c, i))) != 0) return d;
   return 0;
@@ -361,7 +373,14 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   }
   /** How many answers are being worked out, each of them for the one before. */
   private int depth;
-  private long answer(long k, long a, long b) { if (depth >= 200) return NO; depth++; try { return questions.get((int) k - 1).answer(a, b); } catch (Full | IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return NO; } finally { depth--; } }
+  private long answer(long k, long a, long b) {
+    if (!Run.COUNTS) return answer1(k, a, b); long was = within, t = System.nanoTime(); within = 0; try { return answer1(k, a, b); }
+    finally { long x = System.nanoTime() - t; int i = (int) k; if (i >= took.length) { took = Arrays.copyOf(took, 2 * i); times = Arrays.copyOf(times, 2 * i); } took[i] += x - within; times[i]++; within = was + x; }
+  }
+  /** For the report: the time in each question itself, without others that it asks, and how often; and the time in those. */
+  private long[] took = new long[64], times = new long[64]; private long within;
+  List<String> report() { List<String> l = new ArrayList<>(); for (int i = 1; i <= questions.size() && i < took.length; i++) if (took[i] >= 1000000) l.add(took[i] / 1000 + "\t" + times[i] + "\t" + (about == null ? "question " + i : about.place(questions.get(i - 1)))); return l; }
+  private long answer1(long k, long a, long b) { if (depth >= 200) return NO; depth++; try { return questions.get((int) k - 1).answer(a, b); } catch (Full | IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return NO; } finally { depth--; } }
   private boolean wider() {
     long need = (table.length - 4) * 16L; if (need > left || table.length > 1 << 28) return false;
     long[] t; try { t = new long[4 + (table.length - 4) * 2]; } catch (OutOfMemoryError e) { return false; }
@@ -378,5 +397,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** Forgets all answers, and with them the pairs. */
   private void drop() { again.clear(); Arrays.fill(table, 1, table.length, 0); used = 0; pair.m = 0; dropped++; }
   /** Answers what the machine code has missed. */
-  void missed() { int o = Run.doing(Run.ASKING); try { ask(table[3], table[1], table[2]); } finally { Run.doing(o); } }
+  /** How many questions had no answer yet. */
+  long misses;
+  void missed() { misses++; int o = Run.doing(Run.ASKING); try { ask(table[3], table[1], table[2]); } finally { Run.doing(o); } }
 }

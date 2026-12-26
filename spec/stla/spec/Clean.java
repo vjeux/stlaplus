@@ -24,6 +24,7 @@ final class Clean {
         case Code.LOOP: cells(i.yes); drop(i.yes); if (i.yes.isEmpty()) continue; uses[i.a]++; break;
         case Code.EMIT: for (int r : words(i)) uses[r]++; break;
         case Code.RESULT: uses[i.a]++; break;
+        case Code.CALL: case Code.RETURN: for (int r : i.in) uses[r]++; break;
         case Code.IF: {
           if (i.no != null) { drop(i.no); if (i.no.isEmpty()) i.no = null; }
           if (i.yes != null) drop(i.yes);
@@ -61,6 +62,8 @@ final class Clean {
         case Code.CONST: write(i.to); break;
         case Code.EMIT: for (int r : words(i)) read(r); break;
         case Code.RESULT: read(i.a); break;
+        case Code.RETURN: for (int r : i.in) read(r); break;
+        case Code.CALL: for (int r : i.in) read(r); write(i.to); for (int k = 0; k < i.f.results; k++) write(i.a + k); break;
         case Code.TRY: from[i.to] = at; look(i.yes); at++; to[i.to] = at; break;
         case Code.IF: read(i.a); if (i.yes != null) look(i.yes); if (i.no != null) look(i.no); break;
         case Code.MOVE: copy(i.a); write((int) i.k); break;

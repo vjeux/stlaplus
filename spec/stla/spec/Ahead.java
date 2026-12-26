@@ -20,6 +20,8 @@ final class Ahead {
   private static final int SOME = 100;
   private static final class Enough extends RuntimeException { Enough() { super("enough", null, false, false); } }
 
+  /** The next states by one action, as far as they are inside of the constraints and TLC lists their values. */
+  List<TLCState> next(int action, TLCState s) { if (actions == null) actions = copies(); List<TLCState> l = new ArrayList<>(); if (actions[action] != null && listed(s)) next(actions[action], s, l); return l; }
   /** Hands on up to `n` states that lie behind `s`. */
   void walk(TLCState s, int n, java.util.function.Consumer<TLCState> to) { int o = Run.doing(Run.AHEAD); try { walk1(s, n, to); } finally { Run.doing(o); } }
   private void walk1(TLCState s, int n, java.util.function.Consumer<TLCState> to) {
@@ -39,8 +41,9 @@ final class Ahead {
    */
   void compare(int i, TLCState s, List<TLCState> l) {
     if (actions == null) actions = copies(); if (actions[i] == null) return; List<TLCState> r = new ArrayList<>(); String at = " in action " + actions[i].getLocation() + " from\n" + s;
-    INextStateFunctor f = new INextStateFunctor() { @Override public Object addElement(TLCState x, Action y, TLCState t) { t.fingerPrint(); r.add(t.copy()); return this; } };
-    try { quiet.allow(ALL); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { throw new IllegalStateException("TLC fails" + at + "\n" + e); }
+    // Up to symmetry TLC can fail when it makes the fingerprint, because it compares values for it. It says so itself when it gets the state.
+    boolean[] made = {false}; INextStateFunctor f = new INextStateFunctor() { @Override public Object addElement(TLCState x, Action y, TLCState t) { made[0] = true; t.fingerPrint(); made[0] = false; r.add(t.copy()); return this; } };
+    try { quiet.allow(ALL); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at + "\n" + e); }
     if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at);
     for (int k = 0; k < r.size(); k++) for (int j = 0; j < engine.shapes.length; j++) {
       Value v = Engine.value(l.get(k), j), w = Engine.value(r.get(k), j);

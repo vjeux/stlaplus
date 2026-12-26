@@ -43,7 +43,7 @@ public final class WholeT {
     Code[] plain = n.tests();
     for (long[] in : rows) {
       while (!p.fits(in, 1)) { p = p.with(in, 1); w = null; wider++; }
-      if (w == null) { w = Whole.next(n.codes, n.shapes, p, n.kept, of = new ArrayList<>()); t = new Code[plain.length]; for (int i = 0; i < t.length; i++) t[i] = plain[i] == null ? null : Whole.test(plain[i], p, i == 1 || i == 2 ? 2 : 1); size = w.size; regs = w.regs; for (Code c : n.codes) before += c.size; }
+      if (w == null) { w = Whole.next(n.codes, n.shapes, p, n.kept, of = new ArrayList<>()); t = new Code[plain.length]; for (int i = 0; i < t.length; i++) t[i] = plain[i] == null ? null : Whole.test(plain[i], p, i == 1 || i == 2 ? 2 : 1, i == 3 ? 1 : 0); size = w.size; regs = w.regs; for (Code c : n.codes) before += c.size; }
       long[] row = new long[p.width + 1], back = new long[n.words + 1]; if (!p.pack(in, 1, row, 1)) { bad = "a row that does not fit"; break; }
       p.unpack(row, 1, back, 1); if (!Arrays.equals(in, back)) { bad = "another state from the row"; break; }
       List<V[]> out = new ArrayList<>(); List<long[]> r = new ArrayList<>(); if (run(w, row, p.width + 1, out, r) == null) { bad = "the new code ends early"; break; }
@@ -60,7 +60,7 @@ public final class WholeT {
           if (!Arrays.equals(e, g)) bad = "next state " + (i + 1) + ": " + Arrays.toString(e) + " and " + Arrays.toString(g);
           else if (r.get(up)[((V.Int) out.get(up)[p.width]).r] != p.hash(e, 1)) bad = "the hash of next state " + (i + 1);
           for (int k = 0; k < t.length && bad == null; k++) if (t[k] != null) {
-            long[] u = new long[2 * n.words + 1], v = new long[2 * p.width + 1];
+            long[] u = new long[2 * n.words + 2], v = new long[2 * p.width + 2]; if (k == 3) u[n.words + 1] = v[p.width + 1] = -1;
             if (k == 0 || k == 3) { System.arraycopy(x.get(i), 1, u, 1, n.words); System.arraycopy(e, 1, v, 1, p.width); } else { System.arraycopy(in, 1, u, 1, n.words); System.arraycopy(x.get(i), 1, u, n.words + 1, n.words); System.arraycopy(row, 1, v, 1, p.width); System.arraycopy(e, 1, v, p.width + 1, p.width); }
             long[] y = run(plain[k], u, 0, new ArrayList<>(), new ArrayList<>()), d = run(t[k], v, 0, new ArrayList<>(), new ArrayList<>()); tests++;
             if (y == null != (d == null) || y != null && y[0] != d[0]) bad = "test " + k + ": " + (y == null ? "asks" : "" + y[0]) + " and " + (d == null ? "asks" : "" + d[0]);

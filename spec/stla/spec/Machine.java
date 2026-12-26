@@ -9,6 +9,10 @@ final class Machine {
   @Fx("io") static native void free(long at, long n);
   /** Calls it with the addresses of the first elements of three arrays. */
   @Fx("vm io") static native int run(long at, long[] regs, long[] out, long[] table);
+  /** Writes down where the pieces `from` to `to` of these two stand, two numbers for each of them: the code of {@link Loop} finds them there. */
+  @Fx("vm io") static native void places(long[][] rows, int[][] parents, int from, int to, long[] places);
+  /** Runs the code of {@link Loop}. The first array has its words, and gets the addresses of the others. */
+  @Fx("vm io") static native int search(long at, long[] words, long[] places, long[][] rows, int[][] parents, int parts, long[] table, long[] out, long[] regs, long[] tregs, long[] terms);
   /** The same, until all questions have an answer. */
   static int go(long at, long[] regs, long[] out, Terms terms, Code c) {
     int k, d = terms.dropped, n = 0; if (c.hold > 0) regs[c.hold] = 0;

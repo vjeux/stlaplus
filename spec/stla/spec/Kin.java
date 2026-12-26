@@ -30,7 +30,7 @@ final class Kin {
   /** Whether it is the same state for TLC: all words but the key, and without the forms. */
   private boolean same(int i, long[] w, int p, Pack q) {
     if (pack[i] != q) return state(i).equals(store.next(q, w, p));
-    long[] r = row[i]; for (int j = 1; j < q.body; j++) if (r[j] != w[p + j]) return false; return true;
+    return q.same(row[i], 0, w, p);
   }
   /** At the end TLC puts the state itself into its set. */
   private boolean closed, own; private int self;

@@ -8,9 +8,10 @@ import java.util.*;
  */
 final class Code {
   static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, MOVE = 15,
-      IF = 20, ASK = 21, EMIT = 22, RESULT = 23, TRY = 24, LOOK = 25, LOOP = 26;
+      IF = 20, ASK = 21, EMIT = 22, RESULT = 23, TRY = 24, LOOK = 25, LOOP = 26, CALL = 27, RETURN = 28;
 
   // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
+  // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
   // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1.
   // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on.
   static final class Ins {
@@ -20,6 +21,7 @@ final class Code {
     V[] state;
     /** For EMIT: the number that stands for this state where TLC compares states by a view or up to symmetry; -1 where it compares the states themselves. */
     int key = -1;
+    int[] in; Function f;
     Ins(int op, int to, int a, int b, int c, long k) { this.op = op; this.to = to; this.a = a; this.b = b; this.c = c; this.k = k; }
   }
 
@@ -44,6 +46,8 @@ final class Code {
     void put(int r, long k) { if (r >= v.length) { int n = Math.max(r + 1, v.length * 2); v = Arrays.copyOf(v, n); there = Arrays.copyOf(there, n); } v[r] = k; there[r] = true; }
   }
   final Map<String, Integer> asks = new TreeMap<>();
+  /** For the invariants: the conditions that they consist of, see `Compiler.hold`; else null. */
+  List<Compiler.Piece> pieces;
   /** One for each. */
   final int number = ++codes; private static volatile int codes;
   Code(int inputs, int limit) { regs = this.inputs = inputs; this.limit = limit; }
@@ -202,6 +206,16 @@ final class Code {
     if (x != null && y != null && q != terms.pair) { long v = terms.ask(q.number, x, y); if (v == Terms.NO) throw new Ask("something that TLC has to do"); return constant(v); }
     looks = true; int r = put(LOOK, a, b, 0, q.number); if (!q.sure) need(not(op(EQ, r, constant(Terms.NO))), "something that TLC has to do"); return r;
   }
+  /** The first of the registers with the results of a function. Asks where the function does. */
+  int call(Function f, int[] in) {
+    for (Ins i : calls) if (i.f == f && Arrays.equals(i.in, in) && there(i.b)) return i.a;
+    int ok = regs++, first = regs; regs += f.results; Ins i = new Ins(CALL, ok, first, list, 0, 0); i.in = in; i.f = f; if (f.code != null && functions.add(f)) { if ((size += f.code.size) > limit) throw new TooLong(); } add(i); span(ok, 0, 1); calls.add(i);
+    need(ok, "a function asks"); return first;
+  }
+  /** The calls so far, each with the list that it stands in; and the functions. */
+  private final List<Ins> calls = new ArrayList<>(); private final Set<Function> functions = new HashSet<>();
+  /** The end of a function. */
+  void results(Function f, int[] in) { Ins i = new Ins(RETURN, 0, Function.HEAD + f.args, 0, 0, 0); i.in = in; add(i); }
   /** One word for two. */
   int pair(int a, int b) { return look(terms.pair, a, b); }
   /** Who has the answers. */
@@ -225,7 +239,7 @@ final class Code {
   /** Makes sure that no instruction writes into the registers of the state. So these are filled once for all the code that runs on a state. */
   private static void keeps(List<Ins> l, int inputs) {
     for (Ins i : l) switch (i.op) {
-      case ASK: case EMIT: case RESULT: break;
+      case ASK: case EMIT: case RESULT: case RETURN: break;
       case TRY: case LOOP: if (i.to < inputs) throw new IllegalStateException("a register of the state is written"); keeps(i.yes, inputs); break;
       case IF: if (i.yes != null) keeps(i.yes, inputs); if (i.no != null) keeps(i.no, inputs); break;
       default: if ((i.op == MOVE ? i.k : i.to) < inputs) throw new IllegalStateException("a register of the state is written");
@@ -240,6 +254,8 @@ final class Code {
       case ASK: return false;
       case EMIT: for (V v : i.state) read(b, v); if (i.key >= 0) read(b, i.key); break;
       case RESULT: read(b, i.a); break;
+      case RETURN: for (int r : i.in) read(b, r); break;
+      case CALL: for (int r : i.in) read(b, r); b.set(i.to); b.set(i.a, i.a + i.f.results); break;
       case TRY: verify(i.yes, (BitSet) b.clone()); break; // it may have ended anywhere
       case LOOP: { read(b, i.a); BitSet x = (BitSet) b.clone(); x.set(i.to); verify(i.yes, x); break; } // it may not run at all
       case MOVE: read(b, i.a); b.set((int) i.k); break;
@@ -258,34 +274,36 @@ final class Code {
   }
   /** Whether TLC has to do it, whatever the state is; and whether that can happen, also because there is no room for an answer. */
   static boolean always(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
-  static boolean asks(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == LOOK || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
+  static boolean asks(List<Ins> l) { for (Ins i : l) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
   static boolean simple(List<Ins> l) { for (Ins i : l) if (i.op >= MOVE) return false; return true; }
   String reason(List<Ins> l) { return reasons.get((int) l.get(l.size() - 1).k); }
   static boolean ends(List<Ins> l) { return !l.isEmpty() && l.get(l.size() - 1).op == ASK; }
 
   /** The reference for all machines: does what the code says. Answers false if it asks. Questions get their answers at once. */
   static boolean run(List<Ins> l, long[] r, List<V[]> out, List<long[]> regs, Terms terms) {
-    if (terms == null) return go(l, r, out, regs, null);
+    if (terms == null) return go(l, r, out, regs, null, 1);
     long[] first = r.clone(); int n = out == null ? 0 : out.size();
-    for (int k = 0; ; k++) try { return go(l, r, out, regs, terms); } catch (Again e) {
+    for (int k = 0; ; k++) try { return go(l, r, out, regs, terms, 1); } catch (Again e) {
       if (k > 2) throw new Terms.Full();
       System.arraycopy(first, 0, r, 0, r.length); while (out != null && out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); }
     }
   }
   /** All answers were dropped, and with them the numbers for pairs: the code runs again from its start. */
   private static final class Again extends RuntimeException { Again() { super("again", null, false, false); } }
-  private static boolean go(List<Ins> l, long[] r, List<V[]> out, List<long[]> regs, Terms terms) {
+  private static boolean go(List<Ins> l, long[] r, List<V[]> out, List<long[]> regs, Terms terms, int deep) {
     for (Ins i : l) switch (i.op) {
+      case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (!go(f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); break; }
+      case RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
       case LOOK: { int d = terms.dropped; r[i.to] = terms.ask(i.k, r[i.a], r[i.b]); if (terms.dropped != d) throw new Again(); break; }
-      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, out, regs, terms)) return false; } break;
+      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, out, regs, terms, deep)) return false; } break;
       case CONST: r[i.to] = i.k; break;
       case PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; break;
       case MOVE: r[(int) i.k] = r[i.a]; break;
-      case IF: { List<Ins> n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(n, r, out, regs, terms)) return false; break; }
+      case IF: { List<Ins> n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(n, r, out, regs, terms, deep)) return false; break; }
       case ASK: asked = (int) i.k; return false;
       case EMIT: if (out != null) { out.add(i.state); regs.add(r.clone()); } break;
       case RESULT: r[0] = r[i.a]; break;
-      case TRY: { int n = out == null ? 0 : out.size(); if (!go(i.yes, r, out, regs, terms) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
+      case TRY: { int n = out == null ? 0 : out.size(); if (!go(i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
       default: r[i.to] = work(i.op, r[i.a], r[i.b]);
     }
     return true;

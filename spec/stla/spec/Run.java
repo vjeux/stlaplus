@@ -26,7 +26,10 @@ public final class Run {
     for (StackTraceElement x : e.getStackTrace()) { String c = x.getClassName(); if (c.startsWith("java.") || c.startsWith("jdk.")) continue; if (c.startsWith("stla.spec.")) throw new IllegalStateException("a mistake in the compiler: " + e + " at " + x, e); return; }
   }
   private static final int FIRST = Integer.getInteger("stla.compile.after", 200);
-  private Engine engine; private final Action[] actions;
+  /** Where TLC needs long for a state, there is code earlier: after so many states and so many nanoseconds. To make it takes about as long. When it begins changes nothing that TLC finds or prints. */
+  private static final int SOME = System.getProperty("stla.compile.after") == null ? 20 : Integer.MAX_VALUE; private static final long LONG = 50000000; private long began;
+  /** Null for one of several workers that does not know yet whether it needs code. */
+  private Engine engine; private final Tool tool; private final Action[] actions;
   private long seen, next = FIRST;
   /** If the code would only ask, TLC does so many states before the next try with more forms. There are three tries. */
   private long idle; private int useless;
@@ -34,7 +37,49 @@ public final class Run {
    *  taken more than its share, TLC goes on alone until it has not. Else a value that has another form in each state would cost more than everything else. */
   private long met, taught; private static final long SHARE = 50, ENOUGH = 200000;
   public long compiled, evaluated;
-  private Run(Tool tool) { engine = new Engine(tool); actions = tool.getActions(); if (!STORE || TLCGlobals.getNumWorkers() != 1) done = null; }
+  private Run(Tool tool) { this.tool = tool; actions = tool.getActions(); if (kind != LATE) engine = new Engine(tool, kind == ONE ? Engine.heap() : Engine.share()); if (kind != ONE || !STORE) done = null; }
+  /** While the workers are made, one after the other: one that may get a store; one that works with code of its own; and one that gets this code only when it turns out that there will be no store. */
+  private static final int ONE = 0, OWN = 1, LATE = 2; private static int kind;
+  /**
+   * With several workers, the first one has the store, and the others wait meanwhile. That is an order in which TLC could do the states, too: if the others are too slow to get any. Until the code is ready, all of them work, and keep
+   * the states that they have done for the store. With temporal properties the first one begins alone, because their graph has the states in the order of one worker. Without a store, all of them work with code of their own.
+   */
+  public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live, tlc2.tool.queue.IStateQueue q) throws java.io.IOException {
+    if (TLCGlobals.getNumWorkers() == 1) return of(tool, all, w, plain, live);
+    boolean one = w.myGetId() == 0; Store.Queue l = q instanceof Store.Queue ? (Store.Queue) q : null; Run r;
+    kind = l == null ? OWN : one ? ONE : l.hope ? LATE : OWN;
+    try {
+      r = of(tool, all, w, plain, one && l != null ? live : null);
+      if (one && l != null) l.hope = r != null && r.host != null && r.done != null;
+      if (one && live instanceof Live && (l == null || !l.hope || r.live == null)) ((Live) live).release();
+      if (l == null || !l.hope) { if (r != null) r.full = true; if (one && l != null && ALONE >= 0) l.begin(w); return r; }
+      if (r == null) { r = new Run(tool); r.off = true; } // it has nothing to do with code, but it has to keep its states
+    } finally { kind = ONE; }
+    r.line = l; r.first = one; if (!one) r.done = new ArrayList<>(); l.runs.add(r); l.workers.add(w);
+    if (one && (r.live != null || ALONE >= 0)) l.begin(w);
+    return r;
+  }
+  /** What the workers have together, if there are several and the first one may get a store; else null. */
+  private Store.Queue line; private boolean first;
+  /** How many states one of the others has done in TLC's way, in the hope that there will be a store soon. */
+  private long hoped; private static final long HOPE = 20L * FIRST;
+  /** What all workers have done; null if one of them has not kept it. The others wait. */
+  private java.util.List<TLCState> together() {
+    boolean all = true; for (Run r : line.runs) all &= r.done != null; java.util.List<TLCState> l = all ? new ArrayList<>() : null;
+    for (Run r : line.runs) { if (all) l.addAll(r.done); r.done = all ? new ArrayList<>() : null; } return l;
+  }
+  /** `-Dstla.compile.alone=N`, for tests: the first worker does so many states alone as long as there is no store. Then all that TLC prints has to be the same as with one worker. */
+  private static final long ALONE = Long.getLong("stla.compile.alone", -1);
+  /** With temporal properties, the others also wait for the first store: for so many states, and so many nanoseconds. */
+  private static final long PATIENCE = 2000000000L;
+  private boolean patient() { return ALONE >= 0 ? seen < ALONE : live != null && live.used() && line.hope && seen < 5L * FIRST && (seen == 0 || System.nanoTime() - began < PATIENCE); }
+  /** The first of several workers has no store now: whether the others shall go on. */
+  private void others() throws java.io.IOException {
+    if (stored()) return; if (full || off || next == Long.MAX_VALUE) { line.hope = false; line.over = true; }
+    if (!line.closed() || patient()) return;
+    if (live != null) { live.release(); full = line.over = true; line.hope = false; }
+    line.open();
+  }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live) {
     Run r = of(tool, all);
@@ -42,21 +87,27 @@ public final class Run {
     if (r == null) return r;
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
-    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || (r.engine.comp.keys = r.engine.keys = Keys.of(r.engine)) != null)) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
+    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.engine.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
     if (!plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) {
       // The store can: there, states with the same view, or up to symmetry, have the same key.
-      if (plain && TLCState.Empty instanceof TLCStateMut && r.done != null && (r.engine.comp.keys = r.engine.keys = Keys.of(r.engine)) != null) { r.host = w; r.alone = r.constrained; return r; }
+      if (plain && TLCState.Empty instanceof TLCStateMut && r.done != null && r.engine.keyed()) { r.host = w; r.alone = r.constrained; return r; }
       return r.constrained ? null : r;
     }
     r.plain = r.host = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
     return r;
   }
+  /**
+   * Whether the store has done the whole run, so that states were compared as a whole. Only the first ones, which TLC has found before there was any code, were compared by their fingerprints. Then the estimate that TLC prints at the end, of how
+   * likely it has taken two states for one, says nothing, and TLC would need the fingerprints of all states for it. With `-tool`, for programs that read the output, it stays. `-Dstla.compile.estimate=true` keeps it, too: for tests that
+   * compare all lines.
+   */
+  public static boolean exact(tlc2.tool.fp.FPSet s) { return s instanceof Store.Set && ((Store.Set) s).exact() && !TLCGlobals.tool && !Boolean.getBoolean("stla.compile.estimate"); }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
-    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC) return c;
+    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC) return c;
     if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
-    Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() ? l : c;
+    Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() && (l.possible || TLCGlobals.getNumWorkers() == 1) ? l : c;
   }
   /** `-Dstla.compile.live=false`: TLC keeps its own graph, and all states of models with temporal properties stay with it. */
   private static final String LIVE = System.getProperty("stla.compile.live", "");
@@ -66,36 +117,40 @@ public final class Run {
   /** `-Dstla.compile.peek=N`: for tests, with and without the compiler: temporal properties are checked after every N-th state, in turns if there are enough new states and in any case. */
   public static final int PEEK = Integer.getInteger("stla.compile.peek", 0);
   /** `-Dstla.compile.count=FILE`: what the store has done, one line for each time that it ends. For tests, which want to know whether it did anything. */
-  private static final String COUNT = System.getProperty("stla.compile.count");
+  private static final String COUNT = System.getProperty("stla.compile.count"); static final boolean COUNTS = COUNT != null;
   /** For the same report, at the end: states that the store has done by code alone, those where TLC had to do something, how often it was entered, and initial states made by code. */
   static long byCode, byTlc, entered, begun;
 /** The same for the time: what the engine is doing now, and how long it has done each of these. Only one thread works at a time, but for the fingerprints at the end. */
-static final int OTHER = 0, MAKING = 1, CODE = 2, ASKING = 3, SEARCH = 4, TLC = 5, MOVING = 6, PRINTS = 7, START = 8, LIVENESS = 9, AHEAD = 10; private static final String[] DOING = {"other", "making code", "code", "questions", "search", "TLC", "rows again", "fingerprints", "initial states", "temporal", "forms ahead"};
+static final int OTHER = 0, MAKING = 1, CODE = 2, ASKING = 3, SEARCH = 4, TLC = 5, MOVING = 6, PRINTS = 7, START = 8, LIVENESS = 9, AHEAD = 10, KEYS = 11; private static final String[] DOING = {"other", "making code", "code", "questions", "search", "TLC", "rows again", "fingerprints", "initial states", "temporal", "forms ahead", "keys"};
 private static int doing; private static long since = System.nanoTime(); private static final long[] spent = new long[DOING.length], times = new long[DOING.length];
 /** Goes on with something else. Answers what it was before. */
 static int doing(int k) { if (COUNT == null) return 0; long t = System.nanoTime(); spent[doing] += t - since; since = t; int o = doing; doing = k; times[k]++; return o; }
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { doing(OTHER); StringBuilder b = new StringBuilder("time:"); for (int i = 0; i < spent.length; i++) b.append(' ').append(DOING[i]).append(' ').append(spent[i] / 1000000).append(" ms (").append(times[i]).append(")").append(i < spent.length - 1 ? "," : ""); count(b.toString()); })); }
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"))); }
   /** The same for what TLC's evaluator had to work out: the model, microseconds, how often, why, and what. */
-  static void report(Engine e) { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); })); }
+  static void report(Engine e) { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { for (String s : e.terms.report()) count("question\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.calls.report()) count("function\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); })); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
-  public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Set.of(s) : s; }
-  public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? Store.Queue.of(q) : q; }
+  public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE ? Store.Set.of(s) : s; }
+  public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE ? Store.Queue.of(q) : q; }
   /** `-Dstla.compile.store=false`: all states stay with TLC. */
-  private static final boolean STORE = !"false".equals(System.getProperty("stla.compile.store"));
-  public static tlc2.tool.ConcurrentTLCTrace trace(String dir, String file, TraceApp t) throws java.io.IOException { return ON && STORE && TLCGlobals.getNumWorkers() == 1 ? new Store.Trace(dir, file, t) : new tlc2.tool.ConcurrentTLCTrace(dir, file, t); }
+  static final boolean STORE = !"false".equals(System.getProperty("stla.compile.store"));
+  public static tlc2.tool.ConcurrentTLCTrace trace(String dir, String file, TraceApp t) throws java.io.IOException { return ON && STORE ? new Store.Trace(dir, file, t) : new tlc2.tool.ConcurrentTLCTrace(dir, file, t); }
   /** After leaving the store, TLC does so many states before the next try. */
   private static final int AGAIN = Integer.getInteger("stla.compile.again", 1000);
   private long enter; private int wait = AGAIN; private Store in;
   /** There is no memory for all states, so there is no other try. */
   boolean full;
   /** All states that TLC has done, for the store: as long as there are not many of them, they are not large, and it was TLC alone. */
-  private java.util.List<TLCState> done = new ArrayList<>(); private static final long MOST = Math.min(100000, Runtime.getRuntime().maxMemory() >> 14);
+  private java.util.List<TLCState> done = new ArrayList<>(); private static final long MOST = Math.min(100000, Engine.share() >> 14);
   /** Bytes that these states may still take. */
-  private long left = Runtime.getRuntime().maxMemory() / 32;
+  private long left = Engine.share() / 32;
   private void keep(TLCState s) {
-    if (done.size() < MOST) { left -= 100; for (util.UniqueString n : engine.names(s)) if (left > 0) weigh((tlc2.value.impl.Value) s.lookup(n)); }
+    // Several workers have one part of the memory together: all of them only do some states each before there is a store.
+    if (line != null) left = line.left.get(); long had = left; try { keep1(s); } finally { if (line != null) line.left.addAndGet(left - had); }
+  }
+  private void keep1(TLCState s) {
+    if (done.size() < MOST) { left -= 100; for (tla2sany.semantic.OpDeclNode v : s.getVars()) if (left > 0) weigh((tlc2.value.impl.Value) s.lookup(v.getName())); }
     if (done.size() >= MOST || left <= 0) done = null; else done.add(s);
   }
   /** Takes a value off `left`: more than its bytes are, also where values share parts. Those that are not listed can hold anything, so they take all. */
@@ -113,33 +168,37 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
    * that TLC has to do itself, or none if all are done.
    */
   public void store(Worker w, tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) throws java.io.IOException {
-    if (host == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || !(t instanceof Store.Trace)) return;
-    Store.Trace f = (Store.Trace) t;
+    if (line != null && !first) return;
+    if (host == null || !(s instanceof Store.Set) || !(q instanceof Store.Queue) || !(t instanceof Store.Trace)) { if (line != null) { full = true; others(); } return; }
+    try { store((Store.Set) s, (Store.Queue) q, (Store.Trace) t, w); } finally { if (line != null) others(); }
+  }
+  private void store(Store.Set s, Store.Queue q, Store.Trace f, Worker w) throws java.io.IOException {
     if (in != null && f.store == null) { // it was left in the middle of a state
       out();
     }
     if (in == null) {
       if (live != null && !live.used()) full = true;
       if (!machine || !engine.ready() || seen < enter || full) return;
-      in = Store.enter(this, engine, w, (Store.Set) s, (Store.Queue) q, f, done);
-      if (in == null) { out(); return; }
+      if (line != null) { if (!line.closed() && !line.close(w)) return; done = together(); }
+      in = Store.enter(this, engine, w, s, q, f, done);
+      if (in == null) { if (line != null && !q.wanted()) line.hope = false; out(); return; }
       entered++;
     }
     doing(SEARCH); try { in.run(); } finally { doing(TLC); }
     if (f.store == null) out();
   }
   /** Whether a store could begin with all initial states. */
-  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && (live == null || live.used() && live.possible && !live.keyed && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
+  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
   /** For `ModelChecker`: whether the store can have the behavior graph for temporal properties, too. */
   public boolean lives() { return live != null; }
   /** Takes all initial states into the store, with the numbers and forms that they have in `x`. False if that is not possible; then nothing has changed. */
   public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t, Start x) {
     if (!first(s, q, t)) return false; Engine e = x.engine(); e.comp.keys = null;
     try { in = Store.first(this, e, host, (Store.Set) s, (Store.Queue) q, (Store.Trace) t, x); } catch (OutOfMemoryError | Terms.Full y) { in = null; }
-    if (in == null) return false; engine.drop(); engine = e; done = null; machine = true; entered++; return true;
+    if (in == null) return false; if (line != null) line.begin(host); engine.drop(); engine = e; done = null; machine = true; entered++; return true;
   }
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
-  private void out() { if (in != null) { done = null; full |= in.full || live != null; } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  private void out() { if (in != null) { done = null; full |= in.full || live != null; if (line != null) { line.hope = false; for (Run r : line.runs) r.done = null; } } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
   /** For `Worker`: whether the store has put the present state into its behavior graph. */
   public boolean lived() throws java.io.IOException { return stored() && live != null && in.lived(); }
   /** For `Worker`: whether the store keeps the next states of the present state, so that TLC does not need its own set of them. */
@@ -153,7 +212,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return can(tool, all) ? new Run(tool) : null; }
   /** Whether any code may be made. */
-  static boolean can(Tool tool, tlc2.util.IStateWriter all) { return !(!ON || Engine.heap() < Engine.LEAST || tool.getActions().length > Engine.ACTIONS || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC); }
+  static boolean can(Tool tool, tlc2.util.IStateWriter all) { return !(!ON || (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST || tool.getActions().length > Engine.ACTIONS || typed() || TLCGlobals.setBound < 64 || all.isConstrained() || TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC); }
 
   /** The search, if it takes fingerprints instead of states. */
   private Worker plain;
@@ -171,7 +230,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** Hands the next states of an action over, one by one. */
   private void add(int i, INextStateFunctor to, TLCState s) {
     from = s; action = i;
-    if (constrained && !clear(i)) { compiled--; evaluated++; tool().getNextStates(to, s, actions[i]); return; }
+    if (constrained && !clear(i)) { compiled--; evaluated++; tool.getNextStates(to, s, actions[i]); return; }
     for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
       place = p;
       if (plain == null) { to.addElement(s, actions[i], state()); continue; }
@@ -182,7 +241,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       if (inside == 0 && valid()) { plain.addOutside(); continue; }
       Print f = inside == 1 ? engine.print(i, p) : null; long fp = 0;
       // What goes wrong here goes wrong in TLC's own way with the state itself.
-      if (f != null) try { fp = f.of(engine.out, p + 1, engine.kept); } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { f = null; }
+      if (f != null) try { fp = f.of(engine.out, p + 1, engine.kept); } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { mine(e); f = null; }
       if (f != null) plain.addFingerprint(s, fp); else to.addElement(s, actions[i], state());
     }
   }
@@ -200,7 +259,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       for (int p = 2; p < engine.out[0]; p = engine.after(i, p)) {
         TLCState t = engine.state(i, s, p); b.add(t); Print f = engine.print(i, p);
         if (plain != null && tested) {
-          Engine.Tests x = engine.tests(i, p, 1); Tool l = tool();
+          Engine.Tests x = engine.tests(i, p, 1); Tool l = tool;
           said("the constraints", x.model, in, i, p, t, () -> l.isInModel(t) && l.isInActions(s, t));
           said("the implied actions", x.implied, in, i, p, t, () -> { for (Action y : l.getImpliedActions()) if (!l.isValid(y, s, t)) return false; return true; });
           said("the invariants", x.valid, in, i, p, t, () -> { for (Action y : l.getInvariants()) if (!l.isValid(y, t)) return false; return true; });
@@ -210,7 +269,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     }
     if (!same(a, b)) throw new IllegalStateException("machine code and interpreter differ in action " + actions[i].getLocation() + " from\n" + s); if (b != null) engine.ahead.compare(i, s, b);
   }
-  private Tool tool() { return engine.tool; }
+  /** One of several workers begins with code of its own: it has waited for the store long enough. */
+  private void late() { synchronized (Run.class) { if (Engine.share() < Engine.LEAST) off = true; else engine = new Engine(tool, Engine.share()); } }
   private interface Say { boolean what() throws Exception; }
   private void said(String name, Engine.Test x, long[] in, int i, int p, TLCState t, Say tlc) {
     int a = engine.look(x, i, p), b = engine.slow(x, in, i, p); String c = "" + a;
@@ -220,21 +280,25 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   private static boolean same(List<TLCState> a, List<TLCState> b) { if (a == null || b == null) return a == b; if (a.size() != b.size()) return false; for (int i = 0; i < a.size(); i++) if (!a.get(i).toString().equals(b.get(i).toString())) return false; return true; }
   /** There was no memory for the code. From now on TLC does everything. */
   private boolean off;
-  private void stop() { off = full = true; machine = false; done = null; engine.drop(); }
+  private void stop() { off = full = true; machine = false; if (line == null) done = null; engine.drop(); }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
-    if (done != null) if (host == null) done = null; else keep(s);
-    if (!off && engine.terms.full) stop();
-    if (off) { tool.getNextStates(to, s); return; }
+    if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
+    if (engine == null && !off && !(line.hope && ++hoped < HOPE)) late();
+    if (engine == null || off) { tool.getNextStates(to, s); return; }
+    if (engine.terms.full) { stop(); tool.getNextStates(to, s); return; }
     int parts = engine.parts(s); met += parts;
-    if (++seen <= next) {
+    if (++seen == 1) began = System.nanoTime(); else if (seen >= SOME && seen < next && next == FIRST && System.nanoTime() - began > LONG) next = seen;
+    if (seen <= next) {
       if (idle > 0) { idle--; tool.getNextStates(to, s); return; }
       if (taught > ENOUGH + met / SHARE) { next++; tool.getNextStates(to, s); return; }
       engine.learn(s); taught += parts;
       tool.getNextStates(to, s); evaluated += actions.length;
       // Only after the next states are in the queue. While a worker holds a state, the others go on and may reach what lies behind it on
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
+      // What the others would do meanwhile is not worth much: the store needs a small part of that time for it. And it needs to know all of these states.
+      if (seen == next && first && line.hope && !line.closed()) line.close(host);
       if (seen == next) try { engine.look(s); engine.compile(); taught += engine.wrote(); if (engine.helps()) { machine = MACHINE > 0 && engine.machine(); idle = 0; } else if (++useless > 2) { next = idle = Long.MAX_VALUE; done = null; } else { idle = 9 * seen; next = seen + idle + Math.min(seen, 1000); } } catch (OutOfMemoryError | Terms.Full e) { stop(); }
       return;
     }

@@ -8,7 +8,10 @@ namespace stla
 // A word of {@link Terms} is two numbers: the class of the value, which is all that counts for equality, and its form, which says how TLC prints it. The forms stand behind the words that are
 // compared. So a state that is equal to one that is there already is found, and the first one stays, with its forms, as in TLC.
 //
-// The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: equal states have equal bits, and no place goes from one word into the next.
+// With VIEW or SYMMETRY, only the words in front are compared: a word for the key, or those that {@link Front} names. Up to symmetry, the words that a permutation can change are there twice: the smallest ones that the
+// permutations make of them, which are compared, and behind these the ones of the state itself.
+//
+// The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: equal states have equal bits, and no place goes from one word into the next; words that a permutation puts into the place of each other have the same room.
 // class stla.spec.Pack
 @derive(Copy, Eq) pub struct Pack { pub r: u32 }
 pub const Pack.null: Pack = Pack { r: 0 }
@@ -40,6 +43,14 @@ pub const Pack.null: Pack = Pack { r: 0 }
 @inline(always) pub fn Pack.any_set(this: Pack, v: BoolArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Pack.keyed_(this: Pack, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn Pack.keyed_set(this: Pack, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Pack.front_(this: Pack, vm: VM) -> Front { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Front { r: m[this.r.to_u64() + 13].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Pack.front_set(this: Pack, v: Front, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Pack.key_(this: Pack, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Pack.key_set(this: Pack, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Pack.moving_(this: Pack, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Pack.moving_set(this: Pack, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Pack.images_(this: Pack, vm: VM) -> Images_Rows { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Images_Rows { r: m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Pack.images_set(this: Pack, v: Images_Rows, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Pack.MIX: i64 = -7046029254386353131i64
 
 // For each word of a state: where it lies, how many bits it has there, and the number that the bits 0 stand for.
@@ -49,8 +60,10 @@ pub const Pack.MIX: i64 = -7046029254386353131i64
 // Words that are alike, as the entries of a function are, have the same number. `more` says for each number whether one of them has already needed more bits.
 // Which words are those of {@link Terms}.
 // Whether a row begins with a word for the key: the class of what TLC takes the fingerprint of, if that is not the state itself. Then only this word is compared.
+// The words that are compared if these are not all; else null. Where the smallest ones begin, how many of them there are, and how far behind them the words stand that they were made from.
 @overflow(wrap)
-pub fn Pack.init(this: Pack, bits: IntArr, low: LongArr, group: IntArr, more: BoolArr, any: BoolArr, keyed: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Pack.init(this: Pack, bits: IntArr, low: LongArr, group: IntArr, more: BoolArr, any: BoolArr, keyed: bool, front: Front, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.front_set(front, vm)
     this.keyed_set(keyed, vm)
     this.any_set(any, vm)
     this.bits_set(bits, vm)
@@ -61,21 +74,45 @@ pub fn Pack.init(this: Pack, bits: IntArr, low: LongArr, group: IntArr, more: Bo
     this.shift_set(IntArr.new(bits.len(0x47c0da8, vm)?, vm, mut th)?, vm)
     let w: i32 = if keyed { 1i32 } else { 0 }
     let s: i32 = 0
+    let k: i32 = -1
+    let m: i32 = 0
     {
-        let i: i32 = 0
-        while i < bits.len(0x47c0da8, vm)? {
-            if (s + bits.at(i, 0x5e2627a, vm)?) > 64 {
+        let j: i32 = 0
+        while j < bits.len(0x47c0da8, vm)? {
+            let i: i32 = if front.r == 0 { j } else { front.order_(vm).at(j, 0x23970d9, vm)? }
+            if ((s + bits.at(i, 0x5e2627a, vm)?) > 64) || (((front.r != 0) && (j == front.still_(vm))) && (s > 0)) {
                 w = w + 1
                 s = 0
+            }
+            if (front.r != 0) && (j == front.still_(vm)) {
+                k = w
+                if Images.is(front.r, vm) {
+                    {
+                        let x: i32 = j
+                        let y: i32 = 64
+                        while x < bits.len(0x47c0da8, vm)? {
+                            let b: i32 = bits.at(front.order_(vm).at(x, 0x23970d9, vm)?, 0x5e2627a, vm)?
+                            if (y + b) > 64 {
+                                m = m + 1
+                                y = 0
+                            }
+                            y = y + b
+                            x = x + 1
+                        }
+                    }
+                }
+                w = w + m
             }
             this.word_(vm).set(i, w, 0x432b3e4, vm)?
             this.shift_(vm).set(i, s, 0x7cae626, vm)?
             s = s + bits.at(i, 0x5e2627a, vm)?
-            i = i + 1
+            j = j + 1
         }
     }
     this.body_set(w + 1, vm)
-    this.width_set(if keyed { 1 } else { this.body_(vm) }, vm)
+    this.key_set(if k < 0 { this.body_(vm) } else { k }, vm)
+    this.moving_set(m, vm)
+    this.width_set(if keyed { 1 } else { if front.r == 0 { this.body_(vm) } else { this.key_(vm) + this.moving_(vm) } }, vm)
     this.form_set(IntArr.new(bits.len(0x47c0da8, vm)?, vm, mut th)?, vm)
     Arrays.fill_ints_int(this.form_(vm), -1, vm)?
     let f: i32 = 0
@@ -91,10 +128,10 @@ pub fn Pack.init(this: Pack, bits: IntArr, low: LongArr, group: IntArr, more: Bo
     this.total_set(this.body_(vm) + ((f + 1) / 2), vm)
     return ()
 }
-pub fn Pack.new(a0: IntArr, a1: LongArr, a2: IntArr, a3: BoolArr, a4: BoolArr, a5: bool, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
+pub fn Pack.new(a0: IntArr, a1: LongArr, a2: IntArr, a3: BoolArr, a4: BoolArr, a5: bool, a6: Front, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Pack { r: alloc(C_Pack, 13, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(a0, a1, a2, a3, a4, a5, vm, mut th)?
+    let this = Pack { r: alloc(C_Pack, 17, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, a4, a5, a6, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
@@ -194,6 +231,37 @@ pub fn Pack.any_Shape_ints_booleans(s: Shape, at: IntArr, any: BoolArr, vm: VM, 
 }
 
 @overflow(wrap)
+pub fn Pack.names(s: Shape, at: IntArr, name: BoolArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    if s.r == 0 {
+        th.sp = sf; return ()
+    }
+    if s.kind_(vm) == Shape.STR {
+        name.set(at.at(0, 0x9661276, vm)?, true, 0x4618af1, vm)?
+    }
+    if s.kind_(vm) == Shape.SEQ {
+        at.set(0, at.at(0, 0x9661276, vm)? + 1, 0xc5e1f5d, vm)?
+    }
+    if (s.kind_(vm) == Shape.SEQ) || (s.kind_(vm) == Shape.FCN) {
+        {
+            let arr_: Arr = s.parts_(vm).keep(sf, 0, vm)
+            let len_: i32 = arr_.len(0x0cd4057, vm)?
+            let i_: i32 = 0
+            th.more(sf, 1, 2, vm)
+            while i_ < len_ {
+                let p: Shape = Shape { r: arr_.at(i_, 0x2471770, vm)? }
+                Pack.names(p.keep(sf, 1, vm), at, name, vm, mut th)?
+                i_ = i_ + 1
+            }
+            th.sp = sf + 1
+        }
+        th.sp = sf; return ()
+    }
+    at.set(0, at.at(0, 0x9661276, vm)? + Shape.words(s, vm, mut th)?, 0xc5e1f5d, vm)?
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
 pub fn Pack.alike(s: Shape, k: Pack_Kind, at: IntArr, group: IntArr, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let n: i32 = n
     if s.r == 0 {
@@ -236,40 +304,33 @@ pub fn Pack.alike(s: Shape, k: Pack_Kind, at: IntArr, group: IntArr, n: i32, vm:
 }
 
 /// A layout for these forms with room for what was seen, and for more where that costs no word.
+@inline(always) pub fn Pack.of_Shapes_Pack_Seen_boolean(shapes: Arr, seen: Pack_Seen, keyed: bool, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
+    return Pack.of_Shapes_Pack_Seen_boolean_Front(shapes, seen, keyed, Front.null, vm, mut th)?
+}
+
 @overflow(wrap)
-pub fn Pack.of(shapes: Arr, seen: Pack_Seen, keyed: bool, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
+pub fn Pack.of_Shapes_Pack_Seen_boolean_Front(shapes: Arr, seen: Pack_Seen, keyed: bool, front: Front, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
     let n: i32 = seen.nn(0xb558b2e)?.min_(vm).len(0xfb9b9b9, vm)?
-    let sf = th.enter(9, 10, vm)?
+    let sf = th.enter(11, 12, vm)?
     let bits: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 0, vm)
     let low: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 1, vm)
     let room: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 2, vm)
     let at: IntArr = IntArr.from([0], vm, mut th)?.keep(sf, 3, vm)
     {
         let arr_: Arr = shapes
-        let len_: i32 = arr_.len(0xdd3717a, vm)?
+        let len_: i32 = arr_.len(0x6d4ae81, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let s: Shape = Shape { r: arr_.at(i_, 0xf4d4894, vm)? }
+            let s: Shape = Shape { r: arr_.at(i_, 0x84e859b, vm)? }
             Pack.fixed(s.keep(sf, 4, vm), at, bits, vm, mut th)?
             i_ = i_ + 1
         }
     }
     if at.at(0, 0x9661276, vm)? != n {
-        Pack.of_x1(vm, mut th)?
+        Pack.of_Shapes_Pack_Seen_boolean_Front_x1(vm, mut th)?
         return leave(Pack.null, sf, mut th)
     }
     let all_: IntArr = IntArr.cast(Object { r: bits.nn(0x406f250)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 4, vm)
-    {
-        let i: i32 = 0
-        while i < n {
-            if bits.at(i, 0x5e2627a, vm)? == 0 {
-                low.set(i, Math.min_long_long(0i64, seen.nn(0xb558b2e)?.min_(vm).at(i, 0x0953ce6, vm)?), 0x9b77198, vm)?
-                room.set(i, seen.nn(0xa9c0da5)?.max_(vm).at(i, 0x09c3f13, vm)? - low.at(i, 0x48f0271, vm)?, 0x168238b, vm)?
-                all_.set(i, Math.min_int_int(Pack.need(room.at(i, 0x182add2, vm)?, vm, mut th)? + 1, 33), 0x0e42385, vm)?
-            }
-            i = i + 1
-        }
-    }
     let group: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 5, vm)
     at.set(0, 0, 0xc5e1f5d, vm)?
     let k: i32 = 0
@@ -282,25 +343,61 @@ pub fn Pack.of(shapes: Arr, seen: Pack_Seen, keyed: bool, vm: VM, mut th: Th) ->
             i = i + 1
         }
     }
-    let any: BoolArr = BoolArr.new(n, vm, mut th)?.keep(sf, 7, vm)
+    // The names in one place of a state are often neighbors, see `Kept`: the bits 0 stand for the first of them.
+    let name: BoolArr = BoolArr.new(n, vm, mut th)?.keep(sf, 7, vm)
     at.set(0, 0, 0xc5e1f5d, vm)?
     {
         let arr_: Arr = shapes
-        let len_: i32 = arr_.len(0xbee065f, vm)?
+        let len_: i32 = arr_.len(0x4ef4366, vm)?
         let i_: i32 = 0
         while i_ < len_ {
-            let s: Shape = Shape { r: arr_.at(i_, 0x9af1275, vm)? }
-            Pack.any_Shape_ints_booleans(s.keep(sf, 8, vm), at, any, vm, mut th)?
+            let s: Shape = Shape { r: arr_.at(i_, 0x2b04f7c, vm)? }
+            Pack.names(s.keep(sf, 8, vm), at, name, vm, mut th)?
             i_ = i_ + 1
         }
     }
-    let p: Pack = Pack.new(all_, low, group, BoolArr.new(k, vm, mut th)?.keep(sf, 8, vm), any, keyed, vm, mut th)?.keep(sf, 8, vm)
+    let least: LongArr = LongArr.new(k, vm, mut th)?.keep(sf, 8, vm)
+    Arrays.fill_longs_long(least, Long.MAX_VALUE, vm)?
+    {
+        let i: i32 = 0
+        while i < n {
+            if name.at(i, 0xd4cde38, vm)? {
+                least.set(group.at(i, 0xfd5ba54, vm)?, Math.min_long_long(least.at(group.at(i, 0xfd5ba54, vm)?, 0xd93328a, vm)?, seen.nn(0xb558b2e)?.min_(vm).at(i, 0x0953ce6, vm)?), 0xa5c73f1, vm)?
+            }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < n {
+            if bits.at(i, 0x5e2627a, vm)? == 0 {
+                low.set(i, if name.at(i, 0xd4cde38, vm)? { least.at(group.at(i, 0xfd5ba54, vm)?, 0xd93328a, vm)? } else { Math.min_long_long(0i64, seen.nn(0xb558b2e)?.min_(vm).at(i, 0x0953ce6, vm)?) }, 0x9b77198, vm)?
+                room.set(i, seen.nn(0xa9c0da5)?.max_(vm).at(i, 0x09c3f13, vm)? - low.at(i, 0x48f0271, vm)?, 0x168238b, vm)?
+                all_.set(i, Math.min_int_int(Pack.need(room.at(i, 0x182add2, vm)?, vm, mut th)?, 33), 0x0e42385, vm)?
+            }
+            i = i + 1
+        }
+    }
+    let any: BoolArr = BoolArr.new(n, vm, mut th)?.keep(sf, 9, vm)
+    at.set(0, 0, 0xc5e1f5d, vm)?
+    {
+        let arr_: Arr = shapes
+        let len_: i32 = arr_.len(0x6f1bd74, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let s: Shape = Shape { r: arr_.at(i_, 0x4b2c98a, vm)? }
+            Pack.any_Shape_ints_booleans(s.keep(sf, 10, vm), at, any, vm, mut th)?
+            i_ = i_ + 1
+        }
+    }
+    Pack.even(all_, low, front, vm, mut th)?
+    let p: Pack = Pack.new(all_, low, group, BoolArr.new(k, vm, mut th)?.keep(sf, 10, vm), any, keyed, front, vm, mut th)?.keep(sf, 10, vm)
     // One bit more for each number, as long as the rows do not become longer.
     {
         let more: i32 = 1
-        th.more(sf, 9, 10, vm)
+        th.more(sf, 11, 12, vm)
         while more < 32 {
-            let b: IntArr = IntArr.cast(Object { r: all_.nn(0x657a072)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 9, vm)
+            let b: IntArr = IntArr.cast(Object { r: all_.nn(0x657a072)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 11, vm)
             let one: bool = false
             {
                 let i: i32 = 0
@@ -315,24 +412,94 @@ pub fn Pack.of(shapes: Arr, seen: Pack_Seen, keyed: bool, vm: VM, mut th: Th) ->
             if !one {
                 break
             }
-            let q: Pack = Pack.new(b, low, group, p.nn(0x58e16e2)?.more_(vm), any, keyed, vm, mut th)?
-            if q.nn(0x0f928b7)?.body_(vm) > p.nn(0x02aaae0)?.body_(vm) {
+            Pack.even(b, low, front, vm, mut th)?
+            let q: Pack = Pack.new(b, low, group, p.nn(0x58e16e2)?.more_(vm), any, keyed, front, vm, mut th)?
+            if (q.nn(0x0f928b7)?.body_(vm) > p.nn(0x02aaae0)?.body_(vm)) || (Pack.small(p.nn(0x1ef94c9)?, vm)? && !Pack.small(q.nn(0x2be12a0)?, vm)?) {
                 break
             }
-            p = q.keep(sf, 8, vm)
+            p = q.keep(sf, 10, vm)
             all_ = b.keep(sf, 4, vm)
             more = more + 1
         }
-        th.sp = sf + 9
+        th.sp = sf + 11
+    }
+    // What is left goes to one after the other. Short rows are worth more than room for numbers that may never come: those cost a wider layout.
+    {
+        let one: bool = n <= 400
+        th.more(sf, 11, 12, vm)
+        while one {
+            one = false
+            {
+                let i: i32 = 0
+                while i < n {
+                    if (bits.at(i, 0x5e2627a, vm)? == 0) && (all_.at(i, 0x4da938c, vm)? < 33) {
+                        let b: IntArr = IntArr.cast(Object { r: all_.nn(0x657a072)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 11, vm)
+                        b.set(i, b.at(i, 0x4350113, vm)? + 1, 0xf243b4c, vm)?
+                        Pack.even(b, low, front, vm, mut th)?
+                        let q: Pack = Pack.new(b, low, group, p.nn(0x58e16e2)?.more_(vm), any, keyed, front, vm, mut th)?
+                        if (q.nn(0x0f928b7)?.body_(vm) == p.nn(0x02aaae0)?.body_(vm)) && (Pack.small(q.nn(0x2be12a0)?, vm)? || !Pack.small(p.nn(0x1ef94c9)?, vm)?) {
+                            p = q.keep(sf, 10, vm)
+                            all_ = b.keep(sf, 4, vm)
+                            one = true
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+        }
+        th.sp = sf + 11
     }
     return leave(p, sf, mut th)
 }
 
-// A part of of that ends with an exception.
-@cold fn Pack.of_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+// A part of of_Shapes_Pack_Seen_boolean_Front that ends with an exception.
+@cold fn Pack.of_Shapes_Pack_Seen_boolean_Front_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.begin(1, vm)
     th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_words_of_a_state, vm, mut th)? }).r)
+}
+
+/// Words that a permutation can put into the place of each other get the same room there.
+@overflow(wrap)
+pub fn Pack.even(bits: IntArr, low: LongArr, f: Front, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if f.r == 0 {
+        return ()
+    }
+    let n: i32 = bits.len(0x47c0da8, vm)?
+    let sf = th.enter(2, 2, vm)?
+    let lo: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 0, vm)
+    let b: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 1, vm)
+    {
+        let i: i32 = 0
+        while i < n {
+            let r: i32 = f.room_(vm).at(i, 0xa1b21ab, vm)?
+            bits.set(i, Math.max_int_int(bits.at(i, 0x5e2627a, vm)?, f.least_(vm).at(i, 0x80939c0, vm)?), 0xb0ad1a1, vm)?
+            if b.at(r, 0x4350113, vm)? == 0 {
+                lo.set(r, low.at(i, 0x48f0271, vm)?, 0xeaffe41, vm)?
+                b.set(r, bits.at(i, 0x5e2627a, vm)?, 0xf243b4c, vm)?
+            } else {
+                lo.set(r, Math.min_long_long(lo.at(r, 0x2a66e48, vm)?, low.at(i, 0x48f0271, vm)?), 0xeaffe41, vm)?
+            }
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < n {
+            let r: i32 = f.room_(vm).at(i, 0xa1b21ab, vm)?
+            b.set(r, Math.max_int_int(b.at(r, 0x4350113, vm)?, if bits.at(i, 0x5e2627a, vm)? == 64 { 64 } else { Math.min_int_int(64, Pack.need((((1i64 << bits.at(i, 0x5e2627a, vm)?.to_i64()) - 1i64) + low.at(i, 0x48f0271, vm)?) - lo.at(r, 0x2a66e48, vm)?, vm, mut th)?) }), 0xf243b4c, vm)?
+            i = i + 1
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < n {
+            bits.set(i, b.at(f.room_(vm).at(i, 0xa1b21ab, vm)?, 0x4350113, vm)?, 0xb0ad1a1, vm)?
+            low.set(i, lo.at(f.room_(vm).at(i, 0xa1b21ab, vm)?, 0x2a66e48, vm)?, 0x9b77198, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
 }
 
 /// For tests: some numbers get fewer bits.
@@ -340,6 +507,7 @@ pub fn Pack.of(shapes: Arr, seen: Pack_Seen, keyed: bool, vm: VM, mut th: Th) ->
 pub fn Pack.squeeze(this: Pack, r: Random, vm: VM, mut th: Th) -> Pack needs { Os } fails { Ex } {
     let sf = th.enter(2, 2, vm)?
     let b: IntArr = IntArr.cast(Object { r: this.bits_(vm).nn(0x336d86d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 0, vm)
+    let l: LongArr = LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
         while i < b.len(0x4cceb80, vm)? {
@@ -349,7 +517,8 @@ pub fn Pack.squeeze(this: Pack, r: Random, vm: VM, mut th: Th) -> Pack needs { O
             i = i + 1
         }
     }
-    return leave(Pack.new(b, LongArr.cast(Object { r: this.low_(vm).nn(0xb7e9d2d)?.clone_(vm, mut th)?.r }.r, vm)?.keep(sf, 1, vm), this.group_(vm), this.more_(vm), this.any_(vm), this.keyed_(vm), vm, mut th)?, sf, mut th)
+    Pack.even(b, l, this.front_(vm), vm, mut th)?
+    return leave(Pack.new(b, l, this.group_(vm), this.more_(vm), this.any_(vm), this.keyed_(vm), this.front_(vm), vm, mut th)?, sf, mut th)
 }
 
 /// A layout in which this state has a place, too. When a second one of some words that are alike needs more bits, all of them get them: else each could come on its own, and all rows
@@ -415,7 +584,8 @@ pub fn Pack.with(this: Pack, w: LongArr, from_: i32, vm: VM, mut th: Th) -> Pack
         }
         th.sp = sf + 4
     }
-    return leave(Pack.new(b, l, this.group_(vm), m, this.any_(vm), this.keyed_(vm), vm, mut th)?, sf, mut th)
+    Pack.even(b, l, this.front_(vm), vm, mut th)?
+    return leave(Pack.new(b, l, this.group_(vm), m, this.any_(vm), this.keyed_(vm), this.front_(vm), vm, mut th)?, sf, mut th)
 }
 
 /// Whether all words have a place.
@@ -433,9 +603,9 @@ pub fn Pack.fits(this: Pack, w: LongArr, from_: i32, vm: VM) -> bool fails { Ex 
     return true
 }
 
-/// Writes a row; false if a word has no place.
+/// Writes a row; false if a word has no place, or if TLC might fail to compare something.
 @overflow(wrap)
-pub fn Pack.pack(this: Pack, w: LongArr, from_: i32, row: LongArr, to: i32, vm: VM) -> bool fails { Ex } {
+pub fn Pack.pack(this: Pack, w: LongArr, from_: i32, row: LongArr, to: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     {
         let i: i32 = 0
         while i < this.total_(vm) {
@@ -462,7 +632,36 @@ pub fn Pack.pack(this: Pack, w: LongArr, from_: i32, row: LongArr, to: i32, vm: 
     if this.keyed_(vm) {
         row.set(to, w.at(from_ + this.bits_(vm).len(0xd524a3d, vm)?, 0x05086db, vm)?, 0x49dc8b9, vm)?
     }
+    let sf = th.enter(1, 1, vm)?
+    return leave((this.moving_(vm) == 0) || Images_Rows.key(Pack.images(this, vm, mut th)?.keep(sf, 0, vm).nn(0x52b0757)?, row, to, vm, mut th)?, sf, mut th)
+}
+
+/// Whether two rows have the same state, but for the forms.
+@overflow(wrap)
+pub fn Pack.same(this: Pack, r: LongArr, a: i32, s: LongArr, b: i32, vm: VM) -> bool fails { Ex } {
+    {
+        let j: i32 = if this.keyed_(vm) { 1i32 } else { 0 }
+        while j < this.body_(vm) {
+            if ((j < this.key_(vm)) || (j >= (this.key_(vm) + this.moving_(vm)))) && (r.at(a + j, 0xc4811a9, vm)? != s.at(b + j, 0xd168f80, vm)?) {
+                return false
+            }
+            j = j + 1
+        }
+    }
     return true
+}
+
+// The rows of this layout with their smallest words, see {@link Images}.
+@inline(always) pub fn Pack.images(this: Pack, vm: VM, mut th: Th) -> Images_Rows needs { Os } fails { Ex } {
+    if (this.images_(vm).r == 0) && Images.is(this.front_(vm).r, vm) {
+        this.images_set(Images.rows(Images.cast(this.front_(vm).r, vm)?.nn(0x043f0a4)?, this, vm, mut th)?, vm)
+    }
+    return this.images_(vm)
+}
+
+/// Whether the words that are compared have to be made from the others, see {@link Keys#fill}.
+@inline(always) pub fn Pack.fills(this: Pack, vm: VM) -> bool {
+    return this.moving_(vm) > 0
 }
 
 @overflow(wrap)
@@ -492,9 +691,34 @@ pub fn Pack.unpack(this: Pack, row: LongArr, from_: i32, w: LongArr, to: i32, vm
     return this.any_(vm).at(i, 0xeb14bd6, vm)?
 }
 
-// The hash of a row. The code has the same steps, see {@link Whole}.
+/// Whether a row is one word whose highest bit is always 0.
 @overflow(wrap)
-pub fn Pack.hash(this: Pack, row: LongArr, at: i32, vm: VM) -> i64 fails { Ex } {
+pub fn Pack.small(this: Pack, vm: VM) -> bool fails { Ex } {
+    if ((this.total_(vm) != 1) || this.keyed_(vm)) || (this.front_(vm).r != 0) {
+        return false
+    }
+    let n: i32 = 0
+    {
+        let arr_: IntArr = this.bits_(vm)
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let b: i32 = arr_.at(i_, 0x1725651, vm)?
+            n = n + b
+            i_ = i_ + 1
+        }
+    }
+    return n < 64
+}
+
+// The hash of a row. The code has the same steps, see {@link Whole}.
+/// The same for a row of one word.
+@inline(always) @overflow(wrap) pub fn Pack.hash_long(x: i64) -> i64 {
+    return (x ^ (x.to_u64() >> 32i64.to_u64()).to_i64()) * Pack.MIX
+}
+
+@overflow(wrap)
+pub fn Pack.hash_longs_int(this: Pack, row: LongArr, at: i32, vm: VM) -> i64 fails { Ex } {
     let h: i64 = row.at(at, 0xf755992, vm)?
     {
         let i: i32 = 1
@@ -589,7 +813,7 @@ pub fn Pack_Kind.new(vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } 
 
 pub fn Pack_Kind.part(this: Pack_Kind, i: i32, vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } {
     let sf = th.enter(2, 2, vm)?
-    return leave(Pack_Kind.cast(({ let t1: Map = this.parts_(vm); let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Function = Function { r: Pack_Kind_L1.new(vm, mut th)?.r }.keep(sf, 0, vm); Map.computeIfAbsent_v(t1.nn(0x8411bf6)?, t2, t3, vm, mut th)? }).r, vm)?, sf, mut th)
+    return leave(Pack_Kind.cast(({ let t1: Map = this.parts_(vm); let t2: Object = Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); let t3: Function_java = Function_java { r: Pack_Kind_L1.new(vm, mut th)?.r }.keep(sf, 0, vm); Map.computeIfAbsent_v(t1.nn(0x8411bf6)?, t2, t3, vm, mut th)? }).r, vm)?, sf, mut th)
 }
 
 @inline(always) pub fn Pack_Kind.lambda_part_0(x: Integer, vm: VM, mut th: Th) -> Pack_Kind needs { Os } fails { Ex } {

@@ -963,6 +963,7 @@ public class ModelChecker extends AbstractChecker
 
     public static final void reportSuccess(final FPSet anFpSet, final long numOfGenStates) throws IOException
     {
+        if (stla.spec.Run.exact(anFpSet)) { MP.printMessage(EC.TLC_SUCCESS, new String[0]); return; } // sTLA+: no two states can have been taken for one
         final long numOfDistinctStates = anFpSet.size();
         final double optimisticProb = calculateOptimisticProbability(numOfDistinctStates, numOfGenStates);
         if (optimisticProb < 1E-10) {

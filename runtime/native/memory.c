@@ -18,8 +18,9 @@
 
 enum { PAGE = 65536 }; // at least a page, on all machines
 extern void *__libc_calloc(size_t n, size_t size);
+extern void __libc_free(void *p);
 static char *heap;
-static int given; // whether the program has the heap already
+static int given; // how often the program got the heap
 static size_t whole; // addresses that belong to it
 
 /// A block of addresses. The system gives memory for a part of it when that is used first, and does not compare its size with the
@@ -34,16 +35,18 @@ static char *block(size_t bytes, int access) {
   return p;
 }
 
-// The heap's array has room for any index that the program can compute, so that no access needs a check. It is the first one
-// that is so long, and gets memory only for the part that is used.
+// The heap's array has room for any index that the program can compute, so that no access needs a check, and gets memory only for the part that is used. The program asks for it twice, as
+// numbers with 32 and with 64 bits (`mem` and `wide` in runtime/heap.blood), and gets the same memory. These are the first two requests that are so long.
 void *calloc(size_t n, size_t size) {
   size_t bytes;
   if (__builtin_mul_overflow(n, size, &bytes) || bytes < (size_t) 1 << 28 || bytes >> 47) return __libc_calloc(n, size);
   bytes = (bytes + PAGE - 1) & -(size_t) PAGE;
-  if (given || !heap || bytes < (size_t) 1 << 36) return block(bytes, PROT_READ | PROT_WRITE);
-  given = 1;
+  if (given == 2 || !heap || bytes < (size_t) 1 << 36) return block(bytes, PROT_READ | PROT_WRITE);
+  given++;
   return heap;
 }
+// The heap stays until the program ends.
+void free(void *p) { if (p != heap || !p) __libc_free(p); }
 
 /// Takes the addresses for the heap, of which the program uses the first `bytes`. Where the system limits addresses (`ulimit -v`), it
 /// takes no more than these. Then a wrong index, which only a mistake in the runtime could make, is not sure to stop the program.

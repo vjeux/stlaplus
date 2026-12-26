@@ -114,6 +114,25 @@ public final class Shape {
     return mixed(a, b);
   }
 
+  /**
+   * What a permutation of model values makes of the values of a form. `to` makes the new value of one, `lists` puts them in order. A form for values of any kind if there is no other.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the form for all that a permutation makes of the values of a form, from src/keys.blood and docs/engine.md, section 15.
+   */
+  Shape image(java.util.function.UnaryOperator<Value> to, Lists lists) {
+    switch (kind) {
+      case SET: { List<Value> l = new ArrayList<>(); for (Value v : list) l.add(to.apply(v)); Value[] m = lists.from(l); if (m == null) return new Shape(ANY); if (lists.same(m, list)) return this; Shape s = new Shape(SET); s.list = m; return s; }
+      case SEQ: { if (parts.length == 0 || parts[0] == null) return this; Shape e = parts[0].image(to, lists); if (e == parts[0]) return this; Shape s = new Shape(SEQ); s.parts = new Shape[parts.length]; Arrays.fill(s.parts, e); return s; }
+      case FCN: {
+        Shape s = new Shape(FCN); s.form = form; s.list = list; s.parts = new Shape[parts.length]; boolean other = false; int[] at = null;
+        if (form == V.FUNCTION) { List<Value> l = new ArrayList<>(); for (Value v : list) l.add(to.apply(v)); Value[] m = lists.from(l); if (m == null || !lists.same(m, list)) return new Shape(ANY); at = new int[list.length]; for (int i = 0; i < at.length; i++) at[i] = lists.of(list).alike(lists.word(l.get(i))); }
+        for (int i = 0; i < parts.length; i++) { int j = at == null ? i : at[i]; if (j < 0) return new Shape(ANY); s.parts[j] = parts[i].image(to, lists); other |= s.parts[j] != parts[j]; } return other ? s : this;
+      }
+      default: return this;
+    }
+  }
+  /** Room for the values of the other form, too, and this one if it has that already. */
+  Shape with(Shape b) { return has(b) ? this : join(this, b); }
   /** Whether all values of the other form have room in this one. */
   private boolean has(Shape b) {
     if (this == b) return true; if (kind == SEQ) { if (!b.tuple() || b.parts.length > parts.length) return false; for (Shape p : b.parts) if (p != null && (parts[0] == null || !parts[0].has(p))) return false; return true; }

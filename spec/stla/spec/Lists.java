@@ -14,6 +14,8 @@ final class Lists {
     private One(Value[] l, int n, List<Long> w) { list = l; id = n; words = new long[l.length]; for (int i = 0; i < l.length; i++) at.put((int) (words[i] = w.get(i)), i); }
     /** The place of the value with this word, -1 if there is none, -2 if it is written in another way there: 0..0 is not at the place of {0}. */
     int place(long w) { Integer k = at.get((int) w); return k == null ? -1 : words[k] == w ? k : -2; }
+    /** The place of a value that is equal to this one, or -1. */
+    int alike(long w) { Integer k = at.get((int) w); return k == null ? -1 : k; }
     private boolean has(One o) { for (long w : o.words) if (place(w) < 0) return false; return true; }
     /** Whether TLC can compare all of them with each other. */
     private boolean good() { if (good == 0) good = (byte) (Shape.all(list) ? 1 : 2); return good == 1; }
@@ -25,6 +27,7 @@ final class Lists {
   }
   /** The same list, but the one that is here; null if TLC can't compare all of its values. */
   Value[] good(Value[] l) { One o = of(l); return o.good() ? o.list : null; }
+  long word(Value v) { return terms.of(v); }
   /** See `Shape.join`. */
   Value[] join(Value[] a, Value[] b) {
     if (a == b) return a; if (Math.max(a.length, b.length) > V.MOST) return null; One x = of(a), y = of(b); if (x == y) return x.list; Value[] r = x.joined.get(y); if (r != null || x.joined.containsKey(y)) return r;

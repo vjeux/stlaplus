@@ -48,6 +48,8 @@ pub const I64_MIN: i64 = -9223372036854775807i64 - 1i64
 /// counters and flags lie in the heap too, see `G_STOP` and the ones after it.
 pub struct VM {
     pub mem: Vec<std.sync.Atomic<u32>>
+    /// The same memory, two words at a time: see `pair`. Empty in browsers.
+    pub wide: Vec<std.sync.Atomic<u64>>
     /// No class has its assertions on; otherwise a bit for each class says it.
     pub noAssert: bool
     pub asserting: Vec<std.sync.Atomic<u32>>
@@ -361,7 +363,10 @@ pub const ARRAY_MOST: u32 = 2147483645
     if n.to_u32() > ARRAY_MOST { fail badSize(n, vm) }
     let w = arrayWords(kind, n.to_u32())
     if w > vm.size.to_u64() { fail Ex { v: EX_MEMORY.to_u64() } }
-    let r = alloc(kind, w.to_u32(), vm, mut th)?
+    // Numbers with 64 bits are read and written at once, so they have to begin at even words.
+    let even = kind == A_LONG || kind == A_DOUBLE
+    let r = alloc(kind, w.to_u32() + (if even { 1u32 } else { 0u32 }), vm, mut th)?
+    if even && (r & 1) == 1 { vm.st(r + 1, vm.ld(r)); r += 1 }
     vm.st(r + 1, n.to_u32())
     published()
     r
@@ -394,8 +399,8 @@ pub const LongArr.null: LongArr = LongArr { r: 0 }
     for x in v { vm.st64(a.r + 2 + 2 * i, x.to_u64()); i += 1 }
     a
 }
-@inline(always) @overflow(wrap) pub fn LongArr.at(this: LongArr, i: i32, site: u64, vm: VM) -> i64 fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; (m[this.r.to_u64() + 2 * k.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2 * k.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
-@inline(always) @overflow(wrap) pub fn LongArr.set(this: LongArr, i: i32, v: i64, site: u64, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; m[this.r.to_u64() + 2 * k.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2 * k.to_u64() + 3].store((v >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LongArr.at(this: LongArr, i: i32, site: u64, vm: VM) -> i64 fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; vm.pair(this.r, k).to_i64() }
+@inline(always) @overflow(wrap) pub fn LongArr.set(this: LongArr, i: i32, v: i64, site: u64, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; vm.pairSet(this.r, k, v.to_u64()) }
 
 pub const DoubleArr.null: DoubleArr = DoubleArr { r: 0 }
 @inline(always) pub fn DoubleArr.new(n: i32, vm: VM, mut th: Th) -> DoubleArr needs { Os } fails { Ex } { DoubleArr { r: newArray(A_DOUBLE, n, vm, mut th)? } }
@@ -405,8 +410,8 @@ pub const DoubleArr.null: DoubleArr = DoubleArr { r: 0 }
     for x in v { vm.st64(a.r + 2 + 2 * i, x.to_bits()); i += 1 }
     a
 }
-@inline(always) @overflow(wrap) pub fn DoubleArr.at(this: DoubleArr, i: i32, site: u64, vm: VM) -> f64 fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; std.f64.from_bits(m[this.r.to_u64() + 2 * k.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2 * k.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
-@inline(always) @overflow(wrap) pub fn DoubleArr.set(this: DoubleArr, i: i32, v: f64, site: u64, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; let w = v.to_bits(); m[this.r.to_u64() + 2 * k.to_u64() + 2].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2 * k.to_u64() + 3].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn DoubleArr.at(this: DoubleArr, i: i32, site: u64, vm: VM) -> f64 fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; std.f64.from_bits(vm.pair(this.r, k)) }
+@inline(always) @overflow(wrap) pub fn DoubleArr.set(this: DoubleArr, i: i32, v: f64, site: u64, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }; vm.pairSet(this.r, k, v.to_bits()) }
 
 pub const FloatArr.null: FloatArr = FloatArr { r: 0 }
 @inline(always) pub fn FloatArr.new(n: i32, vm: VM, mut th: Th) -> FloatArr needs { Os } fails { Ex } { FloatArr { r: newArray(A_FLOAT, n, vm, mut th)? } }

@@ -42,7 +42,7 @@ There is no compiler at all
 - with `-maxSetSize` below 64, because TLC would refuse sets that the code makes. M3
 - with `-coverage`, `-simulate`, `-dfid` and `-dump dot,constrained`, because there TLC counts or prints the single steps.
 - with constraints, if the code does not make the fingerprints (`VIEW`, `SYMMETRY`, `-dump`, and temporal properties outside of the store). M7
-- with less than 10 MB of heap for each worker, or with so many actions that their code would need a large part of the heap. M5, M19
+- with less than 10 MB of heap, or with so many actions that their code would need a large part of the heap. Without a store, that is for each of several workers. M5, M19
 
 `-terse` needs no rule of its own: it changes only the texts of functions that were kept without their values and of unlisted sets, and both ask.
 
@@ -131,6 +131,18 @@ Left side first, then the right one, then `left.equals(right)`.
 - The store compares whole rows, TLC compares 64 bits. Two different states with the same fingerprint are one state for TLC and two for the store. With 10 million states the chance for that is about 1 in 370,000. This is the only known difference that stays.
 - TLC takes the low 8 bits of each char for the fingerprint, so `"a"` and `"š"` are one string there. Such strings have no place in a row. M8
 - When the store gives up (memory, a form that has no place, a checkpoint, the end of the time), TLC gets the fingerprints, the records of the trace file at the same places, and the open states in the same order. M4, M10, M20
+- **Several workers.** The first one has the store, and the others stand still in TLC's queue, as if somebody had stopped it (`StateQueue.stopOthers`). TLC can have such a run, too: workers that are slow enough get no state. So the counts, the verdict, the prints and the trace are those of a run that TLC can have. Until the code is ready all of them work, and the states that they have done go into the store (`Run.together`). Whoever wants to stop the workers, for a checkpoint or for temporal properties, only has to wait for the first one meanwhile (`Store.Queue.suspendAll`). With temporal properties the first one begins alone, because `Live` knows the states by the order of one worker; as soon as the others go on, TLC has the graph (`Live.release`). Without a store, each worker has code of its own. M21, M22
+
+### Which states are the same with SYMMETRY or VIEW
+
+| | TLC | The store |
+|---|---|---|
+| A state with SYMMETRY | the fingerprint of the smallest state that the permutations make of it, by the order of values, one variable after the other | the smallest words that they make of its row. The permutations have to be a group (`Keys.few` tries all products), and none makes the same of two values. Then two states have the same images or none in common, and any way to choose one of them says the same, as in blood-tla (`docs/engine.md` there, section 15). |
+| Values that TLC can't compare | it fails when it comes to compare two of them. It only compares images of the same state, up to the first difference | Values of one form can always be compared. For values that are only numbers, all that came to one place have to fit together (`Mould`, as in blood-tla), or at least those of this state; else TLC does the state. |
+| The forms of the values | | Lists, and functions over them, have room for all that the permutations make of their values (`Keys.close`); else the value becomes a number. So an image always has a place. |
+| A VIEW without SYMMETRY | the fingerprint of its value | If it is some variables in tuples, two values are equal exactly if these variables are. For anything else the value gets a number. |
+| A state that is found again | the first one stays. TLC looks at the constraints of each next state before it looks for its fingerprint | Same. The constraints can hold for one state and not for another one with the same key, so with a key the code always looks at them (`Store.one`), also if the state is known. |
+| Fingerprints, when TLC gets the states | of the smallest state in its own order | `Images.smallest` looks for that one again, in TLC's order. |
 
 ## 10. Temporal properties
 
@@ -151,7 +163,7 @@ TLC keeps a behavior graph (`LiveCheck.addNextState`, `DiskGraph`, `TableauDiskG
 | `N total distinct states` | the sum over the orders of solution: all states that are done, with a tableau also those that have got a node | The same (`Live.size`). |
 | When it checks | at the end, and every minute if a graph has more than a tenth new nodes, see `-lncheck` | TLC's own `doPeriodicWork`. `Live.doLiveCheck` only knows bounds while the worker goes on, so it may stop the worker once more than TLC does; then `check` decides with the exact number. |
 
-`Live` is not used with several workers, with `-dump`, with `-coverage` (TLC counts there how often something is evaluated), with `-dfid`, or with more than 64 nodes or promises in a tableau.
+`Live` is not used outside of the store with several workers, with `-dump`, with `-coverage` (TLC counts there how often something is evaluated), with `-dfid`, or with more than 64 nodes or promises in a tableau.
 
 **`ENABLED`** (`Compiler.can`) was compared with `enabled`, `enabledAppl` and `enabledUnchanged` line by line. They are like those for next states (section 3), with these differences:
 
@@ -169,6 +181,7 @@ TLC keeps a behavior graph (`LiveCheck.addNextState`, `DiskGraph`, `TableauDiskG
 - **Matrix.** 677 modules with about 2 million actions: every operator with all pairs of 107 (and in a second set 109) kinds of values, and 53 forms of actions, on 3 states each, beside TLC's evaluator. 646,078 answers of the code are the same as TLC's: number and order of the next states, their texts, the classes of the values, new names, prints and errors. 5,386,559 times the code asked. This ran with the classes in Java, on the sources of 18:47; since then only the limit of 2^20 members for intervals was added. For each answer the fingerprint, the row, and the value read back from the row were compared, too. In 58 places the code answers with an interval that is too long for TLC; TLC's error comes when the state is stored, at the same place.
 - **Machine code against the interpreter** for the same actions: 5,845,455 runs, no difference.
 - **Values that are filled later**: 60 values, each new and after its fingerprint, 22,173 observations.
+- **Several workers.** 1,591 models with 4 workers. If the first one does the first states alone (`-Dstla.compile.alone`), every line is the one of TLC with one worker. If all of them work, the verdict and the counts are the same, but for models where TLC itself has other counts from run to run (a view or symmetry, sets that are listed late); in 1,020 of them TLC worked out the next states of all states once more at the end, and found as many as were counted, all of them there (`-Dstla.compile.proof`). `tests/spec/Stopped.java` stops all workers again and again at any time, writes checkpoints and takes everything from the store: nobody works while all are stopped, and nothing is lost.
 - **Whole runs** against Java's TLC, everything that is printed, since the rules of section 2 exist: about 34,000 random models, half of them with the built program; 729 models that aim at single rules; the 434 test models of TLC that run by themselves; and 147 models of tlaplus/Examples.
 
 What the matrix does not cover: values that are nested deeper than three levels, sets with more than 63 members except a few, and more than three operators inside of each other. Only the random models do that.
@@ -195,5 +208,7 @@ What the matrix does not cover: values that are nested deeper than three levels,
 | M16 | Unsorted records in the domain of a constant | Section 2 |
 | M17 | `\cup` and `UNION` that are not listed give members twice until somebody lists them | Section 2 |
 | M18 | A late change of form in a model with a constraint | `tell` only for states that the code has done |
-| M19 | The first states were kept without a limit on their size | At most 1/32 of the heap, none with several workers |
+| M19 | The first states were kept without a limit on their size | At most 1/32 of the heap; with several workers 1/16 for all of them together |
 | M20 | States that the store gave back no longer shared their values, and needed much more memory | Values made from words are taken again: `Pool` |
+| M21 | Workers that waited in TLC's queue woke each other for ever, and the one that wanted to go on alone never saw all of them waiting | A signal of its own, as TLC has it for the thread that makes checkpoints |
+| M22 | With several workers, one that had waited for the store in vain made code of its own, and wanted to go on alone for that, as the first one does. Then all of them waited for each other | Only the first worker ever goes on alone |

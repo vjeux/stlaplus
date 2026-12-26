@@ -271,7 +271,7 @@ public final class Live implements ILiveCheck {
   private int roomy;
 
   /** For `Worker`: it begins with a state. Whoever has given it that state has said so already. */
-  public void next() { if (states == null) begin(); }
+  public void next() { if (used && states == null) begin(); }
   /** For `Worker`: it could not find all next states of the present state, because something is violated or fails. With a tableau, TLC may look for them again when it puts the state into its graph, and find the others, too. */
   public void failed() { stopped = true; }
   boolean stopped() { return stopped; }
@@ -388,6 +388,8 @@ public final class Live implements ILiveCheck {
   private void complete() throws IOException { if (!used) return; States s = states; if (s != null) s.leave(); give(); }
   /** From here on TLC goes on alone. */
   private void alone() throws IOException { complete(); end(); Run.count("alone after " + given); }
+  /** From here on several workers put states into the graph: that is only made for one. */
+  void release() throws IOException { if (used) alone(); }
   private void end() { used = false; numbers = null; rows = steps = null; start = succ = null; alike = null; }
 
   /** What the tests of a side say about a state, and about a step, as TLC writes them down. */

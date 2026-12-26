@@ -23,7 +23,7 @@ A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go befor
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
-**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default, and meant for one worker: with several, it can be slower than without. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
+**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default. With several workers, one of them does the search with this code and the others wait. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 

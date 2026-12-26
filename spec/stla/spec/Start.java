@@ -249,10 +249,17 @@ public final class Start {
       break;
     }
     if (e instanceof OpApplNode && BuiltInOPs.getOpCode(((OpApplNode) e).getOperator().getName()) == ToolGlobals.OPCODE_sso && !((OpApplNode) e).isBdedQuantATuple()[0]) {
-      OpApplNode f = (OpApplNode) e; Step s = set(x, f.getBdedQuantBounds()[0], c); Compiler.Scope k = c; V y = looking ? null : old[x];
+      OpApplNode f = (OpApplNode) e; List<Value> l = sieve(f, c);
+      if (l != null) { Step s; if (!looking) s = new Each(x, words(l, shapes[x])); else { if (!l.isEmpty()) shapes[x] = shapes[x] == null ? form(l) : Shape.join(shapes[x], form(l)); s = new Ways(null); } s.next = go(rest, then, deep); return s; }
+      Step s = set(x, f.getBdedQuantBounds()[0], c); Compiler.Scope k = c; V y = looking ? null : old[x];
       Step t = code(() -> comp.truth(f.getArgs()[0], k.cons(f.getBdedQuantSymbolLists()[0][0], y), have, null)); s.next = t; t.next = go(rest, then, deep); return s;
     }
     Step s = set(x, e, c); s.next = go(rest, then, deep); return s;
+  }
+  /** The same for a filter over a large set, if it depends on nothing but constants; else null. Over functions, records and tuples the code goes itself, and makes no values. */
+  private List<Value> sieve(OpApplNode e, Compiler.Scope c) {
+    if (nth < sets.size()) return sets.get(nth)[0] != e ? null : members((Value) sets.get(nth++)[1]);
+    Value v; try { v = constant1(e, c); } catch (Late x) { return null; } if (!(v instanceof SetPredValue)) return null; Value in = ((SetPredValue) v).inVal; if (in instanceof SetOfFcnsValue || in instanceof SetOfRcdsValue || in instanceof SetOfTuplesValue) return null; List<Value> l = new Sieve(engine).of((SetPredValue) v); if (l == null) return null; sieved.put(v, l); sets.add(new Object[] {e, v}); nth++; return members(v);
   }
   /** All members of a set that does not depend on the state. TLC goes through a set in another order if it has listed it before; so only sets count here whose members come sorted, and then it is the same order. */
   private Step set(int x, SemanticNode e, Compiler.Scope c) {
@@ -274,10 +281,12 @@ public final class Start {
     List<Value> l = members(v); if (looking) { if (!l.isEmpty()) shapes[x] = s == null ? form(l) : Shape.join(s, form(l)); return new Ways(null); }
     return new Each(x, words(l, s));
   }
-  private static List<Value> members(Value v) {
+  /** Filters that were gone through without TLC. */
+  private final Map<Value, List<Value>> sieved = new IdentityHashMap<>();
+  private List<Value> members(Value v) {
     if (!(v instanceof Enumerable) || v instanceof IntervalValue && Compiler.many((IntervalValue) v, 1 << 20)) throw new Late("a set that can't be listed");
-    List<Value> l = new ArrayList<>(); ValueEnumeration n = ((Enumerable) v).elements(); Value x, y = null;
-    while ((x = n.nextElement()) != null) { if (l.size() > 1 << 20) throw new Late("a large set"); x.deepNormalize(); if (!Compiler.plain(x) || y != null && (!Questions.alike(y, x) || y.compareTo(x) >= 0)) throw new Late("a set in another order"); l.add(x); y = x; }
+    List<Value> l = sieved.get(v), m = l; if (l == null && v instanceof SetPredValue) { m = new Sieve(engine).of((SetPredValue) v); if (m != null) sieved.put(v, m); } l = new ArrayList<>(); Iterator<Value> i = m == null ? null : m.iterator(); ValueEnumeration n = m != null ? null : ((Enumerable) v).elements(); Value x, y = null;
+    while ((x = i == null ? n.nextElement() : i.hasNext() ? i.next() : null) != null) { if (l.size() > 1 << 20) throw new Late("a large set"); x.deepNormalize(); if (!Compiler.plain(x) || y != null && (!Questions.alike(y, x) || y.compareTo(x) >= 0)) throw new Late("a set in another order"); l.add(x); y = x; }
     return l;
   }
   private static Shape form(List<Value> l) { Shape s = null; for (Value v : l) { Shape t = Shape.of(v); s = s == null ? t : Shape.join(s, t); } return s; }
