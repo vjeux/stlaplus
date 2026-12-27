@@ -58,10 +58,11 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 - It takes an empty function with several arguments that comes out of a tuple for the empty sequence, where TLC ends with an error. 0.1.0 does that, too.
 - It can miss an error of `IsInjective` from the CommunityModules, for a function that has a name and is used before. 0.1.0 does that, too.
 - It can miss an error in an invariant with two conditions that use the same name for a function or a set, if a step only changes what one of them reads. 0.1.0 does that, too.
+- It rounds `(0 - 1) \div 3` to -1 where a module extends `Naturals` and not `Integers`; TLC has 0 there. 0.1.0 does that, too.
 - With more than one worker and more than 32,767 steps from an initial state, it can end with "when writing the disk" where TLC goes on to the end.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
-The first eleven are repaired already and come with the next release; the twelfth is being repaired. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
+All of them are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
