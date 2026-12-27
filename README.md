@@ -60,6 +60,7 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 - It can miss an error in an invariant with two conditions that use the same name for a function or a set, if a step only changes what one of them reads. 0.1.0 does that, too.
 - It rounds `(0 - 1) \div 3` to -1 where no module has `Integers`, only `Naturals`; TLC has 0 there. 0.1.0 does that, too.
 - With a `VIEW` such as `<<n, v.f[1]>>`, a run can end with "not a part of a value" where TLC goes on: if `v.f` is a constant function whose domain is a list. 0.1.0 does that, too.
+- It can miss an error of TLC in a `VIEW` that asks for `DOMAIN` or `Len` of a function with several arguments, or over a set such as `S \X T`, if no other part of the specification has such a function. 0.1.0 does that, too.
 - With more than one worker and more than 32,767 steps from an initial state, it can end with "when writing the disk" where TLC goes on to the end.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
