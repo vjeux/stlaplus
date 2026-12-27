@@ -52,9 +52,10 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 - If one step goes through `SUBSET S` and another one through `S`, where `S` is a set that TLC doesn't list, it can count too many generated states.
 - With more than one worker, a specification whose result depends on when TLC lists one of its sets can end without an error that TLC reports.
 - It can miss an error where a specification looks for a function in a set of functions with different kinds of arguments, such as `{[z \in {m, 1, 2} |-> 1], [z \in {0, 1, 2} |-> 1]}` with a model value `m`. 0.1.0 does that, too.
+- It can miss an error in a function of which only the domain is used, if TLC doesn't list one of the members of the domain. 0.1.0 does that, too.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
-The first five are repaired already and come with the next release; the sixth is being repaired. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
+The first seven are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
