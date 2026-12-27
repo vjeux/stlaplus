@@ -23,14 +23,15 @@ final class Compiler implements ToolGlobals {
     static final Scope Empty = new Scope(null, null, null);
     final SymbolNode name; final Object value; final Scope next;
     /** Which names stand in this piece of the list, by some bits of their numbers, and where the next piece begins: an operator that uses itself makes the list long, and most names that somebody looks for are not in it. */
-    private final long some; private final Scope far; private final int n;
+    private final long some; private final Scope far; private final int n; /** The same for the whole list. */ final long all;
     Scope(SymbolNode name, Object value, Scope next) {
       this.name = name; this.value = value; this.next = next; long b = name == null ? 0 : bit(name); boolean first = next == null || next.n == 0 || next.n == 16;
-      some = first ? b : b | next.some; far = first ? next : next.far; n = next == null ? 0 : first ? 1 : next.n + 1;
+      some = first ? b : b | next.some; far = first ? next : next.far; n = next == null ? 0 : first ? 1 : next.n + 1; all = next == null ? 0 : b | next.all;
     }
-    private static long bit(SymbolNode s) { return 1L << (int) (s.getUid() * 0x9e3779b97f4a7c15L >>> 58); }
+    static long bit(SymbolNode s) { return 1L << (int) (s.getUid() * 0x9e3779b97f4a7c15L >>> 58); }
     Scope cons(SymbolNode n, Object v) { return new Scope(n, v, this); }
-    Object lookup(SymbolNode n) { long b = bit(n); for (Scope s = this; s != Empty; ) { if ((s.some & b) == 0) { s = s.far; continue; } if (s.name == n) return s.value; s = s.next; } return null; }
+    Object lookup(SymbolNode n) { return lookup(n, bit(n)); }
+    Object lookup(SymbolNode n, long b) { if ((all & b) == 0) return null; for (Scope s = this; s != Empty; ) { if ((s.some & b) == 0) { s = s.far; continue; } if (s.name == n) return s.value; s = s.next; } return null; }
     /** The same, but not beyond the innermost ENABLED, which stands in the list without a name. */
     Object near(SymbolNode n) { for (Scope s = this; s != Empty && s.name != null; s = s.next) if (s.name == n) return s.value; return null; }
   }
@@ -47,6 +48,7 @@ final class Compiler implements ToolGlobals {
     private Boolean steps; boolean kept, always, fresh; private boolean lam, listless; private Code keptIn; private int keptAt; /** What the variables had in the next state then: with other values TLC works it out again. */ private V[] keptFor;
     /** What it needs, and whether all of that was known when somebody asked last, for these states. */
     private Needs needs; private byte makes, settled; private boolean fixed; private V[] f0, f1; private int fat;
+    /** What {@link Guess} knows of it. */ Object note;
   }
   private static final class Had { final V value; final Code in; final int list; final V[] s0, s1; final boolean lam; final Had next; Had(Had h, Had n) { value = h.value; in = h.in; list = h.list; s0 = h.s0; s1 = h.s1; lam = h.lam; next = n; } Had(Lazy z, Had n) { value = z.value; in = z.in; list = z.list; s0 = z.s0; s1 = z.s1; lam = z.lam; next = n; } }
   /** The names that an expression needs: those that are bound where it stands, and variables; and in which states. */
@@ -1719,10 +1721,8 @@ final class Compiler implements ToolGlobals {
   /**
    * One of the values that stand at the places of a list, by a table: again a place in a list if they can stand in one. So the field of a record that is one of a few is one of a few, too.
    */
-  private V column(Value[] v, int p) {
-    Value[] l = Shape.few(Arrays.asList(v)); if (l == null) { long[] w = new long[v.length]; for (int i = 0; i < w.length; i++) w[i] = terms.of(v[i]); return new V.Any(code.table(w, p)); }
-    if (l.length == 1) return known(l[0]); Lists.One o = terms.lists.of(l); long[] w = new long[v.length]; for (int i = 0; i < w.length; i++) w[i] = o.place(terms.of(v[i])); return new V.Place(o.list, code.table(w, p));
-  }
+  private V column(Value[] v, int p) { return column(terms.lists.column(v), p); }
+  private V column(Lists.Column c, int p) { return c.list == null ? new V.Any(code.table(c.words, p)) : c.list.length == 1 ? known(c.list[0]) : new V.Place(c.list, code.table(c.words, p)); }
   /** The same value in a form that all operators know: a number, a set as bits, a function with a place in a list for each argument. All of it comes out of tables. Any other description stays as it is. */
   V opened(V v) {
     if (!(v instanceof V.Place)) return v; V.Place p = (V.Place) v; Value[] l = p.list; int n = l.length; Long k = code.known(p.r); if (k != null) return known(l[(int) (long) k]); if (n == 1) return known(l[0]);
@@ -1767,7 +1767,7 @@ final class Compiler implements ToolGlobals {
   /** The same for an element of a sequence, see `merge`: 0 if it is not there. */
   private int spot(V v, Value[] l, Reg there) { return there == null ? spot(v, l) : lazily(there.get(), () -> spot(v, l), 0); }
   /** For each value of a list the place of the one that is equal to it in another list, or -1. Null if TLC can't compare all of them. */
-  private long[] equals(Value[] from, Value[] to) { if (!Questions.near(Shape.both(from, to).toArray(new Value[0]))) return null; Lists.One o = terms.lists.of(to); long[] w = terms.lists.of(from).words, r = new long[w.length]; for (int i = 0; i < r.length; i++) r[i] = o.alike(w[i]); return r; }
+  private long[] equals(Value[] from, Value[] to) { if (!terms.lists.near(from, to)) return null; Lists.One o = terms.lists.of(to); long[] w = terms.lists.of(from).words, r = new long[w.length]; for (int i = 0; i < r.length; i++) r[i] = o.alike(w[i]); return r; }
   /** Whether a value of a list is equal to another value; -1 if there is no short way. */
   private int among(V a, V b) {
     if (!(a instanceof V.Place)) { V x = a; a = b; b = x; } V.Place p = (V.Place) a; Value[] l = some(b); if (l == null) return -1; long[] t = equals(l, p.list); if (t == null) return -1;
@@ -1782,9 +1782,7 @@ final class Compiler implements ToolGlobals {
   }
   /** What one of some functions gives for an argument that is known; null if there is no short way. */
   private V applied(V.Place f, Value a) {
-    Value[] l = f.list, r = new Value[l.length]; long[] ok = new long[l.length]; Value one = null;
-    for (int i = 0; i < l.length; i++) { V.Fcn g = kind(new V.Known(l[i])) == 6 ? V2.open(l[i]) : null; if (g == null || !Questions.near(Shape.both(g.dom, a).toArray(new Value[0]))) continue; int k = g.dom.length == 0 ? -1 : terms.lists.of(g.dom).alike(terms.of(a)); if (k < 0) continue; r[i] = ((V.Known) g.vals[k]).v; ok[i] = 1; one = r[i]; }
-    if (one == null) return null; for (int i = 0; i < r.length; i++) if (r[i] == null) r[i] = one; code.need(code.table(ok, f.r), "an argument outside of the domain"); return column(r, f.r);
+    Lists.Given g = terms.lists.given(f.list, a, x -> kind(new V.Known(x)) == 6 ? V2.open(x) : null); if (g == null) return null; code.need(code.table(g.ok, f.r), "an argument outside of the domain"); return column(g.vals, f.r);
   }
 
   // ---------------------------------------------------------------- atoms
@@ -2899,7 +2897,7 @@ final class Compiler implements ToolGlobals {
   V domain(V f0) {
     V f = opened(f0); if (f instanceof V.Lam) { boolean odd = arguments((V.Lam) f) > 1, never = odd; for (V d : ((V.Lam) f).doms) { odd |= reduced(d) != 1; never |= reduced(d) == 0; } if (never && Run.STRICT) throw new IllegalStateException("a function that TLC keeps as it was written, where nobody expects one"); if (odd) throw ask(UNSURE, true); }
     if (f instanceof V.Seq) return new V.Range(code.constant(1), seq(f).len); if (f instanceof V.Lam) return domain((V.Lam) f);
-    if (f instanceof V.Any && Terms.READS) { int w = ((V.Any) f).r; code.need(code.function(w), "something that TLC has to do"); return new V.Any(code.read(w, code.constant(0), 2)); }
+    if (f instanceof V.Any && Terms.READS) { int w = ((V.Any) f).r; code.need(code.function(w), "something that TLC has to do"); int d = code.read(w, code.constant(0), 2); if (code.known(d) == null) code.domains.put(d, w); return new V.Any(d); }
     if (f instanceof V.Any) return made("domain", Questions.ANY, v -> v[0] instanceof FunctionValue ? ((FunctionValue) v[0]).getDomain() : null, f);
     if (f instanceof V.Known) { if (!(((V.Known) f).v instanceof FunctionValue)) throw ask("no function", true); return known(((FunctionValue) ((V.Known) f).v).getDomain()); }
     return known(((FunctionValue) sample(fcn(f))).getDomain());
@@ -2915,6 +2913,7 @@ final class Compiler implements ToolGlobals {
     if (f instanceof V.Lam) return apply((V.Lam) f, a);
     V x = listed(a); V[] r = {null}; if (kind(f) != 6 && !(f instanceof V.Any || f instanceof V.Open)) throw ask("not a function", kind(f) != 0);
     if (!(f instanceof V.Any || f instanceof V.Open) && code.attempt(() -> r[0] = value(f, x))) return r[0];
+    if (Terms.READS && f instanceof V.Any) { int i = q.own(code, ((V.Any) f).r, x); if (i >= 0) return new V.Any(code.read(((V.Any) f).r, i, 3)); }
     if (Terms.READS && f instanceof V.Any) return new V.Any(q.at(this, ((V.Any) f).r, x, () -> box(made("at", Questions.ANY, APPLY, f, x))));
     return made("at", Questions.ANY, APPLY, f, x);
   }
@@ -2972,7 +2971,7 @@ final class Compiler implements ToolGlobals {
     for (Shape y : g.parts) if (y != g.parts[0]) return null; return g.parts[0];
   }
   /** What stands there now. TLC only warns if there is nothing, and leaves the function as it is. */
-  private V select(V f0, V x) { V f = opened(f0); return f instanceof V.Any ? made("select", Questions.ANY, v -> v[0].select(new Value[] {v[1]}), f, x) : at(f, x); }
+  private V select(V f0, V x) { V f = opened(f0); if (f instanceof V.Any) { int i = q.own(code, ((V.Any) f).r, x); if (i >= 0) return new V.Any(code.read(((V.Any) f).r, i, 3)); } return f instanceof V.Any ? made("select", Questions.ANY, v -> v[0].select(new Value[] {v[1]}), f, x) : at(f, x); }
   V put(V f0, V[] path, int i, V v) {
     if (i == path.length) return v; if (f0 instanceof V.Lam && !listed((V.Lam) f0)) throw ask("a function that TLC keeps without its values"); V f = opened(f0);
     if (!(f instanceof V.Any)) { V[] r = {null}; if (code.attempt(() -> r[0] = change(f, path, i, v))) return r[0]; }

@@ -95,7 +95,7 @@ final class Whole {
     if (pack.shift[k] > 0) x = op(Code.SHR, x, constant(pack.shift[k]));
     if (b + pack.shift[k] < 64) x = op(Code.AND, x, constant((1L << b) - 1));
     if (pack.low[k] != 0) x = op(Code.ADD, x, constant(pack.low[k]));
-    if (pack.any(k)) { int f = row + pack.body + pack.form[k] / 2; f = (pack.form[k] & 1) == 0 ? op(Code.SHL, f, constant(32)) : op(Code.SHL, op(Code.SHR, f, constant(32)), constant(32)); x = op(Code.OR, f, x); }
+    if (pack.any(k) && pack.form[k] < 0) x = op(Code.OR, op(Code.SHL, x, constant(32)), x); else if (pack.any(k)) { int f = row + pack.body + pack.form[k] / 2; f = (pack.form[k] & 1) == 0 ? op(Code.SHL, f, constant(32)) : op(Code.SHL, op(Code.SHR, f, constant(32)), constant(32)); x = op(Code.OR, f, x); }
     places[i] = x; later(-1, i); return x;
   }
   private int constant(long k) { int r = numbers.get(k); if (r >= 0) return r; int n = to.regs++; to.consts.put(n, k); first.add(new Code.Ins(Code.CONST, n, 0, 0, 0, k)); numbers.put(k, n); return n; }
@@ -212,7 +212,7 @@ final class Whole {
         for (int j = 0; j < 2; j++) { int q = place(v[j], t + j, known, sum, high); if (q < 0) return; high = q; }
         continue;
       }
-      if (t >= 0 && pack.any(t)) forms[pack.form[t]] = s.kind == Fit.COPY ? reg(from) : s.kind == Fit.CONST ? constant(s.k) : s.kind == Fit.BEHIND ? pick(op(Code.LT, constant(s.place), reg(from)), constant(s.k), constant(0)) : 0;
+      if (t >= 0 && pack.form[t] >= 0) forms[pack.form[t]] = s.kind == Fit.COPY ? reg(from) : s.kind == Fit.CONST ? constant(s.k) : s.kind == Fit.BEHIND ? pick(op(Code.LT, constant(s.place), reg(from)), constant(s.k), constant(0)) : 0;
       if (s.kind == Fit.COPY && from == t + 1) { keep[pack.word[t]] |= mask(t) << pack.shift[t]; other.clear(t); continue; } // as it was
       int v;
       switch (s.kind) {
@@ -234,7 +234,7 @@ final class Whole {
         case Fit.MOST: wrong = op(Code.OR, wrong, op(Code.LT, constant(s.limit), reg(from))); continue;
         default: wrong = op(Code.OR, wrong, not(op(Code.EQ, reg(from), constant(s.limit)))); continue;
       }
-      if (pack.any(t)) v = op(Code.AND, v, constant(0xffffffffL));
+      if (pack.any(t)) { int all = v; v = op(Code.AND, v, constant(0xffffffffL)); if (pack.form[t] < 0) { high = op(Code.OR, high, op(Code.XOR, op(Code.SHR, all, constant(32)), v)); if (to.known(high) != null && !to.is(high, 0)) { asks(NARROW); return; } } }
       int q = place(v, t, known, sum, high); if (q < 0) return; high = q;
     }
     if (!to.is(wrong, 0)) ask(wrong, NO_PLACE); if (ended) return;

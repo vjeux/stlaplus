@@ -7,7 +7,8 @@ import java.util.*;
  * Equal states always have equal bits. A value that has no place needs a wider layout, and then all rows are written again.
  *
  * A word of {@link Terms} is two numbers: the class of the value, which is all that counts for equality, and its form, which says how TLC prints it. The forms stand behind the words that are
- * compared. So a state that is equal to one that is there already is found, and the first one stays, with its forms, as in TLC.
+ * compared. So a state that is equal to one that is there already is found, and the first one stays, with its forms, as in TLC. Nearly always all values are written like the first one that is equal to them, and then the class is the number of the
+ * form, too. So a form only has a place from the first state on for which that is not enough.
  *
  * With VIEW or SYMMETRY, only the words in front are compared: a word for the key, or those that {@link Front} names. Up to symmetry, the words that a permutation can change are there twice: the smallest ones that the
  * permutations make of them, which are compared, and behind these the ones of the state itself.
@@ -19,8 +20,10 @@ final class Pack {
   final int[] word, shift, bits; final long[] low;
   /** Words of a row that are compared, and all of them. */
   final int width, total; /** Words up to the forms. */ final int body;
-  /** For each word of a state that is one of {@link Terms}: where its form lies; -1 for the others. */
+  /** For each word of a state that is one of {@link Terms}: where its form lies; -1 for the others, and where no form has a place because each one was the first of its class so far. */
   final int[] form;
+  /** Which of these words have a place for their form. */
+  private final boolean[] own;
   /** Words that are alike, as the entries of a function are, have the same number. */
   private final int[] group;
   /** Which words are those of {@link Terms}. */
@@ -29,25 +32,27 @@ final class Pack {
   final boolean keyed;
   /** The words that are compared if these are not all; else null. Where the smallest ones begin, how many of them there are, and how far behind them the words stand that they were made from. */
   final Front front; final int key, moving;
-  private Pack(int[] bits, long[] low, int[] group, boolean[] any, boolean keyed, Front front) {
-    this.front = front;
+  private Pack(int[] bits, long[] low, int[] group, boolean[] any, boolean keyed, Front front, boolean[] own) {
+    this.front = front; this.own = own;
     this.keyed = keyed; this.any = any; this.bits = bits; this.low = low; this.group = group; word = new int[bits.length]; shift = new int[bits.length];
-    int w = keyed ? 1 : 0, s = 0, k = -1, m = 0;
+    int w = keyed || front != null && front.upto == 0 ? 1 : 0, s = 0, k = -1, m = 0; // if the view has no words, all states are the same, and one word with 0 says so
     for (int j = 0; j < bits.length; j++) {
-      int i = front == null ? j : front.order[j]; if (s + bits[i] > 64 || front != null && j == front.still && s > 0) { w++; s = 0; }
-      if (front != null && j == front.still) { k = w; if (front instanceof Images) for (int x = j, y = 64; x < bits.length; x++) { int b = bits[front.order[x]]; if (y + b > 64) { m++; y = 0; } y += b; } w += m; }
+      int i = front == null ? j : front.order[j]; if (s + bits[i] > 64 || front != null && (j == front.still || j == front.upto) && s > 0) { w++; s = 0; }
+      if (front != null && j == front.still) { k = w; for (int x = j, y = 64; x < front.upto; x++) { int b = bits[front.order[x]]; if (y + b > 64) { m++; y = 0; } y += b; } w += m; }
       word[i] = w; shift[i] = s; s += bits[i];
     }
     body = w + 1; key = k < 0 ? body : k; moving = m; width = keyed ? 1 : front == null ? body : key + moving; form = new int[bits.length]; Arrays.fill(form, -1);
-    int f = 0; for (int i = 0; i < bits.length; i++) if (this.any[i]) form[i] = f++;
+    int f = 0; for (int i = 0; i < bits.length; i++) if (own[i]) form[i] = f++;
     total = body + (f + 1) / 2;
   }
 
-  /** What is known about the words before the first layout: the smallest and the largest number seen. */
+  /** Whether a word of `Terms` is the first form of its class. */
+  static boolean first(long x) { return x >>> 32 == (x & 0xffffffffL); }
+  /** What is known about the words before the first layout: the smallest and the largest number seen, and whether a word of `Terms` was not the first form of its class. */
   static final class Seen {
-    final long[] min, max; long states;
-    Seen(int words) { min = new long[words]; max = new long[words]; }
-    void add(long[] w, int from) { for (int i = 0; i < min.length; i++) { long x = w[from + i]; if (states == 0 || x < min[i]) min[i] = x; if (states == 0 || x > max[i]) max[i] = x; } states++; }
+    final long[] min, max; final boolean[] odd; long states;
+    Seen(int words) { min = new long[words]; max = new long[words]; odd = new boolean[words]; }
+    void add(long[] w, int from) { for (int i = 0; i < min.length; i++) { long x = w[from + i]; if (states == 0 || x < min[i]) min[i] = x; if (states == 0 || x > max[i]) max[i] = x; odd[i] |= !first(x); } states++; }
   }
   /** Bits that a word needs whatever happens, or 0 where its form says nothing: names, model values and the ends of intervals. */
   private static void fixed(Shape s, int[] at, int[] bits, long[] low) {
@@ -89,7 +94,7 @@ final class Pack {
     int[] group = new int[n]; at[0] = 0; int k = 0; Kind top = new Kind(); for (int i = 0; i < shapes.length; i++) k = alike(shapes[i], top.part(i), at, group, k);
     boolean[] more = new boolean[k], below = new boolean[k]; for (int i = 0; i < n; i++) if (bits[i] == 0) below[group[i]] |= seen.min[i] < 0; for (int i = 0; i < n; i++) if (bits[i] == 0) more[group[i]] |= seen.min[i] < -128 || seen.max[i] > (below[group[i]] ? 127 : 255);
     for (int i = 0; i < n; i++) if (bits[i] == 0) { int g = group[i]; bits[i] = more[g] ? 32 : 8; low[i] = more[g] ? Integer.MIN_VALUE : below[g] ? -128 : 0; }
-    boolean[] any = new boolean[n]; at[0] = 0; for (Shape s : shapes) any(s, at, any); even(bits, low, front); return new Pack(bits, low, group, any, keyed, front);
+    boolean[] any = new boolean[n]; at[0] = 0; for (Shape s : shapes) any(s, at, any); even(bits, low, front); return new Pack(bits, low, group, any, keyed, front, owns(new boolean[n], any, group, i -> seen.odd[i]));
   }
   /** Words that a permutation can put into the place of each other get the same room there. */
   private static void even(int[] bits, long[] low, Front f) {
@@ -98,32 +103,42 @@ final class Pack {
     for (int i = 0; i < n; i++) { bits[i] = b[f.room[i]]; low[i] = lo[f.room[i]]; }
   }
   /** For tests: some numbers get fewer bits. */
-  Pack squeeze(Random r) { int[] b = bits.clone(); long[] l = low.clone(); for (int i = 0; i < b.length; i++) if (b[i] > 4 && !any[i] && r.nextInt(3) == 0) b[i] = 1 + r.nextInt(3); even(b, l, front); return new Pack(b, l, group, any, keyed, front); }
-  /** A layout in which this state has a place, too: words of which one was too small get 32 bits, all that are alike. Only `squeeze` takes bits away from a set, and these can need more than that. */
+  Pack squeeze(Random r) { int[] b = bits.clone(); long[] l = low.clone(); for (int i = 0; i < b.length; i++) if (b[i] > 4 && !any[i] && r.nextInt(3) == 0) b[i] = 1 + r.nextInt(3); even(b, l, front); return new Pack(b, l, group, any, keyed, front, own); }
+  /** The same with a place for every form; this one if there is none without. */
+  Pack placed() { return Arrays.equals(own, any) ? this : new Pack(bits, low, group, any, keyed, front, any); }
+  /** Which words have a place for their form when those that `odd` names need one: all that are alike. When that has happened for three kinds of words, each word gets one: another layout means other code, and all rows are written again. */
+  private static boolean[] owns(boolean[] own, boolean[] any, int[] group, java.util.function.IntPredicate odd) {
+    int n = any.length; boolean[] g = new boolean[n + 1]; boolean more = false; Set<Integer> have = new HashSet<>(); for (int i = 0; i < n; i++) { if (own[i]) have.add(group[i]); if (any[i] && !own[i] && odd.test(i)) more = g[group[i]] = true; }
+    if (!more) return own; if (have.size() > 2) return any; boolean[] r = new boolean[n]; for (int i = 0; i < n; i++) r[i] = own[i] || any[i] && g[group[i]]; return r;
+  }
+  /**
+   * A layout in which this state has a place, too: words of which one was too small get 32 bits, all that are alike. Only `squeeze` takes bits away from a set, and these can need more than that. The same
+   * for a form that has none.
+   */
   Pack with(long[] w, int from) {
     int[] b = bits.clone(); long[] l = low.clone(); boolean[] more = new boolean[b.length + 1]; for (int i = 0; i < b.length; i++) if (b[i] < 64 && !any[i] && w[from + i] - l[i] >>> b[i] != 0) more[group[i]] = true;
-    for (int i = 0; i < b.length; i++) if (more[group[i]]) { if (b[i] < 32) { b[i] = 32; l[i] = Integer.MIN_VALUE; } if (b[i] < 64 && w[from + i] - l[i] >>> b[i] != 0) { b[i] = 64; l[i] = 0; } } even(b, l, front); return new Pack(b, l, group, any, keyed, front);
+    for (int i = 0; i < b.length; i++) if (more[group[i]]) { if (b[i] < 32) { b[i] = 32; l[i] = Integer.MIN_VALUE; } if (b[i] < 64 && w[from + i] - l[i] >>> b[i] != 0) { b[i] = 64; l[i] = 0; } } even(b, l, front); return new Pack(b, l, group, any, keyed, front, owns(own, any, group, i -> !first(w[from + i])));
   }
 
   /** Whether all words have a place. */
-  boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (bits[i] < 64 && !any[i] && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
+  boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (any[i] ? !own[i] && !first(w[from + i]) : bits[i] < 64 && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
   /** Writes a row; false if a word has no place, or if TLC might fail to compare something. */
   boolean pack(long[] w, int from, long[] row, int to) {
     for (int i = 0; i < total; i++) row[to + i] = 0;
     for (int i = 0; i < bits.length; i++) {
-      long x = w[from + i]; if (any[i]) { row[to + body + form[i] / 2] |= x >>> 32 << 32 * (form[i] & 1); x &= 0xffffffffL; }
+      long x = w[from + i]; if (any[i]) { if (own[i]) row[to + body + form[i] / 2] |= x >>> 32 << 32 * (form[i] & 1); else if (!first(x)) return false; x &= 0xffffffffL; }
       x -= low[i]; if (bits[i] < 64 && x >>> bits[i] != 0) return false; row[to + word[i]] |= x << shift[i];
     }
     if (keyed) row[to] = w[from + bits.length];
-    return moving == 0 || images().key(row, to);
+    return !fills() || images().key(row, to);
   }
   /** Whether two rows have the same state, but for the forms. */
   boolean same(long[] r, int a, long[] s, int b) { for (int j = keyed ? 1 : 0; j < body; j++) if ((j < key || j >= key + moving) && r[a + j] != s[b + j]) return false; return true; }
   /** The rows of this layout with their smallest words, see {@link Images}. */
   private Images.Rows images; Images.Rows images() { if (images == null && front instanceof Images) images = ((Images) front).rows(this); return images; }
-  /** Whether the words that are compared have to be made from the others, see {@link Keys#fill}. */
-  boolean fills() { return moving > 0; }
-  void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }
+  /** Whether somebody has to look at each row before it is compared, see {@link Keys#fill}: to make the smallest words, or only to see whether TLC can compare what the permutations make of the variables outside of the view. */
+  boolean fills() { return front instanceof Images && ((Images) front).steps() > 0; }
+  void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= !own[i] ? x << 32 : row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }
   boolean any(int i) { return any[i]; }
   /** The values in so many rows from `at` on as TLC has them after they were on its disk, see `Terms.unwritten`: they stay equal. Mostly the next row has the same one. */
   void forms(long[] row, int at, int rows, Terms t) {

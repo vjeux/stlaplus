@@ -329,8 +329,10 @@ final class Questions {
       case "s" + ToolGlobals.OPCODE_cap: return (t, f) -> t.word(t.cap(f[0], f[1], true));
       case "s" + ToolGlobals.OPCODE_setdiff: return (t, f) -> t.word(t.cap(f[0], f[1], false));
       case "set": return (t, f) -> t.word(t.enumerated(f));
-      case "at": return (t, f) -> t.word(t.apply(f[0], f[1]));
+      case "at": case "select": return (t, f) -> t.word(t.apply(f[0], f[1]));
       case "except": return (t, f) -> t.word(t.except(f[0], f[1], f[2]));
+      case "java tlc2.module.TLC.CombineFcn": return (t, f) -> t.word(t.merge(f[0], f[1]));
+      case "java tlc2.module.TLC.MakeFcn": return (t, f) -> t.word(t.function(Terms.FUNCTION, new int[] {f[0]}, new int[] {f[1]}));
       case "java tlc2.module.Sequences.Append": return (t, f) -> t.word(t.append(f[0], f[1]));
       case "java tlc2.module.Sequences.Tail": return (t, f) -> t.word(t.tail(f[0]));
       case "java tlc2.module.Sequences.Concat": return (t, f) -> t.word(t.concat(f[0], f[1]));
@@ -395,7 +397,7 @@ final class Questions {
   /** For a set that TLC keeps as it was written, and that is a part of a state, the set with a list of its members: TLC goes through them in that order. */
   int listed(Code code, int set) {
     if (!terms.written || !Terms.READS) return set; Long k = code.known(set); if (k != null) return code.constant(terms.word(terms.list(Terms.form(k))));
-    int r = code.regs++; Code.Text a = code.block(() -> code.set(r, code.read(set, code.constant(0), 2))), b = code.block(() -> code.set(r, set)); code.branch(code.op(Code.EQ, code.kind(set), code.constant(Terms.WRITTEN)), a, b); return r;
+    int r = code.regs++; Code.Text a = code.block(() -> code.set(r, code.read(set, code.constant(0), 2))), b = code.block(() -> code.set(r, set)); code.branch(code.op(Code.EQ, code.kind(set), code.constant(Terms.WRITTEN)), a, b); Integer of = code.domains.get(set); if (of != null) code.domains.put(r, of); return r;
   }
   int count(Code code, int set) {
     if (Terms.READS) { code.need(code.set(set), "something that TLC has to do"); return code.parts(set); }
@@ -405,9 +407,14 @@ final class Questions {
   int nth(Code code, int set, int i) {
     Terms.Question q = new Terms.Question() { @Override long answer(long a, long b) { return terms.word(terms.member(Terms.form(a), (int) b)); } }; if (!Terms.READS) return direct(code, "nth", q, set, i);
     // The members of an interval stand nowhere.
-    int range = code.op(Code.EQ, code.kind(set), code.constant(Terms.RANGE)); Long k = code.known(range); if (k != null) return k != 0 ? direct(code, "nth", q, set, i) : code.read(set, i, 2);
-    int r = code.regs++; Code.Text a = code.block(() -> code.set(r, direct(code, "nth", q, set, i))), b = code.block(() -> code.set(r, code.read(set, i, 2))); code.branch(range, a, b); return r;
+    int range = code.op(Code.EQ, code.kind(set), code.constant(Terms.RANGE)); Long k = code.known(range); if (k != null) { int r = k != 0 ? direct(code, "nth", q, set, i) : code.read(set, i, 2); if (code.known(r) == null) code.members.put(r, new int[] {set, i}); return r; }
+    int r = code.regs++; Code.Text a = code.block(() -> code.set(r, direct(code, "nth", q, set, i))), b = code.block(() -> code.set(r, code.read(set, i, 2))); code.branch(range, a, b); code.members.put(r, new int[] {set, i}); return r;
   }
+  /**
+   * The place of an argument that was taken out of the domain of the same function, as `m` in `\E m \in DOMAIN f : f[m] > 0`; -1 for all others. The members of the domain and the values of the function stand in the same order. Whoever has such an
+   * argument has made the test that this is a function.
+   */
+  int own(Code code, int f, V x) { int[] m = Terms.READS && x instanceof V.Any ? code.members.get(((V.Any) x).r) : null; Integer of = m == null ? null : code.domains.get(m[0]); return of != null && of == f ? m[1] : -1; }
   /**
    * What a function gives for an argument. For a number, a tuple has the value at that place, and a function over an interval at the place that is so far from its first one. For a name that is known, a record has it at one of its first places.
    * What is none of these, or outside of the domain, is asked for as before: `other`.

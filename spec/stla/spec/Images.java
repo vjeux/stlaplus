@@ -11,6 +11,10 @@ import tlc2.value.impl.*;
  * parts as small as they can be, by those permutations that have made the steps before it as small as they can be. The words of a step are few, and come again and again, so a table knows the answer for nearly all of them:
  * the smallest words, and the permutations that make them. The more permutations there are, the smaller are the steps.
  *
+ * With a VIEW of some variables, only their smallest words are compared. TLC looks for the smallest state first, and then takes the view of that one. If no permutation changes a variable outside of the view, that is the smallest one of all views,
+ * and as good as any other way to choose. Else such a variable has a say in which permutations make the smallest state, and how often that is so depends on its value. Then this has to be done as TLC does it: one variable after the other, each word in its
+ * place, and with TLC's order of values. The steps are pieces of variables then, and those outside of the view only say which permutations are left.
+ *
  * TLC compares the values themselves, and fails where that is not possible. Values that have the same form in the row can always be compared. For those that are only numbers of values there is a {@link Mould}.
  *
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: that the lowest words do as well as TLC's own choice, where a permutation puts each word (`walk`), that what never changes is there only once, and that later words only count for the permutations that are left, from src/keys.blood and docs/engine.md, section 15. The table with the answers for a few words at a time is not from there.
@@ -21,12 +25,14 @@ final class Images extends Front {
   /** For each word what a permutation does with what is in it, and whether that can change it; for a SET and for ONE the list, for a model value or ONE in a sequence the word with its length and the place in it, or -1. */
   private final int[] what, guard, place; private final Value[][] list; private final boolean[] moves;
   // `room`: for each word the first one of those that a permutation can put into its place.
-  /** Before which of the words in `order` a step begins. */
-  private final boolean[] begins;
+  /** For each step its words, in the order that they have in the row, and whether they are in the view. */
+  private final List<int[]> steps = new ArrayList<>(); private final List<Boolean> shown = new ArrayList<>();
+  /** Whether a variable outside of the view changes: then the steps are in TLC's order, and so is what is the smallest. */
+  private final boolean exact;
 
   Images(Keys k, Shape[] s) {
-    super(words(s)); keys = k; terms = k.terms; shapes = s; int n = words = order.length;
-    moulds = new Mould[n]; what = new int[n]; guard = new int[n]; place = new int[n]; list = new Value[n][]; Arrays.fill(guard, -1); int at = 0; for (Shape x : s) { kinds(x, at, -1, 0); at += x.words(); }
+    super(words(s)); keys = k; terms = k.terms; shapes = s; int n = words = order.length; boolean[] seen = new boolean[n];
+    moulds = new Mould[n]; what = new int[n]; guard = new int[n]; place = new int[n]; list = new Value[n][]; Arrays.fill(guard, -1); int at = 0; for (int i = 0; i < s.length; i++) { kinds(s[i], at, -1, 0); Arrays.fill(seen, at, at + s[i].words(), k.sees(i)); at += s[i].words(); }
     int[] own = new int[n], part = new int[n]; moves = new boolean[n]; for (int i = 0; i < n; i++) own[i] = part[i] = i;
     for (int p : k.few) { int[] d = to(p); for (int i = 0; i < n; i++) if (d[i] != i) { moves[i] = true; join(own, i, d[i]); join(part, i, d[i]); } }
     for (int i = 0; i < n; i++) {
@@ -37,10 +43,27 @@ final class Images extends Front {
     }
     for (int i = 0; i < n; i++) { room[i] = find(own, i); if (what[i] == MODEL) least[i] = models(); if (what[i] == ONE) least[i] = places(i); }
     boolean[] any = new boolean[n]; int[] size = new int[n]; for (int i = 0; i < n; i++) { int r = find(part, i); any[r] |= moves[i]; size[r] += bits(i); }
-    List<Integer> l = new ArrayList<>(); for (int i = 0; i < n; i++) if (find(part, i) == i && any[i]) l.add(i); l.sort((x, y) -> size[x] != size[y] ? Integer.compare(size[x], size[y]) : Integer.compare(x, y));
-    begins = new boolean[n]; int m = 0, full = 0, most = k.count() <= 8 ? 64 : k.count() <= 32 ? 32 : 16; for (int i = 0; i < n; i++) if (!any[find(part, i)]) order[m++] = i; still = m;
-    for (int r : l) { if (m == still || full + size[r] > most) { begins[m] = true; full = 0; } full += size[r]; for (int i = 0; i < n; i++) if (find(part, i) == r) { moves[i] = true; order[m++] = i; } }
+    boolean out = false; for (int i = 0; i < n; i++) if (any[find(part, i)]) { moves[i] = true; out |= !seen[i]; } exact = out;
+    int m = 0, full = 0, most = k.count() <= 8 ? 64 : k.count() <= 32 ? 32 : 16; List<Integer> now = new ArrayList<>(); for (int i = 0; i < n; i++) if (!moves[i] && seen[i]) order[m++] = i; still = m;
+    if (!exact) {
+      List<Integer> l = new ArrayList<>(); for (int i = 0; i < n; i++) if (find(part, i) == i && any[i]) l.add(i); l.sort((x, y) -> size[x] != size[y] ? Integer.compare(size[x], size[y]) : Integer.compare(x, y));
+      for (int r : l) { if (full + size[r] > most) { step(now, true); full = 0; } full += size[r]; for (int i = 0; i < n; i++) if (find(part, i) == r) now.add(i); } step(now, true);
+    } else {
+      // A piece of a variable ends where no permutation puts a word from in front of that place behind it, or the other way round.
+      int[] end = new int[n]; for (int i = 0; i < n; i++) end[find(part, i)] = i; at = 0;
+      for (Shape x : s) {
+        int z = at + x.words(), far = -1, bits = 0; List<Integer> piece = new ArrayList<>(); full = 0; boolean in = z > at && seen[at];
+        for (int i = at; i <= z; i++) {
+          if (i < z && !moves[i]) continue; if (i > far && !piece.isEmpty()) { if (full + bits > most) { step(now, in); full = 0; } full += bits; now.addAll(piece); piece.clear(); bits = 0; }
+          if (i < z) { piece.add(i); bits += bits(i); far = Math.max(far, end[find(part, i)]); }
+        }
+        step(now, in); at = z;
+      }
+    }
+    for (int j = 0; j < steps.size(); j++) if (shown.get(j)) for (int i : steps.get(j)) order[m++] = i; upto = m; for (int j = 0; j < steps.size(); j++) if (!shown.get(j)) for (int i : steps.get(j)) order[m++] = i; for (int i = 0; i < n; i++) if (!moves[i] && !seen[i]) order[m++] = i;
   }
+  int steps() { return steps.size(); }
+  private void step(List<Integer> l, boolean in) { if (l.isEmpty()) return; int[] w = new int[l.size()]; for (int i = 0; i < w.length; i++) w[i] = l.get(i); steps.add(w); shown.add(in); l.clear(); }
   /** About how many bits a word needs. */
   private int bits(int i) { return what[i] == ANY ? 32 : what[i] == SET || what[i] == REST ? V.bits(list[i].length, i - head(i)) : what[i] == MODEL ? models() : what[i] == ONE ? places(i) : 4; }
   /** How many bits any place in its list needs. */
@@ -191,18 +214,18 @@ final class Images extends Front {
     void forget() { java.util.Arrays.fill(t, 0); }
   }
   /** One step: its words, and the words of the row that they stand in. */
-  private static final class Step { int[] in; int from, n; }
+  private static final class Step { int[] in; int from, n; boolean shown; }
   Rows rows(Pack p) { return new Rows(p); }
   /** For the rows of one layout. */
   final class Rows {
-    private final Pack pack; private final Step[] steps; private final Known table; private int era = keys.era(); private long[] best, now; private final long[] value;
+    private final Pack pack; private final Step[] steps; private final Known table; private int era = keys.era(); private long[] best, now; private final long[] value; private final long[][] state;
     private Rows(Pack p) {
       pack = p; List<Step> l = new ArrayList<>(); List<long[]> masks = new ArrayList<>(); int most = 1;
-      for (int i = still; i < words; ) {
-        Step s = new Step(); int j = i + 1; while (j < words && !begins[j]) j++; s.in = Arrays.copyOfRange(order, i, j); s.from = p.word[order[i]]; s.n = p.word[order[j - 1]] + 1 - s.from; most = Math.max(most, s.n); i = j;
+      for (int i = 0; i < Images.this.steps.size(); i++) {
+        Step s = new Step(); s.in = Images.this.steps.get(i); s.shown = Images.this.shown.get(i); s.from = p.word[s.in[0]]; s.n = p.word[s.in[s.in.length - 1]] + 1 - s.from; most = Math.max(most, s.n);
         long[] mask = new long[s.n]; for (int t : s.in) mask[p.word[t] - s.from] |= (p.bits[t] == 64 ? -1L : (1L << p.bits[t]) - 1) << p.shift[t]; masks.add(mask); l.add(s);
       }
-      steps = l.toArray(new Step[0]); table = new Known(masks.toArray(new long[0][])); best = new long[most]; now = new long[most]; value = new long[words];
+      steps = l.toArray(new Step[0]); table = new Known(masks.toArray(new long[0][])); best = new long[most]; now = new long[most]; value = new long[words]; state = exact ? new long[3][words + 1] : null;
     }
     /** Groups can have other numbers from now on, see `Keys.era`. */
     private void begin() { if (era != keys.era()) { era = keys.era(); table.forget(); } }
@@ -210,7 +233,7 @@ final class Images extends Front {
     /** The code for all answers that are known, see {@link Lowest}. */
     private Lowest quick; private long code; private long[] args;
     void make() {
-      if (code != 0) return; int[] from = new int[steps.length]; for (int i = 0; i < from.length; i++) from[i] = steps[i].from; quick = new Lowest(pack, from, table.mask); code = Machine.code(quick.code());
+      if (code != 0) return; int[] from = new int[steps.length]; boolean[] in = new boolean[from.length]; for (int i = 0; i < from.length; i++) { from[i] = steps[i].from; in[i] = steps[i].shown; } quick = new Lowest(pack, from, table.mask, in); code = Machine.code(quick.code());
       args = new long[Lowest.words(table.mask)]; int at = Lowest.TABLES + 2 * from.length; for (long[] m : table.mask) for (long x : m) args[at++] = x; if (Run.COUNTS && code != 0) Run.count("piece keys " + Long.toHexString(code) + " " + quick.n);
     }
     void free() { if (code != 0) Machine.free(code, quick.n); code = 0; quick = null; }
@@ -225,8 +248,8 @@ final class Images extends Front {
     boolean key(long[] row, int at) {
       begin(); int group = 0, up = at - pack.moving; for (int i = at + pack.key, z = i + pack.moving; i < z; i++) row[i] = 0;
       for (int i = 0; i < steps.length; i++) {
-        Step s = steps[i]; int n = s.n, a = at + s.from, z = up + s.from, next = table.find(i, row, a, group); if (next >= 0) { long[] t = table.t; for (int j = 0, q = table.at + n + 1; j < n; j++) row[z + j] |= t[q + j]; group = next; continue; }
-        if (!check(s, row, at)) return false; next = least(s, row, at, group); table.add(i, row, a, group, next, best, 0); for (int j = 0; j < n; j++) row[z + j] |= best[j]; group = next;
+        Step s = steps[i]; int n = s.n, a = at + s.from, z = up + s.from, next = table.find(i, row, a, group); if (next >= 0) { long[] t = table.t; if (s.shown) for (int j = 0, q = table.at + n + 1; j < n; j++) row[z + j] |= t[q + j]; group = next; continue; }
+        if (!check(s, row, at)) return false; next = exact ? lowest(s, row, at, group) : least(s, row, at, group); table.add(i, row, a, group, next, best, 0); if (s.shown) for (int j = 0; j < n; j++) row[z + j] |= best[j]; group = next;
       }
       return true;
     }
@@ -253,6 +276,16 @@ final class Images extends Front {
         int c = m == 0 ? -1 : 0; for (int i = 0; c == 0 && i < n; i++) c = Long.compareUnsigned(now[i], best[i]);
         if (c > 0) continue; if (c < 0) { long[] x = best; best = now; now = x; m = 0; } l[m++] = p;
       }
+      return m == g.length ? group : keys.group(Arrays.copyOf(l, m));
+    }
+
+    /** The same in TLC's order, for a piece of a variable: see `smallest`. */
+    private int lowest(Step s, long[] row, int at, int group) {
+      int[] g = keys.group(group), l = new int[g.length]; int m = 0, from = s.in[0], end = s.in[s.in.length - 1] + 1; long[] w = state[0]; Arrays.fill(w, 1 + from, 1 + end, 0); for (int t : s.in) w[1 + t] = read(row, at, t);
+      for (int p : g) {
+        image(w, from, end, p, state[1]); int c = m == 0 ? -1 : compare(state[1], state[2], from, end); if (c > 0) continue; if (c < 0) { long[] x = state[2]; state[2] = state[1]; state[1] = x; m = 0; } l[m++] = p;
+      }
+      Arrays.fill(best, 0, s.n, 0); for (int t : s.in) { long v = state[2][t]; if (what[t] == ANY) v &= 0xffffffffL; v -= pack.low[t]; if (pack.bits[t] < 64 && v >>> pack.bits[t] != 0) throw new IllegalStateException("an image without a place"); best[pack.word[t] - s.from] |= v << pack.shift[t]; }
       return m == g.length ? group : keys.group(Arrays.copyOf(l, m));
     }
 

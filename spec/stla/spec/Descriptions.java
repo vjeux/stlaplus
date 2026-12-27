@@ -19,6 +19,7 @@ class Descriptions {
   static final class D {
     final int kind; /** SAME. */ Value v; /** SAME: a set that TLC does not list. */ boolean lazy; /** SAME: `v` is the list, but TLC keeps the set as it was written, and so does a state. */ boolean written; /** LIST, in TLC's order. */ Value[] list; /** NUM. */ long lo, hi;
     /** SET, SEQ: what the members are, null if there are none, and how many there can be. */ D e; int most; /** SET. */ int how; /** SET: it is 1..n. */ boolean ones; /** FCN: as in `V.Fcn`. */ int form; Value[] dom; D[] parts; /** FCN: only the initial states say so. */ boolean loose;
+    /** SAME: its word, see `word`. */ private long word; private int hash; /** LIST: what each of them has at an argument, by the word of that. LIST: the same as numbers, sets or functions, see `of`. */ private Map<Long, D> at1; private D[] as; D at(long w) { return at1 == null ? null : at1.get(w); } void at(long w, D d) { if (at1 == null) at1 = new HashMap<>(); at1.put(w, d); }
     /** In how many rounds it grew, the last one of them, and how many members there were at first. NUM: `first` is 1 if a number of more than 8 bits is written somewhere. */ int grown, at, first; private D lifted; private Lists.One of; /** All values that it allows, and what that took, as soon as somebody has asked for them; and how many they are, 0 if that is not known yet. Nothing changes a description after such a question. */ private Value[] values; private long took; private int count; /** What came out for the last other one. */ private D with, met; /** While coming down: what a step leaves as it was. */ boolean marked;
     D(int k) { kind = k; }
   }
@@ -40,7 +41,11 @@ class Descriptions {
   D sequence(D e, long most) { return row(SEQ, e, most, 0, 0, false); }
   D row(int kind, D e, long most, int first, int how, boolean ones) { spend(6); D d = new D(kind); d.e = e; d.most = e == null || most < 0 ? 0 : (int) Math.min(most, MANY); d.first = first; d.how = how; d.ones = ones; return d; }
   D function(int form, Value[] dom, D[] parts) { spend(4 + parts.length); D d = new D(FCN); d.form = form; d.dom = dom; d.parts = parts; return d; }
-  D with(D f, int i, D x) { if (f.parts[i] == x) return f; D[] p = f.parts.clone(); p[i] = x; D d = function(f.form, f.dom, p); d.loose = f.loose; return d; }
+  D with(D f, int i, D x) { if (f.parts[i] == x) return f; D[] p = f.parts.clone(); p[i] = x; D d = function(f.form, f.dom, p); d.loose = f.loose; d.of = f.of; return d; }
+  /** The arguments of a function. */
+  Lists.One domain(D f) { Lists.One l = f.of; if (l == null) l = f.of = list(f.dom); return l; }
+  /** Whether two functions have the same arguments. */
+  boolean over(D f, D g) { return f.dom == g.dom || f.dom.length == g.dom.length && domain(f) == domain(g); }
   /** Whether it is one value that is listed. */
   static boolean known(D d) { return d != null && d.kind == SAME && !d.lazy; }
   static boolean unbounded(D d) { return d.lo == LOWEST || d.hi == HIGHEST; }
@@ -48,6 +53,13 @@ class Descriptions {
   /** The word of a value; 0 if it has none. */
   long word(Value v) { if (v instanceof IntValue || v instanceof BoolValue) return terms.of(v); Long w = words.get(v); if (w == null) { long x; try { x = terms.of(v); } catch (Code.Ask e) { x = 0; } words.put(v, w = x); } return w; }
   private final Map<Value, Long> words = new IdentityHashMap<>(); private final Map<Value, D> knows = new IdentityHashMap<>();
+  /** The same for one that is known. */
+  long word(D d) { long w = d.word; if (w == 0) w = d.word = word(d.v); return w; }
+  /** The list of these values as `Lists` has it; null if one of them has no word. */
+  Lists.One list(Value[] l) {
+    Lists.One o = terms.lists.had(l); if (o != null) return o; int n = l.length; if (n > row.length) row = new long[2 * n]; long[] w = row; for (int i = 0; i < n; i++) if ((w[i] = word(l[i])) == 0) return null; return terms.lists.of(l, w);
+  }
+  private long[] row = new long[64];
   /** The number that equal values have in common, however they are written. */
   int equal(Value v) { return (int) word(v); }
   /** The value with all its parts listed and sorted, or null. */
@@ -95,8 +107,11 @@ class Descriptions {
 
   /** What an operator can take of it: numbers (NUM), sets, or functions and sequences (FCN). The others are an error, so nothing goes on with them. */
   D of(D d, int kind) {
-    if (d == null) return null; D l = lift(d); if (l.kind != LIST) return l; List<Value> r = new ArrayList<>(); for (Value v : l.list) if (kind == NUM ? v instanceof IntValue : kind == SET ? v instanceof SetEnumValue || v instanceof IntervalValue : v instanceof TupleValue || v instanceof RecordValue || v instanceof FcnRcdValue) r.add(v);
-    D x = listed(r.toArray(new Value[0])); return x == null ? null : lift(x);
+    if (d == null) return null; D l = lift(d); if (l.kind != LIST) return l; int k = kind == NUM ? 0 : kind == SET ? 1 : 2; if (l.as == null) l.as = new D[3]; D x = l.as[k]; if (x == null) x = l.as[k] = only(l, kind); return x == NONE ? null : x;
+  }
+  private D only(D l, int kind) {
+    List<Value> r = new ArrayList<>(); for (Value v : l.list) if (kind == NUM ? v instanceof IntValue : kind == SET ? v instanceof SetEnumValue || v instanceof IntervalValue : v instanceof TupleValue || v instanceof RecordValue || v instanceof FcnRcdValue) r.add(v);
+    D x = listed(r.toArray(new Value[0])); return x == null ? NONE : lift(x);
   }
   /** The same as a range, a set, a function or a sequence, if all values allow that. */
   D lift(D d) { if (d.kind != SAME && d.kind != LIST) return d; if (d.lifted == null) d.lifted = lifted(d); return d.lifted; }
@@ -108,7 +123,7 @@ class Descriptions {
       V.Fcn f; try { f = V2.open(v); } catch (Code.Ask x) { return any(); } if (f == null) return d; if (f.vals.length > LONGEST) return any(); D[] p = new D[f.vals.length]; for (int i = 0; i < p.length; i++) p[i] = know(((V.Known) f.vals[i]).v); return function(f.kind, f.dom, p);
     }
     Value[] l = d.list; boolean n = true, s = true, f = true; for (Value v : l) { n &= v instanceof IntValue; s &= v instanceof SetEnumValue || v instanceof IntervalValue; f &= v instanceof TupleValue || v instanceof RecordValue || v instanceof FcnRcdValue; }
-    if (n) return number(((IntValue) l[0]).val, ((IntValue) l[l.length - 1]).val); if (!s && !f) return d; D r = null; for (Value v : l) { D x = lift(know(v)); if (f && r != null && !(tuple(r) && tuple(x)) && !(r.kind == FCN && x.kind == FCN && r.form == x.form && terms.lists.same(r.dom, x.dom))) return d; r = join(r, x); if (r.kind == ANY) return d; } return r;
+    if (n) return number(((IntValue) l[0]).val, ((IntValue) l[l.length - 1]).val); if (!s && !f) return d; D r = null; for (Value v : l) { D x = lift(know(v)); if (f && r != null && !(tuple(r) && tuple(x)) && !(r.kind == FCN && x.kind == FCN && r.form == x.form && over(r, x))) return d; r = join(r, x); if (r.kind == ANY) return d; } return r;
   }
   /** Whether it is a function on 1..n, however it is written: TLC takes each of them for a member of Seq(S). */
   static boolean row(D d) { if (d.kind != FCN || d.form == V.RECORD) return false; if (d.form != V.TUPLE) for (int i = 0; i < d.dom.length; i++) if (!(d.dom[i] instanceof IntValue) || ((IntValue) d.dom[i]).val != i + 1) return false; return true; }
@@ -153,7 +168,7 @@ class Descriptions {
   private Mould.Known parts; private final Map<Integer, Boolean> prints = new HashMap<>();
   private boolean printed(int f, Value v) { Boolean b = prints.get(f); if (b == null) prints.put(f, b = Print.can(v)); return b; }
   private Value[] both(Value[] a, Value[] b) {
-    if (a == b) return a; int n = a.length + b.length; spend(n); Lists.One x, y; try { x = terms.lists.of(a); y = terms.lists.of(b); } catch (Code.Ask e) { return null; } if (x == y) return a;
+    if (a == b) return a; int n = a.length + b.length; spend(n); Lists.One x = list(a), y = list(b); if (x == null || y == null) return null; if (x == y) return a;
     long k = (long) x.id << 32 | y.id; int q = pair(k); if (pairs[q] != 0) { Value[] r = results[q]; if (r == ALL) return a; if (n <= 2 * LONGEST) spend(4L * n); return r; }
     Value[] r = both(x, y); if (++met * 2 > pairs.length) { long[] o = pairs; Value[][] v = results; pairs = new long[2 * o.length]; results = new Value[pairs.length][]; for (int i = 0; i < o.length; i++) if (o[i] != 0) { int p = pair(o[i]); pairs[p] = o[i]; results[p] = v[i]; } } q = pair(k); pairs[q] = k; results[q] = r; return r == ALL ? a : r;
   }
@@ -174,7 +189,7 @@ class Descriptions {
     if (p.kind == q.kind) switch (p.kind) {
       case NUM: { if (q.lo >= p.lo && q.hi <= p.hi) return p; D r = range(Math.min(p.lo, q.lo), Math.max(p.hi, q.hi)); r.first = Math.max(p.first, q.first); return r; }
       case SET: case SEQ: { D e = unite(p.e, q.e); int how = p.how | q.how; if (e == p.e && q.most <= p.most && how == p.how && (!p.ones || q.ones)) return p; return row(p.kind, e, Math.max(p.most, q.most), Math.max(p.first, q.first), how, p.ones && q.ones); }
-      case FCN: if (p.form == q.form && terms.lists.same(p.dom, q.dom)) { D r = p; for (int i = 0; i < p.parts.length; i++) { D x = either(p.parts[i], q.parts[i]); if (x != p.parts[i]) { if (r == p) { r = function(p.form, p.dom, p.parts.clone()); r.loose = p.loose; } r.parts[i] = x; } } return r; }
+      case FCN: if (p.form == q.form && over(p, q)) { D r = p; for (int i = 0; i < p.parts.length; i++) { D x = either(p.parts[i], q.parts[i]); if (x != p.parts[i]) { if (r == p) { r = function(p.form, p.dom, p.parts.clone()); r.loose = p.loose; } r.parts[i] = x; } } return r; }
     }
     if (tuple(p) && tuple(q)) { D x = sequence(p), y = sequence(q); return join(x, y); }
     Value[] l = list(a), m = l == null ? null : list(b); Value[] r = m == null ? null : both(l, m); return r == null ? any() : r == l && a.kind == LIST ? a : listed(r);
@@ -190,39 +205,40 @@ class Descriptions {
 
   boolean fits(Value v, D d) {
     if (d == null) return false; spend(2); switch (d.kind) {
-      case ANY: return true; case SAME: return d.lazy ? fits(v, lift(d)) : equal(v) == equal(d.v); case LIST: return among(d, v);
+      case ANY: return true; case SAME: return d.lazy ? fits(v, lift(d)) : equal(v) == (int) word(d); case LIST: return among(d, v);
       case NUM: return v instanceof IntValue && ((IntValue) v).val >= d.lo && ((IntValue) v).val <= d.hi;
       case SET: { if (v instanceof IntervalValue) { int n = v.size(); return n <= d.most && (n == 0 || n > LONGEST || fits(IntValue.gen(((IntervalValue) v).low), d.e) && fits(IntValue.gen(((IntervalValue) v).high), d.e)); } if (!(v instanceof SetEnumValue)) return false; Value[] l = elements(v); if (l.length > d.most) return false; for (Value x : l) if (!fits(x, d.e)) return false; return true; }
       // A function on 1..n is a sequence, too: TLC finds it in Seq(S).
       case SEQ: { if (v instanceof TupleValue) { if (((TupleValue) v).elems.length > d.most) return false; for (Value x : ((TupleValue) v).elems) if (!fits(x, d.e)) return false; return true; } if (!(v instanceof FcnRcdValue)) return false; D l = lift(know(v)); if (!row(l) || l.parts.length > d.most) return false; for (D q : l.parts) if (!known(q) || !fits(q.v, d.e)) return false; return true; }
-      default: { D l = lift(know(v)); if (l.kind != FCN || !terms.lists.same(l.dom, d.dom)) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !fits(l.parts[i].v, d.parts[i])) return false; return true; }
+      default: { D l = lift(know(v)); if (l.kind != FCN || !over(l, d)) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !fits(l.parts[i].v, d.parts[i])) return false; return true; }
     }
   }
   /** Whether TLC would write it in this way in a state: 1..2 is equal to {1, 2}, and a condition with the one says nothing about how a variable has the other. */
   private boolean written(Value v, D d) {
     if (d == null) return false; spend(2); switch (d.kind) {
-      case ANY: case NUM: return true; case SAME: return d.lazy || word(v) == word(d.v); case LIST: try { return terms.lists.of(d.list).place(terms.of(v)) >= 0; } catch (Code.Ask e) { return false; }
+      case ANY: case NUM: return true; case SAME: return d.lazy || word(v) == word(d.v); case LIST: { Lists.One l = among(d); long w = word(v); return l != null && w != 0 && l.place(w) >= 0; }
       case SET: if (v instanceof IntervalValue) return d.how == INTERVAL; if (d.how != LISTED || !(v instanceof SetEnumValue)) return false; for (Value x : elements(v)) if (!written(x, d.e)) return false; return true;
       case SEQ: if (!(v instanceof TupleValue)) return false; for (Value x : ((TupleValue) v).elems) if (!written(x, d.e)) return false; return true;
       default: { D l = lift(know(v)); if (l.kind != FCN || l.form != d.form) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !written(l.parts[i].v, d.parts[i])) return false; return true; }
     }
   }
-  private boolean among(D d, Value v) { try { Lists.One l = d.of; if (l == null) l = d.of = terms.lists.of(d.list); long w = word(v); return w != 0 && l.alike(w) >= 0; } catch (Code.Ask e) { return false; } }
+  private Lists.One among(D d) { Lists.One l = d.of; if (l == null) l = d.of = list(d.list); return l; }
+  private boolean among(D d, Value v) { Lists.One l = among(d); long w = word(v); return l != null && w != 0 && l.alike(w) >= 0; }
   /** Those of the values that pass a test. */
   D kept(D d, java.util.function.Predicate<Value> good) { Value[] l = d.kind == SAME ? new Value[] {d.v} : d.list; List<Value> r = new ArrayList<>(); for (Value v : l) { spend(4); if (good.test(v)) r.add(v); } return r.size() == l.length ? d : listed(r.toArray(new Value[0])); }
-  private static final D NONE = new D(ANY);
+  static final D NONE = new D(ANY);
   private static boolean whole(int kind) { return kind == SAME || kind == LIST; }
   /** What both allow; the first one itself if the second allows all of it. */
   D meet(D a, D b) { if (a == b) return a; if (a == null || b == null) return null; if (b.kind == ANY) return a; if (a.with == b) { spend(1); return a.met == NONE ? null : a.met; } D r = met(a, b); a.with = b; a.met = r == null ? NONE : r; return r; }
   private D met(D a, D b) {
-    if (a == b) return a; if (a == null || b == null) return null; if (b.kind == ANY) return a; if (b.loose && !(lift(a).kind == FCN && terms.lists.same(lift(a).dom, b.dom))) return a; if (a.loose && !(lift(b).kind == FCN && terms.lists.same(lift(b).dom, a.dom))) return b; if (a.kind == ANY) return b;
-    if (whole(a.kind) && !a.lazy) { if (a.kind == LIST && b.kind == LIST && terms.lists.same(a.list, b.list)) return a; return kept(a, v -> fits(v, b)); } if (whole(b.kind) && !b.lazy) { D r = kept(b, v -> fits(v, a)); if (r != null) for (Value v : r.kind == SAME ? new Value[] {r.v} : r.list) if (!written(v, a)) return a; return r; } D p = lift(a), q = lift(b);
+    if (a == b) return a; if (a == null || b == null) return null; if (b.kind == ANY) return a; if (b.loose && !(lift(a).kind == FCN && over(lift(a), b))) return a; if (a.loose && !(lift(b).kind == FCN && over(lift(b), a))) return b; if (a.kind == ANY) return b;
+    if (whole(a.kind) && !a.lazy) { if (a.kind == LIST && b.kind == LIST && (a.list == b.list || a.list.length == b.list.length && among(a) == among(b) && among(a) != null)) return a; return kept(a, v -> fits(v, b)); } if (whole(b.kind) && !b.lazy) { D r = kept(b, v -> fits(v, a)); if (r != null) for (Value v : r.kind == SAME ? new Value[] {r.v} : r.list) if (!written(v, a)) return a; return r; } D p = lift(a), q = lift(b);
     if (p.kind == NUM && q.kind == NUM) return p.lo >= q.lo && p.hi <= q.hi ? a : range(Math.max(p.lo, q.lo), Math.min(p.hi, q.hi));
     if (p.kind == q.kind && (p.kind == SET || p.kind == SEQ)) { D e = meet(p.e, q.e); if (e == p.e && p.most <= q.most) return a; return row(p.kind, e, Math.min(p.most, q.most), p.first, p.how, p.ones); }
-    if (p.kind == FCN && q.kind == FCN) { if (!terms.lists.same(p.dom, q.dom)) return null; D r = p; for (int i = 0; i < p.parts.length; i++) { D x = meet(p.parts[i], q.parts[i]); if (x == null) return null; r = with(r, i, x); } if (p.loose && !q.loose) { r = function(r.form, r.dom, r.parts); return r; } return r == p ? a : r; }
+    if (p.kind == FCN && q.kind == FCN) { if (!over(p, q)) return null; D r = p; for (int i = 0; i < p.parts.length; i++) { D x = meet(p.parts[i], q.parts[i]); if (x == null) return null; r = with(r, i, x); } if (p.loose && !q.loose) { r = function(r.form, r.dom, r.parts); return r; } return r == p ? a : r; }
     if (p.kind == SEQ && row(q) && q.parts.length <= p.most) return parts(tuple(q) ? q : function(V.TUPLE, q.dom, q.parts), p.e); if (q.kind == SEQ && row(p) && p.parts.length <= q.most) return parts(p, q.e); return null;
   }
-  private boolean alike(D a, D b) { return a.kind == FCN && b.kind == FCN && a.form == b.form && terms.lists.same(a.dom, b.dom); }
+  private boolean alike(D a, D b) { return a.kind == FCN && b.kind == FCN && a.form == b.form && over(a, b); }
   private D parts(D f, D e) { D r = f; for (int i = 0; i < f.parts.length; i++) { D x = meet(f.parts[i], e); if (x == null) return null; r = with(r, i, x); } return r; }
   D within(D a, D s) { return a == null || s == null ? null : s.kind == ANY ? a : meet(a, each(s)); }
   D without(D a, Value[] s) {
@@ -252,8 +268,9 @@ class Descriptions {
   }
   /** Whether two of them say the same. */
   /** The same number for equal descriptions. */
-  int hash(D d) {
-    if (d == null) return 0; int h = d.kind * 31; switch (d.kind) { case ANY: return h; case SAME: return d.lazy ? h + 1 : h + equal(d.v); case LIST: return h + terms.lists.of(d.list).id; case NUM: return (h + (int) d.lo) * 31 + (int) d.hi; case FCN: h += d.parts.length; for (D p : d.parts) h = h * 31 + hash(p); return h; default: return (h + d.most) * 31 + hash(d.e); }
+  int hash(D d) { if (d == null) return 0; if (d.hash == 0) d.hash = hashed(d); return d.hash; }
+  private int hashed(D d) {
+    int h = d.kind * 31 + 7; switch (d.kind) { case ANY: return h; case SAME: return d.lazy ? h + 1 : h + (int) word(d); case LIST: { Lists.One l = among(d); return l == null ? h : h + l.id; } case NUM: return (h + (int) d.lo) * 31 + (int) d.hi; case FCN: h += d.parts.length; for (D p : d.parts) h = h * 31 + hash(p); return h; default: return (h + d.most) * 31 + hash(d.e); }
   }
   /**
    * Whether both are one node in blood-tla, see `one` in src/infer.blood: equal ones are, also in what only a guess starts from. One that grew keeps its own counts.
@@ -266,7 +283,7 @@ class Descriptions {
   }
   boolean same(D a, D b) {
     if (a == b) return true; if (a == null || b == null || a.kind != b.kind) return false; spend(1); switch (a.kind) {
-      case ANY: return true; case SAME: return a.written == b.written && (a.v == b.v || !a.lazy && !b.lazy && word(a.v) == word(b.v)); case LIST: return terms.lists.same(a.list, b.list); case NUM: return a.lo == b.lo && a.hi == b.hi;
+      case ANY: return true; case SAME: return a.written == b.written && (a.v == b.v || !a.lazy && !b.lazy && word(a.v) == word(b.v)); case LIST: return a.list == b.list || a.list.length == b.list.length && among(a) == among(b) && among(a) != null; case NUM: return a.lo == b.lo && a.hi == b.hi;
       case FCN: if (!alike(a, b)) return false; for (int i = 0; i < a.parts.length; i++) if (!same(a.parts[i], b.parts[i])) return false; return true; default: return a.most == b.most && a.how == b.how && a.ones == b.ones && same(a.e, b.e);
     }
   }

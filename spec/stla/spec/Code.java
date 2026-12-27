@@ -341,6 +341,8 @@ final class Code {
     Long x = known(word), y = known(i); long at = k; if (y != null && y != 0) { at += y; i = constant(0); }
     if (x != null && y != null) return constant(terms.part(Terms.form(x), at)); if (at < 2 || at > Integer.MAX_VALUE) throw new IllegalStateException("not a part of a value"); return put(READ, word, i, 0, at);
   }
+  /** Registers with a member of a set: the set, and the number of the member in TLC's order. Registers with the domain of a function: the function. */
+  final Map<Integer, int[]> members = new HashMap<>(); final Map<Integer, Integer> domains = new HashMap<>();
   /** What stands in the second cell: the type and the kind, and how many members or arguments there are. Values never change, so this is the same wherever it is read. */
   int top(int word) { Long x = known(word); return x != null ? constant(terms.cell(Terms.form(x), 1)) : put(READ, word, constant(0), 0, 1); }
   int kind(int word) { int r = op(AND, op(SHR, top(word), constant(32)), constant(15)); if (known(r) == null) span(r, 1, 15); return r; }

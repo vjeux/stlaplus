@@ -229,7 +229,7 @@ Left side first, then the right one, then `left.equals(right)`.
 - `<`, `<=`, `>`, `>=`, `m..n`: two numbers, else it asks. `m..n` makes no error by itself.
 - `Assert(v, out)`: both are worked out first. If `v` is not `TRUE` it asks.
 - `TLCEval(v)`: a set gets a list of its members, an interval too, and a tuple or a record becomes a function. A tuple is printed as before, but some errors tell what kind of value it is, and an interval is printed member by member. Same.
-- `a :> b`, `f @@ g`: only if all is known, by TLC's own method.
+- `a :> b`, `f @@ g`: by TLC's own method if all is known. For values that are numbers of `Terms`: TLC looks for each argument of `g` among those of `f`, and then sorts all of them. Both have their arguments sorted already, and if all of these have one type, no comparison can fail. So going through both at once gives the same function (`Terms.merge`). For all others TLC does it.
 - All other Java methods, also those of a user: ask.
 
 ## 9. Constraints, invariants, implied actions, and the store
@@ -289,7 +289,8 @@ TLC keeps `S \X T`, `[S -> T]`, `[a : S]`, `SUBSET S` and what `\cup`, `\cap`, `
 | A state with SYMMETRY | the fingerprint of the smallest state that the permutations make of it, by the order of values, one variable after the other | the smallest words that they make of its row. The permutations have to be a group (`Keys.few` tries all products), and none makes the same of two values. Then two states have the same images or none in common, and any way to choose one of them says the same, as in blood-tla (`docs/engine.md` there, section 15). |
 | Values that TLC can't compare | it fails when it comes to compare two of them. It only compares images of the same state, up to the first difference | Values of one form can always be compared. For values that are only numbers, all that came to one place have to fit together (`Mould`, as in blood-tla), or at least those of this state; else TLC does the state. |
 | The forms of the values | | Lists, and functions over them, have room for all that the permutations make of their values (`Keys.close`); else the value becomes a number. So an image always has a place. |
-| A VIEW without SYMMETRY | the fingerprint of its value | If it is some variables in tuples, two values are equal exactly if these variables are. For anything else the value gets a number. |
+| A VIEW without SYMMETRY | the fingerprint of its value | If it is some variables in tuples, two values are equal exactly if these variables are. A constant beside them changes nothing if TLC can compare it with itself. For anything else the value gets a number. |
+| A VIEW with SYMMETRY | the smallest state first, and then the fingerprint of the view of that one | If no permutation changes a variable outside of the view, the view of the smallest state is the smallest of all views, and any other choice does as well (see above). Else such a variable has a say in which permutations make the smallest state. Then the row is done as TLC does it: one variable after the other, each piece in TLC's order of values, and a piece outside of the view only says which permutations are left (`Images.exact`). |
 | A state that is found again | the first one stays. TLC looks at the constraints of each next state before it looks for its fingerprint | Same. The constraints can hold for one state and not for another one with the same key, so with a key the code always looks at them (`Store.one`), also if the state is known. |
 | Fingerprints, when TLC gets the states | of the smallest state in its own order | `Images.smallest` looks for that one again, in TLC's order. |
 

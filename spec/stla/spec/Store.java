@@ -237,12 +237,10 @@ final class Store implements States {
     // A mistake here has not changed anything yet: TLC goes on without code. For tests, it ends the run.
     int o = Run.doing(Run.MAKING); try { return make1(); } catch (IllegalStateException e) { Run.slip(e, "while code was made"); made = null; whole = null; mach = null; return false; } finally { Run.doing(o); }
   }
-  /** Whether there was a set in a state that TLC keeps as it was written when the code was made, see `Terms.kept`. */
-  private boolean lists;
   /** For the report: the tests by name. */
   private static final String[] NAMES = {"constraint", "step", "implied", "invariant"};
   private boolean make1() {
-    free(); lists = engine.terms.written;
+    free(); if (engine.surprised()) engine.anew();
     try {
       if (engine.codes == null) { engine.compile(); if (Run.MACHINE == 2 && !engine.machine()) return false; }
       if (codes != engine.codes) { codes = engine.codes; System.arraycopy(engine.tests(), 0, plain, 0, 4); about = plain[VALID] == null || !less() ? null : engine.comp.reads(plain[VALID], engine.old); }
@@ -402,13 +400,16 @@ final class Store implements States {
     int count = 0; mine = null;
     while (more()) {
       if (queue.suspended) { queue.pause(); if (!used()) return; } // somebody has taken everything for TLC meanwhile
-      int me = head; if (engine.terms.written && crew == null) try { turn(); } catch (Terms.Full e) { }
+      int me = head;
+      if (engine.terms.written && crew == null) {
+        // From now on a value can be written in another way after it was on TLC's disk, also if it was the first one of its class. So each form needs a place.
+        if (!moved(pack.placed())) { leave("no memory for more states"); return; } try { turn(); } catch (Terms.Full e) { }
+      }
       if (old != null && ghost(me)) { behind++; head = me + 1; continue; }
       int level = deep > 0 ? deep : level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
       if (made == pack && all != spots() && !all(!all)) { full = true; leave("a condition that warns"); return; } // no condition that warns again may be left out; for the graph, see `lived`
-      if (made == pack && lists != engine.terms.written) { engine.anew(); made = null; } // the first set that TLC keeps as it was written: the code did not expect any
-      if (made != pack && !make()) { full = true; leave("the code for whole states gets too long, or there is no memory"); return; } // there is no other try
+      if ((made != pack || engine.surprised()) && !make()) { full = true; leave("the code for whole states gets too long, or there is no memory"); return; } // there is no other try
       if (engine.terms.full) { full = true; leave("no room for more values"); return; }
       cap = level >= DEEP ? me + pages[3] - (crew == null ? 0 : holes) : Integer.MAX_VALUE; if (size > cap || level >= DEEP && open() >= pages[3]) { leave("too many steps for TLC's queue"); return; }
       if (queue.finished || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
@@ -610,7 +611,9 @@ final class Store implements States {
   }
 
   /** Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is. */
-  private boolean widen(long[] w) { int o = Run.doing(Run.MOVING); try { return widen1(pack.with(w, 1)); } catch (Terms.Full | Code.Ask e) { return false; } finally { Run.doing(o); } }
+  private boolean widen(long[] w) { return moved(pack.with(w, 1)); }
+  /** Gives all rows this layout. */
+  private boolean moved(Pack p) { if (p == pack) return true; int o = Run.doing(Run.MOVING); try { return widen1(p); } catch (Terms.Full | Code.Ask e) { return false; } finally { Run.doing(o); } }
   private boolean widen1(Pack p) {
     Pack q = pack; if (!twice(p)) { full = true; return false; }
     try {

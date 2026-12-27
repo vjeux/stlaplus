@@ -77,6 +77,10 @@ public final class Engine {
   /** Drops all code. */
   /** The code is made again when somebody needs it. */
   void anew() { free(); codes = null; }
+  /** Whether there was a set in a state that TLC keeps as it was written when the code was made, see `Terms.kept`. The code for these is another one. */
+  private boolean expects;
+  /** Whether there is code that does not expect the first of these sets. */
+  boolean surprised() { return codes != null && expects != terms.written; }
   void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
   /** Whether at least one action can do something. */
   boolean helps() { for (Code c : codes) if (!Code.always(c.all)) return true; return false; }
@@ -207,7 +211,7 @@ public final class Engine {
   }
   private static Tool idle; private static Shape[] idleFor; private static long idleRoom; private static boolean idleKeys;
   private void compile1() {
-    layout(); comp.forget(); V[] old = this.old; left = room; tries = 8 * room;
+    layout(); comp.forget(); expects = terms.written; V[] old = this.old; left = room; tries = 8 * room;
     // All actions are written in the same way, and together they have the room of one piece of code.
     //
     // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `ways`, from src/code.blood.

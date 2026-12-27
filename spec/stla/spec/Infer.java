@@ -43,7 +43,7 @@ final class Infer extends Guess {
   private Compiler.Scope step(SemanticNode e, Compiler.Scope c) {
     if (e instanceof LabelNode) return walk(((LabelNode) e).getBody(), c); if (!initial && !primes(e, c)) return assume(e, c, true); if (e instanceof LetInNode) { walk(((LetInNode) e).getBody(), comp.lets((LetInNode) e, c)); return c; } if (e instanceof SubstInNode) { walk(((SubstInNode) e).getBody(), comp.subst(((SubstInNode) e).getSubsts(), c)); return c; } if (!(e instanceof OpApplNode)) return assume(e, c, true);
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
-    if (op == 0) { Object v = comp.lookup(a.getOperator(), c); if (v instanceof Compiler.Lazy) { walk(((Compiler.Lazy) v).expr, ((Compiler.Lazy) v).scope); return c; } if (!(v instanceof OpDefNode)) return assume(e, c, true); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { walk(d.getBody(), comp.call(d, args, c)); return c; } }
+    if (op == 0) { Object v = comp.lookup(a.getOperator(), c); if (v instanceof Compiler.Lazy) { walk(((Compiler.Lazy) v).expr, ((Compiler.Lazy) v).scope); return c; } if (!(v instanceof OpDefNode)) return assume(e, c, true); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { walk(d.getBody(), call(d, args, c)); return c; } }
     switch (op) {
       case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : args) if (!dead) c = walk(x, c); return c;
       case OPCODE_dl: case OPCODE_lor: { Ways w = new Ways(); for (ExprOrOpArgNode x : args) { w.next(); walk(x, c); w.end(); } w.together(); return c; }
@@ -122,11 +122,11 @@ final class Infer extends Guess {
   private static boolean unsure(D d) { if (d.kind == ANY) return true; if (d.kind == FCN) for (D p : d.parts) if (unsure(p)) return true; return false; }
   /** Joins what a step gives into `a`, but not what it left as it was. */
   private D added(D a, D d, D old) {
-    if (d == null || d == old && !unsure(d)) return a; if (a == null) return settled(d); D p = lift(a), q = lift(d), o = lift(old); if (p.kind != FCN || q.kind != FCN || o.kind != FCN || p.form != q.form || o.form != p.form || !terms.lists.same(p.dom, q.dom) || !terms.lists.same(o.dom, p.dom)) return join(a, d);
+    if (d == null || d == old && !unsure(d)) return a; if (a == null) return settled(d); D p = lift(a), q = lift(d), o = lift(old); if (p.kind != FCN || q.kind != FCN || o.kind != FCN || p.form != q.form || o.form != p.form || !over(p, q) || !over(o, p)) return join(a, d);
     D r = function(p.form, p.dom, p.parts.clone()); for (int i = 0; i < r.parts.length; i++) r.parts[i] = added(p.parts[i], q.parts[i], o.parts[i]); return r;
   }
   /** With the sizes that sets and sequences had at first, which a guess starts from. */
-  private D since(D d, D old) { D p = lift(old); if (d.kind != p.kind) return d; if (d.kind == NUM && unbounded(d) && p.first == 1 || (d.kind == SET || d.kind == SEQ) && d.most >= MANY) { D r = copy(d); r.first = p.first; return r; } if (d.kind != FCN || d.form != p.form || !terms.lists.same(d.dom, p.dom)) return d; D r = function(d.form, d.dom, d.parts.clone()); for (int i = 0; i < r.parts.length; i++) r.parts[i] = since(d.parts[i], p.parts[i]); return r; }
+  private D since(D d, D old) { D p = lift(old); if (d.kind != p.kind) return d; if (d.kind == NUM && unbounded(d) && p.first == 1 || (d.kind == SET || d.kind == SEQ) && d.most >= MANY) { D r = copy(d); r.first = p.first; return r; } if (d.kind != FCN || d.form != p.form || !over(d, p)) return d; D r = function(d.form, d.dom, d.parts.clone()); for (int i = 0; i < r.parts.length; i++) r.parts[i] = since(d.parts[i], p.parts[i]); return r; }
   private boolean down(D[] start) {
     boolean some = false; for (D d : now) some |= runs(d); if (!some) return false; from = new D[vars]; for (int i = 0; i < vars; i++) from[i] = marked(now[i]); D[] out = outside, over = beyond; outside = blank(null); beyond = blank(null); D[] less = new D[vars];
     try { for (int i = 0; i < vars; i++) less[i] = limited(i, start[i]); for (Case c : cases) { follow(c, from); for (int i = 0; i < vars && !dead; i++) if (nxt[i] != null) less[i] = added(less[i], limited(i, nxt[i]), from[i]); dead = false; } } catch (Enough e) { outside = out; beyond = over; throw e; } finally { from = null; }

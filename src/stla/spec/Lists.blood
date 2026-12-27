@@ -21,6 +21,8 @@ pub const Lists.null: Lists = Lists { r: 0 }
 @inline(always) @overflow(wrap) pub fn Lists.many_set(this: Lists, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Lists.row_(this: Lists, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Lists.row_set(this: Lists, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists.NONE_(vm: VM) -> Lists_Given { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Lists_Given { r: m[2150].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists.NONE_set(v: Lists_Given, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2150].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Lists.init(this: Lists, t: Terms, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.known_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
@@ -38,47 +40,69 @@ pub fn Lists.new(a0: Terms, vm: VM, mut th: Th) -> Lists needs { Os } fails { Ex
 }
 
 // For more than a few: places, each plus 1, by the number that equal values have in common.
+// The functions in it, taken apart, each with its domain; null where there is none.
 // Values that are not here, but can be compared with all that are.
 // The place of the value with this word, -1 if there is none, -2 if it is written in another way there: 0..0 is not at the place of {0}.
 // The place of a value that is equal to this one, or -1.
 // Whether TLC can compare all of them with each other.
 // All lists, by their words. These have a hash of their own: both halves of a word are the same number for most values, so `Long.hashCode` gives 0 for them, and most lists would have the same one.
 @overflow(wrap)
-pub fn Lists.of(this: Lists, l: Arr, vm: VM, mut th: Th) -> Lists_One needs { Os } fails { Ex } {
-    let sf = th.enter(2, 4, vm)?
-    let o: Lists_One = Lists_One.cast(Map.get_v(this.known_(vm).nn(0x57db0ae)?, Object { r: l.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+pub fn Lists.of_Values(this: Lists, l: Arr, vm: VM, mut th: Th) -> Lists_One needs { Os } fails { Ex } {
+    let o: Lists_One = Lists_One.cast(Map.get_v(this.known_(vm).nn(0x57db0ae)?, Object { r: l.r }, vm, mut th)?.r, vm)?
     if o.r != 0 {
-        return leave(o, sf, mut th)
+        return o
     }
     let n: i32 = l.len(0xcddd5e6, vm)?
     if n > this.row_(vm).len(0x624a634, vm)? {
         this.row_set(LongArr.new(2 * n, vm, mut th)?, vm)
     }
-    let w: LongArr = this.row_(vm).keep(sf, 1, vm)
+    let sf = th.open(1, 2, vm)?
+    let w: LongArr = this.row_(vm).keep(sf, 0, vm)
+    {
+        let i: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i < n {
+            th.poll(vm)
+            w.set(i, { let t1: Terms = this.terms_(vm); let t2: Value = Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm); Terms.of(t1.nn(0x62ea0ff)?, t2, vm, mut th)? }, 0x34893c2, vm)?
+            i = i + 1
+        }
+        th.sp = sf + 1
+    }
+    return leave(Lists.of_Values_longs(this, l, w, vm, mut th)?, sf, mut th)
+}
+
+/// The list that is here for these values, if somebody has asked for the same array; else null.
+@inline(always) pub fn Lists.had(this: Lists, l: Arr, vm: VM, mut th: Th) -> Lists_One needs { Os } fails { Ex } {
+    return Lists_One.cast(Map.get_v(this.known_(vm).nn(0x57db0ae)?, Object { r: l.r }, vm, mut th)?.r, vm)?
+}
+
+/// The same for values whose words somebody knows.
+@overflow(wrap)
+pub fn Lists.of_Values_longs(this: Lists, l: Arr, w: LongArr, vm: VM, mut th: Th) -> Lists_One needs { Os } fails { Ex } {
+    let n: i32 = l.len(0xcddd5e6, vm)?
     let h: i64 = n.to_i64()
     {
         let i: i32 = 0
-        th.more(sf, 2, 3, vm)
         while i < n {
-            th.poll(vm)
-            h = (h ^ ({ let t3: i64 = { let t1: Terms = this.terms_(vm); let t2: Value = Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 2, vm); Terms.of(t1.nn(0x62ea0ff)?, t2, vm, mut th)? }; w.set(i, t3, 0x34893c2, vm)?; t3 })) * Pack.MIX
+            h = (h ^ w.at(i, 0x05086db, vm)?) * Pack.MIX
             h = h ^ (h.to_u64() >> 32i64.to_u64()).to_i64()
             i = i + 1
         }
-        th.sp = sf + 2
     }
+    let o: Lists_One = Lists_One.null
     let m: i32 = this.all__(vm).len(0x8b4e558, vm)? - 1
     let q: i32 = h.to_i32() & m
+    let sf = th.enter(1, 3, vm)?
     while ((({ o = Lists_One { r: this.all__(vm).at(q, 0xa2ebc72, vm)? }.keep(sf, 0, vm); o }).r != 0) && !Lists_One.is_(o.nn(0x30b1a9f)?, w, n, h, vm)?) {
         q = (q + 1) & m
     }
     if o.r == 0 {
-        th.more(sf, 2, 4, vm)
-        this.all__(vm).keep(sf, 3, vm).set(q, ({ o = Lists_One.new(l, { let t4: i32 = this.many_(vm) + 1; this.many_set(t4, vm); t4 }, Arrays.copyOf_longs_int(w, n, vm, mut th)?.keep(sf, 2, vm), h, vm, mut th)?.keep(sf, 0, vm); o }).r, C_Lists_One, 0xdc9436b, vm)?
+        th.more(sf, 1, 3, vm)
+        this.all__(vm).keep(sf, 2, vm).set(q, ({ o = Lists_One.new(l, { let t1: i32 = this.many_(vm) + 1; this.many_set(t1, vm); t1 }, Arrays.copyOf_longs_int(w, n, vm, mut th)?.keep(sf, 1, vm), h, vm, mut th)?.keep(sf, 0, vm); o }).r, C_Lists_One, 0xdc9436b, vm)?
         if (this.many_(vm) * 2) > this.all__(vm).len(0x8b4e558, vm)? {
             Lists.more(this, vm, mut th)?
         }
-        th.sp = sf + 2
+        th.sp = sf + 1
     }
     if Map.size_v(this.known_(vm).nn(0xf4d8e33)?, vm, mut th)? > 65536 {
         Map.clear_v(this.known_(vm).nn(0xff88ea3)?, vm, mut th)?
@@ -114,7 +138,7 @@ pub fn Lists.more(this: Lists, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 /// The same list, but the one that is here; null if TLC can't compare all of its values.
 pub fn Lists.good(this: Lists, l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let o: Lists_One = Lists.of(this, l, vm, mut th)?.keep(sf, 0, vm)
+    let o: Lists_One = Lists.of_Values(this, l, vm, mut th)?.keep(sf, 0, vm)
     return leave(if Lists_One.good(o.nn(0x4a0721e)?, vm, mut th)? { o.nn(0x8bff2dd)?.list_(vm) } else { Arr.null }, sf, mut th)
 }
 
@@ -131,8 +155,8 @@ pub fn Lists.join(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> Arr needs 
         return Arr.null
     }
     let sf = th.enter(3, 3, vm)?
-    let x: Lists_One = Lists.of(this, a, vm, mut th)?.keep(sf, 0, vm)
-    let y: Lists_One = Lists.of(this, b, vm, mut th)?.keep(sf, 1, vm)
+    let x: Lists_One = Lists.of_Values(this, a, vm, mut th)?.keep(sf, 0, vm)
+    let y: Lists_One = Lists.of_Values(this, b, vm, mut th)?.keep(sf, 1, vm)
     if x.r == y.r {
         return leave(x.nn(0x0025f6c)?.list_(vm), sf, mut th)
     }
@@ -147,7 +171,7 @@ pub fn Lists.join(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> Arr needs 
     } else {
         r = Shape.join_Values_Values(x.nn(0x0025f6c)?.list_(vm), y.nn(0x0d0dd43)?.list_(vm), vm, mut th)?.keep(sf, 2, vm)
         if r.r != 0 {
-            r = Lists.of(this, r, vm, mut th)?.nn(0xf6aa298)?.list_(vm).keep(sf, 2, vm)
+            r = Lists.of_Values(this, r, vm, mut th)?.nn(0xf6aa298)?.list_(vm).keep(sf, 2, vm)
         }
     }
     let _ = Map.put_v(x.nn(0xcf77ee2)?.joined_(vm).nn(0x94fdf13)?, Object { r: y.r }, Object { r: r.r }, vm, mut th)?
@@ -157,15 +181,15 @@ pub fn Lists.join(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> Arr needs 
 /// One list with the values of both, see `Shape.few`; null if there is none. The same two lists meet again and again while code is written, and each time TLC would have to compare all of the values. Whether it can compare two values does not change, nor how they are written.
 pub fn Lists.both(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(4, 4, vm)?
-    let x: Lists_One = Lists.of(this, a, vm, mut th)?.keep(sf, 0, vm)
-    let y: Lists_One = Lists.of(this, b, vm, mut th)?.keep(sf, 1, vm)
+    let x: Lists_One = Lists.of_Values(this, a, vm, mut th)?.keep(sf, 0, vm)
+    let y: Lists_One = Lists.of_Values(this, b, vm, mut th)?.keep(sf, 1, vm)
     let r: Arr = Arr.cast(Map.get_v(x.nn(0x10e8b00)?.met_(vm).nn(0xe297d6b)?, Object { r: y.r }, vm, mut th)?.r, C_Value, vm)?.keep(sf, 2, vm)
     if ((r.r != 0) || Map.containsKey_v(x.nn(0x10e8b00)?.met_(vm).nn(0x87ec23a)?, Object { r: y.r }, vm, mut th)?) {
         return leave(r, sf, mut th)
     }
     r = Shape.few_List_java(Shape.both(a, b, vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 2, vm)
     if r.r != 0 {
-        r = Lists.of(this, r, vm, mut th)?.nn(0xf6aa298)?.list_(vm).keep(sf, 2, vm)
+        r = Lists.of_Values(this, r, vm, mut th)?.nn(0xf6aa298)?.list_(vm).keep(sf, 2, vm)
     }
     let _ = Map.put_v(x.nn(0x10e8b00)?.met_(vm).nn(0x670c170)?, Object { r: y.r }, Object { r: r.r }, vm, mut th)?
     return leave(r, sf, mut th)
@@ -199,15 +223,136 @@ pub fn Lists.from_(this: Lists, l: List_java, vm: VM, mut th: Th) -> Arr needs {
         return leave(Arr.null, sf, mut th)
     }
     Arrays.sort_Objects_Comparator(v, Comparator { r: Lists_L1.new(vm, mut th)?.r }.keep(sf, 3, vm), vm, mut th)?
-    return leave(Lists.of(this, v, vm, mut th)?.nn(0xf6aa298)?.list_(vm), sf, mut th)
+    return leave(Lists.of_Values(this, v, vm, mut th)?.nn(0xf6aa298)?.list_(vm), sf, mut th)
+}
+
+/// Whether TLC can compare each value of both lists with each other one, see `Questions.near`. While code is made, the same two meet again and again: whatever a name stands for is compared with the same list each time.
+///
+/// Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: what was found out about two lists is kept (`mates` with `MET`), from src/code.blood.
+pub fn Lists.near(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(3, 6, vm)?
+    let x: Lists_One = Lists.of_Values(this, a, vm, mut th)?.keep(sf, 0, vm)
+    let y: Lists_One = Lists.of_Values(this, b, vm, mut th)?.keep(sf, 1, vm)
+    if x.nn(0x3b1d41b)?.id_(vm) > y.nn(0x48051f2)?.id_(vm) {
+        let z: Lists_One = x
+        x = y.keep(sf, 0, vm)
+        y = z.keep(sf, 1, vm)
+    }
+    let r: Boolean = Boolean.cast(Map.get_v(x.nn(0x8ff1fc9)?.near_(vm).nn(0x7f3f274)?, Object { r: y.r }, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
+    if r.r == 0 {
+        th.more(sf, 3, 6, vm)
+        let _ = { let t3: Map = x.nn(0x8ff1fc9)?.near_(vm); let t4: Object = Object { r: y.r }; let t5: Object = Object { r: ({ r = Boolean.valueOf_boolean(Questions.near_Values(Arr.cast(({ let t1: Collection = Collection { r: Shape.both(x.nn(0x0025f6c)?.list_(vm), y.nn(0x0d0dd43)?.list_(vm), vm, mut th)?.r }.keep(sf, 4, vm); let t2: Arr = Arr.new(0, C_Value, vm, mut th)?.keep(sf, 3, vm); Collection.toArray_Objects_v(t1.nn(0xaa1485a)?, t2, vm, mut th)? }).r, C_Value, vm)?.keep(sf, 5, vm), Questions.on(vm, mut th)?, mut th)?, Boolean.on(vm, mut th)?); r }).r }; Map.put_v(t3.nn(0x8952f22)?, t4, t5, vm, mut th)? }
+        th.sp = sf + 3
+    }
+    return leave(Boolean.booleanValue(r.nn(0x7e41259)?, vm), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Lists.column(this: Lists, v: Arr, vm: VM, mut th: Th) -> Lists_Column needs { Os } fails { Ex } {
+    let sf = th.enter(3, 4, vm)?
+    let l: Arr = Shape.few_List_java(Arrays.asList(v, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 0, vm)
+    let w: LongArr = LongArr.new(v.len(0x4eec04b, vm)?, vm, mut th)?.keep(sf, 1, vm)
+    if l.r == 0 {
+        {
+            let i: i32 = 0
+            while i < w.len(0x5bd3e22, vm)? {
+                th.poll(vm)
+                w.set(i, { let t1: Terms = this.terms_(vm); let t2: Value = Value { r: v.at(i, 0x7de8ae2, vm)? }.keep(sf, 2, vm); Terms.of(t1.nn(0x62ea0ff)?, t2, vm, mut th)? }, 0x34893c2, vm)?
+                i = i + 1
+            }
+        }
+        return leave(Lists_Column.new(Arr.null, w, vm, mut th)?, sf, mut th)
+    }
+    if l.len(0xcddd5e6, vm)? == 1 {
+        return leave(Lists_Column.new(l, w, vm, mut th)?, sf, mut th)
+    }
+    let o: Lists_One = Lists.of_Values(this, l, vm, mut th)?.keep(sf, 2, vm)
+    {
+        let i: i32 = 0
+        th.more(sf, 3, 4, vm)
+        while i < w.len(0x5bd3e22, vm)? {
+            th.poll(vm)
+            w.set(i, ({ let t5: Lists_One = o; let t6: i64 = { let t3: Terms = this.terms_(vm); let t4: Value = Value { r: v.at(i, 0x7de8ae2, vm)? }.keep(sf, 3, vm); Terms.of(t3.nn(0x62ea0ff)?, t4, vm, mut th)? }; Lists_One.place(t5.nn(0xfb9ee4c)?, t6, vm)? }).to_i64(), 0x34893c2, vm)?
+            i = i + 1
+        }
+        th.sp = sf + 3
+    }
+    return leave(Lists_Column.new(o.nn(0x8bff2dd)?.list_(vm), w, vm, mut th)?, sf, mut th)
+}
+
+// Another one if there is none, because null is an answer that is kept, too.
+/// What the functions of a list give for an argument that is known: where one doesn't have it in its domain, or where TLC can't compare the two, there is the value of another one, and `ok` is 0. Null if none has it. A name that stands for a value of
+/// a list is applied at many places, and code for them is written several times.
+@overflow(wrap)
+pub fn Lists.given(this: Lists, l: Arr, a: Value, open: Function_java, vm: VM, mut th: Th) -> Lists_Given needs { Os } fails { Ex } {
+    let sf = th.enter(8, 8, vm)?
+    let o: Lists_One = Lists.of_Values(this, l, vm, mut th)?.keep(sf, 0, vm)
+    let w: i64 = Terms.of(this.terms_(vm).nn(0x62ea0ff)?, a, vm, mut th)?
+    let g: Lists_Given = Lists_Given.cast(({ let t1: Map = o.nn(0x032dfea)?.given_(vm); let t2: Object = Object { r: Long.valueOf_long(w, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Map.get_v(t1.nn(0x9f91ac9)?, t2, vm, mut th)? }).r, vm)?.keep(sf, 1, vm)
+    if g.r != 0 {
+        return leave(if g.r == Lists.NONE_(vm).r { Lists_Given.null } else { g }, sf, mut th)
+    }
+    let n: i32 = o.nn(0x8bff2dd)?.list_(vm).len(0x6469682, vm)?
+    if o.nn(0x1ba9722)?.opened_(vm).r == 0 {
+        let f: Arr = Arr.new(n, C_V_Fcn, vm, mut th)?.keep(sf, 2, vm)
+        let t3: Lists_One = o; let t4: Arr = Arr.new(n, C_Lists_One, vm, mut th)?; t3.nn(0x4e4c4ee)?.domains_set(t4, vm)
+        {
+            let i: i32 = 0
+            while i < n {
+                th.poll(vm)
+                if (({ let t7: V_Fcn = V_Fcn.cast(({ let t5: Function_java = open; let t6: Object = Object { r: Value { r: o.nn(0x8bff2dd)?.list_(vm).at(i, 0x47665fb, vm)? }.r }.keep(sf, 3, vm); Function_java.apply_v(t5.nn(0xe3ed5d6)?, t6, vm, mut th)? }).r, vm)?; f.set(i, t7.r, C_V_Fcn, 0x01f1c9a, vm)?; t7 }).r != 0) {
+                    o.nn(0x0363f91)?.domains_(vm).keep(sf, 5, vm).set(i, Lists.of_Values(this, V_Fcn { r: f.at(i, 0xaf6ad73, vm)? }.nn(0x22a880e)?.dom_(vm).keep(sf, 4, vm), vm, mut th)?.r, C_Lists_One, 0xc32d9db, vm)?
+                }
+                i = i + 1
+            }
+        }
+        o.nn(0x78eabf3)?.opened_set(f, vm)
+    }
+    let r: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 2, vm)
+    let arg: Arr = Arr.from([a.r], C_Value, vm, mut th)?.keep(sf, 3, vm)
+    let ok: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 4, vm)
+    let one: Value = Value.null
+    {
+        let i: i32 = 0
+        while i < n {
+            th.poll(vm)
+            let d: Lists_One = Lists_One { r: o.nn(0x0363f91)?.domains_(vm).at(i, 0xc7c81b4, vm)? }.keep(sf, 6, vm)
+            if ((d.r == 0) || (d.list_(vm).len(0xcd9b58c, vm)? == 0)) || !Lists.near(this, d.list_(vm), arg, vm, mut th)? {
+                i = i + 1
+                continue
+            }
+            let k: i32 = Lists_One.alike(d, w, vm)?
+            if k < 0 {
+                i = i + 1
+                continue
+            }
+            r.set(i, V_Known.cast(V { r: V_Fcn { r: o.nn(0x1ba9722)?.opened_(vm).at(i, 0x949405b, vm)? }.nn(0x5f73769)?.vals_(vm).at(k, 0xa2949dd, vm)? }.r, vm)?.nn(0xeab6694)?.v_(vm).r, C_Value, 0x9cd02ad, vm)?
+            ok.set(i, 1i64, 0x679bdfa, vm)?
+            one = Value { r: r.at(i, 0x4a49386, vm)? }.keep(sf, 5, vm)
+            i = i + 1
+        }
+    }
+    if one.r != 0 {
+        {
+            let i: i32 = 0
+            while i < n {
+                if (Value { r: r.at(i, 0x4a49386, vm)? }.r == 0) {
+                    r.set(i, one.r, C_Value, 0x9cd02ad, vm)?
+                }
+                i = i + 1
+            }
+        }
+    }
+    let _ = { let t8: Map = o.nn(0x032dfea)?.given_(vm); let t9: Object = Object { r: Long.valueOf_long(w, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 7, vm); let t10: Object = Object { r: ({ g = (if one.r == 0 { Lists.NONE_(vm) } else { Lists_Given.new(Lists.column(this, r, vm, mut th)?.keep(sf, 6, vm), ok, vm, mut th)? }).keep(sf, 1, vm); g }).r }; Map.put_v(t8.nn(0xd7f73e7)?, t9, t10, vm, mut th)? }
+    return leave(if one.r == 0 { Lists_Given.null } else { g }, sf, mut th)
 }
 
 /// Where the values of one list are in another one, -1 for those that are not there.
 @overflow(wrap)
 pub fn Lists.places(this: Lists, from_: Arr, to: Arr, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
     let sf = th.enter(3, 3, vm)?
-    let x: Lists_One = Lists.of(this, from_, vm, mut th)?.keep(sf, 0, vm)
-    let y: Lists_One = Lists.of(this, to, vm, mut th)?.keep(sf, 1, vm)
+    let x: Lists_One = Lists.of_Values(this, from_, vm, mut th)?.keep(sf, 0, vm)
+    let y: Lists_One = Lists.of_Values(this, to, vm, mut th)?.keep(sf, 1, vm)
     let r: IntArr = IntArr.cast(Map.get_v(x.nn(0x0f2469f)?.places_(vm).nn(0x1ec74f2)?, Object { r: y.r }, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
     if r.r == 0 {
         r = IntArr.new(x.nn(0xd71385a)?.words_(vm).len(0x83c9866, vm)?, vm, mut th)?.keep(sf, 2, vm)
@@ -225,14 +370,14 @@ pub fn Lists.places(this: Lists, from_: Arr, to: Arr, vm: VM, mut th: Th) -> Int
 
 pub fn Lists.same(this: Lists, a: Arr, b: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave((a.r == b.r) || ((a.len(0x3fe6da9, vm)? == b.len(0x4cceb80, vm)?) && (Lists.of(this, a, vm, mut th)?.keep(sf, 0, vm).r == Lists.of(this, b, vm, mut th)?.r)), sf, mut th)
+    return leave((a.r == b.r) || ((a.len(0x3fe6da9, vm)? == b.len(0x4cceb80, vm)?) && (Lists.of_Values(this, a, vm, mut th)?.keep(sf, 0, vm).r == Lists.of_Values(this, b, vm, mut th)?.r)), sf, mut th)
 }
 
 /// The place of a value, -1 if there is none. Asks if TLC can't compare it with all of them.
 @overflow(wrap)
 pub fn Lists.place(this: Lists, l: Arr, v: Value, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let sf = th.enter(2, 2, vm)?
-    let o: Lists_One = Lists.of(this, l, vm, mut th)?.keep(sf, 0, vm)
+    let o: Lists_One = Lists.of_Values(this, l, vm, mut th)?.keep(sf, 0, vm)
     let w: i64 = Terms.of(this.terms_(vm).nn(0x62ea0ff)?, v, vm, mut th)?
     let k: i32 = Lists_One.place(o.nn(0xfb9ee4c)?, w, vm)?
     if ((k >= 0) || ((k == (-1)) && ({ let t1: Collection = Collection { r: o.nn(0x5c520d8)?.others_(vm).r }; let t2: Object = Object { r: Long.valueOf_long(w, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Collection.contains_v(t1.nn(0xd25bae4)?, t2, vm, mut th)? }))) {
@@ -265,6 +410,20 @@ pub fn Lists.place(this: Lists, l: Arr, v: Value, vm: VM, mut th: Th) -> i32 nee
     let sf = th.begin(1, vm)
     th.begun(sf, vm)?
     fail thrown(Compiler.ask_Str(S_a_member_that_can_t_be_compared, Compiler.on(vm, mut th)?, mut th)?.nn(0x4cd9819)?.r)
+}
+
+// Static initializers
+pub fn Lists.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Lists.NONE_set(Lists_Given.new(Lists_Column.null, LongArr.null, vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn Lists.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2149) { return vm }; Lists.start(vm, mut th)?; vm }
+@cold pub fn Lists.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2149, C_Lists, vm, mut th)? { return () }
+    try {
+        Lists.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2149, C_Lists, e, vm, mut th) } }
+    initEnd(2149, vm)
 }
 
 // java.util.Comparator for tlc2.value.IValue.compareTo(Ljava.lang.Object;)I
@@ -306,16 +465,26 @@ pub const Lists_One.null: Lists_One = Lists_One { r: 0 }
 @inline(always) pub fn Lists_One.joined_set(this: Lists_One, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Lists_One.places_(this: Lists_One, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Lists_One.places_set(this: Lists_One, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Lists_One.good_(this: Lists_One, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed).to_i8() }
-@inline(always) @overflow(wrap) pub fn Lists_One.good_set(this: Lists_One, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Lists_One.others_(this: Lists_One, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Lists_One.others_set(this: Lists_One, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_One.near_(this: Lists_One, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_One.near_set(this: Lists_One, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_One.given_(this: Lists_One, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_One.given_set(this: Lists_One, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_One.opened_(this: Lists_One, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_One.opened_set(this: Lists_One, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_One.domains_(this: Lists_One, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 13].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_One.domains_set(this: Lists_One, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Lists_One.good_(this: Lists_One, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed).to_i8() }
+@inline(always) @overflow(wrap) pub fn Lists_One.good_set(this: Lists_One, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_One.others_(this: Lists_One, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_One.others_set(this: Lists_One, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.r, std.sync.Ordering.Relaxed) }
 
 @overflow(wrap)
 pub fn Lists_One.init(this: Lists_One, l: Arr, n: i32, w: LongArr, h: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.met_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
     this.joined_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
     this.places_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
+    this.near_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
+    this.given_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
     this.others_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }, vm)
     this.list_set(l, vm)
     this.id_set(n, vm)
@@ -343,7 +512,7 @@ pub fn Lists_One.init(this: Lists_One, l: Arr, n: i32, w: LongArr, h: i64, vm: V
 }
 pub fn Lists_One.new(a0: Arr, a1: i32, a2: LongArr, a3: i64, vm: VM, mut th: Th) -> Lists_One needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Lists_One { r: alloc(C_Lists_One, 12, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Lists_One { r: alloc(C_Lists_One, 16, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, a2, a3, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -425,4 +594,54 @@ pub fn Lists_One.has(this: Lists_One, o: Lists_One, vm: VM) -> bool fails { Ex }
         this.good_set((if Shape.all_(this.list_(vm), vm, mut th)? { 1i32 } else { 2 }).to_i8(), vm)
     }
     return this.good_(vm) == 1
+}
+
+// What each function of a list gives for one argument, and which of them have it in their domain.
+// class stla.spec.Lists$Given
+@derive(Copy, Eq) pub struct Lists_Given { pub r: u32 }
+pub const Lists_Given.null: Lists_Given = Lists_Given { r: 0 }
+@inline(always) pub fn Lists_Given.nn(this: Lists_Given, site: u64) -> Lists_Given fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Lists_Given.keep(this: Lists_Given, sf: u32, k: u64, vm: VM) -> Lists_Given { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Lists_Given.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Lists_Given }
+@inline(always) pub fn Lists_Given.cast(o: u32, vm: VM) -> Lists_Given fails { Ex } { if o != 0 && !Lists_Given.is(o, vm) { fail badCast(o, C_Lists_Given, vm) }; Lists_Given { r: o } }
+@inline(always) pub fn Lists_Given.vals_(this: Lists_Given, vm: VM) -> Lists_Column { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Lists_Column { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_Given.vals_set(this: Lists_Given, v: Lists_Column, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_Given.ok_(this: Lists_Given, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_Given.ok_set(this: Lists_Given, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Lists_Given.init(this: Lists_Given, v: Lists_Column, k: LongArr, vm: VM) {
+    this.vals_set(v, vm)
+    this.ok_set(k, vm)
+    return ()
+}
+pub fn Lists_Given.new(a0: Lists_Column, a1: LongArr, vm: VM, mut th: Th) -> Lists_Given needs { Os } fails { Ex } {
+    let this = Lists_Given { r: alloc(C_Lists_Given, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
+}
+
+// Values, one for each of some others: the different ones of them in TLC's order, and the place of each; or no list, and the word of each.
+// class stla.spec.Lists$Column
+@derive(Copy, Eq) pub struct Lists_Column { pub r: u32 }
+pub const Lists_Column.null: Lists_Column = Lists_Column { r: 0 }
+@inline(always) pub fn Lists_Column.nn(this: Lists_Column, site: u64) -> Lists_Column fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Lists_Column.keep(this: Lists_Column, sf: u32, k: u64, vm: VM) -> Lists_Column { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Lists_Column.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Lists_Column }
+@inline(always) pub fn Lists_Column.cast(o: u32, vm: VM) -> Lists_Column fails { Ex } { if o != 0 && !Lists_Column.is(o, vm) { fail badCast(o, C_Lists_Column, vm) }; Lists_Column { r: o } }
+@inline(always) pub fn Lists_Column.list_(this: Lists_Column, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_Column.list_set(this: Lists_Column, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Lists_Column.words_(this: Lists_Column, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Lists_Column.words_set(this: Lists_Column, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Lists_Column.init(this: Lists_Column, l: Arr, w: LongArr, vm: VM) {
+    this.list_set(l, vm)
+    this.words_set(w, vm)
+    return ()
+}
+pub fn Lists_Column.new(a0: Arr, a1: LongArr, vm: VM, mut th: Th) -> Lists_Column needs { Os } fails { Ex } {
+    let this = Lists_Column { r: alloc(C_Lists_Column, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
 }

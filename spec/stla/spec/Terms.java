@@ -48,7 +48,7 @@ final class Terms {
   /** The memory for all of this, together with the states of the store. */
   final Share share;
   final Lists lists = new Lists(this);
-  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(() -> Arrays.fill(values, null)); pair = new Pair(); number(pair); place(table); }
+  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(() -> Arrays.fill(values, null)); pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
 
   // ---------------------------------------------------------------- values
 
@@ -166,7 +166,9 @@ final class Terms {
 
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
-    long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd(); if (!share.has(size * 8L) || size > 1 << 30) throw full();
+    long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd();
+    // The old array is still there while the new one is filled. Where there is no room for one that is twice as large, a quarter more is enough for a while.
+    if (!share.has(size * 8L) || size > 1 << 30) { size = cells.length + (cells.length >> 2) + m; if (!share.has(size * 8L) || size > 1 << 30) throw full(); }
     try { long[] c = Arrays.copyOf(cells, (int) size); share.take((size - cells.length) * 8L); cells = c; place(table); } catch (OutOfMemoryError e) { throw full(); }
   }
   /** Room for the number of one more value, and in the tables. */
@@ -500,6 +502,20 @@ private int place(int f, int x) {
     default: throw no();
   }
 }
+/**
+ * `f @@ g`. TLC looks for each argument of g among those of f, and then puts all of them in order: it makes the result anew, also if g adds nothing. Both have their arguments in order, and here all of these can be compared.
+ *
+ * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `combine`, from src/value.blood.
+ */
+int merge(int f, int g) {
+  if (!function(f) || !function(g)) throw no(); int a = domain(f), b = domain(g), m = count(f), n = count(g); if (m > MANY || n > MANY || m > 0 && type(a) == 0 || n > 0 && type(b) == 0 || m > 0 && n > 0 && type(a) != type(b)) throw no();
+  int[] d = new int[m + n], v = new int[m + n]; int k = 0;
+  for (int i = 0, j = 0; i < m || j < n; ) {
+    int x = i < m ? member(a, i) : 0, y = j < n ? member(b, j) : 0, c = i == m ? 1 : j == n ? -1 : compare(x, y);
+    if (c > 0) { d[k] = y; v[k++] = entry(g, j++); } else { d[k] = x; v[k++] = entry(f, i++); if (c == 0) j++; }
+  }
+  return over(FUNCTION, tuple(SET, d, k), Arrays.copyOf(v, k));
+}
 /** What a function gives for an argument that it has. */
 int apply(int f, int x) { int i = place(f, x); if (i < 0) throw no(); return entry(f, i); }
 /** [f EXCEPT ![x] = g] for an argument that it has. */
@@ -634,8 +650,11 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   private long[] took = new long[64], times = new long[64]; private long within;
   List<String> report() { List<String> l = new ArrayList<>(); for (int i = 1; i <= questions.size() && i < took.length; i++) if (took[i] >= 1000000) l.add(took[i] / 1000 + "\t" + times[i] + "\t" + (about == null ? "question " + i : about.place(questions.get(i - 1)))); return l; }
   private long answer1(long k, long a, long b) { if (depth >= 200) return NO; depth++; Question q = questions.get((int) k - 1); try { if (!q.sure) Run.slips(); return q.answer(a, b); } catch (Full e) { throw e; } catch (IllegalStateException e) { if (q.sure) throw e; Run.slip(e, "in an answer"); return NO; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return NO; } finally { depth--; } }
-  /** `-Dstla.compile.answers=N`, for tests: the table never gets more than about N places. */
-  private static final int MOST = Integer.getInteger("stla.compile.answers", 1 << 26);
+  /**
+   * The table never gets more than about so many places: a 32nd of the heap. When it is full, everything is forgotten. Most answers are about the state that the code is at, or about one that is near: in the models with the most answers, 4 million places are as
+   * fast as 64 million, and the states need the memory more. `-Dstla.compile.answers=N`, for tests.
+   */
+  private static final int MOST = Integer.getInteger("stla.compile.answers", (int) Long.highestOneBit(Math.max(1 << 14, Math.min(1 << 26, Engine.heap() >> 10))));
   private boolean wider() {
     long need = (table.length - 4) * 16L; if (!share.has(need) || table[0] >= MOST) return false;
     long[] t; try { t = new long[4 + (table.length - 4) * 2]; } catch (OutOfMemoryError e) { return false; }

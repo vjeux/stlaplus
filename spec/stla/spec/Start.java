@@ -87,9 +87,14 @@ public final class Start {
   private long code(Mach m) { return code(m.code(), m.n); }
   private long code(byte[] b, int n) { long at = Machine.code(b); if (at == 0) throw new Late("no machine code"); free.add(new long[] {at, n}); return at; }
 
+  /** No form of a value has a place in the row at first, see `Pack`. If one needs it, all of them get one, and everything begins again. */
   private void make() {
+    if (make(false)) return; for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); made = 0; size = parts = placed = 0; rows = new long[16][]; parents = new int[16][]; table = new long[1 << 13]; shift = 64 - 13; test = new Code[4];
+    if (!make(true)) throw new Late("no place for a value");
+  }
+  private boolean make(boolean forms) {
     vars = TLCState.Empty.getVars().length; engine.take(engine.first(vars)); Code c = engine.first(); if (c == null) throw new Late("a long predicate"); if (Code.always(c.all)) throw new Late("" + c.reasons);
-    pack = Pack.of(engine.shapes, new Pack.Seen(engine.words), false); List<Integer> emits = new ArrayList<>(); Code all = Whole.first(c, engine.shapes, pack, engine.kept, emits); if (Code.always(all.all)) throw new Late("" + all.reasons); Mach m = new Mach(all, false, true, false, true);
+    pack = Pack.of(engine.shapes, new Pack.Seen(engine.words), false); if (forms) pack = pack.placed(); List<Integer> emits = new ArrayList<>(); Code all = Whole.first(c, engine.shapes, pack, engine.kept, emits); if (Code.always(all.all)) { if (!forms) return false; throw new Late("" + all.reasons); } Mach m = new Mach(all, false, true, false, true);
     // What TLC looks at only for new states is looked at in the same way here. All conditions count: there is no state in front of them.
     ExprNode[] l = tool.getModelConstraints(); Action[] v = tool.getInvariants(), im = tool.getImpliedInits(), both = Arrays.copyOf(v, v.length + im.length); System.arraycopy(im, 0, both, v.length, im.length); int in = engine.words + 1; V[] old = engine.old;
     // TLC also looks at the invariants of an initial state outside of the constraints, and `Loop` does not: so where one of them does not hold, the test of the constraints asks.
@@ -100,7 +105,7 @@ public final class Start {
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; words[Loop.SHIFT] = shift; int k; while ((k = Machine.search(at, words, places, rows, parents, parts, table, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
-      if (k == 0) throw new Late(all.reasons.get((int) regs[0])); int end = (int) out[0]; made += (end - 2) / (pack.total + 2); enter(end); if (k == 1) return; out[1] = ROOM;
+      if (k == 0 && regs[0] == Whole.NARROW && !forms) return false; if (k == 0) throw new Late(all.reasons.get((int) regs[0])); int end = (int) out[0]; made += (end - 2) / (pack.total + 2); enter(end); if (k == 1) return true; out[1] = ROOM;
     }
   }
   private static final int STATE = 0, VALID = 3;

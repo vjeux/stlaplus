@@ -16,8 +16,8 @@ final class Lowest extends Asm {
   /** How many words that are. */
   static int words(long[][] mask) { int n = TABLES + 2 * mask.length; for (long[] m : mask) n += m.length; return n; }
 
-  /** `from`, `mask`: for each step its first word in the row, and which bits of its words count. */
-  Lowest(Pack p, int[] from, long[][] mask) {
+  /** `from`, `mask`, `shown`: for each step its first word in the row, which bits of its words count, and whether its smallest words are compared. */
+  Lowest(Pack p, int[] from, long[][] mask, boolean[] shown) {
     int top = label(), mark = label(), out = label(), bits = TABLES + 2 * mask.length; boolean[] there = new boolean[p.moving];
     push(R14); push(R15); load(R8, RDI, AT * 8); load(R9, RDI, END * 8); number(R15, Pack.MIX);
     here(top);
@@ -36,7 +36,7 @@ final class Lowest extends Asm {
         if (k == 0) { jump(found); here(no); number(ADD, RAX, (2 * n + 1) * 8); }
       }
       here(found);
-      for (int j = 0; j < n; j++) {
+      if (shown[i]) for (int j = 0; j < n; j++) {
         int to = from[i] + j - p.moving; load(R14, RAX, (n + 1 + j) * 8);
         if (there[to - p.key]) with(OR, R10, to * 8, R14); else store(R14, R10, to * 8); there[to - p.key] = true;
       }

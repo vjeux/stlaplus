@@ -14,7 +14,7 @@ import util.UniqueString;
  * these are equal. The state itself stays as it was when TLC found the first one with that key. There are three ways to a key:
  *
  * - A view that has some variables as they are: only the words of these are compared, see {@link Front}.
- * - Symmetry without a view, if the permutations form a group: the smallest words that they make of the row, see {@link Images}.
+ * - Symmetry, if the permutations form a group: the smallest words that they make of the row, see {@link Images}. With such a view beside it, only those of its variables are compared.
  * - Anything else: a value with a number like all others, a tuple of all variables or the value of the view.
  *
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the three ways to a key, a few permutations that give all others (`few`), and forms with room for all that the permutations make of their values (`close`), from src/keys.blood, src/sym.blood and docs/engine.md, section 15.
@@ -34,24 +34,28 @@ final class Keys {
   private static final boolean ROWS = !"false".equals(System.getProperty("stla.compile.keys"));
   /** The variables that the view is made of, or null; and whether it is about the smallest words. */
   private boolean[] in; private boolean images;
+  /** Whether a variable counts for the key. */
+  boolean sees(int i) { return in == null || in[i]; }
   /** A few permutations that give all others. */
   int[] few;
   private void choose() {
-    if (!ROWS) return; if (perms == null) { boolean[] b = new boolean[TLCState.Empty.getVars().length]; if (viewed(view, null, b, 0) != null) in = b; return; }
-    if (view != null || !fair) return; few = few(); images = few != null;
+    if (!ROWS) return; boolean[] b = null; if (view != null && viewed(view, null, b = new boolean[TLCState.Empty.getVars().length], 0) == null) return;
+    if (perms != null) { if (!fair) return; few = few(); images = few != null; if (!images) return; } in = b;
   }
   /** Whether the key is one word that the code has to ask for. */
   boolean asks() { return in == null && !images; }
   /** Which words of a row are compared, for these forms; null if it is the one for the key. */
   Front front(Shape[] s) { return images ? new Images(this, s) : in != null ? Front.of(s, in) : null; }
-  /** What the view is made of, on a state; marks its variables. Null if it is more than some variables in tuples. */
+  /** What the view is made of, on a state; marks its variables. Null if it is more than some variables and constants in tuples. */
   private V viewed(SemanticNode e, V[] s, boolean[] b, int deep) {
-    if (!(e instanceof OpApplNode) || deep > 50) return null; OpApplNode n = (OpApplNode) e; SymbolNode o = n.getOperator(); int op = BuiltInOPs.getOpCode(o.getName());
+    if (e instanceof NumeralNode || e instanceof StringNode) return known(engine.tool.eval(e, Context.Empty, TLCState.Empty)); if (!(e instanceof OpApplNode) || deep > 50) return null; OpApplNode n = (OpApplNode) e; SymbolNode o = n.getOperator(); int op = BuiltInOPs.getOpCode(o.getName());
     if (op == ToolGlobals.OPCODE_tup) { V[] l = new V[n.getArgs().length]; Value[] d = new Value[l.length]; for (int i = 0; i < l.length; i++) { d[i] = IntValue.gen(i + 1); if ((l[i] = viewed(n.getArgs()[i], s, b, deep + 1)) == null) return null; } return new V.Fcn(V.TUPLE, d, l); }
-    if (op != 0 || n.getArgs().length > 0) return null; Object v = engine.tool.lookup(o, Context.Empty, false);
+    if (op != 0 || n.getArgs().length > 0) return null; Object v = engine.tool.lookup(o, Context.Empty, false); if (v instanceof Value) return known(v);
     if (v == o && o.getKind() == tla2sany.semantic.ASTConstants.VariableDeclKind) { int k = o.getName().getVarLoc(); if (k < 0) return null; b[k] = true; return s == null ? new V.Int(0) : s[k]; }
     return v instanceof OpDefNode && ((OpDefNode) v).getArity() == 0 && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && ((OpDefNode) v).getBody() != null ? viewed(((OpDefNode) v).getBody(), s, b, deep + 1) : null;
   }
+  /** A constant that TLC writes in one way, whatever happens: it is sorted, and all of it is listed. */
+  private static V known(Object v) { return Compiler.plain((Value) v) && Print.can((Value) v) ? new V.Known((Value) v) : null; }
   private int[] few() {
     int n = to.length; java.util.Map<java.util.List<Integer>, Integer> number = new java.util.HashMap<>(); java.util.List<int[]> all = new java.util.ArrayList<>(java.util.Arrays.asList(to)); int[] same = new int[ModelValue.mvs.length]; for (int i = 0; i < same.length; i++) same[i] = i; all.add(same);
     for (int i = 0; i <= n; i++) number.put(ints(all.get(i)), i); boolean[] there = new boolean[n + 1]; int[] list = new int[n + 1], g = new int[n]; int m = 1, k = 0; list[0] = n; there[n] = true;
@@ -113,6 +117,7 @@ final class Keys {
   /** For tests: two rows have the same words in front exactly if TLC finds the same smallest state. */
   void check(Pack p, long[] row, int at) {
     if (!images) return; long[] w = new long[p.bits.length + 2]; p.unpack(row, at, w, 1); V[] s = engine.old; long[] v = new long[s.length]; int[] q = {1}; for (int i = 0; i < v.length; i++) v[i] = terms.word(terms.form(s[i], w, q)); int k = (int) smallest(v);
+    if (in != null) { int[] e = new int[s.length]; int n = 0; for (int i = 0; i < e.length; i++) if (in[i]) e[n++] = terms.entry(k, i); k = (int) terms.word(terms.tuple(Terms.TUPLE, e, n)); }
     java.util.List<Long> l = new java.util.ArrayList<>(); for (int i = 0; i < p.width; i++) l.add(row[at + i]); if (pack != p) { pack = p; front.clear(); back.clear(); } Integer o = front.putIfAbsent(l, k); java.util.List<Long> b = back.putIfAbsent(k, l);
     if (o != null && o != k || b != null && !b.equals(l)) throw new IllegalStateException("other states are the same up to symmetry: " + terms.value(terms.word(k)));
   }
@@ -124,7 +129,7 @@ final class Keys {
     // All variables as one word: a state that comes again has its answer already.
     Code k = c.code; int n = s.length, all = c.box(s[0]); for (int i = 1; i < n; i++) all = k.pair(all, c.box(s[i]));
     int min = k.look(n == 1 ? least1 : least, all, k.constant(n)); if (view == null) return min;
-    V[] t = new V[n]; for (int i = 0; i < n; i++) t[i] = new V.Any(k.look(part, min, k.constant(i))); return c.view(view, t);
+    V[] t = new V[n]; for (int i = 0; i < n; i++) t[i] = new V.Any(Terms.READS ? k.read(min, k.constant(0), 3 + i) : k.look(part, min, k.constant(i))); return c.view(view, t);
   }
   /** The key of a state that TLC has made. Its values are sorted. Asks if there is none. */
   long of(TLCState s) {
