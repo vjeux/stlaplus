@@ -57,7 +57,7 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 - It can miss an error in a function that has a name in a `LET` or as an argument, if one of its values is used first and all of them later. 0.1.0 does that, too.
 - It takes an empty function with several arguments that comes out of a tuple for the empty sequence, where TLC ends with an error. 0.1.0 does that, too.
 - It can miss an error of `IsInjective` from the CommunityModules, for a function that has a name and is used before. 0.1.0 does that, too.
-- It can miss an error in an invariant with two conditions that use the same name for a function, if a step only changes what one of them reads. 0.1.0 does that, too.
+- It can miss an error in an invariant with two conditions that use the same name for a function or a set, if a step only changes what one of them reads. 0.1.0 does that, too.
 - With more than one worker and more than 32,767 steps from an initial state, it can end with "when writing the disk" where TLC goes on to the end.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
