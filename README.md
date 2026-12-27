@@ -51,9 +51,10 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 - With `TLCEval` of a tuple or record that has a union or a set of subsets inside, it can make too many states, stop with an error that isn't one, or miss one.
 - If one step goes through `SUBSET S` and another one through `S`, where `S` is a set that TLC doesn't list, it can count too many generated states.
 - With more than one worker, a specification whose result depends on when TLC lists one of its sets can end without an error that TLC reports.
+- It can miss an error where a specification looks for a function in a set of functions with different kinds of arguments, such as `{[z \in {m, 1, 2} |-> 1], [z \in {0, 1, 2} |-> 1]}` with a model value `m`. 0.1.0 does that, too.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
-The first five are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
+The first five are repaired already and come with the next release; the sixth is being repaired. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -118,7 +119,7 @@ They have been compared with the originals one by one, and all together: with on
 - REPL: the editor that opens with Ctrl-X Ctrl-E.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
 - Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
-- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on.
+- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on. With very little memory, such as `-Xmx64m`, a run can end with "Java heap space" where it doesn't in Java.
 - Options of `java` that need a Java virtual machine: agents and modules are refused, and `-Xlog`, `-XX:+HeapDumpOnOutOfMemoryError` and `-XX:+PrintFlagsFinal` do nothing.
 - Started without `-XX:+UseParallelGC`, TLC says in Java that this would be faster. There is only one collector here, so that warning does not come, unless you name another one, such as `-XX:+UseSerialGC`.
 - TLC's usage statistics are not sent: they need HTTPS.
