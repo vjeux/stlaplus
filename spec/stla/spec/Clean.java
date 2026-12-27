@@ -24,10 +24,10 @@ final class Clean {
       Code.Ins i = all[j];
       switch (i.op) {
         case Code.ASK: break;
-        case Code.TRY: drop(i.yes); if (i.yes.isEmpty()) continue; break;
+        case Code.TRY: drop(i.yes); if (i.yes.isEmpty()) continue; if (i.member > 0) uses[i.member]++; break;
         // The next round may read a cell further up than it is written.
         case Code.LOOP: cells(i.yes); drop(i.yes); if (i.yes.isEmpty()) continue; uses[i.a]++; break;
-        case Code.EMIT: for (int r : i.words()) uses[r]++; break;
+        case Code.EMIT: for (int r : i.words()) uses[r]++; if (i.member > 0) uses[i.member]++; break;
         case Code.RESULT: uses[i.a]++; break;
         case Code.CALL: case Code.RETURN: for (int r : i.in) uses[r]++; break;
         case Code.IF: {
@@ -66,11 +66,11 @@ final class Clean {
       switch (i.op) {
         case Code.ASK: break;
         case Code.CONST: write(i.to); break;
-        case Code.EMIT: for (int r : i.words()) read(r); break;
+        case Code.EMIT: for (int r : i.words()) read(r); if (i.member > 0) read(i.member); break;
         case Code.RESULT: read(i.a); break;
         case Code.RETURN: for (int r : i.in) read(r); break;
         case Code.CALL: for (int r : i.in) read(r); write(i.to); for (int k = 0; k < i.f.results; k++) write(i.a + k); break;
-        case Code.TRY: { int start = at; look(i.yes); at++; if (asks(i.yes)) { from[i.to] = start; to[i.to] = at; } break; } // its register is only needed where something asks
+        case Code.TRY: { int start = at; look(i.yes); at++; if (asks(i.yes)) { from[i.to] = start; to[i.to] = at; if (i.member > 0) read(i.member); } break; } // its register is only needed where something asks
         case Code.IF: read(i.a); if (i.yes != null) look(i.yes); if (i.no != null) look(i.no); break;
         case Code.MOVE: copy(i.a); write((int) i.k); break;
         case Code.LOOP: {

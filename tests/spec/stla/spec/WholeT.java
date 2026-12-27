@@ -13,9 +13,14 @@ import util.ToolIO;
  * too narrow on purpose, with a random seed.
  */
 public final class WholeT {
-  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c, r, out, regs, null) ? r : null; }
+  /** The answers of the engine: code can ask for them, and for parts of values. */
+  private static Terms terms;
+  static long[] run(Code c, long[] in, int inputs, List<V[]> out, List<long[]> regs) { long[] r = Arrays.copyOf(in, c.regs); return Code.run(c, r, out, regs, terms) ? r : null; }
   /** The number of an EMIT. */
   static int which(Code c, V[] s) { return Math.max(0, which(c.all, s, new int[1])); }
+  /** The same EMIT, and which action it stands for: in the loop over a group the member counts, too. */
+  private static Code.Ins emit(Code.Text l, V[] s) { for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.EMIT && i.state == s) return i; if (i.yes != null) { Code.Ins k = emit(i.yes, s); if (k != null) return k; } if (i.no != null) { Code.Ins k = emit(i.no, s); if (k != null) return k; } } return null; }
+  static int action(Code c, V[] s, long[] r, List<Integer> of, List<Integer> each) { Code.Ins i = emit(c.all, s); int k = (int) i.k; return of.get(k) + (i.member > 0 ? each.get(k) * (int) r[i.member] : 0); }
   private static int which(Code.Text l, V[] s, int[] n) { for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.EMIT) { if (i.state == s) return n[0]; n[0]++; } if (i.yes != null) { int k = which(i.yes, s, n); if (k >= 0) return k; } if (i.no != null) { int k = which(i.no, s, n); if (k >= 0) return k; } } return -1; }
   public static void main(String[] a) throws Exception {
     tlc2.util.FP64.Init(1);
@@ -30,7 +35,7 @@ public final class WholeT {
       while (!q.isEmpty() && all.size() < most) { TLCState s = q.poll(); for (Action x : tool.getActions()) { StateVec n = tool.getNextStates(x, s); for (int i = 0; i < n.size(); i++) { TLCState t = n.elementAt(i); if (tool.isInModel(t) && tool.isInActions(s, t) && seen.add(t.fingerPrint())) { q.add(t); all.add(t); } } } }
     } catch (Throwable e) { }
     if (all.isEmpty()) { o.println("NO STATES"); return; }
-    Engine n = new Engine(tool); int learn = 1 + rnd.nextInt(all.size());
+    Engine n = new Engine(tool); terms = n.terms; int learn = 1 + rnd.nextInt(all.size());
     for (TLCState s : all.subList(0, learn)) n.learn(s);
     for (Shape s : n.shapes) if (s.holds()) { o.println("HELD"); return; }
     n.compile();
@@ -39,23 +44,23 @@ public final class WholeT {
     if (z.states == 0) { o.println("NO ROWS"); return; }
     Pack p = Pack.of(n.shapes, z, false); long same = 0, asked = 0, narrow = 0, tests = 0, wider = 0; int size = 0, before = 0, regs = 0; String bad = null;
     if (rnd.nextInt(3) == 0) p = p.squeeze(rnd);
-    Code w = null; Code[] t = null; List<Integer> of = null; V[] now = null; int[] at = {n.words + 1}; V[] old = new V[n.shapes.length]; int[] at0 = {1}; for (int i = 0; i < old.length; i++) old[i] = n.shapes[i].value(at0); now = V2.renumber(old, at); V[] next = now, one = old;
+    Code w = null; Code[] t = null; List<Integer> of = null, each = null; V[] now = null; int[] at = {n.words + 1}; V[] old = new V[n.shapes.length]; int[] at0 = {1}; for (int i = 0; i < old.length; i++) old[i] = n.shapes[i].value(at0); now = V2.renumber(old, at); V[] next = now, one = old;
     Code[] plain = n.tests();
     for (long[] in : rows) {
       while (!p.fits(in, 1)) { p = p.with(in, 1); w = null; wider++; }
-      if (w == null) { w = Whole.next(n.codes, n.shapes, p, n.kept, of = new ArrayList<>()); t = new Code[plain.length]; for (int i = 0; i < t.length; i++) t[i] = plain[i] == null ? null : Whole.test(plain[i], p, i == 1 || i == 2 ? 2 : 1, i == 3 ? 1 : 0); size = w.size; regs = w.regs; for (Code c : n.codes) before += c.size; }
+      if (w == null) { w = Whole.next(n.codes, n.groups, n.shapes, p, n.kept, of = new ArrayList<>(), each = new ArrayList<>(), new ArrayList<>()); t = new Code[plain.length]; for (int i = 0; i < t.length; i++) t[i] = plain[i] == null ? null : Whole.test(plain[i], p, i == 1 || i == 2 ? 2 : 1, i == 3 ? 1 : 0); size = w.size; regs = w.regs; for (Code c : n.codes) before += c.size; }
       long[] row = new long[p.width + 1], back = new long[n.words + 1]; if (!p.pack(in, 1, row, 1)) { bad = "a row that does not fit"; break; }
       p.unpack(row, 1, back, 1); if (!Arrays.equals(in, back)) { bad = "another state from the row"; break; }
       List<V[]> out = new ArrayList<>(); List<long[]> r = new ArrayList<>(); if (run(w, row, p.width + 1, out, r) == null) { bad = "the new code ends early"; break; }
       int up = 0;
       for (int c = 0; c < n.codes.length && bad == null; c++) {
         // What the single action says: null if it asks, or if one of its next states has no place.
-        List<V[]> l = new ArrayList<>(); List<long[]> qr = new ArrayList<>(), x = new ArrayList<>(); boolean ok = run(n.codes[c], in, n.words + 1, l, qr) != null, place = true;
+        List<V[]> l = new ArrayList<>(); List<long[]> qr = new ArrayList<>(), x = new ArrayList<>(); boolean ok = run(n.codes[c], n.inputs(c, in), n.words + 2, l, qr) != null, place = true;
         if (ok) for (int i = 0; i < l.size(); i++) { long[] words = new long[n.words + 1]; Fit f = Fit.of(l.get(i), n.shapes, n.kept); List<Integer> k = new ArrayList<>(); for (V v : l.get(i)) V2.registers(v, k); long[] u = new long[k.size() + 1]; for (int j = 0; j < k.size(); j++) u[j + 1] = qr.get(i)[k.get(j)]; if (f == null || !f.of(u, 1, words, 1) || !p.fits(words, 1)) place = false; else x.add(words); }
         if (up < out.size() && out.get(up) == null && r.get(up)[0] == c) { asked++; long why = r.get(up)[1]; up++; if (ok && place || why >= Whole.OWN && ok) bad = "the new code asks: " + w.reasons.get((int) why); else if (ok) narrow++; continue; }
         if (!ok || !place) { bad = "the new code does not ask"; break; }
         for (int i = 0; i < x.size() && bad == null; i++, up++) {
-          if (up >= out.size() || out.get(up) == null || of.get(which(w, out.get(up))) != c) { bad = "next state " + (i + 1) + " of action " + (c + 1) + " is missing"; break; }
+          if (up >= out.size() || out.get(up) == null || action(w, out.get(up), r.get(up), of, each) != c) { bad = "next state " + (i + 1) + " of action " + (c + 1) + " is missing"; break; }
           long[] e = new long[p.width + 1]; p.pack(x.get(i), 1, e, 1); long[] g = new long[p.width + 1]; for (int k = 0; k < p.width; k++) g[k + 1] = r.get(up)[((V.Int) out.get(up)[k]).r];
           if (!Arrays.equals(e, g)) bad = "next state " + (i + 1) + ": " + Arrays.toString(e) + " and " + Arrays.toString(g);
           else if (r.get(up)[((V.Int) out.get(up)[p.width]).r] != p.hash(e, 1)) bad = "the hash of next state " + (i + 1);

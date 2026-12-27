@@ -40,6 +40,8 @@ import tlc2.value.impl.ValueExcept;
 public final class QuietTool extends Tool {
   /** The end of an evaluation that did not get a value. */
   public static class Stop extends RuntimeException { public Stop(String why) { super(why, null, false, false); } }
+  /** TLC has not made this string yet. As soon as it has, there is an answer. */
+  public static final class NewString extends Stop { NewString() { super("a new string"); } }
   private int left, depth;
   /** An evaluation that is deeper than this is left to TLC: one without an end takes a second until the stack is full, and that again and again. */
   private static final int DEEP = 5000;
@@ -111,6 +113,22 @@ public final class QuietTool extends Tool {
   public static boolean evaluates(Object v) { return v instanceof EvaluatingValue && kind(v) == EVAL; }
   /** TLC has strings in the order in which they were made. So who works something out ahead of time must not make a new one. */
   public static boolean makes(Object v, Value[] args) { return args.length > 0 && (kind(v) & STRINGS) != 0 && strings(args[0]); }
+  /**
+   * TLC has strings in the order in which they were made, so nobody else may make a new one. A string that is there already is nothing new: then the operator gives that one. Stops if TLC has not made it yet.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `answer` in src/tables.blood, which leaves a state to the evaluator if a string got a place in the order.
+   */
+  private void made(String m, Value[] a) {
+    String s = a[0] instanceof StringValue ? ((StringValue) a[0]).val.toString() : null, r;
+    switch (m) {
+      case "tlc2.module.Sequences.Concat": if (s == null || !(a[1] instanceof StringValue)) return; r = s + ((StringValue) a[1]).val; break;
+      case "tlc2.module.Sequences.Tail": if (s == null || s.isEmpty()) return; r = s.substring(1); break;
+      case "tlc2.module.Sequences.SubSeq": { if (s == null || !(a[1] instanceof tlc2.value.impl.IntValue) || !(a[2] instanceof tlc2.value.impl.IntValue)) return; int i = ((tlc2.value.impl.IntValue) a[1]).val, j = ((tlc2.value.impl.IntValue) a[2]).val; if (i <= j && (i < 1 || j > s.length())) return; r = i > j ? "" : s.substring(i - 1, j); break; }
+      case "tlc2.module.Sequences.Append": case "tlc2.module.Sequences.Head": case "tlc2.module.Sequences.SelectSeq": case "tlc2.module.Sequences.Len": return; // they fail for a string
+      default: throw new Stop("a new string");
+    }
+    if (util.UniqueString.internTbl.find(r) == null) throw new NewString();
+  }
   private static boolean strings(Value v) { if (v instanceof SetEnumValue) { for (Value x : ((SetEnumValue) v).elems.toArray()) if (x instanceof StringValue) return true; } return v instanceof StringValue; }
 
   @Override public Value eval(SemanticNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
@@ -151,7 +169,7 @@ public final class QuietTool extends Tool {
   private Value called1(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); int q = tlc2.value.impl.Filled.begin(); Value r; try { r = called(v, k, a, EvalControl.Clear); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return r; }
   private Value called(OpValue v, int k, Value[] a, int control) {
     if (k == EVAL) { Value x = a[0].toSetEnum(); if (x == null) x = a[0].toFcnRcd(); return x == null ? a[0] : x; }
-    if ((k & LOOPS) != 0) tlc2.value.impl.Filled.loops(method(v), a); if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) throw new Stop("a new string");
+    if ((k & LOOPS) != 0) tlc2.value.impl.Filled.loops(method(v), a); if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) made(method(v), a);
     if ((k & FOLD) != 0) for (Value x : a) if (early || x instanceof Enumerable && !stla.spec.Engine.steady(x) || x instanceof FunctionValue && !stla.spec.Engine.steady(((FunctionValue) x).getDomain())) throw new Stop("a set in an order that can change");
     Value r = v.eval(a, control); if (rough && a.length == 1 && r instanceof UserValue && ((UserValue) r).userObj instanceof tlc2.module.Sequences) of.put(r, a[0]); return r;
   }
@@ -161,7 +179,7 @@ public final class QuietTool extends Tool {
   public Value own(SymbolNode n) {
     used = true; Value v = made.get(n); if (v != null) return v;
     if (!(n instanceof OpDefNode) || ((OpDefNode) n).getArity() != 0) throw new Stop("something that TLC has to do");
-    try { v = own1((OpDefNode) n); } catch (tlc2.value.impl.Filled.Late e) { v = own1((OpDefNode) n); } made.put(n, v); return v;
+    try { v = own1((OpDefNode) n); } catch (tlc2.value.impl.Filled.Late e) { v = own1((OpDefNode) n); } made.put(n, v); if (following && lookup(n, Context.Empty, false) instanceof Value) follow(); return v;
   }
   private Value own1(OpDefNode n) {
     Value v; int q = tlc2.value.impl.Filled.begin(); try { v = evalImpl(n.getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); if (!rough) v.deepNormalize(); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return v;
@@ -176,6 +194,12 @@ public final class QuietTool extends Tool {
   /** The copies of values that TLC keeps without a name of the specification, for example what \E Q \in {R} has put into the context of an action. By TLC's own object, and always the same copy. */
   private final Map<Value, Value> copies = new IdentityHashMap<>();
   public Value copy(Value own, java.util.function.UnaryOperator<Value> fresh) { Value v = copies.get(own); if (v == null) copies.put(own, v = fresh.apply(own)); return v; }
+  /** Before someone goes through all next states as TLC would: the copies get the lists that TLC's own objects have by now. */
+  public void follow() {
+    for (Map.Entry<SymbolNode, Value> m : made.entrySet()) { Object v = lookup(m.getKey(), Context.Empty, false); if (v instanceof Value && !(v instanceof LazyValue)) tlc2.value.impl.Filled.follow(m.getValue(), (Value) v); }
+    for (Map.Entry<Value, Value> m : copies.entrySet()) tlc2.value.impl.Filled.follow(m.getValue(), m.getKey()); following = true;
+  }
+  private boolean following;
   /** Somebody uses a value that can be such a copy, or a part of one. */
   public void uses() { used = true; }
   /** Whether the last thing that was worked out has filled something into one of these values which is not there yet in TLC's own. TLC has to do that itself, since it changes what comes later. */

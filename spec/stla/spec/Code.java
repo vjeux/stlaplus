@@ -15,7 +15,7 @@ final class Code {
   // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
   // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
   // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1.
-  // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on.
+  // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on. In a loop over the members of a group of actions the number is `k` + `each` * `member`.
   static final class Ins {
     final int op, to, a, b, c;
     final long k;
@@ -26,6 +26,8 @@ final class Code {
     /** For EMIT: the number that stands for this state where TLC compares states by a view or up to symmetry; -1 where it compares the states themselves. */
     int key = -1;
     int[] in; Function f;
+    /** For EMIT and TRY: the register that says which member of a group of actions is in work, 0 if there is none, see `Engine.Group`; and how many actions one member has. */
+    int member, each;
     /** For EMIT: the registers of the state, and that of its key. */
     /** For tests: the same state for `Small`. */ private V[] small;
     private int[] words; int[] words() { if (words == null) { words = V2.registers(state); if (key >= 0) { words = Arrays.copyOf(words, words.length + 1); words[words.length - 1] = key; } } return words; }
@@ -414,11 +416,11 @@ final class Code {
     for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
       case CONST: b.set(i.to); break;
       case ASK: return false;
-      case EMIT: for (int r : i.words()) b.read(r); break;
+      case EMIT: for (int r : i.words()) b.read(r); if (i.member > 0) b.read(i.member); break;
       case RESULT: b.read(i.a); break;
       case RETURN: for (int r : i.in) b.read(r); break;
       case CALL: for (int r : i.in) b.read(r); b.set(i.to); for (int k = 0; k < i.f.results; k++) b.set(i.a + k); break;
-      case TRY: { int had = b.n; verify(i.yes, b); b.back(had); break; } // it may have ended anywhere
+      case TRY: { if (i.member > 0) b.read(i.member); int had = b.n; verify(i.yes, b); b.back(had); break; } // it may have ended anywhere
       case LOOP: { b.read(i.a); int had = b.n; b.set(i.to); verify(i.yes, b); b.back(had); break; } // it may not run at all
       case MOVE: b.read(i.a); b.set((int) i.k); break;
       case IF: {
@@ -482,7 +484,7 @@ final class Code {
       case ASK: asked = (int) i.k; return false;
       case EMIT: if (out != null) if (regs instanceof Small) { if (i.small == null) i.small = V2.renumber(i.state, new int[] {0}); int[] w = V2.registers(i.state); long[] x = new long[w.length]; for (int k = 0; k < x.length; k++) x[k] = r[w[k]]; out.add(i.small); ((Small) regs).add(i.state, x); } else { out.add(i.state); regs.add(r.clone()); } break;
       case RESULT: r[0] = r[i.a]; break;
-      case TRY: { int n = out == null ? 0 : out.size(); if (!go(c, i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
+      case TRY: { int n = out == null ? 0 : out.size(); if (!go(c, i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.member > 0 ? i.k + i.each * r[i.member] : i.k, asked}); } break; }
       default: r[i.to] = work(i.op, r[i.a], r[i.b]); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]);
     }
     return true;

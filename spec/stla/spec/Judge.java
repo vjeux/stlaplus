@@ -18,14 +18,14 @@ final class Judge {
    * without a list, the code has to ask.
    */
   void compare(int i, TLCState s, List<TLCState> l) {
-    if (actions == null) actions = copies(); if (actions[i] == null) return; List<TLCState> r = new ArrayList<>(); String at = " in action " + actions[i].getLocation() + " from\n" + s;
+    if (actions == null) actions = copies(); if (actions[i] == null) return; List<TLCState> r = new ArrayList<>(); java.util.function.Supplier<String> at = () -> " in action " + actions[i].getLocation() + " from\n" + s; // only for an error: the text of a set counts what it is made of, and that lists TLC's own object
     // Up to symmetry TLC can fail when it makes the fingerprint, because it compares values for it. It says so itself when it gets the state.
     boolean[] made = {false}; INextStateFunctor f = new INextStateFunctor() { @Override public Object addElement(TLCState x, Action y, TLCState t) { made[0] = true; t.fingerPrint(); made[0] = false; r.add(t.copy()); return this; } };
-    try { quiet.allow(MOST); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at + "\n" + e); }
-    if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at);
+    try { quiet.allow(MOST); quiet.follow(); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at.get() + "\n" + e); }
+    if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at.get());
     for (int k = 0; k < r.size(); k++) for (int j = 0; j < engine.shapes.length; j++) {
       Value v = engine.given(l.get(k), j), w = engine.given(r.get(k), j);
-      if (!alike(v, w)) throw new IllegalStateException(v.getClass().getSimpleName() + " " + v + ", and " + w.getClass().getSimpleName() + " " + w + " by TLC" + at);
+      if (!alike(v, w)) throw new IllegalStateException(v.getClass().getSimpleName() + " " + v + ", and " + w.getClass().getSimpleName() + " " + w + " by TLC" + at.get());
     }
   }
   /**

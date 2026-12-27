@@ -243,9 +243,9 @@ final class Tests {
       int[] turn = Live.order(t.prints(list, n), n, live.own(), live.places());
       for (Batch b : states) if (b.says[0] < 0) b.says[0] = OPEN; for (int i = 0; i < n; i++) { for (Batch b : steps) if (b.says[i] < 0) b.says[i] = OPEN; }
       for (Live.Side x : live.sides) {
-        for (int k = 0; k < n; k++) { int i = turn[k]; for (int j : x.newStep) { Batch b = of(steps, j); if (b.says[i] >= 0) continue; if (y[i] == null) y[i] = next(t, s, me, list[i]); if (Live.say(live.stepTests.get(j), tool, s, y[i], one, two[i])) b.says[i] |= 1L << j - b.from; } }
+        for (int k = 0; k < n; k++) { int i = turn[k]; for (int j : x.newStep) { Batch b = of(steps, j); if (b.says[i] >= 0) continue; if (y[i] == null) y[i] = made(t, s, me, i); if (Live.say(live.stepTests.get(j), tool, s, y[i], one, two[i])) b.says[i] |= 1L << j - b.from; } }
         for (int j : x.newState) { Batch b = of(states, j); if (b.says[0] < 0 && Live.say(live.stateTests.get(j), tool, s, null, one, null)) b.says[0] |= 1L << j - b.from; }
-        for (int a = 0; a < x.nodes; a++) for (int k = 0; k < n; k++) { int i = turn[k]; if (!asks(x, i)) continue; if (y[i] == null) y[i] = next(t, s, me, list[i]); for (Parts z : x.nodeTests[a]) if (!Live.say(z, tool, y[i], null, node[i], null)) break; }
+        for (int a = 0; a < x.nodes; a++) for (int k = 0; k < n; k++) { int i = turn[k]; if (!asks(x, i)) continue; if (y[i] == null) y[i] = made(t, s, me, i); for (Parts z : x.nodeTests[a]) if (!Live.say(z, tool, y[i], null, node[i], null)) break; }
       }
       for (Batch b : states) b.says[0] &= ~OPEN; for (int i = 0; i < n; i++) for (Batch b : steps) b.says[i] &= ~OPEN;
       // What the predicates of the nodes have said stands in `node`: nothing is evaluated once more.
@@ -262,6 +262,8 @@ final class Tests {
   private long heard(Batch b, byte[] one) { Wide w = live.wide(b.from); if (w != null) return w.said(b.from - 64 * w.word, b.size, one); long r = 0; for (int i = 0; i < b.size; i++) { Parts[] l = parts(b, i); if (l == null) continue; boolean k = true; for (Parts x : l) if (!(k = Wide.holds(x, one))) break; if (k) r |= 1L << i; } return r; }
   /** The next state as TLC's object. TLC has made its fingerprint before, which sorts its values. */
   private static TLCState next(Store t, TLCState s, int me, int k) { if (k == me) return s; TLCState y = t.next(s, k); y.fingerPrint(); return y; }
+  /** The same for number `i` in the list, as the action has made it. */
+  private TLCState made(Store t, TLCState s, int me, int i) { TLCState y = t.hand == null ? null : t.hand.state(i, s); if (y == null) return next(t, s, me, live.list[i]); y.fingerPrint(); return y; }
   private long tlc(Batch b, TLCState s, TLCState t, byte[] one, byte[] two) { Wide w = b.kind == Live.NODE ? live.wide(b.from) : null; if (w != null) { w.say(tool, s, one); return w.said(b.from - 64 * w.word, b.size, one); } long r = 0; for (int i = 0; i < b.size; i++) { Parts[] l = parts(b, i); if (l == null) continue; boolean k = true; for (Parts x : l) if (!(k = Live.say(x, tool, s, t, one, two))) break; if (k) r |= 1L << i; } return r; }
   /** Compares the machine code with the interpreter, and both with TLC. */
   private void check(Store t, int me, TLCState s) { int o = Hush.mute(); ArrayList<String> l = Hush.hold(); try { check1(t, me, s); } finally { Hush.release(l, false); Hush.back(o); } }

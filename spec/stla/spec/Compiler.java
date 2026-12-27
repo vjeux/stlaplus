@@ -85,7 +85,7 @@ final class Compiler implements ToolGlobals {
    */
   static final int HARD = 2; private int hard;
   /** Instructions of all actions together, or of one other piece of code. */ static final int ROOM = 120000;
-  /** Instructions of the copies for the members of one set in an action. */ private static final int COPIED = 3000;
+  /** Instructions of the copies for the members of one set in an action. `-Dstla.compile.copied=N`, for tests: 0 for loops wherever there can be one. */ static final int COPIED = Integer.getInteger("stla.compile.copied", 3000);
   /** Instructions for a quantifier that are done without looking whether the first members decide. */ private static final int FOR_ALL = 40;
   /** Members of a list that each have a copy; and numbers of a range whose ends are only known later. */ private static final int LISTED = 256, NUMBERS = 16;
   /** Expressions that are looked at to write out a call of something that uses itself. */ private static final int WRITTEN_OUT = 30000;
@@ -139,7 +139,7 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.Fcn) { V[] l = ((V.Fcn) v).vals; for (V x : l) if (empty(x)) return true; return l.length == 0; } if (v instanceof V.Set) { for (Value x : ((V.Set) v).list) if (empty(x)) return true; return false; } return true;
   }
   private static boolean empty(Value v) {
-    if (v instanceof FunctionValue && ((FunctionValue) v).getDomain() instanceof Enumerable && v.size() == 0) return true; if (v instanceof IntervalValue || v instanceof SetEnumValue && v.size() == 0) return false; Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : null;
+    if (v instanceof FunctionValue && ((FunctionValue) v).getDomain() instanceof Enumerable && none(((FunctionValue) v).getDomain())) return true; if (v instanceof IntervalValue || v instanceof SetEnumValue && v.size() == 0) return false; Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : null;
     if (l == null) return Shape.atom(v) == 0; for (Value x : l) if (empty(x)) return true; return false;
   }
   /**
@@ -356,11 +356,11 @@ final class Compiler implements ToolGlobals {
    * leave TLC's object as it is. So TLC does all of these actions, always.
    */
   boolean shared(Action[] all, int i, V[] s0) {
-    for (Context k = all[i].con; !k.isEmpty(); k = k.next()) if (k.getValue() instanceof LazyValue && single((LazyValue) k.getValue(), s0)) {
-      for (int j = 0; j < all.length; j++) if (j != i) for (Context m = all[j].con; !m.isEmpty(); m = m.next()) if (m.getValue() == k.getValue()) return true;
-    }
-    return false;
+    if (several == null) { several = new IdentityHashMap<>(); for (Action a : all) { Set<Object> l = Collections.newSetFromMap(new IdentityHashMap<>()); for (Context k = a.con; !k.isEmpty(); k = k.next()) if (k.getValue() instanceof LazyValue && l.add(k.getValue())) several.merge(k.getValue(), 1, Integer::sum); } }
+    for (Context k = all[i].con; !k.isEmpty(); k = k.next()) if (k.getValue() instanceof LazyValue && several.get(k.getValue()) > 1 && single((LazyValue) k.getValue(), s0)) return true; return false;
   }
+  /** In how many actions each argument stands. */
+  private Map<Object, Integer> several;
   private final Map<LazyValue, Boolean> singles = new IdentityHashMap<>();
   /** The variables can have other forms from now on, and then an argument can be of another kind. */
   void forget() { singles.clear(); }
@@ -410,6 +410,20 @@ final class Compiler implements ToolGlobals {
     }
     return s;
   }
+  /**
+   * The names of several actions with the same expression: TLC makes one for each member of a set that \E goes through. What is the same in all of them stays as it is, everything else depends on the register `at`, which says which one of them it is. Null if some name has no such value.
+   */
+  Scope scope(Context[] l, int at) {
+    Context c = l[0]; boolean one = true; for (Context x : l) one &= x == c; if (one) return scope(c); Scope next; for (Context x : l) if (x.isEmpty() || x.getName() != c.getName() || x.getName() == null) return null;
+    Context[] n = new Context[l.length]; for (int i = 0; i < n.length; i++) n[i] = l[i].next(); if ((next = scope(n, at)) == null) return null; Object v = c.getValue(); one = true; for (Context x : l) one &= x.getValue() == v;
+    if (one) return next.cons(c.getName(), scope(Context.Empty.cons(c.getName(), v)).value);
+    if (v instanceof LazyValue) {
+      LazyValue[] z = new LazyValue[l.length]; for (int i = 0; i < z.length; i++) { if (!(l[i].getValue() instanceof LazyValue)) return null; z[i] = (LazyValue) l[i].getValue(); if (z[i].expr != z[0].expr) return null; }
+      Alike a = alike.get(z[0]); if (a == null) { for (int i = 0; i < n.length; i++) n[i] = z[i].con; Scope s = scope(n, at); if (s == null) return null; alike.put(z[0], a = new Alike(z, new Lazy(z[0].expr, s, true))); } else for (int i = 0; i < z.length; i++) if (a.all[i] != z[i]) return null; return next.cons(c.getName(), a.lazy);
+    }
+    Value[] w = new Value[l.length]; for (int i = 0; i < w.length; i++) { Object x = l[i].getValue(); if (!(x instanceof Value) || x instanceof OpValue || !plain((Value) x)) return null; w[i] = (Value) x; } return next.cons(c.getName(), column(w, at));
+  }
+  private static final class Alike { final LazyValue[] all; final Lazy lazy; Alike(LazyValue[] l, Lazy z) { all = l; lazy = z; } } private final Map<LazyValue, Alike> alike = new IdentityHashMap<>();
   Object argument(ExprOrOpArgNode e, Scope c, boolean keeps) { return e instanceof ExprNode ? new Lazy(e, c, keeps) : lookup(((OpArgNode) e).getOp(), c); }
   Scope call(OpDefNode d, ExprOrOpArgNode[] args, Scope c) {
     FormalParamNode[] f = d.getParams();
@@ -483,7 +497,7 @@ final class Compiler implements ToolGlobals {
    * A new object for a state: it gets a list there, for its fingerprint. In TLC, that can be a constant of the specification itself, and from then on its members come in another order, or each only once. So the copy of a constant gets a list here, too, if somebody can
    * notice that: then TLC has to do the first such state, see `QuietTool.filled`. With a VIEW, TLC only lists what is in the view, see `Terms.viewed`.
    */
-  private Value apart(Value v) { if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && v.size() > Terms.WRITTEN_MOST)) v.fingerPrint(tlc2.util.FP64.New()); try { return fresh(v); } catch (Code.Ask e) { return v; } }
+  private Value apart(Value v) { if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) v.fingerPrint(tlc2.util.FP64.New()); try { return fresh(v); } catch (Code.Ask e) { return v; } }
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;
   /** The word of the view of a state. TLC has sorted all values by then. */
@@ -1497,7 +1511,7 @@ final class Compiler implements ToolGlobals {
   /** Before a try to write something. */
   void effort() { effort.begin(WORK); } /** Whether it has looked at too many expressions. */ boolean tired() { return effort.left < 0; }
   /** Before each piece of code. The last one may have ended anywhere. */
-  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard == HARD); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); }
+  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard == HARD); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); alike.clear(); }
   private V builtin(int op, OpApplNode e, ExprOrOpArgNode[] args, Scope c, V[] s0, V[] s1, int want, Shape g) {
     switch (op) {
       case OPCODE_cl: case OPCODE_land: return new V.Bool(both(args, 0, c, s0, s1, true));
@@ -1685,6 +1699,7 @@ final class Compiler implements ToolGlobals {
   /** `x` and `y`: whether `a` and `b` are there, see `seq`. */
   private V merge(V a, V b, Two f, Reg x, Reg y) {
     if (a == b) return a;
+    if (x == null && y == null && (a instanceof V.Lam || b instanceof V.Lam) && counts(a) && counts(b)) { V[] r = {a, b}; if (a instanceof V.Lam) f.first(() -> { r[0] = all((V.Lam) a); return 0; }); if (b instanceof V.Lam) f.second(() -> { r[1] = all((V.Lam) b); return 0; }); return merge(r[0], r[1], f, null, null); }
     if (a instanceof V.Known && b instanceof V.Known) { Value c = ((V.Known) a).v, d = ((V.Known) b).v; if (c == d || Shape.atom(c) != 0 && Shape.atom(c) == Shape.atom(d) && c.equals(d)) return a; }
     if (a instanceof V.Place || b instanceof V.Place || !merges(a, b)) {
       if (x == null && y == null && numbers(a) && numbers(b)) return new V.Int(f.of(f.first(() -> num(a)), f.second(() -> num(b))));
@@ -2557,8 +2572,18 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Filter) { V.Filter f = (V.Filter) s; return bits(filter(f.expr, f.scope, f.s0, f.s1, bits(f.set))); }
     V.Set r = open(s) || kind(s) != 5 || interval(s) ? null : set(s); if (r == null) throw ask("a set that TLC does not list"); return r;
   }
+  /**
+   * Whether a set has more than `n` members, or at least comes to more if equal ones count each time. For the fingerprint of a state TLC goes through a set, and so may this. But it must not count what the set is made of, as `size` does for sets of records, of tuples and of functions:
+   * in [a : S \cup T], S \cup T would get a list of its own by that. If it belongs to TLC, because a constant has it as well, x' \in S \cup T would take each member only once from then on, while in TLC they still come as they were written.
+   */
+  static boolean more(Value v, long n) { if (bound(v) <= n) return false; ValueEnumeration e = ((Enumerable) v).elements(); long k = 0; while (k <= n && e.nextElement() != null) k++; return k > n; }
+  /** Whether a set is empty, without a trace in it. */
+  private static boolean none(Value v) { if (bound(v) == 0) return true; if (v instanceof SetEnumValue || v instanceof IntervalValue || v instanceof SubsetValue) return false; Value w = tlc2.value.impl.Filled.copy(v); return ((Enumerable) (w == null ? v : w)).elements().nextElement() == null; }
+  /** Like `most`; and a filter has at most as many members as what it filters. */
+  static long bound(Value v) { boolean o = filters.get()[0]; filters.get()[0] = true; try { return most(v); } finally { filters.get()[0] = o; } } private static final ThreadLocal<boolean[]> filters = ThreadLocal.withInitial(() -> new boolean[1]);
   /** At most so many members, without listing anything; too many if nobody knows. */
   private static long most(Value v) {
+    if (v instanceof SetPredValue && filters.get()[0]) return most(((SetPredValue) v).inVal);
     final long many = 1L << 20; if (v instanceof SetEnumValue) return ((SetEnumValue) v).elems.size(); if (v instanceof IntervalValue) return Math.max(0, (long) ((IntervalValue) v).high - ((IntervalValue) v).low + 1);
     if (v instanceof SetCupValue) return Math.min(many, most(((SetCupValue) v).set1) + most(((SetCupValue) v).set2)); if (v instanceof SetDiffValue) return most(((SetDiffValue) v).set1); if (v instanceof SetCapValue) return most(((SetCapValue) v).set1);
     if (v instanceof UnionValue && ((UnionValue) v).set instanceof SetEnumValue) { long n = 0; for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) n = Math.min(many, n + most(x)); return n; } if (v instanceof SubsetValue) { long n = most(((SubsetValue) v).set); return n > 20 ? many : 1L << n; }
@@ -2661,8 +2686,10 @@ final class Compiler implements ToolGlobals {
      * on: without this, a first copy goes through all that comes behind the quantifier, and each quantifier in there does the same once more.
      */
     int most(int done) { return (int) (TIMES * Math.min(COPIED / 8, 2L * COPIED * done / all)) - (code.size - from); } private static final int TIMES = 8;
-    void next(int done) { if (done < all && ((long) (code.size - from) / done * all > 2 * COPIED || code.size - from > (hard > 0 ? COPIED / 8 : COPIED) || looks - effort.left > WORK / 8)) throw MANY; }
+    void next(int done) { if (done < all && (many(code.size - from, done, all, hard) || looks - effort.left > WORK / 8)) throw MANY; }
   }
+  /** Whether the copies for all members get too long, if `done` of them have so many instructions together. */
+  static boolean many(long size, int done, int all, int hard) { return size / done * all > 2 * COPIED || size > (hard > 0 ? COPIED / 8 : COPIED); }
   private static final Code.Ask MANY = ask("copies that get too long");
   /** Whether there is a next state for one of the bindings: 1 or 0. By the same rule. */
   private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then) {
@@ -2833,6 +2860,8 @@ final class Compiler implements ToolGlobals {
     V.Lam f = new V.Lam(e, c, s0, s1, domains(e, c, s0, s1), self ? e.getUnbdedQuantSymbols()[0] : null); f.goal = g;
     if (keep) { made++; f.kept = true; } if (listed(f)) return all(f); if (!f.kept && !self) { boolean some = true; for (V d : f.doms) some &= reduced(d) != 0; if (some) fine(new V.Open(e, c, s0, s1, control())); } return f; // not `f`: that is the function without its values
   }
+  /** Whether a value is no function that TLC keeps as it was written, or one with one argument and a domain that has a list, where nobody can see the difference, see `inside`. If one way through an expression gives such a function and another way one with a list, both count as a list. */
+  private boolean counts(V v) { if (!(v instanceof V.Lam) || listed((V.Lam) v)) return true; V.Lam f = (V.Lam) v; return inside() && f.self == null && arguments(f) == 1 && (!open(f.doms[0]) || f.doms[0] instanceof V.Other && ((V.Other) f.doms[0]).v instanceof Reducible); }
   /** Whether TLC makes a list of the values at once. */
   private static boolean listed(V.Lam f) { if (f.kept || f.self != null) return false; for (V d : f.doms) if (open(d) && !(d instanceof V.Other && ((V.Other) d).v instanceof Reducible)) return false; return true; }
   /** The names inside of a function: with itself, if it uses itself. */
@@ -2990,14 +3019,26 @@ final class Compiler implements ToolGlobals {
     // TLC warns if a field has a name of another kind. Nobody knows yet whether this is the place that is meant, so then it has to do that itself.
     return made("except", Questions.ANY, l -> { if (l[0] instanceof TupleValue && !(l[1] instanceof IntValue) || l[0] instanceof RecordValue && !(l[1] instanceof StringValue)) throw ask("a field name of another kind"); return l[0].takeExcept(new ValueExcept(new Value[] {l[1]}, l[2])); }, f, path[i], g);
   }
+  /** Whether all of these values certainly have the place that the rest of the path names. */
+  private boolean places(V[] l, V[] path, int i) {
+    if (i == path.length) return true; List<V> next = new ArrayList<>(); Value[] dom = null;
+    for (V v : l) {
+      if (!(v instanceof V.Fcn)) return false; V.Fcn f = (V.Fcn) v;
+      if (path[i] instanceof V.Known) { int j = place(f.dom, ((V.Known) path[i]).v); if (j < 0) return false; next.add(f.vals[j]); }
+      else { if (dom == null) dom = f.dom; else if (!V2.same(dom, f.dom)) return false; next.addAll(Arrays.asList(f.vals)); }
+    }
+    return places(next.toArray(new V[0]), path, i + 1);
+  }
   private V change(V f, V[] path, int i, V v) {
     if (f instanceof V.Seq) { // `at` has looked whether the place is there
-      V.Seq s = (V.Seq) f; int n = num(path[i]); V[] w = s.vals.clone();
-      for (int j = 0; j < w.length; j++) { int k = code.op(Code.EQ, n, code.constant(j + 1)); if (!code.is(k, 0)) { V x = put(w[j], path, i + 1, v), y = w[j]; if (!merges(x, y) || !zeros(x)) throw ask("a sequence of such values"); w[j] = merge(x, y, (a, b) -> code.pick(k, a, b), null, before(s, j)); } }
+      V.Seq s = (V.Seq) f; int n = num(path[i]); V[] w = s.vals.clone(); V only = w.length > 1 && code.known(n) == null && !places(w, path, i + 1) ? put(select(f, path[i]), path, i + 1, v) : null;
+      for (int j = 0; j < w.length; j++) { int k = code.op(Code.EQ, n, code.constant(j + 1)); if (!code.is(k, 0)) { V x = only != null ? only : put(w[j], path, i + 1, v), y = w[j]; if (!merges(x, y) || !zeros(x)) throw ask("a sequence of such values"); w[j] = merge(x, y, (a, b) -> code.pick(k, a, b), null, before(s, j)); } }
       return seq(s.len, w);
     }
-    V.Fcn g = fcn(f); V[] w = g.vals.clone(); int[] is = which(path[i], g.dom);
-    for (int j = 0; j < w.length; j++) { int k = is[j]; if (!code.is(k, 0)) w[j] = code.is(k, 1) ? put(w[j], path, i + 1, v) : merge(put(w[j], path, i + 1, v), w[j], (x, y) -> code.pick(k, x, y)); }
+    V.Fcn g = fcn(f); V[] w = g.vals.clone(); int[] is = which(path[i], g.dom); List<V> may = new ArrayList<>(); for (int j = 0; j < w.length; j++) if (!code.is(is[j], 0)) may.add(w[j]);
+    // It is only known later which value is meant. Where the others may have no such place, as None in a function of records, that one is taken first, and only it gets what is new: TLC doesn't look at the others. Else what is new goes into each of them, which picks one field instead of all.
+    V only = may.size() > 1 && !places(may.toArray(new V[0]), path, i + 1) ? put(select(f, path[i]), path, i + 1, v) : null;
+    for (int j = 0; j < w.length; j++) { int k = is[j]; if (!code.is(k, 0)) w[j] = code.is(k, 1) ? put(w[j], path, i + 1, v) : merge(only != null ? only : put(w[j], path, i + 1, v), w[j], (x, y) -> code.pick(k, x, y)); }
     return pack(new V.Fcn(g.kind, g.dom, w));
   }
 

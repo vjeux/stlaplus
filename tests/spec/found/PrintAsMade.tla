@@ -1,4 +1,5 @@
----- MODULE PrintWrittenInAnotherWay ----
+---- MODULE PrintAsMade ----
+\* A property prints the state that an action has just made, and TLC writes `{0}` there where the store has the equal `0..0`.
 EXTENDS Integers, Sequences, FiniteSets, TLC
 VARIABLES n, a, s, q
 R0[p0 \in 0..4] == IF p0 = 0 THEN (IF q = <<>> THEN 0 ELSE 1) ELSE IF n = 2 THEN R0[p0 \div 2] ELSE a

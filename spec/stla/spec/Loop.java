@@ -43,8 +43,8 @@ final class Loop extends Asm {
   static final int CODE_SAYS = 10;
   static final int MANY = 64;
   private static final int STATE = 0, STEP = 1, IMPLIED = 2, VALID = 3;
-  /** A state outside of the constraints has this bit in its number. */
-  static final int OUTSIDE = 40;
+  /** A state outside of the constraints has this bit in its number. In front of it, from bit 32 on, stands the member of a group of actions, see `Engine.Group`. */
+  static final int OUTSIDE = 62;
 
   private final int row, step; private final int[] holds; private final boolean apart; private final Graph graph;
   /**

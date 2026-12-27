@@ -61,7 +61,7 @@ final class Mach {
     for (int i = 0; i < l.size(); i++) {
       Stub s = l.get(i); for (int k : s.from) here(k); number(RAX, s.why); if (s.around == null) { mem(0x89, RAX, RDI, 0); number(RAX, 0); back(close); continue; }
       List<Integer> same = new ArrayList<>(); while (i + 1 < l.size() && l.get(i + 1).around == s.around) { same.add(jump(0xe9)); Stub y = l.get(++i); for (int k : y.from) here(k); number(RAX, y.why); } for (int k : same) here(k);
-      with(0x8b, OUT, s.around.of.to); room(); out(0x89, RAX, 1); number(RAX, -1 - s.around.of.k); out(0x89, RAX, 0); put(0x49, 0x83, 0xc7, 2); back(s.around.end);
+      with(0x8b, OUT, s.around.of.to); room(); out(0x89, RAX, 1); number(RAX, -1 - s.around.of.k); if (s.around.of.member > 0) { load(RCX, s.around.of.member); put(0x48, 0x69, 0xc9); word(s.around.of.each); rr(0x2b, RAX, RCX); } out(0x89, RAX, 0); put(0x49, 0x83, 0xc7, 2); back(s.around.end);
     }
   }
 
@@ -372,7 +372,8 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       case Code.RESULT: { int r = RAX; if (!consts.containsKey(i.a) && place[i.a] < 16) r = place[i.a]; else load(RAX, i.a); mem(0x89, r, RDI, 0); return; }
       case Code.EMIT: {
         int[] r = i.words();
-        room(); put(0x4a, 0xc7, 0x04, 0xfe); word((int) i.k); // mov qword [rsi + r15 * 8], the number
+        room(); if (i.member == 0) { put(0x4a, 0xc7, 0x04, 0xfe); word((int) i.k); } // mov qword [rsi + r15 * 8], the number
+        else { load(RAX, i.member); put(0x48, 0xc1, 0xe0, 32); put(0x48, 0x0d); word((int) i.k); out(0x89, RAX, 0); } // shl rax, 32; or rax, the number
         for (int k = 0; k < r.length; k++) { int v = r[k], x = RAX; if (!consts.containsKey(v) && place[v] < 16) x = place[v]; else load(RAX, v); out(0x89, x, k + 1); }
         if (fetch) { load(RAX, r[r.length - 1]); mem(0x8b, RCX, RDI, fetched * 8); put(0x48, 0xd3, 0xe8); mem(0x8b, RCX, RDI, (fetched + 1) * 8); put(0x0f, 0x18, 0x0c, 0xc1); } // shr rax, cl; prefetcht0 [rcx + rax * 8]
         put(0x49, 0x81, 0xc7); word(r.length + 1);

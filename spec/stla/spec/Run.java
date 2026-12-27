@@ -98,7 +98,7 @@ public final class Run {
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
     if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.engine.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
-    if (!plain || tool.getViewSpec() != null || tool.hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) {
+    if (!plain || tool.getViewSpec() != null || Keys.symmetric(tool) || !(TLCState.Empty instanceof TLCStateMut)) {
       // The store can: there, states with the same view, or up to symmetry, have the same key.
       if (plain && TLCState.Empty instanceof TLCStateMut && r.done != null && r.engine.keyed()) { r.host = w; r.alone = r.constrained; return r; }
       return r.constrained ? null : r;
@@ -179,7 +179,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     else if (v instanceof tlc2.value.impl.RecordValue) weigh(((tlc2.value.impl.RecordValue) v).values);
     else if (v instanceof tlc2.value.impl.FcnRcdValue) { tlc2.value.impl.FcnRcdValue f = (tlc2.value.impl.FcnRcdValue) v; weigh(f.values); if (f.domain != null) weigh(f.domain); }
     else if (v instanceof tlc2.value.impl.SetEnumValue) { tlc2.value.impl.ValueVec l = ((tlc2.value.impl.SetEnumValue) v).elems; left -= 32L * l.size(); for (int i = 0; i < l.size() && left > 0; i++) weigh(l.elementAt(i)); }
-    else if (!Engine.listed(v)) left -= Terms.keeps(v) ? 64L * v.size() : left; // TLC has a list of it by now
+    else if (!Engine.listed(v)) left -= Terms.keeps(v) ? 64L * Compiler.bound(v) : left; // TLC has a list of it by now
   }
   private void weigh(tlc2.value.impl.Value[] l) { left -= 32L * l.length; for (int i = 0; i < l.length && left > 0; i++) weigh(l[i]); }
   /**

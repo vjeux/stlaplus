@@ -279,14 +279,14 @@ final class Questions {
       long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(w), ((Single) parts[1]).of.form(w))) : quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
       check(d, w); return d;
     }
-    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon; terms.soon = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon; terms.soon = s; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
+    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
     /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
     int sets;
     private boolean part(long[] w) { int x = parts[0].form(w); if (sets == 1) return parts[1].has(terms, w, x); if (!terms.set(x) || terms.count(x) > 10000) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!parts[1].has(terms, w, terms.member(x, i))) return false; return true; }
     long tlc(long[] w) { try { return tlc1(w); } catch (tlc2.value.impl.Filled.Late e) { return tlc1(w); } }
     private long tlc1(long[] w) {
       boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
-      try { long r = word(does.of(make(parts, parts.length, w)), want); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
+      try { long r = word(does.of(make(parts, parts.length, w)), want); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (QuietTool.NewString e) { quiet.filled(); terms.anew = true; why.putIfAbsent(number, e); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
     }
   }
   /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
@@ -581,6 +581,7 @@ final class Questions {
     for (int j = 0; j < all; j++) {
       long[] w = new long[m]; int left = j; for (int i = m - 1; i >= 0; i--) { w[i] = can[i][0] + left % can[i][1]; left /= can[i][1]; } if (comp.steps <= 0) throw new Code.Ask("a value that takes long"); int steps = Math.min(Compiler.STEPS, comp.steps);
       try { a.all[j] = new Plan(e, n, r, steps, control, null, null).make(w); }
+      catch (QuietTool.NewString x) { quiet.filled(); throw new Code.Ask("a new string"); }
       catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() < 0) { comp.steps -= steps; throw new Code.Ask("a value that takes long"); } }
       catch (Code.Ask x) { if (x.never) { quiet.filled(); throw x; } } catch (Terms.Full | IllegalStateException x) { quiet.filled(); throw x; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); }
       if (quiet.filled()) throw new Code.Ask("a constant that TLC lists now", true); comp.steps -= Math.max(1000, steps - quiet.left()); quiet.allow(steps); if (a.all[j] != null && (a.all[j] = sorted(a.all[j])) == null) throw new Code.Ask("a value that is not listed");
@@ -595,6 +596,7 @@ final class Questions {
     for (int x : k.regs) k.key.append(' ').append(comp.code.known(x)); String s = k.key.toString(); Value v = constants.get(s); if (v != null) return v; String bad = failed.get(s); if (bad != null) throw new Failed(bad); if (comp.steps <= 0) return null;
     long[] w = new long[k.regs.size()]; for (int i = 0; i < w.length; i++) w[i] = comp.code.known(k.regs.get(i));
     try { v = new Plan(e, n, r, Math.min(steps, comp.steps), control, null, null).make(w); } 
+    catch (QuietTool.NewString x) { quiet.filled(); return null; } // it is asked for when the code runs
     catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() >= 0) { failed.put(s, "" + x.getMessage()); throw x; } comp.steps -= steps; return null; }
     catch (Code.Ask | Terms.Full | IllegalStateException x) { quiet.filled(); throw x; } catch (RuntimeException | StackOverflowError x) { quiet.filled(); failed.put(s, "" + x.getMessage()); throw x; }
     if (quiet.filled()) throw new Code.Ask("a constant that TLC lists now", true);
@@ -799,8 +801,8 @@ final class Questions {
   }
   /** Whether it has very many members that TLC makes one by one: the subsets of a set of more than 12, for example. */
   static boolean many(Value v) {
-    if (v instanceof KSubsetValue) return false; if (v instanceof SubsetValue) { Value s = ((SubsetValue) v).set; return !(s instanceof SetEnumValue || s instanceof IntervalValue) || s.size() > 12; }
-    if (v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) return v.size() > 1 << 12; return false;
+    if (v instanceof KSubsetValue) return false; if (v instanceof SubsetValue) { Value s = ((SubsetValue) v).set; return !(s instanceof SetEnumValue || s instanceof IntervalValue) || Compiler.bound(s) > 12; }
+    if (v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) return Compiler.more(v, 1 << 12); return false;
   }
   /** A set as a list for loops over it. Nobody else gets it, so TLC may have it in any form, and it can be long. */
   static Value list(Value v) {

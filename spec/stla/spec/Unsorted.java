@@ -24,7 +24,7 @@ import util.UniqueString;
  */
 final class Unsorted {
   private final Tool tool; private final int id; private final boolean keyed; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); private boolean found, shown, mixed; private QuietTool quiet;
-  private Unsorted(Tool t) { tool = t; id = t.getId(); keyed = t.getViewSpec() != null || t.hasSymmetry(); }
+  private Unsorted(Tool t) { tool = t; id = t.getId(); keyed = t.getViewSpec() != null || Keys.symmetric(t); }
   /** Which one it is, for a report. */ private String what = "";
   private static Tool last; private static boolean said;
   /** Whether there is one in what the code would work out. */

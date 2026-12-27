@@ -4,6 +4,7 @@ import java.util.*;
 import tla2sany.semantic.ExprNode;
 import tlc2.tool.*;
 import tlc2.tool.impl.Tool;
+import tlc2.util.Context;
 import tlc2.value.impl.*;
 import util.UniqueString;
 
@@ -92,8 +93,8 @@ public final class Engine {
     free(); long t = Machine.code(new byte[] {(byte) 0xc3}); if (t == 0) return false; Machine.free(t, 1); machs = new Mach[codes.length]; at = new long[codes.length]; regs = new long[words + 1]; later = new Tests[codes.length][]; return true;
   }
   /** The same for one of them. False if there is no memory for it: then TLC does this action. */
-  private boolean load(int i) {
-    if (at[i] != 0) return at[i] != NONE; int o = Run.doing(Run.MAKING); at[i] = NONE;
+  private boolean load(int action) {
+    int i = base(action); if (at[i] != 0) return at[i] != NONE; int o = Run.doing(Run.MAKING); at[i] = NONE;
     try { synchronized (MAKING) { Mach m = new Mach(codes[i]); long t = Machine.code(m.code()); if (t == 0) return false; machs[i] = m; at[i] = t; if (codes[i].slots > regs.length) regs = Arrays.copyOf(regs, codes[i].slots); later[i] = new Tests[m.states.size()]; for (int j = 0; j < later[i].length; j++) later[i][j] = new Tests(); return true; } } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } finally { Run.doing(o); }
   }
   private static final long NONE = -1;
@@ -101,11 +102,12 @@ public final class Engine {
   /** Runs the machine code of an action. False if it asks; else the next states lie in `out`, from word 2 up to the one that out[0] says. */
   /** Whether the last action has more next states than a list of them may have. */ boolean gave;
   boolean go(int action) {
-    gave = false; if (!load(action)) return done = false; Mach m = machs[action]; int k;
+    gave = false; if (!load(action)) return done = false; int b = base(action); Mach m = machs[b]; int k;
     while (true) {
+      if (groups[action] != null) regs[words + 1] = member(action);
       if (out.length < m.most + 2) { out = new long[m.most * 2 + 2]; }
       out[0] = 2; out[1] = out.length - m.most;
-      try { k = Machine.go(at[action], regs, out, terms, codes[action]); } catch (Terms.Full e) { k = 0; regs[0] = 0; }
+      try { k = Machine.go(at[b], regs, out, terms, codes[b]); } catch (Terms.Full e) { k = 0; regs[0] = 0; }
       if (k != 2) { done = k != 0; break; }
       if (out.length * 2L > lists) { done = false; gave = true; return false; } // TLC takes them one after the other
       out = new long[out.length * 2];
@@ -114,7 +116,7 @@ public final class Engine {
   }
   /** The next state whose words begin at `p`. */
   TLCState state(int action, TLCState s, int p) {
-    V[] v = machs[action].shown.get((int) out[p]); int[] q = {p + 1}; UniqueString[] n = names(s);
+    V[] v = machs[base(action)].shown.get((int) out[p]); int[] q = {p + 1}; UniqueString[] n = names(s);
     TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]);
     for (int j = 0; j < v.length; j++) if (v[j] == old[j]) { t.bind(n[j], s.lookup(n[j])); q[0] += wide[j]; } else t.bind(n[j], pool.read(v[j], out, q, kept));
     return t;
@@ -135,9 +137,9 @@ public final class Engine {
     return t.setPredecessor(before);
   }
   /** Where the words of the next one begin. */
-  int after(int action, int p) { return p + 1 + machs[action].states.get((int) out[p]).length; }
+  int after(int action, int p) { return p + 1 + machs[base(action)].states.get((int) out[p]).length; }
   /** Makes the fingerprint of a state from its words; null if that is not possible. */
-  Print print(int action, int p) { return machs[action].print((int) out[p]); }
+  Print print(int action, int p) { return machs[base(action)].print((int) out[p]); }
   /** How many words each variable has. */
   private int[] wide;
   /** Whether the last run of machine code came to its end. */
@@ -147,7 +149,7 @@ public final class Engine {
   /** The next states by the code of an action, in TLC's order; null if it asks. */
   List<TLCState> run(int action, TLCState s, long[] in) {
     List<V[]> out = new ArrayList<>(); Code.Small regs = new Code.Small();
-    if (!Code.run(codes[action], Arrays.copyOf(in, codes[action].regs), out, regs, terms)) return null;
+    if (!Code.run(codes[action], inputs(action, in), out, regs, terms)) return null;
     List<TLCState> l = new ArrayList<>(out.size());
     for (int k = 0; k < out.size(); k++) { TLCState t = TLCState.Empty.createEmpty(); t.setPredecessor(s).setAction(actions[action]); for (int j = 0; j < shapes.length; j++) { UniqueString x = s.getVars()[j].getName(); t.bind(x, regs.states.get(k)[j] == old[j] ? s.lookup(x) : V2.build(out.get(k)[j], regs.get(k), kept)); } l.add(t); }
     return l;
@@ -218,15 +220,92 @@ public final class Engine {
     // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `ways`, from src/code.blood.
     for (int hard = way; ; hard = next(hard)) {
       // Where that is too short even for the last way, TLC would do every state. So this one may take more, and leaves one such piece for the tests.
-      Code[] l = new Code[actions.length]; int all = (int) Math.min(hard == Compiler.HARD ? Math.max(Compiler.ROOM, left - Compiler.ROOM) : Compiler.ROOM, left), i = 0; comp.effort(); boolean good = true;
-      for (; i < l.length && good; i++) { int j = i; Code c = l[i] = once(old, words + 1, hard, all, () -> { if (comp.shared(actions, j, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[j].pred, null, comp.scope(actions[j].con), new V[old.length]); }); good = c != null; if (good) all = Math.max(0, all - c.size); }
+      Code[] l = new Code[actions.length]; Group[] g = new Group[l.length]; long most = Math.min(hard == Compiler.HARD ? Math.max(Compiler.ROOM, left - Compiler.ROOM) : Compiler.ROOM, left); comp.effort(); boolean good = write(hard, most, l, g);
       if (good || hard == Compiler.HARD) {
-        way = hard; codes = l; for (Code c : l) if (c != null) left -= c.size;
+        way = hard; codes = l; groups = g; for (int i = 0; i < l.length; i++) if (l[i] != null && (g[i] == null || i < g[i].from + g[i].each)) left -= l[i].size;
         // What found no room is left to TLC.
         for (int j = 0; j < l.length; j++) if (l[j] == null) l[j] = none(words + 1); break;
       }
     }
     tests = null;
+  }
+  private Code action(int i, int hard, long most) { return once(old, words + 1, hard, (int) Math.max(0, most), () -> { if (comp.shared(actions, i, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[i].pred, null, comp.scope(actions[i].con), new V[old.length]); }); }
+
+  /**
+   * TLC takes \E apart where it stands in front of everything else in the next-state relation: it makes an action for each member of its set, or several if there is a disjunction behind it. These are `count` members with `each` actions; the ones of the first member stand from `from` on, and those of all others have the same
+   * expressions in the same order. When code of its own for every one of them gets too long, one stands for all members: it has one word more, behind those of the state, that says which member it is, and `Whole` puts it into a loop. So the order of the next states stays TLC's, and also the action that each comes from.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `step_bounds` and `step_loop`, from src/code.blood. There, \E in front of an action is not another thing than one inside of it.
+   */
+  static final class Group {
+    final int from, each, count; Group(int from, int each, int count) { this.from = from; this.each = each; this.count = count; }
+    /** How long the code of one member is, by the longest of those that are there. */
+    long one(Code[] l) { long n = 0; for (int j = 0; j < each; j++) n += one(l, j); return n; }
+    int one(Code[] l, int j) { int n = 0; for (int m = 0; m < count; m++) { Code c = l[from + m * each + j]; if (c != null) n = Math.max(n, c.size); } return n; }
+  }
+  /** For each action the group that it is in, if there is one code for all its members now; else null. */
+  Group[] groups;
+  /** The action of the first member of the group that has the same code; the action itself if it is in no group. */
+  private int base(int action) { Group g = groups[action]; return g == null ? action : g.from + (action - g.from) % g.each; }
+  /** Which member of its group an action belongs to. */
+  private int member(int action) { Group g = groups[action]; return (action - g.from) / g.each; }
+  /** The registers for the code of an action, with the words of a state in them. */
+  long[] inputs(int action, long[] in) { long[] r = Arrays.copyOf(in, codes[action].regs); if (groups[action] != null) r[words + 1] = member(action); return r; }
+  /** The same for all groups that there are; `-Dstla.compile.groups=false`, for tests: none. */
+  private Group[] all; private static final boolean GROUPS = !"false".equals(System.getProperty("stla.compile.groups"));
+  private Group[] groups() {
+    if (all != null) return all; int n = actions.length; all = new Group[n]; if (!GROUPS) return all; String[] k = new String[n]; Map<Object, Integer> id = new IdentityHashMap<>();
+    for (int i = 0; i < n; i++) { StringBuilder s = new StringBuilder().append(id.computeIfAbsent(actions[i].pred, x -> id.size())); for (Context c = actions[i].con; !c.isEmpty(); c = c.next()) s.append(' ').append(c.getName() == null ? "|" : "" + c.getName().getUid()); k[i] = s.toString(); }
+    for (int i = 0; i < n; ) {
+      int each = 0, count = 1; for (int p = 1; p <= MOST_EACH && i + 2 * p <= n; p++) { int c = 1; while (i + (c + 1) * p <= n && same(k, i, i + c * p, p)) c++; if (c > 1 && (c - 1) * p > (count - 1) * each) { each = p; count = c; } }
+      if (each == 0) { i++; continue; } Group g = new Group(i, each, count); Arrays.fill(all, i, i += each * count, g);
+    }
+    return all;
+  }
+  private static final int MOST_EACH = 64, LITTLE = 200;
+  private static boolean same(String[] k, int i, int j, int n) { for (int q = 0; q < n; q++) if (!k[i + q].equals(k[j + q])) return false; return true; }
+  /**
+   * Writes all actions in one way; false if there is no room for all of them. First comes what is in no group, and one member of each group: then it is known about how long everything gets if each member has code of its own. These copies are the fastest, because the member is known in them. A loop takes their place if it
+   * is hardly longer than the code for one member, or if there is no room for them; the groups with the most members come first.
+   */
+  private boolean write(int hard, long most, Code[] l, Group[] g) {
+    Group[] in = groups(); List<Group> all = new ArrayList<>(); long sum = 0, copies = 0;
+    for (int i = 0; i < l.length; ) {
+      Group x = in[i]; int end = i + (x == null ? 1 : x.each); long had = sum; for (; i < end; i++) { if ((l[i] = action(i, hard, most - sum)) == null) return false; sum += l[i].size; }
+      if (x == null) copies += sum - had; else { all.add(x); copies += (sum - had) * x.count; i = x.from + x.each * x.count; }
+    }
+    all.sort(Comparator.comparingLong((Group x) -> -x.count).thenComparingLong(x -> -x.one(l))); Set<Group> tried = new HashSet<>();
+    for (Group x : all) { long one = x.one(l); if (!Compiler.many(one, 1, x.count, hard)) continue; tried.add(x); long n = loop(x, hard, most - sum + one, copies <= most ? NEAR : Math.max(NEAR, x.count), l, g); if (n >= 0) { sum += n - one; copies += n - one * x.count; } }
+    for (Group x : all) {
+      if (g[x.from] != null) continue; long size = 0; for (int j = 0; j < x.each; j++) size += l[x.from + j].size;
+      for (int m = 1; m < x.count; m++) {
+        boolean good = true; for (int i = x.from + m * x.each, end = i + x.each; i < end && good; i++) { good = (l[i] = action(i, hard, most - sum)) != null; if (good) { sum += l[i].size; size += l[i].size; } }
+        // The first member can be one for which nothing is left of the action, as in \E a, b \in S : a # b /\ ... Then it is only clear now how long the others are.
+        if (good && (m + 1 == x.count || tried.contains(x) || !Compiler.many(size, m + 1, x.count, hard))) continue;
+        tried.add(x); long n = loop(x, hard, most - sum + size, good && sum + size / (m + 1) * (x.count - m - 1) <= most ? NEAR : Math.max(NEAR, x.count), l, g); if (n >= 0) { sum += n - size; break; } if (!good) return false;
+      }
+    }
+    return true;
+  }
+  /** How much longer than the code for one member a loop may be if there is room for copies. Without room, it may be as long as all copies together. */
+  private static final double NEAR = Compiler.COPIED == 0 ? 1000000 : 1.3;
+  /** Gives all members of a group one code, if that is at most `times` as long as the one for a single member; -1 if there is none, else its instructions. */
+  private long loop(Group x, int hard, long most, double times, Code[] l, Group[] g) {
+    Code[] c = members(x, hard, most, times, l); if (c == null) return -1; long n = 0; for (Code k : c) n += k.size;
+    if (Run.COUNTS) Run.count("group of " + x.count + " members with " + x.each + " actions each, way " + hard + ": " + n + " instructions for all, " + x.one(l) + " for one member"); for (int i = 0; i < x.each * x.count; i++) { l[x.from + i] = c[i % x.each]; g[x.from + i] = x; } return n;
+  }
+  /** One code for all members; null if it gets too long, or if it is of no use: one of its actions would ask in every case, or at a place where that of the first member does not. `l` has the code of that one. */
+  private Code[] members(Group x, int hard, long most, double times, Code[] l) {
+    Code[] r = new Code[x.each]; int at = words + 1; long sum = 0, room = Math.min(most, (long) (LITTLE + times * x.one(l))); for (int j = 0; j < x.each; j++) {
+      long may = room - sum; // in the last way, code without room asks instead of ending, so there its length is only looked at afterwards
+      Context[] n = new Context[x.count]; for (int m = 0; m < n.length; m++) { int i = x.from + m * x.each + j; n[m] = actions[i].con; } int q = j; boolean[] lost = {false};
+      Code c = r[j] = once(old, words + 2, hard, (int) Math.max(0, hard == Compiler.HARD ? most - sum : may), () -> {
+        for (int m = 0; m < x.count; m++) if (comp.shared(actions, x.from + m * x.each + q, old)) throw Compiler.ask("an argument that several actions share"); comp.code.span(at, 0, x.count - 1); Compiler.Scope s = comp.scope(n, at); if (s == null) { lost[0] = true; throw Compiler.ask("a member that has to be known"); }
+        comp.next(actions[x.from + q].pred, null, s, new V[old.length]);
+      });
+      if (c == null || lost[0] || c.size > may) return null; Code own = l[x.from + j]; if (c.hopeless > own.hopeless || Code.always(c.all) && !Code.always(own.all)) return null; sum += c.size;
+    }
+    return r;
   }
   /** The state as the code sees it. */
   V[] old;
@@ -240,14 +319,14 @@ public final class Engine {
   void make() { if (wanted.isEmpty()) return; List<int[]> l = new ArrayList<>(wanted); wanted.clear(); if (later != null) synchronized (MAKING) { for (int[] w : l) make(w[0], w[1]); } }
   /** The tests for the next state at `p`; null as long as there are none. With `after` = 1 they are made at once. */
   Tests tests(int action, int p, int after) {
-    Tests t = later[action][(int) out[p]];
+    action = base(action); Tests t = later[action][(int) out[p]];
     if (t.made) return t;
     t.used++;
     if (after > 1) { if (t.used == after) wanted.add(new int[] {action, (int) out[p]}); return null; }
     return make(action, (int) out[p]);
   }
   private Tests make(int action, int emit) {
-    Tests t = later[action][emit];
+    action = base(action); Tests t = later[action][emit];
     if (t.made) return t;
     if (made > 2000) return null;
     t.made = true;
@@ -287,11 +366,11 @@ public final class Engine {
   int look(Test t, int action, int p) {
     if (t == null) return 2;
     if (regs.length < t.code.slots) { long[] n = new long[t.code.slots]; System.arraycopy(regs, 0, n, 0, words + 1); regs = n; }
-    System.arraycopy(out, p + 1, regs, words + 1, machs[action].states.get((int) out[p]).length);
+    System.arraycopy(out, p + 1, regs, words + 1, machs[base(action)].states.get((int) out[p]).length);
     try { return Machine.go(t.at, regs, out, terms, t.code) == 1 ? (int) regs[0] : 2; } catch (Terms.Full e) { return 2; }
   }
   private long[] work = new long[64];
-  private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[action].states.get((int) out[p]).length); }
+  private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[base(action)].states.get((int) out[p]).length); }
   /** The same by the interpreter. */
   int slow(Test t, long[] in, int action, int p) { if (t == null) return 2; fill(t, in, action, p); return Code.run(t.code, work, new ArrayList<>(), new ArrayList<>(), terms) ? (int) work[0] : 2; }
   interface Part { void write(); }
@@ -387,7 +466,7 @@ public final class Engine {
     test(s, in);
     for (int i = 0; i < actions.length; i++) {
       List<V[]> out = new ArrayList<>(); List<long[]> regs = new ArrayList<>();
-      long[] r = Arrays.copyOf(in, codes[i].regs);
+      long[] r = inputs(i, in);
       if (!Code.run(codes[i], r, out, regs, terms)) { asked++; hit.merge(why(codes[i]), 1L, Long::sum); continue; }
       StateVec t; String bad = null;
       try { t = tool.getNextStates(actions[i], s); } catch (RuntimeException e) { t = null; bad = "TLC fails: " + e.getMessage(); }

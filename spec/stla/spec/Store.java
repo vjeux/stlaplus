@@ -108,7 +108,7 @@ final class Store implements States {
   /** With a view or symmetry, the next states of the present state as TLC has them at hand; else null. */
   private final Kin kin;
 
-  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); kin = live != null && live.keyed ? new Kin(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); } }
+  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); kin = live != null && live.keyed ? new Kin(this) : null; hand = live != null && live.loud && kin == null ? new Hand(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); } }
   /** Whether there can be a second copy of the rows with another layout, and a table beside the one of now. */
   private boolean twice(Pack p) { return share.has((parts * (PART * (long) p.total) + table.length) * 8); }
 
@@ -176,7 +176,7 @@ final class Store implements States {
   // ---------------------------------------------------------------- code
 
   /** The code for the layout `made`, and the action of each of its next states. */
-  private Pack made; Mach mach; Code whole; long code; private final List<Integer> actions = new ArrayList<>();
+  private Pack made; Mach mach; Code whole; long code; private final List<Integer> actions = new ArrayList<>(), each = new ArrayList<>();
   /** The row of the state is in `regs` from 1 on. In `out` stand the next states from 2 to out[0]: a number, the row, its hash. Or a mark: -1 -
    *  the number of an action that asks, and why. */
   long[] regs; private long[] out = new long[Integer.getInteger("stla.compile.out", 4096)];
@@ -244,7 +244,7 @@ final class Store implements States {
     try {
       if (engine.codes == null) { engine.compile(); if (Run.MACHINE == 2 && !engine.machine()) return false; }
       if (codes != engine.codes) { codes = engine.codes; System.arraycopy(engine.tests(), 0, plain, 0, 4); about = plain[VALID] == null || !less() ? null : engine.comp.reads(plain[VALID], engine.old); }
-      actions.clear(); changed.clear(); whole = Whole.next(engine.codes, engine.shapes, pack, engine.kept, actions, changed); mach = new Mach(whole, false, !pack.fills(), false); code = Machine.code(mach.code()); if (code == 0) return false;
+      actions.clear(); each.clear(); changed.clear(); whole = Whole.next(engine.codes, engine.groups, engine.shapes, pack, engine.kept, actions, each, changed); mach = new Mach(whole, false, !pack.fills(), false); code = Machine.code(mach.code()); if (code == 0) return false;
       int most = 2 * width + 2;
       for (int i = 0; i < 4; i++) if (plain[i] != null) { test[i] = Whole.test(plain[i], pack, i == STEP || i == IMPLIED ? 2 : 1, i == VALID ? 1 : 0); Mach m = new Mach(test[i], false); testSize[i] = m.n; testAt[i] = Machine.code(m.code()); if (testAt[i] == 0) return false; most = Math.max(most, test[i].slots); }
       regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all);
@@ -344,8 +344,8 @@ final class Store implements States {
     long[] l = out; int n = made.total;
     for (int p = from; p < end; ) {
       if (l[p] < 0) { p += 2; continue; }
-      int a = actions.get((int) l[p]), q = p; boolean clear = true;
-      for (; q < end && l[q] >= 0 && actions.get((int) l[q]) == a; q += n + 2) if (clear) {
+      int a = action(l[p]), q = p; boolean clear = true;
+      for (; q < end && l[q] >= 0 && action(l[q]) == a; q += n + 2) if (clear) {
         int in = test[STATE] == null ? 1 : look(STATE, l, q + 1); if (in == 1 && test[STEP] != null) in = look(STEP, l, q + 1);
         if (in == 0 && (test[IMPLIED] != null && look(IMPLIED, l, q + 1) != 1 || test[VALID] != null && look(VALID, l, q + 1) != 1)) in = 2;
         if (in == 2) clear = false; else told[q - from] = (byte) in;
@@ -354,10 +354,12 @@ final class Store implements States {
       p = q;
     }
   }
+  /** The action of a next state, by its first word: the number of its EMIT, and in front of it the member of a group of actions, see `Engine.Group`. */
+  private int action(long x) { int e = (int) x; return actions.get(e) + each.get(e) * (int) (x >>> 32); }
   /** Whether TLC does the whole action of the entry at `p`. */
   private boolean whole(int p) { return out[p] < 0 || before && told[p - toldAt] == 3; }
   /** The next entry behind the one at `p`; behind all of its action, if TLC does that. */
-  private int behind(int p, int end) { long[] l = out; if (l[p] < 0) return p + 2; int n = made.total + 2, q = p + n; if (whole(p)) { int a = actions.get((int) l[p]); while (q < end && l[q] >= 0 && actions.get((int) l[q]) == a) q += n; } return q; }
+  private int behind(int p, int end) { long[] l = out; if (l[p] < 0) return p + 2; int n = made.total + 2, q = p + n; if (whole(p)) { int a = action(l[p]); while (q < end && l[q] >= 0 && action(l[q]) == a) q += n; } return q; }
 
   /** States that the code has done of the present one: how many there were, and how many of them were new. */
   private int generated, unseen;
@@ -427,7 +429,7 @@ final class Store implements States {
       long[] l = out;
       if (Run.MACHINE == 2 && !alone) check(me, level, p, end);
       if (!alone) tell(p, end);
-      head = me + 1; mark = size; generated = 0; unseen = Math.max(0, had); if (live != null) { live.begin(); refused = false; if (kin != null) { kin.begin(); from = null; } }
+      head = me + 1; mark = size; generated = 0; unseen = Math.max(0, had); if (live != null) { live.begin(); refused = false; if (kin != null) kin.begin(); if (hand != null) hand.begin(); from = null; }
       while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + n + 1], me, level) == 0) p += n + 2;
       if (p < end || alone || generated == 0 && host.checksDeadlock() || live != null && (refused = !live(me, null))) { if (!wide(me, level)) give(me, level, p, end); return; }
       host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++;
@@ -455,7 +457,7 @@ final class Store implements States {
   private void says(int p, int end) {
     if (alone) { Deopt.tlc++; Deopt.add("state", "", "", engine.terms.full ? "no room for more values" : "its next states have no place, or their order is not certain"); return; }
     Deopt.partly++; boolean some = false;
-    for (int q = p; q < end; ) if (out[q] < 0) { Deopt.action(engine, (int) (-1 - out[q]), whole, out[q + 1]); some = true; q += 2; } else if (whole(q)) { if (!says(q)) Deopt.action(engine, actions.get((int) out[q]), "a constraint or another check that TLC has to look at"); some = true; q = behind(q, end); } else q += made.total + 2;
+    for (int q = p; q < end; ) if (out[q] < 0) { Deopt.action(engine, (int) (-1 - out[q]), whole, out[q + 1]); some = true; q += 2; } else if (whole(q)) { if (!says(q)) Deopt.action(engine, action(out[q]), "a constraint or another check that TLC has to look at"); some = true; q = behind(q, end); } else q += made.total + 2;
     if (some) return; if (p < end) { if (!says(p)) Deopt.add("check", "", "", "something does not hold, or there is no room"); } else if (refused) Deopt.add("check", "temporal properties", "", "TLC has to look at this state itself"); else Deopt.add("state", "", "", "no next state: a deadlock");
   }
   /** The same for the checks of one next state. */
@@ -501,7 +503,8 @@ final class Store implements States {
     me = head; int p = (int) w[Loop.PLACE], from = at(me), end = at(me + 1), some = size - (int) w[Loop.START];
     if (before) { toldAt = from; if (told.length < end - from) told = new byte[(end - from) * 2]; for (int q = from; q < end; q += l[q] < 0 ? 2 : width + 2) if (l[q] >= 0) { told[q - from] = (byte) (l[q] >>> Loop.OUTSIDE != 0 ? 0 : 1); l[q] &= (1L << Loop.OUTSIDE) - 1; } }
     if (k == Loop.BEFORE) return done > 0; // the constraints of this one are not certain
-    if (k == Loop.TESTS) p = end; if (graph != null) { live.begun(w, graph, k == Loop.TESTS); refused = false; }
+    if (k == Loop.TESTS) p = end;
+    if (graph != null) { this.from = null; if (hand != null) hand.begin(); int[] q = {from}; live.begun(w, graph, k == Loop.TESTS, hand == null ? null : (state, first) -> { q[0] = entry(q[0], state); if (first) hand.saw(live.n - 1, state, out, q[0] + 1, made, null); q[0] += width + 2; }); refused = false; }
     long[] part = rows[me >> BITS]; for (int j = 0, o = (me & PART - 1) * width; j < width; j++) now[1 + j] = part[o + j];
     head = me + 1; generated = (p - from) / (width + 2); unseen = some;
     while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + width + 1], me, level) == 0) p += width + 2;
@@ -519,7 +522,12 @@ final class Store implements States {
   /** The fingerprints of these states. */
   long[] prints(int[] l, int n) { long[] r = new long[n], w = new long[engine.words + 2]; Print p = engine.print(); for (int i = 0; i < n; i++) { pack.unpack(rows[l[i] >> BITS], (l[i] & PART - 1) * width, w, 1); r[i] = p.of(w, 1, engine.kept); } return r; }
   /** TLC puts a next state into its set: the one with the number `k`. Its row with the layout `q` stands in `w` from `p` on. `s`: the state itself, if TLC has it. */
-  private void saw(int k, long[] w, int p, Pack q, TLCState s) { live.saw(k); if (kin != null) kin.add(k, w, p, q, s); }
+  private void saw(int k, long[] w, int p, Pack q, TLCState s) { boolean first = live.saw(k); if (kin != null) kin.add(k, w, p, q, s); else if (first && hand != null) hand.saw(live.n - 1, k, w, p, q, s); }
+  /**
+   * The next states as TLC has them at hand, if a predicate in a temporal property prints; else null. The first one that is equal to a state stands for it in the store, but TLC evaluates the predicates about the state that it has just made, and there
+   * `{0}` can be `0..0`, or a function can be one that TLC keeps as it was written.
+   */
+  Hand hand;
   /** The same with a view or symmetry: see {@link Alike}. */
   private boolean alike(int me, TLCState s) {
     if (live.stopped()) return false; int hush = Hush.stop(); try { boolean r = alike1(me, s); if (!r) Hush.failed(); return r; } finally { Hush.back(hush); }
@@ -532,6 +540,12 @@ final class Store implements States {
   /** The state that the ones in `kin` come from, as an object. */
   private TLCState from;
   /** A next state of the present state from its row. */
+  TLCState next(TLCState s, Pack q, long[] w, int p) { long[] u = new long[engine.words + 2]; q.unpack(w, p, u, 1); return engine.next(s, null, u); }
+  /** Whether the row of the state with this number is the same as this one, bit for bit. One that is not there yet will get this row. */
+  boolean stands(int k, long[] w, int p, Pack q) {
+    if (k >= size) return true; long[] r = rows[k >> BITS]; int o = (k & PART - 1) * width; if (q == pack) { for (int j = 0; j < width; j++) if (r[o + j] != w[p + j]) return false; return true; }
+    long[] a = new long[engine.words + 2], b = new long[engine.words + 2]; pack.unpack(r, o, a, 1); q.unpack(w, p, b, 1); for (int j = 1; j <= engine.words; j++) if (a[j] != b[j]) return false; return true;
+  }
   TLCState next(Pack q, long[] w, int p) { if (from == null) from = mine != null ? mine : state(head - 1); long[] u = new long[engine.words + 2]; q.unpack(w, p, u, 1); return engine.next(from, null, u); }
   /** The number of a state that TLC has made, or -1 if it has none or nobody can say. With a view or symmetry, that of the one that stands for it. */
   @Override public int number(TLCState s) {
@@ -567,8 +581,8 @@ final class Store implements States {
     long[] l = out, w = new long[engine.words + 2]; int end = last; Pack q = made; tlc2.tool.Action[] a = tool.getActions(); rest = null;
     while (place < end && rest == null) {
       int p = place;
-      if (whole(p)) { place = behind(p, end); tool.getNextStates(to, s, a[l[p] < 0 ? (int) (-1 - l[p]) : actions.get((int) l[p])]); continue; }
-      place += q.total + 2; int k = 1, i = actions.get((int) l[p]); long[] r = l; int o = p + 1; long h = l[p + q.total + 1];
+      if (whole(p)) { place = behind(p, end); tool.getNextStates(to, s, a[l[p] < 0 ? (int) (-1 - l[p]) : action(l[p])]); continue; }
+      place += q.total + 2; int k = 1, i = action(l[p]); long[] r = l; int o = p + 1; long h = l[p + q.total + 1];
       if (used()) {
         boolean there = true; if (pack != q) { q.unpack(l, p + 1, w, 1); r = new long[width]; o = 0; there = packed(w, r); h = pack.hash(r, 0); }
         generated = unseen = 0;
@@ -583,6 +597,8 @@ final class Store implements States {
     if (rest != null) { List<TLCState> n = rest; place = end; for (int j = 0; j < n.size(); j++) if (n.get(j) == null) tool.getNextStates(to, s, a[restOf.get(j)]); else to.addElement(s, a[restOf.get(j)], n.get(j)); rest = null; }
     return true;
   }
+  /** The next entry in the list of the state in work, from `p` on, that leads to the state with this number. The code does not write down those that are outside of the constraints. */
+  private int entry(int p, int state) { long[] r = rows[state >> BITS]; int o = (state & PART - 1) * width; while (!pack.same(r, o, out, p + 1)) p += width + 2; return p; }
   /** When the forms change in the middle of a state: what was left of it, as states; null for an action that TLC does; and the actions. */
   private List<TLCState> rest; private List<Integer> restOf;
   /** TLC asks whether it has seen a state. `fp` is its fingerprint. */
@@ -655,9 +671,9 @@ final class Store implements States {
       long[] t = new long[table.length]; boolean in = inside(p);
       for (int k = 0; k < size; k++) { if (hole(k)) continue; long[] r = a[k >> BITS]; int i = k & PART - 1; q.unpack(rows[k >> BITS], i * q.total, u, 1); f.of(u, 1, w, 1); w[f.words + 1] = u[engine.words + 1]; if (!p.pack(w, 1, r, i * p.total)) { if (p.fills()) return false; throw wrong("a row without a place in other forms"); } long h = p.hash(r, i * p.total); enter(t, shift, h, entry(in, r, i * p.total, h, k)); }
       List<TLCState> l = new ArrayList<>(); List<Integer> of = new ArrayList<>();
-      if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (whole(i)) { l.add(null); of.add(out[i] < 0 ? (int) (-1 - out[i]) : actions.get((int) out[i])); i = behind(i, end); } else { made.unpack(out, i + 1, u, 1); int x = actions.get((int) out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.total + 2; }
+      if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (whole(i)) { l.add(null); of.add(out[i] < 0 ? (int) (-1 - out[i]) : action(out[i])); i = behind(i, end); } else { made.unpack(out, i + 1, u, 1); int x = action(out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.total + 2; }
       if (rest == null) { rest = l; restOf = of; }
-      if (kin != null) kin.read(); engine.take(to); rows = a; placed = 0; table = t; inside = in; pack = p; width = p.total; compared = p.width; count(parts, width, table.length); printer = null; free(); made = null; return true;
+      if (kin != null) kin.read(); if (hand != null) hand.read(); engine.take(to); rows = a; placed = 0; table = t; inside = in; pack = p; width = p.total; compared = p.width; count(parts, width, table.length); printer = null; free(); made = null; return true;
     } catch (OutOfMemoryError e) { return false; }
   }
 
@@ -856,7 +872,7 @@ final class Store implements States {
     // In the middle of a state: TLC gets the next states that were found so far.
     tlc2.util.SetOfStates l = new tlc2.util.SetOfStates(live.places() * 16);
     if (kin != null) for (int i = 0; i < kin.found(); i++) { int k = kin.number[i]; if (k < size) l.put(fp[k], kin.state(i)); else if (counts) l.put(x, fresh); }
-    else for (int i = 0; i < live.found(); i++) { int k = live.list[i]; if (k < size) l.put(fp[k], next(mine, k)); else if (counts) l.put(x, fresh); }
+    else for (int i = 0; i < live.found(); i++) { int k = live.list[i]; TLCState y = hand == null ? null : hand.state(i, mine); if (k < size) l.put(fp[k], y != null ? y : next(mine, k)); else if (counts) l.put(x, fresh); }
     host.successors(l);
   }
 
@@ -936,7 +952,7 @@ final class Store implements States {
       if (!ok) throw wrong("no mark for an action that asks, for\n" + s);
       for (int q = 2; q < engine.out[0]; q = engine.after(a, q), i++, p += n + 2) {
         TLCState t = engine.state(a, s, q); long[] u = engine.all(t), r = new long[n];
-        if (p >= end || l[p] < 0 || actions.get((int) l[p]) != a || u == null || !pack.pack(u, 1, r, 0) || i >= o.size() || o.get(i) == null) throw wrong("a next state is missing for\n" + s + "\n" + t);
+        if (p >= end || l[p] < 0 || action(l[p]) != a || u == null || !pack.pack(u, 1, r, 0) || i >= o.size() || o.get(i) == null) throw wrong("a next state is missing for\n" + s + "\n" + t);
         // A condition of the invariants may only be left out if no word that it reads has another value.
         if (about != null) { long m = masks[(int) l[p]]; for (int b = 0; b < about.length; b++) if (about[b] != null && (m >>> b & 1) == 0) for (int x = about[b].nextSetBit(0); x >= 0; x = about[b].nextSetBit(x + 1)) if (x == 0 || w[x] != u[x]) throw wrong("condition " + b + " of the invariants is left out, but it reads word " + x + ", which has changed, in\n" + t); }
         for (int j = 0; j < engine.words; j++) if (w[1 + j] != u[1 + j] && !changed.get((int) l[p]).get(j)) throw wrong("word " + j + " has changed, but the code does not say so, in\n" + t);

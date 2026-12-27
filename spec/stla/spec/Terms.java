@@ -245,8 +245,9 @@ final class Terms {
   /** Whether a value of a state can have such a word. TLC has listed it, or could do so at any time and nobody would notice. */
   static boolean keeps(Value v) {
     if (Compiler.plain(v)) return true; if (v instanceof TupleValue) return keeps(((TupleValue) v).elems); if (v instanceof RecordValue) return v.isNormalized() && keeps(((RecordValue) v).values); if (v instanceof FcnRcdValue) return v.isNormalized() && keeps(((FcnRcdValue) v).values) && (((FcnRcdValue) v).domain == null || keeps(((FcnRcdValue) v).domain));
-    if (v instanceof SetEnumValue) return v.isNormalized() && keeps(((SetEnumValue) v).elems.toArray()); Object[] p = ways(v); if (p == null || waits(v)) return false; try { for (int i = 1; i < p.length; i++) settled((Value) p[i]); return v.size() <= WRITTEN_MOST; } catch (RuntimeException | StackOverflowError e) { return false; }
+    if (v instanceof SetEnumValue) return v.isNormalized() && keeps(((SetEnumValue) v).elems.toArray()); Object[] p = ways(v); if (p == null || waits(v) || !calm(p)) return false; try { for (int i = 1; i < p.length; i++) settled((Value) p[i]); return !Compiler.more(v, WRITTEN_MOST); } catch (RuntimeException | StackOverflowError e) { return false; }
   }
+  private static boolean calm(Object[] p) { for (int i = 1; i < p.length; i++) if (!tlc2.value.impl.Filled.calm((Value) p[i])) return false; return true; }
   private static boolean keeps(Value[] l) { for (Value v : l) if (!keeps(v)) return false; return true; }
   /**
    * A part of such a set as another object, with all lists in it sorted. As soon as TLC has listed the whole, it only asks the parts what is in them. It gets the same answer from a list in any order, and fails for the same values: neighbors in a sorted list were compared, so
@@ -263,7 +264,7 @@ final class Terms {
   /** The set of a state is one that TLC has listed: a copy of it has no list, and in another order it could look as if it made a difference. A filter is its list by then. */
   private int part(Value v) { Integer f = written && !(v instanceof SetPredValue) ? own.get(v) : null; if (f != null) return f; try { return number(settled(v)); } catch (Full | Code.Ask e) { throw e; } catch (RuntimeException e) { throw no(); } }
   private int written(Value v) {
-    Object[] p = ways(v); if (p == null || (viewed || opening) && waits(v)) throw no(); try { if (v.size() > WRITTEN_MOST) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
+    Object[] p = ways(v); if (p == null || !calm(p) || (viewed || opening) && waits(v)) throw no(); try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
     Value l = Questions.list(v); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
     long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); } written = true; return r;
   }
@@ -630,12 +631,13 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   long ask(long k, long a, long b) {
     int p = find(table, k, a, b); if (p > 0) { if (table[p + 3] == NO) no = k; return table[p + 3]; }
     if (k == pair.number && pair.full()) { drop(); return 0; } // as below
-    int d = dropped; soon = false; long v = answer(k, a, b); if (v == NO) { no = k; if (soon && dropped == d) again.add(new long[] {k, a, b, 0}); } if (Run.MACHINE == 2 && k != pair.number && dropped == d && !soon) { long u = answer(k, a, b); if (u != v && dropped == d) throw new IllegalStateException("another answer the second time: " + v + " and " + u + " for " + Questions.what(this, k)); }
+    boolean was = anew; anew = false;
+    int d = dropped; soon = false; long v = answer(k, a, b); if (v == NO) { no = k; if ((soon || anew) && dropped == d) again.add(new long[] {k, a, b, anew ? -1 : 0}); } boolean open = soon || anew; anew |= was; if (Run.MACHINE == 2 && k != pair.number && dropped == d && !open) { long u = answer(k, a, b); if (u != v && dropped == d) throw new IllegalStateException("another answer the second time: " + v + " and " + u + " for " + Questions.what(this, k)); }
     if (dropped != d) return v; // code that has worked it out needed more room than there was, so `a` and `b` can stand for something else by now
     p = -find(table, k, a, b); if (p < 0) return table[-p + 3]; // somebody has asked it meanwhile
     if ((used + 1) * 2L > table[0] + 1) {
       // Whoever has asked holds numbers of pairs that stand for something else from now on. It has to start again, and to ask again: `dropped` tells it.
-      if (!wider()) { drop(); return v; }
+      if (gone > used / 2 ? !filled(table.length) : !wider()) { drop(); return v; }
       p = -find(table, k, a, b);
     }
     table[p] = a; table[p + 1] = b; table[p + 3] = v; used++; if (crowd) Machine.answer(table, p + 2, k); else table[p + 2] = k; return v;
@@ -655,18 +657,28 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
    * fast as 64 million, and the states need the memory more. `-Dstla.compile.answers=N`, for tests.
    */
   private static final int MOST = Integer.getInteger("stla.compile.answers", (int) Long.highestOneBit(Math.max(1 << 14, Math.min(1 << 26, Engine.heap() >> 10))));
-  private boolean wider() {
-    long need = (table.length - 4) * 16L; if (!share.has(need) || table[0] >= MOST) return false;
-    long[] t; try { t = new long[4 + (table.length - 4) * 2]; } catch (OutOfMemoryError e) { return false; }
-    share.take(need); t[0] = table[0] * 2 + 1; place(t); for (int p = 4; p < table.length; p += 4) if (table[p + 2] != 0) { int q = -find(t, table[p + 2], table[p], table[p + 1]); System.arraycopy(table, p, t, q, 4); }
+  private boolean wider() { long need = (table.length - 4) * 16L; if (!share.has(need) || table[0] >= MOST || !filled(4 + (table.length - 4) * 2)) return false; share.take(need); return true; }
+  /** Puts all answers into a new table of this length, without the places that nobody finds any more. */
+  private boolean filled(int n) {
+    long[] t; try { t = new long[n]; } catch (OutOfMemoryError e) { return false; }
+    t[0] = (n - 4) / 4 - 1; place(t); used -= gone; gone = 0; for (int p = 4; p < table.length; p += 4) if (table[p + 2] > 0) { int q = -find(t, table[p + 2], table[p], table[p + 1]); System.arraycopy(table, p, t, q, 4); }
     table = t; return true;
   }
   /** Whether TLC has to do something once, and after that there is an answer: it lists one of its constants. */
   boolean soon; private List<long[]> again = new ArrayList<>();
+  /**
+   * Whether TLC has to make a string first. In many specifications every state has new ones, so nobody asks for them again by himself: the answer is forgotten before the next state, and who needs it asks once more. The place keeps a number that no question has, because others can stand behind it.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `answer` in src/tables.blood, which doesn't remember what makes a string.
+   */
+  boolean anew; private int gone; private static final long GONE = -1;
   /** Asks these questions once more, some times. Only before the code of a state or of several states begins: what one of them has found stays as it is until it is done. */
   void again() {
     if (again.isEmpty()) return; List<long[]> l = again; again = new ArrayList<>(); int d = dropped;
-    for (long[] x : l) { soon = false; long v = answer(x[0], x[1], x[2]); if (dropped != d) return; int p = find(table, x[0], x[1], x[2]); if (p > 0) table[p + 3] = v; if (v == NO && soon && (++x[3] < 5 || questions.get((int) x[0] - 1).waits)) again.add(x); }
+    for (long[] x : l) {
+      if (x[3] < 0) { int p = find(table, x[0], x[1], x[2]); if (p > 0 && table[p + 3] == NO) { table[p + 2] = GONE; gone++; } continue; }
+      soon = false; long v = answer(x[0], x[1], x[2]); if (dropped != d) return; int p = find(table, x[0], x[1], x[2]); if (p > 0) table[p + 3] = v; if (v == NO && soon && (++x[3] < 5 || questions.get((int) x[0] - 1).waits)) again.add(x);
+    }
   }
   /** Whether other workers read the table at this moment. They look at the number of the question first, so that is written last. */
   private boolean crowd;
@@ -675,7 +687,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** What {@link #missed} does, for one of several workers while the others go on: it has the monitor of this object. False if there is no room for the answer now. */
   boolean shared(long[] w, int at) { crowd = true; try { ask(w[at + 2], w[at], w[at + 1]); return true; } catch (Crowd | Full e) { return false; } finally { crowd = false; } }
   /** Forgets all answers, and with them the pairs. */
-  private void drop() { if (crowd) throw new Crowd(); again.clear(); Arrays.fill(table, 4, table.length, 0); used = 0; pair.m = 0; dropped++; }
+  private void drop() { if (crowd) throw new Crowd(); again.clear(); Arrays.fill(table, 4, table.length, 0); used = gone = 0; pair.m = 0; dropped++; }
   /** Answers what the machine code has missed: the question stands in `w`, see {@link Code#ask}. */
   void missed(long[] w, int at) { int o = Run.doing(Run.ASKING); try { ask(w[at + 2], w[at], w[at + 1]); } finally { Run.doing(o); } }
 }

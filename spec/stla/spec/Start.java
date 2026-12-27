@@ -36,7 +36,7 @@ public final class Start {
   private Start(Tool t) { tool = t; engine = new Engine(t); comp = engine.comp; }
   /** Null if TLC has to do it. */
   public static Start of(ITool t, tlc2.util.IStateWriter w) {
-    if (!ON || !(t instanceof Tool) || !Run.can((Tool) t, w) || ((Tool) t).getViewSpec() != null || ((Tool) t).hasSymmetry() || !(TLCState.Empty instanceof TLCStateMut)) return null;
+    if (!ON || !(t instanceof Tool) || !Run.can((Tool) t, w) || ((Tool) t).getViewSpec() != null || Keys.symmetric((Tool) t) || !(TLCState.Empty instanceof TLCStateMut)) return null;
     Tool tool = (Tool) t; Pure p = new Pure(tool); Vect<Action> init = tool.getInitStateSpec(); if (init.size() == 0) return null;
     boolean ok = true; for (int i = 0; i < init.size(); i++) ok &= pure(p, init.elementAt(i));
     for (ExprNode x : tool.getModelConstraints()) ok &= p.of(x); for (Action x : tool.getInvariants()) ok &= pure(p, x); for (Action x : tool.getImpliedInits()) ok &= pure(p, x);

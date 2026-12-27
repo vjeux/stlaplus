@@ -89,7 +89,7 @@ final class Cycle {
       if (g != null) { int mark = --parts; for (int i = a; i < z; i++) part[-1 - num[open[i]] - lo] = mark; return gather(open, a, z, lo, hi, mark, g) && g.may(state, step); }
       int from = end; if (end + z - a > all.length) all = Arrays.copyOf(all, (int) Math.min(Integer.MAX_VALUE - 16, Math.max(all.length * 2L, end + z - a)));
       for (int i = a; i < z; i++) { num[open[i]] = -1 - end; all[end++] = open[i]; }
-      if (!gather(all, from, end, from, end, 0, null)) return false;
+      if (!gather(all, from, end, from, end, 0, null) || !s.may(state, step)) return false;
       for (Live.Group x : s.groups) if (x.may(state, step) && (x.free || divided(from, end, x))) return true;
       return false;
     }

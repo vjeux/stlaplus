@@ -25,25 +25,28 @@ final class Whole {
 
   /** For each EMIT, by its number, the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
+  /** For each EMIT, how many actions a member of its group has, 0 if it is in none; and in the loop over the members of a group, the register that says which one it is, and how many actions each has. */
+  private final List<Integer> apiece = new ArrayList<>(); private int member, each;
   /** And the words of the state, from 0 on, that are not certain to be as they were. */
   private final List<BitSet> changed = new ArrayList<>();
   /**
    * The code for all next states. Each EMIT has the words of the row, and behind them the hash. An action that asks leaves a mark with its number
-   * among the next states of the others.
+   * among the next states of the others. The members of a group have one code, in a loop. `actions`, `of` and `changed` get something for each EMIT: its action, or that of the first member; how many actions each member has, 0 if there is no group; and which words it changes.
    */
-  static Code next(Code[] codes, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { return next(codes, shapes, pack, kept, actions, new ArrayList<>()); }
-  static Code next(Code[] codes, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions, List<BitSet> changed) {
-    int size = 0; for (Code c : codes) size += c.size;
+  static Code next(Code[] codes, Engine.Group[] groups, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions, List<Integer> of, List<BitSet> changed) {
     Whole w = new Whole(pack, 1, Engine.MOST); for (Code c : codes) w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; 
     // Words that several actions need for certain are taken out once, before all of them.
-    int[] n = new int[w.inputs + 1]; for (Code c : codes) { java.util.Set<Integer> r = new HashSet<>(); uses(c.all, r); for (int i : r) if (i > 0 && i <= w.inputs) n[i]++; }
+    int[] n = new int[w.inputs + 1]; for (int j = 0; j < codes.length; j++) { Engine.Group g = groups[j]; if (g != null && j >= g.from + g.each) continue; java.util.Set<Integer> r = new HashSet<>(); uses(codes[j].all, r); for (int i : r) if (i > 0 && i <= w.inputs) n[i] += g == null ? 1 : 2; }
     for (int i = 1; i < n.length; i++) if (n[i] > 1) w.word(i - 1);
-    for (int i = 0; i < codes.length; i++) {
-      Code c = codes[i]; w.begin(c); w.action = i;
-      Code.Ins t = new Code.Ins(Code.TRY, w.to.regs++, 0, 0, 0, i); t.yes = w.block(c.all); w.to.add(t);
+    for (int i = 0; i < codes.length; ) {
+      Engine.Group g = groups[i]; if (g == null) { w.one(codes[i], i); i++; continue; }
+      int k = w.to.regs++; w.tops(k, g.count - 1); Code.Ins x = new Code.Ins(Code.LOOP, k, w.constant(g.count), 0, 0, 0); w.member = k; w.each = g.each;
+      x.yes = w.scoped(() -> { for (int j = 0; j < g.each; j++) w.one(codes[g.from + j], g.from + j); }); w.member = w.each = 0; w.to.add(x); i += g.each * g.count;
     }
-    Code r = w.done(); actions.addAll(w.actions); changed.addAll(w.changed); return r;
+    Code r = w.done(); actions.addAll(w.actions); of.addAll(w.apiece); changed.addAll(w.changed); return r;
   }
+  /** One action, or one of each member of a group. */
+  private void one(Code c, int i) { begin(c); action = i; Code.Ins t = new Code.Ins(Code.TRY, to.regs++, 0, 0, 0, i); t.member = member; t.each = each; t.yes = block(c.all); to.add(t); }
   /** The code for all initial states: rows, too, but there is no state in front of them, and if something asks, all of it ends. */
   static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.begin(c); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
   /** The registers that the code reads whatever happens. */
@@ -152,7 +155,7 @@ final class Whole {
       default: return -1;
     }
   }
-  private int reg(int r) { if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
+  private int reg(int r) { if (member > 0 && r == inputs + 1) return member; if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
   /** The code has asked. So nothing that stands behind it in this list is ever reached, and it can read what nobody has written: see `Code.verify`. `over`: the same for the block that was written last. */
   private boolean ended, over;
@@ -193,6 +196,8 @@ final class Whole {
     try { copy(l); } finally { over = ended; ended = e; to.cur = old; while (undone > had) { int q = undo[--undone], x = undo[--undone]; if (x < 0) places[q] = 0; else regs[q] = -1; } }
     return r;
   }
+  /** The same for what `f` writes. */
+  private Code.Text scoped(Runnable f) { Code.Text old = to.cur, r = new Code.Text(); int had = undone; to.cur = r; try { f.run(); } finally { to.cur = old; while (undone > had) { int q = undo[--undone], x = undo[--undone]; if (x < 0) places[q] = 0; else regs[q] = -1; } } return r; }
 
   /** Writes a next state as a row. */
   private void emit(Code.Ins e) {
@@ -251,7 +256,7 @@ final class Whole {
     }
     if (pack.fills()) h = constant(0); // `Keys.fill` writes it
     h = op(Code.XOR, h, op(Code.SHR, h, constant(32))); row[n + more] = new V.Int(op(Code.MUL, h, constant(Pack.MIX)));
-    to.add(to.emit(row, -1)); actions.add(action); changed.add(other);
+    Code.Ins x = to.emit(row, -1); x.member = member; to.add(x); actions.add(action); apiece.add(each); changed.add(other);
   }
   /** Puts a value into its place. What is set in the result is too much for one of the places; -1 if the code asks here for certain. */
   private int place(int v, int t, long[] known, int[] sum, int high) {

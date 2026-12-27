@@ -115,7 +115,7 @@ final class Loops {
     }
     for (int c = 0; c < many && left > 0; c++) for (int i = 0; i < left; i++) if (may(open[i], c, state, step)) { r[open[i].number] = true; open[i--] = open[--left]; }
   }
-  private static boolean enough(Live.Side s, long[] state, long[] step) { for (Live.Group g : s.groups) if (g.may(state, step)) return true; return false; }
+  private static boolean enough(Live.Side s, long[] state, long[] step) { return s.may(state, step); }
   /** What all states of a component have together, and all steps between them; only those states count that go with a node of the tableau in which a behavior can stay. */
   private boolean may(Live.Side s, int c, long[] state, long[] step) {
     Arrays.fill(state, 0); Arrays.fill(step, 0); long kept = 0; int mark = SEVERAL + c;

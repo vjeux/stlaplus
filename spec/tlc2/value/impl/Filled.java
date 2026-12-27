@@ -39,6 +39,23 @@ public final class Filled {
     else if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; forget(f.values, g.values); if (f.domain != null && g.domain != null) forget(f.domain, g.domain); }
     else if (a instanceof SetEnumValue) forget(((SetEnumValue) a).elems.toArray(), ((SetEnumValue) b).elems.toArray());
   }
+  /**
+   * Whether nobody can notice if TLC lists this set, or something that it is made of. If S is a part of a set in a state, as in [a : S], TLC lists S as soon as somebody compares that set, counts it or prints it. S can be the object of a constant itself, and then x' \in S takes other
+   * members from then on. The row of a state doesn't know whose object S is. So such a set only gets a row if it makes no difference for all of its parts.
+   */
+  public static boolean calm(Value v) {
+    if (stla.spec.Engine.listed(v)) return true; boolean both = v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue || v instanceof UnionValue; if (both && itself(v)) return true;
+    if (v instanceof SetPredValue) return itself(v) && calm(((SetPredValue) v).inVal); Value[] l = v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : parts(v);
+    if (v instanceof SetEnumValue || v instanceof FcnRcdValue || v instanceof RecordValue) { if (!v.isNormalized() || v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null && !calm(((FcnRcdValue) v).domain)) return false; }
+    else if (!(v instanceof TupleValue)) { if (!(both || v instanceof SubsetValue || v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) || !itself(v) && !stla.spec.Engine.ordered(v)) return false; }
+    return calm(l);
+  }
+  private static boolean calm(Value[] l) { for (Value x : l) if (!calm(x)) return false; return true; }
+  /** Lists in `a` what is listed in `b`. Both come from the same expression. For whoever goes through a copy and wants the members as they come in TLC's own object now: in order, and each only once. */
+  public static void follow(Value a, Value b) {
+    if (a == b || a.getClass() != b.getClass()) return; if (!stla.spec.Engine.listed(b) && more(b, a) && (itself(b) || b instanceof FcnLambdaValue && ((FcnLambdaValue) b).fcnRcd != null) && !(itself(a) || a instanceof FcnLambdaValue && ((FcnLambdaValue) a).fcnRcd != null)) { if (a instanceof FcnLambdaValue) a.toFcnRcd(); else a.fingerPrint(tlc2.util.FP64.New()); }
+    Value[] x = a instanceof SetEnumValue ? ((SetEnumValue) a).elems.toArray() : a instanceof FcnRcdValue ? ((FcnRcdValue) a).values : parts(a), y = b instanceof SetEnumValue ? ((SetEnumValue) b).elems.toArray() : b instanceof FcnRcdValue ? ((FcnRcdValue) b).values : parts(b); if (x.length == y.length) for (int i = 0; i < x.length; i++) follow(x[i], y[i]);
+  }
   private static void forget(Value[] a, Value[] b) { if (a.length == b.length) for (int i = 0; i < a.length; i++) forget(a[i], b[i]); }
   /** Whether TLC has a list of the members of this set itself. */
   public static boolean itself(Value v) {

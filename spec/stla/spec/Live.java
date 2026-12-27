@@ -47,8 +47,6 @@ public final class Live implements ILiveCheck {
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `look_for_print` and what depends on `PRINTING`, from src/live.blood.
    */
   boolean loud, loudNodes;
-  /** Off: for a next state that is known already, TLC evaluates the predicates about the state that it has just made, and the store only has the first one. They are equal, but `0..0` and `{0}` are printed differently. */
-  private static final boolean LOUD = Boolean.getBoolean("stla.compile.loud");
 
   /** One order of solution. */
   static final class Side {
@@ -93,8 +91,12 @@ public final class Live implements ILiveCheck {
     private void group(int stateWords, int stepWords) {
       Map<List<Long>, List<long[][]>> m = new LinkedHashMap<>();
       for (PossibleErrorModel x : o.getPems()) { int[][] k = Parts.model(x); long[][] w = {words(k[0], step, stepWords), words(k[1], state, stateWords), words(k[2], step, stepWords)}; List<Long> l = new ArrayList<>(); for (long y : w[0]) l.add(y); m.computeIfAbsent(l, y -> new ArrayList<>()).add(w); }
-      groups = new Group[m.size()]; int i = 0; for (List<long[][]> x : m.values()) groups[i++] = new Group(x);
+      groups = new Group[m.size()]; int i = 0; for (List<long[][]> x : m.values()) groups[i++] = new Group(x); int n = 0; for (Group g : groups) n += g.models.state.length;
+      long[][] a = new long[n][], b = new long[n][]; n = 0; for (Group g : groups) for (int j = 0; j < g.models.state.length; j++, n++) { a[n] = g.models.state[j]; b[n] = g.models.step[j]; if (!g.free) { b[n] = b[n].clone(); for (int w = 0; w < b[n].length; w++) b[n][w] |= g.all[w]; } } models = new Models(a, b);
     }
+    /** All models of all groups, see `may`. */ private Models models;
+    /** Whether one of the groups may be satisfied by a component with these tests, see `Group.may`. A <>[] counts here as something that has to hold on some edge. */
+    boolean may(long[] st, long[] sp) { return models.may(st, sp); }
     /** The nodes that can come next, in TLC's order. */
     int[] ways(int t) { TBGraphNode n = o.getTableau().getNode(t); int[] r = new int[n.nextSize()]; for (int i = 0; i < r.length; i++) r[i] = n.nextAt(i).getIndex(); return r; }
     /** The nodes that can come after one of `m`. */
@@ -109,21 +111,70 @@ public final class Live implements ILiveCheck {
 
   /** Possible error models with the same <>[]. */
   static final class Group {
-    /** The tests of steps that have to hold on every edge; for each model those that have to hold for one state, and on one edge. */
-    private final long[] all; private final long[][] state, step; final boolean free;
-    Group(List<long[][]> models) { all = models.get(0)[0]; state = new long[models.size()][]; step = new long[state.length][]; boolean f = true; for (long x : all) f &= x == 0; free = f; for (int i = 0; i < state.length; i++) { state[i] = models.get(i)[1]; step[i] = models.get(i)[2]; } }
+    /** The tests of steps that have to hold on every edge; and the models, without these. */
+    private final long[] all; private final Models models; final boolean free;
+    Group(List<long[][]> l) { all = l.get(0)[0]; long[][] a = new long[l.size()][], b = new long[a.length][]; boolean f = true; for (long x : all) f &= x == 0; free = f; for (int i = 0; i < a.length; i++) { a[i] = l.get(i)[1]; b[i] = l.get(i)[2]; } models = new Models(a, b); }
     boolean allows(Cycle c, long[] r, int edge) { for (int w = 0; w < all.length; w++) if (all[w] != 0 && (all[w] & ~c.step(r, edge, w)) != 0) return false; return true; }
     /** Whether a component with these tests, each of which holds somewhere in it, can satisfy a model. Without a <>[] it does then. */
+    boolean may(long[] st, long[] sp) { return Models.within(all, sp) && models.may(st, sp); }
+  }
+  /** Possible error models: for each one the tests that have to hold for one state, and on one edge. They are asked one by one, and put together when that would have been faster. */
+  static final class Models {
+    private final long[][] state, step; private Few few; private boolean tried; private long looked;
+    Models(long[][] state, long[][] step) { this.state = state; this.step = step; }
+    /** Whether a component in which these tests hold, each of them somewhere, has all tests of a model. */
     boolean may(long[] st, long[] sp) {
-      if (!within(all, sp)) return false;
-      for (int i = 0; i < state.length; i++) if (within(state[i], st) && within(step[i], sp)) return true;
-      return false;
+      Few f = few; if (f == null && !tried && state.length >= MANY && looked > ONES * state.length) { tried = true; few = f = Few.of(state, step); if (Run.COUNTS) Run.count("temporal: " + state.length + " possible error models" + (f == null ? "" : " in " + f.size() + " places")); }
+      if (f == null) return all(st, sp); boolean r = f.may(st, sp); if (Run.MACHINE == 2 && r != all(st, sp)) throw new IllegalStateException("the possible error models say " + r + " when they are put together"); return r;
     }
+    private boolean all(long[] st, long[] sp) { int i = 0; while (i < state.length && !(within(state[i], st) && within(step[i], sp))) i++; looked += i; return i < state.length; }
     private static boolean within(long[] a, long[] b) { for (int i = 0; i < a.length; i++) if ((a[i] & ~b[i]) != 0) return false; return true; }
+  }
+  /** From so many models on they are put together, if each of them has been looked at so many times. `-Dstla.compile.models=N`, for tests: 1 for at once. */
+  private static final int MANY = Integer.getInteger("stla.compile.models", 16), ONES = MANY < 16 ? -1 : 32;
+  /**
+   * Many possible error models. TLC writes strong fairness as <>[]~ENABLED <<A>>_v \/ []<><<A>>_v, and brings all of them together into a disjunctive normal form: that makes 2^N models out of N conditions. In blood-tla (docs/engine.md, "strong fairness") a condition stays one part. Here the models come from TLC, so they are put
+   * together again: each one is a way from the first place to an end, through its tests, and what is the same from some place on is there only once. If the tests that never stand in the same model come one behind the other, N conditions need about N places.
+   */
+  static final class Few {
+    /** For each place where its ways begin; for each way its test and the place behind it. A place comes behind all those that its ways lead to, so the first one is the last here. */
+    private final int[] from, test, to; private final boolean[] end; private final int cut;
+    private Few(int[] from, int[] test, int[] to, boolean[] end, int cut) { this.from = from; this.test = test; this.to = to; this.end = end; this.cut = cut; }
+    /** Null if that is not shorter than the list, or if there are more tests than a word has bits. */
+    static Few of(long[][] state, long[][] step) {
+      int cut = state[0].length * 64, all = cut + step[0].length * 64, words = all / 64, n = state.length; long[][] with = new long[all][]; long[] m = new long[words];
+      for (int i = 0; i < n; i++) { System.arraycopy(state[i], 0, m, 0, cut / 64); System.arraycopy(step[i], 0, m, cut / 64, words - cut / 64); for (int w = 0; w < words; w++) for (long b = m[w]; b != 0; b &= b - 1) { int x = w * 64 + Long.numberOfTrailingZeros(b); if (with[x] == null) with[x] = m.clone(); else for (int v = 0; v < words; v++) with[x][v] |= m[v]; } }
+      // The order of the tests: those that never stand together, one behind the other. The first one gets the highest bit.
+      int[] bit = new int[all], name = new int[64]; Arrays.fill(bit, -1); int k = 0;
+      for (int x = 0; x < all; x++) if (with[x] != null && bit[x] < 0) { if (k > 62) return null; int head = k; name[bit[x] = 62 - k++] = x; for (; head < k; head++) { long[] y = with[name[62 - head]]; for (int z = 0; z < all; z++) if (with[z] != null && bit[z] < 0 && (y[z >> 6] >>> z & 1) == 0) { if (k > 62) return null; name[bit[z] = 62 - k++] = z; } } }
+      long[] l = new long[n]; for (int i = 0; i < n; i++) { long r = 0; for (int w = 0; w < words; w++) for (long b = w < cut / 64 ? state[i][w] : step[i][w - cut / 64]; b != 0; b &= b - 1) r |= 1L << bit[w * 64 + Long.numberOfTrailingZeros(b)]; l[i] = r; } Arrays.sort(l);
+      Parts1 p = new Parts1(l); if (p.place(0, n, -1L >>> 1) < 0) return null; int ways = 0; for (int[] q : p.places) ways += q.length / 2; if (ways > n) return null;
+      int[] from = new int[p.places.size() + 1], test = new int[ways], to = new int[ways]; boolean[] end = new boolean[p.places.size()]; ways = 0;
+      for (int i = 0; i < end.length; i++) { int[] q = p.places.get(i); end[i] = q[0] == 1; from[i] = ways; for (int j = 1; j < q.length; j += 2) { test[ways] = name[q[j]]; to[ways++] = q[j + 1]; } } from[end.length] = ways; return new Few(from, test, to, end, cut);
+    }
+    /** The places for a sorted list of models, each of them as bits. */
+    private static final class Parts1 {
+      private final long[] l; final List<int[]> places = new ArrayList<>(); /** The parts of the list that have a place already, by what is in them. */ private final Map<Long, List<long[]>> have = new HashMap<>();
+      Parts1(long[] l) { this.l = l; }
+      /** The place where the models from `lo` to `hi` go on. They have the same tests above those in `mask`. -1 if there are too many places. */
+      int place(int lo, int hi, long mask) {
+        long h = hi - lo; for (int i = lo; i < hi; i++) h = (h ^ l[i] & mask) * Pack.MIX + (h >>> 29); List<long[]> same = have.computeIfAbsent(h, x -> new ArrayList<>()); for (long[] x : same) if (x[1] - x[0] == hi - lo && equal(x, lo, hi, mask)) return (int) x[3];
+        if (places.size() > l.length) return -1; int i = lo; while (i < hi && (l[i] & mask) == 0) i++; if (i > lo) return done(new int[] {1}, same, lo, hi, mask); // all tests are there: the other models here ask for more
+        // The list is sorted, so the models with the highest test come last.
+        int[] p = {0}; for (int z = hi; z > lo; ) { long b = Long.highestOneBit(l[z - 1] & mask); int y = z - 1; while (y > lo && (l[y - 1] & b) != 0) y--; int t = place(y, z, b - 1); if (t < 0) return -1; p = Arrays.copyOf(p, p.length + 2); p[p.length - 2] = Long.numberOfTrailingZeros(b); p[p.length - 1] = t; z = y; } return done(p, same, lo, hi, mask);
+      }
+      private int done(int[] p, List<long[]> same, int lo, int hi, long mask) { same.add(new long[] {lo, hi, mask, places.size()}); places.add(p); return places.size() - 1; }
+      private boolean equal(long[] x, int lo, int hi, long mask) { int a = (int) x[0]; for (int i = lo; i < hi; i++) if ((l[a + i - lo] & x[2]) != (l[i] & mask)) return false; return true; }
+    }
+    /** Its places. */ int size() { return end.length; }
+    boolean may(long[] st, long[] sp) {
+      int n = end.length; boolean[] good = new boolean[n]; for (int i = 0; i < n; i++) { boolean g = end[i]; for (int j = from[i]; j < from[i + 1] && !g; j++) { int x = test[j]; g = good[to[j]] && ((x < cut ? st[x >> 6] : sp[x - cut >> 6]) >>> x & 1) != 0; } good[i] = g; }
+      return good[n - 1];
+    }
   }
 
   Live(LiveCheck l, Tool t) {
-    tlc = l; tool = t; keyed = t.hasSymmetry() || t.getViewSpec() != null; sides = new Side[l.getNumChecker()]; boolean tableau = false; Parts[][] st = new Parts[sides.length][], sp = new Parts[sides.length][];
+    tlc = l; tool = t; keyed = Keys.symmetric(t) || t.getViewSpec() != null; sides = new Side[l.getNumChecker()]; boolean tableau = false; Parts[][] st = new Parts[sides.length][], sp = new Parts[sides.length][];
     for (int i = 0; i < sides.length; i++) {
       Side s = sides[i] = new Side(l.getChecker(i), i); tableau |= s.tableau; table += s.tableau ? 3 : 2; st[i] = parts(s.o.getCheckState()); sp[i] = parts(s.o.getCheckAction());
       s.nodeTests = new Parts[s.nodes][]; for (int j = 0; j < s.nodes; j++) s.nodeTests[j] = parts(Parts.tests(s.o.getTableau().getNode(j)));
@@ -173,7 +224,7 @@ public final class Live implements ILiveCheck {
     for (Side s : sides) if (!s.small() && (keyed || !s.possible())) { used = false; return no("a large tableau: " + s.nodes + " nodes"); }
     // Each fingerprint works the view out, and here they are taken before the predicates.
     Pure p = new Pure(tool); if (tool.getViewSpec() != null && !p.of(tool.getViewSpec())) { used = false; return no("a view that somebody notices"); }
-    if (quiet(st, sp, p)) return true; if (keyed) return false; p = new Pure(tool); p.prints = true; return loud = LOUD && quiet(st, sp, p);
+    if (quiet(st, sp, p)) return true; if (keyed) return false; p = new Pure(tool); p.prints = true; return loud = quiet(st, sp, p);
   }
   private boolean quiet(Parts[][] st, Parts[][] sp, Pure p) {
     for (Side s : sides) { for (Parts x : st[s.number]) if (!pure(x, p)) return no(x); for (Parts x : sp[s.number]) if (!pure(x, p)) return no(x); for (Parts[] y : s.nodeTests) for (Parts x : y) if (!pure(x, p)) return no(x); }
@@ -252,12 +303,12 @@ public final class Live implements ILiveCheck {
   /** The next one is another state. */
   void begin() { n = 0; closed = false; if (++round == 0) { Arrays.fill(marks, 0); round = 1; } }
   /** There is a next state that is inside of the constraints: a state that has a number, or that gets the next one. */
-  void saw(int k) {
+  boolean saw(int k) {
     if (k >= count) count = k + 1;
     if (n * 2 >= marks.length) { marks = new long[marks.length * 2]; place = new int[marks.length]; for (int i = 0; i < n; i++) { int q = find(list[i]); marks[q] = mark(list[i]); place[q] = i; } }
-    int q = find(k); if (marks[q] == mark(k)) return;
+    int q = find(k); if (marks[q] == mark(k)) return false;
     if (n == list.length) list = Arrays.copyOf(list, n * 2);
-    marks[q] = mark(k); place[q] = n; list[n++] = k;
+    marks[q] = mark(k); place[q] = n; list[n++] = k; return true;
   }
   private long mark(int k) { return (long) round << 32 | k; }
   /** The place of a state in `marks`, or the free place for it. */
@@ -297,8 +348,9 @@ public final class Live implements ILiveCheck {
     spent += graph.memory(z - a); long p = graph.put(w, a, z - a) - a; for (i = a; i < z; i += 1 + (int) w[i] + graph.each + graph.states) graph.set(me++, p + i);
     if (me != to || i != z) throw new IllegalStateException("records of other states"); sure = count = all; done = me;
   }
-  /** The next states of a state that is not done yet, as far as the search has found them. `all`: it has found all of them. */
-  void begun(long[] w, Graph g, boolean all) { int a = (int) w[Loop.FROM] + 1; begin(); for (int z = all ? a + (int) w[a - 1] : (int) w[Loop.EDGE]; a < z; a += graph.each) saw((int) w[a]); }
+  /** The next states of a state that is not done yet, as far as the search has found them. `all`: it has found all of them. `to` gets each of their numbers, and whether it comes for the first time; or null. */
+  void begun(long[] w, Graph g, boolean all, Found to) { int a = (int) w[Loop.FROM] + 1; begin(); for (int z = all ? a + (int) w[a - 1] : (int) w[Loop.EDGE]; a < z; a += graph.each) { boolean first = saw((int) w[a]); if (to != null) to.state((int) w[a], first); } }
+  interface Found { void state(int number, boolean first); }
 
   /** The next states of a state that is done, for TLC: each once, in the order in which they were found. The state itself comes last if no step leads to it. */
   private static final class Next { final int k; long[] r; int[] to, at; int n, state; boolean own; Next(int k) { this.k = k; } }

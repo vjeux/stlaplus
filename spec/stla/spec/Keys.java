@@ -23,6 +23,8 @@ final class Keys {
   private final Engine engine; final Terms terms; private final SemanticNode view; private final IMVPerm[] perms;
   private Keys(Engine e, SemanticNode v, IMVPerm[] p) {
     to = places(p); fair = fair(to); if (p != null) { int[] g = new int[p.length + 1]; g[0] = -1; for (int i = 0; i < p.length; i++) g[i + 1] = i; groups.add(g); } int m = p == null ? 1 : Integer.highestOneBit((int) Math.max(1024, Math.min(1 << 22, Engine.heap() / 1024))); key = new long[m]; made = new int[m]; engine = e; terms = e.terms; view = v; perms = p; terms.number(part); terms.number(least); terms.number(least1); }
+  /** Whether TLC looks at other states before it takes a fingerprint: a SYMMETRY can have no permutation but the one that changes nothing, for example with one model value. TLC warns then, and has no permutations. */
+  static boolean symmetric(Tool t) { return t.hasSymmetry() && !(TLCState.Empty instanceof TLCStateMut && TLCStateMut.permutations() == null); }
   /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
   static Keys of(Engine e) {
     Tool t = e.tool; SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null;

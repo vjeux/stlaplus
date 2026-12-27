@@ -102,7 +102,7 @@ class Guess extends Descriptions implements ToolGlobals {
   private D named(Value v, SymbolNode n) { if (Compiler.plain(v)) return know(v); D d = names.get(v); if (d != null) { spend(1); return d; } Value w = own(v, n); names.put(v, d = w == v ? know(w) : small(know(w))); return d; }
   private final Map<Value, D> names = new IdentityHashMap<>();
   /** The same value made again: TLC's own object stays as it is. */
-  private Value own(Value v, SymbolNode n) { try { quiet.allow(20000); Value w = quiet.own(n, 20000); quiet.filled(); return w; } catch (RuntimeException | StackOverflowError e) { return v; } }
+  private Value own(Value v, SymbolNode n) { try { quiet.allow(20000); Value w = quiet.own(n, 20000); quiet.filled(); return w; } catch (RuntimeException | StackOverflowError e) { Value w = tlc2.value.impl.Filled.copy(v); return w == null ? v : w; } }
 
   // ---------------------------------------------------------------- expressions
 
@@ -250,8 +250,8 @@ class Guess extends Descriptions implements ToolGlobals {
   /** [x \in S |-> e]. A body is looked at for each argument, if these are few. */
   private D made(OpApplNode e, Compiler.Scope c) {
     List<Name> n = names(e); D[] s = new D[n.size()]; for (int i = 0; i < s.length; i++) { s[i] = value(n.get(i).set, c); if (s[i] == null) return null; } for (D x : s) if (!known(x)) return any(); Value d = s[0].v; if (s.length > 1) { Value[] l = new Value[s.length]; for (int i = 0; i < l.length; i++) l[i] = s[i].v; D p = small(know(new SetOfTuplesValue(l))); if (!known(p)) return any(); d = p.v; }
-    SemanticNode body = e.getArgs()[0]; int k = d.size(); java.util.function.Function<Value, Compiler.Scope> to = x -> { D a = know(x); Compiler.Scope t = c; if (n.size() == 1) return bind(t, n.get(0), a); for (int i = 0; i < n.size(); i++) t = bind(t, n.get(i), result(a, know(IntValue.gen(i + 1)))); return t; };
-    if (k <= 16) return over(d, (Value x) -> value(body, to.apply(x))); Compiler.Scope t = c; for (int i = 0; i < s.length; i++) t = bind(t, n.get(i), members(s[i].v)); return over(d, value(body, t));
+    SemanticNode body = e.getArgs()[0]; boolean few = !Compiler.more(d, 16); java.util.function.Function<Value, Compiler.Scope> to = x -> { D a = know(x); Compiler.Scope t = c; if (n.size() == 1) return bind(t, n.get(0), a); for (int i = 0; i < n.size(); i++) t = bind(t, n.get(i), result(a, know(IntValue.gen(i + 1)))); return t; };
+    if (few) return over(d, (Value x) -> value(body, to.apply(x))); Compiler.Scope t = c; for (int i = 0; i < s.length; i++) t = bind(t, n.get(i), members(s[i].v)); return over(d, value(body, t));
   }
   /** Follows an expression to [x \in S |-> e], so that only the value that is asked for is looked at. */
   private Compiler.Scope ruled;

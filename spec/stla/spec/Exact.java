@@ -42,7 +42,7 @@ public final class Exact {
         t.uid = w[1]; t.workerId = (short) w[2]; if (disk != null) { Map.Entry<Long, Long> p = disk.floorEntry(w[1]); if (p != null && p.getValue() >= w[1]) t = read(t); } s = t;
       }
       // Up to symmetry or with a view, the trace that TLC prints can lead to another state with this fingerprint. Then TLC's own state is not known here.
-      if (tool.hasSymmetry() || tool.getViewSpec() != null) { TLCState x = copy(s), y = copy(state); if (x == null || y == null || !read(x).equals(read(y))) return null; }
+      if (Keys.symmetric(tool) || tool.getViewSpec() != null) { TLCState x = copy(s), y = copy(state); if (x == null || y == null || !read(x).equals(read(y))) return null; }
       Run.count("an error on the states that TLC has"); if (what == TEMPORAL) return all(tool, s, places);
       long print = invariants ? next.fingerPrint() : 0; Throwable here = next == null ? again(tool, state, print, false).error : once(tool, state, next, invariants); Exact there = again(tool, s, print, invariants);
       if (here != null && there.error == null) return none("TLC does not fail");
