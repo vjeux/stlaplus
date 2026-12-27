@@ -65,21 +65,21 @@ final class Loops {
   /** For each order of solution whether some component could be enough for one of its cases. */
   boolean[] may() {
     Live.Side[] sides = live.sides; boolean[] r = new boolean[sides.length], maybe = new boolean[sides.length]; for (Live.Side s : sides) maybe[s.number] = s.nodes > 0 || !s.tableau; look(maybe);
-    for (Live.Side s : sides) if (s.nodes == 0) r[s.number] = maybe[s.number];
+    for (Live.Side s : sides) if (s.nodes == 0 || s.wide != null) r[s.number] = maybe[s.number];
     // Once more with the nodes that a behavior can have in each state, for all orders of solution at once whose nodes stand in the same word.
     for (int w = 0; w < graph.nodes; w++) {
-      boolean[] some = new boolean[sides.length]; long all = 0; for (Live.Side s : sides) if (maybe[s.number] && s.nodes > 0 && s.word == w) { some[s.number] = true; all |= s.all << s.shift; }
+      boolean[] some = new boolean[sides.length]; long all = 0; for (Live.Side s : sides) if (maybe[s.number] && s.nodes > 0 && s.wide == null && s.word == w) { some[s.number] = true; all |= s.all << s.shift; }
       if (all == 0) continue; reach(w, all); look(some); has = null; for (int k = 0; k < r.length; k++) r[k] |= some[k];
     }
     return r;
   }
   /** For each state the nodes that a behavior can have there, for the orders of solution in work. They stand where they stand in the word about the state. Null as long as nobody knows. */
   private long[] has;
-  /** The nodes that go with a state, but only those in which a behavior can stay. */
-  private long nodes(Live.Side s, int k) { return (has == null ? graph.node(k, s.word) : has[k]) >>> s.shift & s.loops; }
+  /** The nodes that go with a state, but only those in which a behavior can stay. For a large tableau see `Wide.mark`. */
+  private long nodes(Live.Side s, int k) { return s.wide != null ? s.wide.mark(graph, k) : (has == null ? graph.node(k, s.word) : has[k]) >>> s.shift & s.loops; }
   /** From the initial states on, each state hands on what can come after its nodes, as far as the next states are consistent with it. Only for the nodes in `all`. */
   long[] reach(int w, long all) {
-    after = new long[64]; for (Live.Side s : live.sides) if (s.word == w && s.nodes > 0) for (int i = 0; i < s.nodes; i++) after[s.shift + i] = s.next[i] << s.shift;
+    after = new long[64]; for (Live.Side s : live.sides) if (s.word == w && s.nodes > 0 && s.wide == null) for (int i = 0; i < s.nodes; i++) after[s.shift + i] = s.next[i] << s.shift;
     has = new long[done]; given = new long[done]; todo = 0; for (int k = 0; k < done && k < live.inits; k++) has[k] = live.begins(k, w) & all;
     // The states have their numbers in the order in which they were found, and stand in memory like that. So it is fastest to go through all of them, forwards and backwards, and most of it is done then. The rest one by one.
     boolean more = true; for (int turn = 0; more && turn < TURNS; turn++) { more = false; if ((turn & 1) == 0) for (int k = 0; k < done; k++) more |= give(k, w, k); else for (int k = done; k-- > 0; ) more |= give(k, w, -1 - k); }
@@ -101,7 +101,7 @@ final class Loops {
     return r;
   }
   /** `-Dstla.compile.seen=N`, for tests: another power of 2, so that different ones meet often. */
-  private static final int SEEN = Integer.getInteger("stla.compile.seen", 1024);
+  static final int SEEN = Integer.getInteger("stla.compile.seen", 1024);
   /** Of these orders of solution, only those stay for which a component could be enough. */
   private void look(boolean[] r) {
     int left = 0; Live.Side[] open = new Live.Side[r.length]; for (Live.Side s : live.sides) if (r[s.number]) { open[left++] = s; r[s.number] = false; }
@@ -111,7 +111,7 @@ final class Loops {
     for (int k = 0, n = has == null ? kinds : done; k < n && left > 0; k++) {
       int x = k; if (has != null) { x = -1 - num[k]; if (x < 0 || x >= kinds) continue; long m = has[k]; int q = (int) ((m + x) * 0x9e3779b97f4a7c15L >>> 32) & SEEN - 1; if (seen[q] == m && with[q] == x + 1) continue; seen[q] = m; with[q] = x + 1; }
       int a = x * words + graph.nodes; System.arraycopy(alone, a, state, 0, state.length); System.arraycopy(alone, a + state.length, step, 0, step.length);
-      for (int i = 0; i < left; i++) { Live.Side s = open[i]; if (s.nodes > 0) { long c = (has == null ? alone[x * words + s.word] : has[k]) >>> s.shift & s.loops; if (c == 0 || !s.keeps(c)) continue; } if (enough(s, state, step)) { r[s.number] = true; open[i--] = open[--left]; } }
+      for (int i = 0; i < left; i++) { Live.Side s = open[i]; if (s.nodes > 0) { long c = s.wide != null ? s.wide.mark(alone, x * words + s.wide.word) : (has == null ? alone[x * words + s.word] : has[k]) >>> s.shift & s.loops; if (c == 0 || !s.keeps(c)) continue; } if (enough(s, state, step)) { r[s.number] = true; open[i--] = open[--left]; } }
     }
     for (int c = 0; c < many && left > 0; c++) for (int i = 0; i < left; i++) if (may(open[i], c, state, step)) { r[open[i].number] = true; open[i--] = open[--left]; }
   }

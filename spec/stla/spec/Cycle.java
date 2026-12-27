@@ -15,7 +15,7 @@ final class Cycle {
   /** The steps: in the records of the states, each of which has `each` words for a step; or in lists, for a graph that has its nodes one by one. */
   private final Records graph; private final Ints succ, start; private final int each;
   /** How many states there are, or nodes of a graph that has them one by one; of these, only those with steps count. And how many nodes of the tableau belong to each: only one in the second case. */
-  private final int done, nodes; private final Alike alike; private final boolean tableau;
+  private final int done, nodes; private final Alike alike; private final boolean tableau; /** For a large tableau. */ private final Wide wide;
   /** 0 for a node that nobody has seen; its number, from 1 on, while it is on the stack; -1 - its place in `all` when its component is complete. */
   private int[] num;
   /** The nodes of all complete components, one component behind the other. */
@@ -24,7 +24,7 @@ final class Cycle {
   private int[] part = new int[0]; private int parts;
   private final Search outer, inner;
 
-  Cycle(Live l, Live.Side s, Alike a) { live = l; this.s = s; alike = a; done = a == null ? l.done : a.nodes(); tableau = a == null && s.nodes > 0; nodes = tableau ? s.nodes : 1; graph = l.graph; succ = a == null ? null : a.succ; start = a == null ? null : a.start; each = a == null ? graph.each : 1; outer = new Search(); inner = new Search(); }
+  Cycle(Live l, Live.Side s, Alike a) { live = l; this.s = s; alike = a; done = a == null ? l.done : a.nodes(); tableau = a == null && s.nodes > 0; wide = s.wide; nodes = tableau ? s.nodes : 1; graph = l.graph; succ = a == null ? null : a.succ; start = a == null ? null : a.start; each = a == null ? graph.each : 1; outer = new Search(); inner = new Search(); }
 
   /** Whether there is one in the graph of the states that are done. */
   boolean bad() {
@@ -32,6 +32,7 @@ final class Cycle {
     if ((long) done * nodes > Integer.MAX_VALUE - 16) throw new OutOfMemoryError();
     num = new int[done * nodes];
     if (alike != null) { for (int x = 1; x < alike.inits; x++) if (has(x) && num[x] == 0 && outer.from(x, 0, 0, null)) return true; return false; }
+    if (wide != null) { for (int r = 0; r < done && r < live.inits; r++) for (int t = 0; t < wide.first; t++) if (live.begins(s, r, t) && num[r * nodes + t] == 0 && outer.from(r * nodes + t, 0, 0, null)) return true; return false; }
     for (int r = 0; r < done && r < live.inits; r++) for (long m = tableau ? live.begins(s, r) : 1; m != 0; m &= m - 1) { int k = r * nodes + Long.numberOfTrailingZeros(m); if (num[k] == 0 && outer.from(k, 0, 0, null)) return true; }
     return false;
   }
@@ -40,9 +41,12 @@ final class Cycle {
   private int first(int row) { return 1 + (succ == null ? (int) graph.at(row) : start.get(row)); }
   private int last(long[] r, int first) { return r != null ? first + (int) r[first - 1] : first - 1 + succ.get(first - 1); }
   private int to(long[] r, int e) { return r != null ? (int) r[e] : succ.get(e); }
-  /** The nodes of the tableau that can come after the one of `k`, as bits. */
-  private long after(int k) { return tableau ? s.next[k % nodes] : 1; }
-  private long ways(int to, long after) { return tableau ? live.consistent(s, to) & after : 1; }
+  /** The nodes of the tableau that can come after the one of `k`, as bits; for a large tableau the number of that node. */
+  private long after(int k) { return wide != null ? k % nodes : tableau ? s.next[k % nodes] : 1; }
+  /** Those of them that the next state goes with, 0 if there is none; which one comes first; and the others. For a large tableau: the place of the first one, plus 1. */
+  private long ways(int to, long after) { return wide != null ? wide.way(graph, to, (int) after, 0) : tableau ? live.consistent(s, to) & after : 1; }
+  private int way(long m, long after) { return wide != null ? wide.next[(int) after][(int) m - 1] : Long.numberOfTrailingZeros(m); }
+  private long rest(long m, int to, long after) { return wide != null ? wide.way(graph, to, (int) after, (int) m) : m & m - 1; }
   /** Whether a state or node is in the graph, with its steps. */
   private boolean has(int to) { return alike == null ? to < done : start.get(to) != 0; }
   long step(long[] r, int e, int w) { return r != null ? graph.step(r, e, w) : live.about(alike.said.get(e), w); }
@@ -62,7 +66,7 @@ final class Cycle {
         int d = deep - 1, k = key[d], e = edge[d], stop = this.stop[d], l = low[d], next = -1, at = 0; long[] r = in[d]; long m = left[d], after = after(k);
         while (true) {
           if (m == 0) { if ((e += each) > stop) break; int to = to(r, e); if (has(to) && (g == null || g.allows(Cycle.this, r, e))) m = ways(to, after); continue; }
-          int t = to(r, e) * nodes + Long.numberOfTrailingZeros(m), i = t; m &= m - 1;
+          int to = to(r, e), t = to * nodes + way(m, after), i = t; m = rest(m, to, after);
           if (g != null) { i = -1 - num[t] - lo; if (num[t] >= 0 || i < 0 || i >= hi - lo) continue; }
           int x = n[i]; if (x == 0) { next = t; at = i; break; }
           if (x > 0 && x < l) l = x;
@@ -97,8 +101,8 @@ final class Cycle {
         int row = list[i] / nodes, e = first(row); long[] r = piece(row); int stop = last(r, e); long after = after(list[i]); for (int w = 0; w < state.length; w++) state[w] |= state(r, stop, row, w);
         for (; e <= stop; e += each) {
           int to = to(r, e); if (!has(to) || g != null && !g.allows(Cycle.this, r, e)) continue;
-          for (long m = ways(to, after); m != 0; m &= m - 1) {
-            int x = -1 - num[to * nodes + Long.numberOfTrailingZeros(m)]; if (x < lo || x >= hi || g != null && part[x - lo] != mark) continue;
+          for (long m = ways(to, after); m != 0; m = rest(m, to, after)) {
+            int x = -1 - num[to * nodes + way(m, after)]; if (x < lo || x >= hi || g != null && part[x - lo] != mark) continue;
             loop = true; for (int w = 0; w < step.length; w++) step[w] |= step(r, e, w); break;
           }
         }

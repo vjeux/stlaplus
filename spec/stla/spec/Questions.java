@@ -50,8 +50,25 @@ final class Questions {
     if (s instanceof SetCupValue) return among(((SetCupValue) s).set1, x) || among(((SetCupValue) s).set2, x);
     if (s instanceof SetCapValue) return among(((SetCapValue) s).set1, x) && among(((SetCapValue) s).set2, x);
     if (s instanceof SetDiffValue) return among(((SetDiffValue) s).set1, x) && !among(((SetDiffValue) s).set2, x);
+    if (s instanceof UnionValue) return any(((UnionValue) s).set, x);
     throw no("no short way");
   }
+  /** `x` is in one of these sets of a constant UNION. Which of them TLC looks at first depends on their order, so all of them have to say something. */
+  private boolean any(Value sets, int x) {
+    if (!(sets instanceof SetEnumValue) || !sorts(sets)) throw no("no short way"); boolean r = false; for (Value y : ((SetEnumValue) sets).elems.toArray()) r |= among(y, x); return r;
+  }
+  /**
+   * Whether TLC can sort the sets of a constant UNION, and nobody notices that. It does that before it looks for something in them. In what it has worked out before the search they are sorted already. What it works out each time again, it also sorts
+   * each time, and always in the same way: so one try says whether that works. If it lists a constant of the specification for it, TLC has to do that itself once.
+   */
+  private boolean sorts(Value sets) {
+    if (sets.isNormalized()) return true; Boolean b = sorted.get(sets); if (b != null) return b; java.util.function.Supplier<Value> s = renew.get(sets); if (s == null) return false;
+    int q = tlc2.value.impl.Filled.begin(); try { ((SetEnumValue) s.get()).elements(); tlc2.value.impl.Filled.sure(q); b = true; } catch (RuntimeException | StackOverflowError e) { b = false; } finally { tlc2.value.impl.Filled.end(q); }
+    if (quiet.filled()) return false; sorted.put(sets, b); return b;
+  }
+  private final Map<Value, Boolean> sorted = new IdentityHashMap<>();
+  /** Whether TLC lists the members of the UNION of this set at once: it does if all sets in it are listed. For that it compares their members with each other, and that can fail. */
+  private static boolean combines(Value sets) { if (!(sets instanceof SetEnumValue)) return false; for (Value v : ((SetEnumValue) sets).elems.toArray()) if (!(v instanceof SetEnumValue)) return false; return true; }
   private final Map<Value, Integer> formed = new IdentityHashMap<>();
 
   // ---------------------------------------------------------------- values from words
@@ -109,6 +126,7 @@ final class Questions {
         case V.Lots.CUP: return parts[0].has(t, w, x) || parts[1].has(t, w, x);
         case V.Lots.CAP: return parts[0].has(t, w, x) && parts[1].has(t, w, x);
         case V.Lots.DIFF: return parts[0].has(t, w, x) && !parts[1].has(t, w, x);
+        case V.Lots.UNION: { Value l = parts[0] instanceof Again ? ((Again) parts[0]).like : parts[0] instanceof Constant ? ((Constant) parts[0]).v : null; if (l == null || combines(l)) throw no("no short way"); return any(l, x); }
         case V.Lots.SEQUENCES: if (k != Terms.TUPLE) throw no("no sequence"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[0].has(t, w, t.entry(x, i))) return false; return true;
         default: throw no("no short way");
       }
@@ -524,7 +542,7 @@ final class Questions {
     private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
     private Object value(Object v, int at) {
       if (v instanceof Compiler.Lazy && !dry) comp.use((Compiler.Lazy) v, false);
-      if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); }
+      if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); if (comp.doubt((Compiler.Lazy) v, states[0], states[1])) throw new Code.Ask("a function that TLC may keep without its values"); }
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
       if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]); k.key.append(sure ? "kept" : ""); if (comp.unsure(z, states[0], states[1])) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (comp.unsure(z, states[0], states[1]) && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } if (dry) { } else if (enables |= comp.uses(z.expr).enables) comp.passed(z); else comp.touched(z, states[0], states[1]); same = y; return l; } finally { depth--; } }
       if (v instanceof V) return part(comp.sorted((V) v));

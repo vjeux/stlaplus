@@ -36,6 +36,22 @@ public final class Hush {
 
   /** For `MP`: a warning would be printed. Answers true if it must not. */
   public static boolean kept() { int[] n = now.get(); if (n[0] == STOP) { n[1] = 1; throw new RuntimeException("a warning", null, false, false) { }; } return n[0] == MUTE; }
+  /**
+   * What `Print` and `PrintT` write, while it is not certain that TLC does not evaluate the same again. `release` gives it to whoever got it before `hold`, or nobody gets it. Null if everything is printed at once.
+   */
+  private static final ThreadLocal<java.util.ArrayList<String>> held = new ThreadLocal<>();
+  static java.util.ArrayList<String> hold() { java.util.ArrayList<String> o = held.get(); held.set(new java.util.ArrayList<>()); return o; }
+  static void release(java.util.ArrayList<String> before, boolean print) { java.util.ArrayList<String> l = held.get(); if (before == null) held.remove(); else held.set(before); if (print) for (String s : l) write(s, tlc2.module.TLC.OUTPUT); }
+  /** How much is held back now; and what came since then once more. What only prints says and prints the same each time for the same states, so it need not be evaluated again. */
+  static int held() { java.util.ArrayList<String> l = held.get(); return l == null ? 0 : l.size(); }
+  static String[] since(int n) { java.util.ArrayList<String> l = held.get(); return l == null || l.size() == n ? NOTHING : l.subList(n, l.size()).toArray(NOTHING); }
+  static void again(String[] text) { java.util.ArrayList<String> l = held.get(); for (String s : text) l.add(s); }
+  private static final String[] NOTHING = {};
+  /** For `TLC`: what `Print` and `PrintT` do in the end, unless somebody holds it back. It is not there because TLC takes each method of that class for an operator, and gives its name a number. */
+  public static void write(String text, java.io.Writer to) {
+    java.util.ArrayList<String> l = held.get(); if (l != null) { l.add(text); return; }
+    if (to == null) util.ToolIO.out.println(text); else try { to.write(text); } catch (java.io.IOException e) { tlc2.output.MP.printError(EC.GENERAL, e); }
+  }
   private static final String MORE = "\n(Use the -nowarning option to disable this warning.)";
   /** The text of the first warning without that line, until it has been printed, and the place that it is about; null if it does not say so. */
   private static volatile String again, place;

@@ -17,6 +17,8 @@ public final class Parts {
   public ExprNode body, sub; public boolean box; public Context con;
   /** For the last three kinds: equal ones have the same number, see `number`. */
   public int number = -1;
+  /** Whether it can print: then it is evaluated as often as TLC does it, each time. */
+  public boolean loud;
   private Parts(int kind, LiveExprNode node) { this.kind = kind; this.node = node; }
 
   /** Gives numbers to the parts that are evaluated: `one` gets those that look at one state, `two` those that look at a step, each once. TLC finds two of them equal if they come from the same place of the formula. */

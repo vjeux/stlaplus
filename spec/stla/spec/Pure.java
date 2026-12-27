@@ -18,6 +18,8 @@ final class Pure {
   Pure(Tool t) { tool = t; }
   /** If this is there, it gets the places of all expressions, as TLC writes them. */
   Set<String> places;
+  /** Whether something may print: then only the order counts, and how often it is evaluated. */
+  boolean prints;
   /** Whether something in what was looked at can warn. */
   boolean warns;
 
@@ -33,6 +35,7 @@ final class Pure {
   private boolean value(Object v) {
     if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; return !seen.add(z) || of1(z.expr) && all1(z.con); }
     if (v instanceof OpDefNode) return operator((OpDefNode) v);
+    if (prints && QuietTool.prints(v)) return true;
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
     return v instanceof Value || v instanceof SymbolNode && !(v instanceof ThmOrAssumpDefNode);
   }

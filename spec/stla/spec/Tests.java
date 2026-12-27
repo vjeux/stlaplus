@@ -124,13 +124,13 @@ final class Tests {
     boolean closed = open;
     for (Batch b : states) ask(b, 0);
     for (int i = 0; i < n; i++) {
-      if (nodes.length > 0 && !live.known(list[i])) { t.row(list[i], regs, 1); for (Batch b : nodes) ask(b, i); }
+      if (nodes.length > 0 && (live.loudNodes || !live.known(list[i]))) { t.row(list[i], regs, 1); for (Batch b : nodes) ask(b, i); }
       if (steps.length == 0) continue;
       t.row(me, regs, 1); t.row(list[i], regs, w + 1); for (int j = 0; j < enabled.length; j++) regs[2 * w + 1 + j] = enabled[j].says[0];
       for (Batch b : steps) if (closed) { if (i >= b.says.length) b.says = Arrays.copyOf(b.says, i * 2); b.says[i] = -1; } else ask(b, i);
     }
     if (Run.MACHINE == 2) check(t, me, s);
-    if (open) { asked++; if (!tlc(t, me, s)) return false; } else coded++;
+    if (open) { asked++; if (!(live.loud ? loud(t, me, s) : tlc(t, me, s))) return false; } else coded++;
     for (Batch b : states) live.state(b.from, b.says[0]);
     for (int i = 0; i < n; i++) {
       for (Batch b : steps) live.step(i, b.from, b.says[i]);
@@ -167,6 +167,7 @@ final class Tests {
   }
   /** The nodes that a state goes with, for each side: what the batches have said, or TLC says it. */
   private long[] nodes(TLCState s) {
+    // Only with a view or symmetry, and then there is no large tableau.
     long[] w = new long[live.graph.nodes], r = new long[live.sides.length]; byte[] one = null; for (Batch b : nodes) { if (b.says[0] < 0 && one == null) one = new byte[live.ones.size()]; w[b.from >> 6] |= open(b, 0, s, null, one, null) << b.from; }
     for (Live.Side x : live.sides) if (x.nodes > 0) r[x.number] = w[x.word] >>> x.shift & x.all; return r;
   }
@@ -194,6 +195,7 @@ final class Tests {
         for (Batch b : nodes) { ask(b, 0); if (b.says[0] < 0) open[b.from >> 6] |= (1L << b.size) - 1 << b.from; else w[b.from >> 6] |= b.says[0] << b.from; }
         for (Live.Side x : live.sides) {
           if (x.nodes == 0) continue;
+          if (x.wide != null) { all &= first(x, x.wide, t, k, w, open); continue; }
           long m = w[x.word] >>> x.shift & x.all; boolean asks = (open[x.word] >>> x.shift & x.all) != 0;
           // TLC looks only at the nodes with which a behavior can begin. If one of the others fails, that comes later, when the state is a next state.
           if (asks || Run.MACHINE == 2) { if (s == null) s = t.state(k); long q = 0; for (long y = x.first; y != 0; y &= y - 1) { int i = Long.numberOfTrailingZeros(y); if (x.o.getTableau().getNode(i).isConsistent(s, tool)) q |= 1L << i; } if (!asks && (m & x.first) != q) throw new IllegalStateException("nodes " + m + " for an initial state, TLC " + q); if (asks) { m = q; all = false; } }
@@ -203,6 +205,12 @@ final class Tests {
       }
       return true;
     } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (Run.MACHINE == 2 && e instanceof IllegalStateException) throw e; Run.mine(e); return false; } finally { if (at != 0) Machine.free(at, bytes); }
+  }
+  /** The same for one state and a large tableau. `w`: what the predicates say, `open`: where they ask. Answers whether none of them does. */
+  private boolean first(Live.Side x, Wide v, Store t, int k, long[] w, long[] open) {
+    boolean asks = false; for (int i = 0; i < v.words; i++) asks |= open[v.word + i] != 0; TLCState s = asks || Run.MACHINE == 2 ? t.state(k) : null;
+    for (int i = 0; i < v.first; i++) { boolean b = !asks && v.goes(w, v.word, i); if (s != null) { boolean q = x.o.getTableau().getNode(i).isConsistent(s, tool); if (!asks && b != q) throw new IllegalStateException("node " + i + " for an initial state, TLC " + q); b = q; } if (b) live.begin(x, k, i); }
+    return !asks;
   }
   /** So many initial states at once. */
   private static final int MANY = 1024;
@@ -224,11 +232,39 @@ final class Tests {
     } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); return false; } finally { Hush.back(old); }
     return true;
   }
+  /**
+   * The same if something can print. The code asks before it comes to that, so nothing is printed for what it has answered. All other tests are evaluated in TLC's order: for each order of solution those of all steps, those of the state, and for each node of the tableau the
+   * predicates about each next state; and the next states come in the order in which TLC goes through its set. See `Live.addNextState`.
+   */
+  private boolean loud(Store t, int me, TLCState s) {
+    int n = live.n, old = Hush.stop(); int[] list = live.list;
+    try {
+      if (s == null) s = t.state(me); TLCState[] y = new TLCState[n]; byte[] one = new byte[live.ones.size()]; byte[][] two = new byte[n][live.twos.size()], node = new byte[n][one.length];
+      int[] turn = Live.order(t.prints(list, n), n, live.own(), live.places());
+      for (Batch b : states) if (b.says[0] < 0) b.says[0] = OPEN; for (int i = 0; i < n; i++) { for (Batch b : steps) if (b.says[i] < 0) b.says[i] = OPEN; }
+      for (Live.Side x : live.sides) {
+        for (int k = 0; k < n; k++) { int i = turn[k]; for (int j : x.newStep) { Batch b = of(steps, j); if (b.says[i] >= 0) continue; if (y[i] == null) y[i] = next(t, s, me, list[i]); if (Live.say(live.stepTests.get(j), tool, s, y[i], one, two[i])) b.says[i] |= 1L << j - b.from; } }
+        for (int j : x.newState) { Batch b = of(states, j); if (b.says[0] < 0 && Live.say(live.stateTests.get(j), tool, s, null, one, null)) b.says[0] |= 1L << j - b.from; }
+        for (int a = 0; a < x.nodes; a++) for (int k = 0; k < n; k++) { int i = turn[k]; if (!asks(x, i)) continue; if (y[i] == null) y[i] = next(t, s, me, list[i]); for (Parts z : x.nodeTests[a]) if (!Live.say(z, tool, y[i], null, node[i], null)) break; }
+      }
+      for (Batch b : states) b.says[0] &= ~OPEN; for (int i = 0; i < n; i++) for (Batch b : steps) b.says[i] &= ~OPEN;
+      // What the predicates of the nodes have said stands in `node`: nothing is evaluated once more.
+      for (int i = 0; i < n; i++) if (!live.known(list[i])) for (Batch b : nodes) if (b.says[i] < 0) b.says[i] = heard(b, node[i]);
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); return false; } finally { Hush.back(old); }
+    return true;
+  }
+  private static final long OPEN = Long.MIN_VALUE;
+  /** The batch that has this test. */
+  private static Batch of(Batch[] l, int j) { int a = 0, z = l.length; while (z - a > 1) { int m = a + z >>> 1; if (l[m].from <= j) a = m; else z = m; } return l[a]; }
+  /** Whether the code has asked for a node of this side, in the next state `i`. */
+  private boolean asks(Live.Side x, int i) { if (!live.loudNodes && live.known(live.list[i])) return false; int a = x.wide != null ? x.wide.word * 64 : x.word * 64 + x.shift, z = a + (x.wide != null ? x.wide.words * 64 : x.nodes); for (Batch b : nodes) if (b.from < z && b.from + b.size > a && b.says[i] < 0) return true; return false; }
+  /** What the evaluated predicates say about a batch of nodes. */
+  private long heard(Batch b, byte[] one) { Wide w = live.wide(b.from); if (w != null) return w.said(b.from - 64 * w.word, b.size, one); long r = 0; for (int i = 0; i < b.size; i++) { Parts[] l = parts(b, i); if (l == null) continue; boolean k = true; for (Parts x : l) if (!(k = Wide.holds(x, one))) break; if (k) r |= 1L << i; } return r; }
   /** The next state as TLC's object. TLC has made its fingerprint before, which sorts its values. */
   private static TLCState next(Store t, TLCState s, int me, int k) { if (k == me) return s; TLCState y = t.next(s, k); y.fingerPrint(); return y; }
-  private long tlc(Batch b, TLCState s, TLCState t, byte[] one, byte[] two) { long r = 0; for (int i = 0; i < b.size; i++) { Parts[] l = parts(b, i); if (l == null) continue; boolean k = true; for (Parts x : l) if (!(k = Live.say(x, tool, s, t, one, two))) break; if (k) r |= 1L << i; } return r; }
+  private long tlc(Batch b, TLCState s, TLCState t, byte[] one, byte[] two) { Wide w = b.kind == Live.NODE ? live.wide(b.from) : null; if (w != null) { w.say(tool, s, one); return w.said(b.from - 64 * w.word, b.size, one); } long r = 0; for (int i = 0; i < b.size; i++) { Parts[] l = parts(b, i); if (l == null) continue; boolean k = true; for (Parts x : l) if (!(k = Live.say(x, tool, s, t, one, two))) break; if (k) r |= 1L << i; } return r; }
   /** Compares the machine code with the interpreter, and both with TLC. */
-  private void check(Store t, int me, TLCState s) { int o = Hush.mute(); try { check1(t, me, s); } finally { Hush.back(o); } }
+  private void check(Store t, int me, TLCState s) { int o = Hush.mute(); ArrayList<String> l = Hush.hold(); try { check1(t, me, s); } finally { Hush.release(l, false); Hush.back(o); } }
   private void check1(Store t, int me, TLCState s) {
     int n = live.n; int[] list = live.list; if (s == null) s = t.state(me); long[] one = t.words(me);
     for (Batch b : enabled) check(b, 0, one, null, s, null);

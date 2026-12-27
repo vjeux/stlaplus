@@ -103,6 +103,18 @@ The first six have one cause: something that was true at one place of the code w
 - `tlc2.tool.CheckImplFile` goes through the trace file after the search. With the store, most of its records were not there yet, and it went on forever.
 - With several workers and more than 32,767 steps from an initial state, a run ended with "when writing the disk" as soon as many states waited.
 
+**Repaired in 1.3.0:**
+
+- With several workers and a temporal property, the exit code could be 255 instead of TLC's 75 if the next-state relation itself fails. Without the property it was right.
+
+**Repaired in 1.4.0,** wrong in 1.1.0, 1.2.0 and 1.3.0:
+
+- A constant whose members come more than once as it is written, such as `K == UNION {SUBSET {1, 2}, SUBSET {2, 3}}`, that becomes the value of a variable (`x' = K`), and an action that takes a next value out of it (`y' \in K`): the code went through all of them, and TLC through the list that it has made meanwhile. Then the number of generated states was too high. The number of distinct states and the exit code were right.
+
+**Repaired in 1.5.0,** wrong in all versions before:
+
+- TLC works a name of a `LET` in an action out again each time, and an argument as soon as another variable has a value in the next state. The code kept the first value. For a function with several arguments and no values that can be seen: its first copy gets a list as soon as somebody looks at it as a whole, and the next one has none. So TLC ends with an error where `<<f>>[1] \in Seq(Nat)` comes after `f = f`, and the code went on (`ListedInAnotherBranch`, `ListedBeforeAVariableHasAValue`). The same held for `IsInjective` of a function whose values can't be compared.
+
 **Still open:** with a VIEW, the text of an error that shows a function in a state whose arguments are records can have their fields in another order than in TLC. The verdict and the states are right. The text can also differ if an ALIAS fails for a function that TLC keeps as it was written, and if a temporal property looks for a value of another kind in a set such as `Seq({"a"})`. And with several workers and more than 32,767 steps from an initial state, a run can end with "when writing the disk" if TLC takes over a search with many waiting states from the store.
 
 **Known differences:** its code takes memory of its own, so with a very small heap it could end where TLC does not. `tests/spec/Least.java` looks for the least heap with which a model runs. For the 25 models tried it was the same with and without the compiler up to a tenth, with 1 and with 8 workers. Of 90 random models with large values 18 needed more, mostly a few MB, at most 54 MB instead of 45. One with many states that share a large value needs 16 MB instead of 12. With less than 10 MB, TLC does everything. A variable that gets another form again and again costs time: of 156 models with large or changing values one is more than twice as slow (1.2 s instead of 0.4 s). And the search on plain numbers never takes two different states for the same one, while TLC does when their fingerprints are the same; with 10 million states the chance for that is about 1 in 370,000.

@@ -41,7 +41,7 @@ final class Compiler implements ToolGlobals {
     /** Whether TLC keeps its value for the next one who asks: that of an argument of an operator. A name of a LET has no `LazyValue` in an action, and what an instance puts in place of a name is not kept. See `use`. */
     final boolean keeps; private boolean asked, walked; private byte several;
     /** The value that it had last, and where that is there: in the code `in`, in what is written into `list`, for the states `s0` and `s1`. */
-    private V value; private Code in; private int list; private V[] s0, s1;
+    private V value; private Code in; private int list; private V[] s0, s1; /** What all variables had in the next state then. */ private V[] all;
     /** Those that it had before for other states: something that is asked for x and for x' in turns is worked out once for each of the two. At most four. */
     private Had had;
     /** Whether it looks at the next state, if somebody has asked already. `kept`: TLC may have applied a function that is made here, and then keeps it without a list of its values. That is certain where `keptIn` and `keptAt` say so. `lam`: `value` was made in that way. */
@@ -122,16 +122,16 @@ final class Compiler implements ToolGlobals {
   V lazy(Lazy z, V[] s0, V[] s1, int want) {
     use(z, false);
     boolean may = stays(z, s0, s1), stays = may && same(z, s1); V[] all = s1; if (s1 != null && !steps(z)) s1 = null;
-    if (z.value != null && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list)) { if (!z.lam || keep || stays) return given(z.value, z.lam); if (!inside() && !z.fresh) throw ask(UNSURE); }
+    if (z.value != null && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list)) { if (z.lam ? keep || stays : !keep || !shows(z, z.value, s0, all)) return given(z.value, z.lam); if (z.lam && !inside() && !z.fresh) throw ask(UNSURE); }
     // Where it can make a function that TLC keeps without its values, more than the last value counts, see `kept`. In a test nobody sees that.
-    if (z.had != null && (inside() || !makes(z))) for (Had h = z.had; h != null; h = h.next) if (h.in == code && h.s0 == s0 && h.s1 == s1 && code.there(h.list) && (!h.lam || keep || stays)) return given(h.value, h.lam);
+    if (z.had != null && (inside() || !makes(z))) for (Had h = z.had; h != null; h = h.next) if (h.in == code && h.s0 == s0 && h.s1 == s1 && code.there(h.list) && (h.lam ? keep || stays : !keep || !odd(z) || !empty(h.value))) return given(h.value, h.lam);
     boolean sure = z.kept && stays && surely(z); if (z.kept && !keep && !sure && !inside() && !z.fresh && makes(z)) throw ask(UNSURE);
     boolean k = keep; keep |= sure; int m = made; boolean lam; V r; try { r = eval(z.expr, z.scope, s0, s1, want); lam = keep && made != m; if (lam && !sure) { z.kept = true; if (may && !(stays && surely(z))) { z.keptIn = code; z.keptAt = code.list; z.keptFor = all; } } } finally { keep = k; }
     // An empty function of several arguments is no sequence as long as TLC keeps it as it was written, see `all`, and that can be so here. That is the one thing that a test can see of it besides those in `Questions.finite` and `domains`.
     if (z.kept && !keep && !sure && !z.fresh && odd(z) && empty(r)) throw ask(UNSURE);
     // Also a value that is known only counts from here on. What it was made of can have been worked out here for the first time, with a test that TLC fails at: elsewhere, somebody has to make that test, too.
     if (z.value != null && z.in == code && (z.s0 != s0 || z.s1 != s1)) { Had h = null; int n = 0; for (Had x = z.had; x != null && n < 3; x = x.next) if (x.in == code && (x.s0 != z.s0 || x.s1 != z.s1) && code.there(x.list)) { h = new Had(x, h); n++; } z.had = new Had(z, h); }
-    z.value = r; z.lam = lam; z.in = code; z.s0 = s0; z.s1 = s1; z.list = code.list; return r;
+    z.value = r; z.lam = lam; z.in = code; z.s0 = s0; z.s1 = s1; z.all = all; z.list = code.list; return r;
   }
   /** Whether there can be an empty function in a value. */
   private static boolean empty(V v) {
@@ -142,6 +142,14 @@ final class Compiler implements ToolGlobals {
     if (v instanceof FunctionValue && ((FunctionValue) v).getDomain() instanceof Enumerable && v.size() == 0) return true; if (v instanceof IntervalValue || v instanceof SetEnumValue && v.size() == 0) return false; Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : null;
     if (l == null) return Shape.atom(v) == 0; for (Value x : l) if (empty(x)) return true; return false;
   }
+  /**
+   * Whether somebody can see that this value was listed, although TLC may work it out again here, and then has a function in it as it was written. It works a name of a LET in an action out again each time, and an argument as soon as a variable has
+   * another value in the next state (`TLCState.isSubset`). Where the function of f[x] is worked out, a new one has no list. That shows if it has no arguments but several names for them, see `all`, and for `Questions.finite`.
+   */
+  private boolean shows(Lazy z, V v, V[] s0, V[] all) { return makes(z) && (!inside() || odd(z) && empty(v)) && !(stays(z, s0, all) && had(z, all)); }
+  private static boolean had(Lazy z, V[] s1) { if (z.all == null) return true; if (s1 == null) return false; for (int i = 0; i < z.all.length; i++) if (z.all[i] != null && z.all[i] != s1[i]) return false; return true; }
+  /** For a question: whether nobody knows if TLC has this value with a list or works it out again. */
+  boolean doubt(Lazy z, V[] s0, V[] s1) { V[] n = s1 != null && !steps(z) ? null : s1; return !z.fresh && z.value != null && !z.lam && z.in == code && z.s0 == s0 && z.s1 == n && shows(z, z.value, s0, s1); }
   /** A value that is there already. If a function in it has no list, that counts for whoever asks as if it was made there: a name that only stands for another one is kept like that one. */
   private V given(V v, boolean lam) { if (lam && keep) made++; return v; }
   /**
@@ -165,7 +173,7 @@ final class Compiler implements ToolGlobals {
   boolean unsure(Lazy z, V[] s0, V[] s1) { return z.kept && !z.fresh && !surely(z, s0, s1) && makes(z); }
 
   /** The value of a name if it has been worked out before this place, and TLC would list it; else null. */
-  V have(Lazy z, V[] s0, V[] s1) { if (s1 != null && !steps(z)) s1 = null; return z.value != null && !z.lam && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list) && plain(z.value) ? z.value : null; }
+  V have(Lazy z, V[] s0, V[] s1) { V[] all = s1; if (s1 != null && !steps(z)) s1 = null; return z.value != null && !z.lam && z.in == code && z.s0 == s0 && z.s1 == s1 && code.there(z.list) && plain(z.value) && !shows(z, z.value, s0, all) ? z.value : null; }
 
   // ---------------------------------------------------------------- what an expression reads
 

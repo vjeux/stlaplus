@@ -742,6 +742,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}
 
 	private final boolean doNextCheckInvariants(final TLCState curState, final TLCState succState) throws IOException, WorkerException, Exception {
+		if (this.compiled != null && this.compiled.holds(succState, false)) { return false; } // sTLA+
         int k = 0;
 		try
         {
@@ -774,6 +775,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}
 
 	private final boolean doNextCheckImplied(final TLCState curState, final TLCState succState) throws IOException, WorkerException, Exception {
+		if (this.compiled != null && this.compiled.holds(succState, true)) { return false; } // sTLA+
 		int k = 0;
         try
         {

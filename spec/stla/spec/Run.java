@@ -206,8 +206,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     doing(SEARCH); try { in.run(); } finally { doing(TLC); }
     if (f.store == null) out();
   }
+  /** For `Tool.getState`: the initial state with this fingerprint, if the store has found it for a trace; else null. */
+  public static TLCState first(Tool t, long fp) {
+    Store.Beginning b = Store.start; if (b == null || b.tool != t || b.print != fp) return null;
+    if (MACHINE == 2) { Store.start = null; try { TLCStateInfo x = t.getState(fp); if (x == null || !x.state.equals(b.state) || !x.state.toString().equals(b.state.toString())) throw new IllegalStateException("the trace begins with another state than\n" + b.state); count("the first state of a trace is TLC's"); } finally { Store.start = b; } }
+    return b.state.copy();
+  }
   /** Whether a store could begin with all initial states. */
-  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
+  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && !live.loudNodes && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
   /** For `ModelChecker`: whether the store can have the behavior graph for temporal properties, too. */
   public boolean lives() { return live != null; }
   /** Takes all initial states into the store, with the numbers and forms that they have in `x`. False if that is not possible; then nothing has changed. */
@@ -225,6 +231,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
+  /** For `Worker`: whether the code knows that all invariants hold for the state that was just looked for, or, if `step`, all implied actions for the step to it. */
+  public boolean holds(TLCState s, boolean step) { return stored() && in.holds(s, step); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return can(tool, all) ? new Run(tool) : null; }

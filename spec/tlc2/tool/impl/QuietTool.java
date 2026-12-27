@@ -96,6 +96,8 @@ public final class QuietTool extends Tool {
   private int known(Object v) { Integer k = kinds.get(v); if (k == null) kinds.put(v, k = kind(v)); return k; }
   /** Whether nobody has to look before an operator in Java is called. */
   private boolean free(Object v) { int k = known(v); return k == PURE || k == (PURE | LOOPS) && !tlc2.value.impl.Filled.mixed(); }
+  /** The operators in Java that print, and do nothing else that somebody can notice. */
+  public static boolean prints(Object v) { if (!(v instanceof MethodValue)) return false; String s = method(v); return s.equals("tlc2.module.TLC.PrintT") || s.equals("tlc2.module.TLC.Print"); }
   /** The operators in Java that only look at their arguments. */
   public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
   public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }

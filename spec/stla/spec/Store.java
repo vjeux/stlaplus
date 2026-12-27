@@ -512,7 +512,12 @@ final class Store implements States {
   // ---------------------------------------------------------------- temporal properties
 
   /** All next states of a state have been found: it goes into the behavior graph. False if TLC has to do that. */
-  private boolean live(int me, TLCState s) { return kin != null ? alike(me, s) : live.add(me) && said.tell(this, me, s) && live.added(me); }
+  private boolean live(int me, TLCState s) {
+    if (kin != null) return alike(me, s); if (!live.loud) return live.add(me) && said.tell(this, me, s) && live.added(me);
+    ArrayList<String> before = Live.hush(); boolean good = false; try { return good = live.add(me) && said.tell(this, me, s) && live.added(me); } finally { Hush.release(before, good); }
+  }
+  /** The fingerprints of these states. */
+  long[] prints(int[] l, int n) { long[] r = new long[n], w = new long[engine.words + 2]; Print p = engine.print(); for (int i = 0; i < n; i++) { pack.unpack(rows[l[i] >> BITS], (l[i] & PART - 1) * width, w, 1); r[i] = p.of(w, 1, engine.kept); } return r; }
   /** TLC puts a next state into its set: the one with the number `k`. Its row with the layout `q` stands in `w` from `p` on. `s`: the state itself, if TLC has it. */
   private void saw(int k, long[] w, int p, Pack q, TLCState s) { live.saw(k); if (kin != null) kin.add(k, w, p, q, s); }
   /** The same with a view or symmetry: see {@link Alike}. */
@@ -585,16 +590,27 @@ final class Store implements States {
   private final long[] lately = new long[1 << 14];
   boolean seen(long fp, TLCState s) throws IOException {
     if (fresh != null || mine == null) throw new IllegalStateException("a state that nobody has asked for");
-    int late = (int) (fp ^ fp >>> 32) & lately.length - 1; if (lately[late] == fp && live == null && Run.MACHINE != 2) return true;
+    int late = (int) (fp ^ fp >>> 32) & lately.length - 1; judged = null; if (lately[late] == fp && live == null && test[IMPLIED] == null && Run.MACHINE != 2) return true;
     long[] w = engine.all(s);
     if (w == null && reform(s)) w = engine.all(s);
     if (w == null || !pack.fits(w, 1) && !widen(w) || !room(1)) { leave(w == null ? "a value that has no form" : "no memory for more states"); return set.tlc.put(fp); }
     if (Run.MACHINE == 2 && (pack.keyed ? engine.keys.print(w[engine.words + 1]) : pack.front != null ? engine.keys.print(w.clone(), pack.front) : engine.print().of(w, 1, engine.kept)) != fp) throw wrong("another fingerprint from the words of\n" + s);
     long[] r = new long[width]; if (!packed(w, r)) { leave("a value that has no place"); return set.tlc.put(fp); } if (Run.MACHINE == 2 && pack.fills()) engine.keys.check(pack, r, 0); long h = pack.hash(r, 0);
-    int k = find(r, 0, h); if (k >= 0) { lately[late] = fp; if (live != null) saw(k, r, 0, pack, s); return true; }
+    int k = find(r, 0, h); judge(s, r, k < 0); if (k >= 0) { lately[late] = fp; if (live != null) saw(k, r, 0, pack, s); return true; }
     if (old != null && old.contains(fp)) { put(r, 0, h, -2, mineLevel + 1); return true; }
     if (live != null) saw(size, r, 0, pack, s); // it will get this number
     fresh = s; counts = false; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
+  }
+  /** The state that TLC has just asked for, and whether the code knows that all invariants and all implied actions hold for it. Only then: else TLC evaluates them itself, one after the other. */
+  private TLCState judged; private boolean valid, implied;
+  private void judge(TLCState s, long[] r, boolean fresh) {
+    if (made != pack || test[IMPLIED] == null && (!fresh || test[VALID] == null)) return;
+    System.arraycopy(rows[mineRow >> BITS], (mineRow & PART - 1) * width, now, 1, width); judged = s;
+    implied = test[IMPLIED] != null && look(IMPLIED, r, 0) == 1; valid = fresh && test[VALID] != null && look(VALID, r, 0) == 1;
+  }
+  boolean holds(TLCState s, boolean step) {
+    if (s != judged || !(step ? implied : valid)) return false; if (Run.MACHINE != 2) return true;
+    int o = Hush.mute(); try { for (tlc2.tool.Action a : step ? engine.tool.getImpliedActions() : engine.tool.getInvariants()) if (!(step ? engine.tool.isValid(a, mine, s) : engine.tool.isValid(a, s))) throw wrong(a.getName() + " does not hold, but the code says so, for\n" + s); } finally { Hush.back(o); } return true;
   }
   /** Writes the row of a state. False if TLC might fail to compare something, or if there is no room for a value that a permutation makes. */
   private boolean packed(long[] w, long[] r) { try { return pack.pack(w, 1, r, 0); } catch (Terms.Full | Code.Ask e) { return false; } }
@@ -738,6 +754,12 @@ final class Store implements States {
   @Override public void leave() throws IOException {
     try { give(); } finally { set.store = null; trace.store = null; free(); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } queue.left(); } // once, also if the disk is full
   }
+  /**
+   * The first state on the way to an error. TLC only has its fingerprint, and makes all initial states once more to find it, which can take longer than the whole search. The store only has initial states that code has made. That is only done if
+   * nobody can notice how often the initial predicate is evaluated, see `Start.of`.
+   */
+  static final class Beginning { final Tool tool; final long print; final TLCState state; Beginning(Tool t, long p, TLCState s) { tool = t; print = p; state = s; } }
+  static volatile Beginning start;
   /** Whether the search has ended with an error, and TLC has got nothing but the way to it. */
   private boolean over;
   /**
@@ -748,7 +770,7 @@ final class Store implements States {
     if (over) return; if (mine == null || !host.ends() || kin != null) { leave(); return; }
     int n = 0; int[] way = new int[64]; for (int k = mineRow; ; k = parent(k)) { if (n == way.length) way = Arrays.copyOf(way, 2 * n); way[n++] = k; if (k < roots) break; }
     long at = 0; int by = host.myGetId();
-    while (n > 0) { int k = way[--n]; if (k < known) { at = rootAt[k]; by = rootBy[k]; continue; } long fp = prints(k, k + 1)[0]; at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); }
+    while (n > 0) { int k = way[--n]; if (k < known) { at = rootAt[k]; by = rootBy[k]; continue; } long fp = prints(k, k + 1)[0]; at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); if (k < roots) { TLCState s = state(k, TLCState.INIT_LEVEL, LATER, by); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); } }
     mine.uid = at; mine.workerId = (short) by; if (fresh != null) { fresh.uid = host.record(at, by, fresh.fingerPrint()); fresh.workerId = (short) host.myGetId(); }
     over = true; if (live == null) table = null; if (crew != null) crew.close(); Run.count("the end: only the way to the error");
   }
