@@ -410,10 +410,10 @@ public abstract class StateQueue implements IStateQueue {
 	/** sTLA+: whether a worker waits until all others have stopped, and what it waits for. A waiting worker must not wake the others for that: they would wake each other for ever. */
 	private boolean others; private final Object alone = new Object();
 
-	/** sTLA+: stops all other workers, for one of them that has no state now. False if somebody else has stopped the queue, or if the search is over. Then nothing has happened. {@link #resumeAll()} lets them go on. */
-	public final boolean stopOthers() {
+	/** sTLA+: stops all other workers, for one of them that has no state now. False if somebody else has stopped the queue, if the search is over, or if `not` says so: it is asked while nobody can take a state. Then nothing has happened. {@link #resumeAll()} lets them go on. */
+	public final boolean stopOthers(final java.util.function.BooleanSupplier not) {
 		synchronized (this) {
-			if (this.finish || this.stop) { return false; }
+			if (this.finish || this.stop || not.getAsBoolean()) { return false; }
 			this.stop = this.others = true;
 		}
 		// As in `suspendAll`: the last worker counts itself first and calls then, and nobody can call between the look at the number and `wait`.

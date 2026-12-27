@@ -2849,7 +2849,7 @@ final class Compiler implements ToolGlobals {
     Bound d = b.get(0).bound; int[] x = {0}; boolean[] open = {false}; SemanticNode body = l.expr.getArgs()[0];
     if (code.attempt(() -> {
       int n = d.count(); x[0] = code.cell(code.constant(Questions.NIL)); d.start(); code.loop(n, i -> code.when(d.here(i), () -> { V v = eval(body, bind(l.scope, b.get(0), d.at(i)), l.s0, l.s1); if (opens(v)) { open[0] = true; return; } int w = box(v); code.set(x[0], code.pair(code.get(x[0]), w)); }));
-      if (open[0]) throw ask("values that TLC does not list"); x[0] = q.function(code, box(l.doms[0]), code.get(x[0]));
+      if (open[0]) throw ask("values that TLC does not list"); x[0] = q.function(code, q.listed(code, box(l.doms[0])), code.get(x[0]));
     })) return new V.Any(x[0]);
     if (open[0]) return later(l.expr, l.scope, l.s0, l.s1); throw code.why;
   }

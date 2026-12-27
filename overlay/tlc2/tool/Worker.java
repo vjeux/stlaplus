@@ -155,6 +155,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				
 				this.outDegree.addSample(unseenSuccessorStates);
 				unseenSuccessorStates = 0;
+				if (this.compiled != null) { this.compiled.finish(); } // sTLA+: code is made when TLC is through with a state
 				if (stla.spec.Run.PEEK > 0) { this.peek(); } // sTLA+: for tests
 			}
 		} catch (Throwable e) {

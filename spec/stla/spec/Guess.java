@@ -51,7 +51,9 @@ class Guess extends Descriptions implements ToolGlobals {
   /** What the operator of an expression stands for, as `Compiler.lookup` says it. */
   private Object stands(OpApplNode e, Node u, Compiler.Scope c) { Object v = c.lookup(e.getOperator(), u.bit); if (v != null) return v; if (u.top == null) u.top = comp.lookup(e.getOperator(), Compiler.Scope.Empty); return u.top; }
   /** What is known of an argument or a definition. */
-  private static final class Memo { Guess by; /** Whether it needs a name that is not known, or a variable; whether it looks at the next state: 1 yes, 2 no. */ byte closed, later; /** Its description, what was read for that, and what the variables were then. */ boolean has; D d; long read; D[] cur; int scene; }
+  private static final class Memo { Guess by; /** Whether it needs a name that is not known, or a variable; whether it looks at the next state: 1 yes, 2 no. */ byte closed, later; Found found; }
+  /** Its description, what was read for that, what the variables were then, and on which conditions it depends: see `on`. The one behind it was found earlier. */
+  private static final class Found { final D d; final long read, on; final D[] cur; final int depth, scene; Found older; Found(D d, long read, D[] cur, long on, int depth, int scene, Found older) { this.d = d; this.read = read; this.cur = cur; this.on = on; this.depth = depth; this.scene = scene; this.older = older; } }
   private Memo memo(Compiler.Lazy z) { if (z.note instanceof Memo && ((Memo) z.note).by == this) return (Memo) z.note; Memo m = new Memo(); m.by = this; z.note = m; return m; }
   /** Whether everything is known that it needs: then TLC's evaluator can work it out. */
   boolean closed(SemanticNode e, Compiler.Scope c) { return closed(node(e), c, 0); }
@@ -105,16 +107,29 @@ class Guess extends Descriptions implements ToolGlobals {
   // ---------------------------------------------------------------- expressions
 
   /**
-   * While a body that uses itself is looked at, a call of it only gives what is known so far. What follows from that must not be taken for the final answer. So each such use begins a new scene, and the next round ends all that have begun
-   * since the one before: what was found in a scene only holds as long as that is open. Ported from blood-tla, see above: `new_scene` and `leave_scenes`.
+   * While a body that uses itself is looked at, a call of it only gives what is known so far. What follows from that must not be taken for the final answer. So each round of such a body is a scene of its own, and what was found in it only holds as
+   * long as it is open. A condition that makes a name narrower begins one, too, see `narrower`, and whoever has looked at one of several ways ends all that have begun there.
+   *
+   * Ported from blood-tla, see above: `new_scene` and `leave_scenes`. There all that is found in a scene ends with it. Here only what depends on it does: else what does not is looked at again after each condition, and that goes on in the names that it
+   * uses.
    */
-  private int[] scenes = new int[16]; private int open, last; private final BitSet ended = new BitSet();
+  private int[] scenes = new int[16]; private int open, last;
+  /** The scenes on which it depends what is looked at now: a bit for each by its place in `scenes`, the first one is bit 1, and bit 63 is for all from there on. */
+  private long on; private static long at(int depth) { return 1L << Math.min(depth, 63); }
+  private Found found(D d, long read, D[] cur, long on, Found older) { int k = 63 - Long.numberOfLeadingZeros(on); if (on == 0) k = 0; else if (k == 63) k = open; return new Found(d, read, cur, on, k, k == 0 ? 0 : scenes[k - 1], older); }
+  private boolean holds(Found f) { return f.depth == 0 || f.depth <= open && scenes[f.depth - 1] == f.scene; }
+  /** So many are kept for each name. */
+  private static final int KEEPS = 4;
+  /** The latest one that holds. Those whose scene is over are never needed again. */
+  private Found known(Memo m) { int n = 0; for (Found f = m.found, o = null; f != null; f = f.older) { if (!holds(f) || ++n > KEEPS) { if (o == null) m.found = f.older; else o.older = f.older; continue; } if (same(f.read, f.cur)) return f; o = f; } return null; }
   private void begin() { if (open == scenes.length) scenes = Arrays.copyOf(scenes, open * 2); scenes[open++] = ++last; }
-  private void end(int to) { while (open > to) ended.set(scenes[--open]); }
+  /** Whoever began a scene ends it: what comes out does not depend on it any more. */
+  final void end(int to) { if (open > to) open = to; if (to < 63) on &= at(to + 1) - 1; }
+  final int scene() { return open; }
   private boolean same(long mask, D[] then) { if (then == cur) return true; for (int i = 0; i < cur.length; i++) if ((mask & bit(i)) != 0 && cur[i] != then[i]) return false; return true; }
   D lazy(Compiler.Lazy z) {
-    if (primed || initial || primes(z)) return value(z.expr, z.scope); Memo m = memo(z); if (m.has && same(m.read, m.cur) && !ended.get(m.scene)) { read |= m.read; return m.d; }
-    long r = read; read = 0; D[] then = cur; D d = value(z.expr, z.scope); if (fuel >= 0) { m.has = true; m.d = d; m.read = read; m.cur = then; m.scene = open == 0 ? 0 : scenes[open - 1]; } read |= r; return d;
+    if (primed || initial || primes(z)) return value(z.expr, z.scope); Memo m = memo(z); Found f = known(m); if (f != null) { read |= f.read; on |= f.on; return f.d; }
+    long r = read, o = on; read = 0; on = 0; D[] then = cur; D d = value(z.expr, z.scope); if (fuel >= 0) m.found = found(d, read, then, on, m.found); read |= r; on |= o; return d;
   }
   /** What the value of an expression can be; null if it has none. */
   D value(SemanticNode e, Compiler.Scope c) {
@@ -157,7 +172,7 @@ class Guess extends Descriptions implements ToolGlobals {
   private boolean worth(OpApplNode e, Compiler.Scope c) { D s = value(e.getBdedQuantBounds()[0], c); return s != null && count(each(s)) <= LONGEST; }
 
   /** A body that uses itself, while it is looked at: what it can give so far, and what its calls pass. */
-  private static final class Call { SemanticNode body; Compiler.Scope scope; FormalParamNode[] params; D gives; D[] args; boolean again, more; int round; }
+  private static final class Call { SemanticNode body; Compiler.Scope scope; FormalParamNode[] params; D gives; D[] args; boolean again, more; int round; /** The place of its scene. */ int depth; }
   private final List<Call> active = new ArrayList<>();
   private D widened(D a, D b, int times) { return a == null ? b : times < 4 ? either(a, b) : grow(a, b, null); }
   private D meaning(FormalParamNode p, Compiler.Scope s) { Object v = s.lookup(p); return v instanceof D ? (D) v : v instanceof Compiler.Lazy ? lazy((Compiler.Lazy) v) : null; }
@@ -179,17 +194,17 @@ class Guess extends Descriptions implements ToolGlobals {
   private D enter(SemanticNode b, Compiler.Scope s, FormalParamNode[] p, Compiler.Scope rest) {
     for (int j = active.size() - 1; j >= 0; j--) if (active.get(j).body == b) {
       Call k = active.get(j); reached = Math.min(reached, j);
-      k.again = true; begin(); for (int i = 0; i < p.length; i++) { Object v = s.lookup(p[i]); if (!(v instanceof D || v instanceof Compiler.Lazy)) continue; D was = k.args[i], first = was == null ? meaning(p[i], k.scope) : was, now = widened(first, meaning(p[i], s), k.round); if (now != was) { k.args[i] = now; if (was == null || !same(now, first)) k.more = true; } } return k.gives;
+      k.again = true; on |= at(k.depth); for (int i = 0; i < p.length; i++) { Object v = s.lookup(p[i]); if (!(v instanceof D || v instanceof Compiler.Lazy)) continue; D was = k.args[i], first = was == null ? meaning(p[i], k.scope) : was, now = widened(first, meaning(p[i], s), k.round); if (now != was) { k.args[i] = now; if (was == null || !same(now, first)) k.more = true; } } return k.gives;
     }
     D[] have = given(b, s, p, rest); int slot = have == null ? 0 : slot(b, have); Gave g = have == null ? null : gave[slot]; if (g != null && g.body == b && alike(g.args, have) && same(g.read, g.cur)) { read |= g.read; return g.d; }
-    Call k = new Call(); k.body = b; k.scope = s; k.params = p; k.args = new D[p.length]; active.add(k); int old = round, had = open, out = reached; long before = read; D[] then = cur; round = 0; read = 0; reached = Integer.MAX_VALUE;
+    Call k = new Call(); k.body = b; k.scope = s; k.params = p; k.args = new D[p.length]; active.add(k); int old = round, had = open, out = reached; long before = read, o = on; D[] then = cur; round = 0; read = 0; on = 0; reached = Integer.MAX_VALUE; begin(); k.depth = open;
     try {
       D r = value(b, s); int times = 0;
       while (k.again && times < 20) {
         round = k.round = times + 1; D more = r == null ? k.gives : widened(k.gives, r, times); if (same(more, k.gives) && !k.more) break; k.gives = more; k.more = false; end(had); begin(); Compiler.Scope t = rest;
         for (int i = 0; i < p.length; i++) t = t.cons(p[i], k.args[i] == null ? s.lookup(p[i]) : k.args[i]); r = value(b, t); times++;
       } if (times == 20) r = any(); if (have != null && fuel >= 0 && reached >= active.size() - 1) { g = new Gave(); g.body = b; g.args = have; g.read = read; g.cur = then; g.d = r; gave[slot] = g; } return r;
-    } finally { active.remove(active.size() - 1); round = old; end(had); read |= before; reached = Math.min(out, reached >= active.size() ? Integer.MAX_VALUE : reached); }
+    } finally { active.remove(active.size() - 1); round = old; end(had); read |= before; on |= o; reached = Math.min(out, reached >= active.size() ? Integer.MAX_VALUE : reached); }
   }
 
   /** The names of a quantifier, in order: one, or those for the parts of a tuple. */
@@ -263,13 +278,13 @@ class Guess extends Descriptions implements ToolGlobals {
   }
   /** The members of a set that can pass the condition of a filter or CHOOSE. */
   private D passing(OpApplNode e, Compiler.Scope c, D s) {
-    D m = s == null ? null : each(s); if (m == null) return null; Name n = names(e).get(0); D[] a = cur, b = nxt; boolean v = vague; vague = false; Compiler.Scope t = assume(e.getArgs()[0], bind(c, n, m), true); D r = m; if (dead) r = null; else if (!n.split) { Object o = t.lookup(n.names[0]); r = o instanceof D ? (D) o : m; } else vague = true; boolean unsure = vague; dead = false; cur = a; nxt = b; vague = v;
+    D m = s == null ? null : each(s); if (m == null) return null; Name n = names(e).get(0); D[] a = cur, b = nxt; int had = open; boolean v = vague; vague = false; Compiler.Scope t = assume(e.getArgs()[0], bind(c, n, m), true); D r = m; if (dead) r = null; else if (!n.split) { Object o = t.lookup(n.names[0]); r = o instanceof D ? (D) o : m; } else vague = true; boolean unsure = vague; dead = false; cur = a; nxt = b; end(had); vague = v;
     // What the conditions could not decide is worked out for each member, if they are few.
     if (fuel < 0 || !unsure || r == null || r.kind != LIST || r.list.length > 64 || !closed(e.getArgs()[0], bind(c, n, know(r.list[0])))) return r; return kept(r, x -> !(work(e.getArgs()[0], bind(c, n, know(x))) == BoolValue.ValFalse));
   }
   private D sides(int op, ExprOrOpArgNode[] args, Compiler.Scope c) {
-    D[] a = cur, b = nxt; D r = null; int n = op == OPCODE_ite ? 2 : args.length;
-    for (int i = 0; i < n; i++) { Compiler.Scope t = c; SemanticNode x; if (op == OPCODE_ite) { t = assume(args[0], c, i == 0); x = args[i + 1]; } else { ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); if (p[0] != null) t = assume(p[0], c, true); x = p[1]; } if (!dead) r = either(r, value(x, t)); dead = false; cur = a; nxt = b; } return r;
+    D[] a = cur, b = nxt; D r = null; int n = op == OPCODE_ite ? 2 : args.length, had = open;
+    for (int i = 0; i < n; i++) { Compiler.Scope t = c; SemanticNode x; if (op == OPCODE_ite) { t = assume(args[0], c, i == 0); x = args[i + 1]; } else { ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); if (p[0] != null) t = assume(p[0], c, true); x = p[1]; } if (!dead) r = either(r, value(x, t)); dead = false; cur = a; nxt = b; end(had); } return r;
   }
 
   // ---------------------------------------------------------------- operators in Java
@@ -311,12 +326,19 @@ class Guess extends Descriptions implements ToolGlobals {
   // ---------------------------------------------------------------- conditions
 
   private void put(int i, D d) { boolean now = primed || initial; D[] l = now ? nxt : cur; if (l[i] == d) return; l = l.clone(); l[i] = d; if (now) nxt = l; else cur = l; }
+  /**
+   * What a name stands for is no wider than `d`, as long as the way goes on on which the condition holds. So `LET n == x[p] + 1 IN n <= 5 /\ x' = [x EXCEPT ![p] = n]` only leads to numbers up to 5: for the expression itself nothing follows from that.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `refine`, from src/infer.blood.
+   */
+  private void narrower(Memo m, Found f, D d) { D x = meet(f.d, d); if (x == null) { dead = true; return; } if (x == f.d) return; begin(); m.found = found(x, f.read, f.cur, f.on | at(open), m.found); }
   /** Makes a variable or a name, or a part of one, no wider than `d`. Anything else is left alone. */
   private Compiler.Scope refine(SemanticNode e, Compiler.Scope c, D d) {
+    if (e.getKind() == ASTConstants.AtNodeKind) { Object v = c.lookup(EXCEPT_AT); if (!(v instanceof D)) { vague = true; return c; } D x = meet((D) v, d); if (x == null) { dead = true; return c; } return x == v ? c : c.cons(EXCEPT_AT, x); }
     if (!(e instanceof OpApplNode)) { vague = true; return c; } OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); SymbolNode n = a.getOperator(); Node u = node(a); int op = u.op;
     if (op == 0) {
       Object v = stands(a, u, c); if (v == n && n.getKind() == ASTConstants.VariableDeclKind) { int i = n.getName().getVarLoc(); D old = variable(i); if (old == null) return c; D x = meet(old, d); if (x == null) dead = true; else put(i, x); return c; }
-      if (v instanceof D) { D x = meet((D) v, d); if (x == null) { dead = true; return c; } return x == v ? c : c.cons(n, x); } if (v instanceof Compiler.Lazy) { refine(((Compiler.Lazy) v).expr, ((Compiler.Lazy) v).scope, d); return c; } if (v instanceof OpDefNode && args.length == 0 && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { refine(((OpDefNode) v).getBody(), c, d); return c; }
+      if (v instanceof D) { D x = meet((D) v, d); if (x == null) { dead = true; return c; } return x == v ? c : c.cons(n, x); } if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; Found f = primed || initial || primes(z) ? null : known(memo(z)); refine(z.expr, z.scope, d); if (f != null && !dead) narrower(memo(z), f, d); return c; } if (v instanceof OpDefNode && args.length == 0 && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { refine(((OpDefNode) v).getBody(), c, d); return c; }
       vague = true; String m = v instanceof OpValue ? QuietTool.method(v) : ""; boolean len = m.endsWith("Sequences.Len"); if (!len && !m.endsWith("FiniteSets.Cardinality") || !number(d)) return c; long most = hi; if (most == HIGHEST) return c; if (most < 0) { dead = true; return c; } D x = value(args[0], c); if (x == null) return c; D l = lift(x); int k = len ? SEQ : SET; if (l.kind != ANY && (l.kind != k || l.most <= most)) return c; return refine(args[0], c, l.kind == ANY ? row(k, l, most, 0, LISTED, false) : row(k, l.e, most, l.first, l.how, l.ones));
     }
     if (op == OPCODE_prime) { boolean p = primed; primed = true; try { return refine(args[0], c, d); } finally { primed = p; } } if (op == OPCODE_nop) return refine(args[0], c, d);
@@ -354,7 +376,7 @@ class Guess extends Descriptions implements ToolGlobals {
     D a = value(x, c), b = value(y, c); if (!number(a)) { dead = true; return c; } long l = lo, h = hi; if (!number(b)) { dead = true; return c; } int gap = strict ? 1 : 0; long most = hi == HIGHEST ? HIGHEST : hi - gap, least = l == LOWEST ? LOWEST : l + gap, was = lo; if (l > most) { dead = true; return c; } if (h > most || a.kind == ANY) c = refine(x, c, range(LOWEST, most)); if ((was < least || b.kind == ANY) && !dead) c = refine(y, c, range(least, HIGHEST)); return c;
   }
   /** If only one side is possible, it holds. */
-  private Compiler.Scope only(ExprOrOpArgNode[] l, Compiler.Scope c, boolean want) { D[] a = cur, b = nxt; int n = 0; SemanticNode w = null; for (ExprOrOpArgNode x : l) { if (n > 1) break; assume(x, c, want); if (!dead) { n++; w = x; } dead = false; cur = a; nxt = b; } if (n > 1) vague = true; if (n == 0) dead = true; return n == 1 ? assume(w, c, want) : c; }
+  private Compiler.Scope only(ExprOrOpArgNode[] l, Compiler.Scope c, boolean want) { D[] a = cur, b = nxt; int n = 0, had = open; SemanticNode w = null; for (ExprOrOpArgNode x : l) { if (n > 1) break; assume(x, c, want); if (!dead) { n++; w = x; } dead = false; cur = a; nxt = b; end(had); } if (n > 1) vague = true; if (n == 0) dead = true; return n == 1 ? assume(w, c, want) : c; }
   /** Takes the body of \A to be true for each member of a known set. */
   private void all(SemanticNode body, List<Name> n, int i, Compiler.Scope c, int spread) { if (fuel < 0) return; if (i < 0) { assume(body, c, true); return; } D s = value(n.get(i).set, c), m = s == null ? null : each(s); long k = (long) count(m) * spread; if (m == null || s.kind != SAME || k > 64) return; Value[] l = list(m); if (l != null) for (Value v : l) if (!dead) all(body, n, i - 1, bind(c, n.get(i), know(v)), (int) k); }
 }

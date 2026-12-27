@@ -99,14 +99,15 @@ public final class Engine {
   private static final long NONE = -1;
   void free() { if (at != null) for (int i = 0; i < at.length; i++) if (at[i] != 0 && at[i] != NONE) Machine.free(at[i], machs[i].n); at = null; if (later != null) for (Tests[] l : later) if (l != null) for (Tests t : l) for (Test x : new Test[] {t.model, t.implied, t.valid}) if (x != null) Machine.free(x.at, x.mach.n); later = null; made = 0; }
   /** Runs the machine code of an action. False if it asks; else the next states lie in `out`, from word 2 up to the one that out[0] says. */
+  /** Whether the last action has more next states than a list of them may have. */ boolean gave;
   boolean go(int action) {
-    if (!load(action)) return done = false; Mach m = machs[action]; int k;
+    gave = false; if (!load(action)) return done = false; Mach m = machs[action]; int k;
     while (true) {
       if (out.length < m.most + 2) { out = new long[m.most * 2 + 2]; }
       out[0] = 2; out[1] = out.length - m.most;
       try { k = Machine.go(at[action], regs, out, terms, codes[action]); } catch (Terms.Full e) { k = 0; regs[0] = 0; }
       if (k != 2) { done = k != 0; break; }
-      if (out.length * 2L > lists) { done = false; return false; } // TLC takes them one after the other
+      if (out.length * 2L > lists) { done = false; gave = true; return false; } // TLC takes them one after the other
       out = new long[out.length * 2];
     }
     return k != 0;

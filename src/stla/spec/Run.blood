@@ -159,6 +159,10 @@ pub const Run.OVERTAKEN: i32 = 64
 @inline(always) @overflow(wrap) pub fn Run.SLIP_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2216].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Run.slips_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2217].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Run.slips_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2217].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Run.due_(this: Run, vm: VM) -> TLCState { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TLCState { r: m[this.r.to_u64() + 46].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Run.due_set(this: Run, v: TLCState, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 46].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Run.more_(this: Run, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 47].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Run.more_set(this: Run, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 47].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 // Off if somebody says so, and where the system lets nobody write code: in a browser, for example. Then TLC works alone, as if there were no compiler.
 // 1: machine code; 2: machine code and the interpreter beside it, which must agree; 0: the interpreter alone.
@@ -233,7 +237,7 @@ pub fn Run.init(this: Run, tool: Tool, vm: VM, mut th: Th) needs { Os } fails { 
 }
 pub fn Run.new(a0: Tool, vm: VM, mut th: Th) -> Run needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Run { r: alloc(C_Run, 46, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Run { r: alloc(C_Run, 48, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -759,8 +763,13 @@ pub fn Run.store_Store_Set_Store_Queue_Store_Trace_Worker(this: Run, s: Store_Se
             return ()
         }
         if this.line_(vm).r != 0 {
-            let sf = th.enter(1, 1, vm)?
+            let sf = th.enter(1, 2, vm)?
             if (!Store_Queue.closed(this.line_(vm).nn(0xa963656)?, vm) && !Store_Queue.close(this.line_(vm).keep(sf, 0, vm).nn(0x54aa7c7)?, Thread { r: w.r }, vm, mut th)?) {
+                th.more(sf, 1, 2, vm)
+                if Store_Queue.deep(this.line_(vm).keep(sf, 1, vm).nn(0x7492856)?, vm, mut th)? {
+                    this.full_set(true, vm)
+                    this.line_(vm).nn(0x8803539)?.hope_set(false, vm)
+                }
                 th.sp = sf; return ()
             }
             this.done_set(Run.together(this, vm, mut th)?, vm)
@@ -1192,6 +1201,10 @@ pub fn Run.verify1(this: Run, i: i32, s: TLCState, in_: LongArr, vm: VM, mut th:
             th.sp = sf + 2
         }
     }
+    if (b.r == 0) && this.engine_(vm).nn(0xf5ac746)?.gave_(vm) {
+        th.sp = sf; return ()
+    }
+    // more next states than the list may have: TLC takes them one after the other
     if !Run.same(a, b, vm, mut th)? {
         Run.verify1_x2(this, i, s, vm, mut th)?
         th.sp = sf; return ()
@@ -1361,6 +1374,63 @@ pub fn Run.stop(this: Run, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.sp = sf; return ()
 }
 
+// The state after which code is to be made, and whether more of it is wanted.
+/// For `Worker`, when TLC is through with a state: makes the code. Before that, the next states are in the queue already, but the state itself is not in the behavior graph. If another worker takes one of them meanwhile and fails there, the
+/// graph evaluates the same once more, and TLC ends with another exit code. In TLC there is hardly any time for that.
+@overflow(wrap)
+pub fn Run.finish(this: Run, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let s: TLCState = this.due_(vm)
+    this.due_set(TLCState.null, vm)
+    let m: bool = this.more_(vm)
+    this.more_set(false, vm)
+    if (this.engine_(vm).r == 0) || this.off_(vm) {
+        return ()
+    }
+    if s.r != 0 {
+        let base1: u32 = th.sp
+        try {
+            let sf = th.open(2, 2, vm)?
+            Engine.look_TLCState(this.engine_(vm).keep(sf, 1, vm).nn(0x4ff47c5)?, s.keep(sf, 0, vm), vm, mut th)?
+            if Engine.useful(this.engine_(vm).keep(sf, 0, vm).nn(0x84c2302)?, vm, mut th)? {
+                this.taught_set(this.taught_(vm) + Engine.wrote(this.engine_(vm).nn(0xe5e3a8d)?, vm), vm)
+                this.machine_set((Run.MACHINE_(vm) > 0) && Engine.machine(this.engine_(vm).keep(sf, 1, vm).nn(0x3298275)?, vm, mut th)?, vm)
+            } else {
+                Run.stop(this, vm, mut th)?
+            }
+            th.sp = sf
+        } catch { ee1 => {
+            th.sp = base1
+            let sf = th.begin(2, vm)
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if OutOfMemoryError.is(xx1.r, vm) || Terms_Full.is(xx1.r, vm) {
+                let e: Throwable = xx1
+                Run.stop(this, vm, mut th)?
+            } else if IllegalStateException.is(xx1.r, vm) {
+                let e: IllegalStateException = IllegalStateException { r: xx1.r }
+                Run.mistake(this, e.keep(sf, 1, vm), vm, mut th)?
+            } else { fail ee1 }
+            th.sp = sf
+        } }
+    } else if m {
+        let base2: u32 = th.sp
+        try {
+            let sf = th.open(1, 1, vm)?
+            Engine.make(this.engine_(vm).keep(sf, 0, vm).nn(0xb7f758c)?, vm, mut th)?
+            th.sp = sf
+        } catch { ee2 => {
+            th.sp = base2
+            let sf = th.begin(1, vm)
+            let xx2: Throwable = caught(ee2, sf, vm, mut th)
+            if OutOfMemoryError.is(xx2.r, vm) || Terms_Full.is(xx2.r, vm) {
+                let e: Throwable = xx2
+                Run.stop(this, vm, mut th)?
+            } else { fail ee2 }
+            th.sp = sf
+        } }
+    }
+    return ()
+}
+
 @overflow(wrap)
 pub fn Run.next(this: Run, tool: Tool, to: INextStateFunctor, s: TLCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.line_(vm).r != 0 {
@@ -1434,26 +1504,7 @@ pub fn Run.next(this: Run, tool: Tool, to: INextStateFunctor, s: TLCState, vm: V
             let _ = Store_Queue.close(this.line_(vm).keep(sf, 1, vm).nn(0x54aa7c7)?, Thread { r: this.host_(vm).r }.keep(sf, 0, vm), vm, mut th)?
         }
         if this.seen_(vm) == this.next_(vm) {
-            try {
-                Engine.look_TLCState(this.engine_(vm).keep(sf, 0, vm).nn(0x4ff47c5)?, s, vm, mut th)?
-                if Engine.useful(this.engine_(vm).keep(sf, 0, vm).nn(0x84c2302)?, vm, mut th)? {
-                    this.taught_set(this.taught_(vm) + Engine.wrote(this.engine_(vm).nn(0xe5e3a8d)?, vm), vm)
-                    this.machine_set((Run.MACHINE_(vm) > 0) && Engine.machine(this.engine_(vm).keep(sf, 1, vm).nn(0x3298275)?, vm, mut th)?, vm)
-                } else {
-                    Run.stop(this, vm, mut th)?
-                }
-            } catch { ee1 => {
-                th.sp = sf + 3
-                vm.drop(sf, sf + 3)
-                let xx1: Throwable = caught(ee1, sf, vm, mut th)
-                if OutOfMemoryError.is(xx1.r, vm) || Terms_Full.is(xx1.r, vm) {
-                    let e: Throwable = xx1
-                    Run.stop(this, vm, mut th)?
-                } else if IllegalStateException.is(xx1.r, vm) {
-                    let e: IllegalStateException = IllegalStateException { r: xx1.r }
-                    Run.mistake(this, e.keep(sf, 1, vm), vm, mut th)?
-                } else { fail ee1 }
-            } }
+            this.due_set(s, vm)
         }
         th.sp = sf; return ()
     }
@@ -1469,17 +1520,17 @@ pub fn Run.next(this: Run, tool: Tool, to: INextStateFunctor, s: TLCState, vm: V
         try {
             Engine.compile(this.engine_(vm).keep(sf, 0, vm).nn(0x1ddea8a)?, vm, mut th)?
             this.machine_set(Engine.machine(this.engine_(vm).keep(sf, 0, vm).nn(0x3298275)?, vm, mut th)?, vm)
-        } catch { ee2 => {
+        } catch { ee1 => {
             th.sp = sf + 3
             vm.drop(sf, sf + 3)
-            let xx2: Throwable = caught(ee2, sf, vm, mut th)
-            if OutOfMemoryError.is(xx2.r, vm) || Terms_Full.is(xx2.r, vm) {
-                let e: Throwable = xx2
+            let xx1: Throwable = caught(ee1, sf, vm, mut th)
+            if OutOfMemoryError.is(xx1.r, vm) || Terms_Full.is(xx1.r, vm) {
+                let e: Throwable = xx1
                 Run.stop(this, vm, mut th)?
-            } else if IllegalStateException.is(xx2.r, vm) {
-                let e: IllegalStateException = IllegalStateException { r: xx2.r }
+            } else if IllegalStateException.is(xx1.r, vm) {
+                let e: IllegalStateException = IllegalStateException { r: xx1.r }
                 Run.mistake(this, e.keep(sf, 1, vm), vm, mut th)?
-            } else { fail ee2 }
+            } else { fail ee1 }
         } }
     }
     if this.off_(vm) {
@@ -1536,17 +1587,7 @@ pub fn Run.next(this: Run, tool: Tool, to: INextStateFunctor, s: TLCState, vm: V
         } else {
             let _ = Deopt.on(vm, mut th)?; Deopt.partly_set(Deopt.partly_(Deopt.on(vm, mut th)?) + 1i64, vm)
         }
-        try {
-            Engine.make(this.engine_(vm).keep(sf, 1, vm).nn(0xb7f758c)?, vm, mut th)?
-        } catch { ee3 => {
-            th.sp = sf + 3
-            vm.drop(sf + 1, sf + 3)
-            let xx3: Throwable = caught(ee3, sf + 1, vm, mut th)
-            if OutOfMemoryError.is(xx3.r, vm) || Terms_Full.is(xx3.r, vm) {
-                let e: Throwable = xx3
-                Run.stop(this, vm, mut th)?
-            } else { fail ee3 }
-        } }
+        this.more_set(true, vm)
         th.sp = sf; return ()
     }
     {
@@ -1858,7 +1899,7 @@ pub fn Run_L6.what(this: Run_L6, vm: VM, mut th: Th) -> bool needs { Os } fails 
 pub const Run_Say.null: Run_Say = Run_Say { r: 0 }
 @inline(always) pub fn Run_Say.nn(this: Run_Say, site: u64) -> Run_Say fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn Run_Say.keep(this: Run_Say, sf: u32, k: u64, vm: VM) -> Run_Say { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn Run_Say.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= 2886 && k <= 2888) }
+@inline(always) pub fn Run_Say.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= 2887 && k <= 2889) }
 @inline(always) pub fn Run_Say.cast(o: u32, vm: VM) -> Run_Say fails { Ex } { if o != 0 && !Run_Say.is(o, vm) { fail badCast(o, C_Run_Say, vm) }; Run_Say { r: o } }
 
 // abstract what()Z

@@ -910,6 +910,7 @@ final class Store implements States {
         if (ok && l[p + 1] >= Whole.OWN) throw wrong("a mark for an action that does not ask, for\n" + s);
         i++; p += 2; continue;
       }
+      if (!ok && engine.gave) { while (p < end && l[p] >= 0 && actions.get((int) l[p]) == a) { p += n + 2; i++; } continue; } // the store has room for more next states than the list of one action
       if (!ok) throw wrong("no mark for an action that asks, for\n" + s);
       for (int q = 2; q < engine.out[0]; q = engine.after(a, q), i++, p += n + 2) {
         TLCState t = engine.state(a, s, q); long[] u = engine.all(t), r = new long[n];
@@ -1031,10 +1032,15 @@ final class Store implements States {
     TLCState out() { synchronized (tlc) { return tlc.dequeue(); } }
     /** Before the workers begin: the first one shall begin alone. */
     void begin(Thread w) { first = w; closed = true; disk.stopAll(); }
-    /** The first worker wants to go on alone, between two states. False if somebody else wants the workers to stop now. */
+    /**
+     * Whether somebody may hold a state now whose next states have too many steps for TLC's disk (see `DEEP`): each state is counted here before it waits. The others do not stop at once. One of them can be in the middle of a state with many next
+     * states, and if nobody takes any of these meanwhile, they fill a page that would never get full in TLC.
+     */
+    boolean deep() { for (Worker w : workers) if (w.getMaxLevel() > DEEP) return true; return false; }
+    /** The first worker wants to go on alone, between two states. False if somebody else wants the workers to stop now, or if the states are too deep for that. */
     boolean close(Thread w) {
       synchronized (this) { if (stopping || suspended || finished) return false; first = w; closed = true; }
-      if (disk.stopOthers()) return true;
+      if (disk.stopOthers(this::deep)) return true;
       synchronized (this) { closed = false; notifyAll(); } return false;
     }
     /** All workers go on. */

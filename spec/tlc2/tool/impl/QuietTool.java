@@ -130,7 +130,7 @@ public final class QuietTool extends Tool {
     if (op == 0) {
       Object v = lookup(n, c, s0, EvalControl.isPrimed(control));
       if (v instanceof OpValue && !(v instanceof OpLambdaValue)) return java((OpValue) v, expr.getArgs(), c, s0, s1, control, cm);
-      if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue)) return n.getKind() == VariableDeclKind || stla.spec.Engine.listed((Value) v) || c.lookup(n) != null ? (Value) v : own(n);
+      if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue)) return n.getKind() == VariableDeclKind || c.lookup(n) != null || stla.spec.Engine.listed((Value) v) ? (Value) v : own(n); // to see whether it is listed takes as long as to read all of it
       if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName());
     }
     if (op == OPCODE_cdot) throw new Stop("something that TLC has to do");

@@ -198,7 +198,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (in == null) {
       if (live != null && !live.used()) full = true;
       if (!machine || !engine.ready() || seen < enter || full) return;
-      if (line != null) { if (!line.closed() && !line.close(w)) return; done = together(); }
+      if (line != null) { if (!line.closed() && !line.close(w)) { if (line.deep()) { full = true; line.hope = false; } return; } done = together(); }
       Store.why = "other reasons"; in = Store.enter(this, engine, w, s, q, f, done); if (in == null && Deopt.ON) Deopt.once("store", "", "", "it can't begin: " + Store.why);
       if (in == null) { if (line != null && !q.wanted()) line.hope = false; out(); return; }
       entered++;
@@ -323,6 +323,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
         if (f != null && plain != null) { String x, y; try { x = "" + f.of(engine.out, p + 1, engine.kept); } catch (RuntimeException e) { x = "an error"; } try { y = "" + t.fingerPrint(); } catch (RuntimeException e) { y = "an error"; } if (!x.equals(y)) throw new IllegalStateException("fingerprint " + x + " and not " + y + " for\n" + t); }
       }
     }
+    if (b == null && engine.gave) return; // more next states than the list may have: TLC takes them one after the other
     if (!same(a, b)) throw new IllegalStateException("machine code and interpreter differ in action " + actions[i].getLocation() + " from\n" + s); if (b != null) engine.judge.compare(i, s, b);
   }
   /** One of several workers begins with code of its own: it has waited for the store long enough. */
@@ -344,6 +345,17 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   private static final int SLIP = Integer.getInteger("stla.compile.slip", 0); private static int slips;
   static void slips() { if (SLIP > 0 && ++slips % SLIP == 0) throw new IllegalStateException("a mistake for a test"); }
   private void stop() { off = full = true; machine = false; if (line == null) done = null; engine.drop(); }
+  /** The state after which code is to be made, and whether more of it is wanted. */
+  private TLCState due; private boolean more;
+  /**
+   * For `Worker`, when TLC is through with a state: makes the code. Before that, the next states are in the queue already, but the state itself is not in the behavior graph. If another worker takes one of them meanwhile and fails there, the
+   * graph evaluates the same once more, and TLC ends with another exit code. In TLC there is hardly any time for that.
+   */
+  public void finish() {
+    TLCState s = due; due = null; boolean m = more; more = false; if (engine == null || off) return;
+    if (s != null) try { engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
+    else if (m) try { engine.make(); } catch (OutOfMemoryError | Terms.Full e) { stop(); }
+  }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (line != null) { onset = System.nanoTime(); if (line.failed) line.turn(); }
     if (in != null && in.next(tool, host, s)) return;
@@ -363,7 +375,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
       // What the others would do meanwhile is not worth much: the store needs a small part of that time for it. And it needs to know all of these states.
       if (seen == next && first && line.hope && !line.closed()) line.close(host);
-      if (seen == next) try { engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
+      if (seen == next) due = s;
       return;
     }
     if (alone) { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "only the store may have code, because of constraints and temporal properties"); } tool.getNextStates(to, s); return; }
@@ -375,7 +387,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       tool.getNextStates(to, s); evaluated += actions.length;
       return;
     }
-    if (machine) { long asked = evaluated; for (int i = 0; i < actions.length; i++) if (engine.go(i)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s); } else { evaluated++; if (Deopt.ON) Deopt.action(engine, i, engine.codes[i], engine.regs[0]); if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } if (evaluated == asked) Deopt.code++; else if (evaluated - asked == actions.length) Deopt.tlc++; else Deopt.partly++; try { engine.make(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } return; }
+    if (machine) { long asked = evaluated; for (int i = 0; i < actions.length; i++) if (engine.go(i)) { compiled++; if (MACHINE == 2) verify(i, s, in); add(i, to, s); } else { evaluated++; if (Deopt.ON) Deopt.action(engine, i, engine.codes[i], engine.regs[0]); if (MACHINE == 2) verify(i, s, in); tool.getNextStates(to, s, actions[i]); } if (evaluated == asked) Deopt.code++; else if (evaluated - asked == actions.length) Deopt.tlc++; else Deopt.partly++; more = true; return; }
     for (int i = 0; i < actions.length; i++) {
       List<TLCState> out = engine.run(i, s, in);
       if (out == null || constrained) { evaluated++; tool.getNextStates(to, s, actions[i]); continue; }

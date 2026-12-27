@@ -33,9 +33,9 @@ final class Infer extends Guess {
   private boolean[] half;
   /** Several ways to go on: each begins with what is known here, and what they give is joined. */
   private final class Ways {
-    final D[] c = cur, n = nxt; final boolean[] h = half; D[] all; boolean[] some; void next() { cur = c; nxt = n.clone(); half = h; dead = false; }
+    final D[] c = cur, n = nxt; final int had = scene(); final boolean[] h = half; D[] all; boolean[] some; void next() { cur = c; nxt = n.clone(); half = h; dead = false; Infer.this.end(had); }
     void end() { if (!dead) { if (all == null) { all = nxt.clone(); some = half.clone(); } else for (int i = 0; i < vars; i++) { some[i] |= half[i] || all[i] == null != (nxt[i] == null); all[i] = all[i] == null ? nxt[i] : join(all[i], nxt[i]); } } dead = false; }
-    void together() { cur = c; if (all == null) { nxt = n; half = h; dead = true; } else { nxt = all; half = some; } }
+    void together() { cur = c; Infer.this.end(had); if (all == null) { nxt = n; half = h; dead = true; } else { nxt = all; half = some; } }
   }
   private void give(int i, D d) { if (d == null) { dead = true; return; } D x = nxt[i] == null || half[i] ? d : meet(nxt[i], d); if (x == null) { dead = true; return; } nxt = nxt.clone(); nxt[i] = x; if (half[i]) { half = half.clone(); half[i] = false; } }
   /** Follows an action, or an initial predicate, and leaves in `nxt` what the variables can be after it. */
@@ -94,12 +94,12 @@ final class Infer extends Guess {
   /** Where an invariant can say something about a part: functions with the domain that the initial states give them. */
   private D frame(D d) { D l = lift(d); if (l.kind != FCN || l.parts.length == 0) return any(); D[] p = new D[l.parts.length]; for (int i = 0; i < p.length; i++) p[i] = frame(l.parts[i]); D r = function(l.form, l.dom, p); r.loose = true; return r; }
   private interface Says { void at(); }
-  private D[] says(D[] had, List<Says> l) { cur = had != null ? had.clone() : blank(null); if (had == null) for (int i = 0; i < vars; i++) cur[i] = now[i] == null ? any() : frame(now[i]); each = true; for (Says x : l) { D[] b = cur; x.at(); if (dead) { dead = false; cur = b; } } each = false; return cur; }
+  private D[] says(D[] had, List<Says> l) { cur = had != null ? had.clone() : blank(null); if (had == null) for (int i = 0; i < vars; i++) cur[i] = now[i] == null ? any() : frame(now[i]); each = true; end(0); for (Says x : l) { D[] b = cur; int z = scene(); x.at(); if (dead) { dead = false; cur = b; end(z); } } each = false; end(0); return cur; }
   private D cut(D d, D[] limits, D[] rest, int i) { D less = meet(d, limits[i]); if (less != d) rest[i] = grow(rest[i], d, null); return less; }
   private D limited(int i, D d) { D t = d == null ? null : meet(d, typed[i]), g = t == null ? null : cut(t, limit, beyond, i); return g == null ? null : cut(g, inside, outside, i); }
   private void contribute(int i, D d) { if (d == null || d == now[i]) return; D less = limited(i, d); if (less == null) return; D r = grow(now[i], less, meet(limit[i], inside[i])); if (r != now[i] && !same(r, now[i])) { now[i] = r; changed[i] = ++time; } }
   private boolean outdated(Case c) { for (int i = 0; i < vars; i++) if (changed[i] > c.at && (c.read & bit(i)) != 0) return true; return false; }
-  private void follow(Case c, D[] start) { read = 0; dead = false; primed = false; spread = 1; deep = 0; cur = start.clone(); nxt = blank(null); half = new boolean[vars]; fuel = PLENTY; walk(c.e, c.c); }
+  private void follow(Case c, D[] start) { end(0); read = 0; dead = false; primed = false; spread = 1; deep = 0; cur = start.clone(); nxt = blank(null); half = new boolean[vars]; fuel = PLENTY; walk(c.e, c.c); }
 
   private void search() {
     now = blank(null); outside = blank(null); beyond = blank(null); changed = new long[vars]; typed = limit = inside = blank(any()); cur = blank(any()); nxt = blank(null); half = new boolean[vars]; initial = true; Compiler.Scope s = Compiler.Scope.Empty; Vect<Action> init = tool.getInitStateSpec();
