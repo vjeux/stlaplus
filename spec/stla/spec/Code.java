@@ -174,6 +174,8 @@ final class Code {
   private long[][] spans = new long[256][];
   long[] span(int r) { return r < spans.length ? spans[r] : null; }
   void span(int r, long low, long high) { span(r, new long[] {low, high}); }
+  /** The code goes on behind the place where this register is written only if it is a number of 32 bits. */
+  void tested(int r) { long[] s = span(r); span(r, s == null ? Integer.MIN_VALUE : Math.max(s[0], Integer.MIN_VALUE), s == null ? Integer.MAX_VALUE : Math.min(s[1], Integer.MAX_VALUE)); tested.set(r); } private final BitSet tested = new BitSet();
   private void span(int r, long[] s) { if (consts.containsKey(r) && s[0] != s[1]) return; if (r >= spans.length) spans = Arrays.copyOf(spans, Math.max(r + 1, spans.length * 2)); spans[r] = s; }
   /** The bits of a register that can be 1. In the array they stand the other way round, so that 0 says nothing. */
   private long[] mays = new long[256];
@@ -244,7 +246,7 @@ final class Code {
   int pick(int c, int a, int b) { if (a == b) return a; if (known(c) != null) return known(c) != 0 ? a : b; Long x = known(a), y = known(b); if (x != null && x.equals(y)) return a; if (not0(c) > 0) return pick(not0(c) - 1, b, a);
     if (may(c) == 1) { if (y != null && y == 0 && (may(a) & ~1) == 0) return op(AND, c, a); if (x != null && x == 1 && (may(b) & ~1) == 0) return op(OR, c, b); if (x != null && x == 0 && y != null && y == 1) return not(c); }
     int r = put(PICK, c, a, b, 0); either(r, a, b); return r; }
-  void ask(Ask why) { asks.merge(String.valueOf(why.getMessage()), 1, Integer::sum); add(new Ins(ASK, 0, 0, 0, 0, reasons.size())); reasons.add(String.valueOf(why.getMessage())); }
+  void ask(Ask why) { asks.merge(String.valueOf(why.getMessage()), 1, Integer::sum); add(new Ins(ASK, 0, 0, 0, 0, reasons.size())); reasons.add(Deopt.ON ? Deopt.reason(String.valueOf(why.getMessage())) : String.valueOf(why.getMessage())); }
   /** The largest value that a register can have, where that is known. It has to hold wherever the register can be read, and not only behind some test: the same register can stand for something else in another place. */
   final Map<Integer, Integer> most = new HashMap<>();
   final List<String> reasons = new ArrayList<>();
@@ -268,8 +270,8 @@ final class Code {
     finally { open[mine] = false; list = old; limit = end; cur = l; if (!good) { l.cut(at); wasted += size - had; size = had; effects = did; hopeless = vague; gone(next); } }
   }
   boolean attempt(Runnable r) { return attempt(Integer.MAX_VALUE, r); }
-  /** What was known of registers that are gone takes no more memory. Their numbers are not used again: so `verify` finds a register that somebody has kept, because nothing writes it. */
-  private void gone(int r) { for (int i = Math.min(regs, spans.length) - 1; i >= r; i--) spans[i] = null; if (!most.isEmpty()) most.keySet().removeIf(x -> x >= r); }
+  /** What was known of registers that are gone takes no more memory; constants stay, and with them what is known of them. The numbers of the others are not used again: so `verify` finds a register that somebody has kept, because nothing writes it. */
+  private void gone(int r) { for (int i = Math.min(regs, spans.length) - 1; i >= r; i--) if (!consts.containsKey(i)) spans[i] = null; if (!most.isEmpty()) most.keySet().removeIf(x -> x >= r); }
   /** Whether nothing may be written now that does more than to compute a register. */
   private boolean flat; boolean flat() { return flat; } private static final class Branch extends RuntimeException { Branch() { super("a branch", null, false, false); } }
   /**
@@ -310,9 +312,10 @@ final class Code {
   int look(Terms.Question q, int a, int b) {
     if (q.number == 0) throw new IllegalStateException("a question without a number");
     Long x = known(a), y = known(b);
-    if (x != null && y != null && q != terms.pair) { long v = terms.ask(q.number, x, y); if (v == Terms.NO) throw new Ask("something that TLC has to do"); return constant(v); }
-    looks = true; int r = put(LOOK, a, b, 0, q.number); if (!q.sure) need(not(op(EQ, r, constant(Terms.NO))), "something that TLC has to do"); return r;
+    if (x != null && y != null && q != terms.pair) { long v = terms.ask(q.number, x, y); if (v == Terms.NO) throw new Ask(todo(q)); return constant(v); }
+    looks = true; int r = put(LOOK, a, b, 0, q.number); if (!q.sure) need(not(op(EQ, r, constant(Terms.NO))), todo(q)); return r;
   }
+  private static String todo(Terms.Question q) { String s = "something that TLC has to do"; return Deopt.ON ? Deopt.todo(s, q.number) : s; }
   /**
    * A cell of a value, see `Terms.cells`: number `k`, and `i` more. It has to be there: whoever reads a part of a value has looked at its kind and at how many there are before, and this must be written behind that. Else the code would read
    * something of another value, or nothing at all.
@@ -334,7 +337,8 @@ final class Code {
   /** The first of the registers with the results of a function. Asks where the function does. */
   int call(Function f, int[] in) {
     for (Ins i : calls) if (i.f == f && Arrays.equals(i.in, in) && there(i.b)) return i.a;
-    int ok = regs++, first = regs; regs += f.results; Ins i = new Ins(CALL, ok, first, list, 0, 0); i.in = in; i.f = f; if (f.code != null && functions.add(f)) { if ((size += f.code.size) > limit) throw new TooLong(); } add(i); span(ok, 0, 1); calls.add(i);
+    if (f.code != null && !functions.contains(f)) { if (size + f.code.size > limit) { if (limit < room || !effort.gives) throw new TooLong(); throw new Ask("a function for which there is no room"); } functions.add(f); size += f.code.size; }
+    int ok = regs++, first = regs; regs += f.results; Ins i = new Ins(CALL, ok, first, list, 0, 0); i.in = in; i.f = f; add(i); span(ok, 0, 1); calls.add(i);
     need(ok, "a function asks"); return first;
   }
   /** The calls so far, each with the list that it stands in; and the functions. */
@@ -360,7 +364,10 @@ final class Code {
   void branch(int c, Text yes, Text no) { Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
   void when(int c, Runnable r) { if (is(c, 0)) return; if (is(c, 1)) { r.run(); return; } Text l = block(r); if (!l.isEmpty()) branch(c, l, null); }
   /** Makes sure that on every way each register is written before something reads it. */
-  void verify(int inputs) { all.front(first); first.cut(null); verify(all, new Written(inputs, regs)); keeps(all, inputs); }
+  void verify(int inputs) { close(); verify(all, new Written(inputs, regs)); keeps(all, inputs); verified = true; }
+  /** Nothing more is written. All that {@link Whole} puts together is looked at there, so what goes into it needs no look of its own. What runs by itself does, see `once`. */
+  void close() { all.front(first); first.cut(null); }
+  private boolean verified; void once() { if (!verified) verify(inputs); }
   /** Makes sure that no instruction writes into the registers of the state. So these are filled once for all the code that runs on a state. */
   private static void keeps(Text l, int inputs) {
     for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
@@ -412,7 +419,7 @@ final class Code {
 
   /** The reference for all machines: does what the code says. Answers false if it asks. Questions get their answers at once. */
   static boolean run(Code c, long[] r, List<V[]> out, List<long[]> regs, Terms terms) {
-    Text l = c.all; if (terms == null) return go(c, l, r, out, regs, null, 1);
+    c.once(); Text l = c.all; if (terms == null) return go(c, l, r, out, regs, null, 1);
     long[] first = r.clone(); int n = out == null ? 0 : out.size();
     for (int k = 0; ; k++) try { return go(c, l, r, out, regs, terms, 1); } catch (Again e) {
       if (k > 2) throw new Terms.Full();
@@ -426,14 +433,14 @@ final class Code {
    * fact comes from. An answer that is missing says nothing: the code asks behind it.
    */
   private void holds(int r, long x) {
-    if (x == Terms.NO) return; Long k = known(r); long[] s = span(r); Integer m = most.get(r);
+    if (x == Terms.NO || tested.get(r) && x != (int) x) return; Long k = known(r); long[] s = span(r); Integer m = most.get(r);
     if (k != null && k != x || s != null && (x < s[0] || x > s[1]) || m != null && x > m || (x & ~may(r)) != 0) throw new IllegalStateException("register " + r + " is " + x + ", but the code knows " + (k != null ? "that it is " + k : s != null && (x < s[0] || x > s[1]) ? s[0] + " to " + s[1] : m != null && x > m ? "at most " + m : "only the bits " + Long.toHexString(may(r))));
   }
   /** For tests: runs the code once more, only to look at what is known about its registers. */
   void facts(long[] r, Terms terms) { run(this, Arrays.copyOf(r, Math.max(r.length, regs)), new ArrayList<>(), new ArrayList<>(), terms); }
   private static boolean go(Code c, Text l, long[] r, List<V[]> out, List<long[]> regs, Terms terms, int deep) {
     for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
-      case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (!go(f.code, f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); break; }
+      case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (Run.MACHINE == 2) for (int k = 0; k < f.args; k++) f.code.holds(Function.HEAD + k, q[Function.HEAD + k]); if (!go(f.code, f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); if (Run.MACHINE == 2) for (int k = 0; k < f.results; k++) c.holds(i.a + k, r[i.a + k]); break; }
       case RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
       case LOOK: { int d = terms.dropped; r[i.to] = terms.ask(i.k, r[i.a], r[i.b]); if (terms.dropped != d) throw new Again(); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break; }
       case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (Run.MACHINE == 2) c.holds(i.to, k); if (!go(c, i.yes, r, out, regs, terms, deep)) return false; } break;

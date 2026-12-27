@@ -69,7 +69,7 @@ final class Native {
   private static String inJar(String f) {
     byte[] b = null;
     java.util.jar.Attributes a = null;
-    try { b = new java.util.zip.ZipFile(f).manifest(); } catch (java.io.IOException e) { refuse("Error: An unexpected error occurred while trying to open file " + f); }
+    try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f)) { b = z.manifest(); } catch (java.io.IOException e) { refuse("Error: An unexpected error occurred while trying to open file " + f); }
     if (b != null && !readable(b)) refuse("Error: Invalid or corrupt jarfile " + f);
     if (b != null) try { a = new java.util.jar.Manifest(new java.io.ByteArrayInputStream(b)).getMainAttributes(); } catch (java.io.IOException e) { refuse("Error: An unexpected error occurred while trying to open file " + f); }
     String c = a == null ? null : a.getValue("Main-Class");
@@ -147,19 +147,15 @@ private static void main(Class<?> c, String[] args) throws Throwable {
     }
   }
 
-  private static HashMap<String, String> interned;
+  /** Beside the constants of the program. */
+  private static final HashMap<String, String> INTERNED = new HashMap<>();
   static String intern(String s) {
-    synchronized (ARRAYS) {
-      if (interned == null) {
-        interned = new HashMap<>();
-        for (String l = nextLiteral(null); l != null; l = nextLiteral(l)) interned.put(l, l);
-      }
-      String r = interned.putIfAbsent(s, s);
-      return r == null ? s : r;
-    }
+    String l = literal(s);
+    if (l != null) return l;
+    synchronized (INTERNED) { String r = INTERNED.putIfAbsent(s, s); return r == null ? s : r; }
   }
-  /** The string constant behind this one, null at the end. */
-  @Fx("vm") private static native String nextLiteral(String s);
+  /** The string constant of the program with the same characters, or null. */
+  @Fx("vm") private static native String literal(String s);
 
   /** Copies, comparisons and encodings of character arrays. */
   @Fx("gc") static native char[] sub(char[] v, int off, int n);

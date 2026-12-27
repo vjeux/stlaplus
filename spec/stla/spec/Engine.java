@@ -13,7 +13,7 @@ public final class Engine {
   public long states, same, asked, other, late; public final Map<String, Integer> why = new TreeMap<>(); public final Map<String, Long> hit = new TreeMap<>(); public String first;
   public Engine(Tool tool) { this(tool, heap()); }
   /** With several workers, each engine can only count on a part of the memory. */
-  Engine(Tool tool, long heap) { room = left = room(heap); tries = 4 * room; lists = lists(heap); kept.terms = terms = new Terms(kept, heap / 4); forms = new Forms(terms, kept); pool = new Pool(heap / 32); this.tool = tool; comp = new Compiler(tool, kept, terms, forms); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; judge = new Judge(this); comp.q.engine = this; comp.quiet.bodies = new Hot(this); Run.report(this); }
+  Engine(Tool tool, long heap) { room = left = room(heap); tries = 4 * room; lists = lists(heap); kept.terms = terms = new Terms(kept, Share.quarter(heap)); forms = new Forms(terms, kept); pool = new Pool(heap / 32); this.tool = tool; comp = new Compiler(tool, kept, terms, forms); actions = tool.getActions(); invariants = tool.getInvariants(); constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; implies = tool.getImpliedActions().length > 0; judge = new Judge(this); comp.q.engine = this; comp.quiet.bodies = new Hot(this); Run.report(this); }
   /** The fingerprint, or what TLC says when there is none. */
   static String print(Value v) { try { return String.valueOf(v.fingerPrint(1)); } catch (RuntimeException e) { return String.valueOf(e.getMessage()); } }
   static Value value(TLCState s, int i) { return (Value) s.lookup(s.getVars()[i].getName()); }
@@ -22,6 +22,8 @@ public final class Engine {
   public static boolean listed(Value v) { return Compiler.plain(v); }
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   public static boolean steady(Value v) { return Questions.steady(v); }
+  /** The same for one of TLC's own objects. It is made again for that: to go through SUBSET S, TLC counts the members of S, and lists them. */
+  public static boolean ordered(Value v) { try { return Questions.steady(Compiler.fresh(v)); } catch (Code.Ask e) { return false; } }
   /** Whether TLC can compare a value with everything that may be in a set. */
   public static boolean meets(Value s, Value x) { return Questions.endless(s) || Questions.meets(s, x); }
   /** The registers for a state; null if it has another form. */
@@ -164,6 +166,8 @@ public final class Engine {
     for (int i = 0; i < l.length; i++) { Shape g = guess == null || guess[i] == null ? null : Infer.mix(guess[i], l[i]); try { if (g != null && g != l[i] && g.write(value(s, i), new long[g.words()], new int[1], kept)) { l[i] = g; more = true; } } catch (Code.Ask e) { } }
     if (more) take(l);
   }
+  /** The forms before there is any state: those of the analysis, and where it knows nothing the number of the value. As in blood-tla. */
+  Shape[] first(int vars) { shapes = new Shape[vars]; guess(); Shape[] l = new Shape[vars]; for (int i = 0; i < vars; i++) l[i] = Infer.mix(guess == null ? null : guess[i], new Shape(Shape.ANY)); return l; }
   /** The same, but only where the forms have no room for the state. */
   boolean widen(TLCState s) { return read(s) == null && learn(s); }
   /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. */
@@ -288,6 +292,8 @@ public final class Engine {
   private Code write(V[] old, int inputs, int which, Part p) {
     for (int hard = 0; ; hard = next(hard)) { comp.effort(); Code c = once(old, inputs, hard, (int) Math.max(0, Math.min(Compiler.ROOM, left)), p); if (c != null) { left -= c.size; return c; } if (hard == Compiler.HARD) return none(inputs); }
   }
+  /** The code for all initial states, see `Compiler.first`; null if that takes too long. There is only one way to write it. */
+  Code first() { Code c = once(old, words + 1, 0, (int) Math.max(0, Math.min(Compiler.ROOM, left)), () -> comp.first(tool.getInitStateSpec())); if (c != null) left -= c.size; return c; }
   /** Code that leaves everything to TLC. */
   private Code none(int inputs) { Code c = comp.code = code(inputs, 100); c.ask(new Code.Ask("something that can't be compiled")); return c; }
   /** Writes it in one way. Null if that is too long. While that goes on, TLC's evaluator may work something out, and must not begin with code of its own. */
@@ -297,8 +303,8 @@ public final class Engine {
   private Code one(V[] old, int inputs, int hard, int room, Part p) {
     comp.old = old; comp.shapes = shapes; Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(room, tries))); comp.begin(hard); boolean good = false, late = false;
     int looks = comp.looks(); long t = System.nanoTime();
-    try { p.write(); c.verify(inputs); good = true; }
-    catch (Code.Ask e) { try { c.ask(e); c.verify(inputs); good = true; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); } }
+    try { p.write(); c.close(); good = true; }
+    catch (Code.Ask e) { try { c.ask(e); c.close(); good = true; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); } }
     catch (Terms.Full | IllegalStateException e) { throw e; }
     catch (Code.TooLong e) { late = true; }
     catch (RuntimeException | StackOverflowError e) { Run.mine(e); } // also what TLC's own classes throw, for a part that TLC may never look at
@@ -306,7 +312,7 @@ public final class Engine {
     tries -= c.size + c.wasted / 4; return good ? c : late ? null : none(inputs);
   }
   /** Why the last run of the interpreter has asked. */
-  private String why(Code c) { String s = c.reasons.get(Code.asked); if (!s.equals("something that TLC has to do")) return s; s = comp.q.why(terms.no).replace('\n', ' ').replaceAll("[,={}]", ";"); return s.length() > 300 ? s.substring(0, 300) : s; }
+  private String why(Code c) { String s = c.reasons.get(Code.asked); if (!s.startsWith("something that TLC has to do")) return s; s = comp.q.why(terms.no).replace('\n', ' ').replaceAll("[,={}]", ";"); return s.length() > 300 ? s.substring(0, 300) : s; }
   public long right, open, wrong;
   /** Compares the invariants with TLC's. */
   void test(TLCState s, long[] in) {

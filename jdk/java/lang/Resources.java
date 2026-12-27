@@ -90,9 +90,12 @@ static void check(URL u) throws IOException {
   int i = u.getProtocol().equals("jar") ? u.getFile().lastIndexOf("!/") : -1;
   if (i < 0) return;
   File f = new File(URI.create(u.getFile().substring(5, i)).getPath());
-  ZipFile z = jar(f);
+  check(f, jar(f));
+}
+private static void check(File f, ZipFile z) throws IOException {
+  synchronized (Resources.class) { if (MANIFESTS.containsKey(f)) return; }
   byte[] b = z == null ? null : z.manifest();
-  if (b != null) manifest(f, b);
+  if (b != null) manifest(f, b); else synchronized (Resources.class) { MANIFESTS.put(f, null); }
 }
 /** `%20` and the like, in UTF-8. Null if one of them is wrong. */
   private static String decoded(String s) {
@@ -116,9 +119,10 @@ static void check(URL u) throws IOException {
   /** Classes are inside of the program, but have an address too. */
   private static boolean own(String name) { return has(name) || name.endsWith(".class") && name.indexOf('.') == name.length() - 6 && Class.program(name.substring(0, name.length() - 6).replace('/', '.')) != null; }
 
-  private static URL find(File entry, String name) {
+  private static URL find(Entry e, String name) { return find(e.file, e.dir, name); }
+  private static URL find(File entry, boolean dir, String name) {
     if (entry == program) return own(name) ? url(entry, name) : null;
-    if (entry.isDirectory()) {
+    if (dir) {
       File f = new File(entry, name);
       if (!f.exists()) return null;
       try { return new URL(new URL("file:" + URL.quote(entry.getAbsolutePath()) + "/"), URL.quote(name)); } catch (MalformedURLException e) { return null; }
@@ -126,16 +130,36 @@ static void check(URL u) throws IOException {
     ZipFile z = jar(entry);
     return z != null && z.getEntry(name) != null ? url(entry, name) : null;
   }
-  /** Looks at the class path except for the program itself. */
-  static URL outside(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) if (e.file != program) { URL u = find(e.file, name); if (u != null) return u; } return null; }
+  /** Whether there is such a file on the class path, except for those of the program itself. */
+  static boolean outside(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) if (e.file != program && find(e, name) != null) return true; return false; }
+  /** What it holds; null if there is none. `check`: the manifest of its jar has to be right. */
+  static byte[] outside(String name, boolean check) throws IOException {
+    Entry e;
+    for (int i = 0; (e = entry(i)) != null; i++) {
+      if (e.file == program) continue;
+      if (e.dir) {
+        URL u = find(e, name);
+        if (u != null) try (InputStream in = u.openStream()) { return in.readAllBytes(); }
+        continue;
+      }
+      ZipFile z = jar(e.file);
+      java.util.zip.ZipEntry x = z == null ? null : z.getEntry(name);
+      if (x == null) continue;
+      if (check) check(e.file, z);
+      return z.getInputStream(x).readAllBytes();
+    }
+    return null;
+  }
   /** A file in a directory or a jar. */
   public static URL find(URL u, String name) {
     if (!u.getProtocol().equals("file")) return null;
     String f = URI.create(u.toString().substring(5)).getPath();
-    return f == null ? null : find(new File(f), name);
+    if (f == null) return null;
+    File x = new File(f);
+    return find(x, x.isDirectory(), name);
   }
-  public static URL url(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e.file, name); if (u != null) return u; } return null; }
-  public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e.file, name); if (u != null) l.add(u); } return l; }
+  public static URL url(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) return u; } return null; }
+  public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) l.add(u); } return l; }
   /** Files of the library itself: those of the user can't take their place. */
   public static InputStream library(String name) { return new ByteArrayInputStream(builtin(name)); }
   /** One of the big tables, or null in a program that was built without them. */

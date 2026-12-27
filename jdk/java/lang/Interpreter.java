@@ -9,10 +9,8 @@ import java.lang.UserClass.*;
  * places, like in Java, and use the first. A call finds its arguments on the caller's stack and leaves its result there.
  */
 final class Interpreter {
-  @Fx("gc") private static native String selectors();
-  private static String[] names;
   /** Name and types of a method that classes of the user can override, by the number that the program uses. */
-  static String selector(int i) { if (names == null) names = selectors().split("\n"); return names[i]; }
+  @Fx("gc") static native String selector(int i);
 
   /** The runtime comes here for a call from the program. */
   static void fromProgram(int selector, Object[] r, long[] p) { invoke(r[0].getClass().user.bySelector(selector), true, r, p, 0); }

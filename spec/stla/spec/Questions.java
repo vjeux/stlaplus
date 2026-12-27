@@ -54,9 +54,9 @@ final class Questions {
   /** How to put one value together. */
   abstract static class Part { abstract Value make(long[] w); /** The number of its form without the value itself. Asks if there is no such way. */ int form(long[] w) { throw no("no short way"); }
     /** `s.member(x)` for this set and the value with form `x`. */ boolean has(Terms t, long[] w, int x) { return t.has(form(w), x); } }
-  private final class Constant extends Part { final Value v; private int f; Constant(Value v) { this.v = v; } @Override Value make(long[] w) { return v; } @Override int form(long[] w) { return f != 0 ? f : (f = Terms.form(terms.of(v))); } @Override boolean has(Terms t, long[] w, int x) { return among(v, x); } }
-  /** A constant that is made again each time, see `renew`. */
-  private final class Again extends Part { final java.util.function.Supplier<Value> value; Again(java.util.function.Supplier<Value> v) { value = v; } @Override Value make(long[] w) { return value.get(); } }
+  private final class Constant extends Part { final Value v; final boolean kept; private int f; Constant(Value v) { this.v = v; kept = !Compiler.plain(v); } @Override Value make(long[] w) { if (kept) quiet.uses(); return v; } @Override int form(long[] w) { return f != 0 ? f : (f = Terms.form(terms.of(v))); } @Override boolean has(Terms t, long[] w, int x) { return among(v, x); } }
+  /** A constant that is made again each time, see `renew`. `like`: the one that is kept here. Nobody gets it, so it never has a list, and the short way only looks at what it is made of. */
+  private final class Again extends Part { final java.util.function.Supplier<Value> value; final Value like; Again(java.util.function.Supplier<Value> v, Value like) { value = v; this.like = like; } @Override Value make(long[] w) { return value.get(); } @Override boolean has(Terms t, long[] w, int x) { return among(like, x); } }
   /** What TLC has for a name of the specification, made again: its own object must stay as it is. */
   private final class Own extends Part { final SymbolNode name; Own(SymbolNode n) { name = n; } @Override Value make(long[] w) { return quiet.own(name); } @Override boolean has(Terms t, long[] w, int x) { quiet.allow(Integer.MAX_VALUE); return among(quiet.own(name), x); } }
   /** A description whose registers are places in the list of words. It has no parts that are descriptions. */
@@ -93,6 +93,7 @@ final class Questions {
   /** A set that TLC keeps as it was written. */
   private final class Lots extends Part {
     final V.Lots like; final Part[] parts; Lots(V.Lots l, Part[] p) { like = l; parts = p; }
+    @Override int form(long[] w) { return like.kind == V.Lots.UNION ? terms.union(parts[0].form(w)) : super.form(w); }
     @Override boolean has(Terms t, long[] w, int x) {
       int k = t.kind(x);
       switch (like.kind) {
@@ -198,7 +199,7 @@ final class Questions {
     /** The part for a description. */
     Part part(V v) {
       if (v instanceof V.Known) { Value x = ((V.Known) v).v; key.append('k').append(terms.of(x)).append(' '); return new Constant(x); }
-      if (v instanceof V.Other) { SymbolNode n = ((V.Other) v).name; key.append('o').append(number(n == null ? ((V.Other) v).v : n)).append(' '); if (n != null) return new Own(n); Value x = ((V.Other) v).v; if (foreign(x)) throw no("a set that TLC may have listed or not"); if (!loose(x)) return new Constant(x); if (!renew.containsKey(x)) throw no("a set that is not sorted yet"); return new Again(renew.get(x)); }
+      if (v instanceof V.Other) { SymbolNode n = ((V.Other) v).name; key.append('o').append(number(n == null ? ((V.Other) v).v : n)).append(' '); if (n != null) return new Own(n); Value x = ((V.Other) v).v; if (foreign(x)) throw no("a set that TLC may have listed or not"); if (renew.containsKey(x)) return new Again(renew.get(x), x); if (loose(x)) throw no("a set that is not sorted yet"); return new Constant(x); }
       if (v instanceof V.Any) { any |= comp.code.known(((V.Any) v).r) == null; return atom('a', ((V.Any) v).r, V.Any::new); }
       if (v instanceof V.Place) { Value[] l = ((V.Place) v).list; key.append('P'); list(l); can(((V.Place) v).r, 0, l.length); return atom('p', ((V.Place) v).r, i -> new V.Place(l, i)); }
       if (v instanceof V.Int) { int x = ((V.Int) v).r; long[] s = comp.code.span(x); if (s != null && s[1] - s[0] >= 0 && s[1] - s[0] < WORKED) can(x, s[0], s[1] - s[0] + 1); return atom('i', x, V.Int::new); }
@@ -250,7 +251,7 @@ final class Questions {
         return slow(w);
       }
       if (quick == null) return slow(w);
-      long d; try { d = quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
+      long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(w), ((Single) parts[1]).of.form(w))) : quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
       check(d, w); return d;
     }
     private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon; terms.soon = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon; terms.soon = s; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
@@ -281,6 +282,8 @@ final class Questions {
   static String what(Terms t, long k) { Questions q = t.about; return q == null ? "question " + k : q.why(k); }
   /** For each question what came up when it had no answer for the first time. */
   private final Map<Integer, Throwable> why = new HashMap<>();
+  /** What came up when this question had no answer for the first time; null if nobody knows. */
+  String reason(long k) { Throwable t = why.get((int) k); return t == null ? null : t.getMessage() == null ? t.toString() : t.getMessage(); }
   String why(long k) { Throwable t = why.get((int) k); return (t == null ? "" : t + " in ") + key(k); }
   /** The text that a question is found by. */
   String key(long k) { for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue().number == k) return e.getKey(); return "question " + k; }
@@ -304,7 +307,13 @@ final class Questions {
   /** The register with the answer of `does` for these values. `name` says what it does. */
   /** The same as `Does`, on the forms: the answer as a word. Asks where TLC fails, and where there is no such way. */
   interface Short_ { long of(Terms t, int[] f); }
-  private static Short_ quick(String name, int want) {
+  /** The same for a set and one value, which it gets or loses: nobody makes a set for that one. */
+  private static final class More implements Short_ { interface To { int of(Terms t, int a, int x); } final To to; More(To o) { to = o; } @Override public long of(Terms t, int[] f) { throw new IllegalStateException("a set and a value"); } }
+  private static Short_ quick(String name, int want, Part[] p) {
+    if (want == ANY && p.length == 2 && p[1] instanceof Single && !(p[0] instanceof Single)) {
+      if (name.equals("s" + ToolGlobals.OPCODE_cup)) return new More(Terms::with); if (name.equals("s" + ToolGlobals.OPCODE_setdiff)) return new More(Terms::without);
+    }
+    if (want == INT && name.equals("java tlc2.module.FiniteSets.Cardinality")) return (t, f) -> { if (!t.set(f[0])) throw no("no set"); return t.count(f[0]); };
     if (want == ANY) switch (name) {
       case "": return (t, f) -> t.word(f[0]);
       case "s" + ToolGlobals.OPCODE_cup: return (t, f) -> t.word(t.cup(f[0], f[1]));
@@ -322,12 +331,13 @@ final class Questions {
     }
     if (want == BOOL) switch (name) {
       case "=": return (t, f) -> t.equal(f[0], f[1]) ? 1 : 0;
+      case "fine": return (t, f) -> 1; // the values are there
       default: return null;
     }
     return null;
   }
   int ask(Compiler comp, String name, int want, Does does, V... l) {
-    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; return x; }, want);
+    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want, p)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; return x; }, want);
   }
   private boolean later;
   private int ask(Compiler comp, Words k, java.util.function.Supplier<Terms.Question> make, int want) {
@@ -544,9 +554,17 @@ final class Questions {
     catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() >= 0) { failed.put(s, "" + x.getMessage()); throw x; } comp.steps -= steps; return null; }
     catch (Code.Ask | Terms.Full | IllegalStateException x) { quiet.filled(); throw x; } catch (RuntimeException | StackOverflowError x) { quiet.filled(); failed.put(s, "" + x.getMessage()); throw x; }
     if (quiet.filled()) throw new Code.Ask("a constant that TLC lists now", true);
-    comp.steps -= Math.max(1000, steps - quiet.left()); quiet.allow(steps); constants.put(s, v); if (settle(v)) { Plan again = new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); renew.put(v, () -> again.make(w)); } return v;
+    comp.steps -= Math.max(1000, steps - quiet.left()); quiet.allow(steps); constants.put(s, v); if (settle(v) | !Compiler.plain(v)) { Plan again = new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); anew(v, () -> again.make(w)); } return v;
   }
-  /** How to make a constant again that has something in it which TLC has not sorted. TLC works it out each time, and whoever looks at it sorts it: so nobody may get the one that is kept here. */
+  /** The same for the parts of it: the code can go on with one of them alone. */
+  private void anew(Value v, java.util.function.Supplier<Value> s) {
+    if (Compiler.plain(v) || renew.putIfAbsent(v, s) != null) return; Value[] l = tlc2.value.impl.Filled.parts(v);
+    for (int i = 0; i < l.length; i++) { int j = i; anew(l[i], () -> tlc2.value.impl.Filled.parts(s.get())[j]); }
+  }
+  /**
+   * How to make a constant again that has something in it which TLC has not listed or not sorted. TLC works it out each time, and whoever looks at it can list it: so nobody may get the one that is kept here. With a list, an empty filter says that a
+   * string is not in it, where TLC fails, because it compares the string with the members of the set below. What belongs to a name of the specification is the same object each time, here too.
+   */
   private final Map<Value, java.util.function.Supplier<Value>> renew = new IdentityHashMap<>();
   /** Sorts what is in a new value, wherever that loses nothing (see `hides`): then nobody can notice it. Answers whether there is something else in it. */
   private static boolean settle(Value v) {
@@ -722,6 +740,11 @@ final class Questions {
     if (!(v instanceof UnionValue) || !(((UnionValue) v).set instanceof SetEnumValue)) return; ValueVec l = new ValueVec();
     for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y)); } }
     if (l.size() > 1 && hides(l.toArray(), (SetEnumValue) new SetEnumValue(l.toArray(), false).normalize())) throw no("equal members of a union that are not the same");
+  }
+  /** Whether it has very many members that TLC makes one by one: the subsets of a set of more than 12, for example. */
+  static boolean many(Value v) {
+    if (v instanceof KSubsetValue) return false; if (v instanceof SubsetValue) { Value s = ((SubsetValue) v).set; return !(s instanceof SetEnumValue || s instanceof IntervalValue) || s.size() > 12; }
+    if (v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) return v.size() > 1 << 12; return false;
   }
   /** A set as a list for loops over it. Nobody else gets it, so TLC may have it in any form, and it can be long. */
   static Value list(Value v) {

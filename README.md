@@ -14,6 +14,8 @@ tar xzf stla-linux-x86_64.tar.gz
 ./stla/stla tlc MySpec
 ```
 
+Each [release](https://github.com/vjeux/stlaplus/releases) has a list of what changed, of its speed against TLC and the release before, and of all wrong results that we know of. `./stla --version` says which one you have.
+
 It needs Linux on x86-64 with the GNU C library 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9) and a processor with AVX2, which nearly all have since 2013. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
 ```
@@ -40,12 +42,17 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
-**Experimental: a compiler for specifications.** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is off by default. **It is not safe yet for results that matter: use it to look around, and run without it for the final answer.** All versions up to commit 6838ea17 could miss states, count too many of them, or miss a violated invariant, an error of TLC or something that the specification prints, without any message. If you used the option with one of these, run those checks again without it. Sixteen kinds of mistakes are repaired. **Two that we know of are still open, in the released version too:**
+**A compiler for specifications (an option).** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,783 seconds, and this 6,081; 75 of them are slower with it. With several workers, all of them search together with this code. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
 
-- **A run can miss an error that TLC reports**, report one that TLC does not have, or count other states. This needs a set that TLC keeps as it was written, such as `(SUBSET S) \cup (SUBSET T)` or a filter over it, and a specification that uses it in more than one way: first something that makes TLC list its members (`Cardinality`, `=`), and later a test whether something is in it, or a step that goes through its members.
-- An error can show the fields of a record in another order (see DESIGN.md).
+**It is off by default, because it can still give a wrong result in rare cases.** So run without it for a result that matters. What we know of in 1.0.0:
 
-We are repairing the first one now, and looking for more. With several workers, all of them search together with this code. [spec/ENGINE.md](spec/ENGINE.md) and [DESIGN.md](DESIGN.md) say how it works.
+- It can miss the error that TLC reports for values of different kinds, or report it later: where a specification looks for a value in a union such as `Nat \cup {"none"}`, that is of a set that TLC doesn't list with one that it does.
+- With `TLCEval` of a tuple or record that has a union or a set of subsets inside, it can make too many states, stop with an error that isn't one, or miss one.
+- If one step goes through `SUBSET S` and another one through `S`, where `S` is a set that TLC doesn't list, it can count too many generated states.
+- With more than one worker, a specification whose result depends on when TLC lists one of its sets can end without an error that TLC reports.
+- With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
+
+The first four are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 

@@ -33,7 +33,7 @@ public class Least {
     int workers = Integer.parseInt(a[1]), more = 0;
     ExecutorService x = Executors.newFixedThreadPool(12);
     List<Future<int[]>> l = new ArrayList<>();
-    for (int i = 2; i < a.length; i++) { Path m = Path.of(a[i]); l.add(x.submit(() -> new int[] {least(a[0], List.of(), m, workers), least(a[0], List.of("-Dstla.compile=true"), m, workers), least(a[0], List.of("-Dstla.compile=true", "-Dstla.compile.after=3"), m, workers)})); }
+    for (int i = 2; i < a.length; i++) { Path m = Path.of(a[i]); l.add(x.submit(() -> new int[] {least(a[0], List.of("-Dstla.compile=false"), m, workers), least(a[0], List.of(), m, workers), least(a[0], List.of("-Dstla.compile.after=3"), m, workers)})); }
     for (int i = 0; i < l.size(); i++) {
       int[] r = l.get(i).get();
       boolean bad = r[1] < 0 || r[2] < 0 || Math.max(r[1], r[2]) > r[0] * 1.1 + 1;

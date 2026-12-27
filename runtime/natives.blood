@@ -9,7 +9,7 @@ pub fn Object.getClass(this: Object, vm: VM, mut th: Th) -> Class needs { Os } f
     let c = vm.cls(this.r)
     if c <= A_REF { return Object { r: cloneArray(this.r, vm, mut th)? } }
     if !vm.isSub(c, C_Cloneable) { fail thrown(Native.notCloneable(this, vm, mut th)?.r) }
-    let n = if c >= CLASS_COUNT { userClass(c, vm).words_(vm).to_u32() } else { vm.classes[c.to_u64()].words }
+    let n = if c >= CLASS_COUNT { userClass(c, vm).words_(vm).to_u32() } else { fact(c, F_WORDS) }
     let r = alloc(c, n, vm, mut th)?
     let i: u32 = 1
     while i < n { vm.st(r + i, vm.ld(this.r + i)); i += 1 }
@@ -44,16 +44,18 @@ pub fn replace(a: u32, v: u32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 
 pub fn Class.primitive(i: i32) -> Class { classOf(i.to_u32() + 16) }
 pub fn Class.of(id: i32, vm: VM) -> Class { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm) } else { classOf(id.to_u32()) } }
-pub fn Class.superId(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).sup_(vm) } else { vm.classes[id.to_u64()].sup.to_i32() } }
-pub fn Class.flags(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).kind_(vm) } else { vm.classes[id.to_u64()].flags.to_i32() } }
+pub fn Class.superId(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).sup_(vm) } else { fact(id.to_u32(), F_SUPER).to_i32() } }
+pub fn Class.flags(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).kind_(vm) } else { fact(id.to_u32(), F_FLAGS).to_i32() } }
+/// The numbers in the list `l` that belong to a class: `k` says where they begin.
+fn factsOf(l: [u32], k: u32, id: u32) -> Vec<i32> { let r: Vec<i32> = Vec.new(); let i = fact(id, k); while i < fact(id + 1, k) { r.push(l[i.to_u64()].to_i32()); i += 1 }; r }
 /// All interfaces of a class that is part of the program, the words of its objects, and which of them are references.
-pub fn Class.interfacesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { let l: Vec<i32> = [x.to_i32() for x in vm.classes[id.to_u64()].ifs]; IntArr.from(l, vm, mut th)? }
-pub fn Class.wordsOf(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].words.to_i32() }
-pub fn Class.placesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { let l: Vec<i32> = [x.to_i32() for x in vm.classes[id.to_u64()].refs]; IntArr.from(l, vm, mut th)? }
+pub fn Class.interfacesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { IntArr.from(factsOf(CLASS_IFS, F_IFS, id.to_u32()), vm, mut th)? }
+pub fn Class.wordsOf(id: i32, vm: VM) -> i32 { fact(id.to_u32(), F_WORDS).to_i32() }
+pub fn Class.placesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { IntArr.from(factsOf(CLASS_REFS, F_REFS, id.to_u32()), vm, mut th)? }
 pub fn Class.below(a: i32, b: i32, vm: VM) -> bool { vm.isSub(a.to_u32(), b.to_u32()) }
 /// Whether an object is of a class of the program, or below it.
 pub fn Class.holds(o: Object, id: i32, vm: VM) -> bool { vm.isSub(vm.cls(o.r), id.to_u32()) }
-pub fn Reflection.last(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].last.to_i32() }
+pub fn Reflection.last(id: i32, vm: VM) -> i32 { fact(id.to_u32(), F_LAST).to_i32() }
 @inline(always) @overflow(wrap) pub fn Reflection.within(o: Object, from: i32, to: i32, vm: VM) -> bool {
     let c = vm.cls(o.r).to_i32()
     if c >= from && c <= to { return true }
@@ -75,16 +77,21 @@ pub fn Reflection.last(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].last.to
 @inline(always) pub fn Reflection.straight(member: i32, args: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { Reflection.call(member, Object.null, Arr { r: args.r }, vm, mut th)? }
 /// The numbers from 16 to 31 stand for primitive elements: such arrays are below no other array.
 pub fn Class.elemBelow(a: i32, b: i32, vm: VM) -> bool { if a >= 16 && a < 32 { a == b } else { vm.isElem(a.to_u32(), b.to_u32()) } }
-pub fn Class.find(name: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Class.find(name: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let s = text(name, vm)
-    let i: u64 = 0
-    while i < vm.classes.len() { if vm.classes[i].name == s && i >= 32 { return i.to_i32() }; i += 1 }
-    0
+    let b: [u8] = s
+    let h: u32 = 0
+    for c in b { h = h * 31 + c.to_i8().to_i32().to_u32() }
+    let l: [u32] = CLASS_HASHES
+    let i = l[((h ^ (h >> 16)) & 4095).to_u64()]
+    while i != 0 && !isNamed(i, b) { i = fact(i, F_NEXT) }
+    i.to_i32()
 }
+pub fn Interpreter.selector(i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { let at: [u32] = SELECTORS_AT; let b: [u8] = SELECTORS; newString(lossy(b[at[i.to_u64()].to_u64()..at[i.to_u64() + 1].to_u64()]), vm, mut th)? }
 pub fn Native.className(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     if id < 32 { return newString("[array", vm, mut th)? }
     if id.to_u32() >= CLASS_COUNT { return userClass(id.to_u32(), vm).name_(vm) }
-    newString(vm.classes[id.to_u64()].name, vm, mut th)?
+    newString(className(id.to_u32()), vm, mut th)?
 }
 pub fn Array.create(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let id = c.id_(vm).to_u32()
@@ -152,10 +159,14 @@ pub fn Native.grow(v: CharArr, n: i32, size: i32, vm: VM, mut th: Th) -> CharArr
     while i < n { h = h * 31 + vm.charAt(v.r, i).to_u32(); i += 1 }
     h.to_i32()
 }
-@overflow(wrap) pub fn Native.nextLiteral(s: Str, vm: VM) -> Str {
-    let w = vm.classes[C_Str.to_u64()].words
-    let p = if s.r == 0 { LITERALS_START } else { let a = s.r + w; a + 2 + (vm.ld(a + 1) + 1) / 2 }
-    if p >= LITERALS_END { Str.null } else { Str { r: p } }
+/// The constant with the same characters, or null.
+@overflow(wrap) pub fn Native.literal(s: Str, vm: VM) -> Str {
+    let l: [u32] = LITERAL_PLACES
+    let mask = (l.len() - 2).to_u32()
+    let h = Native.hash(s.value_(vm), vm).to_u32()
+    let i = (h ^ (h >> 16)) & mask
+    while l[i.to_u64()] != 0 { let k = Str { r: l[i.to_u64()] }; if Native.same(k.value_(vm), s.value_(vm), vm) { return k }; i = (i + 1) & mask }
+    Str.null
 }
 
 /// Decodes UTF-8 the way Java does: a broken sequence gives one U+FFFD for each part that cannot go on.
@@ -347,7 +358,7 @@ pub fn lossy(b: [u8]) -> str { std.bytes.to_str(b) ?? "?" }
 
 // ---------------------------------------------------------------- serialization
 
-pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); let r = alloc(k, if k >= CLASS_COUNT { c.words_(vm).to_u32() } else { vm.gc.words[k] }, vm, mut th)?; made(Object { r: r }, k, vm, mut th)? }
+pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); let r = alloc(k, if k >= CLASS_COUNT { c.words_(vm).to_u32() } else { fact(k, F_WORDS) }, vm, mut th)?; made(Object { r: r }, k, vm, mut th)? }
 pub fn Raw.collect(a: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } { vm.stv(G_WEAK, a.r); th.collect(vm); vm.stv(G_WEAK, 0) }
 pub fn Raw.getInt(o: Object, at: i32, vm: VM) -> i32 { vm.getI(o.r, at.to_u32()) }
 pub fn Raw.getLong(o: Object, at: i32, vm: VM) -> i64 { vm.getJ(o.r, at.to_u32()) }

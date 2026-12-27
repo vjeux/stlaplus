@@ -7,7 +7,7 @@ package stla.spec;
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: arguments and results are the words of a form, and a counter says how deep it goes.
  */
 final class Function {
-  /** So many calls inside of each other. What goes deeper is up to TLC. */
+  /** So many calls inside of each other. What goes deeper is up to TLC: there it can end with a `StackOverflowError`, and code that goes on would hide that. blood-tla has 2,000 here, and no such error. */
   static final int DEEP = 200;
   static final int HEAD = 2;
   final String name; final int args, results; /** Null as long as it is being written. */ Code code;

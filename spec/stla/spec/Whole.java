@@ -42,6 +42,8 @@ final class Whole {
     }
     Code r = w.done(); actions.addAll(w.actions); changed.addAll(w.changed); return r;
   }
+  /** The code for all initial states: rows, too, but there is no state in front of them, and if something asks, all of it ends. */
+  static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
   /** The registers that the code reads whatever happens. */
   private static void uses(Code.Text l, java.util.Set<Integer> r) { for (Code.Ins i = l.first; i != null; i = i.next) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: case Code.TRY: break; case Code.LOOP: case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.CALL: for (int k : i.in) r.add(k); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
@@ -150,8 +152,8 @@ final class Whole {
   }
   private int reg(int r) { if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
-  /** The code has asked. So nothing that stands behind it in this list is ever reached, and with `fixed` it can read what only the other branch would have written. */
-  private boolean ended;
+  /** The code has asked. So nothing that stands behind it in this list is ever reached, and it can read what nobody has written: see `Code.verify`. `over`: the same for the block that was written last. */
+  private boolean ended, over;
   private void copy(Code.Text l) {
     for (Code.Ins i = l.first; i != null && !ended; i = i.next) switch (i.op) {
       case Code.CONST: map[i.to] = constant(i.k); break;
@@ -165,8 +167,8 @@ final class Whole {
         Code.Ins n = new Code.Ins(Code.IF, 0, reg(i.a), 0, 0, 0);
         // A register that both branches write by MOVE has to have its number before.
         boolean m = moved; if (!m) { moves(i.yes); moves(i.no); moved = true; }
-        n.yes = block(i.yes); n.no = i.no == null ? null : block(i.no); if (n.yes == null) n.yes = new Code.Text(); moved = m;
-        to.add(n); break;
+        n.yes = block(i.yes); boolean asks = over; n.no = block(i.no); asks &= over; if (n.yes == null) n.yes = new Code.Text(); moved = m;
+        to.add(n); if (asks) ended = true; break; // both of them ask, whatever the state is
       }
       case Code.AT: { int a = reg(i.a); Long k = to.known(a); map[i.to] = k != null ? constant(Code.table(i.k)[(int) (long) k]) : same(Code.AT + (i.k << 8), a, a, a, 0); break; }
       case Code.COUNT: map[i.to] = op(Code.COUNT, reg(i.a), reg(i.a)); break;
@@ -184,9 +186,9 @@ final class Whole {
   private boolean moved;
   private void moves(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.MOVE && map[(int) i.k] == 0) map[(int) i.k] = to.regs++; if (i.op == Code.IF) { moves(i.yes); moves(i.no); } if (i.op == Code.LOOP) moves(i.yes); } }
   private Code.Text block(Code.Text l) {
-    if (l == null) return null;
+    over = false; if (l == null) return null;
     Code.Text old = to.cur, r = new Code.Text(); int had = undone; to.cur = r; boolean e = ended; ended = false;
-    try { copy(l); } finally { ended = e; to.cur = old; while (undone > had) { int q = undo[--undone], x = undo[--undone]; if (x < 0) places[q] = 0; else regs[q] = -1; } }
+    try { copy(l); } finally { over = ended; ended = e; to.cur = old; while (undone > had) { int q = undo[--undone], x = undo[--undone]; if (x < 0) places[q] = 0; else regs[q] = -1; } }
     return r;
   }
 
@@ -194,7 +196,7 @@ final class Whole {
   private void emit(Code.Ins e) {
     // A set with places in several words that has to go into another list, inside of a tuple or a record, has no steps: then TLC does the action, too.
     Fit f = Fit.of(e.state, shapes, kept); List<Fit.Step> steps = null; if (f != null) try { steps = f.steps(); } catch (Code.Ask x) { }
-    if (steps == null) { asks(NO_PLACE); return; }
+    if (steps == null) { if (Deopt.ON) { to.ask(new Code.Ask(Fit.why(e.state, shapes, kept))); ended = true; return; } asks(NO_PLACE); return; }
     int[] regs = e.words();
     int n = pack.body; long[] full = new long[n]; if (pack.keyed != e.key >= 0) throw new IllegalStateException("a state without its key"); for (int t = 0; t < pack.bits.length; t++) full[pack.word[t]] |= mask(t) << pack.shift[t];
     long[] known = new long[n], keep = new long[n]; int[] sum = new int[n]; int wrong = constant(0), high = constant(0);

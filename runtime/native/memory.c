@@ -67,6 +67,8 @@ int stla_reserve(size_t most, size_t bytes) {
 }
 /// Gives memory behind the part that the program uses. Both numbers are multiples of a page.
 int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect(heap + at, bytes, PROT_READ | PROT_WRITE) : -1; }
+/// Takes memory back that the program does not need. If the system refuses, the program has more than it should, and nothing else changes.
+void stla_give_back(size_t at, size_t bytes) { madvise(heap + at, bytes, MADV_DONTNEED); }
 
 /// The native stack of threads that start from now on. Blood asks for 8 MiB for each, and it asks this function, which stands in front of the one of the
 /// C library.
@@ -206,3 +208,6 @@ MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy32)
 #define P(k) chars##k
 MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy16)
 void stla_copy8(size_t to, size_t from, size_t n) { memmove(heap + to, heap + from, n); }
+
+/// Copies words of the program into the heap.
+void stla_words(size_t to, const uint32_t *from, size_t n) { memcpy((uint32_t *) heap + to, from, n * 4); }

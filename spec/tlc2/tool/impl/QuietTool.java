@@ -39,7 +39,7 @@ import tlc2.value.impl.ValueExcept;
  */
 public final class QuietTool extends Tool {
   /** The end of an evaluation that did not get a value. */
-  public static final class Stop extends RuntimeException { Stop(String why) { super(why, null, false, false); } }
+  public static final class Stop extends RuntimeException { public Stop(String why) { super(why, null, false, false); } }
   private int left, depth;
   /** An evaluation that is deeper than this is left to TLC: one without an end takes a second until the stack is full, and that again and again. */
   private static final int DEEP = 5000;
@@ -123,6 +123,8 @@ public final class QuietTool extends Tool {
       if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName());
     }
     if (op == OPCODE_cdot) throw new Stop("something that TLC has to do");
+    if (op == OPCODE_in || op == OPCODE_notin) { Value a = eval(expr.getArgs()[0], c, s0, s1, control, cm), b = eval(expr.getArgs()[1], c, s0, s1, control, cm); return tlc2.value.impl.Filled.member(b, a) == (op == OPCODE_in) ? tlc2.value.impl.BoolValue.ValTrue : tlc2.value.impl.BoolValue.ValFalse; }
+    if (op == OPCODE_subseteq) { Value a = eval(expr.getArgs()[0], c, s0, s1, control, cm), b = eval(expr.getArgs()[1], c, s0, s1, control, cm); if (!(a instanceof Enumerable)) throw new Stop("no set"); return tlc2.value.impl.Filled.subset(a, b); }
     if (op == OPCODE_exc) return except(expr, c, s0, s1, control, cm);
     if (expr.getBdedQuantBounds() != null) loop(expr, op); return evalApplImpl(expr, c, s0, s1, control, cm);
   }
@@ -150,10 +152,20 @@ public final class QuietTool extends Tool {
   /** Sets that are made again stay as they were written: for someone who only wants to know what can be in them. To sort a set of sets of functions, TLC lists all of these functions. */
   public boolean rough;
   private final Map<SymbolNode, Value> made = new IdentityHashMap<>(); private boolean used;
+  /** The name of the specification that has this copy, or null. */
+  public SymbolNode name(Value v) { for (Map.Entry<SymbolNode, Value> m : made.entrySet()) if (m.getValue() == v) return m.getKey(); return null; }
+  /** Whether a copy has a list that TLC's own object does not have yet. The copy forgets it: whoever holds a part of the copy asks again later, and then the two are compared again. */
+  private static boolean undone(Value mine, Value own) { if (!tlc2.value.impl.Filled.in(mine) || !tlc2.value.impl.Filled.more(mine, own)) return false; tlc2.value.impl.Filled.forget(mine, own); return true; }
+  /** The copies of values that TLC keeps without a name of the specification, for example what \E Q \in {R} has put into the context of an action. By TLC's own object, and always the same copy. */
+  private final Map<Value, Value> copies = new IdentityHashMap<>();
+  public Value copy(Value own, java.util.function.UnaryOperator<Value> fresh) { Value v = copies.get(own); if (v == null) copies.put(own, v = fresh.apply(own)); return v; }
+  /** Somebody uses a value that can be such a copy, or a part of one. */
+  public void uses() { used = true; }
   /** Whether the last thing that was worked out has filled something into one of these values which is not there yet in TLC's own. TLC has to do that itself, since it changes what comes later. */
   public boolean filled() {
     boolean r = false; if (inner == 0) { r = found; found = false; } if (!used) return r; used = inner > 0;
-    for (java.util.Iterator<Map.Entry<SymbolNode, Value>> i = made.entrySet().iterator(); i.hasNext(); ) { Map.Entry<SymbolNode, Value> m = i.next(); if (!tlc2.value.impl.Filled.in(m.getValue())) continue; Object v = lookup(m.getKey(), Context.Empty, false); if (v instanceof Value && !(v instanceof LazyValue) && !tlc2.value.impl.Filled.more(m.getValue(), (Value) v)) continue; i.remove(); r = true; }
+    for (java.util.Iterator<Map.Entry<SymbolNode, Value>> i = made.entrySet().iterator(); i.hasNext(); ) { Map.Entry<SymbolNode, Value> m = i.next(); if (!tlc2.value.impl.Filled.in(m.getValue())) continue; Object v = lookup(m.getKey(), Context.Empty, false); if (!(v instanceof Value) || v instanceof LazyValue) { i.remove(); r = true; } else r |= undone(m.getValue(), (Value) v); }
+    for (Map.Entry<Value, Value> m : copies.entrySet()) r |= undone(m.getValue(), m.getKey());
     if (inner > 0) found |= r; return r;
   }
   /** The code for the body of a loop can ask this evaluator while it is still at work on something else. That one has to hear afterwards what was filled in before or meanwhile. */
@@ -193,7 +205,10 @@ public final class QuietTool extends Tool {
   }
   @Override public TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { if (--left < 0) throw new Stop("too many steps"); return enabledImpl(pred, (ActionItemList) acts, c, s0, s1, cm); }
   @Override protected TLCState enabledAppl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) {
-    known(pred, c, s0); return enabledApplImpl(pred, acts, c, s0, s1, cm);
+    known(pred, c, s0);
+    // The first member of S for which there is a next state decides, so the ones before it must be the same with a list of S and without one.
+    if (BuiltInOPs.getOpCode(pred.getOperator().getName()) == OPCODE_in) { SymbolNode v = getPrimedVar(pred.getArgs()[0], c, false); if (v != null && s1.lookup(v.getName()) == null) { Value s = eval(pred.getArgs()[1], c, s0, s1, EvalControl.Enabled, cm); if (s instanceof Enumerable && !stla.spec.Engine.listed(s) && !stla.spec.Engine.steady(s)) throw new Stop("a set in an order that can change"); } }
+    return enabledApplImpl(pred, acts, c, s0, s1, cm);
   }
   @Override protected TLCState enabledUnchanged(SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { warned(getVar(expr, c, true, toolId), s0, s1); return enabledUnchangedImpl(expr, acts, c, s0, s1, cm); }
 }

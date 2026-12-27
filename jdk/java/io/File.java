@@ -81,7 +81,8 @@ public File(String parent, String child) { known(child); path = parent == null ?
     Sys.close(fd);
     return true;
   }
-  public boolean delete() { return (isDirectory() ? Sys.rmdir(zero(path)) : Sys.unlink(zero(path))) == 0; }
+  /** Like `remove` of the C library: `unlink` says EISDIR (21) if it is a directory. */
+  public boolean delete() { if (broken()) return false; byte[] p = zero(path); int r = Sys.unlink(p); return r == 0 || r == -21 && Sys.rmdir(p) == 0; }
   private static Set<String> atExit = new LinkedHashSet<>(); // null once they are being deleted
   /** Once the program is ending, nobody can add a file any more: other threads still run, and what they write would stay. */
   public void deleteOnExit() { synchronized (File.class) { if (atExit == null) throw new IllegalStateException("Shutdown in progress"); atExit.add(path); } }

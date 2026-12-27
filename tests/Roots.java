@@ -345,6 +345,8 @@ public class Roots {
  static final Map<String, List<Fn>> byLast = new HashMap<>();
   /** Classes whose objects are never collected, because each one is registered when it is made: a reference to one is always safe. And their arrays that are registered before another one takes their place. */
   static final java.util.Set<String> stay = new HashSet<>(), replaced = new HashSet<>();
+  /** A list of numbers in the generated code. */
+  static int[] numbers(String t, String name) { int i = t.indexOf("] = [", t.indexOf("pub const " + name + ":")) + 5; return Arrays.stream(t.substring(i, t.indexOf(']', i)).split(",")).mapToInt(x -> Integer.parseInt(x.trim())).toArray(); }
   /** Reads which classes these are, and whether all objects and arrays are registered. */
   static int stays(Path classes, List<Fn> l) throws IOException {
     String t = Files.readString(classes);
@@ -354,10 +356,13 @@ public class Roots {
     for (Matcher k = Pattern.compile("pub const C_(\\w+): u32 = (\\d+)").matcher(t); k.find(); ) { name.put(Integer.parseInt(k.group(2)), k.group(1)); number.put(k.group(1), Integer.parseInt(k.group(2))); }
     java.util.Set<Integer> top = new HashSet<>();
     for (Matcher k = Pattern.compile("C_(\\w+)").matcher(m.group(1)); k.find(); ) top.add(number.get(k.group(1)));
-    // Number, superclass, last class below, words, places of references, interfaces, flags, name.
-    Map<Integer, String[]> of = new HashMap<>();
-    for (String r : t.substring(t.indexOf("CLASS_TABLE: str = \"") + 20, t.indexOf('"', t.indexOf("CLASS_TABLE: str = \"") + 21)).split("\\\\n")) { String[] f = r.split(" "); of.put(Integer.parseInt(f[0]), f); }
-    for (int c : of.keySet()) { boolean in = false; for (int k = c; k != 0 && of.containsKey(k); k = Integer.parseInt(of.get(k)[1])) { in |= top.contains(k); for (String i : of.get(k)[5].split(",")) in |= !i.equals("-") && top.contains(Integer.parseInt(i)); } if (in) stay.add(name.get(c)); }
+    // Eight numbers for each class. The first one is its superclass, and the sixth one says where its interfaces begin in their list.
+    int[] facts = numbers(t, "CLASS_FACTS"), ifs = numbers(t, "CLASS_IFS");
+    for (int c : name.keySet()) {
+      boolean in = false;
+      for (int k = c; k != 0; k = facts[8 * k]) { in |= top.contains(k); for (int i = facts[8 * k + 5]; i < facts[8 * k + 13]; i++) in |= top.contains(ifs[i]); }
+      if (in) stay.add(name.get(c));
+    }
     int bad = 0, made = 0;
     for (Fn f : l) {
       String[] n = f.name.split("\\.", 2);

@@ -28,6 +28,13 @@ final class Fit {
     for (int i = 0; i < state.length; i++) add(state[i], shapes[i], from, to, kept, -1, 0);
     words = to[0];
   }
+  /** For a report: which variable it is that can't be written, and what the code and the row have for it. */
+  static String why(V[] state, Shape[] shapes, Kept kept) {
+    for (int i = 0; i < state.length; i++) { V[] v = {state[i]}; Shape[] s = {shapes[i]}; Fit f = of(v, s, kept); boolean good = f != null; if (good) try { f.steps(); } catch (Code.Ask x) { good = false; } if (!good) return "the code has " + show(state[i]) + " for " + tlc2.tool.TLCState.Empty.getVars()[i].getName() + ", and the row has " + show(shapes[i]); } return "a state that has no place in the row";
+  }
+  private static String show(V v) { StringBuilder b = new StringBuilder(); if (v instanceof V.Known) b.append(((V.Known) v).v); else { b.append(v.getClass().getSimpleName()); V[] l = v instanceof V.Fcn ? ((V.Fcn) v).vals : v instanceof V.Seq ? ((V.Seq) v).vals : v instanceof V.Few ? ((V.Few) v).vals : new V[0]; if (v instanceof V.Set) { b.append(((V.Set) v).list.length); if (((V.Set) v).list.length > 60) b.append(java.util.Arrays.toString(java.util.Arrays.copyOf(((V.Set) v).list, 5))); } String had = ""; b.append(l.length > 0 ? "(" : ""); for (int i = 0; i < l.length; i++) { String s = show(l[i]); if (!s.equals(had)) b.append(i > 0 ? ", " : "").append(s); had = s; } b.append(l.length > 0 ? ")" : ""); } return b.length() > 160 ? b.substring(0, 160) + "..." : b.toString(); }
+  private static final String[] KINDS = {"Int", "Bool", "Str", "Mod", "Fcn", "Set", "Held", "Seq", "Range", "Any", "Place", "Few", "Each"};
+  private static String show(Shape s) { if (s == null) return "nothing"; StringBuilder b = new StringBuilder(KINDS[s.kind]); if (s.list != null && s.kind != Shape.FCN) b.append(s.list.length); String had = ""; if (s.parts != null) { b.append("("); for (int i = 0; i < s.parts.length; i++) { String t = show(s.parts[i]); if (!t.equals(had)) b.append(i > 0 ? ", " : "").append(t); had = t; } b.append(")"); } return b.length() > 160 ? b.substring(0, 160) + "..." : b.toString(); }
   private void op(int... l) { if (n + l.length > p.length) p = Arrays.copyOf(p, p.length * 2); for (int x : l) p[n++] = x; }
   /** A constant, but 0 in an element behind the end of its sequence: `len` is the word with the length, `at` the place of the element. */
   private void constant(long k, int to, int len, int at) {

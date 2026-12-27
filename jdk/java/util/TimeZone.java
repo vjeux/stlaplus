@@ -198,24 +198,37 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   /** Three letters that Java knows beside the files. */
   private static final String FORMER = " ACT=Australia/Darwin AET=Australia/Sydney AGT=America/Argentina/Buenos_Aires ART=Africa/Cairo AST=America/Anchorage BET=America/Sao_Paulo BST=Asia/Dhaka CAT=Africa/Harare CNT=America/St_Johns CST=America/Chicago"
       + " CTT=Asia/Shanghai EAT=Africa/Addis_Ababa ECT=Europe/Paris IET=America/Indiana/Indianapolis IST=Asia/Kolkata JST=Asia/Tokyo MIT=Pacific/Apia NET=Asia/Yerevan NST=Pacific/Auckland PLT=Asia/Karachi PNT=America/Phoenix PRT=America/Puerto_Rico PST=America/Los_Angeles SST=Pacific/Guadalcanal VST=Asia/Ho_Chi_Minh ";
-  /** The zone by its name in Java, or null. */
-  private static TimeZone known(String id) {
+  /** The list of names: a line for each pair of them, for winter and summer, and behind that all zones that have them. */
+  private static String names;
+  /** Zones that somebody has asked for. */
+  private static final Map<String, TimeZone> ASKED = new HashMap<>();
+  /** The zone by its name in Java, or null. Each caller gets one of its own. */
+  private static synchronized TimeZone known(String id) {
+    if (id == null) throw new NullPointerException();
+    TimeZone z = ASKED.get(id);
+    if (z == null && (z = search(id)) != null) ASKED.put(id, z);
+    return z == null ? null : (TimeZone) z.clone();
+  }
+  private static TimeZone search(String id) {
     TimeZone z = custom(id);
     if (z != null) return z;
+    if (names == null) try (InputStream in = Resources.library("zones.txt")) { names = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1); } catch (IOException e) { return null; }
+    int i = -1, n = id.length();
+    if (n == 0 || id.indexOf(' ') >= 0 || id.indexOf(',') >= 0 || id.indexOf('\n') >= 0) return null;
+    // In front of a zone there is a comma, or the blank behind the second name; the names have blanks before and behind them, too.
+    do {
+      i = names.indexOf(id, i + 1);
+      if (i < 0) return null;
+    } while (i == 0 || names.charAt(i - 1) != ',' && names.charAt(i - 1) != ' ' || i + n < names.length() && names.charAt(i + n) != ',' && names.charAt(i + n) != '\n');
+    int a = names.lastIndexOf('\n', i) + 1, b = names.indexOf(' ', a), c = names.indexOf(' ', b + 1);
+    z = new TimeZone(id, names.substring(a, b), names.substring(b + 1, c));
+    int f = "EST MST HST ".indexOf(id + " "); // these are places in newer files
+    if (f >= 0 && n == 3) { z.offset[0] = (f == 0 ? -5 : f == 4 ? -7 : -10) * 3600; return z; }
+    z.rule = old(id);
     int k = FORMER.indexOf(" " + id + "=");
-    String file = k < 0 ? id : FORMER.substring(k + id.length() + 2, FORMER.indexOf(' ', k + 1));
-    try (InputStream in = Resources.library("zones.txt")) {
-      for (String l : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).split("\n")) {
-        String[] p = l.split(" ");
-        if (!("," + p[2] + ",").contains("," + id + ",")) continue;
-        z = new TimeZone(id, p[0], p[1]);
-        int f = "EST MST HST ".indexOf(id + " "); // these are places in newer files
-        if (f >= 0 && id.length() == 3) { z.offset[0] = (f == 0 ? -5 : f == 4 ? -7 : -10) * 3600; return z; }
-        z.rule = old(id);
-        return z.rule != null || z.read(file(FILES + file)) || p[0].equals("UTC") || p[0].equals("GMT") && p[1].equals("GMT") ? z : null;
-      }
-    } catch (IOException e) { }
-    return null;
+    String file = k < 0 ? id : FORMER.substring(k + n + 2, FORMER.indexOf(' ', k + 1));
+    // The file of UTC says nothing that is not known.
+    return z.rule != null || z.winterName.equals("UTC") || z.read(file(FILES + file)) || z.winterName.equals("GMT") && z.summerName.equals("GMT") ? z : null;
   }
   private static TimeZone fixed(int seconds) { return fixed(seconds, seconds < 0); }
   private static TimeZone fixed(int seconds, boolean minus) {

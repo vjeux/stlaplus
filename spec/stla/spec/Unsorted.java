@@ -15,18 +15,22 @@ import util.UniqueString;
  *   somebody compares it, in whatever state that is. The same holds for `TLCEval` of something constant.
  * - One has a VIEW or SYMMETRY, and makes a text of something in a state. For its fingerprint TLC sorts all of a state, but there it takes the fingerprint of something else, and the domains of the functions in the state stay as they were written.
  *   That only matters if something is written in another order than TLC has it: the fields of a record, or the parts of `f @@ g`.
+ * - One has a constant that keeps something which TLC can list later, where nobody finds it who looks at the parts of the constant: what the condition of a filter or the body of a function gets from a LET, an argument or a bound name; what an EXCEPT
+ *   has put into a function without a list; the S of a `Seq(S)`. TLC keeps that in its one object, and from the list on some errors do not come any more, see `QuietTool.own`. If it is the value of a name of the specification, it is no matter.
+ * - An action has a LAMBDA or an operator of the specification as an argument. TLC keeps it in the context of the action, with an evaluator of its own that prints, and lists what it finds.
  *
  * What is left is the text of an error with a VIEW or SYMMETRY: if it shows a function in a state whose arguments are records, their fields can stand in another order there. How TLC writes them depends on all that it has compared before.
  */
 final class Unsorted {
   private final Tool tool; private final int id; private final boolean keyed; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); private boolean found, shown, mixed; private QuietTool quiet;
   private Unsorted(Tool t) { tool = t; id = t.getId(); keyed = t.getViewSpec() != null || t.hasSymmetry(); }
+  /** Which one it is, for a report. */ private String what = "";
   private static Tool last; private static boolean said;
   /** Whether there is one in what the code would work out. */
   static synchronized boolean in(Tool t) {
     if (t == last) return said; Unsorted u = new Unsorted(t);
     try { u.all(); } catch (StackOverflowError e) { u.found = true; } u.found |= u.keyed && u.shown && u.mixed;
-    if (u.found) Run.count("no code: a value that TLC sorts later"); last = t; return said = u.found;
+    if (u.found) { Run.count("no code: a value that TLC sorts later"); if (Deopt.ON) Deopt.once("no code", u.what, "", "a value that TLC lists or sorts later"); } last = t; return said = u.found;
   }
   private void all() {
     for (int i = 0; i < tool.getInitStateSpec().size(); i++) look(tool.getInitStateSpec().elementAt(i));
@@ -35,14 +39,53 @@ final class Unsorted {
     look(tool.getViewSpec());
   }
   private void look(Action a) { look(a.pred); look(a.con); }
-  private void look(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) value(c.getValue(), null); }
+  private void look(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { found |= c.getValue() instanceof OpLambdaValue; value(c.getValue(), null); } }
   /** What a name stands for. */
   private void value(Object v, SymbolNode n) {
     if (found || v == null) return;
     if (v instanceof LazyValue) { if (seen.add(v)) { look(((LazyValue) v).expr); look(((LazyValue) v).con); } }
     else if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; if (BuiltInOPs.getOpCode(d.getName()) == 0 && seen.add(d)) look(d.getBody()); }
-    else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) found |= Questions.loose((Value) v) || sequences((Value) v) && ranges(n);
+    else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) { boolean r = Questions.loose((Value) v) || sequences((Value) v) && ranges(n) || keeps((Value) v, n); found |= r; if (r && what.isEmpty()) what = (n == null ? "a value without a name" : n.getName() + " at " + n.getLocation()) + ", " + v.getClass().getSimpleName(); } // `keeps` can find something behind another name
   }
+  /** Whether there is something hidden in a constant that TLC can list later. It is made again for that: then what has a name can be told from what is only there. */
+  private boolean keeps(Value v, SymbolNode n) {
+    if (!deep(v)) return false; Set<Object> once = Collections.newSetFromMap(new IdentityHashMap<>());
+    if (n instanceof OpDefNode && ((OpDefNode) n).getArity() == 0) try { return hidden(quiet().value(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, 1 << 20, EvalControl.Clear, null, null), once); } catch (RuntimeException | StackOverflowError x) { } finally { quiet().filled(); }
+    return true;
+  }
+  /** Whether there is a filter or a function in a value that has a context with something else in it than itself, or an EXCEPT; or a Seq(S). */
+  private static boolean deep(Value v) {
+    if (Compiler.plain(v)) return false; if (v instanceof UserValue) return sequences(v);
+    if (v instanceof SetPredValue && !((SetPredValue) v).con.isEmpty()) return true;
+    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; if (f.hasRcd()) return deep(f.getRcd()); if (f.held().length > 0) return true; for (Context c = f.getCon(); !c.isEmpty(); c = c.next()) if (c.getValue() != v) return true; return deep(f.getDomain()); }
+    boolean[] r = {false}; parts(v, x -> r[0] |= deep(x)); return r[0];
+  }
+  private boolean hidden(Value v, Set<Object> once) {
+    if (Compiler.plain(v) || !once.add(v) || named(v)) return false; if (v instanceof UserValue) return lists(v, Collections.emptySet()); boolean[] r = {false};
+    if (v instanceof SetPredValue) r[0] = holds(((SetPredValue) v).con, once); else if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; r[0] = holds(f.getCon(), once) || hidden(f.getDomain(), once); for (Value x : f.held()) r[0] |= lists(x, once); }
+    parts(v, x -> r[0] |= hidden(x, once)); return r[0];
+  }
+  /** Whether there is something in a context that TLC can list later. What is worked out there when it is needed can come with the values of a function or without them. */
+  private boolean holds(Context c, Set<Object> once) {
+    for (; !c.isEmpty(); c = c.next()) {
+      Object v = c.getValue();
+      if (v instanceof OpLambdaValue) { if (once.add(v) && holds(((OpLambdaValue) v).con, once)) return true; }
+      else if (v instanceof LazyValue) {
+        LazyValue z = (LazyValue) v; if (!once.add(z)) continue; if (holds(z.con, once)) return true;
+        for (int k : new int[] {EvalControl.Clear, EvalControl.KeepLazy}) try { if (lists(quiet().value(z.expr, z.con, TLCState.Empty, TLCState.Empty, 1 << 20, k, null, null), once)) return true; } catch (RuntimeException | StackOverflowError x) { return true; } finally { quiet().filled(); }
+      } else if (v instanceof Value && !(v instanceof OpValue) && lists((Value) v, once)) return true;
+    }
+    return false;
+  }
+  /** Whether TLC can list or sort something in a value later, and somebody can notice it. */
+  private boolean lists(Value v, Set<Object> once) {
+    if (Compiler.plain(v) || once.contains(v) || named(v)) return false; if (v instanceof UserValue) { Value s = quiet().of(v); return s == null ? sequences(v) : lists(s, once); }
+    if (v instanceof SetEnumValue && !v.isNormalized()) { Value[] l = ((SetEnumValue) v).elems.toArray(); for (Value x : l) if (!Compiler.plain(x)) return true; try { return Questions.hides(l, (SetEnumValue) new SetEnumValue(l.clone(), false).normalize()); } catch (RuntimeException x) { return true; } }
+    if (!(v instanceof SetEnumValue || v instanceof TupleValue || (v instanceof RecordValue || v instanceof FcnRcdValue) && v.isNormalized() || v instanceof SubsetValue || v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue)) return true;
+    boolean[] r = {false}; parts(v, x -> r[0] |= lists(x, once)); return r[0];
+  }
+  /** The value of a name is looked at with that name, and compared with TLC's own by it. */
+  private boolean named(Value v) { SymbolNode n = quiet().name(v); if (n != null) value(tool.lookup(n, Context.Empty, false), n); return n != null; }
   private Object name(SymbolNode n) { if (BuiltInOPs.getOpCode(n.getName()) != 0) return null; Object v = tool.lookup(n, Context.Empty, false); value(v, n); return v; }
   private void look(SemanticNode e) {
     if (found || e == null) return;

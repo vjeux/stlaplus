@@ -26,7 +26,7 @@ public final class Host {
 
   // ---------------------------------------------------------------- names of files, arguments and variables
 
-  private static boolean simple(String s) { for (int i = 0; i < s.length(); i++) if (s.charAt(i) >= 128) return false; return true; }
+  static boolean simple(String s) { for (int i = 0; i < s.length(); i++) if (s.charAt(i) >= 128) return false; return true; }
   /** The text for bytes that come from the system. */
   public static String text(byte[] b, int off, int n) { start(); return new String(b, off, n, names); }
   /** The bytes for the system. A `?` takes the place of a character that the encoding does not have. */

@@ -81,6 +81,9 @@ class Asm {
   /** A call of the function whose place stands in memory. */
   void call(int base, int disp) { mem(false, 2, base, -1, 1, disp, 0xff); }
   void call(int base, int index, int scale, int disp) { mem(false, 2, base, index, scale, disp, 0xff); }
+  /** r = the address of a label. And the code goes on where the word at this place says. */
+  void address(int r, int l) { put(0x48 | (r >> 3) << 2, 0x8d, (r & 7) << 3 | 5); target(l); }
+  void leap(int base, int disp) { mem(false, 4, base, -1, 1, disp, 0xff); }
   void push(int r) { if (r > 7) put(0x41); put(0x50 | r & 7); }
   void pop(int r) { if (r > 7) put(0x41); put(0x58 | r & 7); }
   void back() { put(0xc3); }

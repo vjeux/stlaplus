@@ -9,15 +9,14 @@ namespace stla
 
 struct Lab { vm: VM, stacks: u32 }
 
-/// A heap with room for `blocks` blocks. There can be only one in a process, as in the program: memory.c gives its block away once.
+/// A heap with room for `blocks` blocks, and `more` blocks of addresses. There can be only one in a process, as in the program: memory.c gives its block away once.
 /// Class objects and statics are left empty: there is nothing in them that could be reached.
-@overflow(wrap) fn Lab.new(blocks: u32, stress: u32) -> Lab needs { Os } {
+@overflow(wrap) fn Lab.new(blocks: u32, more: u32, stress: u32) -> Lab needs { Os } {
     let words = (HEAP_START + blocks * BLOCK).to_u64()
     let bytes = words * 4
     assert Os.reserve(WHOLE * 4, bytes) == 0
     assert Os.commit(bytes) == 0
     let mem: Vec<std.sync.Atomic<u32>> = Vec.zeroed_atomic_u32(WHOLE)
-    let classes = readClasses()
     let vm = VM {
         mem: mem
         wide: Vec.zeroed_atomic_u64(WHOLE / 2)
@@ -27,14 +26,12 @@ struct Lab { vm: VM, stacks: u32 }
         machine: Hardware { cores: 0, memory: 0, most: 0 }
         logs: false
         size: words.to_u32()
-        classes: classes
         user: Vec.zeroed_atomic_u32(16)
-        statics: Vec.new()
         notes: Vec.zeroed_atomic_u32(128)
         longLocks: Vec.zeroed_atomic_u32(1024)
         raw: Vec.zeroed_atomic_u64(16)
         start: HEAP_START
-        gc: Mem.new(HEAP_START, words.to_u32(), stress, false, classes)
+        gc: Mem.new(HEAP_START, words.to_u32(), more, stress, false)
         park: Park.new()
         options: Vec.new()
         env: Vec.new()
@@ -56,11 +53,15 @@ struct Lab { vm: VM, stacks: u32 }
     if top > vm.gc.first { vm.clear(vm.gc.first * BLOCK, top * BLOCK) }
     let b = vm.gc.first
     while b < vm.gc.max { setAt(vm.gc.blocks, b, B_FRESH); let k: u32 = 0; while k < MARKS { setAt(vm.gc.lines, b * MARKS + k, 0); k += 1 }; b += 1 }
+    let reached = vm.ld(G_REACH)
     let a = CONTROL
     while a < CONTROL + 32 * 16 { vm.st(a, 0); a += 1 }
     vm.st(G_TOP, vm.gc.first)
     vm.st(G_LARGE_AT, vm.gc.first)
-    vm.st(G_BUDGET, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * LINES / 2))
+    vm.st(G_MOST, vm.gc.most)
+    vm.st(G_LIMIT, vm.gc.first + vm.gc.most)
+    vm.st(G_REACH, std.num.max<u32>(reached, vm.gc.first + vm.gc.most))
+    vm.st(G_BUDGET, std.num.min<u32>(START_BUDGET, vm.gc.most * LINES / 2))
     vm.st(G_STOP, 0)
     let id: u32 = 1
     while id < 16 { let k: u32 = 0; while k < T_WORDS { vm.setT(id, k, 0); k += 1 }; id += 1 }
@@ -74,7 +75,7 @@ const KEEP: u32 = 4096
     lab.vm.setT(id, T_BASE, base)
     lab.vm.setT(id, T_SP, base)
     lab.vm.setT(id, T_STATE, OUTSIDE)
-    let th = Th { sp: base, limit: base + KEEP, low: 0, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0 }
+    let th = Th { sp: base, limit: base + KEEP, low: 0, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0, full: 0 }
     th.inside(lab.vm)
     th
 }
@@ -83,7 +84,7 @@ const KEEP: u32 = 4096
 @overflow(wrap) fn VM.make(vm: VM, n: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool needs { Os } {
     let p = try { alloc(A_BYTE, n, vm, mut th)? } catch { x => 0 }
     if p == 0 { return false }
-    assert p >= vm.start && p + n <= vm.size
+    assert p >= vm.start && p + n <= vm.gc.max * BLOCK
     assert (vm.ld(p) & CLASS_MASK) == A_BYTE
     let i: u32 = 1
     while i < n { assert vm.ld(p + i) == 0; i += 1 }
@@ -130,8 +131,8 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
 }
 
 /// Every program of `length` steps, on a heap of `blocks` blocks. Answers how many ran, and how many of their steps found no memory.
-@overflow(wrap) fn every(blocks: u32, length: u32, stress: u32) -> (u64, u64) needs { Os } {
-    let lab = Lab.new(blocks, stress)
+@overflow(wrap) fn every(blocks: u32, more: u32, length: u32, stress: u32) -> (u64, u64) needs { Os } {
+    let lab = Lab.new(blocks, more, stress)
     let programs: u64 = 0
     let full: u64 = 0
     let last: u64 = 1
@@ -149,12 +150,24 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
             left /= 9
             if !lab.vm.step(s, k + 1, mut have, mut th) { full += 1; assert !lab.vm.fits_(SIZES[s.to_u64()], have, th) }
             assert lab.vm.whole(have)
+            assert lab.vm.within()
             k += 1
         }
         programs += 1
         p += 1
     }
     (programs, full)
+}
+/// Whether no more blocks have memory than may have it, together with those that can still get some.
+@overflow(wrap) fn VM.within(vm: VM) -> bool {
+    let top = vm.ld(G_TOP)
+    let have: u32 = 0
+    let b = vm.gc.first
+    while b < top { if at(vm.gc.blocks, b) != B_GONE { have += 1 }; b += 1 }
+    let gone = top - vm.gc.first - have
+    if gone != vm.ld(G_GONE) { return false }
+    // Nothing is lost either: all memory that the heap may have is in blocks, or can still get into some.
+    top <= vm.ld(G_LIMIT) && vm.ld(G_LIMIT) <= vm.ld(G_REACH) && vm.ld(G_LIMIT) <= vm.gc.max && have + (vm.ld(G_LIMIT) - top) == vm.ld(G_MOST) && gone <= vm.gc.max - vm.gc.first - vm.ld(G_MOST) && vm.ld(G_MOST) >= vm.gc.most && vm.ld(G_MOST) <= 2 * vm.gc.most
 }
 /// Whether there would have been room for `n` words: looks at every place of the heap, and knows only the objects in use.
 @overflow(wrap) fn VM.fits_(vm: VM, n: u32, have: Vec<Known>, th: Th) -> bool {
@@ -170,10 +183,22 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
         while i < to { used[(i - vm.gc.first * LINES).to_u64()] = true; i += 1 }
     }
     let need = if n >= LARGE { blocksOf(n) * LINES } else { (n + LINE - 1) / LINE }
+    // It is the end of the memory if there is not enough of it. Else the heap may have twice as many blocks, as far as there are addresses.
+    let words = n.to_u64()
+    for o in have { words += o.words.to_u64() }
+    if words > vm.gc.most.to_u64() * BLOCK.to_u64() { return false }
+    let most = std.num.min<u32>(2 * vm.gc.most, vm.gc.max - vm.gc.first - vm.ld(G_GONE))
+    // Blocks that nobody needs can lie anywhere, but there is only memory for some.
+    let blocks: u32 = 0
+    i = 0
+    while i < lines { let any = false; let k: u32 = 0; while k < LINES { any = any || used[(i + k).to_u64()]; k += 1 }; if any { blocks += 1 }; i += LINES }
+    if n >= LARGE && blocks + blocksOf(n) > most { return false }
     let run: u32 = 0
     i = 0
     while i < lines {
         if i % LINES == 0 && (n < LARGE || run % LINES != 0) { run = 0 }
+        // An empty block is only good for a small object if it can have memory.
+        if i % LINES == 0 && n < LARGE && blocks >= most { let any = false; let k: u32 = 0; while k < LINES { any = any || used[(i + k).to_u64()]; k += 1 }; if !any { i += LINES; continue } }
         run = if used[i.to_u64()] { 0 } else { run + 1 }
         if run >= need && (n < LARGE || (i + 1) % LINES == 0) { return true }
         i += 1
@@ -181,9 +206,9 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
     false
 }
 
-test "every program of 5 steps, 4 blocks" { let (n, full) = provide { Os } { every(4, 5, 0) }; assert n == 59049; assert full > 0 }
-test "every program of 5 steps, 2 blocks" { let (n, full) = provide { Os } { every(2, 5, 0) }; assert n == 59049; assert full > 0 }
-test "every program of 5 steps, a collection at every second step" { let (n, full) = provide { Os } { every(4, 5, 2) }; assert n == 59049; assert full > 0 }
+test "every program of 5 steps, 4 blocks" { let (n, full) = provide { Os } { every(4, 0, 5, 0) }; assert n == 59049; assert full > 0 }
+test "every program of 5 steps, 2 blocks" { let (n, full) = provide { Os } { every(2, 0, 5, 0) }; assert n == 59049; assert full > 0 }
+test "every program of 5 steps, a collection at every second step" { let (n, full) = provide { Os } { every(4, 0, 5, 2) }; assert n == 59049; assert full > 0 }
 
 /// Random numbers.
 @overflow(wrap) fn next(mut r: u64) -> u32 { r ^= r << 13; r ^= r >> 7; r ^= r << 17; (r >> 32).to_u32() }
@@ -218,8 +243,8 @@ test "every program of 5 steps, a collection at every second step" { let (n, ful
     full
 }
 /// Two to eight threads at once on one heap, for some seeds.
-@overflow(wrap) fn together(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u32) needs { Os, std.tasks.Tasks } {
-    let lab = Lab.new(blocks, stress)
+@overflow(wrap) fn together(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u32) needs { Os, std.tasks.Tasks } {
+    let lab = Lab.new(blocks, more, stress)
     let full = std.sync.Atomic.new(0u64)
     let rounds: u32 = 0
     let seed: u64 = 0
@@ -232,6 +257,7 @@ test "every program of 5 steps, a collection at every second step" { let (n, ful
             while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let _ = full.fetch_add(lab.work(me, steps, s), std.sync.Ordering.SeqCst) }); id += 1 }
             tasks.drain_with() { move t => t.join_ok() }
         }
+        assert lab.vm.within()
         rounds += lab.vm.ld(G_ROUNDS)
         seed += 1
     }
@@ -239,8 +265,8 @@ test "every program of 5 steps, a collection at every second step" { let (n, ful
 }
 
 /// Long random programs of one thread, where a failure must be right.
-@overflow(wrap) fn alone(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u32) needs { Os } {
-    let lab = Lab.new(blocks, stress)
+@overflow(wrap) fn alone(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u32) needs { Os } {
+    let lab = Lab.new(blocks, more, stress)
     let full: u64 = 0
     let rounds: u32 = 0
     let seed: u64 = 0
@@ -264,15 +290,27 @@ test "every program of 5 steps, a collection at every second step" { let (n, ful
             i += 1
         }
         assert lab.vm.whole(have)
+        assert lab.vm.within()
         rounds += lab.vm.ld(G_ROUNDS)
         seed += 1
     }
     (full, rounds)
 }
 
-test "one thread, long random programs, 4 blocks" { let (full, rounds) = provide { Os } { alone(4, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
-test "one thread, long random programs, 12 blocks" { let (full, rounds) = provide { Os } { alone(12, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
-test "one thread, long random programs, 30 blocks, forced collections" { let (full, rounds) = provide { Os } { alone(30, 50, 20000, 5) }; assert rounds > 0 }
-test "2 to 8 threads, long random programs, 12 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(12, 0, 20000, 14) }; assert rounds > 0 }
-test "2 to 8 threads, long random programs, 50 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(50, 0, 20000, 14) }; assert rounds > 0 }
-test "2 to 8 threads, long random programs, 40 blocks, forced collections" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(40, 50, 20000, 7) }; assert rounds > 0 }
+test "one thread, long random programs, 4 blocks" { let (full, rounds) = provide { Os } { alone(4, 0, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
+test "one thread, long random programs, 12 blocks" { let (full, rounds) = provide { Os } { alone(12, 0, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
+test "one thread, long random programs, 30 blocks, forced collections" { let (full, rounds) = provide { Os } { alone(30, 0, 50, 20000, 5) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 12 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(12, 0, 0, 20000, 14) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 50 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(50, 0, 0, 20000, 14) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 40 blocks, forced collections" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(40, 0, 50, 20000, 7) }; assert rounds > 0 }
+
+// The same with more addresses than memory: then a large object only needs enough free blocks, wherever they are.
+test "every program of 5 steps, 4 blocks and 4 more" { let (n, full) = provide { Os } { every(4, 4, 5, 0) }; assert n == 59049; assert full > 0 }
+test "every program of 5 steps, 2 blocks and 2 more" { let (n, full) = provide { Os } { every(2, 2, 5, 0) }; assert n == 59049; assert full > 0 }
+test "every program of 5 steps, 4 blocks and 1 more, a collection at every second step" { let (n, full) = provide { Os } { every(4, 1, 5, 2) }; assert n == 59049; assert full > 0 }
+test "one thread, long random programs, 6 blocks and 6 more" { let (full, rounds) = provide { Os } { alone(6, 6, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
+test "one thread, long random programs, 12 blocks and 12 more" { let (full, rounds) = provide { Os } { alone(12, 12, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
+test "one thread, long random programs, 30 blocks and 9 more, forced collections" { let (full, rounds) = provide { Os } { alone(30, 9, 50, 20000, 5) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 12 blocks and 12 more" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(12, 12, 0, 20000, 14) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 50 blocks and 20 more" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(50, 20, 0, 20000, 14) }; assert rounds > 0 }
+test "2 to 8 threads, long random programs, 40 blocks and 40 more, forced collections" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } { together(40, 40, 50, 20000, 7) }; assert rounds > 0 }

@@ -98,7 +98,19 @@ public final class System {
     }
     return env;
   }
-  public static String getenv(String name) { return getenv().get(name); }
+  /** The table of all variables is only made for somebody who wants all of them, or for a name with other characters than those of ASCII. */
+  public static String getenv(String name) {
+    byte[] b = null;
+    synchronized (System.class) { if (env == null && Host.simple(name)) b = Sys.environment(); }
+    if (b == null) return getenv().get(name);
+    int n = name.length();
+    // The `=` in the first place belongs to the name.
+    for (int a = 0, i = 0; i < b.length; i++) if (b[i] == 0) {
+      if (n > 0 && split(b, a, i) == n) { int k = 0; while (k < n && b[a + k] == name.charAt(k)) k++; if (k == n) return Host.text(b, a + n + 1, i - a - n - 1); }
+      a = i + 1;
+    }
+    return null;
+  }
   private static volatile SecurityManager security;
   public static SecurityManager getSecurityManager() { return security; }
   /** As in Java, only a program that starts with `-Djava.security.manager=allow` can do this. */

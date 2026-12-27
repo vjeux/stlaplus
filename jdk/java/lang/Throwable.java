@@ -62,7 +62,12 @@ public class Throwable implements java.io.Serializable {
     Throwable c = getCause();
     if (c != null) c.text(b, indent, "Caused by: ", seen);
   }
-  private String text() { StringBuilder b = new StringBuilder(); text(b, "", "", new ArrayList<>()); return b.toString(); }
+  /**
+   * In Java, the text of a trace needs a part of the stack: where a stack is full a few calls further down, making it ends in another overflow. TLC shows that. If the stack is full in one of its operators in Java, it names the operator and gives
+   * the trace (`MethodValue.eval`), but only if there was room for the trace. Otherwise it only says that the stack was full. With three calls of operators in between, Java never had the room, and with five always. Here that is so many words.
+   */
+  private static final int ROOM = 280;
+  private String text() { if (this instanceof StackOverflowError) { int n = Sys.depth(); if (n >= 0 && n < ROOM) throw new StackOverflowError(); } StringBuilder b = new StringBuilder(); text(b, "", "", new ArrayList<>()); return b.toString(); }
   public void printStackTrace() { printStackTrace(System.err); }
   public void printStackTrace(PrintStream s) { s.print(text()); }
   public void printStackTrace(PrintWriter s) { s.print(text()); }

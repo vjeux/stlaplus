@@ -37,6 +37,8 @@ public final class Sys {
   /** All texts with this letter in front. */
   public static java.util.List<String> all(char k) { java.util.List<String> l = new java.util.ArrayList<>(); byte[] b; for (int i = 0; (b = told(i)) != null; i++) if (b[0] == k) l.add(Host.text(b, 1, b.length - 1)); return l; }
   public static boolean says(char k) { return !all(k).isEmpty(); }
+  /** How many words more the stack for references had when a stack of this thread was full, the last time. Below 0 if this thread is deeper now, or if no stack ever was full. */
+  @Fx("th") static native int depth();
   /** Whether exceptions are to be written down. */
   @Fx("vm") public static native boolean logs();
   /** The i-th `-Dkey=value` of the command line, or null. */

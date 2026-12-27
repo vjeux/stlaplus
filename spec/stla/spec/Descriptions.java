@@ -22,8 +22,9 @@ class Descriptions {
   }
   /** All that may be done is done. */
   static final class Enough extends RuntimeException { Enough() { super("enough", null, false, false); } }
-  final Terms terms; long left; int round; Descriptions(Terms t) { terms = t; }
-  void spend(long n) { if ((left -= n) < 0) throw new Enough(); }
+  final Terms terms; long left; int round; private long looked; Descriptions(Terms t) { terms = t; looked = t.looked; }
+  /** What was looked at in values since the last time counts, too. */
+  void spend(long n) { long l = terms.looked; n += l - looked; looked = l; if ((left -= n) < 0) throw new Enough(); }
 
   static final D NOTHING = new D(ANY); final D yes = one(BoolValue.ValTrue), no = one(BoolValue.ValFalse), bools = some(new Value[] {BoolValue.ValFalse, BoolValue.ValTrue});
   static D any() { return NOTHING; }

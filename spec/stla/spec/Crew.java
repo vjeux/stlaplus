@@ -106,7 +106,7 @@ final class Crew {
 
   /** One phase. All states that wait are in the list. `rows`: how many rows are in use, with holes; `valid`: how many of them have a state. Afterwards {@link #top} and {@link #states} say the same. */
   void search(int rows, long valid) {
-    top = rows; most = s.table.length / 2; states = given = valid; before = done = valid - waiting; tested = 0;
+    top = rows; most = s.most; states = given = valid; before = done = valid - waiting; tested = 0;
     // All of them together ask for an eighth of the places at once.
     run = (int) Math.max(BLOCK, Math.min(MANY * BLOCK, (most - valid) / (16L * size) & -BLOCK)); credit = (int) Math.max(BLOCK, Math.min(4 * MANY * BLOCK, (most - valid) / (8L * size)));
     for (long i = rows; i < (long) s.parts << BITS; i = (i >> BITS) + 1 << BITS) Arrays.fill(s.parents[(int) (i >> BITS)], (int) i & PART - 1, PART, HOLE);
@@ -199,15 +199,8 @@ final class Crew {
   }
   private boolean rows(long n) {
     if (n > 1 << 30) return false;
-    try {
-      while ((long) s.parts << BITS < n) {
-        long need = (long) PART * s.width + PART * 5L / 2; if (s.left < need) return false; int k = s.parts;
-        if (k == s.rows.length) { long[][] a = Arrays.copyOf(s.rows, 2 * k); int[][] b = Arrays.copyOf(s.parents, 2 * k); s.rows = a; s.parents = b; }
-        long[] a = new long[PART * s.width]; int[] b = new int[PART]; Arrays.fill(b, HOLE); s.rows[k] = a; s.parents[k] = b; s.parts = k + 1; s.left -= need;
-        Machine.places(s.rows, s.parents, k, k + 1, s.places); s.placed = k + 1; parts = new Parts(s.rows, s.parents, k + 1);
-      }
-      return true;
-    } catch (OutOfMemoryError e) { return false; }
+    while ((long) s.parts << BITS < n) { if (!s.part()) return false; int k = s.parts - 1; Arrays.fill(s.parents[k], HOLE); Machine.places(s.rows, s.parents, k, k + 1, s.places); s.placed = k + 1; parts = new Parts(s.rows, s.parents, k + 1); }
+    return true;
   }
 
   /** The old table in slices, and the next one that nobody has taken; and what did not fit into its slice of the new one. */

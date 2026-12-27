@@ -41,6 +41,9 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
    * MAK 07/18/2019
    */
   private volatile boolean converted = false;
+  private Value was; // sTLA+: the set as it was written, for a copy that has to forget its list
+  boolean converted() { return converted; }
+  void forget() { if (converted && was != null) { inVal = was; converted = false; } }
   public final Context con;
   public final TLCState state;
   public final TLCState pstate;
@@ -112,7 +115,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
       }
       if (this.tool instanceof tlc2.tool.impl.QuietTool) ((tlc2.tool.impl.QuietTool) this.tool).meets(this.inVal, elem); // sTLA+: TLC's own set may have a list by now, and is searched in another way
       try {
-        if (this.inVal.member(elem)) {
+        if (this.tool instanceof tlc2.tool.impl.QuietTool ? Filled.member(this.inVal, elem) : this.inVal.member(elem)) {
           Context con1 = this.con;
           if (this.vars instanceof FormalParamNode) {
             con1 = con1.cons((FormalParamNode)this.vars, elem);
@@ -284,6 +287,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     if (!this.converted) {
       final SetEnumValue val = (SetEnumValue) this.toSetEnum();
       val.normalize();
+      if (this.tool instanceof tlc2.tool.impl.QuietTool) this.was = this.inVal;
       this.inVal = val;
       this.converted = true;
       return val;

@@ -12,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args_bytes()
     let env: Vec<u8> = Vec.new()
     for e in std.os.environ_bytes() { for c in e.view_of() { env.push(c) }; env.push(0) }
-    let o = provide { Os } { options(args) }
+    let o = provide { Os } { options(args, env) }
     provide { Os } { write(2, o.first); write(1, o.out); if !o.ready { write(2, o.err) } }
     if !o.ready { return o.code }
     let machine = o.physical
@@ -40,9 +40,11 @@ pub fn main() -> u8 needs { std.sys.Env } {
     // Some of the 16 GiB of addresses are for the stacks: 1 GiB, and up to 4 GiB with a large `-Xss`.
     let stacks = std.num.min<u64>(1073741824, std.num.max<u64>(268435456, shadow(deep).to_u64() * 64))
     let words = std.num.min<u64>(std.num.min<u64>(heap / 4, 4294967295) + HEAP_START.to_u64(), 4294967295 - stacks)
+    // Half of the other addresses, at most four times as many as it has memory, are for large objects that find no place in the heap: see `elsewhere` in runtime/gc.blood.
+    let more = std.num.min<u64>(4 * (words - HEAP_START.to_u64()), (4294967295 - stacks - words) / 2) / BLOCK.to_u64()
     if provide { Os } { Os.reserve(WHOLE * 4, words * 4) } != 0 || provide { Os } { Os.commit(words * 4) } != 0 { let _ = provide { Os } { try { Os.write(1, "Error occurred during initialization of VM\nCould not reserve enough space for ${heap / 1024}KB object heap\n")? } catch { std.os.Errno { .. } => 0 } }; return 1 }
     let mem: Vec<std.sync.Atomic<u32>> = Vec.zeroed_atomic_u32(WHOLE)
-    let vm = boot(move mem, words, provide { Os } { Os.fits(physical() / 65536 * 65536) } / 8, o.logs, o.stress, o.count, o.properties, told, env, deep, Hardware { cores: o.cores, memory: machine, most: std.num.min<u64>(shown(o.collector, heap, o.least), words * 4) })
+    let vm = provide { Os } { boot(move mem, words, Os.fits(physical() / 65536 * 65536) / 8, o.logs, more.to_u32(), o.stress, o.count, o.properties, told, env, deep, Hardware { cores: o.cores, memory: machine, most: std.num.min<u64>(shown(o.collector, heap, o.least), words * 4) }) }
     provide { Os } { Os.stacks(deep + 1500000); Os.pipes() }
     provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } {
         scope {

@@ -146,9 +146,15 @@ public final class Reflection {
   static List<String[]> members(Class<?> c, String kind) {
     List<String[]> l = new ArrayList<>();
     if (c.isArray() || c.isPrimitive() || c.user != null) return l;
-    String[] all = c.members;
-    if (all == null) c.members = all = describe(c.id()).split("\n");
-    for (String s : all) if (s.startsWith(kind)) l.add(s.split(" "));
+    String[][] all = c.members;
+    if (all == null) {
+      String[] s = describe(c.id()).split("\n");
+      all = new String[s.length][];
+      for (int i = 0; i < s.length; i++) all[i] = s[i].split(" ");
+      c.members = all;
+    }
+    // Nobody changes the words. A class without members has one line, which is empty.
+    for (String[] m : all) if (m[0].startsWith(kind)) l.add(m);
     return l;
   }
   static Method[] methods(Class<?> c) {
@@ -192,10 +198,18 @@ public final class Reflection {
     if (c.getSuperclass() != null) for (Field f : publicFields(c.getSuperclass())) if (!l.contains(f)) l.add(f);
     return l;
   }
+  /** The first of them with this name, or null. */
+  static Field publicField(Class<?> c, String name) {
+    if (c.user != null) { for (Field f : Calls.fields(c.user)) if (f.getName().equals(name) && Modifier.isPublic(f.getModifiers())) return f; }
+    else for (String[] m : members(c, "F")) if (m[2].equals(name) && Modifier.isPublic(Integer.parseInt(m[3]))) return field(c, m);
+    if (!c.isArray()) for (Class<?> i : c.getInterfaces()) { Field f = publicField(i, name); if (f != null) return f; }
+    return c.getSuperclass() == null ? null : publicField(c.getSuperclass(), name);
+  }
+  private static Field field(Class<?> c, String[] m) { return new Field(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[5])[0], m[6]); }
   static Field[] fields(Class<?> c) {
     if (c.user != null) return Calls.fields(c.user);
     List<Field> l = new ArrayList<>();
-    for (String[] m : members(c, "F")) l.add(new Field(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[5])[0], m[6]));
+    for (String[] m : members(c, "F")) l.add(field(c, m));
     return l.toArray(new Field[0]);
   }
   @Fx("gc") private static native String serial(int id);

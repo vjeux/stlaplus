@@ -198,7 +198,8 @@ public final class LocaleData {
   public String symbol(int i) { return symbols[i]; }
   /** `i` is 0 for numbers and 1 for percents. */
   public String pattern(int i) { return patterns[i]; }
-  public String[] names(int i) { return names[i].split("\\|", -1); }
+  private final String[][] cut = new String[7][];
+  public String[] names(int i) { String[] l = cut[i]; if (l == null) cut[i] = l = names[i].split("\\|", -1); return l.clone(); }
   public String letters() { return names[LETTERS]; }
   /** Names of months (0), weekdays (1), AM and PM (2), or eras (3): long (0), short (1), narrow (2), and the same where they stand alone (3 to 5). Null if there are none. */
   public String[] alone(int field, int style) {

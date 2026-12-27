@@ -59,11 +59,8 @@ pub struct VM {
     pub logs: bool
     /// End of the heap in words.
     pub size: u32
-    /// Facts about each class, by number.
-    pub classes: Vec<ClassInfo>
     /// The Class objects of classes that the user brought.
     pub user: Vec<std.sync.Atomic<u32>>
-    pub statics: Vec<u32>
     /// Two numbers for each recent exception that needs them in its message.
     pub notes: Vec<std.sync.Atomic<u32>>
     /// Locks for 64-bit values that threads share, 16 words apart.
@@ -85,16 +82,22 @@ pub struct VM {
 /// Processors, the machine's memory, and the memory that Java would have for objects. 0 processors: nobody knows yet.
 pub struct Hardware { pub cores: u32, pub memory: u64, pub most: u64 }
 
-pub struct ClassInfo {
-    pub sup: u32
-    pub last: u32
-    pub words: u32
-    pub flags: u32
-    pub refs: Vec<u32>
-    /// All interfaces, inherited ones too.
-    pub ifs: Vec<u32>
-    pub name: str
-}
+// Facts about the classes of the program, by number: see gen/classes.blood.
+pub const F_SUPER: u32 = 0
+pub const F_LAST: u32 = 1
+pub const F_WORDS: u32 = 2
+pub const F_FLAGS: u32 = 3
+/// Where the list of its words with references begins; that of all interfaces, inherited ones too; and its name. Each one ends where the one of the next class begins.
+pub const F_REFS: u32 = 4
+pub const F_IFS: u32 = 5
+pub const F_NAME: u32 = 6
+/// The next class whose name has the same hash, or 0.
+pub const F_NEXT: u32 = 7
+@inline(always) @overflow(wrap) pub fn fact(c: u32, k: u32) -> u32 { let v: [u32] = CLASS_FACTS; v[c.to_u64() * 8 + k.to_u64()] }
+/// The name of a class; empty for numbers that are none.
+pub fn className(c: u32) -> str { let v: [u8] = CLASS_NAMES; lossy(v[fact(c, F_NAME).to_u64()..fact(c + 1, F_NAME).to_u64()]) }
+/// Whether that is its name.
+pub fn isNamed(c: u32, b: [u8]) -> bool { let v: [u8] = CLASS_NAMES; std.bytes.eq(v[fact(c, F_NAME).to_u64()..fact(c + 1, F_NAME).to_u64()], b) }
 
 /// What one thread has for itself.
 pub struct Th {
@@ -120,6 +123,8 @@ pub struct Th {
     pub color: u32
     /// Set while a StackOverflowError is made: that may use the last part of the stacks.
     pub spare: u32
+    /// How far the shadow stack went when a stack was full, the last time.
+    pub full: u32
 }
 
 @inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 {
@@ -590,11 +595,12 @@ pub fn VM.isSub(vm: VM, a: u32, b: u32) -> bool {
     if a == b || b == C_Object { return true }
     if a >= CLASS_COUNT { return vm.isUser(a, b) }
     if b >= CLASS_COUNT { return false }
-    let k = vm.classes[b]
-    if (k.flags & 1) == 0 { return a > b && a <= k.last }
+    if (fact(b, F_FLAGS) & 1) == 0 { return a > b && a <= fact(b, F_LAST) }
     if a <= A_REF { return b == C_Cloneable || b == C_Serializable }
-    let c = vm.classes[a]
-    for i in c.ifs.view_of() { if i == b { return true } }
+    let l: [u32] = CLASS_IFS
+    let i = fact(a, F_IFS)
+    let end = fact(a + 1, F_IFS)
+    while i < end { if l[i.to_u64()] == b { return true }; i += 1 }
     false
 }
 /// Whether an array with elements `a` can stand for one with elements `b`. The upper half counts dimensions.

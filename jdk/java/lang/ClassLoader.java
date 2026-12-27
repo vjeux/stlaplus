@@ -25,7 +25,7 @@ public class ClassLoader {
     if (name == null) throw new NullPointerException();
     Class<?> c = program(name);
     if (c != null) return c;
-    if (name.indexOf('/') >= 0 && this == ONE && (Class.program(name.replace('/', '.')) != null && !name.startsWith("java/") && !name.startsWith("sun/") && !name.startsWith("org/w3c/") && !name.startsWith("org/xml/") && !(name.startsWith("javax/") && !name.startsWith("javax/mail/")) || Resources.outside(name + ".class") != null)) throw new NoClassDefFoundError("IllegalName: " + name);
+    if (name.indexOf('/') >= 0 && this == ONE && (Class.program(name.replace('/', '.')) != null && !name.startsWith("java/") && !name.startsWith("sun/") && !name.startsWith("org/w3c/") && !name.startsWith("org/xml/") && !(name.startsWith("javax/") && !name.startsWith("javax/mail/")) || Resources.outside(name + ".class"))) throw new NoClassDefFoundError("IllegalName: " + name);
     synchronized (loaded) {
       c = loaded.get(name);
       if (c != null) return c;
@@ -37,7 +37,10 @@ public class ClassLoader {
   }
   protected Class<?> findClass(String name) throws ClassNotFoundException {
     if (this != ONE) throw new ClassNotFoundException(name);
-    return define(name, Resources.outside(name.replace('.', '/') + ".class"));
+    byte[] b;
+    try { b = Resources.outside(name.replace('.', '/') + ".class", name.indexOf('.') >= 0); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
+    if (b == null) throw new ClassNotFoundException(name);
+    return ClassReader.define(this, name, b);
   }
   /** Reads a class from a file that was found, or null. */
   protected final Class<?> define(String name, URL u) throws ClassNotFoundException {

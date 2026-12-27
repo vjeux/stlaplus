@@ -390,9 +390,10 @@ public class ModelChecker extends AbstractChecker
         	functor = new DoInitFunctor(tool);
         }
 		try {
+			if (functor.start == null || !functor.start.all(functor)) { // sTLA+: else code has made all of them
 			tool.getInitStates(functor);
 			if (functor.start != null) { functor.start.end(numberOfInitialStates); } // sTLA+: for tests
-		} catch (stla.spec.Start.Done done) { // sTLA+: code has made all others
+			}
 		} catch (DoInitFunctor.InvariantViolatedException ive) {
 			this.errState = functor.errState;
 			return functor.returnValue;
@@ -1144,7 +1145,7 @@ public class ModelChecker extends AbstractChecker
 	 */
 	private class DoInitFunctor implements IStateFunctor, stla.spec.Start.To {
 
-		// sTLA+: with `-Dstla.compile=true`, code makes the initial states after the first ones; else null
+		// sTLA+: with `-Dstla.compile=true`, code makes the initial states; else null
 		private final stla.spec.Start start;
 
 		/** sTLA+: what {@link #addElement(TLCState)} does with a new state that is inside of the constraints, if all tests hold. */
@@ -1166,8 +1167,8 @@ public class ModelChecker extends AbstractChecker
 			}
 		}
 
-		@Override
-		public boolean direct() {
+		/** sTLA+: whether there can be a store that takes all states. */
+		private boolean direct() {
 			final stla.spec.Run r = ((Worker) workers[0]).compiled();
 			return r != null && errState == null && (!checkLiveness || r.lives()) && allStateWriter.isNoop() && r.first(theFPSet, theStateQueue, trace);
 		}
@@ -1308,7 +1309,6 @@ public class ModelChecker extends AbstractChecker
 				this.errState = curState;
 				this.e = e;
 			}
-			if (start != null && errState == null) { start.after(numberOfInitialStates, this); } // sTLA+
 			return returnValue;
 		}
 	}

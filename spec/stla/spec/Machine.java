@@ -7,6 +7,8 @@ final class Machine {
   /** Memory with this code; 0 where the system does not allow that. */
   @Fx("vm io") static native long code(byte[] code);
   @Fx("io") static native void free(long at, long n);
+  /** Whether that is possible here. */
+  static boolean works() { try { long t = code(new byte[] {(byte) 0xc3}); if (t == 0) return false; free(t, 1); return true; } catch (LinkageError e) { return false; } }
   /** Calls it with the addresses of the first elements of three arrays. */
   @Fx("vm io") static native int run(long at, long[] regs, long[] out, long[] table);
   /** The same for code that reads values: the second word of `table` has the address of `cells`. */

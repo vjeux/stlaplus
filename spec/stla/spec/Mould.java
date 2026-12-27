@@ -27,7 +27,7 @@ final class Mould {
     long size() { return t.length * 8L + moulds * 200L; }
   }
   /** Whether a form fits in. */
-  boolean takes(int f) { long k = own | (long) f << 1; if (known.has(k)) return true; if (!all(f)) return false; known.add(k); return true; }
+  boolean takes(int f) { long k = own | (long) f << 1; terms.looked++; if (known.has(k)) return true; if (!all(f)) return false; terms.looked += 4; known.add(k); return true; }
   /** Whether it has been found before that all fits in that the permutations make of this form. */
   boolean has(int f) { return known.has(own | (long) f << 1 | 1); }
   /**
@@ -47,9 +47,9 @@ final class Mould {
   }
   private Mould[] values(int f, int n) { if (values == null) values = new HashMap<>(); return values.computeIfAbsent((int) terms.word(terms.domain(f)), x -> new Mould[n]); }
   private boolean all(int f) {
-    int k = terms.kind(f); if (k == Terms.MOD) return true; boolean set = terms.set(f), map = terms.function(f); if (!set && !map && k > Terms.STR) return false;
+    terms.looked++; int k = terms.kind(f); if (k == Terms.MOD) return true; boolean set = terms.set(f), map = terms.function(f); if (!set && !map && k > Terms.STR) return false;
     int of = set ? Terms.SET : map ? Terms.FUNCTION : k; if (kind != 0 && kind != of) return false; kind = of; if (!set && !map) return true;
-    if (part == null) part = new Mould(terms, known); int n = terms.count(f);
+    if (part == null) part = new Mould(terms, known); int n = terms.count(f); terms.looked += 2L * n;
     if (k == Terms.RANGE) return n == 0 || part.takes(terms.member(f, 0));
     if (set) { for (int i = 0; i < n; i++) if (!part.takes(terms.member(f, i))) return false; return true; }
     for (int i = 0; i < n; i++) if (!part.takes(terms.argument(f, i))) return false; if (n == 0) return true;

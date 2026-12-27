@@ -22,9 +22,15 @@ final class Compiler implements ToolGlobals {
   static final class Scope {
     static final Scope Empty = new Scope(null, null, null);
     final SymbolNode name; final Object value; final Scope next;
-    Scope(SymbolNode name, Object value, Scope next) { this.name = name; this.value = value; this.next = next; }
+    /** Which names stand in this piece of the list, by some bits of their numbers, and where the next piece begins: an operator that uses itself makes the list long, and most names that somebody looks for are not in it. */
+    private final long some; private final Scope far; private final int n;
+    Scope(SymbolNode name, Object value, Scope next) {
+      this.name = name; this.value = value; this.next = next; long b = name == null ? 0 : bit(name); boolean first = next == null || next.n == 0 || next.n == 16;
+      some = first ? b : b | next.some; far = first ? next : next.far; n = next == null ? 0 : first ? 1 : next.n + 1;
+    }
+    private static long bit(SymbolNode s) { return 1L << (int) (s.getUid() * 0x9e3779b97f4a7c15L >>> 58); }
     Scope cons(SymbolNode n, Object v) { return new Scope(n, v, this); }
-    Object lookup(SymbolNode n) { for (Scope s = this; s != Empty; s = s.next) if (s.name == n) return s.value; return null; }
+    Object lookup(SymbolNode n) { long b = bit(n); for (Scope s = this; s != Empty; ) { if ((s.some & b) == 0) { s = s.far; continue; } if (s.name == n) return s.value; s = s.next; } return null; }
     /** The same, but not beyond the innermost ENABLED, which stands in the list without a name. */
     Object near(SymbolNode n) { for (Scope s = this; s != Empty && s.name != null; s = s.next) if (s.name == n) return s.value; return null; }
   }
@@ -339,7 +345,7 @@ final class Compiler implements ToolGlobals {
       SymbolNode n = l.get(i).getName(); Object v = l.get(i).getValue();
       if (n == null) throw ask("a branch of a context", true);
       if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; Lazy y = lazies.get(z); if (y == null) lazies.put(z, y = new Lazy(z.expr, scope(z.con), true)); s = s.cons(n, y); }
-      else if (v instanceof Value && !(v instanceof OpValue)) s = s.cons(n, plain((Value) v) ? new V.Known((Value) v) : new V.Other(fresh((Value) v), null));
+      else if (v instanceof Value && !(v instanceof OpValue)) s = s.cons(n, plain((Value) v) ? new V.Known((Value) v) : new V.Other(quiet.copy((Value) v, Compiler::fresh), null));
       else s = s.cons(n, v);
     }
     return s;
@@ -370,14 +376,14 @@ final class Compiler implements ToolGlobals {
     } finally { deep--; }
   }
   /** The rest if this condition holds. */
-  private void given(SemanticNode e, Rest rest, Scope c, V[] now) { int k = truth(e, c, old, now); code.when(k, () -> go(rest, now)); }
+  private void given(SemanticNode e, Rest rest, Scope c, V[] now) { int k = truth(e, c, s0(now), s1(now)); code.when(k, () -> go(rest, now)); }
   void go(Rest rest, V[] now) {
     if (rest == null) { emit(now); return; }
     boolean all = true;
     for (V v : now) all &= v != null;
     if (rest.kind == UNCHANGED) { unchanged(rest.pred, rest.next, rest.scope, now); return; }
     if (rest.kind == CHANGED) { V a = eval(rest.pred, rest.scope, old, now), b = eval(rest.pred, rest.scope, now, null); code.when(code.not(equal(a, b)), () -> go(rest.next, now)); return; }
-    if (all && TLCGlobals_warn()) { given(rest.pred, rest.next, rest.scope, now); return; }
+    if (all && (initial || TLCGlobals_warn())) { given(rest.pred, rest.next, rest.scope, now); return; }
     next(rest.pred, rest.next, rest.scope, now);
   }
   private void emit(V[] now) {
@@ -413,7 +419,28 @@ final class Compiler implements ToolGlobals {
     if (s.kind == Shape.ANY) return new V.Any(box(v));
     if (v instanceof V.Fcn && s.kind == Shape.FCN && ((V.Fcn) v).kind == s.form && V2.same(((V.Fcn) v).dom, s.list)) { V.Fcn f = (V.Fcn) v; V[] l = f.vals.clone(); for (int i = 0; i < l.length; i++) l[i] = fit(l[i], s.parts[i]); return new V.Fcn(f.kind, f.dom, l); }
     if (s.kind == Shape.SET) return over(new V.Any(box(v)), s.list, true);
+    if (s.kind == Shape.SEQ && s.parts.length > 0 && s.parts[0] != null && (v instanceof V.Seq || tuple(v) != null)) { V[] r = {null}; V z = v; if (code.attempt(() -> r[0] = into(z, s))) return r[0]; }
     return forms.open(code, box(v), s);
+  }
+  /**
+   * A sequence in the form that a row has for it, element by element. What stands behind its end has only zeros, whatever is there now, so that equal states have equal rows. The code asks if it is too long, or if one of its elements has no place.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `into_row` and `recoded`, from src/seqs.blood.
+   */
+  private V into(V v, Shape s) {
+    V.Seq q = seq(v); int n = s.parts.length, m = q.vals.length; if (m > n) code.need(code.not(code.op(Code.LT, code.constant(n), q.len)), NEW); V[] l = new V[n];
+    for (int i = 0; i < n; i++) { Shape e = s.parts[i]; if (i < m) { V x = q.vals[i]; l[i] = ifThere(before(q, i).get(), () -> { V y = written(fit(x, e), e); if (!suits(y, e)) throw ask("an element without a place"); return y; }, true); } if (l[i] == null) l[i] = nothing(e); }
+    return new V.Seq(q.len, l);
+  }
+  /** A value that is known, in registers. */
+  private V written(V y, Shape e) {
+    if (!(y instanceof V.Known)) return y; int r; switch (e.kind) { case Shape.INT: return new V.Int(num(y)); case Shape.BOOL: return new V.Bool(bool(y)); case Shape.ONE: return new V.Place(e.list, spot(y, e.list)); case Shape.STR: r = str(y); if (r < 0) break; return new V.Str(r); case Shape.MOD: r = mod(y); if (r < 0) break; return new V.Mod(r);
+      case Shape.SET: { V.Set t = interval(y) ? null : set(y); if (t != null) return spread(t, e.list); break; } default: break; }
+    throw ask("an element without a place");
+  }
+  /** What a row has where no value of this form is. */
+  private V nothing(Shape e) {
+    int no = code.constant(0); switch (e.kind) { case Shape.INT: return new V.Int(no); case Shape.BOOL: return new V.Bool(no); case Shape.STR: return new V.Str(no); case Shape.MOD: return new V.Mod(no); case Shape.ONE: return new V.Place(e.list, no); case Shape.SET: return new V.Set(e.list, none(e.list.length)); default: throw ask("a sequence of such values"); }
   }
   /** The same set with another list. Members that have no place there must not be in it. */
   private V.Set spread(V.Set s, Value[] l) {
@@ -450,7 +477,12 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.One) return plain(((V.One) v).of); if (v instanceof V.Few) { for (V x : ((V.Few) v).vals) if (!plain(x)) return false; return true; }
     return v instanceof V.Set ? plain(((V.Set) v).list) : !open(v);
   }
-  static boolean plain(Value[] l) { for (Value v : l) if (!plain(v) || Shape.wide(v)) return false; return true; }
+  static boolean plain(Value[] l) { for (Value v : l) if (!good(v)) return false; return true; }
+  /** Whether it is plain and nothing in it is wide. If it is made of others, these are good already, so only what it has itself can be wide. */
+  private static boolean good(Value v) {
+    if (!plain(v)) return false; if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (Shape.wide(s.toString())) return false; return true; }
+    return !(v instanceof StringValue || v instanceof IntervalValue) || !Shape.wide(v);
+  }
   static boolean plain(Value v) {
     if (v instanceof TupleValue) return plain(((TupleValue) v).elems);
     if (v instanceof RecordValue) return v.isNormalized() && plain(((RecordValue) v).values);
@@ -597,14 +629,14 @@ final class Compiler implements ToolGlobals {
       case OPCODE_be: {
         // What comes behind does not see the witness, so each of them makes the same next states: they are counted, and all that comes is written once. Nothing else can happen on the way to them.
         // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `N_EX` of `step`, `witnesses` and `go_on_times` in src/code.blood.
-        if (once(args[0], c, 0)) { boolean turn = turned; V[] d = domains(e, c, old, now); V.Set t = bits(e, d); int[] n = {0}; if (t != null && code.attempt(() -> { Pass p = passing(e, c, t, old, now, true, false, turn, 8 * t.list.length); if (p == null) throw BRANCH; n[0] = count(p.words()); })) { times(n[0], () -> go(rest, now)); return; } }
-        each(e, c, old, now, s -> next(args[0], rest, s, now)); return;
+        if (once(args[0], c, 0)) { boolean turn = turned; V[] d = domains(e, c, s0(now), s1(now)); V.Set t = bits(e, d); int[] n = {0}; if (t != null && code.attempt(() -> { Pass p = passing(e, c, t, s0(now), s1(now), true, false, turn, 8 * t.list.length); if (p == null) throw BRANCH; n[0] = count(p.words()); })) { times(n[0], () -> go(rest, now)); return; } }
+        each(e, c, s0(now), s1(now), s -> next(args[0], rest, s, now)); return;
       }
       case OPCODE_bf: {
-        List<Name> b = bounds(e, domains(e, c, old, now)); List<Scope> l = new ArrayList<>(); boolean known = size(b) <= 5000;
+        List<Name> b = bounds(e, domains(e, c, s0(now), s1(now))); List<Scope> l = new ArrayList<>(); boolean known = size(b) <= 5000;
         if (known) for (Name x : b) for (int i = 0; i < x.bound.size(); i++) known &= code.is(x.bound.there(i), 1);
         if (!known) {
-          if (level(e, c, 0) >= LevelConstants.ActionLevel) throw ask("a set that is not known"); boolean one = once(e, c, 0); int w = ways(e, c, old, now);
+          if (level(e, c, 0) >= LevelConstants.ActionLevel) throw ask("a set that is not known"); boolean one = once(e, c, 0); int w = ways(e, c, s0(now), s1(now));
           if (one) code.when(w, () -> go(rest, now)); else times(w, () -> go(rest, now)); return;
         }
         walk(b, b.size() - 1, c, code.constant(1), new Integer[b.size()], (s, in) -> l.add(s));
@@ -614,23 +646,24 @@ final class Compiler implements ToolGlobals {
         next(args[0], r, l.get(0), now);
         return;
       }
-      case OPCODE_ite: { int k = truth(args[0], c, old, now); either(k, () -> next(args[1], rest, c, now), () -> next(args[2], rest, c, now)); return; }
-      case OPCODE_case: cases(args, 0, null, c, old, now, a -> next(a, rest, c, now)); return;
+      case OPCODE_ite: { int k = truth(args[0], c, s0(now), s1(now)); either(k, () -> next(args[1], rest, c, now), () -> next(args[2], rest, c, now)); return; }
+      case OPCODE_case: cases(args, 0, null, c, s0(now), s1(now), a -> next(a, rest, c, now)); return;
       case OPCODE_eq: case OPCODE_in: case OPCODE_subseteq: {
-        int x = primed(args[0], c);
+        int x = initial ? variable(args[0], c) : primed(args[0], c);
         if (x < 0) { given(e, rest, c, now); return; }
-        if (now[x] != null) { V v = eval(args[1], c, old, now); int k = op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v); code.when(k, () -> go(rest, now)); return; }
-        if (op == OPCODE_eq) { V v = toward(shapes == null ? null : shapes[x], () -> eval(args[1], c, old, now)); V[] n = now.clone(); n[x] = v; go(rest, n); return; }
-        V v = op == OPCODE_in ? ordered(args[1], c, old, now, shapes == null ? null : shapes[x]) : subsets(eval(args[1], c, old, now));
-        elements(v, y -> { V[] n = now.clone(); n[x] = y; go(rest, n); });
+        if (now[x] != null) { V v = eval(args[1], c, s0(now), s1(now)); int k = op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v); code.when(k, () -> go(rest, now)); return; }
+        if (op == OPCODE_eq) { V v = toward(shapes == null ? null : shapes[x], () -> eval(args[1], c, s0(now), s1(now))); V[] n = now.clone(); n[x] = v; go(rest, n); return; }
+        Consumer<V> then = y -> { V[] n = now.clone(); n[x] = y; go(rest, n); }; if (initial && op == OPCODE_in && through(x, args[1], c, now, then)) return;
+        V v = op == OPCODE_in ? ordered(args[1], c, s0(now), s1(now), shapes == null ? null : shapes[x]) : subsets(eval(args[1], c, s0(now), s1(now)));
+        if (initial) { elements(v, then); return; } elements(v, y -> { V[] n = now.clone(); n[x] = y; go(rest, n); });
         return;
       }
-      case OPCODE_implies: { int k = truth(args[0], c, old, now); either(k, () -> next(args[1], rest, c, now), () -> go(rest, now)); return; }
-      case OPCODE_unchanged: unchanged(args[0], rest, c, now); return;
-      case OPCODE_aa: next(args[0], new Rest(args[1], c, rest, CHANGED), c, now); return;
-      case OPCODE_sa: alone(() -> next(args[0], rest, c, now)); alone(() -> unchanged(args[1], rest, c, now)); return;
+      case OPCODE_implies: { int k = truth(args[0], c, s0(now), s1(now)); either(k, () -> next(args[1], rest, c, now), () -> go(rest, now)); return; }
+      case OPCODE_unchanged: if (initial) throw ask("a step as an initial predicate", true); unchanged(args[0], rest, c, now); return;
+      case OPCODE_aa: if (initial) throw ask("a step as an initial predicate", true); next(args[0], new Rest(args[1], c, rest, CHANGED), c, now); return;
+      case OPCODE_sa: if (initial) throw ask("a step as an initial predicate", true); alone(() -> next(args[0], rest, c, now)); alone(() -> unchanged(args[1], rest, c, now)); return;
       case OPCODE_nop: next(args[0], rest, c, now); return;
-      case OPCODE_fa: { if (level(args[0], c, 0) >= LevelConstants.ActionLevel) throw ask("a function with an action in it"); given(e, rest, c, now); return; }
+      case OPCODE_fa: { if (initial || level(args[0], c, 0) >= LevelConstants.ActionLevel) throw ask("a function with an action in it"); given(e, rest, c, now); return; }
       case OPCODE_cdot: throw ask("operator " + op + " as an action", true);
       default: given(e, rest, c, now);
     }
@@ -700,6 +733,7 @@ final class Compiler implements ToolGlobals {
     switch (op) {
       case OPCODE_dl: case OPCODE_lor: case OPCODE_be: case OPCODE_sa: case OPCODE_aa: case OPCODE_unchanged: case OPCODE_cdot: return false;
       case OPCODE_cl: case OPCODE_land: case OPCODE_bf: case OPCODE_nop: turned |= op == OPCODE_bf; for (ExprOrOpArgNode x : args) if (!once(x, c, d + 1)) return false; return true;
+      case OPCODE_eq: case OPCODE_in: case OPCODE_subseteq: return !initial || variable(args[0], c) < 0; // it can give a variable its value
       case OPCODE_ite: return once(args[1], c, d + 1) && once(args[2], c, d + 1);
       case OPCODE_implies: return once(args[1], c, d + 1);
       case OPCODE_case: for (ExprOrOpArgNode x : args) if (!once(((OpApplNode) x).getArgs()[1], c, d + 1)) return false; return true;
@@ -772,6 +806,77 @@ final class Compiler implements ToolGlobals {
     int k = equal(eval(e, c, old, null), eval(e, c, now, null));
     code.when(k, () -> go(rest, now));
   }
+
+  // ---------------------------------------------------------------- initial states
+
+  /**
+   * Whether the initial predicate is written. It is done like an action, but there is no state in front of the new one, and names without a prime are those of the new one.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `INITIALLY`, `go_through`, `go_through_all`, `go_through_one`, `members`, `begin_rounds` and the limits here, from src/code.blood.
+   */
+  private boolean initial; private V[] s0(V[] now) { return initial ? now : old; } private V[] s1(V[] now) { return initial ? null : now; }
+  /** Expressions that are looked at for few initial states: the code runs only once. For more than `MANY_FIRST` it may be as many as for the actions. */ private static final int FEW_LOOKS = 5000, MANY_FIRST = 1000;
+  /** Copies of what is left of the predicate, for the members of all sets around a place, above which there are loops. */ private static final int TOO_MANY = 8; private static final long LOTS = 1000000000;
+  /** How often a place is reached in the loops around it, how many copies of it there are, and whether there are many states. */ private long times = 1, copies = 1; private boolean many;
+  /** The initial states, each of them as often as TLC makes it, and in its order. */
+  void first(tlc2.util.Vect<Action> l) {
+    initial = true; many = false; times = copies = 1; effort.begin(FEW_LOOKS);
+    try { Rest r = null; for (int i = l.size() - 1; i > 0; i--) r = new Rest(l.elementAt(i).pred, scope(l.elementAt(i).con), r, PRED); next(l.elementAt(0).pred, r, scope(l.elementAt(0).con), new V[old.length]); } finally { initial = false; times = copies = 1; }
+  }
+  /** A set whose members come one after the other: a list of them, or a set of functions, records or tuples with a set for each part. The last part goes fastest. `sets`: several of these, one after the other. */
+  private static final class Members1 { Value[] list; int form; Value[] dom; Members1[] parts, sets; long size() { if (sets != null) { long n = 0; for (Members1 s : sets) n += s.size(); return n; } if (parts == null) return list.length; long n = 1; for (Members1 p : parts) { n *= p.size(); if (n > LOTS) return n; } return n; } }
+  /** Sequences of several lengths: UNION {[1..n -> S] : ...}. TLC has the sets in the order of their sizes, which is that of the lengths; two of one length would have members in common. Null if it is something else. */
+  private Members1 lengths(UnionValue v) {
+    if (!(v.set instanceof SetEnumValue)) return null; TreeMap<Integer, Members1> l = new TreeMap<>(); Value range = null;
+    for (Value x : ((SetEnumValue) v.set).elems.toArray()) {
+      if (!(x instanceof SetOfFcnsValue)) return null; SetOfFcnsValue f = (SetOfFcnsValue) x; if (range != null && f.range != range && !(plain(f.range) && plain(range) && Questions.alike(f.range, range) && f.range.equals(range))) return null; range = f.range;
+      if (!(f.domain instanceof IntervalValue) || ((IntervalValue) f.domain).low != 1 || ((IntervalValue) f.domain).high < 1 || many((IntervalValue) f.domain, LISTED)) return null; Members1 p = parts(f); if (p.parts == null || l.put(((IntervalValue) f.domain).high, p) != null) return null;
+    }
+    if (l.isEmpty() || l.firstEntry().getValue().size() < 2) return null; Members1 r = new Members1(); r.sets = l.values().toArray(new Members1[0]); return r;
+  }
+  private Members1 parts(Value v) {
+    if (v instanceof UnionValue) { Members1 u = lengths((UnionValue) v); if (u != null) return u; } Members1 r = new Members1(); Value[] p = v instanceof SetOfFcnsValue ? null : v instanceof SetOfRcdsValue ? ((SetOfRcdsValue) v).values : v instanceof SetOfTuplesValue ? ((SetOfTuplesValue) v).sets : new Value[0];
+    if (p == null) { Value d = ((SetOfFcnsValue) v).domain; List<Value> l = d instanceof Enumerable ? list(d, true) : null; p = new Value[l == null ? 0 : l.size()]; Arrays.fill(p, ((SetOfFcnsValue) v).range); }
+    if (p.length > 0) {
+      ValueEnumeration n = ((Enumerable) fresh(v)).elements(); Value one = n.nextElement(); if (one == null) { r.list = new Value[0]; return r; } one.deepNormalize(); V.Fcn f = plain(one) ? V2.open(one) : null;
+      if (f != null && f.vals.length == p.length) { r.form = f.kind; r.dom = f.dom; r.parts = new Members1[p.length]; for (int i = 0; i < p.length; i++) r.parts[i] = i > 0 && p[i] == p[i - 1] ? r.parts[i - 1] : parts(p[i]); return r; }
+    }
+    r.list = list(v, false).toArray(new Value[0]); return r;
+  }
+  /** The member of a list at a place that is known later, in the form that its variable has: a table for each word. */
+  private V member(Value[] l, Shape s, int i) {
+    if (numbers(l) || s == null || s.holds()) return new Listed(l).at(i); int n = s.words(); long[][] w = new long[n][l.length]; long[] r = new long[n];
+    for (int k = 0; k < l.length; k++) { if (!s.write(l[k], r, new int[1], kept)) return new Listed(l).at(i); for (int j = 0; j < n; j++) w[j][k] = r[j]; }
+    int[] t = new int[n]; for (int j = 0; j < n; j++) t[j] = code.table(w[j], i); int zero = code.constant(0), from = code.regs;
+    for (int y : t) { long[] z = code.span(y); Long k = code.known(y); int o = code.regs++; code.add(new Code.Ins(Code.ADD, o, y, zero, 0, 0)); if (z != null) code.span(o, z[0], z[1]); else if (k != null) code.span(o, k, k); } return s.value(new int[] {from});
+  }
+  /** Whether each member has a copy of what comes behind it, because there are few. */
+  private boolean apiece;
+  private void rounds(Members1 p, Shape s, Consumer<V> then) {
+    if (p.sets != null) { for (Members1 q : p.sets) rounds(q, s, then); return; }
+    if (p.parts != null) { rounds(p, s, 0, new V[p.parts.length], then); return; } int n = p.list.length; if (n == 0) return; if (n == 1) { then.accept(known(p.list[0])); return; }
+    if (apiece) { long o = copies; copies = Math.min(copies * n, LOTS); for (Value v : p.list) alone(() -> { then.accept(known(v)); }); copies = o; return; }
+    long o = times; times = Math.min(times * n, LOTS); try { code.loop(code.constant(n), i -> then.accept(member(p.list, s, i))); } finally { times = o; }
+  }
+  private void rounds(Members1 p, Shape s, int i, V[] l, Consumer<V> then) {
+    if (i == l.length) { then.accept(new V.Fcn(p.form, p.dom, l.clone())); return; }
+    Shape q = s != null && s.kind == Shape.FCN && s.form == p.form && s.parts.length == l.length && V2.same(s.list, p.dom) ? s.parts[i] : null; rounds(p.parts[i], q, v -> { l[i] = v; rounds(p, s, i + 1, l, then); });
+  }
+  /** x \in S for a variable without a value, where S is known and has many members: a loop for each part of a member. A filter is tested in the loops. False if there is none; then nothing is written. */
+  private boolean through(int x, SemanticNode e, Scope c, V[] now, Consumer<V> then) {
+    SemanticNode m = e; Scope k = c; OpApplNode f = null; SetPredValue made = null;
+    for (int i = 0; i < 20; i++) {
+      if (m instanceof LabelNode) { m = ((LabelNode) m).getBody(); continue; } if (m instanceof LetInNode) { k = lets((LetInNode) m, k); m = ((LetInNode) m).getBody(); continue; } if (m instanceof SubstInNode) { k = subst(((SubstInNode) m).getSubsts(), k); m = ((SubstInNode) m).getBody(); continue; }
+      if (!(m instanceof OpApplNode)) break; OpApplNode a = (OpApplNode) m; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == OPCODE_sso && !a.isBdedQuantATuple()[0]) f = a; if (op != 0) break; Object v = lookup(a.getOperator(), k);
+      if (v instanceof Lazy) { use((Lazy) v, false); m = ((Lazy) v).expr; k = ((Lazy) v).scope; } else if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !((OpDefNode) v).getInRecursive()) { k = call((OpDefNode) v, a.getArgs(), k); m = ((OpDefNode) v).getBody(); } else { if (v instanceof SetPredValue && filter((SetPredValue) v)) made = (SetPredValue) v; break; }
+    }
+    OpApplNode g = f; SetPredValue h = made; Scope in = h != null ? scope(h.con) : k; FormalParamNode y0 = h != null ? (FormalParamNode) h.vars : g != null ? g.getBdedQuantSymbolLists()[0][0] : null; SemanticNode test = h != null ? h.pred : g != null ? g.getArgs()[0] : null;
+    Members1 p; Value s; try { s = h != null ? h.inVal : g == null ? q.constant(this, e, c, now, null, STEPS, control()) : q.constant(this, g.getBdedQuantBounds()[0], k, now, null, STEPS, control()); if (s == null || !(s instanceof Enumerable)) return false; p = parts(s); } catch (Code.Ask y) { return false; }
+    long n = p.size(); boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test != null; if (n > LOTS || few && test == null) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
+    boolean was = apiece; apiece = few; try { rounds(p, shapes == null ? null : shapes[x], v -> { apiece = was; try { if (test == null) then.accept(v); else code.when(truth(test, in.cons(y0, v), h != null ? new V[now.length] : now, null), () -> then.accept(v)); } finally { apiece = few; } }); } finally { apiece = was; } return true;
+  }
+  /** Whether a filter that TLC has made already, for a constant definition, depends on nothing but constants. */
+  private boolean filter(SetPredValue v) { if (!(v.vars instanceof FormalParamNode)) return false; for (SymbolNode n : uses(v.pred).names.keySet()) if (n.getKind() == ASTConstants.VariableDeclKind) return false; return true; }
 
   // ---------------------------------------------------------------- ENABLED
 
@@ -849,8 +954,8 @@ final class Compiler implements ToolGlobals {
         if (x < 0) return lazily(truth(e, c, here, now), () -> can(rest, now), 0);
         if (now[x] != null) { V v = eval(args[1], c, here, now); return lazily(op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v), () -> can(rest, now), 0); }
         if (op == OPCODE_eq) return can(rest, with(now, x, eval(args[1], c, here, now)));
-        // Which way is taken first makes no difference, only whether one before it fails.
-        V v = op == OPCODE_in ? ordered(args[1], c, here, now, null) : subsets(eval(args[1], c, here, now)); Bound b = through(v);
+        // Which way is taken first makes no difference, only whether one before it fails. So a set must come in the same order before and after TLC has listed it.
+        V v = op == OPCODE_in ? ordered(args[1], c, here, now, null) : subsets(eval(args[1], c, here, now)); Bound b = v instanceof V.Other && value(v) instanceof Enumerable ? new Listed(list(value(v), false).toArray(new Value[0])) : through(v);
         if (!b.loops()) return ways(b.size(), i -> () -> lazily(b.there(i), () -> can(rest, with(now, x, b.value(i))), 0));
         int r = code.cell(code.constant(0)), n = b.count(); b.start(); code.loop(n, i -> code.when(code.and(b.here(i), open(r, false)), () -> code.set(r, can(rest, with(now, x, b.at(i)))))); return flag(r);
       }
@@ -916,7 +1021,7 @@ final class Compiler implements ToolGlobals {
   private Shape goal, aim;
   private <T> T toward(Shape g, Supplier<T> r) { goal = g; try { return r.get(); } finally { goal = null; } }
   V eval(SemanticNode e, Scope c, V[] s0, V[] s1, int want) {
-    Shape g = goal; goal = null; if (++deep > 400) throw ask("too deep"); effort.look();
+    Shape g = goal; goal = null; if (++deep > 400) throw ask("too deep"); effort.look(); SemanticNode at = Deopt.now; if (Deopt.ON) Deopt.now = e;
     try {
       switch (e.getKind()) {
         case ASTConstants.OpApplKind: {
@@ -935,7 +1040,7 @@ final class Compiler implements ToolGlobals {
         case ASTConstants.AtNodeKind: { Object v = c.lookup(EXCEPT_AT); if (v == null) throw ask("@", true); return (V) v; }
         default: throw ask("a value of kind " + e.getKind(), true);
       }
-    } finally { deep--; }
+    } finally { deep--; if (Deopt.ON) Deopt.now = at; }
   }
   /**
    * The answer to a question of its own, with all that the expression reads in registers. `given`: the sets of its quantifier, if these are there already.
@@ -1060,7 +1165,7 @@ final class Compiler implements ToolGlobals {
   private V constant(Value v, SymbolNode n, V[] s0, V[] s1) {
     Value w = Questions.sorted(v); if (w != null) return new V.Known(w);
     boolean d = n instanceof OpDefNode && ((OpDefNode) n).getArity() == 0; if (d && sequences(v)) return eval(((OpDefNode) n).getBody(), Scope.Empty, s0, s1);
-    return new V.Other(v, d ? n : null);
+    return d ? new V.Other(v, n) : new V.Other(quiet.copy(v, Compiler::fresh), null);
   }
   /**
    * Something that uses itself. As long as nothing depends on a condition that is only known later, it is written out: it comes to its end while the code is written, or it never does, and then it is TLC's. `strict`: it must not go on behind such
@@ -1081,7 +1186,6 @@ final class Compiler implements ToolGlobals {
   private Map<Object, int[]> depth = new IdentityHashMap<>();
   /** Operators that use themselves, as functions. */
   final Calls calls = new Calls(this); private static final boolean CALLS = !"false".equals(System.getProperty("stla.compile.calls"));
-  int hard() { return hard; }
   /** Writes another piece of code in the middle of this one. All that belongs to the present one is put aside. */
   void apart(Code k, Runnable r) {
     Code code0 = code; boolean keep0 = keep; int made0 = made; V[] here0 = here, given0 = given; Shape goal0 = goal, aim0 = aim; OpApplNode top0 = top; Scope in0 = topIn; Object first0 = first, strict0 = strict; Map<V, int[]> boxes0 = boxes; Map<Object, int[]> depth0 = depth; Known known0 = known; int stop0 = effort.stop; effort.stop = 0;
@@ -1331,7 +1435,7 @@ final class Compiler implements ToolGlobals {
   }
   /** The same for elements of a sequence: all parts have to fit, too. */
   private boolean alike(V a, V b) {
-    if (!merges(a, b)) return false; if (kind(a) != 6 || a instanceof V.Any) return true; if (a instanceof V.Seq || b instanceof V.Seq) return true;
+    if (!merges(a, b)) return false; if (a instanceof V.Place || b instanceof V.Place || kind(a) != 6 || a instanceof V.Any) return true; // a list has room for all of it if (a instanceof V.Seq || b instanceof V.Seq) return true;
     V.Fcn g = functions(a), h = functions(b); if (g == null || h == null || g.vals.length != h.vals.length) return true; for (int i = 0; i < g.vals.length; i++) if (!alike(g.vals[i], h.vals[i])) return false; return true;
   }
   static V.Fcn functions(V v) { return v instanceof V.Known ? V2.open(((V.Known) v).v) : v instanceof V.Fcn ? (V.Fcn) v : null; }
@@ -1348,8 +1452,8 @@ final class Compiler implements ToolGlobals {
     if (a == b) return a;
     if (a instanceof V.Known && b instanceof V.Known) { Value c = ((V.Known) a).v, d = ((V.Known) b).v; if (c == d || Shape.atom(c) != 0 && Shape.atom(c) == Shape.atom(d) && c.equals(d)) return a; }
     if (a instanceof V.Place || b instanceof V.Place || !merges(a, b)) {
-      Value[] l = joint(a, b); if (l != null) return new V.Place(l, f.of(f.first(() -> spot(a, l, x)), f.second(() -> spot(b, l, y))));
       if (x == null && y == null && numbers(a) && numbers(b)) return new V.Int(f.of(f.first(() -> num(a)), f.second(() -> num(b))));
+      Value[] l = joint(a, b); if (l != null) return new V.Place(l, f.of(f.first(() -> spot(a, l, x)), f.second(() -> spot(b, l, y))));
     }
     if (!merges(a, b) || a instanceof V.Any) { int c = f.first(() -> box(a, x)), d = f.second(() -> box(b, y)); return new V.Any(f.of(c, d)); }
     if (isInt(a)) return new V.Int(f.of(num(a), num(b)));
@@ -1386,8 +1490,9 @@ final class Compiler implements ToolGlobals {
   // `place_in`), and membership by a table (`within`, from `one_in`): src/code.blood and docs/engine.md, sections 3 and 4.
 
   /** The list for two descriptions together, if each of them is one of a few known values; else null. */
-  private Value[] joint(V a, V b) { Value[] x = some(a), y = some(b); if (x == null || y == null) return null; Value[] l = Shape.few(Shape.both(x, y)); return l == null ? null : terms.lists.of(l).list; }
-  private static Value[] some(V v) { return v instanceof V.Place ? ((V.Place) v).list : v instanceof V.Known ? new Value[] {((V.Known) v).v} : null; }
+  private Value[] joint(V a, V b) { Value[] x = some(a), y = some(b); return x == null || y == null ? null : terms.lists.both(x, y); }
+  /** All values that it can have, if there are only a few, in the order of `nth`; else null. Writes nothing. */
+  private Value[] some(V v) { if (v instanceof V.Place) return ((V.Place) v).list; if (v instanceof V.Known) return ((V.Known) v).alone(); int n = v instanceof V.Set ? 0 : many(v); if (n == 0 || n > Shape.FEW) return null; Value[] l = new Value[n]; for (int i = 0; i < n; i++) l[i] = nth(v, i); return l; }
   private static boolean numbers(V v) { if (v instanceof V.Place) { for (Value x : ((V.Place) v).list) if (!(x instanceof IntValue)) return false; return true; } return isInt(v); }
   /**
    * One of the values that stand at the places of a list, by a table: again a place in a list if they can stand in one. So the field of a record that is one of a few is one of a few, too.
@@ -1410,23 +1515,32 @@ final class Compiler implements ToolGlobals {
     if (!all) return new V.Any(box(v)); V[] r = new V[f[0].vals.length]; for (int j = 0; j < r.length; j++) { Value[] c = new Value[n]; for (int i = 0; i < n; i++) c[i] = ((V.Known) f[i].vals[j]).v; r[j] = column(c, p.r); } return new V.Fcn(f[0].kind, f[0].dom, r);
   }
   private V[] opened(V[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = opened(l[i]); return r; }
-  /** How many values a description can stand for, and in `at` the number of the one that is there: 0 if there are too many. */
-  private int count(V v, int[] at) {
-    if (v instanceof V.Known) { at[0] = code.constant(0); return 1; } if (v instanceof V.Place) { at[0] = ((V.Place) v).r; return ((V.Place) v).list.length; } if (v instanceof V.Bool) { at[0] = bool(v); return 2; }
-    if (v instanceof V.Int) { long[] s = code.span(((V.Int) v).r); if (s == null || s[1] - s[0] > 63) return 0; at[0] = code.op(Code.SUB, num(v), code.constant(s[0])); return (int) (s[1] - s[0]) + 1; }
-    if (!(v instanceof V.Fcn)) return 0; int n = 1, r = code.constant(0); for (V x : ((V.Fcn) v).vals) { int[] a = {0}; int k = count(x, a); if (k == 0 || n * k > 1024) return 0; n *= k; r = code.op(Code.ADD, code.op(Code.MUL, r, code.constant(k)), a[0]); } at[0] = r; return n;
+  /**
+   * How many values a description can stand for, and in `at` the number of the one that is there: 0 if there are too many.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `count_values`, `how_many`, `value_at` and `list_of`, from src/code.blood.
+   */
+  private int count(V v, int[] at) { int n = many(v); if (n > 0) at[0] = number(v); return n; }
+  private int number(V v) {
+    if (v instanceof V.Known) return code.constant(0); if (v instanceof V.Place) return ((V.Place) v).r; if (v instanceof V.Bool) return bool(v); if (v instanceof V.Set) return code.op(Code.AND, ((V.Set) v).r, code.constant((1L << ((V.Set) v).list.length) - 1)); if (v instanceof V.Int) { long low = ends((V.Int) v)[0]; return code.op(Code.SUB, num(v), code.constant(low)); }
+    int r = code.constant(0); for (V x : ((V.Fcn) v).vals) r = code.op(Code.ADD, code.op(Code.MUL, r, code.constant(many(x))), number(x)); return r;
   }
+  /** The least and the largest value that a number can have wherever its register can be read. What the number itself says holds everywhere only for the words that the code gets: a member that is not there has 0, and the code may look at it all the same. */
+  long[] ends(V.Int i) { long[] s = code.span(i.r); return s != null ? s : i.r < code.inputs ? new long[] {i.lo, i.hi} : new long[] {Integer.MIN_VALUE, Integer.MAX_VALUE}; }
   /** The value with this number. */
   private Value nth(V v, int k) {
-    if (v instanceof V.Known) return ((V.Known) v).v; if (v instanceof V.Place) return ((V.Place) v).list[k]; if (v instanceof V.Bool) return k == 1 ? BoolValue.ValTrue : BoolValue.ValFalse; if (v instanceof V.Int) return IntValue.gen((int) code.span(((V.Int) v).r)[0] + k);
+    if (v instanceof V.Known) return ((V.Known) v).v; if (v instanceof V.Place) return ((V.Place) v).list[k]; if (v instanceof V.Bool) return k == 1 ? BoolValue.ValTrue : BoolValue.ValFalse; if (v instanceof V.Int) return IntValue.gen((int) ends((V.Int) v)[0] + k); if (v instanceof V.Set) { Value[] l = ((V.Set) v).list; ValueVec w = new ValueVec(); for (int i = 0; i < l.length; i++) if ((k >> i & 1) != 0) w.addElement(l[i]); return new SetEnumValue(w, true); }
     V.Fcn f = (V.Fcn) v; Value[] e = new Value[f.vals.length]; for (int i = e.length - 1; i >= 0; i--) { int n = many(f.vals[i]); e[i] = nth(f.vals[i], k % n); k /= n; } return V2.whole(f, e);
   }
-  private int many(V v) { if (v instanceof V.Known) return 1; if (v instanceof V.Place) return ((V.Place) v).list.length; if (v instanceof V.Bool) return 2; if (v instanceof V.Int) { long[] s = code.span(((V.Int) v).r); return (int) (s[1] - s[0]) + 1; } int n = 1; for (V x : ((V.Fcn) v).vals) n *= many(x); return n; }
+  private int many(V v) {
+    if (v instanceof V.Known) return 1; if (v instanceof V.Place) return ((V.Place) v).list.length; if (v instanceof V.Bool) return 2; if (v instanceof V.Int) { long[] s = ends((V.Int) v); return s[0] > s[1] || s[1] - s[0] >= Shape.FEW ? 0 : (int) (s[1] - s[0]) + 1; } if (v instanceof V.Set) { int n = ((V.Set) v).list.length; return n <= 8 ? 1 << n : 0; }
+    if (!(v instanceof V.Fcn)) return 0; int n = 1; for (V x : ((V.Fcn) v).vals) { int k = many(x); if (k == 0 || n * k > 1024) return 0; n *= k; } return n;
+  }
   /** The place of a value in a list. The code asks if it is not there. */
   int spot(V v, Value[] l) {
     if (v instanceof V.Known) { int k = terms.lists.of(l).place(terms.of(((V.Known) v).v)); if (k < 0) throw ask(NEW); return code.constant(k); } if (v instanceof V.Place && terms.lists.same(((V.Place) v).list, l)) return ((V.Place) v).r;
     int[] at = {0}; int n = v instanceof V.Any || opens(v) ? 0 : count(v, at), p; if (n > 0) { Lists.One o = terms.lists.of(l); long[] w = new long[n]; for (int i = 0; i < n; i++) w[i] = Math.max(-1, o.place(terms.of(nth(v, i)))); p = code.table(w, at[0]); } else p = q.spot(code, l, box(v));
-    code.need(code.not(code.op(Code.LT, p, code.constant(0))), NEW); return code.own(p); // only behind this test it is a place
+    int no = code.op(Code.LT, p, code.constant(0)); if (code.is(no, 0)) return p; code.need(code.not(no), NEW); return code.own(p); // only behind this test it is a place
   }
   /** The same for an element of a sequence, see `merge`: 0 if it is not there. */
   private int spot(V v, Value[] l, Reg there) { return there == null ? spot(v, l) : lazily(there.get(), () -> spot(v, l), 0); }
@@ -1435,7 +1549,7 @@ final class Compiler implements ToolGlobals {
   /** Whether a value of a list is equal to another value; -1 if there is no short way. */
   private int among(V a, V b) {
     if (!(a instanceof V.Place)) { V x = a; a = b; b = x; } V.Place p = (V.Place) a; Value[] l = some(b); if (l == null) return -1; long[] t = equals(l, p.list); if (t == null) return -1;
-    return code.op(Code.EQ, p.r, b instanceof V.Place ? code.table(t, ((V.Place) b).r) : code.constant(t[0]));
+    return code.op(Code.EQ, p.r, code.table(t, number(b)));
   }
   /** Whether a value of a list is in a set. What TLC says for each of the values is a table; where it fails, the code asks. */
   private int within(V.Place p, V s) {
@@ -1475,14 +1589,15 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.Known) { Value x = ((V.Known) v).v; int a = Shape.atom(x); return a != 0 ? a : x instanceof BoolValue ? 4 : x instanceof TupleValue || x instanceof RecordValue || x instanceof FcnRcdValue ? 6 : x instanceof SetEnumValue || x instanceof IntervalValue ? 5 : 0; }
     return v instanceof V.Int ? 1 : v instanceof V.Str ? 2 : v instanceof V.Mod ? 3 : v instanceof V.Bool ? 4 : v instanceof V.Set || v instanceof V.Few || v instanceof V.One || v instanceof V.Range ? 5 : v instanceof V.Fcn || v instanceof V.Seq ? 6 : 0;
   }
-  private static final Questions.Does EQUAL = v -> v[0].equals(v[1]) ? BoolValue.ValTrue : BoolValue.ValFalse, MEMBER = v -> v[1].member(v[0]) ? BoolValue.ValTrue : BoolValue.ValFalse,
-      SUBSET = v -> v[0] instanceof Enumerable ? ((Enumerable) v[0]).isSubsetEq(v[1]) : null;
+  private static final Questions.Does EQUAL = v -> v[0].equals(v[1]) ? BoolValue.ValTrue : BoolValue.ValFalse, MEMBER = v -> tlc2.value.impl.Filled.member(v[1], v[0]) ? BoolValue.ValTrue : BoolValue.ValFalse,
+      SUBSET = v -> v[0] instanceof Enumerable ? tlc2.value.impl.Filled.subset(v[0], v[1]) : null;
   private V listed(V v) { return v instanceof V.Lam ? all((V.Lam) v) : v; }
   /** Whether two values are equal. Asks where TLC can't compare them. */
   int equal(V a, V b) {
     if (a instanceof V.Place || b instanceof V.Place) { int k = among(a, b); return k >= 0 ? k : equal(opened(a), opened(b)); }
-    V x = listed(a), y = listed(b); int[] r = {0};
+    V x = values(a), y = values(b); int[] r = {0};
     if (!(x instanceof V.Any || y instanceof V.Any || open(x) || open(y)) && code.attempt(() -> r[0] = equals(x, y))) return r[0];
+    if ((open(x) || open(y)) && code.attempt(() -> { V.Set s = bits(x, true); r[0] = equals(s, bits(y, true)); })) return r[0];
     if (opens(x) || opens(y)) return q.ask(this, "=", Questions.BOOL, EQUAL, x, y);
     if (x instanceof V.Any && y instanceof V.Set || x instanceof V.Set && y instanceof V.Any) {
       V.Any u = (V.Any) (x instanceof V.Any ? x : y); V.Set v = (V.Set) (x instanceof V.Any ? y : x);
@@ -1515,12 +1630,20 @@ final class Compiler implements ToolGlobals {
     if (!V2.same(f.dom, g.dom)) { if (f.dom.length != g.dom.length || f.dom.length > 0 && Shape.atoms(f.dom) && Shape.atoms(g.dom) && Shape.atom(f.dom[0]) == Shape.atom(g.dom[0])) return code.constant(0); throw ask("functions that can't be compared"); }
     if (f.kind != g.kind && (f.kind == V.RECORD || g.kind == V.RECORD)) throw ask("a record and a function");
     int r = code.constant(1);
-    for (int i = 0; i < f.vals.length; i++) { int j = i; int q = r; r = lazily(q, () -> equal(f.vals[j], g.vals[j]), 0); }
+    for (int i = 0; i < f.vals.length; i++) {
+      // The same two values again: they are equal wherever it goes on.
+      int j = i; boolean had = false; for (int p = Math.max(0, i - 8); p < i; p++) had |= f.vals[p] == f.vals[i] && g.vals[p] == g.vals[i]; if (had) continue; int q = r; r = lazily(q, () -> equal(f.vals[j], g.vals[j]), 0);
+    }
     return r;
   }
   /** TLC counts the members of an interval in 32 bits, and fails if there are more. */
   void countable(V.Range r) { code.need(code.op(Code.LT, code.op(Code.SUB, r.hi, r.lo), code.constant(Integer.MAX_VALUE)), "an interval that TLC finds too long"); }
-  V pack(V.Fcn f) { for (V v : f.vals) if (!(v instanceof V.Known)) return f; return known(V2.build(f, null, null)); }
+  V pack(V.Fcn f) {
+    boolean good = f.kind == V.TUPLE || f.kind == V.INTERVAL; for (V v : f.vals) { if (!(v instanceof V.Known)) return f; good = good && good((V.Known) v); }
+    Value w = V2.build(f, null, null); if (!good) return known(w); V.Known k = new V.Known(w); k.good = 1; return k;
+  }
+  /** The same for a value that the code knows. It says so for the next one who asks: tuples of tuples would be looked at again and again. */
+  private static boolean good(V.Known k) { if (k.good == 0) k.good = (byte) (good(k.v) ? 1 : 2); return k.good == 1; }
   V.Fcn fcn(V v) { if (v instanceof V.Fcn) return (V.Fcn) v; V.Fcn f = v instanceof V.Known ? V2.open(((V.Known) v).v) : null; if (f == null) throw ask("not a function that is known"); return f; }
 
   // ---------------------------------------------------------------- sets
@@ -1592,11 +1715,18 @@ final class Compiler implements ToolGlobals {
     V x = listed(a); int[] r = {0};
     if ((!(x instanceof V.Any) || s instanceof V.Few) && !(s instanceof V.Any) && code.attempt(() -> r[0] = contains(x, s))) return r[0];
     if (x instanceof V.Any && s instanceof V.Filter) return within(x, (V.Filter) s);
+    if (s instanceof V.Other && ((V.Other) s).v instanceof SetPredValue && !(x instanceof V.Known) && filter((SetPredValue) ((V.Other) s).v) && code.attempt(() -> r[0] = within(x, (SetPredValue) ((V.Other) s).v))) return r[0];
     if (x instanceof V.Any && !open(s) && !(s instanceof V.Any) && !interval(s)) { V.Set t = set(s); if (t != null) { int p = q.index(code, t.list, ((V.Any) x).r); return lazily(code.not(code.op(Code.LT, p, code.constant(0))), () -> at(t, p), 0); } }
     return q.ask(this, "in", Questions.BOOL, MEMBER, x, s);
   }
   /** A filter of a set that is not listed: first the set, then the condition. */
   private int within(V x, V.Filter f) { meets(x, f.set); return lazily(member(x, f.set), () -> truth(f.expr.getArgs()[0], bind(f.expr, 0, f.scope, x), f.s0, f.s1), 0); }
+  /**
+   * The same for a filter that TLC has made already, for a constant definition: whether it holds for one value takes much less than an answer for each value.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `go_in_filter`, from src/code.blood.
+   */
+  private int within(V x, SetPredValue f) { V in = known(f.inVal); meets(x, in); return lazily(member(x, in), () -> truth(f.pred, scope(f.con).cons((FormalParamNode) f.vars, x), new V[old.length], null), 0); }
   /** Asks where TLC could not compare a value with each member of a filter of this set: once it has a list of them, it does that, see `QuietTool.meets`. */
   private void meets(V x, V s) {
     if (s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SEQUENCES) return;
@@ -1719,6 +1849,7 @@ final class Compiler implements ToolGlobals {
     if (!(a instanceof V.Any || b instanceof V.Any || open(a)) && code.attempt(() -> r[0] = inside(a, b))) return r[0];
     if (a instanceof V.Set && b instanceof V.Any) return empty(less((V.Set) a, over((V.Any) b, ((V.Set) a).list, false)));
     if (a instanceof V.Any && b instanceof V.Set) { V.Set y = (V.Set) b; return lazily(q.inside(code, y.list, ((V.Any) a).r, 0), () -> empty(less(over((V.Any) a, y.list, false), y)), 0); }
+    if (open(a) && code.attempt(() -> r[0] = subset(bits(a), open(b) ? bits(b) : b))) return r[0];
     return q.ask(this, "sub", Questions.BOOL, SUBSET, a, b);
   }
   private int empty(V.Set s) { int r = code.constant(1); for (int w : s.w) r = code.and(r, code.op(Code.EQ, w, code.constant(0))); return r; }
@@ -1747,9 +1878,8 @@ final class Compiler implements ToolGlobals {
     // {} \cup S is S itself. S \cup {} is a list of the members of S: a number can stand for an interval, or for no set at all.
     if (op == OPCODE_cup && nothing(a)) return b; if (op == OPCODE_cup && nothing(b) && !interval(a) && !(a instanceof V.Any)) return a;
     if (op == OPCODE_cup && !known && (b instanceof V.One && lacks(a, ((V.One) b).of) || a instanceof V.One && lacks(b, ((V.One) a).of))) { V[] z = {null}; if (code.attempt(() -> z[0] = slots(op, a, b))) return z[0]; }
-    // One member more or less. If there is no place for it, the state that gets it has to be made by TLC first.
-    if (b instanceof V.One && a instanceof V.Set) { int p = q.index(code, ((V.Set) a).list, box(((V.One) b).of)), in = code.not(code.op(Code.LT, p, code.constant(0))); if (op == OPCODE_cup) { code.need(in, NEW); return with((V.Set) a, p, true); } return choose(in, () -> op == OPCODE_setdiff ? with((V.Set) a, p, false) : and((V.Set) a, with(new V.Set(((V.Set) a).list, none(((V.Set) a).list.length)), p, true)), () -> op == OPCODE_setdiff ? a : new V.Set(((V.Set) a).list, none(((V.Set) a).list.length))); }
-    if (a instanceof V.One && b instanceof V.Set && op == OPCODE_cup) return sets(op, b, a, known);
+    // One member that can have too many values for a list: less, or only this one. With one more, the set is the number of a value.
+    if (b instanceof V.One && a instanceof V.Set && op != OPCODE_cup) { int p = q.index(code, ((V.Set) a).list, box(((V.One) b).of)), in = code.not(code.op(Code.LT, p, code.constant(0))); return choose(in, () -> op == OPCODE_setdiff ? with((V.Set) a, p, false) : and((V.Set) a, with(new V.Set(((V.Set) a).list, none(((V.Set) a).list.length)), p, true)), () -> op == OPCODE_setdiff ? a : new V.Set(((V.Set) a).list, none(((V.Set) a).list.length))); }
     V[] r = {null}; if (!(a instanceof V.Any || b instanceof V.Any) && code.attempt(() -> r[0] = joined(op, a, b))) return r[0];
     // The members of the result are those of the first set, or equal and written in the same way.
     if (op != OPCODE_cup && a instanceof V.Set && b instanceof V.Any) { V.Set x = (V.Set) a, y = over((V.Any) b, x.list, false); return op == OPCODE_cap ? and(x, y) : less(x, y); }
@@ -1767,7 +1897,7 @@ final class Compiler implements ToolGlobals {
   /** The union of two sets, for a variable whose sets have this list. Null if there is no such way. */
   private V.Set both(V a0, V b0, Value[] l) {
     V a = opened(a0), b = opened(b0);
-    if (!(a instanceof V.Any || b instanceof V.Any)) return null; V.Set[] r = {null}; if (code.attempt(() -> { V.Set x = on(a, l), y = on(b, l); int[] w = new int[x.w.length]; for (int i = 0; i < w.length; i++) w[i] = code.op(Code.OR, x.w[i], y.w[i]); r[0] = new V.Set(l, w); })) return r[0]; return null;
+    if (!(a instanceof V.Any || b instanceof V.Any || a instanceof V.One || b instanceof V.One)) return null; V.Set[] r = {null}; if (code.attempt(() -> { V.Set x = on(a, l), y = on(b, l); int[] w = new int[x.w.length]; for (int i = 0; i < w.length; i++) w[i] = code.op(Code.OR, x.w[i], y.w[i]); r[0] = new V.Set(l, w); })) return r[0]; return null;
   }
   private V.Set on(V v, Value[] l) { if (v instanceof V.Any) return over((V.Any) v, l, true); if (v instanceof V.One) return (V.Set) fit(v, sets(l)); V.Set s = v instanceof V.Set || v instanceof V.Known || v instanceof V.Range ? set(v) : null; if (s == null || interval(v) && s.list.length > 0) throw ask("a set that is not known"); return spread(s, l); }
   private static Shape sets(Value[] l) { Shape s = new Shape(Shape.SET); s.list = l; return s; }
@@ -1851,8 +1981,10 @@ final class Compiler implements ToolGlobals {
     V[] v = new V[n]; for (int i = 0; i < n; i++) v[i] = new V.Set(l, f.of(((V.Set) r[0].vals[i]).r, ((V.Set) r[1].vals[i]).r)); return new V.Few(f.of(r[0].len, r[1].len), v);
   }
   /** What `r` gives, if `in` is 1. Else it means nothing, and is never the reason to ask. Null if it always asks. */
-  private V ifThere(int in, Supplier<V> r) {
-    if (code.is(in, 1)) return r.get(); V[] v = {null}; Code.Text l = code.block(() -> v[0] = r.get()); if (Code.ends(l)) { code.need(code.not(in), code.reason(l)); return null; } if (Code.simple(l)) { code.cur.take(l); return v[0]; }
+  private V ifThere(int in, Supplier<V> r) { return ifThere(in, r, false); }
+  /** `zeros`: else all of its registers are 0. */
+  private V ifThere(int in, Supplier<V> r, boolean zeros) {
+    if (code.is(in, 1)) return r.get(); V[] v = {null}; Code.Text l = code.block(() -> v[0] = r.get()); if (Code.ends(l)) { code.need(code.not(in), code.reason(l)); return null; } if (Code.simple(l)) { code.cur.take(l); if (!zeros) return v[0]; List<Integer> all = V2.registers(v[0], new ArrayList<>()); int[] to = new int[all.size()]; for (int i = 0; i < to.length; i++) to[i] = code.pick(in, all.get(i), code.constant(0)); return Forms.put(v[0], to, new int[1]); }
     if (v[0] instanceof V.Held || opens(v[0]) || one(v[0])) throw ask("a value without registers"); Code.Text no = new Code.Text(); int zero = code.constant(0), first = code.regs; List<Integer> from = V2.registers(v[0], new ArrayList<>()); code.regs += from.size();
     for (int i = 0; i < from.size(); i++) { int to = first + i; code.either(to, from.get(i), zero); l.add(new Code.Ins(Code.MOVE, 0, from.get(i), 0, 0, to)); no.add(new Code.Ins(Code.MOVE, 0, zero, 0, 0, to)); } code.branch(in, l, no); return V2.renumber(v[0], new int[] {first});
   }
@@ -2056,16 +2188,21 @@ final class Compiler implements ToolGlobals {
     int[] w = which(v, l); for (int i = 0; i < l.length; i++) put(r, i, w[i]); return r;
   }
 
-  /** Null if TLC would lose something by sorting it: then it stays as it was written, see `Questions.hides`. */
+  /**
+   * A set that is written out, with a bit for each value that one of its members can have. Null if TLC would lose something by sorting it: then it stays as it was written, see `Questions.hides`.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `literal`, from src/code.blood.
+   */
   private V listed(V[] v) {
     boolean all = true;
     for (V x : v) all &= x instanceof V.Known;
     if (all) { Value[] l = new Value[v.length]; for (int i = 0; i < l.length; i++) l[i] = ((V.Known) v[i]).v; comparable(l, l); try { SetEnumValue s = (SetEnumValue) new SetEnumValue(l, false).normalize(); return Questions.hides(l, s) ? null : known(s); } catch (RuntimeException e) { throw ask("a set that can't be put in order"); } }
-    List<Value> m = new ArrayList<>(); for (V x : v) m.addAll(may(x)); Value[] l = terms.lists.from(m); if (l == null || l.length > 63) throw ask("a set of values that are not known");
+    if (deep(v)) throw ask("a set of values that are not known"); List<Value> m = new ArrayList<>(); for (V x : v) { Value[] c = some(x); if (c == null) throw ask("a set of values that are not known"); m.addAll(Arrays.asList(c)); } Value[] l = terms.lists.from(m); if (l == null) throw ask("a set of values that are not known");
     if (Questions.hides(m.toArray(new Value[0]), new SetEnumValue(l, true))) return null;
-    int[] r = none(l.length); for (V x : v) { int[] w = which(x, l); for (int i = 0; i < l.length; i++) put(r, i, w[i]); }
-    return new V.Set(l, r);
+    V.Set r = new V.Set(l, none(l.length)); for (V x : v) r = with(r, placed(spot(x, l), l.length), true); if (v.length == 1) r.one = v[0]; return r;
   }
+  /** The place of a member in one number, see `V.place`, from the one in a list of so many. */
+  private int placed(int p, int n) { if (n <= V.EACH) return p; long[] t = new long[n]; for (int i = 0; i < n; i++) t[i] = V.place(i); return code.table(t, p); }
   /** All values that a description may stand for. */
   List<Value> may(V x) {
     if (x instanceof V.Known) { if (!Shape.fits(((V.Known) x).v, ((V.Known) x).v)) throw ask("a set of values that are not known"); return Arrays.asList(((V.Known) x).v); }
@@ -2133,7 +2270,8 @@ final class Compiler implements ToolGlobals {
       for (int j = m - 2; j >= 0; j--) { int none = code.op(Code.EQ, x[j], zero); v = code.pick(none, v, x[j]); word = code.pick(none, word, code.constant(j)); }
       int low = code.op(Code.AND, v, code.op(Code.SUB, zero, v)); bit = code.op(Code.COUNT, code.op(Code.SUB, low, code.constant(1)), zero);
       for (int j = 0; j < m; j++) code.set(left[j], code.pick(code.op(Code.EQ, word, code.constant(j)), code.op(Code.XOR, x[j], low), x[j]));
-      return super.at(m == 1 ? bit : code.op(Code.ADD, code.op(Code.MUL, word, code.constant(V.EACH)), bit));
+      // As often as the loop runs there is a bit left, so this is always a place in the list. The number itself does not say so: how many bits there are below it can be up to 64.
+      int p = m == 1 ? bit : code.op(Code.ADD, code.op(Code.MUL, word, code.constant(V.EACH)), bit); if (code.known(p) == null) { p = code.own(p); code.span(p, 0, list.length - 1); } return super.at(p);
     }
   }
   private final class Single extends Bound { final V v; Single(V v) { this.v = v; } @Override int size() { return 1; } @Override V value(int i) { return v; } @Override int count() { return code.constant(1); } @Override V at(int i) { return v; } }
@@ -2155,6 +2293,36 @@ final class Compiler implements ToolGlobals {
     Value[] all = new Value[0]; for (Value v : l) { if (!(v instanceof SetEnumValue)) return new Listed(l).at(i); all = Shape.join(all, Shape.elements((SetEnumValue) v)); if (all == null || all.length > V.EACH) return new Listed(l).at(i); }
     long[] m = new long[l.length]; for (int k = 0; k < m.length; k++) for (Value x : Shape.elements((SetEnumValue) l[k])) m[k] |= 1L << place(all, x); return new V.Set(all, code.look(bits(m), i, code.constant(0)));
   }
+  /**
+   * A set that TLC may keep as it was written, with a bit for each member: one that is known, such as S \X S, what is left of it without the members of another set, what two such sets have together, and a filter of one. They stand in order, as \E, \A and CHOOSE
+   * want them. x' \in S takes them as they come, and that can be another order: `ordered` asks for it before. Asks if there is no such way.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `as_set`, `worked_out` and `in_order_anyway`, from src/code.blood.
+   */
+  private V.Set bits(V s) { return bits(s, false); }
+  /** `lists`: TLC lists the set for this use. If it is one of its own objects, it keeps the list, and later states can show that, see `Filled.still`. The union of an empty set and S is TLC's object of S. */
+  private V.Set bits(V s, boolean lists) {
+    if (s instanceof V.Other) {
+      Value v = value(s); if (!(v instanceof Enumerable) || most(v) > V.MOST) throw ask("a set that TLC does not list"); Value[] l = terms.lists.good(list(v, true).toArray(new Value[0])); if (l == null) throw ask("a set that TLC does not list");
+      if (lists && !tlc2.value.impl.Filled.still(v)) throw ask("a set that TLC has not listed yet"); int[] w = new int[V.words(l.length)]; for (int i = 0; i < w.length; i++) w[i] = code.constant(l.length == 0 ? 0 : -1L >>> 64 - V.bits(l.length, i)); return new V.Set(l, w);
+    }
+    if (s instanceof V.Lots) {
+      V[] p = ((V.Lots) s).parts; int k = ((V.Lots) s).kind; if (k == V.Lots.CUP) return bits(sets(OPCODE_cup, bits(p[0], lists), bits(p[1], lists)));
+      if (k == V.Lots.CAP || k == V.Lots.DIFF) return bits(sets(k == V.Lots.CAP ? OPCODE_cap : OPCODE_setdiff, bits(p[0]), p[1])); throw ask("a set that TLC does not list");
+    }
+    if (s instanceof V.Filter) { V.Filter f = (V.Filter) s; return bits(filter(f.expr, f.scope, f.s0, f.s1, bits(f.set))); }
+    V.Set r = open(s) || kind(s) != 5 || interval(s) ? null : set(s); if (r == null) throw ask("a set that TLC does not list"); return r;
+  }
+  /** At most so many members, without listing anything; too many if nobody knows. */
+  private static long most(Value v) {
+    final long many = 1L << 20; if (v instanceof SetEnumValue) return ((SetEnumValue) v).elems.size(); if (v instanceof IntervalValue) return Math.max(0, (long) ((IntervalValue) v).high - ((IntervalValue) v).low + 1);
+    if (v instanceof SetCupValue) return Math.min(many, most(((SetCupValue) v).set1) + most(((SetCupValue) v).set2)); if (v instanceof SetDiffValue) return most(((SetDiffValue) v).set1); if (v instanceof SetCapValue) return most(((SetCapValue) v).set1);
+    if (v instanceof UnionValue && ((UnionValue) v).set instanceof SetEnumValue) { long n = 0; for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) n = Math.min(many, n + most(x)); return n; } if (v instanceof SubsetValue) { long n = most(((SubsetValue) v).set); return n > 20 ? many : 1L << n; }
+    Value[] l = v instanceof SetOfTuplesValue ? ((SetOfTuplesValue) v).sets : v instanceof SetOfRcdsValue ? ((SetOfRcdsValue) v).values : null; if (l != null) { long n = 1; for (Value x : l) n = Math.min(many, n * most(x)); return n; }
+    if (v instanceof SetOfFcnsValue) { long d = most(((SetOfFcnsValue) v).domain), e = most(((SetOfFcnsValue) v).range), n = 1; if (d > 20) return e < 2 ? e : many; for (long i = 0; i < d; i++) n = Math.min(many, n * e); return n; } return many;
+  }
+  /** Whether the one who goes through a set can stop before its last member. TLC makes the members of SUBSET S one by one then, so it is no good to list a large set for that. */
+  private boolean ends; private <T> T ending(Supplier<T> s) { boolean o = ends; ends = true; try { return s.get(); } finally { ends = o; } }
   /** How TLC goes through a set in its own order. */
   private Bound through(V s0) { return through(s0, true); }
   private Bound through(V s0, boolean order) {
@@ -2162,12 +2330,12 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Lam || kind(s) != 0 && kind(s) != 5) throw ask("a set that can't be listed", true);
     if (s instanceof V.Any) return new Places(((V.Any) s).r);
     if (s instanceof V.Few && !order) return new Slots((V.Few) s); if (s instanceof V.Few) { V[] r = {null}; if (code.attempt(() -> r[0] = inOrder((V.Few) s))) return new Slots((V.Few) r[0]); return new Places(box(s)); }
-    if (s instanceof V.Set) return new Members((V.Set) s); if (s instanceof V.One) return new Single(((V.One) s).of);
+    if (s instanceof V.Set && ((V.Set) s).one != null) return new Single(((V.Set) s).one); if (s instanceof V.Set) return new Members((V.Set) s); if (s instanceof V.One) return new Single(((V.One) s).of);
     if (s instanceof V.Range) return new Numbers((V.Range) s);
     if (s instanceof V.Known) { Value v = ((V.Known) s).v; if (v instanceof IntervalValue) return new Numbers(range(s)); return new Listed(((SetEnumValue) v).elems.toArray()); }
     if (s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SUBSETS) { V p = ((V.Lots) s).parts[0]; V.Set t = p instanceof V.Set || p instanceof V.Range ? set(p) : null; if (t != null && (t = left(t)).list.length <= 8) return new Subsets(t); }
-    if (s instanceof V.Other && value(s) instanceof UserValue) throw ask("a set that can't be listed", true);
-    V l = of(q.ask(this, "list", Questions.LIST, v -> v[0], s), Questions.ANY); if (l instanceof V.Any) return new Places(((V.Any) l).r);
+    if (s instanceof V.Other && value(s) instanceof UserValue) throw ask("a set that can't be listed", true); V.Set[] t = {null}; if ((s instanceof V.Lots || s instanceof V.Filter) && code.attempt(() -> t[0] = bits(s))) return new Members(t[0]);
+    V l = of(ends ? q.ask(this, "first", Questions.LIST, v -> { if (Questions.many(v[0])) throw ask("a large set of which few members may be needed"); return v[0]; }, s) : q.ask(this, "list", Questions.LIST, v -> v[0], s), Questions.ANY); if (l instanceof V.Any) return new Places(((V.Any) l).r);
     Value v = ((V.Known) l).v; return v instanceof IntervalValue ? new Numbers(range(l)) : new Listed(((SetEnumValue) v).elems.toArray());
   }
   /** All subsets of a small set: those of the whole list that have no member which is not there. */
@@ -2262,7 +2430,7 @@ final class Compiler implements ToolGlobals {
    */
   private V any(OpApplNode e, Scope c, V[] s0, V[] s1, boolean all) {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = domains(e, c, s0, s1);
-    List<Name> b = bounds(e, d); SemanticNode body = e.getArgs()[0]; int[] r = {0}; int first = all ? 1 : 0; V.Set t = bits(e, d);
+    List<Name> b = ending(() -> bounds(e, d)); SemanticNode body = e.getArgs()[0]; int[] r = {0}; int first = all ? 1 : 0; V.Set t = bits(e, d);
     if (t != null && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, !all, false, false, FOR_ALL); if (p == null) throw BRANCH; r[0] = all ? code.not(p.some()) : p.some(); })) return new V.Bool(r[0]);
     boolean loop = false; for (Name x : b) loop |= x.bound.loops();
     if (loop) { int x = code.cell(code.constant(first)); walk(e, b, c, (s, in) -> code.when(code.and(in, open(x, all)), () -> code.set(x, truth(body, s, s0, s1)))); return new V.Bool(flag(x)); }
@@ -2329,7 +2497,7 @@ final class Compiler implements ToolGlobals {
   /** CHOOSE x \in S : p, the first one in TLC's order. */
   V first(OpApplNode e, Scope c, V[] s0, V[] s1) {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = domains(e, c, s0, s1); 
-    Bound b = through(d[0]); V[] r = {null}; V.Set t = bits(e, d); if (t != null && t.list.length > 0 && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, true, false, false, 4 * t.list.length + 16); if (p == null) throw BRANCH; r[0] = lowest(t.list, p.words()); })) return r[0];
+    Bound b = ending(() -> through(d[0])); V[] r = {null}; V.Set t = bits(e, d); if (t != null && t.list.length > 0 && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, true, false, false, 4 * t.list.length + 16); if (p == null) throw BRANCH; r[0] = lowest(t.list, p.words()); })) return r[0];
     return b.loops() ? search(e, c, b, s0, s1) : first(e, c, b, 0, s0, s1);
   }
   private V search(OpApplNode e, Scope c, Bound b, V[] s0, V[] s1) {
@@ -2354,7 +2522,7 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Other && !(value(s) instanceof Enumerable)) throw ask("a set that can't be listed", true);
     Bound b; if (s instanceof V.Other) { List<Value> l = list(value(s), false); b = new Listed(l.toArray(new Value[0])); } else b = through(s);
     if (b.size() == 1 && code.is(b.there(0), 1)) { then.accept(b.value(0)); return; }
-    if (!b.loops()) { for (int i = 0; i < b.size(); i++) { V v = b.value(i); way(b.there(i), () -> then.accept(v)); } return; }
+    if (!b.loops()) { long o = copies; copies = Math.min(copies * b.size(), LOTS); for (int i = 0; i < b.size(); i++) { V v = b.value(i); way(b.there(i), () -> then.accept(v)); } copies = o; return; }
     int n = b.count(); b.start(); code.loop(n, i -> code.when(b.here(i), () -> alone(() -> then.accept(b.at(i)))));
   }
   /** A new object for the same set, without anything that TLC may have filled in or not. */
@@ -2376,7 +2544,7 @@ final class Compiler implements ToolGlobals {
     if (!plain(v)) {
       List<Value> l = take(fresh(v), sorted);
       // As TLC finds them now or after it has listed the set: that is only the same without duplicates, and in order.
-      if (!sorted) for (int i = 1; i < l.size(); i++) if (!Shape.fits(l.get(i - 1), l.get(i)) || l.get(i - 1).compareTo(l.get(i)) >= 0) throw ask("a set in an order that can change");
+      if (!sorted) for (int i = 1; i < l.size(); i++) if (!Questions.alike(l.get(i - 1), l.get(i)) || l.get(i - 1).compareTo(l.get(i)) >= 0) throw ask("a set in an order that can change");
       for (Value x : l) if (!plain(x)) throw ask("a member that is not listed");
       return l;
     }
@@ -2518,7 +2686,7 @@ final class Compiler implements ToolGlobals {
     V r = l[is.length - 1]; for (int i = is.length - 2; i >= 0; i--) { int q = is[i]; r = merge(l[i], r, (x, y) -> code.pick(q, x, y)); } return r;
   }
   V except(OpApplNode e, Scope c, V[] s0, V[] s1, Shape g) {
-    ExprOrOpArgNode[] args = e.getArgs(); V r = eval(args[0], c, s0, s1); if (r instanceof V.Lam && !listed((V.Lam) r)) return later(e, c, s0, s1); // TLC keeps it as it is, and beside it what has changed
+    ExprOrOpArgNode[] args = e.getArgs(); V r = eval(args[0], c, s0, s1); if (r instanceof V.Lam && !listed((V.Lam) r)) return beside(e, c, s0, s1, (V.Lam) r);
     for (int i = 1; i < args.length; i++) {
       ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); SemanticNode[] path = ((OpApplNode) p[0]).getArgs();
       V[] l = new V[path.length];
@@ -2528,6 +2696,15 @@ final class Compiler implements ToolGlobals {
       r = put(f, l, 0, v);
     }
     return r;
+  }
+  /** The same for a function that TLC keeps without its values: it stays as it is, and beside it stands what has changed. TLC works out what is there now, also if nobody uses @, and then the new value. */
+  private V beside(OpApplNode e, Scope c, V[] s0, V[] s1, V.Lam f) {
+    ExprOrOpArgNode[] a = e.getArgs(), p = ((OpApplNode) a[1]).getArgs(); SemanticNode[] path = ((OpApplNode) p[0]).getArgs(); V.Open r = new V.Open(e, c, s0, s1, control());
+    return a.length == 2 && path.length == 1 && code.attempt(() -> { r.at = listed(eval(path[0], c, s0, s1)); V now = at(f, r.at); r.is = eval(p[1], c.cons(EXCEPT_AT, now), s0, s1); r.of = f; }) ? r : later(e, c, s0, s1);
+  }
+  /** The same as `listed`, for somebody who needs all values, as = does: also if one of them has changed. */
+  private V values(V v) {
+    V.Open o = v instanceof V.Open ? (V.Open) v : null; V[] r = {null}; return o != null && o.of != null && code.attempt(() -> r[0] = put(all(o.of), new V[] {o.at}, 0, listed(o.is))) ? r[0] : listed(v);
   }
   /** The form of one value of a function, if that is known. */
   private Shape part(Shape g, V x) {
@@ -2540,7 +2717,8 @@ final class Compiler implements ToolGlobals {
     if (i == path.length) return v; if (f0 instanceof V.Lam && !listed((V.Lam) f0)) throw ask("a function that TLC keeps without its values"); V f = opened(f0);
     if (!(f instanceof V.Any)) { V[] r = {null}; if (code.attempt(() -> r[0] = change(f, path, i, v))) return r[0]; }
     V g = i == path.length - 1 ? v : put(select(f, path[i]), path, i + 1, v);
-    return made("except", Questions.ANY, l -> l[0].takeExcept(new ValueExcept(new Value[] {l[1]}, l[2])), f, path[i], g);
+    // TLC warns if a field has a name of another kind. Nobody knows yet whether this is the place that is meant, so then it has to do that itself.
+    return made("except", Questions.ANY, l -> { if (l[0] instanceof TupleValue && !(l[1] instanceof IntValue) || l[0] instanceof RecordValue && !(l[1] instanceof StringValue)) throw ask("a field name of another kind"); return l[0].takeExcept(new ValueExcept(new Value[] {l[1]}, l[2])); }, f, path[i], g);
   }
   private V change(V f, V[] path, int i, V v) {
     if (f instanceof V.Seq) { // `at` has looked whether the place is there
@@ -2637,7 +2815,7 @@ final class Compiler implements ToolGlobals {
   }
   V method(MethodValue m, V[] a, int want) {
     String n = QuietTool.method(m); V[] r = {null}; boolean any = false; if (!inside() && want != Questions.BOOL || QuietTool.folds(m) || QuietTool.finite(m)) for (V x : a) if (x instanceof V.Lam && (QuietTool.folds(m) || QuietTool.finite(m) || !listed((V.Lam) x))) throw ask("a function that TLC keeps without its values"); for (int i = 0; i < a.length; i++) { a[i] = opened(listed(a[i])); any |= a[i] instanceof V.Any || opens(a[i]); }
-    boolean std = n.startsWith("tlc2.module.") && !n.startsWith("tlc2.module.Bags."), number = !any || std && (n.startsWith("tlc2.module.Naturals.") || n.startsWith("tlc2.module.Integers."));
+    boolean std = n.startsWith("tlc2.module.") && !n.startsWith("tlc2.module.Bags."), number = !any || std && (n.startsWith("tlc2.module.Naturals.") || n.startsWith("tlc2.module.Integers.")) || n.equals("tlc2.module.FiniteSets.Cardinality") && open(a[0]);
     if (std && number && code.attempt(() -> r[0] = method(n.substring(n.lastIndexOf('.') + 1), n, a))) return r[0];
     if (n.equals("tlc2.module.Sequences.Seq")) return new V.Lots(V.Lots.SEQUENCES, a, null);
     if (n.equals("tlc2.module.TLC.Assert")) { code.need(bool(a[0]), "an assertion that fails"); return known(BoolValue.ValTrue); }
@@ -2660,10 +2838,10 @@ final class Compiler implements ToolGlobals {
     V[] a = given; if (SEQUENCES.contains(op)) { a = given.clone(); a[0] = sequence(a[0]); if (op.equals("Concat")) a[1] = sequence(a[1]); }
     boolean all = true; for (V v : a) all &= v instanceof V.Known; if (all) throw ask("a constant that can't be worked out");
     switch (op) {
-      case "Plus": return in(code.op(Code.ADD, num(a[0]), num(a[1])));
-      case "Minus": return in(code.op(Code.SUB, num(a[0]), num(a[1])));
-      case "Times": return in(code.op(Code.MUL, num(a[0]), num(a[1])));
-      case "Neg": return in(code.op(Code.SUB, code.constant(0), num(a[0])));
+      case "Plus": return tested(code.regs, code.op(Code.ADD, num(a[0]), num(a[1])));
+      case "Minus": return tested(code.regs, code.op(Code.SUB, num(a[0]), num(a[1])));
+      case "Times": return tested(code.regs, code.op(Code.MUL, num(a[0]), num(a[1])));
+      case "Neg": return tested(code.regs, code.op(Code.SUB, code.constant(0), num(a[0])));
       case "LT": return new V.Bool(code.op(Code.LT, num(a[0]), num(a[1])));
       case "GT": return new V.Bool(code.op(Code.LT, num(a[1]), num(a[0])));
       case "LE": return new V.Bool(code.not(code.op(Code.LT, num(a[1]), num(a[0]))));
@@ -2681,7 +2859,7 @@ final class Compiler implements ToolGlobals {
         }
         return seq(whole, w);
       } { V.Fcn f = fcn(a[0]), g = fcn(a[1]); if (f.kind != V.TUPLE || g.kind != V.TUPLE) throw ask("a sequence"); V[] v = Arrays.copyOf(f.vals, f.vals.length + g.vals.length); System.arraycopy(g.vals, 0, v, f.vals.length, g.vals.length); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, v.length), v)); }
-      case "Cardinality": { if (a[0] instanceof V.Range) { V.Range r = (V.Range) a[0]; return in(code.pick(code.op(Code.LT, r.hi, r.lo), code.constant(0), code.op(Code.ADD, code.op(Code.SUB, r.hi, r.lo), code.constant(1)))); } if (a[0] instanceof V.One) return known(IntValue.gen(1)); if (a[0] instanceof V.Few) return new V.Int(size(inOrder((V.Few) a[0]))); V.Set s = set(a[0]); if (s == null) throw ask("a set that is not known"); int n = code.constant(0); for (int w : s.w) n = code.op(Code.ADD, n, code.op(Code.COUNT, w, w)); if (code.known(n) == null) code.span(n, 0, s.list.length); return new V.Int(n); }
+      case "Cardinality": { if (a[0] instanceof V.Range) { V.Range r = (V.Range) a[0]; return tested(code.regs, code.pick(code.op(Code.LT, r.hi, r.lo), code.constant(0), code.op(Code.ADD, code.op(Code.SUB, r.hi, r.lo), code.constant(1)))); } if (a[0] instanceof V.One) return known(IntValue.gen(1)); if (a[0] instanceof V.Few) return new V.Int(size(inOrder((V.Few) a[0]))); V.Set s = open(a[0]) ? bits(a[0], true) : set(a[0]); if (s == null) throw ask("a set that is not known"); int n = code.constant(0); for (int w : s.w) n = code.op(Code.ADD, n, code.op(Code.COUNT, w, w)); if (code.known(n) == null) code.span(n, 0, s.list.length); return new V.Int(n); }
       case "Len": if (a[0] instanceof V.Seq) return new V.Int(seq(a[0]).len); { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE) throw ask("a sequence"); return known(IntValue.gen(f.vals.length)); }
       case "Head": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); if (s.vals.length == 0) throw ask("an empty sequence", true); code.need(code.op(Code.LT, code.constant(0), s.len), "an empty sequence"); return s.vals[0]; } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE || f.vals.length == 0) throw ask("a sequence"); return f.vals[0]; }
       case "Tail": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); int n = s.vals.length; if (n == 0) throw ask("an empty sequence", true); code.need(code.op(Code.LT, code.constant(0), s.len), "an empty sequence"); V[] w = Arrays.copyOfRange(s.vals, 1, n); int l = code.op(Code.SUB, s.len, code.constant(1)); return seq(l, w); } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE || f.vals.length == 0) throw ask("a sequence"); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, f.vals.length - 1), Arrays.copyOfRange(f.vals, 1, f.vals.length))); }
@@ -2708,6 +2886,11 @@ final class Compiler implements ToolGlobals {
       default: throw ask("the method " + name);
     }
   }
-  /** A number of 32 bits; a larger one is an error in TLC. */
-  V in(int r) { Long k = code.known(r); if (k != null) { if (k != (int) (long) k) throw ask("an overflow", true); return new V.Int(r); } int ok = code.op(Code.EQ, code.op(Code.SHR, code.op(Code.ADD, r, code.constant(1L << 31)), code.constant(32)), code.constant(0)); code.need(ok, "an overflow"); return new V.Int(r); }
+  /** A number of 32 bits; a larger one is an error in TLC. `had`: how many registers there were before it was worked out. */
+  V tested(int had, int r) {
+    Long k = code.known(r); if (k != null) { if (k != (int) (long) k) throw ask("an overflow", true); return new V.Int(r); } long[] s = code.span(r); if (s != null && s[0] >= Integer.MIN_VALUE && s[1] <= Integer.MAX_VALUE) return new V.Int(r);
+    int ok = code.op(Code.EQ, code.op(Code.SHR, code.op(Code.ADD, r, code.constant(1L << 31)), code.constant(32)), code.constant(0)); code.need(ok, "an overflow");
+    // If it was only worked out now, the test stands directly behind it, and nobody finds the register again without having passed it. Else it can stand further out, where nobody has made the test.
+    if (r >= had) code.tested(r); else r = code.own(r); return new V.Int(r);
+  }
 }

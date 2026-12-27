@@ -52,7 +52,8 @@ final class Forms {
       }
     }
   }
-  private static V put(V v, int[] r, int[] at) {
+  /** The same description with these registers. */
+  static V put(V v, int[] r, int[] at) {
     if (v instanceof V.Int) return new V.Int(r[at[0]++]);
     if (v instanceof V.Bool) return new V.Bool(r[at[0]++]);
     if (v instanceof V.Str) return new V.Str(r[at[0]++]);

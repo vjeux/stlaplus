@@ -352,24 +352,50 @@ final class Out {
     s.append("pub const STATICS_END: u32 = ").append(b.staticEnd).append('\n');
     s.append("pub const CLASS_WORDS: u32 = ").append(words).append('\n');
     s.append("\n/// Whether objects of a class stay in memory, see Build.LASTING in the translator.\npub fn lasting(c: u32, vm: VM) -> bool { ").append(b.lasting().isEmpty() ? "false" : b.lasting().stream().map(k -> "vm.isSub(c, C_" + k.name + ")").collect(Collectors.joining(" || "))).append(" }\n");
-    s.append("\n// For each class: number, superclass, last class below it, words, words with references, all interfaces, flags, name.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
-    s.append("pub const CLASS_TABLE: str = \"");
+    // Numbers, so that nobody has to read a text when the program starts.
+    s.append("\n// For each class eight numbers: superclass, last class below it, words, flags, and where its words with references, its interfaces (all of them) and its name begin in the lists behind this one, and the next class whose name has the same hash, or 0.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
+    int[][] of = new int[b.classCount + 1][8];
+    for (int i = 0; i < b.classCount; i++) { of[i][1] = i; of[i][2] = 1; }
+    List<Integer> refs = new ArrayList<>(), ifs = new ArrayList<>();
+    StringBuilder names = new StringBuilder();
+    Integer[] heads = new Integer[4096];
+    Arrays.fill(heads, 0);
+    int at = 0, length = 0;
     for (Cls c : l) {
-      List<Integer> refs = new ArrayList<>();
-      for (Cls k = c; k != null; k = k.sup) for (Fld v : k.fields) if (!v.isStatic && Model.isRef(v.ty)) refs.add(v.off);
-      Collections.sort(refs);
+      for (; at <= c.id; at++) { of[at][4] = refs.size(); of[at][5] = ifs.size(); of[at][6] = length; }
+      List<Integer> r = new ArrayList<>();
+      for (Cls k = c; k != null; k = k.sup) for (Fld v : k.fields) if (!v.isStatic && Model.isRef(v.ty)) r.add(v.off);
+      Collections.sort(r);
+      refs.addAll(r);
       Set<Cls> up = new LinkedHashSet<>(c.ifs);
       for (Cls k = c; k != null; k = k.sup) for (Cls i : k.ifs) { up.add(i); interfaces(i, up); }
-      s.append(c.id).append(' ').append(c.sup == null ? 0 : c.sup.id).append(' ').append(c.last).append(' ').append(c.words).append(' ')
-          .append(refs.isEmpty() ? "-" : refs.stream().map(String::valueOf).collect(Collectors.joining(","))).append(' ')
-          .append(up.isEmpty() ? "-" : up.stream().map(i -> String.valueOf(i.id)).collect(Collectors.joining(","))).append(' ')
-          .append((c.iface ? 1 : 0) | (c.abs ? 2 : 0) | (c.isEnum ? 4 : 0) | (c.lambda != null ? 8 : 0) | c.ifs.size() << 4 | (int) (c.flags & 0x761f) << 16).append(' ')
-          .append(c.flat.replace("$", "$$")).append("\\n");
+      for (Cls i : up) ifs.add(i.id);
+      int[] n = of[c.id];
+      n[0] = c.sup == null ? 0 : c.sup.id;
+      n[1] = c.last;
+      n[2] = c.words;
+      n[3] = (c.iface ? 1 : 0) | (c.abs ? 2 : 0) | (c.isEnum ? 4 : 0) | (c.lambda != null ? 8 : 0) | c.ifs.size() << 4 | (int) (c.flags & 0x761f) << 16;
+      int h = 0;
+      for (byte x : c.flat.getBytes(java.nio.charset.StandardCharsets.UTF_8)) h = h * 31 + x;
+      h = (h ^ h >>> 16) & 4095;
+      n[7] = heads[h];
+      heads[h] = c.id;
+      names.append(c.flat.replace("$", "$$"));
+      length += c.flat.length();
     }
-    s.append("\"\n\n// Static fields with references.\npub const STATIC_REFS: str = \"");
-    int n = 0;
-    for (Cls c : l) for (Fld v : c.fields) if (v.isStatic && v.off != 0 && Model.isRef(v.ty)) s.append(n++ == 0 ? "" : ",").append(v.off);
-    s.append(n == 0 ? "-" : "").append("\"\n\n// Static fields that start with a value.\npub fn staticImage(vm: VM) {\n");
+    for (; at <= b.classCount; at++) { of[at][4] = refs.size(); of[at][5] = ifs.size(); of[at][6] = length; }
+    s.append("pub const CLASS_FACTS: [u32; ").append(of.length * 8).append("] = [");
+    for (int i = 0; i < of.length; i++) { s.append(i == 0 ? "\n" : ",\n"); for (int k = 0; k < 8; k++) s.append(k == 0 ? "" : ", ").append(of[i][k]); }
+    s.append("]\n");
+    s.append("\n// The first class for each hash, see `Class.find` in runtime/natives.blood.\n");
+    numbers(s, "CLASS_HASHES", Arrays.asList(heads));
+    numbers(s, "CLASS_REFS", refs);
+    numbers(s, "CLASS_IFS", ifs);
+    s.append("pub const CLASS_NAMES: str = \"").append(names).append("\"\n\n// Static fields with references.\n");
+    List<Integer> fields = new ArrayList<>();
+    for (Cls c : l) for (Fld v : c.fields) if (v.isStatic && v.off != 0 && Model.isRef(v.ty)) fields.add(v.off);
+    numbers(s, "STATIC_REFS", fields);
+    s.append("\n// Static fields that start with a value.\npub fn staticImage(vm: VM) {\n");
     for (Cls c : l) for (Fld v : c.fields) {
       if (!v.isStatic || v.off == 0 || v.image == null || v.image instanceof Integer && Model.isRef(v.ty)) continue;
       String t = Emit.constText(v.image, v.ty);
@@ -379,6 +405,12 @@ final class Out {
     return s.append("}\n").toString();
   }
 
+  /** A list of numbers. A zero stands behind it, because it can't be empty. */
+  private static void numbers(StringBuilder s, String name, List<Integer> l) {
+    s.append("pub const ").append(name).append(": [u32; ").append(l.size() + 1).append("] = [");
+    for (int i = 0; i < l.size(); i++) s.append(l.get(i)).append(i % 20 == 19 ? ",\n" : ", ");
+    s.append("0]\n");
+  }
   static void interfaces(Cls c, Set<Cls> out) { for (Cls k = c; k != null; k = k.sup) for (Cls i : k.ifs) if (out.add(i)) interfaces(i, out); }
 
   String dispatch() {
@@ -417,9 +449,13 @@ final class Out {
   final Map<String, Integer> selectors = new LinkedHashMap<>();
   /** Name and types of the methods that classes of the user can override, by number. */
   String selectors() {
-    StringBuilder s = new StringBuilder("\n// Methods that classes of the user can override, by number.\npub const SELECTORS: str = \"");
-    for (String k : selectors.keySet()) s.append(k.replace("$", "$$")).append("\\n");
-    return s.append("\"\npub fn Interpreter.selectors(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(SELECTORS, vm, mut th)? }\n").toString();
+    StringBuilder s = new StringBuilder("\n// Methods that classes of the user can override, by number: where each text begins, and where the last one ends.\n"), t = new StringBuilder();
+    List<Integer> at = new ArrayList<>();
+    int n = 0;
+    for (String k : selectors.keySet()) { at.add(n); n += k.getBytes(java.nio.charset.StandardCharsets.UTF_8).length; t.append(k.replace("$", "$$")); }
+    at.add(n);
+    numbers(s, "SELECTORS_AT", at);
+    return s.append("pub const SELECTORS: str = \"").append(t).append("\"\n").toString();
   }
   int selector(Meth m) { return selectors.computeIfAbsent(m.jname + m.desc, x -> selectors.size()); }
 
@@ -477,22 +513,42 @@ final class Out {
     return s.append(')').append((t.fx & Model.THR) != 0 ? "?" : "").toString();
   }
 
-  /** String constants live at fixed addresses behind the class objects, each followed by its characters. */
+  /** String constants live at fixed addresses behind the class objects, each followed by its characters: the words as they are in the heap, so that they only have to be copied. */
   String strings() {
     Cls str = w.classes.get("java.lang.String"), cls = w.classes.get("java.lang.Class");
-    int sw = str.words, at = b.staticEnd + b.classCount * (cls == null ? 4 : cls.words);
+    int from = b.staticEnd + b.classCount * (cls == null ? 4 : cls.words), at = from, value = 0, hash = 0;
+    for (Fld v : str.fields) if (!v.isStatic) { if (v.jname.equals("value")) value = v.off; else if (v.jname.equals("hash")) hash = v.off; else throw new IllegalStateException("a field of String that its constants do not have: " + v.jname); }
     StringBuilder s = new StringBuilder("namespace stla\n\n// String constants. The runtime puts them into the heap in this order when it starts.\n");
     s.append("pub const LITERALS_START: u32 = ").append(at).append('\n');
-    StringBuilder t = new StringBuilder();
+    List<Integer> t = new ArrayList<>();
+    int size = 1024;
+    while (size < 2 * b.literals.size()) size *= 2;
+    Integer[] places = new Integer[size];
+    Arrays.fill(places, 0);
     for (String k : b.literals.keySet()) {
-      String q = quote(k);
-      s.append("pub const ").append(b.litName(k)).append(": Str = Str { r: ").append(at).append(" } // ").append(q).append('\n');
-      at += sw + 2 + (k.length() + 1) / 2;
-      t.append(q, 1, q.length() - 1).append("\\n");
+      int h = k.hashCode();
+      for (h = (h ^ h >>> 16) & size - 1; places[h] != 0; h = h + 1 & size - 1) { }
+      places[h] = at;
+      s.append("pub const ").append(b.litName(k)).append(": Str = Str { r: ").append(at).append(" } // ").append(quote(k)).append('\n');
+      int[] n = new int[str.words + 2 + (k.length() + 1) / 2];
+      n[0] = str.id;
+      n[value] = at + str.words;
+      n[hash] = k.hashCode();
+      n[str.words] = CHARS;
+      n[str.words + 1] = k.length();
+      // Two chars go into a word.
+      for (int i = 0; i < k.length(); i++) n[str.words + 2 + i / 2] |= k.charAt(i) << 16 * (i % 2);
+      for (int i : n) t.add(i);
+      at += n.length;
     }
-    s.append("pub const LITERALS_END: u32 = ").append(at).append("\n\npub const LITERAL_TEXTS: str = \"").append(t).append("\"\n");
+    s.append("pub const LITERALS_END: u32 = ").append(at).append("\n\npub const LITERAL_WORDS: [u32; ").append(at - from).append("] = [");
+    for (int i = 0; i < t.size(); i++) s.append(i == 0 ? "" : i % 20 == 0 ? ",\n" : ", ").append(Integer.toUnsignedString(t.get(i)));
+    s.append("]\n\n// Where the constants are, by their hash codes, see `Native.literal` in runtime/natives.blood. How many places there are is a power of two.\n");
+    numbers(s, "LITERAL_PLACES", Arrays.asList(places));
     return s.toString();
   }
+  /** The class of an array of chars: `A_CHAR` in runtime/heap.blood. */
+  private static final int CHARS = 4;
 
   /** Java's texts for null, those that the program can need. */
   String nulls() throws IOException {

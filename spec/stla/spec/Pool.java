@@ -8,17 +8,22 @@ import tlc2.value.impl.*;
  * are made from words have to share, too: what was made lately from the same words is taken again. All of it is sorted, so nobody changes it later.
  */
 final class Pool {
-  private final IntValue[] numbers;
-  private final V[] of; private final long[][] words; private final Value[] made; private final int shift;
+  private IntValue[] numbers = new IntValue[64]; private int others;
+  private V[] of; private long[][] words; private Value[] made; private int shift;
   /** Words that all of these may have together, and those that they have. */
   private final long most; private long used;
   private static final int EACH = 8;
+  /** How many places there are in the end. Most models are small, and a table that nobody fills costs as much time as all the rest of them: so there are few until as many values were made. */
+  private final int size; private int fresh;
   /** `bytes` is about what it may take: some 64 for each word. */
   Pool(long bytes) {
-    most = Math.max(1024, bytes / 64); int k = 64 - Long.numberOfLeadingZeros(Math.min(most / EACH, 1 << 16) - 1), n = 1 << k; shift = 64 - k;
-    of = new V[n]; words = new long[n][]; made = new Value[n]; numbers = new IntValue[1 << Math.min(k + 3, 14)];
+    most = Math.max(1024, bytes / 64); size = 64 - Long.numberOfLeadingZeros(Math.min(most / EACH, 1 << 16) - 1); places(Math.min(size, 6));
   }
-  private IntValue number(int x) { int i = x & numbers.length - 1; IntValue v = numbers[i]; if (v == null || v.val != x) numbers[i] = v = IntValue.gen(x); return v; }
+  private void places(int k) { shift = 64 - k; of = new V[1 << k]; words = new long[1 << k][]; made = new Value[1 << k]; used = 0; }
+  private IntValue number(int x) {
+    int i = x & numbers.length - 1; IntValue v = numbers[i]; if (v != null && v.val == x) return v; int n = 1 << Math.min(size + 3, 14); if (numbers.length < n && ++others > numbers.length) numbers = new IntValue[n];
+    return numbers[x & numbers.length - 1] = IntValue.gen(x);
+  }
 
   /** Like {@link V2#build}, from words that stand one after the other, in the order of {@link V2#registers}. */
   Value read(V v, long[] w, int[] at, Kept kept) {
@@ -39,6 +44,7 @@ final class Pool {
     Value r = make(v, w, at, kept);
     if (at[0] != from + n) throw new IllegalStateException("words of a value");
     if (n > most / 4) return r;
+    if (of.length < 1 << size && ++fresh > of.length) { places(size); k = (int) (h * Pack.MIX >>> shift); }
     used += n + EACH - (of[k] == null ? 0 : words[k].length + EACH);
     if (used > most) { Arrays.fill(of, null); Arrays.fill(words, null); Arrays.fill(made, null); used = n + EACH; }
     of[k] = v; words[k] = Arrays.copyOfRange(w, from, from + n); made[k] = r;

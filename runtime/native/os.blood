@@ -78,6 +78,8 @@ pub shareable extern service Os {
     fn limit() -> u64 = "stla_limit";
     fn stacks(bytes: u64) -> () = "stla_stacks";
     fn extend(at: u64, bytes: u64) -> i32 = "stla_extend";
+    /// Gives memory of the heap back to the system. The addresses stay, and have zeros when they are used again.
+    fn giveBack(at: u64, bytes: u64) -> () = "stla_give_back";
     fn pipes() -> () = "stla_pipes";
     fn signalSet(n: i32, kind: i32) -> i32 = "stla_signal_set";
     fn signalNext() -> i32 = "stla_signal_next";
@@ -91,4 +93,41 @@ pub shareable extern service Os {
     fn copy8(to: u64, from_: u64, n: u64) -> () = "stla_copy8";
     fn copy16(to: u64, from_: u64, n: u64) -> () = "stla_copy16";
     fn copy32(to: u64, from_: u64, n: u64) -> () = "stla_copy32";
+    /// Copies words of the program into the heap.
+    fn words(to: u64, @ptr from_: [u32], n: u64) -> () = "stla_words";
+}
+
+/// The name of the user's locale, if the variables name the same one for everything, it has UTF-8 and all of its files are there; else nothing. Then its name and encoding are known, and the C library needs
+/// not load twelve files, which takes longer than all that TLC does with a small model until it reads it.
+pub fn VM.plainLocale(vm: VM) -> Vec<u8> needs { Os } {
+    let e = vm.env.view_of()
+    let all: Vec<u8> = Vec.new()
+    let lang: Vec<u8> = Vec.new()
+    let parts: Vec<Vec<u8>> = Vec.new()
+    let i: u64 = 0
+    while i < e.len() {
+        let end = std.bytes.find_byte(e, i, e.len(), 0)
+        let v = e[i..end]
+        i = end + 1
+        let k = std.bytes.find_byte(v, 0, v.len(), '=')
+        if k >= v.len() { continue }
+        let n = v[0..k]
+        // Only the first variable with a name counts; two of them, or files in another place, are left to the C library.
+        if equal(n, "LOCPATH") { return Vec.new() }
+        if k + 1 == v.len() { continue }
+        if equal(n, "LC_ALL") { if all.len() > 0 { return Vec.new() }; all = after(v, k + 1) } else if equal(n, "LANG") { if lang.len() > 0 { return Vec.new() }; lang = after(v, k + 1) } else if begins(n, "LC_") { parts.push(after(v, k + 1)) }
+    }
+    let name = if all.len() > 0 { all } else { for p in parts { if !std.bytes.eq(p, lang) { return Vec.new() } }; lang }
+    let dot: u64 = 0
+    while dot < name.len() && (name[dot] >= 'A' && name[dot] <= 'Z' || name[dot] >= 'a' && name[dot] <= 'z' || name[dot] == '_') { dot += 1 }
+    if dot == 0 || dot > 40 { return Vec.new() }
+    if !equal(name[dot..name.len()], ".UTF-8") && !equal(name[dot..name.len()], ".utf8") { return Vec.new() }
+    for f in ["LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES/SYS_LC_MESSAGES", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION"] {
+        let p = joined("/usr/lib/locale/", name[0..dot])
+        add(mut p, ".utf8/")
+        add(mut p, f)
+        p.push(0)
+        if (try { Os.access(p, 4)? } catch { std.os.Errno { .. } => -1 }) != 0 { return Vec.new() }
+    }
+    name
 }

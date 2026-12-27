@@ -44,10 +44,10 @@ final class Terms {
   private Value[] values = new Value[256]; private int n = 1;
   /** Places with the number of a form, and with that of a class; 0 for an empty one. */
   private int[] forms = new int[512], classes = new int[512]; private int many;
-  /** Bytes that may still be used. */
-  private long left;
+  /** The memory for all of this, together with the states of the store. */
+  final Share share;
   final Lists lists = new Lists(this);
-  Terms(Kept kept, long bytes) { this.kept = kept; left = bytes; pair = new Pair(); number(pair); place(table); }
+  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); pair = new Pair(); number(pair); place(table); }
 
   // ---------------------------------------------------------------- values
 
@@ -120,6 +120,13 @@ final class Terms {
     int o = end + 2, m = k + 1; if (Run.MACHINE == 2 && (r != run(NOTHING, cells, o + 1, o + m) || t >= 0 && t != type(kind, k, cells, o))) throw new IllegalStateException("another hash or type of a value");
     int h = hash(kind, k, r, cells, o, m), f = find(kind, k, cells, o, m, h); if (f > 0) return f; if (t < 0) t = type(kind, k, cells, o); more(); return put(kind, k, m, r, h, t);
   }
+  /** The set with the first `n` words that stand in `aside`, in TLC's order. `t`: its type, or -1 if nobody knows it yet. */
+  private int put(int n, int t) {
+    room(n); System.arraycopy(aside, 0, cells, end + 2, n); int o = end + 2; long r = run(NOTHING, cells, o, o + n); if (Run.MACHINE == 2 && t >= 0 && t != type(SET, n, cells, o)) throw new IllegalStateException("another type of a set");
+    int h = hash(SET, n, r, cells, o, n), f = find(SET, n, cells, o, n, h); if (f > 0) return f; if (t < 0) t = type(SET, n, cells, o); more(); return put(SET, n, n, r, h, t);
+  }
+  /** Room for the words of a result. It is not in the store: while they are looked for, a comparison can put a value there that nobody has needed so far, such as a member of an interval. */
+  private long[] aside(int n) { if (n > aside.length) aside = new long[2 * n]; return aside; } private long[] aside = new long[64];
   /** The form that has these words, or 0. */
   private int find(int kind, int k, long[] w, int o, int m, int h) {
     int mask = forms.length - 1, f; long top = (long) kind << 32 | k; long[] p = cells;
@@ -153,13 +160,13 @@ final class Terms {
 
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
-    long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd(); if (size * 8L > left || size > 1 << 30) throw full();
-    try { long[] c = Arrays.copyOf(cells, (int) size); left -= (size - cells.length) * 8L; cells = c; place(table); } catch (OutOfMemoryError e) { throw full(); }
+    long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd(); if (!share.has(size * 8L) || size > 1 << 30) throw full();
+    try { long[] c = Arrays.copyOf(cells, (int) size); share.take((size - cells.length) * 8L); cells = c; place(table); } catch (OutOfMemoryError e) { throw full(); }
   }
   /** Room for the number of one more value, and in the tables. */
   private void more() {
-    long need = (n == values.length ? n * 12L : 0) + ((n + 1 + many) * 2 > forms.length ? forms.length * 8L : 0); if (need == 0) return; if (need > left) throw full();
-    if (n == values.length) try { Value[] v = Arrays.copyOf(values, n * 2); runs = Arrays.copyOf(runs, n * 2); values = v; } catch (OutOfMemoryError e) { throw full(); } left -= need;
+    long need = (n == values.length ? n * 12L : 0) + ((n + 1 + many) * 2 > forms.length ? forms.length * 8L : 0); if (need == 0) return; if (!share.has(need)) throw full();
+    if (n == values.length) try { Value[] v = Arrays.copyOf(values, n * 2); runs = Arrays.copyOf(runs, n * 2); values = v; } catch (OutOfMemoryError e) { throw full(); } share.take(need);
   }
   /** Writes down in a table of answers where the cells stand. */
   private void place(long[] table) { if (Run.MACHINE > 0) try { Machine.cells(table, cells); } catch (LinkageError e) { } }
@@ -197,10 +204,12 @@ final class Terms {
   // ---------------------------------------------------------------- TLC's values
 
   private static Code.Ask no() { return new Code.Ask("a value that TLC has not listed"); }
+  /** How many parts of values were looked at one after the other. For those that may only do so much: a value can be small and still take long, because it lies in another one that lies in another one. */
+  long looked;
   /** The word of a value; asks if it has none. */
   long of(Value v) { return word(number(v)); }
   private int number(Value v) {
-    if (v instanceof IntValue) return atom(INT, ((IntValue) v).val);
+    looked++; if (v instanceof IntValue) return atom(INT, ((IntValue) v).val);
     if (v instanceof BoolValue) return atom(BOOL, ((BoolValue) v).val ? 1 : 0);
     if (v instanceof StringValue) { if (kept.wide(((StringValue) v).val)) throw no(); return atom(STR, kept.add(((StringValue) v).val)); }
     if (v instanceof ModelValue) { if (((ModelValue) v).type != 0) throw no(); return atom(MOD, ((ModelValue) v).index); }
@@ -220,7 +229,11 @@ final class Terms {
   String show(long w, int want) { return w == NO ? "nothing" : want == Questions.INT || want == Questions.BOOL ? "" + w : tlc(form(w)) + " (" + form(w) + ", " + (int) w + ")"; }
   /** TLC's value for a word. Values share their parts. */
   Value value(long w) { return tlc(form(w)); }
-  private Value tlc(int f) { int i = (int) (cell(f, 0) >>> 32); Value v = values[i]; return v != null ? v : (values[i] = make(f)); }
+  private Value tlc(int f) { int i = (int) (cell(f, 0) >>> 32); Value v = values[i]; if (v != null) return v; if (brief) { if (last == lately.length) lately = Arrays.copyOf(lately, 2 * last); lately[last++] = i; } return values[i] = make(f); }
+  /** Whether the values that are made from now on are only needed for a while, and which of them there are: when the store hands over, all states that wait are made at once, and TLC writes most of them to its queue on the disk. */
+  private boolean brief; private int[] lately = new int[256]; private int last;
+  void brief() { brief = true; }
+  void forget() { while (last > 0) values[lately[--last]] = null; }
   private Value make(int f) {
     int m = count(f), k = kind(f);
     switch (k) {
@@ -254,7 +267,7 @@ private static boolean functions(int k) { return k >= TUPLE && k <= FUNCTION; }
 private long start(int f) { return low(domain(f)); }
 /** `f.compareTo(c)` */
 int compare(int f, int c) {
-  if (cls(f) == cls(c)) return 0;
+  if (cls(f) == cls(c)) return 0; looked++;
   int j = kind(f), k = kind(c);
   if (k == MOD) return j == MOD ? token(atom(f)) - token(atom(c)) : 1; if (j == MOD) return -1;
   if (j <= STR) { if (j != k) throw no(); return j == INT ? Integer.compare(atom(f), atom(c)) : j == BOOL ? atom(f) - atom(c) : kept.order(atom(f)) - kept.order(atom(c)); }
@@ -289,10 +302,20 @@ boolean equal(int f, int c) {
   return true;
 }
 /** `s.member(x)` */
+/** Members that are looked at one after the other. */ private static final int FEW = 16;
+/** Whether a value is of the type that all members of a set have. Then TLC can compare it with each of them, and only one of its class is equal to it. The set has members. */
+private boolean kin(int s, int x) { return kind(s) == SET && type(s) != 0 && type(form(cells[s + 2])) == type(x); }
+/** The same if the set has only a few: whether one of them is of the class of `x`. */
+private boolean near(int s, int m, int x) { int c = cls(x); long[] p = cells; for (int i = s + 2, e = i + m; i < e; i++) if ((int) p[i] == c) return true; return false; }
+/**
+ * Whether a value is a member.
+ *
+ * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `member`, from src/value.blood.
+ */
 boolean has(int s, int x) {
   if (kind(s) == RANGE) { if (kind(x) == INT) return atom(x) >= low(s) && atom(x) <= high(s); if (low(s) <= high(s) && kind(x) != MOD) throw no(); return false; }
-  if (kind(s) != SET) throw no();
-  int lo = 0, hi = count(s); while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, member(s, i)); if (d == 0) return true; if (d < 0) hi = i; else lo = i + 1; } return false;
+  if (kind(s) != SET) throw no(); int m = count(s); if (m == 0) return false; if (m <= FEW && kin(s, x)) return near(s, m, x);
+  int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, member(s, i)); if (d == 0) return true; if (d < 0) hi = i; else lo = i + 1; } return false;
 }
 /** `ValueVec.sort(true)`: the first of equal ones stays. Answers how many are left. */
 private int sort(int[] p, int m) { return sort(p, m, 0); }
@@ -316,11 +339,49 @@ private static final int MANY = 1 << 12;
 private void both(int a, int b) { if (!set(a) || !set(b) || count(a) > MANY || count(b) > MANY) throw no(); }
 /** `a.cup(b)`, and sorted. */
 int cup(int a, int b) {
-  both(a, b); int m = count(a), k = count(b), n = m; if (m == 0) return b; int[] p = new int[m + k]; for (int i = 0; i < m; i++) p[i] = member(a, i);
+both(a, b); int m = count(a), k = count(b), n = m; if (m == 0) return b; if (k == 0 && kind(a) == SET) return a;
+if (kind(a) == SET && kind(b) == SET && type(a) != 0 && type(a) == type(b)) {
+  // All of them can be compared. Those of `b` come in order, so each one stands behind the one before it.
+  long[] w = aside(m + k), q = cells; System.arraycopy(q, a + 2, w, 0, m); int at = 0;
+  for (int i = b + 2, e = i + k; i < e; i++) {
+    long v = q[i]; int x = form(v); if (m <= FEW && near(a, m, x)) continue; int lo = at, hi = n; boolean there = false; while (lo < hi && !there) { int j = lo + (hi - lo >> 1), d = compare(x, form(w[j])); if (d == 0) there = true; else if (d < 0) hi = j; else lo = j + 1; }
+    if (there) continue; System.arraycopy(w, lo, w, lo + 1, n - lo); w[lo] = v; n++; at = lo + 1;
+  }
+  return n == m ? a : put(n, type(a));
+}
+int[] p = new int[m + k]; for (int i = 0; i < m; i++) p[i] = member(a, i);
   for (int i = 0; i < k; i++) { int e = member(b, i); if (!has(a, e)) p[n++] = e; } return n == m ? tuple(SET, p, m) : tuple(SET, p, sort(p, n, m));
 }
 /** `a.cap(b)`; with `in` = false `a.diff(b)`. */
-int cap(int a, int b, boolean in) { both(a, b); int m = count(a), n = 0; int[] p = new int[m]; for (int i = 0; i < m; i++) { int e = member(a, i); if (has(b, e) == in) p[n++] = e; } return tuple(SET, p, n); }
+int cap(int a, int b, boolean in) {
+  both(a, b); int m = count(a), n = 0; if (kind(a) == SET) { long[] w = aside(m), q = cells; for (int i = a + 2, e = i + m; i < e; i++) if (has(b, form(q[i])) == in) w[n++] = q[i]; return n == m ? a : some(a, n); }
+  int[] p = new int[m]; for (int i = 0; i < m; i++) { int e = member(a, i); if (has(b, e) == in) p[n++] = e; } return tuple(SET, p, n); }
+/** Of the members of `a` those that stand in `aside`. */
+private int some(int a, int n) { return put(n, n == 0 ? NONE : type(a) != 0 ? type(a) : -1); }
+/**
+ * S \cup {x}, without a set for x. TLC looks for x with the same steps when it asks whether it is there, and when it sorts the result.
+ *
+ * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `H_ADD`, from src/held.blood.
+ */
+int with(int a, int x) {
+  if (!set(a) || count(a) > MANY) throw no(); int m = count(a); if (m == 0 || kind(a) != SET) return cup(a, tuple(SET, new int[] {x}, 1)); boolean one = kin(a, x); if (one && m <= FEW && near(a, m, x)) return a;
+  int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, form(cells[a + 2 + i])); if (d == 0) return a; if (d < 0) hi = i; else lo = i + 1; }
+  long[] w = aside(m + 1), q = cells; System.arraycopy(q, a + 2, w, 0, lo); w[lo] = word(x); System.arraycopy(q, a + 2 + lo, w, lo + 1, m - lo); return put(m + 1, one ? type(a) : -1);
+}
+/** S \ {x}, in the same way. TLC asks for each member of S whether it is in {x}. */
+int without(int a, int x) {
+  if (!set(a) || count(a) > MANY) throw no(); int m = count(a), n = 0; if (m == 0 || kind(a) != SET) return cap(a, tuple(SET, new int[] {x}, 1), false);
+  boolean one = kin(a, x); int c = cls(x); long[] w = aside(m), q = cells; for (int i = a + 2, e = i + m; i < e; i++) if ((int) q[i] != c && (one || compare(form(q[i]), x) != 0)) w[n++] = q[i]; return n == m ? a : some(a, n);
+}
+/**
+ * UNION of a set of sets, if TLC has a list of each of them. It compares each member with all that it has so far, and keeps the first of equal ones, in the order in which it found the sets. Here they are sorted. So this asks if some can't be compared, or if two equal ones
+ * are not written in the same way.
+ */
+int union(int a) {
+  if (kind(a) != SET || count(a) > MANY) throw no(); int m = count(a), n = 0; for (int i = 0; i < m; i++) { int s = member(a, i); if (kind(s) != SET) throw no(); n += count(s); if (n > MANY) throw no(); }
+  int[] p = new int[n]; n = 0; for (int i = 0; i < m; i++) { int s = member(a, i); for (int j = 0, k = count(s); j < k; j++) p[n++] = member(s, j); }
+  for (int f : p) if (type(f) == 0 || type(f) != type(p[0])) throw no(); return enumerated(p);
+}
 /** `a.isSubsetEq(b)` */
 boolean within(int a, int b) { both(a, b); for (int i = 0, m = count(a); i < m; i++) if (!has(b, member(a, i))) return false; return true; }
 /** The place of an argument, or -1 if the function has none like that. */
@@ -427,8 +488,8 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
     @Override long answer(long x, long y) { a[m] = x; b[m] = y; return m++; }
     /** Makes room for one more; true if there is none. */
     private boolean full() {
-      if (m < a.length) return false; if (left < m * 16L) return true;
-      try { long[] x = Arrays.copyOf(a, m * 2), y = Arrays.copyOf(b, m * 2); a = x; b = y; } catch (OutOfMemoryError e) { return true; } left -= m * 16L; return false;
+      if (m < a.length) return false; if (!share.has(m * 16L)) return true;
+      try { long[] x = Arrays.copyOf(a, m * 2), y = Arrays.copyOf(b, m * 2); a = x; b = y; } catch (OutOfMemoryError e) { return true; } share.take(m * 8L * 2); return false;
     }
     long first(long p) { return a[(int) p]; }
     long second(long p) { return b[(int) p]; }
@@ -470,9 +531,9 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** `-Dstla.compile.answers=N`, for tests: the table never gets more than about N places. */
   private static final int MOST = Integer.getInteger("stla.compile.answers", 1 << 26);
   private boolean wider() {
-    long need = (table.length - 4) * 16L; if (need > left || table[0] >= MOST) return false;
+    long need = (table.length - 4) * 16L; if (!share.has(need) || table[0] >= MOST) return false;
     long[] t; try { t = new long[4 + (table.length - 4) * 2]; } catch (OutOfMemoryError e) { return false; }
-    left -= need; t[0] = table[0] * 2 + 1; place(t); for (int p = 4; p < table.length; p += 4) if (table[p + 2] != 0) { int q = -find(t, table[p + 2], table[p], table[p + 1]); System.arraycopy(table, p, t, q, 4); }
+    share.take(need); t[0] = table[0] * 2 + 1; place(t); for (int p = 4; p < table.length; p += 4) if (table[p + 2] != 0) { int q = -find(t, table[p + 2], table[p], table[p + 1]); System.arraycopy(table, p, t, q, 4); }
     table = t; return true;
   }
   /** Whether TLC has to do something once, and after that there is an answer: it lists one of its constants. */

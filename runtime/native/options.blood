@@ -59,6 +59,8 @@ pub struct Options {
 struct Quit {}
 const FATAL: str = "Error: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit.\n"
 const VERSION: str = "sTLA+ version \"21.0.13\"\n"
+/// The line below it. The first line has the number of the Java that this program stands for, because scripts read it.
+const RELEASE: str = "Release 1.0.0 of sTLA+: tlaplus 7c00e6c4f (TLC 2026.12.16), in place of Java 21.0.13\n"
 
 pub fn add(mut v: Vec<u8>, s: str) { append(mut v, s) }
 pub fn append(mut v: Vec<u8>, s: [u8]) { for c in s { v.push(c) } }
@@ -136,8 +138,15 @@ fn parts(t: [u8], mut all: Vec<Vec<u8>>) -> bool {
 }
 
 /// A variable of the environment.
-fn variable(name: str) -> Option<Vec<u8>> needs { std.sys.Env } {
-    for e in std.os.environ_bytes() { let b = e.view_of(); let n = find(b, '='); if n < b.len() && equal(b[0..n], name) { return .Some(after(b, n + 1)) } }
+fn variable(env: [u8], name: str) -> Option<Vec<u8>> {
+    let i: u64 = 0
+    while i < env.len() {
+        let end = std.bytes.find_byte(env, i, env.len(), 0)
+        let b = env[i..end]
+        i = end + 1
+        let n = find(b, '=')
+        if n < b.len() && equal(b[0..n], name) { return .Some(after(b, n + 1)) }
+    }
     .None
 }
 
@@ -726,17 +735,17 @@ fn Options.part(o: Options, ram: u64) -> u64 needs { Os } {
     std.num.max<u64>(h, o.least)
 }
 
-/// Reads all of it: the variables, the arguments, files.
-pub fn options(args: Vec<std.bytes.Bytes>) -> Options needs { std.sys.Env, Os } {
+/// Reads all of it: the variables, which are `name=value` with a zero behind each, the arguments, files.
+pub fn options(args: Vec<std.bytes.Bytes>, env: [u8]) -> Options needs { Os } {
     let o = Options { properties: Vec.new(), given: Vec.new(), rest: Vec.new(), jar: false, lone: true, dry: false, switches: Vec.new(), system: false, heap: 0, least: 0, stack: 0, ram: 0, alone: false, collector: 0, percent: -1.0, small: -1.0, start: -1.0, free: false, processors: 0, cores: 0, physical: 0, last: false, hook: Vec.new(), logs: false, count: false, stress: 0, first: Vec.new(), out: Vec.new(), err: Vec.new(), ready: false, code: 0 }
-    o.ready = try { o.all(args)?; true } catch { Quit {} => false }
+    o.ready = try { o.all(args, env)?; true } catch { Quit {} => false }
     o
 }
-fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>) needs { std.sys.Env, Os } fails { Quit } {
+fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>, env: [u8]) needs { Os } fails { Quit } {
     let a: Vec<Vec<u8>> = Vec.new()
     let files = true
     let state: u32 = 0
-    if variable("JDK_JAVA_OPTIONS") is .Some(v) {
+    if variable(env, "JDK_JAVA_OPTIONS") is .Some(v) {
         add(mut o.first, "NOTE: Picked up JDK_JAVA_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n")
         let l: Vec<Vec<u8>> = Vec.new()
         if !parts(v, mut l) { return o.quit(["Error: Unmatched quote in environment variable JDK_JAVA_OPTIONS\n"])? }
@@ -750,8 +759,8 @@ fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>) needs { std.sys.Env, 
     let say: u32 = 0
     let show: u32 = 0
     // The class path stands among the options of the machine: the last one counts.
-    o.lone = variable("CLASSPATH") is .None
-    if variable("CLASSPATH") is .Some(v) { vm.push(joined(PATH, expanded(v))) } else { vm.push(joined(PATH, ".")) }
+    o.lone = variable(env, "CLASSPATH") is .None
+    if variable(env, "CLASSPATH") is .Some(v) { vm.push(joined(PATH, expanded(v))) } else { vm.push(joined(PATH, ".")) }
     o.launcher(a, mut vm, mut say, mut show)?
     if say == 3 { add(mut o.err, "sTLA+ full version \"21.0.13\"\n"); fail Quit {} }
     if say == 4 { add(mut o.out, "sTLA+ 21.0.13\n"); fail Quit {} }
@@ -760,12 +769,12 @@ fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>) needs { std.sys.Env, 
     let t = Tuning { any: false, diagnostic: false, experimental: false, collectors: 0, first: true, most: -1.0, small: -1.0, start: -1.0, free: false }
     let all: Vec<Vec<u8>> = Vec.new()
     let bad = false
-    if variable("JAVA_TOOL_OPTIONS") is .Some(v) { add(mut o.first, "Picked up JAVA_TOOL_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in JAVA_TOOL_OPTIONS"])? } }
+    if variable(env, "JAVA_TOOL_OPTIONS") is .Some(v) { add(mut o.first, "Picked up JAVA_TOOL_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in JAVA_TOOL_OPTIONS"])? } }
     // Here stands the default of the class path.
     let start = all.len()
     for x in vm { if begins(x, "-XX:VMOptionsFile=") { let f = after(x, 18); let c = contents(f) ?? { return o.refuse(["Could not open options file '", f, "'"])? }; if !parts(c, mut all) { bad = true } } else { all.push(x.view_of().to_vec()) } }
     if bad { return o.refuse(["Unmatched quote in the options file"])? }
-    if variable("_JAVA_OPTIONS") is .Some(v) { add(mut o.first, "Picked up _JAVA_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in _JAVA_OPTIONS"])? } }
+    if variable(env, "_JAVA_OPTIONS") is .Some(v) { add(mut o.first, "Picked up _JAVA_OPTIONS: "); append(mut o.first, v); add(mut o.first, "\n"); if !parts(v, mut all) { return o.refuse(["Unmatched quote in _JAVA_OPTIONS"])? } }
     for x in all { if equal(x, "-XX:+IgnoreUnrecognizedVMOptions") { t.any = true } else if equal(x, "-XX:-IgnoreUnrecognizedVMOptions") { t.any = false } }
     let k: u64 = 0
     for x in all { o.machine(x, mut t)?; if k > start && begins(x, PATH) { o.lone = false }; k += 1 }
@@ -790,10 +799,10 @@ fn Options.all(mut o: Options, args: Vec<std.bytes.Bytes>) needs { std.sys.Env, 
     if o.least > o.heap { return o.broken("Initial heap size set to a larger value than the maximum heap size")? }
     if o.heap > 93952409600000 { return o.broken("Could not reserve enough space for ${o.heap / 1024}KB object heap")? }
     if o.least == 0 { o.least = std.num.min<u64>(o.heap, std.num.max<u64>(8388608, (o.counted(ram).to_f64() * (if o.start < 0.0 { 1.5625 } else { o.start }) / 100.0).to_u64())) }
-    if say == 1 { add(mut o.err, VERSION); fail Quit {} }
-    if say == 2 { add(mut o.out, "sTLA+ 21.0.13\n"); fail Quit {} }
-    if show == 1 { add(mut o.first, VERSION) }
-    if show == 2 { add(mut o.out, "sTLA+ 21.0.13\n") }
+    if say == 1 { add(mut o.err, VERSION); add(mut o.err, RELEASE); fail Quit {} }
+    if say == 2 { add(mut o.out, "sTLA+ 21.0.13\n"); add(mut o.out, RELEASE); fail Quit {} }
+    if show == 1 { add(mut o.first, VERSION); add(mut o.first, RELEASE) }
+    if show == 2 { add(mut o.out, "sTLA+ 21.0.13\n"); add(mut o.out, RELEASE) }
     if say == 5 || say == 7 { add(mut o.err, USAGE); fail Quit {} }
     if say == 6 || say == 8 { add(mut o.out, USAGE); fail Quit {} }
     if o.rest.len() == 0 { add(mut o.err, USAGE); o.code = 1; fail Quit {} }

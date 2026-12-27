@@ -1,4 +1,5 @@
 ---- MODULE TwoWaysMeet ----
+\* compiler: -Dstla.compile.infer=false
 (* Two ways through the initial predicate give a value to different variables, and then the same conditions come for both. What is left to do was found again by the variables that have a value, but only the first six of
    them counted. So the second way got the steps of the first one, and half of the initial states were missing. *)
 EXTENDS Integers

@@ -45,8 +45,8 @@ public final class Class<T> implements java.io.Serializable {
   @Fx("vm") private static native boolean elemBelow(int a, int b);
   @Fx("gc") private static native int find(String name);
   int id() { return id; }
-  /** The lines of `Reflection.describe`, once somebody has asked for them: TLC looks for a field of a module's class again for each of its methods. */
-  volatile String[] members;
+  /** The words of the lines of `Reflection.describe`, once somebody has asked for them: TLC looks for a field of a module's class again for each of its methods. */
+  volatile String[][] members;
 
   /** Whether this class C says that it implements Comparable&lt;C&gt;. */
   public boolean comparesItself() { return user != null ? user.compares : Reflection.compares(id); }
@@ -163,7 +163,12 @@ public final class Class<T> implements java.io.Serializable {
     throw new NoSuchFieldException(name);
   }
   public Field getDeclaredField(String name) throws NoSuchFieldException { return field(java.util.Arrays.asList(Reflection.fields(this)), name); }
-  public Field getField(String name) throws NoSuchFieldException { return field(Reflection.publicFields(this), name); }
+  public Field getField(String name) throws NoSuchFieldException {
+    if (name == null) throw new NullPointerException();
+    Field f = Reflection.publicField(this, name);
+    if (f == null) throw new NoSuchFieldException(name);
+    return f;
+  }
   @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationClass) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (annotationClass.isInstance(a)) return (A) a; return null; }
   public java.lang.annotation.Annotation[] getDeclaredAnnotations() { return Reflection.annotationsOf(this).toArray(new java.lang.annotation.Annotation[0]); }
   public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> annotationClass) { return getAnnotation(annotationClass) != null; }

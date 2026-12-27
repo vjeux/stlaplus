@@ -10,7 +10,7 @@ import tlc2.value.impl.*;
 final class Lists {
   private final Terms terms; Lists(Terms t) { terms = t; }
   static final class One {
-    final Value[] list; final int id; final long[] words; private final long hash; /** For more than a few: places, each plus 1, by the number that equal values have in common. */ private final int[] at; private final Map<One, Value[]> joined = new IdentityHashMap<>(); private final Map<One, int[]> places = new IdentityHashMap<>(); private byte good; /** Values that are not here, but can be compared with all that are. */ private final Set<Long> others = new HashSet<>();
+    final Value[] list; final int id; final long[] words; private final long hash; /** For more than a few: places, each plus 1, by the number that equal values have in common. */ private final int[] at; private final Map<One, Value[]> met = new IdentityHashMap<>(), joined = new IdentityHashMap<>(); private final Map<One, int[]> places = new IdentityHashMap<>(); private byte good; /** Values that are not here, but can be compared with all that are. */ private final Set<Long> others = new HashSet<>();
     private One(Value[] l, int n, long[] w, long h) {
       list = l; id = n; words = w; hash = h; at = w.length > 8 ? new int[Integer.highestOneBit(w.length) * 4] : null; if (at == null) return; int m = at.length - 1;
       for (int i = w.length - 1; i >= 0; i--) { int q = first((int) w[i]); while (at[q] != 0 && (int) w[at[q] - 1] != (int) w[i]) q = q + 1 & m; if (at[q] == 0) at[q] = i + 1; }
@@ -44,6 +44,12 @@ final class Lists {
   Value[] join(Value[] a, Value[] b) {
     if (a == b) return a; if (Math.max(a.length, b.length) > V.MOST) return null; One x = of(a), y = of(b); if (x == y) return x.list; Value[] r = x.joined.get(y); if (r != null || x.joined.containsKey(y)) return r;
     if (x.has(y) && x.good()) r = x.list; else if (y.has(x) && y.good()) r = y.list; else { r = Shape.join(x.list, y.list); if (r != null) r = of(r).list; } x.joined.put(y, r); return r;
+  }
+  /**
+   * One list with the values of both, see `Shape.few`; null if there is none. The same two lists meet again and again while code is written, and each time TLC would have to compare all of the values. Whether it can compare two values does not change, nor how they are written.
+   */
+  Value[] both(Value[] a, Value[] b) {
+    One x = of(a), y = of(b); Value[] r = x.met.get(y); if (r != null || x.met.containsKey(y)) return r; r = Shape.few(Shape.both(a, b)); if (r != null) r = of(r).list; x.met.put(y, r); return r;
   }
   /** The list of these values in any order; null under the same conditions as for `join`. */
   Value[] from(List<Value> l) {

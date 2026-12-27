@@ -18,7 +18,7 @@ public class Points {
       List<String> l = new ArrayList<>(List.of(java(), "-XX:TieredStopAtLevel=1", "-Xss16m", "-Dpoints.at=" + at)); if (a.length > 6) l.addAll(List.of(a[6].split(","))); l.addAll(List.of("-cp", System.getProperty("java.class.path"), "Points", "write", new File(a[0]).getAbsolutePath()));
       int x = run(l, spec, name, a[3], new File(d, "a"), new File(d, "out"), null); File[] f = new File(d, "a").listFiles();
       if (f == null || f.length == 0 || x != 77 || !new File(f[0], "queue.chkpt").exists() || !new File(f[0], name + "-0.chkpt").exists()) none++; else {
-        x = run(new ArrayList<>(List.of(java(), "-XX:TieredStopAtLevel=1", "-Xss16m", "-cp", System.getProperty("java.class.path"), "tlc2.TLC")), spec, name, a[3], new File(d, "b"), new File(d, "out"), f[0]);
+        x = run(new ArrayList<>(List.of(java(), "-XX:TieredStopAtLevel=1", "-Xss16m", "-Dstla.compile=false", "-cp", System.getProperty("java.class.path"), "tlc2.TLC")), spec, name, a[3], new File(d, "b"), new File(d, "out"), f[0]);
         String o = java.nio.file.Files.readString(new File(d, "out").toPath()); if (o.contains(states + " distinct states found, 0 states left")) all++; else { lost++; System.out.println("asked at " + at + ": exit " + x + "\n" + o.lines().filter(s -> s.contains("states") || s.contains("rror") || s.contains("xception")).reduce("", (p, q) -> p + "  " + q + "\n")); }
       }
       delete(d);
