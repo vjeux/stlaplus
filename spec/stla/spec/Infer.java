@@ -15,7 +15,7 @@ import tlc2.value.impl.*;
  * a description becomes a form, from src/infer.blood and docs/engine.md, section 2.
  */
 final class Infer extends Guess {
-  private static final long WORK = 2500000; private static final int MOST_SPLIT = 64, MOST_CASES = 256, MOST_SPREAD = 8;
+  private static final long WORK = 30000000; private static final int MOST_SPLIT = 64, MOST_CASES = 256, MOST_SPREAD = 8;
   private final Tool tool; private final int vars; private int spread;
   /** What each variable can be in a state from which the search goes on; what a constraint has cut off, such a state is made and written, too; and what a claim of an invariant has cut off, such a state ends the run. */
   private D[] now, outside, beyond; /** What the invariants say with \in and \subseteq, what they say in all, and what the constraints allow. */ private D[] typed, limit, inside; private long[] changed; private long time;

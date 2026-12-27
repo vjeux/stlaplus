@@ -30,8 +30,12 @@ public final class Shape {
   /** The same for an element of a sequence. */
   Shape element() { if (!limits()) return this; if (kind == INT) return lo <= 0 && hi >= 0 ? this : number(Math.min(lo, 0), Math.max(hi, 0)); Shape s = new Shape(kind); s.form = form; s.list = list; s.parts = new Shape[parts.length]; for (int i = 0; i < parts.length; i++) s.parts[i] = parts[i] == null ? null : i > 0 && parts[i] == parts[i - 1] ? s.parts[i - 1] : parts[i].element(); return s; }
 
-  /** 1 numbers, 2 strings, 3 untyped model values, 0 anything else. */
-  static int atom(Value v) { return v instanceof IntValue ? 1 : v instanceof StringValue ? 2 : v instanceof ModelValue && ((ModelValue) v).type == 0 ? 3 : 0; }
+  /** 1 numbers, 2 strings, 3 untyped model values, less than 0 the model values of a type such as `T_a`, each type has its number, 0 anything else. */
+  static int atom(Value v) { return v instanceof IntValue ? 1 : v instanceof StringValue ? 2 : v instanceof ModelValue ? ((ModelValue) v).type == 0 ? 3 : -((ModelValue) v).type : 0; }
+  /** Whether one of the numbers of `atom` is that of a model value. */
+  static boolean model(int atom) { return atom == 3 || atom < 0; }
+  /** Whether TLC can compare a model value of one kind with a value of another one: a model value without a type with everything, one with a type only with its own type and with those that have none. */
+  static boolean meets(int a, int b) { return a == b || a == 3 || b == 3; }
   /** An interval that nobody may list while code is made: that would take all of the memory. */
   public static boolean long_(Value v) { return v instanceof IntervalValue && (long) ((IntervalValue) v).high - ((IntervalValue) v).low >= 1 << 20; }
   /** TLC's fingerprint takes the low eight bits of each character. So two states that differ only in the others are one state for TLC, and here they would be two. */
@@ -77,12 +81,16 @@ public final class Shape {
   }
   static Value[] elements(SetEnumValue s) { V2.sorted(s); return s.elems.toArray(); }
 
+  /** MOD: the type of the model values, as `atom` has it. */
+  int type = 3;
+  static Shape models(int type) { Shape s = new Shape(MOD); s.type = type; return s; }
+  static Shape models(Value v) { return models(atom(v)); }
   static Shape of(Value v) { return wide(v) ? new Shape(HELD) : any(v); }
   private static Shape any(Value v) {
     if (v instanceof IntValue) return new Shape(INT);
     if (v instanceof BoolValue) return new Shape(BOOL);
     if (v instanceof StringValue) return new Shape(STR);
-    if (atom(v) == 3) return new Shape(MOD);
+    if (model(atom(v))) return models(v);
     if (v instanceof IntervalValue) return new Shape(RANGE);
     V.Fcn f = V2.open(v);
     if (f != null) {
@@ -91,7 +99,7 @@ public final class Shape {
       return s.even();
     }
     if (v instanceof SetEnumValue) { Value[] l = join(new Value[0], elements((SetEnumValue) v)); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
-    return new Shape(Compiler.plain(v) ? ANY : HELD);
+    return new Shape(Terms.keeps(v) ? ANY : HELD);
   }
   /** The values of a function are often of one kind. Then each of them gets the room that one of them needs: else each would grow on its own, and all code would be made again each time. */
   private Shape even() {
@@ -181,7 +189,7 @@ public final class Shape {
   private boolean fits(Value v, Kept kept) { return write(v, new long[words()], new int[1], kept); }
   /** `of`: a member of one of its sets has no place. */
   private Shape wider(Value v, boolean of) {
-    if (kind == ANY || wide(v) || !Compiler.plain(v)) return new Shape(HELD); boolean first = times == 0;
+    if (kind == ANY || wide(v) || !Terms.keeps(v)) return new Shape(HELD); if (!Compiler.plain(v)) return new Shape(ANY); boolean first = times == 0;
     if (kind == INT && v instanceof IntValue) { int k = ((IntValue) v).val; long l = Math.min(lo, k), h = Math.max(hi, k); if (first && l >= 0 && h <= 255) return number(0, 255); if (first && l >= -128 && h <= 127) return number(-128, 127); return new Shape(INT); }
     if (first && kind == ONE) return one(few(both(list, v)));
     if (first && kind == SET && v instanceof SetEnumValue) { Value[] l = join(list, elements((SetEnumValue) v)); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
@@ -189,9 +197,12 @@ public final class Shape {
     if (kind == SETS && v instanceof SetEnumValue && (of ? inner == 0 : first)) { Value[] e = elements((SetEnumValue) v), l = list; int n = of ? most : Math.max(e.length, 2 * most); if (of) { Value[] y = inner(e); l = y == null ? null : join(list, y); } if (l != null && l.length <= V.EACH && room(n, l.length)) return few(l, n); }
     return new Shape(ANY);
   }
+  /** Whether the same words mean the same values in both. */
+  static boolean alike(Shape[] a, Shape[] b) { if (a == null || b == null || a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
+  private static boolean alike(Shape a, Shape b) { return a == b || a != null && b != null && a.same(b) && (a.kind != FCN || a.form == b.form && V2.same(a.list, b.list) && alike(a.parts, b.parts)) && (a.kind != SEQ || alike(a.parts, b.parts)); }
   /** Whether it is the same form: for functions, only the domain counts. */
   private boolean same(Shape t) {
-    if (this == t) return true; if (kind != t.kind) return false; switch (kind) { case INT: return lo == t.lo && hi == t.hi; case ONE: case SET: return V2.same(list, t.list); case SETS: return most == t.most && V2.same(list, t.list); case SEQ: return parts.length == t.parts.length && (parts.length == 0 || parts[0] == t.parts[0] || parts[0] != null && t.parts[0] != null && parts[0].same(t.parts[0])); case FCN: return form == t.form && parts.length == t.parts.length && V2.same(list, t.list); default: return true; }
+    if (this == t) return true; if (kind != t.kind) return false; switch (kind) { case INT: return lo == t.lo && hi == t.hi; case MOD: return type == t.type; case ONE: case SET: return V2.same(list, t.list); case SETS: return most == t.most && V2.same(list, t.list); case SEQ: return parts.length == t.parts.length && (parts.length == 0 || parts[0] == t.parts[0] || parts[0] != null && t.parts[0] != null && parts[0].same(t.parts[0])); case FCN: return form == t.form && parts.length == t.parts.length && V2.same(list, t.list); default: return true; }
   }
   /** With `by` in place of everything that has the form of `node`, functions only at the same depth. */
   private Shape replaced(Shape node, Shape by, int d, int depth) {
@@ -204,7 +215,7 @@ public final class Shape {
     if (a.tuple() && b.tuple() && (a.kind == SEQ || b.kind == SEQ || a.parts.length != b.parts.length)) return seq(a, b);
     if (a.kind == RANGE && b.kind == RANGE) return a; if (a.kind == SETS && (b.kind == SETS || b.kind == SET) || a.kind == SET && b.kind == SETS) return sets(a, b);
     if (a.kind == b.kind) {
-      if (a.kind == INT) return a.has(b) ? a : b.has(a) ? b : number(Math.min(a.lo, b.lo), Math.max(a.hi, b.hi)); if (a.kind < FCN || a.kind == HELD || a.kind == ANY) return a; if (a.kind == ONE) return one(few(both(a.list, b.list)));
+      if (a.kind == INT) return a.has(b) ? a : b.has(a) ? b : number(Math.min(a.lo, b.lo), Math.max(a.hi, b.hi)); if (a.kind == MOD && a.type != b.type) return mixed(a, b); if (a.kind < FCN || a.kind == HELD || a.kind == ANY) return a; if (a.kind == ONE) return one(few(both(a.list, b.list)));
       if (a.kind == SET) { Value[] l = join(a.list, b.list); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
       else if (a.form == b.form && V2.same(a.list, b.list)) { Shape s = new Shape(FCN); s.form = a.form; s.list = a.list; s.parts = new Shape[a.parts.length]; for (int i = 0; i < s.parts.length; i++) s.parts[i] = join(a.parts[i], b.parts[i]); return s.even(); }
     }
@@ -235,7 +246,7 @@ public final class Shape {
   /** Whether all values of the other form have room in this one. */
   private boolean has(Shape b) {
     if (this == b) return true; if (kind == SEQ) { if (!b.tuple() || b.parts.length > parts.length) return false; for (Shape p : b.parts) if (p != null && (parts[0] == null || !parts[0].has(p))) return false; return true; }
-    if (kind == SETS && (b.kind == SET || b.kind == SETS)) return sets(this, b) == this; if (kind != b.kind) return false; if (kind == INT) return lo <= b.lo && hi >= b.hi; if (kind == ONE) { Value[] l = few(both(list, b.list)); return l != null && l.length == list.length; } if (kind == SET) { Value[] l = join(list, b.list); return l != null && l.length == list.length; }
+    if (kind == SETS && (b.kind == SET || b.kind == SETS)) return sets(this, b) == this; if (kind != b.kind || kind == MOD && type != b.type) return false; if (kind == INT) return lo <= b.lo && hi >= b.hi; if (kind == ONE) { Value[] l = few(both(list, b.list)); return l != null && l.length == list.length; } if (kind == SET) { Value[] l = join(list, b.list); return l != null && l.length == list.length; }
     if (kind != FCN) return true; if (form != b.form || parts.length != b.parts.length || !V2.same(list, b.list)) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].has(b.parts[i])) return false; return true;
   }
 
@@ -263,7 +274,7 @@ public final class Shape {
       case INT: return new V.Int(next[0]++, lo, hi);
       case BOOL: return new V.Bool(next[0]++);
       case STR: return new V.Str(next[0]++);
-      case MOD: return new V.Mod(next[0]++);
+      case MOD: return new V.Mod(next[0]++, type);
       case SET: { int[] w = new int[V.words(list.length)]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Set(list, w); }
       case HELD: return new V.Held(next[0]++);
       case ANY: return new V.Any(next[0]++);
@@ -280,9 +291,9 @@ public final class Shape {
       case INT: if (!(v instanceof IntValue) || ((IntValue) v).val < lo || ((IntValue) v).val > hi) return false; r[at[0]++] = ((IntValue) v).val; return true;
       case BOOL: if (!(v instanceof BoolValue)) return false; r[at[0]++] = ((BoolValue) v).val ? 1 : 0; return true;
       case STR: if (!(v instanceof StringValue) || kept.wide(((StringValue) v).val)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
-      case MOD: if (atom(v) != 3) return false; r[at[0]++] = ((ModelValue) v).index; return true;
+      case MOD: if (atom(v) != type) return false; r[at[0]++] = ((ModelValue) v).index; return true;
       case HELD: r[at[0]++] = kept.add(v); return true;
-      case ANY: try { r[at[0]++] = kept.terms.of(v); return true; } catch (Code.Ask e) { return false; }
+      case ANY: try { r[at[0]++] = kept.terms.kept(v); return true; } catch (Code.Ask e) { return false; }
       case ONE: try { int k = kept.terms.lists.of(list).place(kept.terms.of(v)); if (k < 0) return false; r[at[0]++] = k; return true; } catch (Code.Ask e) { return false; }
       case RANGE: if (!(v instanceof IntervalValue)) return false; { IntervalValue i = (IntervalValue) v; if ((long) i.high - i.low >= Integer.MAX_VALUE) throw new Code.Ask("an interval that TLC finds too long"); boolean none = i.low > i.high; r[at[0]++] = none ? 1 : i.low; r[at[0]++] = none ? 0 : i.high; return true; }
       case SETS: try {

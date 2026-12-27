@@ -125,6 +125,13 @@ final class Pack {
   boolean fills() { return moving > 0; }
   void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }
   boolean any(int i) { return any[i]; }
+  /** The values in so many rows from `at` on as TLC has them after they were on its disk, see `Terms.unwritten`: they stay equal. Mostly the next row has the same one. */
+  void forms(long[] row, int at, int rows, Terms t) {
+    for (int i = 0; i < form.length; i++) if (form[i] >= 0) {
+      int q = at + body + form[i] / 2, s = 32 * (form[i] & 1), f = 0, g = 0; long keep = ~(0xffffffffL << s);
+      for (int k = 0; k < rows; k++, q += total) { long x = row[q]; int y = (int) (x >>> s); if (y != f) { f = y; g = t.unwritten(f); } if (f != g) row[q] = x & keep | (g & 0xffffffffL) << s; }
+    }
+  }
   /** Whether a row is one word whose highest bit is always 0. */
   boolean small() { if (total != 1 || keyed || front != null) return false; int n = 0; for (int b : bits) n += b; return n < 64; }
 

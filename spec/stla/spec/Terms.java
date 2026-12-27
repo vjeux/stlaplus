@@ -20,7 +20,7 @@ final class Terms {
   static final boolean READS = !"false".equals(System.getProperty("stla.compile.cells"));
   /** The answer where TLC has to do it itself: it fails there, or something happens. */
   static final long NO = Long.MIN_VALUE;
-  static final int INT = 1, BOOL = 2, STR = 3, MOD = 4, RANGE = 5, SET = 6, TUPLE = 7, INTERVAL = 8, RECORD = 9, FUNCTION = 10;
+  static final int INT = 1, BOOL = 2, STR = 3, MOD = 4, RANGE = 5, SET = 6, TUPLE = 7, INTERVAL = 8, RECORD = 9, FUNCTION = 10, /** A set that TLC keeps as it was written, see `kept`. */ WRITTEN = 11;
   /** There is no room for another value. All states have to go back to TLC. */
   static final class Full extends RuntimeException { Full() { super("full", null, false, false); } }
   /** Whether that has happened. */
@@ -41,13 +41,14 @@ final class Terms {
    * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: values in rows that never move and that generated code reads, from docs/engine.md, "Held values".
    */
   long[] cells = new long[1 << 10]; private int end = 1;
+  /** TLC's objects for the forms that somebody has asked for. They only stay as long as nobody needs their place, see `Share`. */
   private Value[] values = new Value[256]; private int n = 1;
   /** Places with the number of a form, and with that of a class; 0 for an empty one. */
   private int[] forms = new int[512], classes = new int[512]; private int many;
   /** The memory for all of this, together with the states of the store. */
   final Share share;
   final Lists lists = new Lists(this);
-  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); pair = new Pair(); number(pair); place(table); }
+  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(() -> Arrays.fill(values, null)); pair = new Pair(); number(pair); place(table); }
 
   // ---------------------------------------------------------------- values
 
@@ -57,6 +58,8 @@ final class Terms {
   int kind(int f) { return (int) (cells[f + 1] >>> 32) & 15; }
   int type(int f) { return (int) (cells[f + 1] >>> 36); }
   long cell(int f, int i) { return cells[f + i]; }
+  /** The same for a cell that belongs to the value for certain: behind its last one stands the next value. */
+  long part(int f, long i) { int k = kind(f); if (i < 0 || i > (k <= MOD ? 2 : k == RANGE ? 3 : k == SET ? 1L + count(f) : k == WRITTEN ? 3L + parts(f) : 2L + count(f))) throw new IllegalStateException("not a part of a value"); return cells[f + (int) i]; }
   /** The number of an INT, 1 or 0 for a BOOL, the name of a STR, the index of a MOD. */
   int atom(int f) { return (int) cell(f, 2); }
   int low(int f) { return (int) cell(f, 2); }
@@ -113,7 +116,7 @@ final class Terms {
   /** The form with these cells behind the two in front, and with `k` members or arguments. */
   private int add(int kind, int k, long[] w) {
     int m = w.length; long r = kind < SET ? 0 : run(NOTHING, w, kind == SET ? 0 : 1, m); int h = hash(kind, k, r, w, 0, m), f = find(kind, k, w, 0, m, h); if (f > 0) return f;
-    int t = type(kind, k, w, 0); room(m); more(); System.arraycopy(w, 0, cells, end + 2, m); return put(kind, k, m, r, h, t);
+    int t = type(kind, k, w, 0); if (kind == SET && t == 0) whole(w, m); room(m); more(); System.arraycopy(w, 0, cells, end + 2, m); return put(kind, k, m, r, h, t);
   }
   /** The same for a function whose words stand at their place already, behind all that is there, see `room`. `r`: its hash, as in `runs`; `t`: its type, or -1 if nobody knows it yet. */
   private int here(int kind, int k, long r, int t) {
@@ -122,7 +125,7 @@ final class Terms {
   }
   /** The set with the first `n` words that stand in `aside`, in TLC's order. `t`: its type, or -1 if nobody knows it yet. */
   private int put(int n, int t) {
-    room(n); System.arraycopy(aside, 0, cells, end + 2, n); int o = end + 2; long r = run(NOTHING, cells, o, o + n); if (Run.MACHINE == 2 && t >= 0 && t != type(SET, n, cells, o)) throw new IllegalStateException("another type of a set");
+    if (t <= 0 && apart() && (t = type(SET, n, aside, 0)) == 0) whole(aside.clone(), n); room(n); System.arraycopy(aside, 0, cells, end + 2, n); int o = end + 2; long r = run(NOTHING, cells, o, o + n); if (Run.MACHINE == 2 && t >= 0 && t != type(SET, n, cells, o)) throw new IllegalStateException("another type of a set");
     int h = hash(SET, n, r, cells, o, n), f = find(SET, n, cells, o, n, h); if (f > 0) return f; if (t < 0) t = type(SET, n, cells, o); more(); return put(SET, n, n, r, h, t);
   }
   /** Room for the words of a result. It is not in the store: while they are looked for, a comparison can put a value there that nobody has needed so far, such as a member of an interval. */
@@ -133,6 +136,7 @@ final class Terms {
     look: for (int q = spread(h) & mask; (f = forms[q]) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[o + i]) continue look; return f; } return 0;
   }
   private int put(int kind, int k, int m, long r, int h, int t) {
+    if (kind == FUNCTION && k > 0) { int d = form(cells[end + 2]), a = kind(d) == SET ? kind(member(d, 0)) : INT; long b = 1L << Math.min(k, 63); if (a == INT) numbers |= b; else if (a == MOD) named |= b; } // a model value is the first one
     int f = end; long[] p = cells; p[f + 1] = (long) t << 36 | (long) kind << 32 | k; end += m + 2; runs[n] = r;
     p[f] = (long) n++ << 32 | f; // it stands for itself as long as its class is looked for
     if ((n + many) * 2 > forms.length) grow(f); else place(forms, forms.length - 1, f, h);
@@ -144,19 +148,21 @@ final class Terms {
    */
   private int type(int kind, int k, long[] w, int o) {
     switch (kind) {
-      case INT: case BOOL: case STR: case MOD: return kind;
-      case RANGE: return k == 0 ? NONE : type(SET, INT);
+      case INT: case BOOL: case STR: return kind; case MOD: { int t = ModelValue.mvs[(int) w[o]].type; return t == 0 ? MOD : type(MODEL, t); }
+      case RANGE: return k == 0 ? NONE : type(SET, INT); case WRITTEN: return type(form(w[o]));
       case SET: { if (k == 0) return NONE; int t = common(w, o, o + k); return t == 0 ? 0 : type(SET, t); }
       default: {
         if (k == 0) return EMPTY; int d = form(w[o]), a = kind(d) == RANGE ? INT : type(form(cell(d, 2))), v = common(w, o + 1, o + k + 1); for (int i = 1; i < k && a != 0 && kind(d) != RANGE; i++) if (type(form(cell(d, 2 + i))) != a) a = 0; if (a != 0 && v != 0) return type(type(FUNCTION, a), v);
-        int t = type(RECORD, (int) w[o]); for (int i = 1; i <= k && t != 0; i++) { int x = type(form(w[o + i])); t = x == 0 ? 0 : type(t, x); } return t;
+        int t = types(w, o + 1, k); return t == 0 ? 0 : type(type(RECORD, (int) w[o]), t);
       }
     }
   }
-  /** The types of an empty set and of a function without arguments; all numbers from `NEXT` on are for pairs. */
-  static final int NONE = 5, EMPTY = 6, NEXT = 16; private final Constants types = new Constants(); private int typed = NEXT;
+  /** The types of so many values one after the other, as one number: that of the first half and that of the second one. So another value at one place only makes some new numbers, also in a function with thousands of values. */
+  private int types(long[] w, int o, int k) { if (k == 1) return type(form(w[o])); int a = types(w, o, k >> 1), b = a == 0 ? 0 : types(w, o + (k >> 1), k - (k >> 1)); return b == 0 ? 0 : type(HALF | a, b); }
+  /** The types of an empty set and of a function without arguments; all numbers from `NEXT` on are for pairs. What stands in front of a pair says what it is for: SET, RECORD, FUNCTION, `MODEL` for a type of model values, or the number of a pair with one of the last two, or `HALF` with the number of the first half. */
+  static final int NONE = 5, EMPTY = 6, MODEL = 12, NEXT = 16; private static final int HALF = 1 << 28; private final Constants types = new Constants(); private int typed = NEXT;
   private int common(long[] w, int from, int to) { int t = type(form(w[from])); for (int i = from + 1; i < to && t != 0; i++) if (type(form(w[i])) != t) t = 0; return t; }
-  private int type(int a, int b) { if (a == 0 || typed >= 1 << 27) return 0; long k = (long) a << 32 | b & 0xffffffffL; int t = types.get(k); if (t < 0) types.put(k, t = typed++); return t; }
+  private int type(int a, int b) { if (a == 0 || typed >= 1 << 27) return 0; long k = (long) a << 32 | b & 0xffffffffL; int t = types.get(k); if (t >= 0) return t; long need = types.needs(); if (!share.has(need)) throw full(); try { types.put(k, typed); } catch (OutOfMemoryError e) { throw full(); } share.take(need / 2); return typed++; }
 
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
@@ -181,7 +187,7 @@ final class Terms {
 
   // The class of a form: the first one that TLC finds equal to it.
   private int first(int f) {
-    if (kind(f) <= MOD) return f;
+    if (kind(f) <= MOD) return f; if (kind(f) == WRITTEN) return cls(form(cell(f, 2)));
     int mask = classes.length - 1, q = spread(hash(f)) & mask, c; for (; (c = classes[q]) != 0; q = q + 1 & mask) if (same(f, c)) return c;
     classes[q] = f; many++; return f;
   }
@@ -208,14 +214,80 @@ final class Terms {
   long looked;
   /** The word of a value; asks if it has none. */
   long of(Value v) { return word(number(v)); }
+  /**
+   * The same for a value in a state. In it can be sets that TLC keeps as they were written, such as S \X T: for its fingerprint TLC has listed them, but they stay what they are. So such a set is equal to the one with a list, as 1..3 is to {1, 2, 3}, but it
+   * has a form of its own. That has the word of the list, a number for the kind of set, and the words of its parts. TLC goes through its members in the order of the list now; whether something is in it, and how it is written if it is large, goes by the
+   * parts. So for anything but its members the code asks for what TLC's own object says.
+   */
+  long kept(Value v) { boolean o = keeping; keeping = true; try { return word(number(v)); } finally { keeping = o; } }
+  /** The same for a value that is in no state yet, such as S \X T without one of its members: 0 if it makes a difference whether TLC has listed the sets in it. */
+  long open(Value v) { boolean o = opening; opening = true; try { return kept(v); } catch (Code.Ask e) { return 0; } finally { opening = o; } }
+  private boolean opening;
+  private boolean keeping; /** Whether there is any. */ boolean written; /** With a VIEW, TLC only lists what is in the view. So a set may only be here if nobody can notice whether it has a list. */ boolean viewed;
+  /** So many members it may have. */ static final int WRITTEN_MOST = 1 << 14;
+  private static final int RECORDS = 1, FUNCTIONS = 2, PRODUCT = 3, SUBSETS = 4, CUP = 5, CAP = 6, DIFF = 7, UNION = 8, FILTER = 9;
+  /** Its parts, and in front of them the kind of set; null if it is something else. A filter has none: as soon as it has a list, TLC asks nothing else any more. */
+  private static Object[] ways(Value v) {
+    if (v instanceof SetOfRcdsValue) { SetOfRcdsValue r = (SetOfRcdsValue) v; Object[] p = new Object[1 + 2 * r.names.length]; p[0] = RECORDS; for (int i = 0; i < r.names.length; i++) { p[1 + 2 * i] = new StringValue(r.names[i]); p[2 + 2 * i] = r.values[i]; } return p; }
+    if (v instanceof SetOfFcnsValue) return new Object[] {FUNCTIONS, ((SetOfFcnsValue) v).domain, ((SetOfFcnsValue) v).range}; if (v instanceof SetOfTuplesValue) { Value[] l = ((SetOfTuplesValue) v).sets; Object[] p = new Object[1 + l.length]; p[0] = PRODUCT; System.arraycopy(l, 0, p, 1, l.length); return p; }
+    if (v instanceof SubsetValue) return v instanceof KSubsetValue ? null : new Object[] {SUBSETS, ((SubsetValue) v).set}; if (v instanceof SetCupValue) return new Object[] {CUP, ((SetCupValue) v).set1, ((SetCupValue) v).set2}; if (v instanceof SetCapValue) return new Object[] {CAP, ((SetCapValue) v).set1, ((SetCapValue) v).set2};
+    if (v instanceof SetDiffValue) return new Object[] {DIFF, ((SetDiffValue) v).set1, ((SetDiffValue) v).set2}; if (v instanceof UnionValue) return new Object[] {UNION, ((UnionValue) v).set}; return v instanceof SetPredValue ? new Object[] {FILTER} : null;
+  }
+  /**
+   * Whether it makes a difference for this set when TLC lists it. With a VIEW, TLC may never do that, and then nobody may do it to TLC's own object: so this goes through another one. And it may be a set that TLC can't list at all, such as SUBSET Nat.
+   */
+  private static boolean waits(Value v) {
+    if (tlc2.value.impl.Filled.itself(v)) return false; if (v instanceof SetPredValue) return true;
+    try { return !Questions.steady(Compiler.fresh(v)); } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { return true; }
+  }
+  /** Whether a value of a state can have such a word. TLC has listed it, or could do so at any time and nobody would notice. */
+  static boolean keeps(Value v) {
+    if (Compiler.plain(v)) return true; if (v instanceof TupleValue) return keeps(((TupleValue) v).elems); if (v instanceof RecordValue) return v.isNormalized() && keeps(((RecordValue) v).values); if (v instanceof FcnRcdValue) return v.isNormalized() && keeps(((FcnRcdValue) v).values) && (((FcnRcdValue) v).domain == null || keeps(((FcnRcdValue) v).domain));
+    if (v instanceof SetEnumValue) return v.isNormalized() && keeps(((SetEnumValue) v).elems.toArray()); Object[] p = ways(v); if (p == null || waits(v)) return false; try { for (int i = 1; i < p.length; i++) settled((Value) p[i]); return v.size() <= WRITTEN_MOST; } catch (RuntimeException | StackOverflowError e) { return false; }
+  }
+  private static boolean keeps(Value[] l) { for (Value v : l) if (!keeps(v)) return false; return true; }
+  /**
+   * A part of such a set as another object, with all lists in it sorted. As soon as TLC has listed the whole, it only asks the parts what is in them. It gets the same answer from a list in any order, and fails for the same values: neighbors in a sorted list were compared, so
+   * a value that can't be compared with one of them can't be compared with the others either. A filter with a list is that list. One without goes by its condition, and that can be about anything: then the set has no number.
+   */
+  private static Value settled(Value v) {
+    if (Compiler.plain(v)) return v; if (v instanceof TupleValue) return new TupleValue(settled(((TupleValue) v).elems)); if (v instanceof RecordValue) return new RecordValue(((RecordValue) v).names.clone(), settled(((RecordValue) v).values), false).normalize();
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; return f.intv != null ? new FcnRcdValue(f.intv, settled(f.values)) : new FcnRcdValue(settled(f.domain), settled(f.values), false).normalize(); } if (v instanceof SetEnumValue) return new SetEnumValue(settled(((SetEnumValue) v).elems.toArray()), false).normalize();
+    if (v instanceof SetPredValue && tlc2.value.impl.Filled.itself(v)) return settled(((SetPredValue) v).inVal); if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(settled(((SubsetValue) v).set)); if (v instanceof UnionValue) return new UnionValue(settled(((UnionValue) v).set));
+    if (v instanceof SetCupValue) return new SetCupValue(settled(((SetCupValue) v).set1), settled(((SetCupValue) v).set2)); if (v instanceof SetCapValue) return new SetCapValue(settled(((SetCapValue) v).set1), settled(((SetCapValue) v).set2)); if (v instanceof SetDiffValue) return new SetDiffValue(settled(((SetDiffValue) v).set1), settled(((SetDiffValue) v).set2));
+    if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(settled(((SetOfFcnsValue) v).domain), settled(((SetOfFcnsValue) v).range)); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), settled(((SetOfRcdsValue) v).values), true); if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(settled(((SetOfTuplesValue) v).sets)); throw no();
+  }
+  private static Value[] settled(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = settled(l[i]); return r; }
+  /** The set of a state is one that TLC has listed: a copy of it has no list, and in another order it could look as if it made a difference. A filter is its list by then. */
+  private int part(Value v) { Integer f = written && !(v instanceof SetPredValue) ? own.get(v) : null; if (f != null) return f; try { return number(settled(v)); } catch (Full | Code.Ask e) { throw e; } catch (RuntimeException e) { throw no(); } }
+  private int written(Value v) {
+    Object[] p = ways(v); if (p == null || (viewed || opening) && waits(v)) throw no(); try { if (v.size() > WRITTEN_MOST) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
+    Value l = Questions.list(v); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
+    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); } written = true; return r;
+  }
+  /** What a value is after TLC has written it to its disk and has read it from there: each set in it that was kept as it was written has a list then, and is one like any other. */
+  int unwritten(int f) {
+    int i = (int) (cells[f] >>> 32); if (i >= lists1.length) lists1 = Arrays.copyOf(lists1, values.length); int r = lists1[i]; if (r != 0) return r; int k = kind(f);
+    if (k <= RANGE) r = f; else if (k == WRITTEN) r = unwritten(list(f)); else {
+      int m = count(f), d = 0; boolean other = false; int[] v = new int[m]; for (int j = 0; j < m; j++) { int e = k == SET ? member(f, j) : entry(f, j); v[j] = unwritten(e); other |= v[j] != e; }
+      if (k != SET) { d = domain(f); int e = unwritten(d); other |= e != d; d = e; } r = !other ? f : k == SET ? tuple(SET, v, m) : over(k, d, v);
+    } i = (int) (cells[f] >>> 32); lists1[i] = r; return r;
+  }
+  private int[] lists1 = new int[0];
+  /** TLC's objects in the states: whoever gets one of them has the set of a state, and TLC has listed that. */
+  private final Map<Value, Integer> own = new IdentityHashMap<>(); boolean own(Value v) { return written && own.containsKey(v); }
+  /** How many parts it has. */
+  private int parts(int f) { return sizes.get(f); } private final Map<Integer, Integer> sizes = new HashMap<>();
+  /** The set with a list that a set is equal to. */
+  int list(int f) { return kind(f) == WRITTEN ? form(cell(f, 2)) : f; }
   private int number(Value v) {
     looked++; if (v instanceof IntValue) return atom(INT, ((IntValue) v).val);
     if (v instanceof BoolValue) return atom(BOOL, ((BoolValue) v).val ? 1 : 0);
     if (v instanceof StringValue) { if (kept.wide(((StringValue) v).val)) throw no(); return atom(STR, kept.add(((StringValue) v).val)); }
-    if (v instanceof ModelValue) { if (((ModelValue) v).type != 0) throw no(); return atom(MOD, ((ModelValue) v).index); }
+    if (v instanceof ModelValue) { if (models == null) models = ModelValue.mvs; if (((ModelValue) v).index >= models.length) throw no(); return atom(MOD, ((ModelValue) v).index); }
     if (v instanceof IntervalValue) { if (Shape.wide(v)) throw no(); return range(((IntervalValue) v).low, ((IntervalValue) v).high); }
     if (v instanceof TupleValue) { Value[] e = ((TupleValue) v).elems; int[] p = new int[e.length]; for (int i = 0; i < p.length; i++) p[i] = number(e[i]); return tuple(TUPLE, p, p.length); }
-    if (!v.isNormalized()) throw no();
+    if (written) { Integer f = own.get(v); if (f != null) return f; } if (keeping && ways(v) != null) return written(v); if (!v.isNormalized()) throw no();
     if (v instanceof SetEnumValue) { ValueVec l = ((SetEnumValue) v).elems; int m = l.size(); int[] p = new int[m]; for (int i = 0; i < m; i++) p[i] = number(l.elementAt(i)); return tuple(SET, p, m); }
     if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; int m = r.names.length; int[] d = new int[m], p = new int[m]; for (int i = 0; i < m; i++) { if (kept.wide(r.names[i])) throw no(); d[i] = kept.add(r.names[i]); p[i] = number(r.values[i]); } return function(RECORD, d, p); }
     if (v instanceof FcnRcdValue) {
@@ -229,11 +301,16 @@ final class Terms {
   String show(long w, int want) { return w == NO ? "nothing" : want == Questions.INT || want == Questions.BOOL ? "" + w : tlc(form(w)) + " (" + form(w) + ", " + (int) w + ")"; }
   /** TLC's value for a word. Values share their parts. */
   Value value(long w) { return tlc(form(w)); }
-  private Value tlc(int f) { int i = (int) (cell(f, 0) >>> 32); Value v = values[i]; if (v != null) return v; if (brief) { if (last == lately.length) lately = Arrays.copyOf(lately, 2 * last); lately[last++] = i; } return values[i] = make(f); }
+  private Value tlc(int f) {
+    int i = (int) (cell(f, 0) >>> 32); Value v = values[i]; if (v != null) return v; v = make(f); if (!share.keep(bytes(f))) return v;
+    if (brief) { if (last == lately.length) lately = Arrays.copyOf(lately, 2 * last); lately[last++] = f; } return values[i] = v;
+  }
+  /** What TLC's object for a form takes, without its parts. */
+  private long bytes(int f) { int k = kind(f); return k == INT ? 24 : k < RANGE ? 0 : k == RANGE ? 40 : 80 + 4L * count(f) * (k == RECORD || k == FUNCTION ? 2 : 1); }
   /** Whether the values that are made from now on are only needed for a while, and which of them there are: when the store hands over, all states that wait are made at once, and TLC writes most of them to its queue on the disk. */
   private boolean brief; private int[] lately = new int[256]; private int last;
   void brief() { brief = true; }
-  void forget() { while (last > 0) values[lately[--last]] = null; }
+  void forget() { while (last > 0) { int f = lately[--last], i = (int) (cell(f, 0) >>> 32); if (values[i] != null) { values[i] = null; share.loose(bytes(f)); } } }
   private Value make(int f) {
     int m = count(f), k = kind(f);
     switch (k) {
@@ -265,11 +342,25 @@ private static boolean sets(int k) { return k == SET || k == RANGE; }
 private static boolean functions(int k) { return k >= TUPLE && k <= FUNCTION; }
 /** What comes before the arguments of a TUPLE or INTERVAL, one after the other: the first of them. */
 private long start(int f) { return low(domain(f)); }
+/** All model values as they were when the first one got a number. A specification can make new ones (`TLCModelValue`): these have none. */ private ModelValue[] models;
+/** The type of a model value, 0 if it has none or if it is something else. */
+int model(int f) { return kind(f) == MOD ? ModelValue.mvs[atom(f)].type : 0; }
+/** Whether there is a model value with a type. */
+boolean typed() { return types() > 1; }
+/** 1: no model value has a type; 2: all of them have one; 3: some. */
+private int types() { if (some == 0) { boolean a = false, b = false; if (ModelValue.mvs != null) for (ModelValue m : ModelValue.mvs) if (m.type != 0) a = true; else b = true; some = (byte) (!a ? 1 : b ? 3 : 2); } return some; } private byte some;
+/**
+ * Asks if TLC could not compare some two of these members. Everywhere else it is enough that neighbors in a set were compared when it was made. But a model value without a type can be compared with everything, and if n stands between A_1 and B_1, TLC can
+ * have the set {A_1, n, B_1} without ever comparing A_1 with B_1. When it sorts a larger set with these members, it may do so, and fail.
+ */
+private void whole(long[] w, int m) { if (!apart()) return; Mould u = new Mould(this, new Mould.Known()); for (int i = 0; i < m; i++) if (!u.takes(form(w[i]))) throw no(); }
+/** Whether TLC can compare two values of which one is a model value, see `Shape.meets`. */
+private boolean meet(int f, int c) { int a = model(f), b = model(c); return a == b && (a != 0 || kind(f) == MOD || kind(c) == MOD) || a == 0 && kind(f) == MOD || b == 0 && kind(c) == MOD; }
 /** `f.compareTo(c)` */
 int compare(int f, int c) {
   if (cls(f) == cls(c)) return 0; looked++;
-  int j = kind(f), k = kind(c);
-  if (k == MOD) return j == MOD ? token(atom(f)) - token(atom(c)) : 1; if (j == MOD) return -1;
+    f = list(f); c = list(c); int j = kind(f), k = kind(c);
+    if (j == MOD || k == MOD) { if (!meet(f, c)) throw no(); return k != MOD ? -1 : j != MOD ? 1 : token(atom(f)) - token(atom(c)); }
   if (j <= STR) { if (j != k) throw no(); return j == INT ? Integer.compare(atom(f), atom(c)) : j == BOOL ? atom(f) - atom(c) : kept.order(atom(f)) - kept.order(atom(c)); }
   int m, d;
   if (sets(j)) {
@@ -289,7 +380,12 @@ int compare(int f, int c) {
 /** `f.equals(c)` */
 boolean equal(int f, int c) {
   if (cls(f) == cls(c)) return true;
-  int j = kind(f), k = kind(c); if (j == MOD || k == MOD) return false; if (j <= STR) { if (j != k) throw no(); return false; }
+  // TLC compares two sets of the same kind part by part, in this order, and that can fail where their members can be compared, or the other way around.
+  if (kind(f) == WRITTEN && kind(c) == WRITTEN && cell(f, 3) == cell(c, 3) && cell(f, 3) <= SUBSETS) {
+    int n = parts(f); if (count(f) == 0 || count(c) == 0 || n != parts(c)) return false; if (cell(f, 3) == FUNCTIONS) { boolean a = count(list(form(cell(f, 4)))) == 0, b = count(list(form(cell(c, 4)))) == 0; if (a || b) return false; }
+    for (int i = 0; i < n; i++) if (!equal(form(cell(f, 4 + i)), form(cell(c, 4 + i)))) return false; return true;
+  }
+  f = list(f); c = list(c); int j = kind(f), k = kind(c); if (j == MOD || k == MOD) { if (!meet(f, c)) throw no(); return false; } if (j <= STR) { if (j != k) throw no(); return false; }
   int m;
   if (sets(j)) { if (!sets(k)) throw no(); m = count(f); if (m != count(c) || j == RANGE && k == RANGE) return false; for (int i = 0; i < m; i++) if (!equal(member(f, i), member(c, i))) return false; return true; }
   if (!functions(j) || !functions(k)) throw no(); m = count(f); if (m != count(c)) return false; if (m == 0) return true;
@@ -301,6 +397,16 @@ boolean equal(int f, int c) {
   for (int i = 0; i < m; i++) if (!equal(entry(f, i), entry(c, i))) return false;
   return true;
 }
+/**
+ * Asks if TLC can't compare a value with one of the members of a set. A set that nobody has sorted yet is searched from its first member on, a sorted one by halves, and here it is always sorted. Without types both fail for the same values. But a model
+ * value without a type can stand between x and a member of another type, and then only one of the two ways gets to that member.
+ */
+private void each(int s, int m, int x) { if (apart()) for (int i = 0; i < m; i++) compare(x, member(s, i)); }
+/**
+ * Whether there can be three values of which TLC can compare the second one with both others, but not the first one with the third one: model values with and without a type, or functions over 0..2, {0, 1, 2} and {m, 1, 2}, see `Filled.apart`.
+ */
+private boolean apart() { return (numbers & named) != 0 || types() == 3; }
+/** How many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: only functions with equally many are compared further. */ private long numbers, named;
 /** `s.member(x)` */
 /** Members that are looked at one after the other. */ private static final int FEW = 16;
 /** Whether a value is of the type that all members of a set have. Then TLC can compare it with each of them, and only one of its class is equal to it. The set has members. */
@@ -313,8 +419,8 @@ private boolean near(int s, int m, int x) { int c = cls(x); long[] p = cells; fo
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `member`, from src/value.blood.
  */
 boolean has(int s, int x) {
-  if (kind(s) == RANGE) { if (kind(x) == INT) return atom(x) >= low(s) && atom(x) <= high(s); if (low(s) <= high(s) && kind(x) != MOD) throw no(); return false; }
-  if (kind(s) != SET) throw no(); int m = count(s); if (m == 0) return false; if (m <= FEW && kin(s, x)) return near(s, m, x);
+  if (kind(s) == RANGE) { if (kind(x) == INT) return atom(x) >= low(s) && atom(x) <= high(s); if (low(s) <= high(s) && (kind(x) != MOD || model(x) != 0)) throw no(); return false; }
+  if (kind(s) != SET) throw no(); int m = count(s); if (m == 0) return false; boolean one = kin(s, x); if (one && m <= FEW) return near(s, m, x); if (!one) each(s, m, x);
   int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, member(s, i)); if (d == 0) return true; if (d < 0) hi = i; else lo = i + 1; } return false;
 }
 /** `ValueVec.sort(true)`: the first of equal ones stays. Answers how many are left. */
@@ -364,7 +470,7 @@ private int some(int a, int n) { return put(n, n == 0 ? NONE : type(a) != 0 ? ty
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `H_ADD`, from src/held.blood.
  */
 int with(int a, int x) {
-  if (!set(a) || count(a) > MANY) throw no(); int m = count(a); if (m == 0 || kind(a) != SET) return cup(a, tuple(SET, new int[] {x}, 1)); boolean one = kin(a, x); if (one && m <= FEW && near(a, m, x)) return a;
+  if (!set(a) || count(a) > MANY) throw no(); int m = count(a); if (m == 0 || kind(a) != SET) return cup(a, tuple(SET, new int[] {x}, 1)); boolean one = kin(a, x); if (one && m <= FEW && near(a, m, x)) return a; if (!one) each(a, m, x);
   int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, form(cells[a + 2 + i])); if (d == 0) return a; if (d < 0) hi = i; else lo = i + 1; }
   long[] w = aside(m + 1), q = cells; System.arraycopy(q, a + 2, w, 0, lo); w[lo] = word(x); System.arraycopy(q, a + 2 + lo, w, lo + 1, m - lo); return put(m + 1, one ? type(a) : -1);
 }
@@ -390,7 +496,7 @@ private int place(int f, int x) {
   switch (k) {
     case TUPLE: case INTERVAL: { if (kind(x) != INT) throw no(); long i = (long) atom(x) - start(f); return i >= 0 && i < m ? (int) i : -1; }
     case RECORD: { if (kind(x) != STR) throw no(); for (int i = 0; i < m; i++) if (argument(f, i) == x) return i; return -1; }
-    case FUNCTION: { int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, argument(f, i)); if (d == 0) return i; if (d < 0) hi = i; else lo = i + 1; } return -1; }
+    case FUNCTION: { if (apart() && !kin(domain(f), x)) for (int i = 0; i < m; i++) compare(x, argument(f, i)); int lo = 0, hi = m; while (lo < hi) { int i = lo + (hi - lo >> 1), d = compare(x, argument(f, i)); if (d == 0) return i; if (d < 0) hi = i; else lo = i + 1; } return -1; }
     default: throw no();
   }
 }
@@ -435,7 +541,7 @@ int function(int kind, int[] head, int[] vals) {
 private int over(int kind, int domain, int[] vals) { long[] w = new long[vals.length + 1]; w[0] = word(domain); for (int i = 0; i < vals.length; i++) w[1 + i] = word(vals[i]); return add(kind, vals.length, w); }
 /** What a permutation of the model values makes of a value; `to` has the place of the other one for each of them, `Keys` keeps the results. */
 int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
-  int m = count(f), k = kind(f);
+  f = list(f); int m = count(f), k = kind(f);
   switch (k) {
     case INT: case BOOL: case STR: case RANGE: return f;
     case MOD: { int x = atom(f); return to[x] == x ? f : atom(MOD, to[x]); }
@@ -452,7 +558,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
 }
 /** TLC's fingerprint of a value, behind what `fp` has already. It only reads, so several threads can do that. */
   long print(int f, long fp) {
-    int m = count(f), kind = kind(f);
+    f = list(f); int m = count(f), kind = kind(f);
     switch (kind) {
       case INT: return FP64.Extend(FP64.Extend(fp, ValueConstants.INTVALUE), atom(f));
       case BOOL: return FP64.Extend(FP64.Extend(fp, ValueConstants.BOOLVALUE), atom(f) != 0 ? 't' : 'f');
@@ -472,7 +578,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
 
   /** Something that the code can ask about two words. The answer depends on nothing else, and working it out changes nothing. */
   abstract static class Question {
-    int number; /** Whether there always is an answer. */ boolean sure;
+    int number; /** Whether there always is an answer. */ boolean sure; /** Whether it is about something that TLC does at some time, nobody knows when: then it is asked again as often as it takes. */ boolean waits;
     /** `NO` where TLC has to do it itself; also for whatever this throws, but `Full`. */
     abstract long answer(long a, long b);
   }
@@ -527,7 +633,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** For the report: the time in each question itself, without others that it asks, and how often; and the time in those. */
   private long[] took = new long[64], times = new long[64]; private long within;
   List<String> report() { List<String> l = new ArrayList<>(); for (int i = 1; i <= questions.size() && i < took.length; i++) if (took[i] >= 1000000) l.add(took[i] / 1000 + "\t" + times[i] + "\t" + (about == null ? "question " + i : about.place(questions.get(i - 1)))); return l; }
-  private long answer1(long k, long a, long b) { if (depth >= 200) return NO; depth++; try { return questions.get((int) k - 1).answer(a, b); } catch (Full | IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return NO; } finally { depth--; } }
+  private long answer1(long k, long a, long b) { if (depth >= 200) return NO; depth++; Question q = questions.get((int) k - 1); try { if (!q.sure) Run.slips(); return q.answer(a, b); } catch (Full e) { throw e; } catch (IllegalStateException e) { if (q.sure) throw e; Run.slip(e, "in an answer"); return NO; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return NO; } finally { depth--; } }
   /** `-Dstla.compile.answers=N`, for tests: the table never gets more than about N places. */
   private static final int MOST = Integer.getInteger("stla.compile.answers", 1 << 26);
   private boolean wider() {
@@ -541,7 +647,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** Asks these questions once more, some times. Only before the code of a state or of several states begins: what one of them has found stays as it is until it is done. */
   void again() {
     if (again.isEmpty()) return; List<long[]> l = again; again = new ArrayList<>(); int d = dropped;
-    for (long[] x : l) { soon = false; long v = answer(x[0], x[1], x[2]); if (dropped != d) return; int p = find(table, x[0], x[1], x[2]); if (p > 0) table[p + 3] = v; if (v == NO && soon && ++x[3] < 5) again.add(x); }
+    for (long[] x : l) { soon = false; long v = answer(x[0], x[1], x[2]); if (dropped != d) return; int p = find(table, x[0], x[1], x[2]); if (p > 0) table[p + 3] = v; if (v == NO && soon && (++x[3] < 5 || questions.get((int) x[0] - 1).waits)) again.add(x); }
   }
   /** Whether other workers read the table at this moment. They look at the number of the question first, so that is written last. */
   private boolean crowd;

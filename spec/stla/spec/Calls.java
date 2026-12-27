@@ -53,7 +53,7 @@ final class Calls {
     for (int i = 0; i < n.bound.length; i++) {
       Object v = n.bound[i].value; if (n.at[i] != Compiler.NOW) throw no("the next state");
       if (v instanceof OpDefNode) { ops.add(n.bound[i].name); is.add(v); continue; } if (!(v instanceof V || v instanceof Compiler.Lazy)) throw no("an operator in Java");
-      names.add(n.bound[i].name); a.add(v instanceof V ? (V) v : c.lazy((Compiler.Lazy) v, s0, s1, Questions.ANY)); if (v instanceof Compiler.Lazy) c.passed((Compiler.Lazy) v);
+      names.add(n.bound[i].name); a.add(v instanceof V ? c.sorted((V) v) : c.lazy((Compiler.Lazy) v, s0, s1, Questions.ANY)); if (v instanceof Compiler.Lazy) c.passed((Compiler.Lazy) v);
     }
     for (int i = 0; i < n.vars.length; i++) { int k = n.vars[i].getName().getVarLoc(); if (n.in[i] != Compiler.NOW || k < 0 || s0 == null || k >= s0.length || s0[k] == null) throw no("the next state"); a.add(s0[k]); }
     Shape[] in = new Shape[a.size()]; for (int i = 0; i < in.length; i++) if ((in[i] = form(a.get(i))) == null) throw no("a value without a list");
@@ -100,8 +100,8 @@ final class Calls {
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `in_one_list` and `list_of`, from src/code.blood.
    */
   private static Shape together(Shape a, Shape b) {
-    if (a.kind == Shape.STR && strings(b, 2) || b.kind == Shape.STR && strings(a, 2)) return new Shape(Shape.STR); if (a.kind == Shape.MOD && strings(b, 3) || b.kind == Shape.MOD && strings(a, 3)) return new Shape(Shape.MOD);
-    if (a.kind == b.kind && a.kind != Shape.ONE && a.kind != Shape.FCN || a.kind == Shape.SET || b.kind == Shape.SET) return null; Value[] l = list(a), m = list(b); if (l == null || m == null || (l = Shape.few(Shape.both(l, m))) == null) return null; Shape s = new Shape(Shape.ONE); s.list = l; return s;
+    if (a.kind == Shape.STR && strings(b, 2) || b.kind == Shape.STR && strings(a, 2)) return new Shape(Shape.STR); if (a.kind == Shape.MOD && strings(b, a.type)) return a; if (b.kind == Shape.MOD && strings(a, b.type)) return b;
+    if (a.kind == Shape.MOD && b.kind == Shape.MOD && a.type != b.type) return new Shape(Shape.ANY); if (a.kind == b.kind && a.kind != Shape.ONE && a.kind != Shape.FCN || a.kind == Shape.SET || b.kind == Shape.SET) return null; Value[] l = list(a), m = list(b); if (l == null || m == null || (l = Shape.few(Shape.both(l, m))) == null) return null; Shape s = new Shape(Shape.ONE); s.list = l; return s;
   }
   private static boolean strings(Shape s, int kind) { return s.kind == Shape.ONE && Shape.atom(s.list[0]) == kind && Shape.atoms(s.list); }
   /** All values of a form, null if they are too many. */
@@ -160,7 +160,7 @@ final class Calls {
     if (v instanceof V.Known) return form(((V.Known) v).v);
     if (v instanceof V.Int) { long[] s = c.ends((V.Int) v); return Shape.number(Math.max(s[0], Integer.MIN_VALUE), Math.min(s[1], Integer.MAX_VALUE)); }
     if (v instanceof V.Place) { Value[] l = ((V.Place) v).list; if (Shape.atom(l[0]) == 1 && Shape.atoms(l)) return Shape.number(((IntValue) l[0]).val, ((IntValue) l[l.length - 1]).val); }
-    if (v instanceof V.Bool) return new Shape(Shape.BOOL); if (v instanceof V.Str) return new Shape(Shape.STR); if (v instanceof V.Mod) return new Shape(Shape.MOD);
+    if (v instanceof V.Bool) return new Shape(Shape.BOOL); if (v instanceof V.Str) return new Shape(Shape.STR); if (v instanceof V.Mod) return Shape.models(((V.Mod) v).type);
     if (v instanceof V.Place) { Shape s = new Shape(Shape.ONE); s.list = ((V.Place) v).list; return s; } if (v instanceof V.Range) return new Shape(Shape.RANGE); if (v instanceof V.Any || v instanceof V.Seq && Compiler.plain(v)) return new Shape(Shape.ANY);
     if (v instanceof V.Set || v instanceof V.One && Compiler.plain(v)) { Shape s = new Shape(Shape.SET); s.list = v instanceof V.Set ? ((V.Set) v).list : new Value[0]; return s; }
     if (v instanceof V.Few) return new Shape(Shape.ANY); if (!(v instanceof V.Fcn)) return null; V.Fcn f = (V.Fcn) v; Shape s = new Shape(Shape.FCN); s.form = f.kind; s.list = f.dom; s.parts = new Shape[f.vals.length];
@@ -179,7 +179,7 @@ final class Calls {
   }
   /** Whether all values of the other form have room in this one. */
   private boolean room(Shape a, Shape b) {
-    if (a == b || a.kind == Shape.ANY) return true; if (a.kind == Shape.STR && strings(b, 2) || a.kind == Shape.MOD && strings(b, 3)) return true; if (a.kind == Shape.ONE && b.kind != Shape.ONE) { Value[] l = list(b); if (l == null) return false; for (int k : c.terms.lists.places(l, a.list)) if (k < 0) return false; return true; } if (a.kind != b.kind) return false; if (a.kind == Shape.INT) return a.lo <= b.lo && a.hi >= b.hi;
+    if (a == b || a.kind == Shape.ANY) return true; if (a.kind == Shape.STR && strings(b, 2) || a.kind == Shape.MOD && strings(b, a.type)) return true; if (a.kind == Shape.MOD) return b.kind == Shape.MOD && a.type == b.type; if (a.kind == Shape.ONE && b.kind != Shape.ONE) { Value[] l = list(b); if (l == null) return false; for (int k : c.terms.lists.places(l, a.list)) if (k < 0) return false; return true; } if (a.kind != b.kind) return false; if (a.kind == Shape.INT) return a.lo <= b.lo && a.hi >= b.hi;
     if (a.kind == Shape.ONE) { for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
     if (a.kind == Shape.SET) { if (c.terms.lists.same(a.list, b.list) || b.list.length == 0) return true; if (a.list.length < b.list.length) return false; for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
     if (a.kind != Shape.FCN) return true; if (a.form != b.form || a.parts.length != b.parts.length || !V2.same(a.list, b.list)) return false; for (int i = 0; i < a.parts.length; i++) if (!room(a.parts[i], b.parts[i])) return false; return true;
@@ -190,7 +190,7 @@ final class Calls {
       case Shape.INT: l.add(c.num(v)); return;
       case Shape.BOOL: l.add(c.bool(v)); return;
       case Shape.STR: { int r = c.str(v); if (r < 0) throw no("no string"); l.add(r); return; }
-      case Shape.MOD: { int r = c.mod(v); if (r < 0) throw no("no model value"); l.add(r); return; }
+      case Shape.MOD: { int r = Compiler.kind(v) == s.type ? c.mod(v) : -1; if (r < 0) throw no("no model value"); l.add(r); return; }
       case Shape.ANY: l.add(c.box(v)); return;
       case Shape.ONE: l.add(c.spot(v, s.list)); return;
       case Shape.RANGE: { if (!Compiler.interval(v)) throw no("no interval"); V.Range r = c.range(v); int none = c.code.op(Code.LT, r.hi, r.lo); l.add(c.code.pick(none, c.code.constant(1), r.lo)); l.add(c.code.pick(none, c.code.constant(0), r.hi)); return; }

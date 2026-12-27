@@ -61,7 +61,7 @@ final class V2 {
     if (v instanceof V.Int) return new V.Int(next[0]++, ((V.Int) v).lo, ((V.Int) v).hi);
     if (v instanceof V.Bool) return new V.Bool(next[0]++);
     if (v instanceof V.Str) return new V.Str(next[0]++);
-    if (v instanceof V.Mod) return new V.Mod(next[0]++);
+    if (v instanceof V.Mod) return new V.Mod(next[0]++, ((V.Mod) v).type);
     if (v instanceof V.Set) { int[] w = new int[((V.Set) v).w.length]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Set(((V.Set) v).list, w); }
     if (v instanceof V.Any) return new V.Any(next[0]++);
     if (v instanceof V.Place) return new V.Place(((V.Place) v).list, next[0]++);

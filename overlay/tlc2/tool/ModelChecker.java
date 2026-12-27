@@ -80,7 +80,7 @@ public class ModelChecker extends AbstractChecker
     public ModelChecker(ITool tool, String metadir, final IStateWriter stateWriter, boolean deadlock, String fromChkpt,
             final Future<FPSet> future, long startTime) throws EvalException, IOException, InterruptedException, ExecutionException {
     	this(tool, metadir, stateWriter, deadlock, fromChkpt, startTime);
-    	this.theFPSet = stla.spec.Run.set(future.get()); // sTLA+: as it is, unless `-Dstla.compile=true`
+    	this.theFPSet = stla.spec.Run.set(future.get()); // sTLA+: as it is, with `-Dstla.compile=false`
 
         // Initialize all the workers:
         this.workers = new Worker[TLCGlobals.getNumWorkers()];
@@ -1145,7 +1145,7 @@ public class ModelChecker extends AbstractChecker
 	 */
 	private class DoInitFunctor implements IStateFunctor, stla.spec.Start.To {
 
-		// sTLA+: with `-Dstla.compile=true`, code makes the initial states; else null
+		// sTLA+: code makes the initial states; null with `-Dstla.compile=false`
 		private final stla.spec.Start start;
 
 		/** sTLA+: what {@link #addElement(TLCState)} does with a new state that is inside of the constraints, if all tests hold. */

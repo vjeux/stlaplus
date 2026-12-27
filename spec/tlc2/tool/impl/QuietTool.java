@@ -39,7 +39,7 @@ import tlc2.value.impl.ValueExcept;
  */
 public final class QuietTool extends Tool {
   /** The end of an evaluation that did not get a value. */
-  public static final class Stop extends RuntimeException { public Stop(String why) { super(why, null, false, false); } }
+  public static class Stop extends RuntimeException { public Stop(String why) { super(why, null, false, false); } }
   private int left, depth;
   /** An evaluation that is deeper than this is left to TLC: one without an end takes a second until the stack is full, and that again and again. */
   private static final int DEEP = 5000;
@@ -48,15 +48,18 @@ public final class QuietTool extends Tool {
   /** What is left of them. */
   public int left() { return left; }
   /** Hands on the next states by an action. */
-  public void walk(Action a, TLCState s, INextStateFunctor to) { walking = true; depth = 0; try { getNextStates(to, s, a); } finally { walking = false; } }
+  public void walk(Action a, TLCState s, INextStateFunctor to) { walking = true; depth = 0; int q = tlc2.value.impl.Filled.begin(); try { getNextStates(to, s, a); } finally { walking = false; tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); }
   private boolean walking;
   /** While a constraint is worked out, TLC has not listed the values of the next state yet. */
   public boolean early;
   public QuietTool(Tool other) { super(other); }
   /** `nodes`: parts that have a value already. Each of them is looked at once, before anything else of the expression. */
   public Value value(SemanticNode expr, Context c, TLCState s0, TLCState s1, int steps, int control, SemanticNode[] nodes, Value[] values) {
+    try { return value1(expr, c, s0, s1, steps, control, nodes, values); } catch (tlc2.value.impl.Filled.Late e) { return value1(expr, c, s0, s1, steps, control, nodes, values); }
+  }
+  private Value value1(SemanticNode expr, Context c, TLCState s0, TLCState s1, int steps, int control, SemanticNode[] nodes, Value[] values) {
     SemanticNode[] n = this.nodes; Value[] v = this.values; int d = depth; left = steps; depth = 0; this.nodes = nodes; this.values = values; first = 0;
-    try { return eval(expr, c, s0, s1, control, CostModel.DO_NOT_RECORD); } finally { this.nodes = n; this.values = v; first = 0; depth = d; }
+    int q = tlc2.value.impl.Filled.begin(); Value r; try { r = eval(expr, c, s0, s1, control, CostModel.DO_NOT_RECORD); } finally { this.nodes = n; this.values = v; first = 0; depth = d; tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return r;
   }
   private SemanticNode[] nodes; private Value[] values; private int first;
   /** Another way to work out the body of a loop for one member. The names of the member are the first ones of the context. Null if there is none, or not yet; then `was` hears of the result. */
@@ -68,11 +71,11 @@ public final class QuietTool extends Tool {
     int n = 0; if (e.getBdedQuantSymbolLists() == null) return; for (FormalParamNode[] l : e.getBdedQuantSymbolLists()) n += l.length; e.getArgs()[0].setToolObject(mine, bodies.body(e.getArgs()[0], n));
   }
 
-  // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function.
-  private static final int PURE = 1, STRINGS = 2, FOLD = 4, FINITE = 8, EVAL = 16;
+  // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function. LOOPS: it goes through the arguments of a function with a loop of its own, see `Filled.loops`.
+  private static final int PURE = 1, STRINGS = 2, FOLD = 4, FINITE = 8, EVAL = 16, LOOPS = 32;
   private static final String[] CLASSES = {"tlc2.module.Naturals", "tlc2.module.Integers", "tlc2.module.Sequences", "tlc2.module.FiniteSets", "tlc2.module.Bags", "tlc2.overrides.FiniteSetsExt", "tlc2.overrides.Functions", "tlc2.overrides.SequencesExt",
       "tlc2.overrides.BagsExt", "tlc2.overrides.Bitwise", "tlc2.overrides.Combinatorics", "tlc2.overrides.DyadicRationals", "tlc2.overrides.Graphs", "tlc2.overrides.UndirectedGraphs", "tlc2.overrides.VectorClocks"};
-  private static final String[] METHODS = {"tlc2.module.TLC.Assert", "tlc2.module.TLC.MakeFcn", "tlc2.module.TLC.CombineFcn", "tlc2.module.TLC.SortSeq", "tlc2.module.TLC.Permutations", "tlc2.module.TLC.Any", "tlc2.module.TLCExt.tlcNoOp"};
+  private static final String[] METHODS = {"tlc2.module.Strings.STRING", "tlc2.module.TLC.Assert", "tlc2.module.TLC.MakeFcn", "tlc2.module.TLC.CombineFcn", "tlc2.module.TLC.SortSeq", "tlc2.module.TLC.Permutations", "tlc2.module.TLC.Any", "tlc2.module.TLCExt.tlcNoOp"};
   private static final String[] FOLDS = {"tlc2.overrides.FiniteSetsExt.foldSet", "tlc2.overrides.Functions.foldFunction", "tlc2.overrides.Functions.foldFunctionOnSet", "tlc2.overrides.SequencesExt.foldSeq", "tlc2.overrides.BagsExt.foldBag"};
   private static boolean in(String[] l, String s) { for (String x : l) if (x.equals(s)) return true; return false; }
   /** The class and name of the method behind an operator. */
@@ -87,14 +90,22 @@ public final class QuietTool extends Tool {
     if (v instanceof EvaluatingValue) return method(v).equals("tlc2.module.TLCEval.tlcEval") ? EVAL : 0;
     String s = method(v), c = s.substring(0, Math.max(0, s.lastIndexOf('.')));
     if (!in(CLASSES, c) && !in(METHODS, s)) return 0;
-    return PURE | (c.equals("tlc2.module.Sequences") && !s.endsWith(".Len") || s.equals("tlc2.overrides.SequencesExt.longestCommonPrefix") ? STRINGS : 0) | (in(FOLDS, s) ? FOLD : 0) | (s.equals("tlc2.module.FiniteSets.IsFiniteSet") ? FINITE : 0);
+    return PURE | (c.equals("tlc2.module.Sequences") && !s.endsWith(".Len") && !s.endsWith(".Seq") || s.equals("tlc2.overrides.SequencesExt.longestCommonPrefix") ? STRINGS : 0) | (in(FOLDS, s) ? FOLD : 0) | (s.equals("tlc2.module.FiniteSets.IsFiniteSet") || s.equals("tlc2.overrides.Functions.IsInjective") ? FINITE : 0) | (c.equals("tlc2.module.Bags") || c.equals("tlc2.overrides.Functions") && !in(FOLDS, s) || s.equals("tlc2.module.TLC.CombineFcn") ? LOOPS : 0);
   }
   private final Map<Object, Integer> kinds = new IdentityHashMap<>();
   private int known(Object v) { Integer k = kinds.get(v); if (k == null) kinds.put(v, k = kind(v)); return k; }
+  /** Whether nobody has to look before an operator in Java is called. */
+  private boolean free(Object v) { int k = known(v); return k == PURE || k == (PURE | LOOPS) && !tlc2.value.impl.Filled.mixed(); }
   /** The operators in Java that only look at their arguments. */
   public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
   public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }
   public static boolean finite(Object v) { return v instanceof MethodValue && (kind(v) & FINITE) != 0; }
+  // Classes that do the same with a function whether TLC keeps it as it was written or as a list of its values, as long as it has that list. All of TLC's own and all of the CommunityModules do, but for `IsFiniteSet` and `IsInjective`: the one fails for the first kind, and the other one sorts the values of the first kind, and so it also compares those behind two equal ones.
+  private static final String[] OTHERS = {"tlc2.overrides.CBOR", "tlc2.overrides.CSV", "tlc2.overrides.GraphViz", "tlc2.overrides.IOUtils", "tlc2.overrides.Json", "tlc2.overrides.SVG", "tlc2.overrides.Statistics", "tlc2.overrides.TLCExt"};
+  /** Whether it is an operator in Java that could tell the two apart: one that the user has brought. */
+  public static boolean strange(Object v) {
+    if (!(v instanceof OpValue) || v instanceof OpLambdaValue || v instanceof OpRcdValue) return false; String s = method(v), c = s.substring(0, Math.max(0, s.lastIndexOf('.'))); return !c.startsWith("tlc2.module.") && !in(CLASSES, c) && !in(OTHERS, c);
+  }
   public static boolean evaluates(Object v) { return v instanceof EvaluatingValue && kind(v) == EVAL; }
   /** TLC has strings in the order in which they were made. So who works something out ahead of time must not make a new one. */
   public static boolean makes(Object v, Value[] args) { return args.length > 0 && (kind(v) & STRINGS) != 0 && strings(args[0]); }
@@ -105,7 +116,7 @@ public final class QuietTool extends Tool {
     if (--left < 0) throw new Stop("too many steps"); if (depth > DEEP) { left = -1; throw new Stop("too many steps"); }
     Body b = (Body) expr.getToolObject(mine); Value w = null; if (b != null) { inner++; try { w = b.of(c, control); } finally { inner--; } if (w != null && !TWICE) return w; }
     int d = depth++; Value v = evalImpl(expr, c, s0, s1, control, cm); depth = d; if (b != null) { b.was(v); if (w != null && !(w.equals(v) && w.toString().equals(v.toString()))) throw new IllegalStateException("code for " + expr.getLocation() + " gives " + w + ", TLC " + v); }
-    if (expr instanceof OpArgNode && v instanceof OpValue && !(v instanceof OpLambdaValue) && known(v) != PURE) throw new Stop("an operator in Java as an argument"); // who gets it calls it without asking here
+    if (expr instanceof OpArgNode && v instanceof OpValue && !(v instanceof OpLambdaValue) && !free(v)) throw new Stop("an operator in Java as an argument"); // who gets it calls it without asking here
     return v;
   }
   @Override protected Value evalAppl(OpApplNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
@@ -134,10 +145,11 @@ public final class QuietTool extends Tool {
     return called(v, k, a, control);
   }
   /** What an operator in Java makes of these values. */
-  public Value called(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); return called(v, k, a, EvalControl.Clear); }
+  public Value called(OpValue v, Value[] a) { try { return called1(v, a); } catch (tlc2.value.impl.Filled.Late e) { return called1(v, a); } }
+  private Value called1(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); int q = tlc2.value.impl.Filled.begin(); Value r; try { r = called(v, k, a, EvalControl.Clear); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return r; }
   private Value called(OpValue v, int k, Value[] a, int control) {
     if (k == EVAL) { Value x = a[0].toSetEnum(); if (x == null) x = a[0].toFcnRcd(); return x == null ? a[0] : x; }
-    if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) throw new Stop("a new string");
+    if ((k & LOOPS) != 0) tlc2.value.impl.Filled.loops(method(v), a); if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) throw new Stop("a new string");
     if ((k & FOLD) != 0) for (Value x : a) if (early || x instanceof Enumerable && !stla.spec.Engine.steady(x) || x instanceof FunctionValue && !stla.spec.Engine.steady(((FunctionValue) x).getDomain())) throw new Stop("a set in an order that can change");
     Value r = v.eval(a, control); if (rough && a.length == 1 && r instanceof UserValue && ((UserValue) r).userObj instanceof tlc2.module.Sequences) of.put(r, a[0]); return r;
   }
@@ -147,7 +159,10 @@ public final class QuietTool extends Tool {
   public Value own(SymbolNode n) {
     used = true; Value v = made.get(n); if (v != null) return v;
     if (!(n instanceof OpDefNode) || ((OpDefNode) n).getArity() != 0) throw new Stop("something that TLC has to do");
-    v = evalImpl(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); if (!rough) v.deepNormalize(); made.put(n, v); return v;
+    try { v = own1((OpDefNode) n); } catch (tlc2.value.impl.Filled.Late e) { v = own1((OpDefNode) n); } made.put(n, v); return v;
+  }
+  private Value own1(OpDefNode n) {
+    Value v; int q = tlc2.value.impl.Filled.begin(); try { v = evalImpl(n.getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, EvalControl.Clear, CostModel.DO_NOT_RECORD); if (!rough) v.deepNormalize(); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return v;
   }
   /** Sets that are made again stay as they were written: for someone who only wants to know what can be in them. To sort a set of sets of functions, TLC lists all of these functions. */
   public boolean rough;
@@ -200,7 +215,7 @@ public final class QuietTool extends Tool {
   private static void warned(SymbolNode v, TLCState s0, TLCState s1) { if (v == null) return; tlc2.value.IValue x = s0.lookup(v.getName()), y = s1.lookup(v.getName()); if (y != null && !y.equals(x)) throw new Stop("a warning of TLC"); }
   /** Stops at an operator in Java that does more than to look at its arguments, and at an action of two steps. */
   private void known(OpApplNode pred, Context c, TLCState s0) {
-    int op = BuiltInOPs.getOpCode(pred.getOperator().getName()); if (op == 0) { Object v = lookup(pred.getOperator(), c, s0, false); if (v instanceof OpValue && !(v instanceof OpLambdaValue) && known(v) != PURE) throw new Stop("something that TLC has to do"); }
+    int op = BuiltInOPs.getOpCode(pred.getOperator().getName()); if (op == 0) { Object v = lookup(pred.getOperator(), c, s0, false); if (v instanceof OpValue && !(v instanceof OpLambdaValue) && !free(v)) throw new Stop("something that TLC has to do"); }
     if (op == OPCODE_cdot) throw new Stop("something that TLC has to do");
   }
   @Override public TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { if (--left < 0) throw new Stop("too many steps"); return enabledImpl(pred, (ActionItemList) acts, c, s0, s1, cm); }

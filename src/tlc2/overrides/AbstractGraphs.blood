@@ -1,0 +1,383 @@
+namespace stla
+
+// Translated from tlc2/overrides/AbstractGraphs.java
+
+// Copyright (c) 2026 TLA+ Foundation. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+//   Stephan Merz - undirected graphs
+// Shared implementation of the TLC module overrides for the Graphs and
+// UndirectedGraphs modules.  The two graph kinds differ only in how an element
+// of G.edge denotes a pair of endpoints (an ordered 2-tuple for directed graphs
+// versus an unordered pair {a,b} for undirected graphs) and in whether the
+// resulting adjacency relation is symmetric.  Subclasses supply those two aspects
+// as an Endpoints delegate and a Mode; everything else (argument validation,
+// adjacency construction, path enumeration and reachability) is shared here.
+//
+// All members are static: subclasses inherit these helpers and call them,
+// passing their own edge parser.  The class is abstract only to prevent
+// instantiation and to give the two override classes a common home.
+// abstract class tlc2.overrides.AbstractGraphs
+@derive(Copy, Eq) pub struct AbstractGraphs { pub r: u32 }
+pub const AbstractGraphs.null: AbstractGraphs = AbstractGraphs { r: 0 }
+@inline(always) pub fn AbstractGraphs.nn(this: AbstractGraphs, site: u64) -> AbstractGraphs fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn AbstractGraphs.keep(this: AbstractGraphs, sf: u32, k: u64, vm: VM) -> AbstractGraphs { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractGraphs.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_AbstractGraphs && k <= 3308) || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractGraphs)) }
+@inline(always) pub fn AbstractGraphs.cast(o: u32, vm: VM) -> AbstractGraphs fails { Ex } { if o != 0 && !AbstractGraphs.is(o, vm) { fail badCast(o, C_AbstractGraphs, vm) }; AbstractGraphs { r: o } }
+@inline(always) pub fn AbstractGraphs.NODE_(vm: VM) -> StringValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; StringValue { r: m[2780].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs.NODE_set(v: StringValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2780].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn AbstractGraphs.EDGE_(vm: VM) -> StringValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; StringValue { r: m[2781].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs.EDGE_set(v: StringValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2781].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn AbstractGraphs.init(this: AbstractGraphs) {
+    // no-instantiation!
+    return ()
+}
+
+// Validate that v is a graph record, i.e. a record with a "node" and an "edge"
+// field, both of which are sets.  Reporting the argument's position (e.g. "third"
+// for AreConnectedIn) and rejecting malformed records here yields a proper
+// user-facing TLC module argument error instead of a NullPointerException or
+// ClassCastException later in nodes/adjacency.  The kind noun (e.g. "graph" or
+// "undirected graph") tailors the message to the calling module.
+pub fn AbstractGraphs.toGraph(op: Str, argPos: Str, kind: Str, v: Value, vm: VM, mut th: Th) -> RecordValue needs { Os } fails { Ex } {
+    let rcd: Value = Value.toRcd_v(v.nn(0x6547684)?, vm, mut th)?
+    if !RecordValue.is(rcd.r, vm) {
+        AbstractGraphs.toGraph_x1(op, argPos, kind, v, vm, mut th)?
+        return RecordValue.null
+    }
+    let sf = th.open(2, 2, vm)?
+    let g: RecordValue = RecordValue { r: rcd.r }.keep(sf, 0, vm)
+    let node: Value = RecordValue.select(g.nn(0x5d36bd9)?, Value { r: AbstractGraphs.NODE_(vm).r }, vm, mut th)?
+    if (node.r == 0) || (Value.toSetEnum_v(node.keep(sf, 1, vm), vm, mut th)?.r == 0) {
+        AbstractGraphs.toGraph_x2(op, argPos, kind, v, vm, mut th)?
+        return leave(RecordValue.null, sf, mut th)
+    }
+    let edge: Value = RecordValue.select(g.nn(0x5d36bd9)?, Value { r: AbstractGraphs.EDGE_(vm).r }, vm, mut th)?
+    if (edge.r == 0) || (Value.toSetEnum_v(edge.keep(sf, 1, vm), vm, mut th)?.r == 0) {
+        AbstractGraphs.toGraph_x3(op, argPos, kind, v, vm, mut th)?
+        return leave(RecordValue.null, sf, mut th)
+    }
+    return leave(g, sf, mut th)
+}
+
+// A part of toGraph that ends with an exception.
+@cold fn AbstractGraphs.toGraph_x1(op: Str, argPos: Str, kind: Str, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, op.r)
+    vm.st(sf + 1, argPos.r)
+    vm.st(sf + 2, kind.r)
+    vm.st(sf + 3, v.r)
+    th.begun(sf, vm)?
+    fail thrown(AbstractGraphs.argError(op, argPos, kind, S_record_with_a_node_and_an_edge_field, v, vm, mut th)?.nn(0x5a35682)?.r)
+}
+
+// A part of toGraph that ends with an exception.
+@cold fn AbstractGraphs.toGraph_x2(op: Str, argPos: Str, kind: Str, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, op.r)
+    vm.st(sf + 1, argPos.r)
+    vm.st(sf + 2, kind.r)
+    vm.st(sf + 3, v.r)
+    th.begun(sf, vm)?
+    fail thrown(AbstractGraphs.argError(op, argPos, kind, S_record_whose_node_field_is_a_set, v, vm, mut th)?.nn(0x5a35682)?.r)
+}
+
+// A part of toGraph that ends with an exception.
+@cold fn AbstractGraphs.toGraph_x3(op: Str, argPos: Str, kind: Str, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, op.r)
+    vm.st(sf + 1, argPos.r)
+    vm.st(sf + 2, kind.r)
+    vm.st(sf + 3, v.r)
+    th.begun(sf, vm)?
+    fail thrown(AbstractGraphs.argError(op, argPos, kind, S_record_whose_edge_field_is_a_set, v, vm, mut th)?.nn(0x5a35682)?.r)
+}
+
+pub fn AbstractGraphs.argError(op: Str, argPos: Str, kind: Str, detail: Str, v: Value, vm: VM, mut th: Th) -> EvalException needs { Os } fails { Ex } {
+    let sf = th.enter(4, 4, vm)?
+    return leave({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([argPos.r, op.r, cat3(kind, S__c6ef, detail, vm, mut th)?.keep(sf, 2, vm).r, Values.ppr_Str(Value.toString(v.nn(0xf72aacc)?, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 1, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }, sf, mut th)
+}
+
+pub fn AbstractGraphs.nodes(g: RecordValue, vm: VM, mut th: Th) -> SetEnumValue needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let nodes: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(RecordValue.select(g.nn(0x342ddfb)?, Value { r: AbstractGraphs.NODE_(vm).r }, vm, mut th)?.keep(sf, 0, vm).nn(0x656bd39)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+    let _ = SetEnumValue.normalize(nodes.nn(0xa02fd16)?, vm, mut th)?
+    return leave(nodes, sf, mut th)
+}
+
+pub fn AbstractGraphs.edges(g: RecordValue, vm: VM, mut th: Th) -> SetEnumValue needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let edges: SetEnumValue = SetEnumValue.cast(Value.toSetEnum_v(RecordValue.select(g.nn(0x342ddfb)?, Value { r: AbstractGraphs.EDGE_(vm).r }, vm, mut th)?.keep(sf, 0, vm).nn(0x656bd39)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
+    let _ = SetEnumValue.normalize(edges.nn(0xa02fd16)?, vm, mut th)?
+    return leave(edges, sf, mut th)
+}
+
+// Adjacency list of the graph, restricted to edges whose endpoints are both
+// elements of the node set.  This mirrors the TLA+ definitions, in which any
+// node on a path is drawn from G.node.  Edges that the parser cannot handle
+// (e.g. a tuple of the wrong arity, or a set of zero or more than two elements)
+// contribute no arc and are skipped.
+pub fn AbstractGraphs.adjacency(g: RecordValue, nodes: SetEnumValue, parser: AbstractGraphs_Endpoints, mode: AbstractGraphs_Mode, vm: VM, mut th: Th) -> Map needs { Os } fails { Ex } {
+    let sf = th.enter(5, 5, vm)?
+    let adj: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
+    let ve: ValueEnumeration = SetEnumValue.elements(AbstractGraphs.edges(g, vm, mut th)?.keep(sf, 1, vm).nn(0x266c667)?, vm, mut th)?.keep(sf, 1, vm)
+    let v: Value = Value.null
+    while (({ v = ValueEnumeration.nextElement_v(ve.nn(0x75d2b71)?, vm, mut th)?.keep(sf, 2, vm); v }).r != 0) {
+        th.poll(vm)
+        let e: Arr = AbstractGraphs_Endpoints.of_v(parser.nn(0x8729d65)?, v, vm, mut th)?
+        if e.r == 0 {
+            continue
+        }
+        let from_: Value = Value { r: e.at(0, 0x64c0b8d, vm)? }.keep(sf, 3, vm)
+        let to: Value = Value { r: e.at(1, 0x64c0b8d, vm)? }.keep(sf, 4, vm)
+        if !SetEnumValue.member(nodes.nn(0xa667ae5)?, from_, vm, mut th)? || !SetEnumValue.member(nodes.nn(0xa667ae5)?, to, vm, mut th)? {
+            continue
+        }
+        if mode.r == AbstractGraphs_Mode.TRANSPOSE_(AbstractGraphs_Mode.on(vm, mut th)?).r {
+            let tmp: Value = from_
+            from_ = to.keep(sf, 3, vm)
+            to = tmp.keep(sf, 4, vm)
+        }
+        AbstractGraphs.addArc(adj, from_, to, vm, mut th)?
+        if ((mode.r == AbstractGraphs_Mode.SYMMETRIC_(AbstractGraphs_Mode.on(vm, mut th)?).r) && !Object.equals_v(Object { r: from_.r }.nn(0x2ca8d08)?, Object { r: to.r }, vm, mut th)?) {
+            AbstractGraphs.addArc(adj, to, from_, vm, mut th)?
+        }
+    }
+    return leave(adj, sf, mut th)
+}
+
+pub fn AbstractGraphs.addArc(adj: Map, from_: Value, to: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let _ = List_java.add_Object_v(List_java.cast(({ let t1: Map = adj; let t2: Object = Object { r: from_.r }; let t3: Function_java = Function_java { r: AbstractGraphs_L1.new(vm, mut th)?.r }.keep(sf, 0, vm); Map.computeIfAbsent_v(t1.nn(0x2497797)?, t2, t3, vm, mut th)? }).r, vm)?.keep(sf, 1, vm).nn(0x03d49c2)?, Object { r: to.r }, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+// Breadth-first search returning all nodes reachable from source (inclusive).
+pub fn AbstractGraphs.reachable(source: Value, adj: Map, vm: VM, mut th: Th) -> Set_java needs { Os } fails { Ex } {
+    let sf = th.enter(4, 4, vm)?
+    let visited: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+    let frontier: Deque = Deque { r: ArrayDeque.new(vm, mut th)?.r }.keep(sf, 1, vm)
+    let _ = Collection.add_v(Collection { r: visited.r }.nn(0xdf7d21d)?, Object { r: source.r }, vm, mut th)?
+    let _ = Queue.add_v(Queue { r: frontier.r }.nn(0x3467cce)?, Object { r: source.r }, vm, mut th)?
+    while (!Collection.isEmpty_v(Collection { r: frontier.r }.nn(0xb645273)?, vm, mut th)?) {
+        th.poll(vm)
+        let current: Value = Value.cast(Queue.remove_v(Queue { r: frontier.r }.nn(0x0b69f0f)?, vm, mut th)?.r, vm)?
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: List_java.cast(({ let t1: Map = adj; let t2: Object = Object { r: current.r }.keep(sf, 2, vm); let t3: Object = Object { r: Collections.emptyList(Collections.on(vm, mut th)?).r }; Map.getOrDefault_v(t1.nn(0x212b44b)?, t2, t3, vm, mut th)? }).r, vm)?.r }.keep(sf, 3, vm).nn(0xb63e051)?, vm, mut th)?.keep(sf, 2, vm)
+            while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+                th.poll(vm)
+                let succ: Value = Value.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
+                {
+                    if (Collection.add_v(Collection { r: visited.r }.nn(0xdf7d21d)?, Object { r: succ.r }, vm, mut th)?) {
+                        let _ = Queue.add_v(Queue { r: frontier.r }.nn(0x3467cce)?, Object { r: succ.r }, vm, mut th)?
+                    }
+                }
+            }
+        }
+    }
+    return leave(visited, sf, mut th)
+}
+
+// SimplePath(G) == { p \in Path(G) : \A i,j \in 1..Len(p) : p[i] = p[j] => i = j }
+//
+// Enumerates the set of all (non-empty) simple paths of G via depth-first
+// search.  This avoids materializing the (infinite) set Path(G) that the pure
+// TLA+ definition ranges over.
+@overflow(wrap)
+pub fn AbstractGraphs.simplePath(kind: Str, parser: AbstractGraphs_Endpoints, mode: AbstractGraphs_Mode, graph: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(10, 10, vm)?
+    let g: RecordValue = AbstractGraphs.toGraph(S_SimplePath, S_first, kind, graph, vm, mut th)?.keep(sf, 0, vm)
+    let nodes: SetEnumValue = AbstractGraphs.nodes(g, vm, mut th)?.keep(sf, 1, vm)
+    let adj: Map = AbstractGraphs.adjacency(g, nodes, parser, mode, vm, mut th)?.keep(sf, 2, vm)
+    let paths: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 3, vm)
+    let path: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 4, vm)
+    let visited: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, 5, vm)
+    let ve: ValueEnumeration = SetEnumValue.elements(nodes.nn(0x8db3697)?, vm, mut th)?.keep(sf, 6, vm)
+    let start: Value = Value.null
+    while (({ start = ValueEnumeration.nextElement_v(ve.nn(0xe0affb2)?, vm, mut th)?.keep(sf, 7, vm); start }).r != 0) {
+        th.poll(vm)
+        let _ = List_java.add_Object_v(path.nn(0x5616472)?, Object { r: start.r }, vm, mut th)?
+        let _ = Collection.add_v(Collection { r: visited.r }.nn(0xd007d4f)?, Object { r: start.r }, vm, mut th)?
+        AbstractGraphs.extendSimplePath(start, adj, path, visited, paths, vm, mut th)?
+        let _ = Collection.remove_v(Collection { r: visited.r }.nn(0xe3a47ce)?, Object { r: start.r }, vm, mut th)?
+        let _ = { let t1: List_java = path; let t2: i32 = Collection.size_v(Collection { r: path.r }.nn(0x2aa32a8)?, vm, mut th)? - 1; List_java.remove_int_v(t1.nn(0x3c87535)?, t2, vm, mut th)? }
+    }
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(Arr.cast(({ let t3: Collection = Collection { r: paths.r }; let t4: Arr = Arr.new(Collection.size_v(Collection { r: paths.r }.nn(0x9a8f5a1)?, vm, mut th)?, C_Value, vm, mut th)?.keep(sf, 8, vm); Collection.toArray_Objects_v(t3.nn(0x6da712a)?, t4, vm, mut th)? }).r, C_Value, vm)?.keep(sf, 9, vm), false, vm, mut th)? }).r }, sf, mut th)
+}
+
+// Backtracking depth-first search: emit the current path, then recurse into
+// each unvisited successor.  Every non-empty prefix of a simple path is itself
+// a simple path.
+@overflow(wrap)
+pub fn AbstractGraphs.extendSimplePath(current: Value, adj: Map, path: List_java, visited: Set_java, paths: List_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    let _ = { let t3: List_java = paths; let t4: Object = Object { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(Arr.cast(({ let t1: Collection = Collection { r: path.r }; let t2: Arr = Arr.new(Collection.size_v(Collection { r: path.r }.nn(0x33274e3)?, vm, mut th)?, C_Value, vm, mut th)?.keep(sf, 0, vm); Collection.toArray_Objects_v(t1.nn(0xcb3bb1c)?, t2, vm, mut th)? }).r, C_Value, vm)?.keep(sf, 1, vm), vm, mut th)? }).r }.keep(sf, 2, vm); List_java.add_Object_v(t3.nn(0x2094a43)?, t4, vm, mut th)? }
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: List_java.cast(({ let t5: Map = adj; let t6: Object = Object { r: current.r }; let t7: Object = Object { r: Collections.emptyList(Collections.on(vm, mut th)?).r }; Map.getOrDefault_v(t5.nn(0x212b44b)?, t6, t7, vm, mut th)? }).r, vm)?.r }.keep(sf, 0, vm).nn(0xb63e051)?, vm, mut th)?.keep(sf, 0, vm)
+        while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+            th.poll(vm)
+            let succ: Value = Value.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+            {
+                if (Collection.add_v(Collection { r: visited.r }.nn(0xaff3f61)?, Object { r: succ.r }, vm, mut th)?) {
+                    let _ = List_java.add_Object_v(path.nn(0x006d035)?, Object { r: succ.r }, vm, mut th)?
+                    AbstractGraphs.extendSimplePath(succ, adj, path, visited, paths, vm, mut th)?
+                    let _ = { let t8: List_java = path; let t9: i32 = Collection.size_v(Collection { r: path.r }.nn(0x33274e3)?, vm, mut th)? - 1; List_java.remove_int_v(t8.nn(0xf1d6020)?, t9, vm, mut th)? }
+                    let _ = Collection.remove_v(Collection { r: visited.r }.nn(0xd499f99)?, Object { r: succ.r }, vm, mut th)?
+                }
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+// AreConnectedIn(m, n, G) == \E p \in Path(G) : (p[1] = m) /\ (p[Len(p)] = n)
+//
+// There is a path from m to n.  Note that <<m>> is a path, so a node is
+// connected to itself iff it is a node of G.
+pub fn AbstractGraphs.areConnectedIn(kind: Str, parser: AbstractGraphs_Endpoints, mode: AbstractGraphs_Mode, m: Value, n: Value, graph: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(4, 4, vm)?
+    let g: RecordValue = AbstractGraphs.toGraph(S_AreConnectedIn, S_third, kind, graph, vm, mut th)?.keep(sf, 0, vm)
+    let nodes: SetEnumValue = AbstractGraphs.nodes(g, vm, mut th)?.keep(sf, 1, vm)
+    // Every node on a path is drawn from G.node, so m and n must both be nodes.
+    // Checking membership first also matches the pure definition on an empty node
+    // set: the existential domain Path(G) is empty, hence the result is FALSE and
+    // no comparison of m and n happens.  Comparing m and n up front (via the
+    // self-connection fast path below) would instead raise a type error for
+    // incompatible arguments, e.g. AreConnectedIn(1, "x", G).
+    if !SetEnumValue.member(nodes.nn(0x3d8f45b)?, m, vm, mut th)? || !SetEnumValue.member(nodes.nn(0x3d8f45b)?, n, vm, mut th)? {
+        return leave(Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    if (Object.equals_v(Object { r: m.r }.nn(0x5de195a)?, Object { r: n.r }, vm, mut th)?) {
+        return leave(Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    let adj: Map = AbstractGraphs.adjacency(g, nodes, parser, mode, vm, mut th)?
+    return leave(if (Collection.contains_v(Collection { r: AbstractGraphs.reachable(m, adj.keep(sf, 2, vm), vm, mut th)?.r }.keep(sf, 3, vm).nn(0x52c0bef)?, Object { r: n.r }, vm, mut th)?) { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } }, sf, mut th)
+}
+
+@inline(always) pub fn AbstractGraphs.lambda_addArc_0(k: Value, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    return List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }
+}
+
+// Static initializers
+pub fn AbstractGraphs.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    AbstractGraphs.NODE_set({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(S_node, vm, mut th)? }, vm)
+    AbstractGraphs.EDGE_set({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(S_edge, vm, mut th)? }, vm)
+    return ()
+}
+@inline(always) pub fn AbstractGraphs.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2779) { return vm }; AbstractGraphs.start(vm, mut th)?; vm }
+@cold pub fn AbstractGraphs.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2779, C_AbstractGraphs, vm, mut th)? { return () }
+    try {
+        AbstractGraphs.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2779, C_AbstractGraphs, e, vm, mut th) } }
+    initEnd(2779, vm)
+}
+
+// java.util.function.Function for tlc2.overrides.AbstractGraphs.lambda$addArc$0(Ltlc2.value.impl.Value;)Ljava.util.List;
+@derive(Copy, Eq) pub struct AbstractGraphs_L1 { pub r: u32 }
+pub const AbstractGraphs_L1.null: AbstractGraphs_L1 = AbstractGraphs_L1 { r: 0 }
+@inline(always) pub fn AbstractGraphs_L1.nn(this: AbstractGraphs_L1, site: u64) -> AbstractGraphs_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn AbstractGraphs_L1.keep(this: AbstractGraphs_L1, sf: u32, k: u64, vm: VM) -> AbstractGraphs_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractGraphs_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AbstractGraphs_L1 }
+@inline(always) pub fn AbstractGraphs_L1.cast(o: u32, vm: VM) -> AbstractGraphs_L1 fails { Ex } { if o != 0 && !AbstractGraphs_L1.is(o, vm) { fail badCast(o, C_AbstractGraphs_L1, vm) }; AbstractGraphs_L1 { r: o } }
+pub fn AbstractGraphs_L1.new(vm: VM, mut th: Th) -> AbstractGraphs_L1 needs { Os } fails { Ex } {
+    let this = AbstractGraphs_L1 { r: alloc(C_AbstractGraphs_L1, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn AbstractGraphs_L1.apply(this: AbstractGraphs_L1, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: AbstractGraphs.lambda_addArc_0(Value.cast(a0.r, vm)?, AbstractGraphs.on(vm, mut th)?, mut th)?.r }
+}
+
+// Parses one element of G.edge into its two endpoints {from, to}, or returns
+// null if the value cannot denote an edge (and is therefore ignored).  A
+// self-loop is returned as {n, n}.
+// interface tlc2.overrides.AbstractGraphs$Endpoints
+@derive(Copy, Eq) pub struct AbstractGraphs_Endpoints { pub r: u32 }
+pub const AbstractGraphs_Endpoints.null: AbstractGraphs_Endpoints = AbstractGraphs_Endpoints { r: 0 }
+@inline(always) pub fn AbstractGraphs_Endpoints.nn(this: AbstractGraphs_Endpoints, site: u64) -> AbstractGraphs_Endpoints fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn AbstractGraphs_Endpoints.keep(this: AbstractGraphs_Endpoints, sf: u32, k: u64, vm: VM) -> AbstractGraphs_Endpoints { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractGraphs_Endpoints.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3335 || k == 3359 || (k >= CLASS_COUNT && vm.isUser(k, C_AbstractGraphs_Endpoints)) }
+@inline(always) pub fn AbstractGraphs_Endpoints.cast(o: u32, vm: VM) -> AbstractGraphs_Endpoints fails { Ex } { if o != 0 && !AbstractGraphs_Endpoints.is(o, vm) { fail badCast(o, C_AbstractGraphs_Endpoints, vm) }; AbstractGraphs_Endpoints { r: o } }
+
+// abstract of(Ltlc2.value.impl.Value;)[Ltlc2.value.impl.Value;
+
+// How the arcs of the adjacency relation are derived from an edge's endpoints:
+// FORWARD keeps the edge's orientation, TRANSPOSE reverses it, and SYMMETRIC
+// adds both orientations.
+// enum tlc2.overrides.AbstractGraphs$Mode extends java.lang.Enum
+@derive(Copy, Eq) pub struct AbstractGraphs_Mode { pub r: u32 }
+pub const AbstractGraphs_Mode.null: AbstractGraphs_Mode = AbstractGraphs_Mode { r: 0 }
+@inline(always) pub fn AbstractGraphs_Mode.nn(this: AbstractGraphs_Mode, site: u64) -> AbstractGraphs_Mode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn AbstractGraphs_Mode.keep(this: AbstractGraphs_Mode, sf: u32, k: u64, vm: VM) -> AbstractGraphs_Mode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AbstractGraphs_Mode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AbstractGraphs_Mode }
+@inline(always) pub fn AbstractGraphs_Mode.cast(o: u32, vm: VM) -> AbstractGraphs_Mode fails { Ex } { if o != 0 && !AbstractGraphs_Mode.is(o, vm) { fail badCast(o, C_AbstractGraphs_Mode, vm) }; AbstractGraphs_Mode { r: o } }
+@inline(always) pub fn AbstractGraphs_Mode.FORWARD_(vm: VM) -> AbstractGraphs_Mode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractGraphs_Mode { r: m[2783].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs_Mode.FORWARD_set(v: AbstractGraphs_Mode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2783].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn AbstractGraphs_Mode.TRANSPOSE_(vm: VM) -> AbstractGraphs_Mode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractGraphs_Mode { r: m[2784].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs_Mode.TRANSPOSE_set(v: AbstractGraphs_Mode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2784].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn AbstractGraphs_Mode.SYMMETRIC_(vm: VM) -> AbstractGraphs_Mode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractGraphs_Mode { r: m[2785].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs_Mode.SYMMETRIC_set(v: AbstractGraphs_Mode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2785].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn AbstractGraphs_Mode._VALUES_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[2786].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AbstractGraphs_Mode._VALUES_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2786].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn AbstractGraphs_Mode._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.from([AbstractGraphs_Mode.FORWARD_(vm).r, AbstractGraphs_Mode.TRANSPOSE_(vm).r, AbstractGraphs_Mode.SYMMETRIC_(vm).r], C_AbstractGraphs_Mode, vm, mut th)?
+}
+
+@inline(always) pub fn AbstractGraphs_Mode.values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Arr.cast(Object { r: AbstractGraphs_Mode._VALUES_(vm).nn(0xaf5d6db)?.clone_(vm, mut th)?.r }.r, C_AbstractGraphs_Mode, vm)?
+}
+
+@inline(always) pub fn AbstractGraphs_Mode.valueOf(name: Str, vm: VM, mut th: Th) -> AbstractGraphs_Mode needs { Os } fails { Ex } {
+    return AbstractGraphs_Mode.cast(Enum.valueOf(classOf(C_AbstractGraphs_Mode), name, vm, mut th)?.r, vm)?
+}
+
+@inline(always) pub fn AbstractGraphs_Mode.init(this: AbstractGraphs_Mode, v__enum_name: Str, v__enum_ordinal: i32, vm: VM) {
+    Enum.init(Enum { r: this.r }, v__enum_name, v__enum_ordinal, vm)
+    return ()
+}
+pub fn AbstractGraphs_Mode.new(a0: Str, a1: i32, vm: VM, mut th: Th) -> AbstractGraphs_Mode needs { Os } fails { Ex } {
+    let this = AbstractGraphs_Mode { r: alloc(C_AbstractGraphs_Mode, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
+}
+
+// Static initializers
+pub fn AbstractGraphs_Mode.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    AbstractGraphs_Mode.FORWARD_set(AbstractGraphs_Mode.new(S_FORWARD, 0, vm, mut th)?, vm)
+    AbstractGraphs_Mode.TRANSPOSE_set(AbstractGraphs_Mode.new(S_TRANSPOSE, 1, vm, mut th)?, vm)
+    AbstractGraphs_Mode.SYMMETRIC_set(AbstractGraphs_Mode.new(S_SYMMETRIC, 2, vm, mut th)?, vm)
+    AbstractGraphs_Mode._VALUES_set(AbstractGraphs_Mode._values(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn AbstractGraphs_Mode.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2782) { return vm }; AbstractGraphs_Mode.start(vm, mut th)?; vm }
+@cold pub fn AbstractGraphs_Mode.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2782, C_AbstractGraphs_Mode, vm, mut th)? { return () }
+    try {
+        AbstractGraphs_Mode.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2782, C_AbstractGraphs_Mode, e, vm, mut th) } }
+    initEnd(2782, vm)
+}

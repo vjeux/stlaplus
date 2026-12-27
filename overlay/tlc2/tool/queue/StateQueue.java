@@ -428,6 +428,8 @@ public abstract class StateQueue implements IStateQueue {
 		}
 	}
 
+	/** sTLA+: whether all workers but so many wait for a state, and there is none. */
+	public final synchronized boolean idle(final int but) { return this.numWaiting >= TLCGlobals.getNumWorkers() - but && isEmpty(); }
 	/** sTLA+: the same before the workers begin. */
 	public final synchronized void stopAll() {
 		this.stop = true;

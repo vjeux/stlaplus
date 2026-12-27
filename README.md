@@ -42,33 +42,13 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It comes from runs of TLC's own test models and changes nothing but the speed: five examples that were not among them take 88 instead of 133 seconds with one worker (Java: 52). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
-**A compiler for specifications (an option).** `./stla -Dstla.compile=true tlc MySpec` turns the actions of a specification into machine code while the model checker runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,783 seconds, and this 6,081; 75 of them are slower with it. With several workers, all of them search together with this code. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
+**A compiler for specifications.** The model checker turns the actions of a specification into machine code while it runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. On 1,327 models of 59 projects that companies and foundations have published, TLC takes 15,644 seconds, and this 696; 45 of them are slower with it, together by 11 seconds. With several workers, all of them search together with this code. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
 
-**It is off by default, because it can still give a wrong result in rare cases.** So run without it for a result that matters. What we know of in 1.0.0:
-
-- It can miss the error that TLC reports for values of different kinds, or report it later: where a specification looks for a value in a union such as `Nat \cup {"none"}`, that is of a set that TLC doesn't list with one that it does.
-- It can miss an error in a filter over an intersection such as `{f \in [0..2 -> S] \cap [{0, 1, 2} -> T] : ...}`, where the two sides write the domain of their functions in different ways.
-- With `TLCEval` of a tuple or record that has a union or a set of subsets inside, it can make too many states, stop with an error that isn't one, or miss one.
-- If one step goes through `SUBSET S` and another one through `S`, where `S` is a set that TLC doesn't list, it can count too many generated states.
-- With more than one worker, a specification whose result depends on when TLC lists one of its sets can end without an error that TLC reports.
-- It can miss an error where a specification looks for a function in a set of functions with different kinds of arguments, such as `{[z \in {m, 1, 2} |-> 1], [z \in {0, 1, 2} |-> 1]}` with a model value `m`. 0.1.0 does that, too.
-- It can miss an error in a function whose values nobody asks for, only its domain, say, if TLC doesn't list one of the members of the domain. 0.1.0 does that, too.
-- It can miss an error where a specification looks into the domain of a function of several arguments, or of one over a set such as `S \X T`, that has a name and is used before. 0.1.0 does that, too.
-- It can miss an error in a function that has a name in a `LET` or as an argument, if one of its values is used first and all of them later. 0.1.0 does that, too.
-- It takes an empty function with several arguments that comes out of a tuple for the empty sequence, where TLC ends with an error. 0.1.0 does that, too.
-- It can miss an error of `IsInjective` from the CommunityModules, for a function that has a name and is used before. 0.1.0 does that, too.
-- It can miss an error in an invariant with two conditions that use the same name for a function or a set, if a step only changes what one of them reads. 0.1.0 does that, too.
-- It rounds `(0 - 1) \div 3` to -1 where no module has `Integers`, only `Naturals`; TLC has 0 there. 0.1.0 does that, too.
-- With a `VIEW` such as `<<n, v.f[1]>>`, a run can end with "not a part of a value" where TLC goes on: if `v.f` is a constant function whose domain is a list. 0.1.0 does that, too.
-- It can miss an error of TLC in a `VIEW` that asks for `DOMAIN` or `Len` of a function with several arguments, or over a set such as `S \X T`, if no other part of the specification has such a function. 0.1.0 does that, too.
-- With more than one worker and more than 32,767 steps from an initial state, it can end with "when writing the disk" where TLC goes on to the end.
-- With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
-
-All of them are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
+It is on by default since 1.1.0, and `./stla -Dstla.compile=false tlc MySpec` turns it off. We know of no wrong result. [DESIGN.md](DESIGN.md) says how it works and has all mistakes of earlier versions, [spec/ENGINE.md](spec/ENGINE.md) has the details, and the page of each [release](https://github.com/vjeux/stlaplus/releases) what is known about it.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
-Your own Java classes work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
+Your own Java classes work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. The Java part of the CommunityModules is compiled into the program, and stands in for the classes of `CommunityModules-deps.jar` if they are the ones of December 2026. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
 ## In the browser
 
@@ -137,12 +117,12 @@ They have been compared with the originals one by one, and all together: with on
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
 - For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
 - Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
-- Speed: it starts faster than Java, but long runs of the model checker take 1.2 to 1.7 times as long (six examples that take Java more than 17 seconds, one worker, built with the profile) without the compiler for specifications. The difference lies in evaluating expressions, where Java's compiler is faster.
+- Speed: long runs where TLC's evaluator does most of the work can be slower than in Java: they take 1.2 to 1.7 times as long (six examples that take Java more than 17 seconds, one worker, built with the profile, without the compiler for specifications). The difference lies in evaluating expressions, where Java's compiler is faster.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
 ## License
 
-MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
+MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD), and the Java part of the CommunityModules [theirs](ext/community/LICENSE) (MIT). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
 
 The compiler for specifications in `spec/` follows the design of [blood-tla](https://github.com/BeLazy167/blood-tla) by BeLazy167: how a state is kept in few bits, how the search and its table work, that the program writes machine code itself, and that the evaluator works out once what has no code of its own. The files that follow it say so at their top. It has the MIT license, too: [spec/LICENSE-blood-tla](spec/LICENSE-blood-tla).

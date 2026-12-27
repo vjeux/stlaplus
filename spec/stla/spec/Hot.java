@@ -44,7 +44,7 @@ final class Hot implements QuietTool.Bodies {
         Code k = engine.extra(none, n[0], () -> comp.result(comp.body(expr, in, none, truth, control))); if (k == null) return false;
         Clean.drop(k); at = 0; slots = k.regs; if (Run.MACHINE > 0) try { Mach m = new Mach(k); at = Machine.code(m.code()); slots = k.slots; } catch (LinkageError e) { }
         code = k; bool = truth; return true;
-      } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return false; }
+      } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return false; }
     }
   }
 }

@@ -40,7 +40,7 @@ final class Forms {
       case Shape.INT: return new V.Int(atom(c, any, Terms.INT));
       case Shape.BOOL: return new V.Bool(atom(c, any, Terms.BOOL));
       case Shape.STR: return new V.Str(atom(c, any, Terms.STR));
-      case Shape.MOD: return new V.Mod(atom(c, any, Terms.MOD));
+      case Shape.MOD: { int r = atom(c, any, Terms.MOD); if (!t.typed()) return new V.Mod(r, s.type); long[] of = new long[ModelValue.mvs.length]; for (int i = 0; i < of.length; i++) of[i] = Shape.atom(ModelValue.mvs[i]) == s.type ? 1 : 0; c.need(c.table(of, r), "a model value of another type"); return new V.Mod(r, s.type); }
       case Shape.RANGE: if (Terms.READS) { c.need(c.op(Code.EQ, c.kind(any), c.constant(Terms.RANGE)), "something that TLC has to do"); return new V.Range(c.read(any, c.constant(0), 2), c.read(any, c.constant(0), 3)); } return new V.Range(c.look(low, any, c.constant(0)), c.look(high, any, c.constant(0)));
       case Shape.HELD: throw new Code.Ask("a value that has no number");
       default: {
@@ -57,7 +57,7 @@ final class Forms {
     if (v instanceof V.Int) return new V.Int(r[at[0]++]);
     if (v instanceof V.Bool) return new V.Bool(r[at[0]++]);
     if (v instanceof V.Str) return new V.Str(r[at[0]++]);
-    if (v instanceof V.Mod) return new V.Mod(r[at[0]++]);
+    if (v instanceof V.Mod) return new V.Mod(r[at[0]++], ((V.Mod) v).type);
     if (v instanceof V.Any) return new V.Any(r[at[0]++]);
     if (v instanceof V.Place) return new V.Place(((V.Place) v).list, r[at[0]++]);
     if (v instanceof V.Set) { int[] w = new int[((V.Set) v).w.length]; for (int i = 0; i < w.length; i++) w[i] = r[at[0]++]; return new V.Set(((V.Set) v).list, w); }

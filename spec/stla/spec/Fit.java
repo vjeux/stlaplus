@@ -60,7 +60,7 @@ final class Fit {
       case Shape.INT: if (!(v instanceof V.Int)) throw no(); if (((V.Int) v).lo < s.lo || ((V.Int) v).hi > s.hi) op(LIMIT, from[0], (int) s.lo, (int) s.hi); op(COPY, from[0]++, to[0]++); return;
       case Shape.BOOL: if (!(v instanceof V.Bool)) throw no(); op(COPY, from[0]++, to[0]++); return;
       case Shape.STR: if (!(v instanceof V.Str)) throw no(); op(COPY, from[0]++, to[0]++); return;
-      case Shape.MOD: if (!(v instanceof V.Mod)) throw no(); op(COPY, from[0]++, to[0]++); return;
+      case Shape.MOD: if (!(v instanceof V.Mod) || ((V.Mod) v).type != s.type) throw no(); op(COPY, from[0]++, to[0]++); return;
       case Shape.ANY: { if (!box) throw no(); int k = V2.words(v); boxes.add(V2.renumber(v, new int[1])); if (part.length < k) part = new long[k]; op(BOX, from[0], to[0]++, boxes.size() - 1, k, len, at); from[0] += k; return; }
       case Shape.RANGE: if (!(v instanceof V.Range)) throw no(); op(RANGE, from[0], to[0]); from[0] += 2; to[0] += 2; return;
       case Shape.SET: {

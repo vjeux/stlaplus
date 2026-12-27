@@ -55,7 +55,9 @@ public final class Start {
   public void end(long n) { if (expect != null && (at != expect.length || n != generated)) throw new IllegalStateException("the code has " + generated + " initial states, " + expect.length + " of them new; TLC " + n + " and " + at); }
 
   /** Makes all of them. If the answer is false, nothing has happened, and TLC has to do it. */
-  public boolean all(To to) {
+  /** Whether code has made the initial states. */ static boolean gave;
+  public boolean all(To to) { boolean r = all1(to); gave |= r; return r; }
+  private boolean all1(To to) {
     int h = Hush.stop(), o = Run.doing(Run.START);
     try { make(); why(made + " by code, " + size + " of them new"); return give(to); }
     catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (e instanceof IllegalStateException && Run.MACHINE == 2) throw e; Run.mine(e); why(e.toString()); if (Deopt.ON) Deopt.once("initial states", "", "", String.valueOf(e.getMessage())); return false; }
@@ -79,6 +81,8 @@ public final class Start {
 
   /** Words that the array has for states: when it is full, they are looked for. As in blood-tla. */
   private static final int ROOM = Integer.getInteger("stla.compile.start.room", 1 << 17);
+  /** So many states come first. If a test asks for each state, that shows after these, and hardly anything is lost. */
+  private static final int SOME = 1024;
   private final List<long[]> free = new ArrayList<>(); private Pack pack; private long made; private Code[] test = new Code[4]; private long[] tregs;
   private long code(Mach m) { return code(m.code(), m.n); }
   private long code(byte[] b, int n) { long at = Machine.code(b); if (at == 0) throw new Late("no machine code"); free.add(new long[] {at, n}); return at; }
@@ -93,10 +97,10 @@ public final class Start {
     int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
     for (int i = 0; i < 4; i++) if (test[i] != null) { if (Code.always(test[i].all)) throw new Late("a test that always asks: " + test[i].reasons); test[i] = Whole.test(test[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
     tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
-    out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = ROOM; Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
+    out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; words[Loop.SHIFT] = shift; int k; while ((k = Machine.search(at, words, places, rows, parents, parts, table, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
-      if (k == 0) throw new Late(all.reasons.get((int) regs[0])); int end = (int) out[0]; made += (end - 2) / (pack.total + 2); enter(end); if (k == 1) return;
+      if (k == 0) throw new Late(all.reasons.get((int) regs[0])); int end = (int) out[0]; made += (end - 2) / (pack.total + 2); enter(end); if (k == 1) return; out[1] = ROOM;
     }
   }
   private static final int STATE = 0, VALID = 3;

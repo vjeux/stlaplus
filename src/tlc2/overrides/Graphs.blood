@@ -1,0 +1,133 @@
+namespace stla
+
+// Translated from tlc2/overrides/Graphs.java
+
+// Copyright (c) 2026 NVIDIA Corporation. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// TLC overrides for the (directed) Graphs module.  Edges are ordered 2-tuples
+// <<from, to>>.  The bulk of the implementation is shared with UndirectedGraphs
+// via AbstractGraphs; this class only supplies the directed edge parser and the
+// operator entry points.
+// class tlc2.overrides.Graphs extends tlc2.overrides.AbstractGraphs
+@derive(Copy, Eq) pub struct Graphs { pub r: u32 }
+pub const Graphs.null: Graphs = Graphs { r: 0 }
+@inline(always) pub fn Graphs.nn(this: Graphs, site: u64) -> Graphs fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Graphs.keep(this: Graphs, sf: u32, k: u64, vm: VM) -> Graphs { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Graphs.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Graphs }
+@inline(always) pub fn Graphs.cast(o: u32, vm: VM) -> Graphs fails { Ex } { if o != 0 && !Graphs.is(o, vm) { fail badCast(o, C_Graphs, vm) }; Graphs { r: o } }
+pub const Graphs.KIND: Str = S_graph
+@inline(always) pub fn Graphs.TUPLE_(vm: VM) -> AbstractGraphs_Endpoints { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; AbstractGraphs_Endpoints { r: m[2790].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Graphs.TUPLE_set(v: AbstractGraphs_Endpoints, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2790].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Graphs.init(this: Graphs) {
+    AbstractGraphs.init(AbstractGraphs { r: this.r })
+    // no-instantiation!
+    return ()
+}
+pub fn Graphs.new(vm: VM, mut th: Th) -> Graphs needs { Os } fails { Ex } {
+    let this = Graphs { r: alloc(C_Graphs, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+// The definitions test <<p[i], p[i+1]>> \in G.edge, i.e. membership of an exact
+// 2-tuple.  Any element of G.edge that is not a 2-tuple (e.g. <<u>> or
+// <<u, v, x>>) can therefore never match and contributes no edge, so it is
+// skipped rather than mis-parsed (as u -> v) or causing an out-of-bounds error.
+@inline(always) pub fn Graphs.simplePath(graph: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    return AbstractGraphs.simplePath(Graphs.KIND, Graphs.TUPLE_(vm), AbstractGraphs_Mode.FORWARD_(AbstractGraphs_Mode.on(vm, mut th)?), graph, vm, mut th)?
+}
+
+@inline(always) pub fn Graphs.areConnectedIn(m: Value, n: Value, graph: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    return AbstractGraphs.areConnectedIn(Graphs.KIND, Graphs.TUPLE_(vm), AbstractGraphs_Mode.FORWARD_(AbstractGraphs_Mode.on(vm, mut th)?), m, n, graph, vm, mut th)?
+}
+
+// IsStronglyConnected(G) == \A m, n \in G.node : AreConnectedIn(m, n, G)
+//
+// G is strongly connected iff, from an arbitrary node r, every node is reachable
+// (forward) and r is reachable from every node (i.e., every node is reachable in
+// the transposed graph).  This is the two-pass reachability test underlying
+// Kosaraju's algorithm and runs in linear time instead of enumerating all pairs
+// of nodes.
+pub fn Graphs.isStronglyConnected(graph: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(5, 5, vm)?
+    let g: RecordValue = AbstractGraphs.toGraph(S_IsStronglyConnected, S_first, Graphs.KIND, graph, vm, mut th)?.keep(sf, 0, vm)
+    let nodes: SetEnumValue = AbstractGraphs.nodes(g, vm, mut th)?.keep(sf, 1, vm)
+    let order: i32 = SetEnumValue.size(nodes.nn(0x742b820)?, vm, mut th)?
+    if order == 0 {
+        return leave(Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    let root: Value = ValueEnumeration.nextElement_v(SetEnumValue.elements(nodes.nn(0xdd77f82)?, vm, mut th)?.keep(sf, 2, vm).nn(0x522dccf)?, vm, mut th)?.keep(sf, 2, vm)
+    let adj: Map = AbstractGraphs.adjacency(g, nodes, Graphs.TUPLE_(vm), AbstractGraphs_Mode.FORWARD_(AbstractGraphs_Mode.on(vm, mut th)?), vm, mut th)?
+    if (Collection.size_v(Collection { r: AbstractGraphs.reachable(root, adj.keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 4, vm).nn(0x996227e)?, vm, mut th)? != order) {
+        return leave(Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    let radj: Map = AbstractGraphs.adjacency(g, nodes, Graphs.TUPLE_(vm), AbstractGraphs_Mode.TRANSPOSE_(AbstractGraphs_Mode.on(vm, mut th)?), vm, mut th)?
+    if (Collection.size_v(Collection { r: AbstractGraphs.reachable(root, radj.keep(sf, 3, vm), vm, mut th)?.r }.keep(sf, 4, vm).nn(0x996227e)?, vm, mut th)? != order) {
+        return leave(Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+    }
+    return leave(Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }, sf, mut th)
+}
+
+pub fn Graphs.lambda_static_0(edge: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let tuple: Value = Value.toTuple_v(edge.nn(0x853d68d)?, vm, mut th)?
+    if (!TupleValue.is(tuple.r, vm) || (TupleValue.size(TupleValue { r: tuple.r }, vm)? != 2)) {
+        return Arr.null
+    }
+    let e: TupleValue = TupleValue { r: tuple.r }
+    let sf = th.open(2, 2, vm)?
+    return leave(Arr.from([Value { r: e.nn(0xc274533)?.elems_(vm).at(0, 0xc2bdade, vm)? }.keep(sf, 1, vm).r, Value { r: e.nn(0xc274533)?.elems_(vm).at(1, 0xc2bdade, vm)? }.keep(sf, 0, vm).r], C_Value, vm, mut th)?, sf, mut th)
+}
+
+// Static initializers
+pub fn Graphs.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Graphs.TUPLE_set(AbstractGraphs_Endpoints { r: Graphs_L1.new(vm, mut th)?.r }, vm)
+    return ()
+}
+@inline(always) pub fn Graphs.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2789) { return vm }; Graphs.start(vm, mut th)?; vm }
+@cold pub fn Graphs.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2789, C_Graphs, vm, mut th)? { return () }
+    try {
+        let _ = AbstractGraphs.on(vm, mut th)?
+        Graphs.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2789, C_Graphs, e, vm, mut th) } }
+    initEnd(2789, vm)
+}
+
+// tlc2.overrides.AbstractGraphs$Endpoints for tlc2.overrides.Graphs.lambda$static$0(Ltlc2.value.impl.Value;)[Ltlc2.value.impl.Value;
+@derive(Copy, Eq) pub struct Graphs_L1 { pub r: u32 }
+pub const Graphs_L1.null: Graphs_L1 = Graphs_L1 { r: 0 }
+@inline(always) pub fn Graphs_L1.nn(this: Graphs_L1, site: u64) -> Graphs_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Graphs_L1.keep(this: Graphs_L1, sf: u32, k: u64, vm: VM) -> Graphs_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Graphs_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Graphs_L1 }
+@inline(always) pub fn Graphs_L1.cast(o: u32, vm: VM) -> Graphs_L1 fails { Ex } { if o != 0 && !Graphs_L1.is(o, vm) { fail badCast(o, C_Graphs_L1, vm) }; Graphs_L1 { r: o } }
+pub fn Graphs_L1.new(vm: VM, mut th: Th) -> Graphs_L1 needs { Os } fails { Ex } {
+    let this = Graphs_L1 { r: alloc(C_Graphs_L1, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn Graphs_L1.of(this: Graphs_L1, a0: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    return Graphs.lambda_static_0(a0, Graphs.on(vm, mut th)?, mut th)?
+}

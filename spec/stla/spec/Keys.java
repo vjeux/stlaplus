@@ -26,8 +26,10 @@ final class Keys {
   /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
   static Keys of(Engine e) {
     Tool t = e.tool; SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null;
-    if (v == null && p == null || p != null && p.length > 50000) return null; Pure q = new Pure(t); if (v != null && !q.of(v)) return null; Keys k = new Keys(e, v, p); k.warns = q.warns; k.choose(); return k;
+    if (v == null && p == null || p != null && (p.length > 50000 || !typed(p))) return null; Pure q = new Pure(t); if (v != null && !q.of(v)) return null; Keys k = new Keys(e, v, p); k.warns = q.warns; k.choose(); return k;
   }
+  /** Whether no permutation gives a model value another type: only then TLC can compare the image of a value with the same things as the value. */
+  private static boolean typed(IMVPerm[] p) { for (IMVPerm q : p) for (ModelValue m : ModelValue.mvs) { Object x = q.get(m); if (x != null && ((ModelValue) x).type != m.type) return false; } return true; }
   /** `-Dstla.compile.keys=false`: always the third way. */
   private static final boolean ROWS = !"false".equals(System.getProperty("stla.compile.keys"));
   /** The variables that the view is made of, or null; and whether it is about the smallest words. */
@@ -129,14 +131,14 @@ final class Keys {
     long k; UniqueString[] n = engine.names(s);
     if (perms == null) k = view(s);
     else {
-      long[] w = new long[n.length]; for (int i = 0; i < w.length; i++) w[i] = terms.of((Value) s.lookup(n[i]));
+      long[] w = new long[n.length]; for (int i = 0; i < w.length; i++) w[i] = terms.kept(engine.open((Value) s.lookup(n[i])));
       k = smallest(w); if (k == Terms.NO) throw new Code.Ask("states that can't be compared");
       if (view != null) { TLCState t = TLCState.Empty.createEmpty(); for (int i = 0; i < w.length; i++) t.bind(n[i], terms.value(terms.word(terms.entry(Terms.form(k), i)))); k = view(t); }
     }
     return k & 0xffffffffL;
   }
   private long view(TLCState s) { if (!warns) return view1(s); int o = Hush.stop(); try { return view1(s); } finally { Hush.back(o); } }
-  private long view1(TLCState s) { Value v = (Value) engine.tool.eval(view, Context.Empty, s); v.deepNormalize(); return terms.of(v); }
+  private long view1(TLCState s) { Value v = (Value) engine.tool.eval(view, Context.Empty, s); v.deepNormalize(); return terms.kept(v); }
   /** Whether the view can print a warning. */
   private boolean warns;
   /** TLC's fingerprint of all states with that key. The number of a class is that of one of its forms. */
@@ -182,7 +184,7 @@ final class Keys {
   /** What a permutation has made of a form, for those that came last: a value of a state is in many states. */
   private final long[] key; private final int[] made;
   private int moved(int f, int p) {
-    if (terms.kind(f) <= Terms.STR) return f;
+    f = terms.list(f); if (terms.kind(f) <= Terms.STR) return f;
     long k = (long) f * to.length + p + 1; int i = (int) (k * Pack.MIX >>> 40) & key.length - 1; if (key[i] == k) return made[i];
     int r = terms.kind(f) == Terms.SET ? set(f, p) : terms.permute(f, to[p], x -> moved(x, p)); key[i] = k; made[i] = r; return r;
   }

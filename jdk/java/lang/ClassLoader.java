@@ -38,10 +38,11 @@ public class ClassLoader {
   protected Class<?> findClass(String name) throws ClassNotFoundException {
     if (this != ONE) throw new ClassNotFoundException(name);
     byte[] b;
-    try { b = Resources.outside(name.replace('.', '/') + ".class", name.indexOf('.') >= 0); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
+    try { b = Resources.outside(name.replace('.', '/') + ".class", name.indexOf('.') >= 0); if (b != null && StandIns.fits(name, b)) return standIn(name); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
     if (b == null) throw new ClassNotFoundException(name);
     return ClassReader.define(this, name, b);
   }
+  private Class<?> standIn(String name) { Class<?> c = Class.standIn(name); Boolean b = switched(name); if (b != null) Reflection.quiet(c.id(), !b); return c; }
   /** Reads a class from a file that was found, or null. */
   protected final Class<?> define(String name, URL u) throws ClassNotFoundException {
     if (u == null) throw new ClassNotFoundException(name);

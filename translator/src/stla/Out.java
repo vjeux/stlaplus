@@ -215,17 +215,22 @@ final class Out {
     if (c.flat.equals("java.lang.Cloneable") || c.flat.equals("java.io.Serializable")) for (int i = 1; i <= 9; i++) ids.add(i);
     if (ids.isEmpty()) return user == null ? "false" : "let k = " + CLASS + "; " + user;
     // Numbers in ranges.
-    StringBuilder s = new StringBuilder("let k = " + CLASS + "; ");
-    String sep = "";
+    List<String> l = new ArrayList<>();
     for (Integer i = ids.first(); i != null; ) {
       int j = i;
       while (ids.contains(j + 1)) j++;
-      s.append(sep).append(i == j ? "k == " + i : "(k >= " + i + " && k <= " + j + ")");
-      sep = " || ";
+      l.add(i == j ? "k == " + i : "(k >= " + i + " && k <= " + j + ")");
       i = ids.higher(j);
     }
-    if (user != null) s.append(sep).append(user);
-    return s.toString();
+    if (user != null) l.add(user);
+    return "let k = " + CLASS + "; " + any(l);
+  }
+  /** One of these. Blood reads a long row as one inside of the other, and there is a limit for that: so it gets parts of 64. */
+  private static String any(List<String> l) {
+    if (l.size() <= 64) return String.join(" || ", l);
+    List<String> r = new ArrayList<>();
+    for (int i = 0; i < l.size(); i += 64) r.add("(" + String.join(" || ", l.subList(i, Math.min(l.size(), i + 64))) + ")");
+    return any(r);
   }
 
   private static final Pattern OWN = Pattern.compile("(?:\\b(\\w+) \\{ r: this\\.r \\}|\\bthis)\\.(\\w+)\\("), THIS = Pattern.compile("\\bthis\\b");

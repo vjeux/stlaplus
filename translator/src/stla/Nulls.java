@@ -4,7 +4,9 @@ import com.sun.tools.javac.code.*;
 import com.sun.tools.javac.code.Symbol.*;
 import com.sun.tools.javac.tree.*;
 import com.sun.tools.javac.tree.JCTree.*;
+import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import stla.Model.*;
 
 /**
@@ -14,6 +16,10 @@ import stla.Model.*;
 final class Nulls {
   private static final int DEEPEST = 5;
   private static final Map<String, String> ARRAYS = Map.of("I", "int", "J", "long", "F", "float", "D", "double", "B", "byte/boolean", "Z", "byte/boolean", "C", "char", "S", "short");
+  /** A directory with sources whose class files have no names of local variables: then Java's texts have their places. */
+  static Path nameless;
+  private static final Map<String, Boolean> WITHOUT = new ConcurrentHashMap<>();
+  private static boolean nameless(Cls c) { return nameless != null && WITHOUT.computeIfAbsent(c.flat.replaceAll("\\$.*", ""), k -> Files.exists(nameless.resolve(k.replace('.', '/') + ".java"))); }
   private final Front f;
   private final Cls c;
   private final Meth m;
@@ -158,11 +164,23 @@ final class Nulls {
 
   /** Class files do not name the variables that the compiler adds, only their places. */
   private void variable(StringBuilder s, Symbol v) {
-    if ((v.flags() & Flags.SYNTHETIC) == 0 || (v.flags() & Flags.PARAMETER) != 0 && m.decl != null && (m.decl.sym.flags() & Flags.LAMBDA_METHOD) != 0) { s.append(v.name); return; }
+    boolean bare = nameless(c);
+    if (!bare && ((v.flags() & Flags.SYNTHETIC) == 0 || (v.flags() & Flags.PARAMETER) != 0 && m.decl != null && (m.decl.sym.flags() & Flags.LAMBDA_METHOD) != 0)) { s.append(v.name); return; }
     if (slots == null) slots = new Slots(c, m).at;
     Integer k = slots.get(v);
     if (k == null) { s.append(v.name); return; }
-    s.append((v.flags() & Flags.PARAMETER) != 0 ? "<parameter" + (new ArrayList<>(m.decl.params).stream().map(p -> p.sym).collect(java.util.stream.Collectors.toList()).indexOf(v) + 1) : "<local" + k).append('>');
+    // A parameter that got another value is one of the others for Java.
+    s.append((v.flags() & Flags.PARAMETER) != 0 && !(bare && written(v)) ? "<parameter" + (new ArrayList<>(m.decl.params).stream().map(p -> p.sym).collect(java.util.stream.Collectors.toList()).indexOf(v) + 1) : "<local" + k).append('>');
+  }
+  private boolean written(Symbol v) {
+    boolean[] r = {false};
+    new TreeScanner() {
+      private void to(JCExpression e) { r[0] |= TreeInfo.symbol(e) == v; }
+      @Override public void visitAssign(JCAssign t) { to(t.lhs); super.visitAssign(t); }
+      @Override public void visitAssignop(JCAssignOp t) { to(t.lhs); super.visitAssignop(t); }
+      @Override public void visitUnary(JCUnary t) { if (t.getTag().isIncOrDecUnaryOp()) to(t.arg); super.visitUnary(t); }
+    }.scan(m.decl.body);
+    return r[0];
   }
 
   /** Gives variables their places the way javac does. */

@@ -221,7 +221,7 @@ final class Tests {
         for (Batch b : steps) if (b.says[i] < 0) { if (y == null) y = next(t, s, me, list[i]); b.says[i] = tlc(b, s, y, one, two); }
         if (!live.known(list[i])) for (Batch b : nodes) if (b.says[i] < 0) { if (y == null) y = next(t, s, me, list[i]); b.says[i] = tlc(b, y, null, node, null); }
       }
-    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { return false; } finally { Hush.back(old); }
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); return false; } finally { Hush.back(old); }
     return true;
   }
   /** The next state as TLC's object. TLC has made its fingerprint before, which sorts its values. */

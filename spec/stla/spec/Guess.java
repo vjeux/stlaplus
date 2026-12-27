@@ -65,7 +65,7 @@ class Guess extends Descriptions implements ToolGlobals {
     boolean free = true; for (SymbolNode n : comp.uses(e).names.keySet()) free &= c.lookup(n) == null; if (free && found.containsKey(e)) return found.get(e);
     Value v = work(e, c); D d = v == null ? null : small(know(v)); if (d != null && d.kind == ANY) d = null; if (free) found.put(e, d); return d;
   }
-  D small(D d) { if (d == null || !d.lazy || !ours(d.v)) return d; D m = members(d.v); if (m == null || count(m) > LONGEST) return d; try { quiet.allow(20000); Value v = d.v.toSetEnum(); if (v == null) return d; D x = know(v); return x.kind == ANY ? d : x; } catch (RuntimeException | StackOverflowError e) { return d; } }
+  D small(D d) { if (d == null || !d.lazy || !ours(d.v)) return d; D m = members(d.v); if (m == null || count(m) > LONGEST) return d; try { quiet.allow(20000); Value v = d.v.toSetEnum(); if (v == null) return d; D x = know(v); return x.kind == ANY ? d : written(x); } catch (RuntimeException | StackOverflowError e) { return d; } }
 
   /** Whether a set may be listed here: not one of TLC's own objects, which would notice it, and conditions only by the quiet evaluator, which stops after some steps. */
   private boolean ours(Value v) {
@@ -178,20 +178,20 @@ class Guess extends Descriptions implements ToolGlobals {
       case OPCODE_exc: { D f = value(args[0], c); for (int i = 1; i < args.length && f != null; i++) { ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); f = updated(f, ((OpApplNode) p[0]).getArgs(), 0, p[1], c); } return f; }
       case OPCODE_fc: case OPCODE_nrfs: return made(e, c);
       case OPCODE_rfs: return any();
-      case OPCODE_sso: { D s = value(e.getBdedQuantBounds()[0], c); if (s == null || s.kind == ANY) return s; return set(passing(e, c, s), most(s), LISTED); }
+      case OPCODE_sso: { D s = value(e.getBdedQuantBounds()[0], c); if (s == null || s.kind == ANY) return s; return set(passing(e, c, s), most(s), made(lift(s).how)); }
       case OPCODE_bc: return names(e) == null ? any() : passing(e, c, value(e.getBdedQuantBounds()[0], c));
       case OPCODE_se: { D r = null; for (ExprOrOpArgNode x : args) { D d = value(x, c); if (d == null) return null; r = unite(r, d); } return set(r, args.length, LISTED); }
       case OPCODE_soa: { Compiler.Scope s = c; long most = 1; for (Name n : names(e)) { D x = value(n.set, c), m = x == null ? null : each(x); if (m == null) return x == null ? null : set(null, 0, LISTED); most = Math.min(MANY, most * most(x)); s = bind(s, n, m); } return set(value(args[0], s), most, LISTED); }
       case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: {
         D x = value(args[0], c), y = x == null ? null : value(args[1], c); if (y == null) return null; D l = of(x, SET), m = of(y, SET); if (l == null || m == null) return null; if (l.kind != SET) return op == OPCODE_cap && l.kind == ANY && m.kind == SET ? y : l.kind == ANY ? l : null;
-        if (op == OPCODE_cup) return m.kind == SET ? set(unite(l.e, m.e), (long) l.most + m.most, LISTED) : m.kind == ANY ? m : null; if (op == OPCODE_cap) return set(within(l.e, y), m.kind == SET ? Math.min(l.most, m.most) : l.most, LISTED); return set(known(y) && y.v instanceof SetEnumValue ? without(l.e, elements(y.v)) : l.e, l.most, LISTED);
+        if (op == OPCODE_cup) return m.kind == SET ? set(unite(l.e, m.e), (long) l.most + m.most, made(l.how | m.how)) : m.kind == ANY ? m : null; if (op == OPCODE_cap) return set(within(l.e, y), m.kind == SET ? Math.min(l.most, m.most) : l.most, made(m.kind == SET ? l.how & m.how : l.how)); return set(known(y) && y.v instanceof SetEnumValue ? without(l.e, elements(y.v)) : l.e, l.most, made(l.how));
       }
-      case OPCODE_subset: { D x = value(args[0], c), l = of(x, SET); return l == null || l.kind == ANY ? l : set(set(l.kind == SET ? l.e : null, most(l), LISTED), MANY, LISTED); }
-      case OPCODE_union: { D x = value(args[0], c), l = of(x, SET); if (l == null || l.kind == ANY) return l; return set(l.kind == SET && l.e != null ? each(l.e) : null, MANY, LISTED); }
+      case OPCODE_subset: { D x = value(args[0], c), l = of(x, SET); return l == null || l.kind == ANY ? l : set(set(l.kind == SET ? l.e : null, most(l), LISTED), MANY, WRITTEN); }
+      case OPCODE_union: { D x = value(args[0], c), l = of(x, SET); if (l == null || l.kind == ANY) return l; D in = l.kind == SET && l.e != null ? lift(l.e) : null; return set(in != null ? each(l.e) : null, MANY, l.kind == SET && (l.how != LISTED || in != null && in.kind == SET && in.how != LISTED) ? LISTED | WRITTEN : LISTED); }
       case OPCODE_domain: { D x = value(args[0], c), l = of(x, FCN); if (l == null || l.kind == ANY) return l; if (l.kind == SEQ) return row(SET, range(1, l.most == MANY ? HIGHEST : l.most), l.most, 0, INTERVAL, true); if (l.kind != FCN) return any(); int n = l.dom.length; if (l.form == V.TUPLE || l.form == V.INTERVAL) return n == 0 ? any() : know(new IntervalValue(((IntValue) l.dom[0]).val, ((IntValue) l.dom[n - 1]).val)); return know(new SetEnumValue(l.dom.clone(), true)); }
-      case OPCODE_cp: { D[] p = new D[args.length]; for (int i = 0; i < p.length; i++) { D x = value(args[i], c); if (x == null) return null; if ((p[i] = each(x)) == null) return set(null, 0, LISTED); } return set(function(V.TUPLE, V2.numbers(1, p.length), p), MANY, LISTED); }
-      case OPCODE_sor: { Fields f = new Fields(args); D[] p = new D[args.length]; for (int i = 0; i < p.length; i++) { D x = value(f.of[i], c); if (x == null) return null; if ((p[i] = each(x)) == null) return set(null, 0, LISTED); } return set(function(V.RECORD, f.names, p), MANY, LISTED); }
-      case OPCODE_sof: { D d = value(args[0], c), r = d == null ? null : value(args[1], c); return r == null ? null : set(known(d) ? over(d.v, each(r)) : any(), MANY, LISTED); }
+      case OPCODE_cp: { D[] p = new D[args.length]; for (int i = 0; i < p.length; i++) { D x = value(args[i], c); if (x == null) return null; if ((p[i] = each(x)) == null) return set(null, 0, WRITTEN); } return set(function(V.TUPLE, V2.numbers(1, p.length), p), MANY, WRITTEN); }
+      case OPCODE_sor: { Fields f = new Fields(args); D[] p = new D[args.length]; for (int i = 0; i < p.length; i++) { D x = value(f.of[i], c); if (x == null) return null; if ((p[i] = each(x)) == null) return set(null, 0, WRITTEN); } return set(function(V.RECORD, f.names, p), MANY, WRITTEN); }
+      case OPCODE_sof: { D d = value(args[0], c), r = d == null ? null : value(args[1], c); return r == null ? null : set(known(d) ? over(d.v, each(r)) : any(), MANY, WRITTEN); }
       default: return bools; // everything else is true or false
     }
   }

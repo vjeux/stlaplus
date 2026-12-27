@@ -12,7 +12,7 @@ abstract class V {
   /** Whether all of it is listed and sorted, as far as somebody has asked: 1 yes, 2 no. */
   byte plain;
   /** A value that is known when the code is made. */
-  static final class Known extends V { /** Whether it is plain and nothing in it is wide: 1 yes, 2 no, 0 as long as nobody has asked. */ byte good; final Value v; /** The same as bits, for the code with this number. */ Set set; int in; Known(Value v) { this.v = v; } /** A list with nothing else, always the same one: see `Lists.of`. */ private Value[] alone; Value[] alone() { return alone != null ? alone : (alone = new Value[] {v}); } }
+  static final class Known extends V { /** Whether it is plain and nothing in it is wide: 1 yes, 2 no, 0 as long as nobody has asked. */ byte good; final Value v; /** The same as bits, for the code with this number. */ Set set; int in; Known(Value v) { this.v = v; } /** TLC's own object for the same value, which TLC has not sorted yet; null for all others. As long as it is like that, the code has to ask wherever it uses this, see `Compiler.sorted`. */ Value own; /** A list with nothing else, always the same one: see `Lists.of`. */ private Value[] alone; Value[] alone() { return alone != null ? alone : (alone = new Value[] {v}); } }
   /** A value of TLC with a part that is not listed or not sorted. TLC fills in such parts when it needs them, and what it does afterwards can be another
    *  thing. So nobody may ask it for more than its members, and the code answers for nothing else. */
   static final class Other extends V { final Value v; /** The constant of the specification that has this value, or null if it was made here. */ final tla2sany.semantic.SymbolNode name; Other(Value v, tla2sany.semantic.SymbolNode name) { this.v = v; this.name = name; } }
@@ -22,7 +22,7 @@ abstract class V {
   /** A string: the number of its text. */
   static final class Str extends V { final int r; Str(int r) { this.r = r; } }
   /** An untyped model value: its index. */
-  static final class Mod extends V { final int r; Mod(int r) { this.r = r; } }
+  /** `type`: which model values it can be, see `Shape.atom`. */ static final class Mod extends V { final int r, type; Mod(int r, int type) { this.r = r; this.type = type; } }
   /** Tuple, record or function with a domain that is known, in TLC's order. */
   static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; int words = -1, held; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;

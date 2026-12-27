@@ -20,6 +20,8 @@ final class Whole {
   private final int more;
   private Whole(Pack p, int rows, int limit) { this(p, rows, 0, limit); }
   private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; places = new int[inputs]; to = new Code(p.total * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
+  /** Begins with another piece of code. */
+  private void begin(Code c) { map = new int[c.regs]; base = to.reasons.size(); to.reasons.addAll(c.reasons); writes = new int[c.regs]; writes(c.all, writes); names.clear(); }
 
   /** For each EMIT, by its number, the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
@@ -37,13 +39,13 @@ final class Whole {
     int[] n = new int[w.inputs + 1]; for (Code c : codes) { java.util.Set<Integer> r = new HashSet<>(); uses(c.all, r); for (int i : r) if (i > 0 && i <= w.inputs) n[i]++; }
     for (int i = 1; i < n.length; i++) if (n[i] > 1) w.word(i - 1);
     for (int i = 0; i < codes.length; i++) {
-      Code c = codes[i]; w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons); w.action = i;
+      Code c = codes[i]; w.begin(c); w.action = i;
       Code.Ins t = new Code.Ins(Code.TRY, w.to.regs++, 0, 0, 0, i); t.yes = w.block(c.all); w.to.add(t);
     }
     Code r = w.done(); actions.addAll(w.actions); changed.addAll(w.changed); return r;
   }
   /** The code for all initial states: rows, too, but there is no state in front of them, and if something asks, all of it ends. */
-  static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
+  static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.begin(c); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
   /** The registers that the code reads whatever happens. */
   private static void uses(Code.Text l, java.util.Set<Integer> r) { for (Code.Ins i = l.first; i != null; i = i.next) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: case Code.TRY: break; case Code.LOOP: case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.CALL: for (int k : i.in) r.add(k); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
@@ -51,15 +53,15 @@ final class Whole {
   static Code test(Code c, Pack pack, int rows, int more) { return test(c, pack, rows, more, null); }
   /** `fixed`: the word behind those of the states always has this value. Then nothing is left of what depends on it. */
   static Code test(Code c, Pack pack, int rows, int more, Long fixed) {
-    Whole w = new Whole(pack, rows, more, Engine.MOST); w.to.terms = c.terms; w.map = new int[c.regs]; w.base = w.to.reasons.size(); w.to.reasons.addAll(c.reasons); if (fixed != null) { w.fixed = fixed; w.writes = new int[c.regs]; writes(c.all, w.writes); }
+    Whole w = new Whole(pack, rows, more, Engine.MOST); w.to.terms = c.terms; w.begin(c); w.fixed = fixed;
     w.copy(c.all); return w.done();
   }
   private Long fixed;
-  /** With `fixed`: how often each register of the code that is copied is written by MOVE. */
+  /** How often each register of the code that is copied is written by MOVE. */
   private int[] writes;
   private static void writes(Code.Text l, int[] n) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.MOVE) n[(int) i.k]++; writes(i.yes, n); writes(i.no, n); } }
   private static boolean moves(Code.Text l, long k) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.MOVE && i.k == k) return true; return false; }
-  /** Of a branch that is always taken all is written here. A register that only gets a value at the end of both branches is another name for that value now. */
+  /** Of a branch that is always taken all is written here, and nothing of the other one: what is known there would be worked out, though it is not there, see `Code.branch`. A register that only gets a value at the end of both branches is another name for that value now. */
   private void taken(Code.Text l, Code.Text other) {
     if (l != null) for (Code.Ins i = l.first; i != null && !ended; i = i.next) {
       if (i.op == Code.MOVE && writes[(int) i.k] == 2 && moves(other, i.k) && (i.a >= writes.length || writes[i.a] == 0 || names.contains(i.a))) { map[(int) i.k] = reg(i.a); names.add((int) i.k); continue; }
@@ -163,7 +165,7 @@ final class Whole {
       case Code.RESULT: to.add(new Code.Ins(Code.RESULT, 0, reg(i.a), 0, 0, 0)); break;
       case Code.EMIT: emit(i); break;
       case Code.IF: {
-        if (fixed != null) { Long k = to.known(reg(i.a)); if (k != null) { taken(k != 0 ? i.yes : i.no, k != 0 ? i.no : i.yes); break; } }
+        Long known = to.known(reg(i.a)); if (known != null) { taken(known != 0 ? i.yes : i.no, known != 0 ? i.no : i.yes); break; }
         Code.Ins n = new Code.Ins(Code.IF, 0, reg(i.a), 0, 0, 0);
         // A register that both branches write by MOVE has to have its number before.
         boolean m = moved; if (!m) { moves(i.yes); moves(i.no); moved = true; }
@@ -173,7 +175,7 @@ final class Whole {
       case Code.AT: { int a = reg(i.a); Long k = to.known(a); map[i.to] = k != null ? constant(Code.table(i.k)[(int) (long) k]) : same(Code.AT + (i.k << 8), a, a, a, 0); break; }
       case Code.COUNT: map[i.to] = op(Code.COUNT, reg(i.a), reg(i.a)); break;
       case Code.CALL: { Code.Ins n = new Code.Ins(Code.CALL, to.regs++, to.regs, 0, 0, 0); to.regs += i.f.results; n.f = i.f; n.in = new int[i.in.length]; for (int k = 0; k < n.in.length; k++) n.in[k] = reg(i.in[k]); map[i.to] = n.to; for (int k = 0; k < i.f.results; k++) map[i.a + k] = n.a + k; to.add(n); break; }
-      case Code.READ: { int a = reg(i.a), k = reg(i.b); Long x = to.known(a), y = to.known(k); map[i.to] = x != null && y != null ? constant(to.terms.cell(Terms.form(x), (int) (y + i.k))) : y != null ? same(Code.READ + (y + i.k << 8), (long) a << 32 | constant(0), a, constant(0), 0) : same(Code.READ + (i.k << 8), (long) a << 32 | k, a, k, 0); break; }
+      case Code.READ: { int a = reg(i.a), k = reg(i.b); Long x = to.known(a), y = to.known(k); map[i.to] = x != null && y != null ? constant(to.terms.part(Terms.form(x), y + i.k)) : y != null ? same(Code.READ + (y + i.k << 8), (long) a << 32 | constant(0), a, constant(0), 0) : same(Code.READ + (i.k << 8), (long) a << 32 | k, a, k, 0); break; }
       case Code.LOOK: map[i.to] = same(Code.LOOK + (i.k << 8), (long) reg(i.a) << 32 | reg(i.b), reg(i.a), reg(i.b), 0); break;
       case Code.LOOP: {
         // What is written in the loop and was there before it: nothing that was worked out from it may be used again. These are only copied, see `Code.get`.

@@ -134,8 +134,10 @@ public final class Class<T> implements java.io.Serializable {
     if (start) UserClass.start(c);
     return c;
   }
-  /** A class of the program, or null. */
-  static Class<?> program(String name) { int id = find(name); return id == 0 ? null : of(id); }
+  /** A class of the program, or null. Those that only stand for one on the class path are none: see `StandIns`. */
+  static Class<?> program(String name) { int id = find(name); return id == 0 || StandIns.has(name) ? null : of(id); }
+  /** One of those. */
+  static Class<?> standIn(String name) { return of(find(name)); }
   public ClassLoader getClassLoader() { return user != null ? user.loader : isPrimitive() || getName().startsWith("java.") ? null : ClassLoader.getSystemClassLoader(); }
   public java.security.ProtectionDomain getProtectionDomain() { return new java.security.ProtectionDomain(new java.security.CodeSource(Resources.home())); }
   private String path(String name) { return name.startsWith("/") ? name.substring(1) : getPackageName().isEmpty() ? name : getPackageName().replace('.', '/') + "/" + name; }

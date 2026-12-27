@@ -1,0 +1,1308 @@
+namespace stla
+
+// Translated from tlc2/overrides/CBOR.java
+
+// Copyright (c) 2026 Younes Akhouayri. All rights reserved.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Younes Akhouayri - initial API and implementation
+// Module overrides for CBOR.tla: encode a finite TLA+ value as CBOR (RFC 8949), as a sequence of bytes or
+// in a file, and decode it back. CBOR.tla documents the operators and the encoding.
+//
+// <p>There is no intermediate data model. {@link Encoder} walks TLC values and writes bytes, and
+// {@link Decoder} reads bytes and builds TLC values. The encoder and the decoder's map and tagged-function
+// paths use {@link #functionValue(FcnRcdValue)} to select a TLC representation. The class depends only on
+// TLC and the JDK.
+// class tlc2.overrides.CBOR
+@derive(Copy, Eq) pub struct CBOR { pub r: u32 }
+pub const CBOR.null: CBOR = CBOR { r: 0 }
+@inline(always) pub fn CBOR.nn(this: CBOR, site: u64) -> CBOR fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR.keep(this: CBOR, sf: u32, k: u64, vm: VM) -> CBOR { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR }
+@inline(always) pub fn CBOR.cast(o: u32, vm: VM) -> CBOR fails { Ex } { if o != 0 && !CBOR.is(o, vm) { fail badCast(o, C_CBOR, vm) }; CBOR { r: o } }
+pub const CBOR.UNSIGNED: i32 = 0
+pub const CBOR.NEGATIVE: i32 = 1
+pub const CBOR.BYTES: i32 = 2
+pub const CBOR.TEXT: i32 = 3
+pub const CBOR.ARRAY: i32 = 4
+pub const CBOR.MAP: i32 = 5
+pub const CBOR.TAG: i32 = 6
+pub const CBOR.SIMPLE: i32 = 7
+pub const CBOR.TAG_MODEL_VALUE: i32 = 39
+pub const CBOR.TAG_SET: i32 = 258
+pub const CBOR.TAG_FUNCTION: i32 = 33000
+@inline(always) pub fn CBOR.FILES_(vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[2788].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR.FILES_set(v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2788].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn CBOR.init(this: CBOR) {
+    return ()
+}
+pub fn CBOR.new(vm: VM, mut th: Th) -> CBOR needs { Os } fails { Ex } {
+    let this = CBOR { r: alloc(C_CBOR, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+// Major types, RFC 8949 section 3.1.
+// IANA tag 39, "Identifier", around a model value's name.
+// IANA tag 258, "Mathematical finite set", around the array of a set's elements.
+// IANA tag 33000, "TLA+ function as an array of [argument, value] pairs", registered for this module on
+// 2026-10-08, around the [x, f[x]] pairs of a function that is neither a sequence nor a record.
+// Guards file reads and writes, not encoding, so that a read in one worker never sees half of
+// another worker's write to the same file.
+/// Tuple conversion must precede record conversion, including for empty functions.
+@overflow(wrap)
+pub fn CBOR.functionValue(f: FcnRcdValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let tuple: Value = FcnRcdValue.toTuple(f.nn(0x2aa7c49)?, vm, mut th)?
+    if tuple.r != 0 {
+        return tuple
+    }
+    // toRcd normalizes before checking types, which rejects incomparable domains.
+    {
+        let arr_: Arr = FcnRcdValue.getDomainAsValues(f.nn(0x78b731c)?, vm, mut th)?
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let key: Value = Value { r: arr_.at(i_, 0x945da69, vm)? }
+            {
+                if !StringValue.is(key.r, vm) {
+                    return Value { r: f.r }
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    return FcnRcdValue.toRcd(f.nn(0x7c362a3)?, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn CBOR.toCBOR(value: Value, vm: VM, mut th: Th) -> TupleValue needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let bytes: ByteArr = CBOR_Encoder.encode(value, S_ToCBOR, vm, mut th)?.keep(sf, 0, vm)
+    let elems: Arr = Arr.new(bytes.len(0xecac649, vm)?, C_Value, vm, mut th)?.keep(sf, 1, vm)
+    {
+        let i: i32 = 0
+        while i < elems.len(0x7cc0350, vm)? {
+            elems.set(i, Value { r: IntValue.gen(bytes.at(i, 0x8484ece, vm)?.to_i32() & 255, IntValue.on(vm, mut th)?, mut th)?.r }.r, C_Value, 0xce06162, vm)?
+            i = i + 1
+        }
+    }
+    return leave({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(elems, vm, mut th)? }, sf, mut th)
+}
+
+/// Accepts any value that TLC converts to a sequence, such as [i \in 1..n |-> ...].
+@overflow(wrap)
+pub fn CBOR.fromCBOR(bytes: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let seq: Value = Value.toTuple_v(bytes.nn(0x853d68d)?, vm, mut th)?
+    if seq.r == 0 {
+        CBOR.fromCBOR_x1(bytes, vm, mut th)?
+        return Value.null
+    }
+    let sf = th.open(3, 3, vm)?
+    let elems: Arr = TupleValue.cast(seq.r, vm)?.elems_(vm).keep(sf, 0, vm)
+    let in_: ByteArr = ByteArr.new(elems.len(0x7cc0350, vm)?, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < in_.len(0x0cd4057, vm)? {
+            let b: i32 = if (IntValue.is(Value { r: elems.at(i, 0x945da69, vm)? }.r, vm)) { IntValue.cast(Value { r: elems.at(i, 0x945da69, vm)? }.r, vm)?.nn(0x213a35f)?.val_(vm) } else { -1 }
+            if (b < 0) || (b > 255) {
+                CBOR.fromCBOR_x2(bytes, vm, mut th)?
+                return leave(Value.null, sf, mut th)
+            }
+            in_.set(i, b.to_i8(), 0x9587115, vm)?
+            i = i + 1
+        }
+    }
+    return leave(CBOR_Decoder.document(CBOR_Decoder.new(in_.keep(sf, 1, vm), S_FromCBOR, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of fromCBOR that ends with an exception.
+@cold fn CBOR.fromCBOR_x1(bytes: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, bytes.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR.notBytes(bytes, vm, mut th)?.nn(0xae84777)?.r)
+}
+
+// A part of fromCBOR that ends with an exception.
+@cold fn CBOR.fromCBOR_x2(bytes: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, bytes.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR.notBytes(bytes, vm, mut th)?.nn(0xae84777)?.r)
+}
+
+pub fn CBOR.notBytes(v: Value, vm: VM, mut th: Th) -> EvalException needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    return leave({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_FromCBOR.r, S_sequence_of_integers_in_0_255.r, Values.ppr_Str(Value.toString(v.nn(0xb6db6b0)?, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 1, vm).r], C_Str, vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }, sf, mut th)
+}
+
+/// Encodes the whole value before it touches the file, so a value it refuses leaves an existing file
+/// as it was.
+pub fn CBOR.serialize(absoluteFilename: Value, value: Value, vm: VM, mut th: Th) -> BoolValue needs { Os } fails { Ex } {
+    if !StringValue.is(absoluteFilename.r, vm) {
+        CBOR.serialize_x1(absoluteFilename, vm, mut th)?
+        return BoolValue.null
+    }
+    let file: Str = UniqueString.toString(StringValue { r: absoluteFilename.r }.val_(vm).nn(0x941328a)?, vm)
+    let sf = th.open(1, 4, vm)?
+    let bytes: ByteArr = CBOR_Encoder.encode(value, S_CBORSerialize, vm, mut th)?.keep(sf, 0, vm)
+    let mm1: Object = CBOR.FILES_(vm).nn(0xe05a123)?
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            try {
+                th.more(sf, 1, 3, vm)
+                let path: Path = Paths.get_Str_Strs(file, Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 1, vm)
+                let parent: Path = Path.getParent(Path.toAbsolutePath(path.nn(0xfe89d24)?, vm, mut th)?.keep(sf, 2, vm).nn(0x91d9bba)?, vm, mut th)?
+                if parent.r != 0 {
+                    th.more(sf, 3, 4, vm)
+                    let _ = Files.createDirectories(parent.keep(sf, 3, vm), Arr.new(0, C_FileAttribute, vm, mut th)?.keep(sf, 2, vm), Files.on(vm, mut th)?, mut th)?
+                    th.sp = sf + 3
+                }
+                let _ = Files.write_Path_bytes_OpenOptions(path, bytes, Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf, 2, vm), Files.on(vm, mut th)?, mut th)?
+                th.sp = sf + 1
+            } catch { ee3 => {
+                th.sp = sf + 1
+                CBOR.serialize_x2(file, ee3, vm, mut th)?
+                return leave(BoolValue.null, sf, mut th)
+            } }
+        }
+    } catch { ee4 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    mm1.exit(vm, mut th)
+    return leave(BoolValue.ValTrue_(BoolValue.on(vm, mut th)?), sf, mut th)
+}
+
+// A part of serialize that ends with an exception.
+@cold fn CBOR.serialize_x1(absoluteFilename: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, absoluteFilename.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ARGUMENT_ERROR, Arr.from([S_first.r, S_CBORSerialize.r, S_string.r, Values.ppr_Str(Value.toString(absoluteFilename.nn(0xb6db6b0)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of serialize that ends with an exception.
+@cold fn CBOR.serialize_x2(file: Str, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, file.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if IOException.is(xx3.r, vm) || InvalidPathException.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }.keep(sf, 3, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat5(S_CBORSerialize_could_not_write, file, S__008f, Str.valueOf_Object(Object { r: e.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__6df7, vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+    } else { fail ee3 }
+}
+
+/// With the default minLevel, a zero-arity definition such as Log == CBORDeserialize("log.cbor") is
+/// constant-level, so TLC reuses its value instead of reading the file again in each state.
+pub fn CBOR.deserialize(absoluteFilename: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if !StringValue.is(absoluteFilename.r, vm) {
+        CBOR.deserialize_x1(absoluteFilename, vm, mut th)?
+        return Value.null
+    }
+    let file: Str = UniqueString.toString(StringValue { r: absoluteFilename.r }.val_(vm).nn(0x941328a)?, vm)
+    let bytes: ByteArr = ByteArr.null
+    let mm1: Object = CBOR.FILES_(vm).nn(0xe05a123)?
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            let base2: u32 = th.sp
+            try {
+                let sf = th.open(2, 2, vm)?
+                bytes = Files.readAllBytes(Paths.get_Str_Strs(file, Arr.new(0, C_Str, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?
+                th.sp = sf
+            } catch { ee3 => {
+                th.sp = base2
+                CBOR.deserialize_x2(file, ee3, vm, mut th)?
+                return Value.null
+            } }
+        }
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    mm1.exit(vm, mut th)
+    let sf = th.open(3, 3, vm)?
+    return leave(CBOR_Decoder.document(CBOR_Decoder.new(bytes.keep(sf, 1, vm), cat2(S_CBORDeserialize_could_not_read, file, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
+}
+
+// A part of deserialize that ends with an exception.
+@cold fn CBOR.deserialize_x1(absoluteFilename: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, absoluteFilename.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Strs(EC.TLC_MODULE_ONE_ARGUMENT_ERROR, Arr.from([S_CBORDeserialize.r, S_string.r, Values.ppr_Str(Value.toString(absoluteFilename.nn(0xb6db6b0)?, vm, mut th)?.keep(sf, 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 2, vm).r], C_Str, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+}
+
+// A part of deserialize that ends with an exception.
+@cold fn CBOR.deserialize_x2(file: Str, ee3: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(6, vm)
+    vm.st(sf, file.r)
+    vm.st(sf + 1, ee3.ref())
+    th.begun(sf, vm)?
+    let xx3: Throwable = caught(ee3, sf + 2, vm, mut th)
+    if NoSuchFileException.is(xx3.r, vm) {
+        let e: NoSuchFileException = NoSuchFileException { r: xx3.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat3(S_CBORDeserialize_could_not_read, file, S_the_file_does_not_exist, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else if IOException.is(xx3.r, vm) || InvalidPathException.is(xx3.r, vm) {
+        let e: Exception = Exception { r: xx3.r }.keep(sf, 3, vm)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat5(S_CBORDeserialize_could_not_read, file, S__008f, Str.valueOf_Object(Object { r: e.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 4, vm), S__6df7, vm, mut th)?.keep(sf, 5, vm), vm, mut th)? }).r)
+    } else { fail ee3 }
+}
+
+// Static initializers
+pub fn CBOR.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    CBOR.FILES_set(Object.new(vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn CBOR.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2787) { return vm }; CBOR.start(vm, mut th)?; vm }
+@cold pub fn CBOR.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2787, C_CBOR, vm, mut th)? { return () }
+    try {
+        CBOR.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2787, C_CBOR, e, vm, mut th) } }
+    initEnd(2787, vm)
+}
+
+// Writes the one encoding of a TLC value. Values that TLC considers equal produce identical bytes,
+// whatever their Java class and whatever order TLC interned their strings in, so the encoder sorts by
+// encoded bytes rather than relying on TLC's normalized order. TLC's record and lambda conversions
+// may normalize their inputs in place.
+//
+// <p>Representations, by TLA+ value:
+// <ul>
+// <li>an integer is a CBOR integer, and TRUE and FALSE are true and false;
+// <li>a string is a UTF-8 text string, and a model value is tag 39 around its name;
+// <li>a set is tag 258 around an array of its elements;
+// <li>a function with domain 1..n, including sequences, tuples and the empty function, is an array;
+// <li>a record, a function with a nonempty domain of strings, is a map;
+// <li>any other function is tag 33000 around an array of [x, f[x]] arrays.
+// </ul>
+// The choice follows the function's domain, not how it was written, so a variable that holds a function
+// can change representation from one state to the next. Integers, tags and lengths take their shortest
+// form, and all lengths are definite.
+//
+// <p>Set elements, map keys and the arguments of tag 33000 are sorted by the unsigned bytes of their
+// encodings, not by value: 10, 100 and -1 encode as 0a, 18 64 and 20, in that order. RFC 8949, section
+// 4.2.1, orders map keys this way. RFC 7049, section 3.9, orders them by length first instead.
+//
+// <p>Set elements and the keys of maps and pairs are the sort keys. Each is encoded once into its own
+// array, sorted, and copied into the parent. Map and pair values stream straight into the output.
+// class tlc2.overrides.CBOR$Encoder
+@derive(Copy, Eq) pub struct CBOR_Encoder { pub r: u32 }
+pub const CBOR_Encoder.null: CBOR_Encoder = CBOR_Encoder { r: 0 }
+@inline(always) pub fn CBOR_Encoder.nn(this: CBOR_Encoder, site: u64) -> CBOR_Encoder fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR_Encoder.keep(this: CBOR_Encoder, sf: u32, k: u64, vm: VM) -> CBOR_Encoder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR_Encoder.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR_Encoder }
+@inline(always) pub fn CBOR_Encoder.cast(o: u32, vm: VM) -> CBOR_Encoder fails { Ex } { if o != 0 && !CBOR_Encoder.is(o, vm) { fail badCast(o, C_CBOR_Encoder, vm) }; CBOR_Encoder { r: o } }
+@inline(always) pub fn CBOR_Encoder.out_(this: CBOR_Encoder, vm: VM) -> ByteArrayOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArrayOutputStream { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Encoder.out_set(this: CBOR_Encoder, v: ByteArrayOutputStream, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CBOR_Encoder.operator_(this: CBOR_Encoder, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Encoder.operator_set(this: CBOR_Encoder, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn CBOR_Encoder.init(this: CBOR_Encoder, operator: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.out_set(ByteArrayOutputStream.new(vm, mut th)?, vm)
+    this.operator_set(operator, vm)
+    return ()
+}
+pub fn CBOR_Encoder.new(a0: Str, vm: VM, mut th: Th) -> CBOR_Encoder needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = CBOR_Encoder { r: alloc(C_CBOR_Encoder, 3, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+pub fn CBOR_Encoder.encode(v: Value, operator: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let e: CBOR_Encoder = CBOR_Encoder.new(operator, vm, mut th)?.keep(sf, 0, vm)
+    CBOR_Encoder.value(e.nn(0x9c13be5)?, v, vm, mut th)?
+    return leave(ByteArrayOutputStream.toByteArray_v(e.nn(0x11e18de)?.out_(vm).nn(0xda5bd70)?, vm, mut th)?, sf, mut th)
+}
+
+pub fn CBOR_Encoder.value(this: CBOR_Encoder, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if IntValue.is(v.r, vm) {
+        CBOR_Encoder.integer(this, IntValue { r: v.r }.val_(vm), vm, mut th)?
+    } else if BoolValue.is(v.r, vm) {
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, if (BoolValue { r: v.r }.val_(vm)) { 245i32 } else { 244 }, vm, mut th)?
+    } else if StringValue.is(v.r, vm) {
+        CBOR_Encoder.text(this, UniqueString.toString(StringValue { r: v.r }.val_(vm).nn(0x941328a)?, vm), vm, mut th)?
+    } else if ModelValue.is(v.r, vm) {
+        CBOR_Encoder.head(this, CBOR.TAG, CBOR.TAG_MODEL_VALUE, vm, mut th)?
+        CBOR_Encoder.text(this, UniqueString.toString(ModelValue { r: v.r }.val_(vm).nn(0x941328a)?, vm), vm, mut th)?
+    } else if TupleValue.is(v.r, vm) {
+        CBOR_Encoder.array(this, TupleValue { r: v.r }.elems_(vm), vm, mut th)?
+    } else if RecordValue.is(v.r, vm) || FcnRcdValue.is(v.r, vm) {
+        let sf = th.enter(1, 1, vm)?
+        CBOR_Encoder.function(this, FcnRcdValue.cast(Value.toFcnRcd_v(v.nn(0xed5114a)?, vm, mut th)?.r, vm)?.keep(sf, 0, vm), vm, mut th)?
+        th.sp = sf
+    } else if FcnLambdaValue.is(v.r, vm) {
+        // The domain, not the function: TLC prints a function's body as its source location.
+        let sf = th.enter(2, 2, vm)?
+        let domain: Value = FcnLambdaValue.getDomain(FcnLambdaValue { r: v.r }, vm, mut th)?.keep(sf, 0, vm)
+        if (!IValue.isFinite_v(IValue { r: domain.r }.nn(0x91c21ed)?, vm, mut th)?) {
+            CBOR_Encoder.value_x1(this, domain, vm, mut th)?
+            th.sp = sf; return ()
+        }
+        CBOR_Encoder.function(this, FcnRcdValue.cast(Value.toFcnRcd_v(v, vm, mut th)?.r, vm)?.keep(sf, 1, vm), vm, mut th)?
+        th.sp = sf
+    } else if EnumerableValue.is(v.r, vm) {
+        if (!IValue.isFinite_v(IValue { r: v.r }, vm, mut th)?) {
+            CBOR_Encoder.value_x2(this, v, vm, mut th)?
+            return ()
+        }
+        let sf = th.enter(2, 2, vm)?
+        CBOR_Encoder.set(this, ValueVec.toArray_v(SetEnumValue.cast(Value.toSetEnum_v(v, vm, mut th)?.r, vm)?.nn(0xfb3d116)?.elems_(vm).keep(sf, 0, vm).nn(0x37a6ba5)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+        th.sp = sf
+    } else {
+        CBOR_Encoder.value_x3(this, v, vm, mut th)?
+        return ()
+    }
+    return ()
+}
+
+// A part of value that ends with an exception.
+@cold fn CBOR_Encoder.value_x1(this: CBOR_Encoder, domain: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, domain.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Encoder.cannotEncode(this, S_a_function_with_the_infinite_domain, domain, vm, mut th)?.nn(0xc6d60ef)?.r)
+}
+
+// A part of value that ends with an exception.
+@cold fn CBOR_Encoder.value_x2(this: CBOR_Encoder, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, v.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Encoder.cannotEncode(this, S_an_infinite_set, v, vm, mut th)?.nn(0xc6d60ef)?.r)
+}
+
+// A part of value that ends with an exception.
+@cold fn CBOR_Encoder.value_x3(this: CBOR_Encoder, v: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, v.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Encoder.cannotEncode(this, Value.getKindString_v(v.nn(0xe572a42)?, vm, mut th)?.keep(sf, 2, vm), v, vm, mut th)?.nn(0xc6d60ef)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Encoder.function(this: CBOR_Encoder, fcn: FcnRcdValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(6, 7, vm)?
+    let f: FcnRcdValue = FcnRcdValue.snapshot(fcn.nn(0xfdfff8e)?, vm, mut th)?.keep(sf, 0, vm)
+    let form: Value = CBOR.functionValue(f, CBOR.on(vm, mut th)?, mut th)?
+    if TupleValue.is(form.r, vm) {
+        CBOR_Encoder.array(this, TupleValue { r: form.r }.elems_(vm).keep(sf, 1, vm), vm, mut th)?
+        th.sp = sf; return ()
+    }
+    let record: bool = RecordValue.is(form.r, vm)
+    let domain: Arr = Arr.null
+    let values: Arr = Arr.null
+    if record {
+        let r: RecordValue = RecordValue.cast(form.r, vm)?.keep(sf, 3, vm)
+        domain = Arr.new(r.nn(0x351d46b)?.names_(vm).len(0x1a9ae1f, vm)?, C_Value, vm, mut th)?.keep(sf, 1, vm)
+        {
+            let i: i32 = 0
+            while i < domain.len(0x2cfba65, vm)? {
+                domain.set(i, Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString { r: r.nn(0x351d46b)?.names_(vm).at(i, 0x5152c19, vm)? }, vm, mut th)? }).r }.r, C_Value, 0x7e41877, vm)?
+                i = i + 1
+            }
+        }
+        values = r.nn(0xfebab81)?.values_(vm).keep(sf, 2, vm)
+    } else {
+        domain = FcnRcdValue.getDomainAsValues(f.nn(0x62a0265)?, vm, mut th)?.keep(sf, 1, vm)
+        values = f.nn(0x2e57a5d)?.values_(vm).keep(sf, 2, vm)
+    }
+    let keys: Arr = CBOR_Encoder.encodeEach(this, domain, vm, mut th)?.keep(sf, 3, vm)
+    let order: Arr = Arr.new(keys.len(0x4d23473, vm)?, C_Integer, vm, mut th)?.keep(sf, 4, vm)
+    {
+        let i: i32 = 0
+        while i < order.len(0xdd3717a, vm)? {
+            order.set(i, Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r, C_Integer, 0x2e7cf8d, vm)?
+            i = i + 1
+        }
+    }
+    Arrays.sort_Objects_Comparator(order, Comparator { r: CBOR_Encoder_L1.new(keys, vm, mut th)?.r }.keep(sf, 5, vm), vm, mut th)?
+    if record {
+        CBOR_Encoder.head(this, CBOR.MAP, keys.len(0x4d23473, vm)?, vm, mut th)?
+    } else {
+        CBOR_Encoder.head(this, CBOR.TAG, CBOR.TAG_FUNCTION, vm, mut th)?
+        CBOR_Encoder.head(this, CBOR.ARRAY, keys.len(0x4d23473, vm)?, vm, mut th)?
+    }
+    {
+        let arr_: Arr = order.keep(sf, 5, vm)
+        let len_: i32 = arr_.len(0x6d4ae81, vm)?
+        let i_: i32 = 0
+        th.more(sf, 6, 7, vm)
+        while i_ < len_ {
+            th.poll(vm)
+            let i: i32 = Integer.intValue(Integer { r: arr_.at(i_, 0x84e859b, vm)? }.nn(0xa145aef)?, vm)
+            {
+                if !record {
+                    CBOR_Encoder.head(this, CBOR.ARRAY, 2, vm, mut th)?
+                }
+                CBOR_Encoder.write(this, ByteArr { r: keys.at(i, 0x64c0b8d, vm)? }.keep(sf, 6, vm), vm, mut th)?
+                CBOR_Encoder.value(this, Value { r: values.at(i, 0xd4ace85, vm)? }.keep(sf, 6, vm), vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf + 6
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn CBOR_Encoder.array(this: CBOR_Encoder, elems: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    CBOR_Encoder.head(this, CBOR.ARRAY, elems.len(0x517bdb7, vm)?, vm, mut th)?
+    {
+        let arr_: Arr = elems
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
+        let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
+        while i_ < len_ {
+            th.poll(vm)
+            let e: Value = Value { r: arr_.at(i_, 0x945da69, vm)? }
+            {
+                CBOR_Encoder.value(this, e.keep(sf, 0, vm), vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf
+    }
+    return ()
+}
+
+/// An unnormalized set may hold an element twice, possibly in two Java classes. Equal elements have
+/// equal encodings, so dropping equal neighbours after sorting removes exactly TLC's duplicates.
+@overflow(wrap)
+pub fn CBOR_Encoder.set(this: CBOR_Encoder, elems: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let items: Arr = CBOR_Encoder.encodeEach(this, elems, vm, mut th)?.keep(sf, 0, vm)
+    Arrays.sort_Objects_Comparator(items, Comparator { r: CBOR_Encoder_L2.new(vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
+    let n: i32 = 0
+    {
+        let arr_: Arr = items
+        let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let item: ByteArr = ByteArr { r: arr_.at(i_, 0xb485477, vm)? }
+            {
+                if ((n == 0) || !Arrays.equals_bytes_bytes(item, ByteArr { r: items.at(n - 1, 0x945da69, vm)? }, vm)?) {
+                    items.set({ let t1: i32 = n; n = t1 + 1; t1 }, item.r, 3, 0xce06162, vm)?
+                }
+            }
+            i_ = i_ + 1
+        }
+    }
+    CBOR_Encoder.head(this, CBOR.TAG, CBOR.TAG_SET, vm, mut th)?
+    CBOR_Encoder.head(this, CBOR.ARRAY, n, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < n {
+            th.poll(vm)
+            CBOR_Encoder.write(this, ByteArr { r: items.at(i, 0x945da69, vm)? }.keep(sf, 1, vm), vm, mut th)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn CBOR_Encoder.encodeEach(this: CBOR_Encoder, values: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    let encoded: Arr = Arr.new(values.len(0x517bdb7, vm)?, 3, vm, mut th)?.keep(sf, 0, vm)
+    {
+        let i: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i < values.len(0x517bdb7, vm)? {
+            th.poll(vm)
+            encoded.set(i, CBOR_Encoder.encode(Value { r: values.at(i, 0x9356c10, vm)? }.keep(sf, 1, vm), this.operator_(vm), vm, mut th)?.r, 3, 0xce06162, vm)?
+            i = i + 1
+        }
+        th.sp = sf + 1
+    }
+    return leave(encoded, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn CBOR_Encoder.integer(this: CBOR_Encoder, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if n >= 0 {
+        CBOR_Encoder.head(this, CBOR.UNSIGNED, n, vm, mut th)?
+    } else {
+        CBOR_Encoder.head(this, CBOR.NEGATIVE, (-1) - n, vm, mut th)?
+    }
+    return ()
+}
+
+/// Uses a CharsetEncoder, which reports errors, because String.getBytes turns an unpaired UTF-16
+/// surrogate (SubSeq can cut one out of a string) into '?' without notice.
+@overflow(wrap)
+pub fn CBOR_Encoder.text(this: CBOR_Encoder, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let utf8: ByteBuffer = ByteBuffer.null
+    let sf = th.enter(1, 3, vm)?
+    try {
+        th.more(sf, 1, 3, vm)
+        utf8 = ({ let t1: CharsetEncoder = Charset.newEncoder(StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?).nn(0x7193436)?, vm, mut th)?.keep(sf, 2, vm); let t2: CharBuffer = CharBuffer.wrap_CharSequence(CharSequence { r: s.r }, vm, mut th)?.keep(sf, 1, vm); CharsetEncoder.encode_CharBuffer(t1.nn(0xf88020e)?, t2, vm, mut th)? }).keep(sf, 0, vm)
+        th.sp = sf + 1
+    } catch { ee1 => {
+        th.sp = sf + 1
+        CBOR_Encoder.text_x1(this, ee1, vm, mut th)?
+        th.sp = sf; return ()
+    } }
+    CBOR_Encoder.head(this, CBOR.TEXT, Buffer_java.remaining(Buffer_java { r: utf8.r }.nn(0xd6fe87b)?, vm), vm, mut th)?
+    { let t3: ByteArrayOutputStream = this.out_(vm); let t4: ByteArr = ByteBuffer.array(utf8.nn(0x11b6346)?, vm); let t5: i32 = ByteBuffer.arrayOffset(utf8.nn(0x18b56a7)?) + Buffer_java.position(Buffer_java { r: utf8.r }.nn(0x886a90a)?, vm); let t6: i32 = Buffer_java.remaining(Buffer_java { r: utf8.r }.nn(0xd6fe87b)?, vm); ByteArrayOutputStream.write_bytes_int_int_v(t3.nn(0x4406a91)?, t4, t5, t6, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+// A part of text that ends with an exception.
+@cold fn CBOR_Encoder.text_x1(this: CBOR_Encoder, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(4, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if CharacterCodingException.is(xx1.r, vm) {
+        let e: CharacterCodingException = CharacterCodingException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat2(this.operator_(vm), S_cannot_encode_a_string_that_contains_a, vm, mut th)?.keep(sf, 3, vm), vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+/// The initial byte and the shortest argument. Every argument fits in four bytes: integers are
+/// 32-bit, so -1 - n never exceeds Integer.MAX_VALUE, and lengths are Java array sizes.
+@overflow(wrap)
+pub fn CBOR_Encoder.head(this: CBOR_Encoder, major: i32, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let ib: i32 = major << 5
+    if n < 24 {
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, ib | n, vm, mut th)?
+    } else if n <= 255 {
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, ib | 24, vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, n, vm, mut th)?
+    } else if n <= 65535 {
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, ib | 25, vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, (n.to_u32() >> 8i32.to_u32()).to_i32(), vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, n, vm, mut th)?
+    } else {
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, ib | 26, vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, (n.to_u32() >> 24i32.to_u32()).to_i32(), vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, (n.to_u32() >> 16i32.to_u32()).to_i32(), vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, (n.to_u32() >> 8i32.to_u32()).to_i32(), vm, mut th)?
+        ByteArrayOutputStream.write_int_v(this.out_(vm).nn(0x3114685)?, n, vm, mut th)?
+    }
+    return ()
+}
+
+@inline(always) pub fn CBOR_Encoder.write(this: CBOR_Encoder, bytes: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    { let t1: ByteArrayOutputStream = this.out_(vm); let t2: ByteArr = bytes; let t3: i32 = bytes.len(0x517bdb7, vm)?; ByteArrayOutputStream.write_bytes_int_int_v(t1.nn(0x4406a91)?, t2, 0, t3, vm, mut th)? }
+    return ()
+}
+
+pub fn CBOR_Encoder.cannotEncode(this: CBOR_Encoder, kind: Str, v: Value, vm: VM, mut th: Th) -> EvalException needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    return leave({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat5(this.operator_(vm), S_cannot_encode, kind, S__67cb, Values.ppr_Str(Value.toString(v.nn(0x46ef3b7)?, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }, sf, mut th)
+}
+
+@inline(always) pub fn CBOR_Encoder.lambda_function_0(keys: Arr, i: Integer, j: Integer, vm: VM) -> i32 fails { Ex } {
+    return Arrays.compareUnsigned(ByteArr { r: keys.at(Integer.intValue(i.nn(0xe4201f9)?, vm), 0x9356c10, vm)? }, ByteArr { r: keys.at(Integer.intValue(j.nn(0x7433f00)?, vm), 0x9356c10, vm)? }, vm)?
+}
+
+// java.util.Comparator for tlc2.overrides.CBOR$Encoder.lambda$function$0([[BLjava.lang.Integer;Ljava.lang.Integer;)I
+@derive(Copy, Eq) pub struct CBOR_Encoder_L1 { pub r: u32 }
+pub const CBOR_Encoder_L1.null: CBOR_Encoder_L1 = CBOR_Encoder_L1 { r: 0 }
+@inline(always) pub fn CBOR_Encoder_L1.nn(this: CBOR_Encoder_L1, site: u64) -> CBOR_Encoder_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR_Encoder_L1.keep(this: CBOR_Encoder_L1, sf: u32, k: u64, vm: VM) -> CBOR_Encoder_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR_Encoder_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR_Encoder_L1 }
+@inline(always) pub fn CBOR_Encoder_L1.cast(o: u32, vm: VM) -> CBOR_Encoder_L1 fails { Ex } { if o != 0 && !CBOR_Encoder_L1.is(o, vm) { fail badCast(o, C_CBOR_Encoder_L1, vm) }; CBOR_Encoder_L1 { r: o } }
+@inline(always) pub fn CBOR_Encoder_L1.c0_(this: CBOR_Encoder_L1, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+pub fn CBOR_Encoder_L1.new(c0: Arr, vm: VM, mut th: Th) -> CBOR_Encoder_L1 needs { Os } fails { Ex } {
+    let this = CBOR_Encoder_L1 { r: alloc(C_CBOR_Encoder_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    published()
+    return this
+}
+pub fn CBOR_Encoder_L1.compare(this: CBOR_Encoder_L1, a0: Object, a1: Object, vm: VM) -> i32 fails { Ex } {
+    return CBOR_Encoder.lambda_function_0(this.c0_(vm), Integer.cast(a0.r, vm)?, Integer.cast(a1.r, vm)?, vm)?
+}
+
+// java.util.Comparator for java.util.Arrays.compareUnsigned([B[B)I
+@derive(Copy, Eq) pub struct CBOR_Encoder_L2 { pub r: u32 }
+pub const CBOR_Encoder_L2.null: CBOR_Encoder_L2 = CBOR_Encoder_L2 { r: 0 }
+@inline(always) pub fn CBOR_Encoder_L2.nn(this: CBOR_Encoder_L2, site: u64) -> CBOR_Encoder_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR_Encoder_L2.keep(this: CBOR_Encoder_L2, sf: u32, k: u64, vm: VM) -> CBOR_Encoder_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR_Encoder_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR_Encoder_L2 }
+@inline(always) pub fn CBOR_Encoder_L2.cast(o: u32, vm: VM) -> CBOR_Encoder_L2 fails { Ex } { if o != 0 && !CBOR_Encoder_L2.is(o, vm) { fail badCast(o, C_CBOR_Encoder_L2, vm) }; CBOR_Encoder_L2 { r: o } }
+pub fn CBOR_Encoder_L2.new(vm: VM, mut th: Th) -> CBOR_Encoder_L2 needs { Os } fails { Ex } {
+    let this = CBOR_Encoder_L2 { r: alloc(C_CBOR_Encoder_L2, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn CBOR_Encoder_L2.compare(this: CBOR_Encoder_L2, a0: Object, a1: Object, vm: VM) -> i32 fails { Ex } {
+    return Arrays.compareUnsigned(ByteArr.cast(a0.r, vm)?, ByteArr.cast(a1.r, vm)?, vm)?
+}
+
+// Reads exactly one CBOR data item into TLC values. It reads back what the encoder writes, and also
+// accepts integers, tags and lengths wider than necessary, set elements, map keys and tag 33000
+// arguments in any order, and maps with keys that are not strings. A map or tag 33000 function becomes a
+// sequence, record or function by its domain, so encoding the result can give other bytes.
+//
+// <p>It rejects, naming the zero-based byte offset:
+// <ul>
+// <li>duplicate set elements or function arguments, as TLC compares them (01 and 18 01 are both 1), and
+// elements or arguments that TLC cannot compare, such as 1 and "a";
+// <li>integers outside -2147483648..2147483647, floating-point numbers, byte strings, null, undefined and
+// other simple values;
+// <li>indefinite lengths, unsupported tags, truncated input, malformed CBOR or UTF-8, and bytes after
+// the data item;
+// <li>tag 39 without a text string, tag 258 without an array, and tag 33000 without an array of
+// two-element arrays.
+// </ul>
+//
+// <p>Known model values are reused, never created. ModelValue.make at run time leaves ModelValue.mvs
+// stale, and TLC reads model values back from its disk queues by index into mvs.
+// class tlc2.overrides.CBOR$Decoder
+@derive(Copy, Eq) pub struct CBOR_Decoder { pub r: u32 }
+pub const CBOR_Decoder.null: CBOR_Decoder = CBOR_Decoder { r: 0 }
+@inline(always) pub fn CBOR_Decoder.nn(this: CBOR_Decoder, site: u64) -> CBOR_Decoder fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR_Decoder.keep(this: CBOR_Decoder, sf: u32, k: u64, vm: VM) -> CBOR_Decoder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR_Decoder.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR_Decoder }
+@inline(always) pub fn CBOR_Decoder.cast(o: u32, vm: VM) -> CBOR_Decoder fails { Ex } { if o != 0 && !CBOR_Decoder.is(o, vm) { fail badCast(o, C_CBOR_Decoder, vm) }; CBOR_Decoder { r: o } }
+@inline(always) pub fn CBOR_Decoder.in__(this: CBOR_Decoder, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Decoder.in__set(this: CBOR_Decoder, v: ByteArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CBOR_Decoder.prefix_(this: CBOR_Decoder, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Decoder.prefix_set(this: CBOR_Decoder, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder.pos_(this: CBOR_Decoder, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder.pos_set(this: CBOR_Decoder, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder.owed_(this: CBOR_Decoder, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder.owed_set(this: CBOR_Decoder, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CBOR_Decoder.modelValues_(this: CBOR_Decoder, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Decoder.modelValues_set(this: CBOR_Decoder, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+
+// The bytes that the unread items of the enclosing arrays and maps need, at one byte an item.
+@inline(always) pub fn CBOR_Decoder.init(this: CBOR_Decoder, in_: ByteArr, prefix: Str, vm: VM) {
+    this.in__set(in_, vm)
+    this.prefix_set(prefix, vm)
+    return ()
+}
+pub fn CBOR_Decoder.new(a0: ByteArr, a1: Str, vm: VM, mut th: Th) -> CBOR_Decoder needs { Os } fails { Ex } {
+    let this = CBOR_Decoder { r: alloc(C_CBOR_Decoder, 6, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
+}
+
+pub fn CBOR_Decoder.document(this: CBOR_Decoder, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let v: Value = CBOR_Decoder.item(this, vm, mut th)?
+    if this.pos_(vm) != this.in__(vm).len(0x57f0a48, vm)? {
+        CBOR_Decoder.document_x1(this, vm, mut th)?
+        return Value.null
+    }
+    return v
+}
+
+// A part of document that ends with an exception.
+@cold fn CBOR_Decoder.document_x1(this: CBOR_Decoder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, this.pos_(vm), S_there_are_bytes_after_the_first_CBOR_d, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.item(this: CBOR_Decoder, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let start: i32 = this.pos_(vm)
+    let ib: i32 = CBOR_Decoder.initial(this, vm, mut th)?
+    let major: i32 = (ib.to_u32() >> 5i32.to_u32()).to_i32()
+    if major == CBOR.SIMPLE {
+        return CBOR_Decoder.simple(this, start, ib & 31, vm, mut th)?
+    }
+    let arg: i64 = CBOR_Decoder.argument(this, start, major, ib & 31, vm, mut th)?
+    match major {
+        CBOR.UNSIGNED | CBOR.NEGATIVE => {
+            return CBOR_Decoder.integer(this, start, arg, major == CBOR.NEGATIVE, vm, mut th)?
+        }
+        CBOR.BYTES => {
+            CBOR_Decoder.item_x1(this, start, vm, mut th)?
+            return Value.null
+        }
+        CBOR.TEXT => {
+            let sf = th.enter(1, 1, vm)?
+            return leave(Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(CBOR_Decoder.text(this, start, arg, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
+        }
+        CBOR.ARRAY => {
+            let sf = th.enter(1, 1, vm)?
+            return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(CBOR_Decoder.items(this, CBOR_Decoder.count(this, start, arg, 1, vm, mut th)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }).r }, sf, mut th)
+        }
+        CBOR.MAP => {
+            let n: i32 = CBOR_Decoder.count(this, start, arg, 2, vm, mut th)?
+            let sf = th.enter(2, 2, vm)?
+            let keys: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 0, vm)
+            let values: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 1, vm)
+            this.owed_set(this.owed_(vm) + (2 * n), vm)
+            {
+                let i: i32 = 0
+                while i < n {
+                    th.poll(vm)
+                    keys.set(i, CBOR_Decoder.member(this, vm, mut th)?.r, C_Value, 0x9e69286, vm)?
+                    values.set(i, CBOR_Decoder.member(this, vm, mut th)?.r, C_Value, 0x2e7cf8d, vm)?
+                    i = i + 1
+                }
+            }
+            return leave(CBOR_Decoder.function(this, start, keys, values, vm, mut th)?, sf, mut th)
+        }
+        _ => {
+            return CBOR_Decoder.tagged(this, start, arg, vm, mut th)?
+        }
+    }
+    return Value.null
+}
+
+// A part of item that ends with an exception.
+@cold fn CBOR_Decoder.item_x1(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_a_byte_string_has_no_TLA_counterpart, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+pub fn CBOR_Decoder.simple(this: CBOR_Decoder, start: i32, ai: i32, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    match ai {
+        20 => {
+            return Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r }
+        }
+        21 => {
+            return Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r }
+        }
+        22 => {
+            CBOR_Decoder.simple_x1(this, start, vm, mut th)?
+            return Value.null
+        }
+        23 => {
+            CBOR_Decoder.simple_x2(this, start, vm, mut th)?
+            return Value.null
+        }
+        25 | 26 | 27 => {
+            CBOR_Decoder.simple_x3(this, start, vm, mut th)?
+            return Value.null
+        }
+        28 | 29 | 30 | 31 => {
+            CBOR_Decoder.simple_x4(this, start, vm, mut th)?
+            return Value.null
+        }
+        _ => {
+            CBOR_Decoder.simple_x5(this, start, vm, mut th)?
+            return Value.null
+        }
+    }
+    return Value.null
+}
+
+// A part of simple that ends with an exception.
+@cold fn CBOR_Decoder.simple_x1(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_null_has_no_TLA_counterpart, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of simple that ends with an exception.
+@cold fn CBOR_Decoder.simple_x2(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_undefined_has_no_TLA_counterpart, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of simple that ends with an exception.
+@cold fn CBOR_Decoder.simple_x3(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_TLC_cannot_represent_a_floating_point_n, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of simple that ends with an exception.
+@cold fn CBOR_Decoder.simple_x4(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.notWellFormed(this, start, vm, mut th)?.nn(0x3457db7)?.r)
+}
+
+// A part of simple that ends with an exception.
+@cold fn CBOR_Decoder.simple_x5(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_a_CBOR_simple_value_has_no_TLA_counter, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.tagged(this: CBOR_Decoder, start: i32, tag: i64, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if tag == CBOR.TAG_MODEL_VALUE.to_i64() {
+        let at: i32 = this.pos_(vm)
+        let ib: i32 = CBOR_Decoder.initial(this, vm, mut th)?
+        if (ib.to_u32() >> 5i32.to_u32()).to_i32() != CBOR.TEXT {
+            CBOR_Decoder.tagged_x1(this, start, vm, mut th)?
+            return Value.null
+        }
+        let sf = th.enter(1, 1, vm)?
+        return leave(Value { r: CBOR_Decoder.modelValue(this, start, CBOR_Decoder.text(this, at, CBOR_Decoder.argument(this, at, CBOR.TEXT, ib & 31, vm, mut th)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
+    }
+    if tag == CBOR.TAG_SET.to_i64() {
+        let sf = th.enter(1, 1, vm)?
+        return leave(CBOR_Decoder.set(this, start, CBOR_Decoder.items(this, CBOR_Decoder.arrayHead(this, start, S_tag_258_must_enclose_an_array, vm, mut th)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+    }
+    if tag == CBOR.TAG_FUNCTION.to_i64() {
+        let complaint: Str = S_tag_33000_must_enclose_an_array_of_key
+        let n: i32 = CBOR_Decoder.arrayHead(this, start, complaint, vm, mut th)?
+        let sf = th.open(2, 2, vm)?
+        let keys: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 0, vm)
+        let values: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 1, vm)
+        this.owed_set(this.owed_(vm) + n, vm)
+        {
+            let i: i32 = 0
+            while i < n {
+                th.poll(vm)
+                this.owed_set(this.owed_(vm) - 1, vm)
+                if CBOR_Decoder.arrayHead(this, start, complaint, vm, mut th)? != 2 {
+                    CBOR_Decoder.tagged_x2(this, start, complaint, vm, mut th)?
+                    return leave(Value.null, sf, mut th)
+                }
+                this.owed_set(this.owed_(vm) + 2, vm)
+                keys.set(i, CBOR_Decoder.member(this, vm, mut th)?.r, C_Value, 0x0e5557e, vm)?
+                values.set(i, CBOR_Decoder.member(this, vm, mut th)?.r, C_Value, 0x9e69286, vm)?
+                i = i + 1
+            }
+        }
+        return leave(CBOR_Decoder.function(this, start, keys, values, vm, mut th)?, sf, mut th)
+    }
+    CBOR_Decoder.tagged_x3(this, start, tag, vm, mut th)?
+    return Value.null
+}
+
+// A part of tagged that ends with an exception.
+@cold fn CBOR_Decoder.tagged_x1(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_tag_39_must_enclose_a_text_string, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of tagged that ends with an exception.
+@cold fn CBOR_Decoder.tagged_x2(this: CBOR_Decoder, start: i32, complaint: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, complaint.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, complaint, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of tagged that ends with an exception.
+@cold fn CBOR_Decoder.tagged_x3(this: CBOR_Decoder, start: i32, tag: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, cat3(S_tag__177c, Long.toUnsignedString(tag, Long.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), S_has_no_TLA_counterpart, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+/// The length of the array that must follow the tag at start.
+@overflow(wrap)
+pub fn CBOR_Decoder.arrayHead(this: CBOR_Decoder, start: i32, complaint: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let at: i32 = this.pos_(vm)
+    let ib: i32 = CBOR_Decoder.initial(this, vm, mut th)?
+    if (ib.to_u32() >> 5i32.to_u32()).to_i32() != CBOR.ARRAY {
+        CBOR_Decoder.arrayHead_x1(this, start, complaint, vm, mut th)?
+        return 0
+    }
+    return CBOR_Decoder.count(this, at, CBOR_Decoder.argument(this, at, CBOR.ARRAY, ib & 31, vm, mut th)?, 1, vm, mut th)?
+}
+
+// A part of arrayHead that ends with an exception.
+@cold fn CBOR_Decoder.arrayHead_x1(this: CBOR_Decoder, start: i32, complaint: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, complaint.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, complaint, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.function(this: CBOR_Decoder, start: i32, keys: Arr, values: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(4, 4, vm)?
+    let order: Arr = CBOR_Decoder.distinct(this, start, keys, S_key, vm, mut th)?.keep(sf, 0, vm)
+    let domain: Arr = Arr.new(keys.len(0xe18fabe, vm)?, C_Value, vm, mut th)?.keep(sf, 1, vm)
+    let range: Arr = Arr.new(keys.len(0xe18fabe, vm)?, C_Value, vm, mut th)?.keep(sf, 2, vm)
+    {
+        let i: i32 = 0
+        while i < domain.len(0x2cfba65, vm)? {
+            domain.set(i, Value { r: keys.at(Integer.intValue(Integer { r: order.at(i, 0xb485477, vm)? }.nn(0x49d7524)?, vm), 0x236a917, vm)? }.r, C_Value, 0x7e41877, vm)?
+            range.set(i, Value { r: values.at(Integer.intValue(Integer { r: order.at(i, 0xb485477, vm)? }.nn(0x49d7524)?, vm), 0xb37e61e, vm)? }.r, C_Value, 0x0e5557e, vm)?
+            i = i + 1
+        }
+    }
+    return leave(CBOR.functionValue(({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(domain, range, true, vm, mut th)? }).keep(sf, 3, vm), CBOR.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.set(this: CBOR_Decoder, start: i32, elems: Arr, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    let order: Arr = CBOR_Decoder.distinct(this, start, elems, S_element, vm, mut th)?.keep(sf, 0, vm)
+    let sorted: Arr = Arr.new(elems.len(0xe18fabe, vm)?, C_Value, vm, mut th)?.keep(sf, 1, vm)
+    {
+        let i: i32 = 0
+        while i < sorted.len(0x9ce7d5e, vm)? {
+            sorted.set(i, Value { r: elems.at(Integer.intValue(Integer { r: order.at(i, 0x2471770, vm)? }.nn(0x06881fb)?, vm), 0x236a917, vm)? }.r, C_Value, 0xee2db70, vm)?
+            i = i + 1
+        }
+    }
+    return leave(Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(sorted, true, vm, mut th)? }).r }, sf, mut th)
+}
+
+/// Sorts indices into TLC's order, which lets the caller build normalized values. Equality is TLC's,
+/// not bytewise: 01 and 18 01 are the same element. TLC's compareTo fails on values it cannot
+/// compare (1 and "a"); reporting that here is clearer than a failure at first use in the spec.
+@overflow(wrap)
+pub fn CBOR_Decoder.distinct(this: CBOR_Decoder, start: i32, items: Arr, what: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(2, 3, vm)?
+    let order: Arr = Arr.new(items.len(0xe18fabe, vm)?, C_Integer, vm, mut th)?.keep(sf, 0, vm)
+    {
+        let i: i32 = 0
+        while i < order.len(0x9ce7d5e, vm)? {
+            order.set(i, Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r, C_Integer, 0xee2db70, vm)?
+            i = i + 1
+        }
+    }
+    Arrays.sort_Objects_Comparator(order, Comparator { r: CBOR_Decoder_L1.new(this, items, start, what, vm, mut th)?.r }.keep(sf, 1, vm), vm, mut th)?
+    {
+        let k: i32 = 1
+        th.more(sf, 2, 3, vm)
+        while k < order.len(0x9ce7d5e, vm)? {
+            th.poll(vm)
+            if (({ let t1: IValue = IValue { r: Value { r: items.at(Integer.intValue(Integer { r: order.at(k - 1, 0xb485477, vm)? }.nn(0x120e78b)?, vm), 0x236a917, vm)? }.r }.keep(sf, 2, vm); let t2: Object = Object { r: Value { r: items.at(Integer.intValue(Integer { r: order.at(k, 0xb485477, vm)? }.nn(0x650ad6f)?, vm), 0x236a917, vm)? }.r }.keep(sf, 1, vm); IValue.compareTo_v(t1.nn(0x1f47859)?, t2, vm, mut th)? }) == 0) {
+                CBOR_Decoder.distinct_x1(this, start, what, items, order, k, vm, mut th)?
+                return leave(Arr.null, sf, mut th)
+            }
+            k = k + 1
+        }
+        th.sp = sf + 2
+    }
+    return leave(order, sf, mut th)
+}
+
+// A part of distinct that ends with an exception.
+@cold fn CBOR_Decoder.distinct_x1(this: CBOR_Decoder, start: i32, what: Str, items: Arr, order: Arr, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(7, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, what.r)
+    vm.st(sf + 2, items.r)
+    vm.st(sf + 3, order.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, cat5(S_the, what, S__c6ef, CBOR_Decoder.ppr(Value { r: items.at(Integer.intValue(Integer { r: order.at(k, 0xb485477, vm)? }.nn(0x650ad6f)?, vm), 0x236a917, vm)? }.keep(sf, 4, vm), vm, mut th)?.keep(sf, 5, vm), S_occurs_twice, vm, mut th)?.keep(sf, 6, vm), vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+/// arg is an unsigned 64-bit number.
+pub fn CBOR_Decoder.integer(this: CBOR_Decoder, start: i32, arg: i64, negative: bool, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if (arg < 0i64) || (arg > Integer.MAX_VALUE.to_i64()) {
+        CBOR_Decoder.integer_x1(this, arg, start, negative, vm, mut th)?
+        return Value.null
+    }
+    return Value { r: IntValue.gen(if negative { (~arg).to_i32() } else { arg.to_i32() }, IntValue.on(vm, mut th)?, mut th)?.r }
+}
+
+// A part of integer that ends with an exception.
+@cold fn CBOR_Decoder.integer_x1(this: CBOR_Decoder, arg: i64, start: i32, negative: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    let n: BigInteger = { let _ = BigInteger.on(vm, mut th)?; BigInteger.new_Str(Long.toUnsignedString(arg, Long.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)? }
+    fail thrown(CBOR_Decoder.error(this, start, cat3(S_the_integer, Str.valueOf_Object(Object { r: (if negative { BigInteger.not_v(n.keep(sf, 1, vm).nn(0x2d37451)?, vm, mut th)? } else { n }).r }.keep(sf, 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 3, vm), S_is_outside_TLC_s_range_2147483648_2147, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+/// A strict decoder: malformed UTF-8 is an error, never U+FFFD.
+@overflow(wrap)
+pub fn CBOR_Decoder.text(this: CBOR_Decoder, start: i32, length: i64, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let n: i32 = CBOR_Decoder.count(this, start, length, 1, vm, mut th)?
+    let s: Str = Str.null
+    let base1: u32 = th.sp
+    try {
+        let sf = th.enter(3, 3, vm)?
+        s = CharBuffer.toString(({ let t1: CharsetDecoder = Charset.newDecoder(StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?).nn(0x943bc9c)?, vm, mut th)?.keep(sf, 1, vm); let t2: ByteBuffer = ByteBuffer.wrap_bytes_int_int(this.in__(vm), this.pos_(vm), n, vm, mut th)?.keep(sf, 0, vm); CharsetDecoder.decode_ByteBuffer(t1.nn(0x15fd170)?, t2, vm, mut th)? }).keep(sf, 2, vm).nn(0x50e8bb8)?, vm, mut th)?
+        th.sp = sf
+    } catch { ee1 => {
+        th.sp = base1
+        CBOR_Decoder.text_x1(this, start, ee1, vm, mut th)?
+        return Str.null
+    } }
+    this.pos_set(this.pos_(vm) + n, vm)
+    return s
+}
+
+// A part of text that ends with an exception.
+@cold fn CBOR_Decoder.text_x1(this: CBOR_Decoder, start: i32, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(3, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+    if CharacterCodingException.is(xx1.r, vm) {
+        let e: CharacterCodingException = CharacterCodingException { r: xx1.r }
+        fail thrown(CBOR_Decoder.error(this, start, S_a_text_string_is_not_valid_UTF_8, vm, mut th)?.nn(0x7f89f31)?.r)
+    } else { fail ee1 }
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.modelValue(this: CBOR_Decoder, start: i32, name: Str, vm: VM, mut th: Th) -> ModelValue needs { Os } fails { Ex } {
+    if this.modelValues_(vm).r == 0 {
+        this.modelValues_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+        {
+            let sf = th.enter(3, 3, vm)?
+            let arr_: Arr = ModelValue.mvs_(ModelValue.on(vm, mut th)?).keep(sf, 0, vm)
+            let len_: i32 = arr_.len(0x0cd4057, vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                th.poll(vm)
+                let mv: ModelValue = ModelValue { r: arr_.at(i_, 0x2471770, vm)? }
+                {
+                    let _ = { let t1: Map = this.modelValues_(vm).keep(sf, 2, vm); let t2: Object = Object { r: UniqueString.toString(mv.nn(0xb636211)?.val_(vm).nn(0xa18667f)?, vm).r }; let t3: Object = Object { r: mv.r }.keep(sf, 1, vm); Map.put_v(t1.nn(0xcafddd9)?, t2, t3, vm, mut th)? }
+                }
+                i_ = i_ + 1
+            }
+            th.sp = sf
+        }
+    }
+    let sf = th.open(1, 1, vm)?
+    let mv: ModelValue = ModelValue.cast(Map.get_v(this.modelValues_(vm).keep(sf, 0, vm).nn(0xc225fa3)?, Object { r: name.r }, vm, mut th)?.r, vm)?
+    if mv.r == 0 {
+        CBOR_Decoder.modelValue_x1(this, start, name, vm, mut th)?
+        return leave(ModelValue.null, sf, mut th)
+    }
+    return leave(mv, sf, mut th)
+}
+
+// A part of modelValue that ends with an exception.
+@cold fn CBOR_Decoder.modelValue_x1(this: CBOR_Decoder, start: i32, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(5, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, name.r)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, cat4(CBOR_Decoder.message(this, start, cat3(S_the_model_value, name, S_is_not_defined_in_the_model, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), S_Declare_it_in_the_cfg_or_create_it_wit, name, S__97de, vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }).r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.items(this: CBOR_Decoder, n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let items: Arr = Arr.new(n, C_Value, vm, mut th)?.keep(sf, 0, vm)
+    this.owed_set(this.owed_(vm) + n, vm)
+    {
+        let i: i32 = 0
+        while i < n {
+            th.poll(vm)
+            items.set(i, CBOR_Decoder.member(this, vm, mut th)?.r, C_Value, 0xce06162, vm)?
+            i = i + 1
+        }
+    }
+    return leave(items, sf, mut th)
+}
+
+/// The next of the items that an array or a map has added to owed.
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder.member(this: CBOR_Decoder, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    this.owed_set(this.owed_(vm) - 1, vm)
+    return CBOR_Decoder.item(this, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.initial(this: CBOR_Decoder, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if this.pos_(vm) == this.in__(vm).len(0x57f0a48, vm)? {
+        CBOR_Decoder.initial_x1(this, vm, mut th)?
+        return 0
+    }
+    return this.in__(vm).at({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, 0x6d5ab97, vm)?.to_i32() & 255
+}
+
+// A part of initial that ends with an exception.
+@cold fn CBOR_Decoder.initial_x1(this: CBOR_Decoder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, this.pos_(vm), S_the_input_ends_inside_a_CBOR_data_item, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.argument(this: CBOR_Decoder, start: i32, major: i32, ai: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    if ai < 24 {
+        return ai.to_i64()
+    }
+    if ((ai == 31) && (CBOR.BYTES <= major)) && (major <= CBOR.MAP) {
+        CBOR_Decoder.argument_x1(this, start, vm, mut th)?
+        return 0
+    }
+    if ai > 27 {
+        CBOR_Decoder.argument_x2(this, start, vm, mut th)?
+        return 0
+    }
+    let size: i32 = 1 << (ai - 24)
+    if (this.in__(vm).len(0x57f0a48, vm)? - this.pos_(vm)) < size {
+        CBOR_Decoder.argument_x3(this, start, vm, mut th)?
+        return 0
+    }
+    let arg: i64 = 0i64
+    {
+        let i: i32 = 0
+        while i < size {
+            arg = (arg << 8i64) | (this.in__(vm).at({ let t1: i32 = this.pos_(vm); this.pos_set(t1 + 1, vm); t1 }, 0x6d5ab97, vm)?.to_i32() & 255).to_i64()
+            i = i + 1
+        }
+    }
+    return arg
+}
+
+// A part of argument that ends with an exception.
+@cold fn CBOR_Decoder.argument_x1(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_indefinite_length_items_are_not_suppor, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+// A part of argument that ends with an exception.
+@cold fn CBOR_Decoder.argument_x2(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.notWellFormed(this, start, vm, mut th)?.nn(0x3457db7)?.r)
+}
+
+// A part of argument that ends with an exception.
+@cold fn CBOR_Decoder.argument_x3(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_the_input_ends_inside_a_CBOR_data_item, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+/// Checked before anything is allocated. The bytes owed to the enclosing arrays and maps are not
+/// available. Otherwise each nested array could claim the rest of the input, and total allocation
+/// would grow with nesting depth instead of remaining proportional to the input size.
+@overflow(wrap)
+pub fn CBOR_Decoder.count(this: CBOR_Decoder, start: i32, n: i64, minBytesPerItem: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if (n < 0i64) || (n > idiv((this.in__(vm).len(0x57f0a48, vm)? - this.pos_(vm)) - this.owed_(vm), minBytesPerItem)?.to_i64()) {
+        CBOR_Decoder.count_x1(this, start, vm, mut th)?
+        return 0
+    }
+    return n.to_i32()
+}
+
+// A part of count that ends with an exception.
+@cold fn CBOR_Decoder.count_x1(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
+    th.begun(sf, vm)?
+    fail thrown(CBOR_Decoder.error(this, start, S_the_input_ends_inside_a_CBOR_data_item, vm, mut th)?.nn(0x7f89f31)?.r)
+}
+
+@overflow(wrap)
+pub fn CBOR_Decoder.notWellFormed(this: CBOR_Decoder, start: i32, vm: VM, mut th: Th) -> EvalException needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    return leave(CBOR_Decoder.error(this, start, Str.format_Str_Objects(S_the_initial_byte_0x_02x_is_not_well_fo, Arr.from([Object { r: Integer.valueOf_int(this.in__(vm).at(start, 0x6d5ab97, vm)?.to_i32() & 255, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Object, vm, mut th)?.keep(sf, 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn CBOR_Decoder.error(this: CBOR_Decoder, offset: i32, problem: Str, vm: VM, mut th: Th) -> EvalException needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave({ let _ = Throwable.on(vm, mut th)?; EvalException.new_int_Str(EC.GENERAL, CBOR_Decoder.message(this, offset, problem, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
+}
+
+pub fn CBOR_Decoder.message(this: CBOR_Decoder, offset: i32, problem: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(cat6(this.prefix_(vm), S__008f, problem, S_at_byte, Str.valueOf_int(offset, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), S__6df7, vm, mut th)?, sf, mut th)
+}
+
+pub fn CBOR_Decoder.ppr(v: Value, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(Values.ppr_Str(Value.toString(v.nn(0xb6db6b0)?, vm, mut th)?.keep(sf, 0, vm), Values.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+pub fn CBOR_Decoder.lambda_distinct_0(this: CBOR_Decoder, items: Arr, start: i32, what: Str, i: Integer, j: Integer, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let base1: u32 = th.sp
+    try {
+        let sf = th.enter(2, 2, vm)?
+        return leave({ let t1: IValue = IValue { r: Value { r: items.at(Integer.intValue(i.nn(0x0447c07)?, vm), 0x9356c10, vm)? }.r }.keep(sf, 1, vm); let t2: Object = Object { r: Value { r: items.at(Integer.intValue(j.nn(0x945b90e)?, vm), 0x9356c10, vm)? }.r }.keep(sf, 0, vm); IValue.compareTo_v(t1.nn(0x54ff50e)?, t2, vm, mut th)? }, sf, mut th)
+    } catch { ee1 => {
+        th.sp = base1
+        CBOR_Decoder.lambda_distinct_0_x1(this, start, what, items, i, j, ee1, vm, mut th)?
+        return 0
+    } }
+    return 0
+}
+
+// A part of lambda_distinct_0 that ends with an exception.
+@cold fn CBOR_Decoder.lambda_distinct_0_x1(this: CBOR_Decoder, start: i32, what: Str, items: Arr, i: Integer, j: Integer, ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(12, vm)
+    vm.st(sf, this.r)
+    vm.st(sf + 1, what.r)
+    vm.st(sf + 2, items.r)
+    vm.st(sf + 3, i.r)
+    vm.st(sf + 4, j.r)
+    vm.st(sf + 5, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 6, vm, mut th)
+    if Assert_TLCRuntimeException.is(xx1.r, vm) {
+        let e: Assert_TLCRuntimeException = Assert_TLCRuntimeException { r: xx1.r }
+        fail thrown(CBOR_Decoder.error(this, start, cat6(S_TLC_cannot_compare_the, what, S_s__1178, CBOR_Decoder.ppr(Value { r: items.at(Math.min_int_int(Integer.intValue(i.nn(0x0447c07)?, vm), Integer.intValue(j.nn(0x945b90e)?, vm)), 0x9356c10, vm)? }.keep(sf, 7, vm), vm, mut th)?.keep(sf, 10, vm), S_and__3fe5, CBOR_Decoder.ppr(Value { r: items.at(Math.max_int_int(Integer.intValue(i.nn(0x0447c07)?, vm), Integer.intValue(j.nn(0x945b90e)?, vm)), 0x9356c10, vm)? }.keep(sf, 8, vm), vm, mut th)?.keep(sf, 9, vm), vm, mut th)?.keep(sf, 11, vm), vm, mut th)?.nn(0x7f89f31)?.r)
+    } else { fail ee1 }
+}
+
+// java.util.Comparator for tlc2.overrides.CBOR$Decoder.lambda$distinct$0([Ltlc2.value.impl.Value;ILjava.lang.String;Ljava.lang.Integer;Ljava.lang.Integer;)I
+@derive(Copy, Eq) pub struct CBOR_Decoder_L1 { pub r: u32 }
+pub const CBOR_Decoder_L1.null: CBOR_Decoder_L1 = CBOR_Decoder_L1 { r: 0 }
+@inline(always) pub fn CBOR_Decoder_L1.nn(this: CBOR_Decoder_L1, site: u64) -> CBOR_Decoder_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn CBOR_Decoder_L1.keep(this: CBOR_Decoder_L1, sf: u32, k: u64, vm: VM) -> CBOR_Decoder_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CBOR_Decoder_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CBOR_Decoder_L1 }
+@inline(always) pub fn CBOR_Decoder_L1.cast(o: u32, vm: VM) -> CBOR_Decoder_L1 fails { Ex } { if o != 0 && !CBOR_Decoder_L1.is(o, vm) { fail badCast(o, C_CBOR_Decoder_L1, vm) }; CBOR_Decoder_L1 { r: o } }
+@inline(always) pub fn CBOR_Decoder_L1.c0_(this: CBOR_Decoder_L1, vm: VM) -> CBOR_Decoder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; CBOR_Decoder { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CBOR_Decoder_L1.c1_(this: CBOR_Decoder_L1, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) @overflow(wrap) pub fn CBOR_Decoder_L1.c2_(this: CBOR_Decoder_L1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) pub fn CBOR_Decoder_L1.c3_(this: CBOR_Decoder_L1, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+pub fn CBOR_Decoder_L1.new(c0: CBOR_Decoder, c1: Arr, c2: i32, c3: Str, vm: VM, mut th: Th) -> CBOR_Decoder_L1 needs { Os } fails { Ex } {
+    let this = CBOR_Decoder_L1 { r: alloc(C_CBOR_Decoder_L1, 5, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    vm.putL(this.r, 2, c1.r)
+    vm.putI(this.r, 3, c2)
+    vm.putL(this.r, 4, c3.r)
+    published()
+    return this
+}
+pub fn CBOR_Decoder_L1.compare(this: CBOR_Decoder_L1, a0: Object, a1: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return { let t1: Integer = Integer.cast(a0.r, vm)?; let t2: Integer = Integer.cast(a1.r, vm)?; CBOR_Decoder.lambda_distinct_0(this.c0_(vm).nn(0)?, this.c1_(vm), this.c2_(vm), this.c3_(vm), t1, t2, vm, mut th)? }
+}

@@ -90,6 +90,7 @@ public class DiskStateQueue extends StateQueue {
 				String pstr = Integer.toString(this.hiPool);
 				File file = new File(this.filePrefix + pstr);
 				// trace(Action.SpillBegin);
+				this.written.put(this.enqBuf[0].uid, this.enqBuf[this.enqBuf.length - 1].uid); // sTLA+
 				this.enqBuf = this.writer.doWork(this.enqBuf, file);
 				this.hiPool++;
 				this.enqIndex = 0;
@@ -126,6 +127,9 @@ public class DiskStateQueue extends StateQueue {
 	// sTLA+: what `stla.spec.Store` needs. A state that goes through the disk comes back with a list of all sets that
 	// TLC had kept as they were written, and that can be noticed. So the store must not move a state from one page
 	// into another one, and when it gives states back, the pages have to be those that TLC would have now.
+
+	/** With one worker: the first and the last state of each page that was written to the disk, by their places in the trace file. */
+	public final java.util.TreeMap<Long, Long> written = new java.util.TreeMap<>();
 
 	/** Hands on all states in their order, without taking them. Those on the disk are read once more. */
 	public final synchronized void each(final java.util.function.Consumer<TLCState> to) throws IOException {
@@ -285,6 +289,7 @@ public class DiskStateQueue extends StateQueue {
 			this.deqBuf[i].read(vis);
 		}
 		vis.close();
+		this.written.put(0L, this.enqIndex > 0 ? this.enqBuf[this.enqIndex - 1].uid : Long.MAX_VALUE); // sTLA+: all states that wait come from the disk
 		File file = new File(this.filePrefix + Integer.toString(this.lastLoPool));
 		boolean canRead = (this.lastLoPool < this.hiPool);
 		this.reader.restart(file, canRead);

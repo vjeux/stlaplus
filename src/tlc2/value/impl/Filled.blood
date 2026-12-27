@@ -10,7 +10,15 @@ pub const Filled.null: Filled = Filled { r: 0 }
 @inline(always) pub fn Filled.keep(this: Filled, sf: u32, k: u64, vm: VM) -> Filled { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Filled.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Filled }
 @inline(always) pub fn Filled.cast(o: u32, vm: VM) -> Filled fails { Ex } { if o != 0 && !Filled.is(o, vm) { fail badCast(o, C_Filled, vm) }; Filled { r: o } }
+@inline(always) pub fn Filled.apart_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3198].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn Filled.apart_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3198].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn Filled.quiet_(vm: VM) -> ThreadLocal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ThreadLocal { r: m[3199].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Filled.quiet_set(v: ThreadLocal, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3199].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Filled.MANY: i32 = 131072
+@inline(always) pub fn Filled.models_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3200].load(std.sync.Ordering.SeqCst) } }
+@inline(always) pub fn Filled.models_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3200].store(v.r, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Filled.types_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3201].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Filled.types_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3201].store(v.to_u32(), std.sync.Ordering.SeqCst) }
 
 @inline(always) pub fn Filled.init(this: Filled) {
     return ()
@@ -201,6 +209,35 @@ pub fn Filled.forget_Values_Values(a: Arr, b: Arr, vm: VM, mut th: Th) needs { O
     return ()
 }
 
+/// Whether TLC has a list of the members of this set itself.
+pub fn Filled.itself(v: Value, vm: VM) -> bool {
+    if UnionValue.is(v.r, vm) {
+        return Filled.there(Value { r: UnionValue { r: v.r }.realSet_(vm).r })
+    }
+    if SetCupValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetCupValue { r: v.r }.cupSet_(vm).r })
+    }
+    if SetCapValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetCapValue { r: v.r }.capSet_(vm).r })
+    }
+    if SetDiffValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetDiffValue { r: v.r }.diffSet_(vm).r })
+    }
+    if SetPredValue.is(v.r, vm) {
+        return SetEnumValue.is(SetPredValue { r: v.r }.inVal_(vm).r, vm)
+    }
+    if SetOfFcnsValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetOfFcnsValue { r: v.r }.fcnSet_(vm).r })
+    }
+    if SetOfRcdsValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetOfRcdsValue { r: v.r }.rcdSet_(vm).r })
+    }
+    if SetOfTuplesValue.is(v.r, vm) {
+        return Filled.there(Value { r: SetOfTuplesValue { r: v.r }.tupleSet_(vm).r })
+    }
+    return SubsetValue.is(v.r, vm) && Filled.there(Value { r: SubsetValue { r: v.r }.pset_(vm).r })
+}
+
 @overflow(wrap)
 pub fn Filled.more_Values_Values(a: Arr, b: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if a.len(0x3fe6da9, vm)? != b.len(0x4cceb80, vm)? {
@@ -255,6 +292,199 @@ pub fn Filled.still(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { E
     return Engine.ordered(v, Engine.on(vm, mut th)?, mut th)?
 }
 
+/// Whether nobody can notice that TLC goes through this set, as far as it lists something for that. To go through SUBSET S, TLC counts the members of S first, and so S gets a list. A set that is made of SUBSET S goes through it, too, and so does the search for the members of
+/// its left side. Is there nothing in a set that can be listed, or is all of it listed already, there is nothing to notice.
+@overflow(wrap)
+pub fn Filled.quiet(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    if Engine.listed(v, Engine.on(vm, mut th)?, mut th)? {
+        return leave(true, sf, mut th)
+    }
+    if ((((SetCupValue.is(v.r, vm) && (SetCupValue { r: v.r }.cupSet_(vm).r != 0)) || (SetCapValue.is(v.r, vm) && (SetCapValue { r: v.r }.capSet_(vm).r != 0))) || (SetDiffValue.is(v.r, vm) && (SetDiffValue { r: v.r }.diffSet_(vm).r != 0))) || (UnionValue.is(v.r, vm) && (UnionValue { r: v.r }.realSet_(vm).r != 0))) {
+        return leave(true, sf, mut th)
+    }
+    if SubsetValue.is(v.r, vm) {
+        return leave((SubsetValue { r: v.r }.pset_(vm).r != 0) || (Filled.still(SubsetValue { r: v.r }.set_(vm), vm, mut th)? && Filled.quiet(SubsetValue { r: v.r }.set_(vm), vm, mut th)?), sf, mut th)
+    }
+    if (SetPredValue.is(v.r, vm) && SetPredValue.converted_v(SetPredValue { r: v.r }, vm, mut th)?) {
+        return leave(true, sf, mut th)
+    }
+    {
+        let arr_: Arr = (if SetEnumValue.is(v.r, vm) { ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 0, vm).nn(0xe32d89c)?, vm, mut th)? } else { if FcnRcdValue.is(v.r, vm) { FcnRcdValue { r: v.r }.values_(vm) } else { Filled.parts(v, vm, mut th)? } }).keep(sf, 0, vm)
+        let len_: i32 = arr_.len(0xecac649, vm)?
+        let i_: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i_ < len_ {
+            th.poll(vm)
+            let x: Value = Value { r: arr_.at(i_, 0x0449d62, vm)? }
+            if !Filled.quiet(x.keep(sf, 1, vm), vm, mut th)? {
+                return leave(false, sf, mut th)
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf + 1
+    }
+    return leave(true, sf, mut th)
+}
+
+/// The same value with the list of its values in place of each function that TLC keeps as it was written, as far as TLC has made that list. A function of several arguments that has none stays as it is: only as a list it is an empty sequence.
+pub fn Filled.open_Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if FcnLambdaValue.is(v.r, vm) {
+        let f: FcnLambdaValue = FcnLambdaValue { r: v.r }
+        let sf = th.open(1, 1, vm)?
+        return leave(if (f.nn(0x4621b3d)?.fcnRcd_(vm).r == 0) || ((f.nn(0x4621b3d)?.fcnRcd_(vm).nn(0x0dd744d)?.values_(vm).len(0xbb0894a, vm)? == 0) && (FcnParams.length(FcnLambdaValue.getParams_v(f.nn(0x8bf6e5f)?, vm, mut th)?.nn(0x10bd664)?, vm) > 1)) { v } else { Filled.open_Value(Value { r: f.nn(0x4621b3d)?.fcnRcd_(vm).r }.keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
+    }
+    if TupleValue.is(v.r, vm) {
+        let l: Arr = TupleValue { r: v.r }.elems_(vm)
+        let sf = th.open(1, 1, vm)?
+        let r: Arr = Filled.open_Values(l, vm, mut th)?.keep(sf, 0, vm)
+        return leave(if r.r == l.r { v } else { Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(r, vm, mut th)? }).r } }, sf, mut th)
+    }
+    if RecordValue.is(v.r, vm) {
+        let x: RecordValue = RecordValue { r: v.r }
+        let sf = th.open(2, 2, vm)?
+        let r: Arr = Filled.open_Values(x.nn(0xdad311c)?.values_(vm), vm, mut th)?.keep(sf, 1, vm)
+        return leave(if r.r == x.nn(0xdad311c)?.values_(vm).r { v } else { Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(x.nn(0xcb3a301)?.names_(vm), r, RecordValue.isNormalized(x.nn(0x969cf6a)?, vm), vm, mut th)? }).r } }, sf, mut th)
+    }
+    if FcnRcdValue.is(v.r, vm) {
+        let f: FcnRcdValue = FcnRcdValue { r: v.r }
+        let sf = th.open(3, 3, vm)?
+        let r: Arr = Filled.open_Values(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 1, vm)
+        let d: Arr = (if f.nn(0x1ff28c3)?.domain_(vm).r == 0 { Arr.null } else { Filled.open_Values(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)? }).keep(sf, 2, vm)
+        return leave(if (r.r == f.nn(0xf2857ff)?.values_(vm).r) && (d.r == f.nn(0x1ff28c3)?.domain_(vm).r) { v } else { if f.nn(0x1ec2399)?.intv_(vm).r != 0 { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0x1ec2399)?.intv_(vm), r, vm, mut th)? }).r } } else { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(d, r, FcnRcdValue.isNormalized(f.nn(0xe44e445)?, vm), vm, mut th)? }).r } } }, sf, mut th)
+    }
+    if SetEnumValue.is(v.r, vm) {
+        let sf = th.open(2, 2, vm)?
+        let l: Arr = ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 0, vm).nn(0xe32d89c)?, vm, mut th)?.keep(sf, 0, vm)
+        let r: Arr = Filled.open_Values(l, vm, mut th)?.keep(sf, 1, vm)
+        return leave(if r.r == l.r { v } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(r, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+    }
+    return v
+}
+
+@overflow(wrap)
+pub fn Filled.open_Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let r: Arr = l
+    let sf = th.open(1, 2, vm)?
+    {
+        let i: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i < l.len(0xcddd5e6, vm)? {
+            th.poll(vm)
+            let x: Value = Filled.open_Value(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)?.keep(sf, 1, vm)
+            if (x.r != Value { r: l.at(i, 0xfcda07c, vm)? }.r) {
+                if r.r == l.r {
+                    r = Arr.cast(Object { r: l.nn(0x151c9fe)?.clone_(vm, mut th)?.r }.r, C_Value, vm)?.keep(sf, 0, vm)
+                }
+                r.set(i, x.r, C_Value, 0x9cd02ad, vm)?
+            }
+            i = i + 1
+        }
+        th.sp = sf + 1
+    }
+    return leave(r, sf, mut th)
+}
+
+/// The S of a Seq(S), TLC's own object; null for any other value.
+@inline(always) pub fn Filled.range(v: Value, vm: VM) -> Value fails { Ex } {
+    return if (UserValue.is(v.r, vm) && Sequences.is(UserValue { r: v.r }.userObj_(vm).r, vm)) { Sequences.range(Sequences.cast(UserValue { r: v.r }.userObj_(vm).r, vm)?.nn(0x0a7ab2d)?, vm) } else { Value.null }
+}
+
+/// The same value with objects of its own, so that nothing in the one that TLC has is listed or sorted if somebody asks this one. Null if there is something in it that can't be copied.
+pub fn Filled.copy__Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if ((((IntValue.is(v.r, vm) || StringValue.is(v.r, vm)) || ModelValue.is(v.r, vm)) || BoolValue.is(v.r, vm)) || IntervalValue.is(v.r, vm)) || (UserValue.is(v.r, vm) && (Filled.range(v, vm)?.r == 0)) {
+        return v
+    }
+    let l: Arr = Arr.null
+    let sf = th.enter(2, 3, vm)?
+    if FcnLambdaValue.is(v.r, vm) {
+        let f: FcnLambdaValue = FcnLambdaValue { r: v.r }
+        if f.nn(0x4621b3d)?.fcnRcd_(vm).r != 0 {
+            return leave(Filled.copy__Value(Value { r: f.nn(0x4621b3d)?.fcnRcd_(vm).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+        }
+        return leave(if ((!Context_util.isEmpty(FcnLambdaValue.getCon_v(f.nn(0xe3661c8)?, vm, mut th)?.nn(0x2559137)?, vm) || (FcnLambdaValue.held(f.nn(0x92ea7d4)?, vm, mut th)?.len(0x48e23c9, vm)? > 0)) || (({ l = Filled.copy__Values(FcnLambdaValue.getParams_v(f.nn(0x8bf6e5f)?, vm, mut th)?.nn(0xc1d855b)?.domains_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0)) { Value.null } else { Value { r: FcnLambdaValue.over(f.nn(0x7033729)?, l, vm, mut th)?.r } }, sf, mut th)
+    }
+    if TupleValue.is(v.r, vm) {
+        return leave(if (({ l = Filled.copy__Values(TupleValue { r: v.r }.elems_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(l, vm, mut th)? }).r } }, sf, mut th)
+    }
+    if RecordValue.is(v.r, vm) {
+        return leave(if (({ l = Filled.copy__Values(RecordValue { r: v.r }.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(Arr.cast(Object { r: RecordValue { r: v.r }.names_(vm).nn(0xf187b4d)?.clone_(vm, mut th)?.r }.r, C_UniqueString, vm)?.keep(sf, 1, vm), l, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+    }
+    if FcnRcdValue.is(v.r, vm) {
+        let f: FcnRcdValue = FcnRcdValue { r: v.r }
+        if (({ l = Filled.copy__Values(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) {
+            return leave(Value.null, sf, mut th)
+        }
+        if f.nn(0x1ec2399)?.intv_(vm).r != 0 {
+            return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0x1ec2399)?.intv_(vm), l, vm, mut th)? }).r }, sf, mut th)
+        }
+        th.more(sf, 2, 3, vm)
+        let d: Arr = Filled.copy__Values(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)?.keep(sf, 2, vm)
+        return leave(if d.r == 0 { Value.null } else { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(d, l, FcnRcdValue.isNormalized(f.nn(0xe44e445)?, vm), vm, mut th)? }).r } }, sf, mut th)
+    }
+    if SetEnumValue.is(v.r, vm) {
+        th.more(sf, 2, 3, vm)
+        return leave(if (({ l = Filled.copy__Values(ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 1, vm).nn(0xe32d89c)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(l, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+    }
+    if (SetPredValue.is(v.r, vm) && SetPredValue.converted_v(SetPredValue { r: v.r }, vm, mut th)?) {
+        return leave(Filled.copy__Value(SetPredValue { r: v.r }.inVal_(vm).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+    }
+    if SetPredValue.is(v.r, vm) {
+        let p: SetPredValue = SetPredValue { r: v.r }
+        th.more(sf, 2, 3, vm)
+        let s: Value = (if !Context_util.isEmpty(p.nn(0xce77a88)?.con_(vm).nn(0xd4c8f43)?, vm) { Value.null } else { Filled.copy__Value(p.nn(0x4293ace)?.inVal_(vm).keep(sf, 2, vm), vm, mut th)? }).keep(sf, 2, vm)
+        return leave(if s.r == 0 { Value.null } else { Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetPredValue.new_Object_Value_SemanticNode_ITool_Context_util_TLCState_TLCState_int(p.nn(0xd050d6d)?.vars_(vm), s, p.nn(0xc7990e9)?.pred_(vm), p.nn(0xd0a5a8b)?.tool_(vm), p.nn(0xce77a88)?.con_(vm), p.nn(0x95c1e9c)?.state_(vm), p.nn(0xdb403a5)?.pstate_(vm), p.nn(0x47c0947)?.control_(vm), vm, mut th)? }).r } }, sf, mut th)
+    }
+    if ((({ l = Filled.copy__Values(Filled.parts(v, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) || (l.len(0xcddd5e6, vm)? == 0)) {
+        return leave(Value.null, sf, mut th)
+    }
+    if SubsetValue.is(v.r, vm) && !KSubsetValue.is(v.r, vm) {
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SubsetValue.new_Value(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if UnionValue.is(v.r, vm) {
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; UnionValue.new_Value(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if SetCupValue.is(v.r, vm) {
+        th.more(sf, 2, 3, vm)
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetCupValue.new_Value_Value(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 2, vm), Value { r: l.at(1, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if SetCapValue.is(v.r, vm) {
+        th.more(sf, 2, 3, vm)
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetCapValue.new(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 2, vm), Value { r: l.at(1, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if SetDiffValue.is(v.r, vm) {
+        th.more(sf, 2, 3, vm)
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetDiffValue.new(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 2, vm), Value { r: l.at(1, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if SetOfFcnsValue.is(v.r, vm) {
+        th.more(sf, 2, 3, vm)
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetOfFcnsValue.new_Value_Value(Value { r: l.at(0, 0xfcda07c, vm)? }.keep(sf, 2, vm), Value { r: l.at(1, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)? }).r }, sf, mut th)
+    }
+    if SetOfRcdsValue.is(v.r, vm) {
+        return leave(Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetOfRcdsValue.new_UniqueStrings_Values_boolean(Arr.cast(Object { r: SetOfRcdsValue { r: v.r }.names_(vm).nn(0xf187b4d)?.clone_(vm, mut th)?.r }.r, C_UniqueString, vm)?.keep(sf, 1, vm), l, true, vm, mut th)? }).r }, sf, mut th)
+    }
+    return leave(if SetOfTuplesValue.is(v.r, vm) { Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetOfTuplesValue.new_Values(l, vm, mut th)? }).r } } else { Value.null }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Filled.copy__Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_Value, vm, mut th)?.keep(sf, 0, vm)
+    {
+        let i: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i < r.len(0x1b4c8ef, vm)? {
+            th.poll(vm)
+            if (({ let t1: Value = Filled.copy__Value(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)?; r.set(i, t1.r, C_Value, 0x9cd02ad, vm)?; t1 }).r == 0) {
+                return leave(Arr.null, sf, mut th)
+            }
+            i = i + 1
+        }
+        th.sp = sf + 1
+    }
+    return leave(r, sf, mut th)
+}
+
 /// What a value that TLC does not list is made of; always in the same order.
 pub fn Filled.parts(v: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     if FcnLambdaValue.is(v.r, vm) {
@@ -300,14 +530,499 @@ pub fn Filled.parts(v: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex
 
 /// `x \in s`, `a \subseteq b`: TLC goes through a union or through the members of `a` until one of them decides. Which one comes first depends on whether the set has a list yet, and that is only known in the run. So here all of them are looked at, and if one
 /// fails, it all does: then the answer is the same in whatever order they come.
-@inline(always) pub fn Filled.member(s: Value, x: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    Filled.every(s, x, vm, mut th)?
-    return Value.member_v(s.nn(0xb347abc)?, x, vm, mut th)?
+pub fn Filled.member(s: Value, x: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let base1: u32 = th.sp
+    try {
+        return Filled.member1(s, x, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if Filled_Late.is(xx1.r, vm) {
+            let e: Filled_Late = Filled_Late { r: xx1.r }
+            return leave(Filled.member1(s, x, vm, mut th)?, sf, mut th)
+        } else { fail ee1 }
+        th.sp = sf
+    } }
+    return false
 }
 
-@inline(always) pub fn Filled.subset(a: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    Filled.through(a, b, vm, mut th)?
-    return Enumerable.isSubsetEq_v(Enumerable.cast(a.r, vm)?.nn(0x42e211e)?, b, vm, mut th)?
+pub fn Filled.member1(s: Value, x: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let q: i32 = Filled.begin(vm, mut th)?
+    let r: bool = false
+    let base1: u32 = th.sp
+    try {
+        {
+            Filled.every(s, x, vm, mut th)?
+            r = Value.member_v(s.nn(0xb347abc)?, x, vm, mut th)?
+        }
+    } catch { ee2 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee2.ref())
+        {
+            Filled.end(q, vm, mut th)?
+        }
+        fail ee2
+    } }
+    {
+        Filled.end(q, vm, mut th)?
+    }
+    Filled.sure(q, vm, mut th)?
+    return r
+}
+
+// TLC looks for a value in a set that nobody has sorted from the left on, and in a sorted one by halves. All sets here are sorted, but TLC's often are not. Both ways come to the same, unless there are three values of which TLC can compare the second one with
+// both others, but not the first one with the third one. There are two kinds of these:
+// - Model values: A_1, k and B_1, or A_1, k and 1. A type can only be compared with itself and with those that have none.
+// - Functions over 0..2 (or a tuple), over {0, 1, 2}, and over {m, 1, 2} with a model value m: TLC takes only numbers for the arguments of the others if one of two functions has an interval as its domain. The first two can be equal.
+// Then it depends on the order of the members whether TLC gets to the one that it can't compare. As soon as there can be such values, whoever looks for something in a set or a domain while the evaluator works that knows nothing of TLC's order
+// (`QuietTool`) compares it with all members, and whoever sorts something looks whether all of it can be compared. If not, TLC has to do it.
+@inline(always) pub fn Filled.mixed(vm: VM) -> bool {
+    return Filled.apart_(vm)
+}
+
+// Whether that evaluator is at work in this thread.
+/// It begins. Answers with what `end` and `sure` want to have: -1 if there are no such values so far.
+pub fn Filled.begin(vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if Filled.types(vm, mut th)? != 1 {
+        Filled.apart_set(true, vm)
+    }
+    if !Filled.apart_(vm) {
+        return -1
+    }
+    let q: IntArr = IntArr.cast(ThreadLocal.get_v(Filled.quiet_(vm).nn(0xb63e166)?, vm, mut th)?.r, vm)?
+    let o: i32 = q.at(0, 0x04e60ab, vm)?
+    q.set(0, 1, 0xb3d9ae4, vm)?
+    return o
+}
+
+@inline(always) pub fn Filled.end(was: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if was >= 0 {
+        IntArr.cast(ThreadLocal.get_v(Filled.quiet_(vm).nn(0xb63e166)?, vm, mut th)?.r, vm)?.set(0, was, 0x3612c9e, vm)?
+    }
+    return ()
+}
+
+/// After an answer: it only counts if somebody has looked all the time.
+pub fn Filled.sure(was: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (was < 0) && Filled.apart_(vm) {
+        Filled.sure_x1(vm, mut th)?
+        return ()
+    }
+    return ()
+}
+
+// A part of sure that ends with an exception.
+@cold fn Filled.sure_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; Filled_Late.new(vm, mut th)? }).r)
+}
+
+@overflow(wrap)
+pub fn Filled.look(l: Arr, n: i32, x: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (n == 0) || (IntArr.cast(ThreadLocal.get_v(Filled.quiet_(vm).nn(0xb63e166)?, vm, mut th)?.r, vm)?.at(0, 0xdd4ee25, vm)? == 0) {
+        return ()
+    }
+    if n > Filled.MANY {
+        Filled.look_x1(vm, mut th)?
+        return ()
+    }
+    let base1: u32 = th.sp
+    try {
+        {
+            let i: i32 = 0
+            let sf = th.enter(1, 1, vm)?
+            while i < n {
+                th.poll(vm)
+                let _ = Object.equals_v(Object { r: Value { r: l.at(i, 0xfcda07c, vm)? }.r }.keep(sf, 0, vm).nn(0xb122595)?, Object { r: x.r }, vm, mut th)?
+                let _ = { let t1: IValue = IValue { r: x.r }; let t2: Object = Object { r: Value { r: l.at(i, 0xfcda07c, vm)? }.r }.keep(sf, 0, vm); IValue.compareTo_v(t1.nn(0x79a22d5)?, t2, vm, mut th)? }
+                i = i + 1
+            }
+            th.sp = sf
+        }
+    } catch { ee1 => {
+        th.sp = base1
+        Filled.look_x2(ee1, vm, mut th)?
+        return ()
+    } }
+    return ()
+}
+
+// A part of look that ends with an exception.
+@cold fn Filled.look_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_a_large_set, vm, mut th)? }).r)
+}
+
+// A part of look that ends with an exception.
+@cold fn Filled.look_x2(ee1: Ex, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    vm.st(sf, ee1.ref())
+    th.begun(sf, vm)?
+    let xx1: Throwable = caught(ee1, sf + 1, vm, mut th)
+    if QuietTool_Stop.is(xx1.r, vm) {
+        let e: QuietTool_Stop = QuietTool_Stop { r: xx1.r }
+        fail thrown(e.nn(0xaea58cd)?.r)
+    } else if RuntimeException.is(xx1.r, vm) {
+        let e: RuntimeException = RuntimeException { r: xx1.r }
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_a_value_that_TLC_can_t_compare_with_al, vm, mut th)? }).r)
+    } else { fail ee1 }
+}
+
+@inline(always) pub fn Filled.sorts(l: Arr, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (n > 1) && (IntArr.cast(ThreadLocal.get_v(Filled.quiet_(vm).nn(0xb63e166)?, vm, mut th)?.r, vm)?.at(0, 0xdd4ee25, vm)? != 0) {
+        Filled.whole(l, n, vm, mut th)?
+    }
+    return ()
+}
+
+pub fn Filled.whole(l: Arr, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !Engine.fit(l, n, Engine.on(vm, mut th)?, mut th)? {
+        Filled.whole_x1(vm, mut th)?
+        return ()
+    }
+    return ()
+}
+
+// A part of whole that ends with an exception.
+@cold fn Filled.whole_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_values_that_TLC_can_t_all_compare, vm, mut th)? }).r)
+}
+
+/// For operators in Java that look for something with a loop of their own, from the first one on, until two are equal. What is compared there, in one order or another, has to be fit for that; what TLC never compares doesn't count. `name`: the method.
+@overflow(wrap)
+pub fn Filled.loops(name: Str, a: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !Filled.apart_(vm) {
+        return ()
+    }
+    {
+        let s18254_: Str = name
+        let tmp18254_: i32 = -1
+        match Str.hashCode(s18254_.nn(0x7cc1c39)?, vm, mut th)? {
+            -68543376 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_TLC_CombineFcn.r }, vm, mut th)?) {
+                    tmp18254_ = 0
+                }
+            }
+            1266200350 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagCup.r }, vm, mut th)?) {
+                    tmp18254_ = 1
+                }
+            }
+            597523237 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagDiff.r }, vm, mut th)?) {
+                    tmp18254_ = 2
+                }
+            }
+            128274644 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_SqSubseteq.r }, vm, mut th)?) {
+                    tmp18254_ = 3
+                }
+            }
+            1149224005 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagIn.r }, vm, mut th)?) {
+                    tmp18254_ = 4
+                }
+            }
+            -1376930976 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_CopiesIn.r }, vm, mut th)?) {
+                    tmp18254_ = 5
+                }
+            }
+            1359203247 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagUnion.r }, vm, mut th)?) {
+                    tmp18254_ = 6
+                }
+            }
+            1353385258 => {
+                if (Str.equals(s18254_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagOfAll.r }, vm, mut th)?) {
+                    tmp18254_ = 7
+                }
+            }
+            _ => {}
+        }
+        match tmp18254_ {
+            0 | 1 | 2 | 3 => {
+                let sf = th.open(6, 6, vm)?
+                Filled.pairs(Filled.kinds(Filled.arguments(Value { r: a.at(0, 0x6ee3840, vm)? }.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 5, vm), Filled.kinds(Filled.arguments(Value { r: a.at(1, 0x6ee3840, vm)? }.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
+                th.sp = sf; return ()
+            }
+            4 | 5 => {
+                let sf = th.open(5, 5, vm)?
+                Filled.pairs(Arr.from([Value { r: a.at(0, 0x6ee3840, vm)? }.keep(sf, 0, vm).r], C_Value, vm, mut th)?.keep(sf, 4, vm), Filled.kinds(Filled.arguments(Value { r: a.at(1, 0x6ee3840, vm)? }.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?
+                th.sp = sf; return ()
+            }
+            6 => {
+                {
+                    let sf = th.open(2, 5, vm)?
+                    let s: Value = Value.toSetEnum_v(Value { r: a.at(0, 0x6ee3840, vm)? }.keep(sf, 0, vm).nn(0x881ca86)?, vm, mut th)?
+                    if s.r == 0 {
+                        th.sp = sf; return ()
+                    }
+                    let l: Arr = ValueVec.toArray_v(SetEnumValue.cast(s.r, vm)?.elems_(vm).keep(sf, 0, vm).nn(0x45481f3)?, vm, mut th)?.keep(sf, 0, vm)
+                    let all_: Arr = Arr.new(0, C_Value, vm, mut th)?.keep(sf, 1, vm)
+                    // the method sorts them first, see `sorts`
+                    {
+                        th.more(sf, 2, 5, vm)
+                        let arr_: Arr = l.keep(sf, 2, vm)
+                        let len_: i32 = arr_.len(0x4d23473, vm)?
+                        let i_: i32 = 0
+                        while i_ < len_ {
+                            th.poll(vm)
+                            let x: Value = Value { r: arr_.at(i_, 0x64c0b8d, vm)? }
+                            {
+                                let b: Arr = Filled.kinds(Filled.arguments(x.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)?.keep(sf, 3, vm)
+                                Filled.pairs(b, all_, vm, mut th)?
+                                let c: Arr = Arr.cast(Arrays.copyOf_Objects_int(all_, all_.len(0xf219911, vm)? + b.len(0x4cceb80, vm)?, vm, mut th)?.r, C_Value, vm)?.keep(sf, 4, vm)
+                                System.arraycopy(Object { r: b.r }, 0, Object { r: c.r }, all_.len(0xf219911, vm)?, b.len(0x4cceb80, vm)?, System.on(vm, mut th)?, mut th)?
+                                all_ = Filled.kinds(c, vm, mut th)?.keep(sf, 1, vm)
+                            }
+                            i_ = i_ + 1
+                        }
+                        th.sp = sf + 2
+                    }
+                    th.sp = sf; return ()
+                }
+            }
+            7 => {
+                Filled.loops_x1(vm, mut th)?
+                return ()
+            }
+            _ => {
+                // it compares these with each other
+                {
+                    let arr_: Arr = a
+                    let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+                    let i_: i32 = 0
+                    let sf = th.open(3, 3, vm)?
+                    while i_ < len_ {
+                        th.poll(vm)
+                        let x: Value = Value { r: arr_.at(i_, 0xb485477, vm)? }.keep(sf, 0, vm)
+                        {
+                            let d: Arr = Filled.arguments(x, vm, mut th)?.keep(sf, 1, vm)
+                            let v: Arr = Filled.values(x, vm, mut th)?.keep(sf, 2, vm)
+                            Filled.whole(d, d.len(0x669e72e, vm)?, vm, mut th)?
+                            Filled.whole(v, v.len(0x4eec04b, vm)?, vm, mut th)?
+                        }
+                        i_ = i_ + 1
+                    }
+                    th.sp = sf
+                }
+            }
+        }
+    }
+    return ()
+}
+
+// A part of loops that ends with an exception.
+@cold fn Filled.loops_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_what_an_operator_makes_of_the_members_o, vm, mut th)? }).r)
+}
+
+@overflow(wrap)
+pub fn Filled.pairs(a: Arr, b: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (a.len(0x3fe6da9, vm)?.to_i64() * b.len(0x4cceb80, vm)?.to_i64()) > Filled.MANY.to_i64() {
+        Filled.pairs_x1(vm, mut th)?
+        return ()
+    }
+    let sf = th.enter(1, 2, vm)?
+    let p: Arr = Arr.new(2, C_Value, vm, mut th)?.keep(sf, 0, vm)
+    {
+        let arr_: Arr = a
+        let len_: i32 = arr_.len(0x0cd4057, vm)?
+        let i_: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while i_ < len_ {
+            th.poll(vm)
+            let x: Value = Value { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 1, vm)
+            {
+                let arr_: Arr = b
+                let len_: i32 = arr_.len(0x4d23473, vm)?
+                let i_: i32 = 0
+                while i_ < len_ {
+                    th.poll(vm)
+                    let y: Value = Value { r: arr_.at(i_, 0x64c0b8d, vm)? }
+                    {
+                        p.set(0, x.r, C_Value, 0x83006ff, vm)?
+                        p.set(1, y.r, C_Value, 0x83006ff, vm)?
+                        Filled.whole(p, 2, vm, mut th)?
+                    }
+                    i_ = i_ + 1
+                }
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf + 1
+    }
+    th.sp = sf; return ()
+}
+
+// A part of pairs that ends with an exception.
+@cold fn Filled.pairs_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_large_functions, vm, mut th)? }).r)
+}
+
+/// One value for each kind: for what TLC can compare, all numbers are the same, and so are all strings, both booleans, and all model values of one type. Any other value stays.
+@overflow(wrap)
+pub fn Filled.kinds(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    if l.len(0xcddd5e6, vm)? < 2 {
+        return l
+    }
+    let sf = th.enter(3, 4, vm)?
+    let r: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
+    let seen: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }.keep(sf, 1, vm)
+    {
+        let arr_: Arr = l
+        let len_: i32 = arr_.len(0x0cd4057, vm)?
+        let i_: i32 = 0
+        th.more(sf, 3, 4, vm)
+        while i_ < len_ {
+            th.poll(vm)
+            let v: Value = Value { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 2, vm)
+            if (if ((IntValue.is(v.r, vm) || StringValue.is(v.r, vm)) || BoolValue.is(v.r, vm)) || ModelValue.is(v.r, vm) { { let t1: Collection = Collection { r: seen.r }; let t2: Object = Object { r: Integer.valueOf_int(if ModelValue.is(v.r, vm) { 256 + ModelValue { r: v.r }.type__(vm).to_i32() } else { Value.getKind_v(v.nn(0x3ec91e2)?, vm, mut th)?.to_i32() }, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 3, vm); Collection.add_v(t1.nn(0xf9db459)?, t2, vm, mut th)? } } else { true }) {
+                let _ = List_java.add_Object_v(r.nn(0x56115e9)?, Object { r: v.r }, vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf + 3
+    }
+    return leave(Arr.cast(({ let t3: Collection = Collection { r: r.r }; let t4: Arr = Arr.new(0, C_Value, vm, mut th)?.keep(sf, 2, vm); Collection.toArray_Objects_v(t3.nn(0xc53f851)?, t4, vm, mut th)? }).r, C_Value, vm)?, sf, mut th)
+}
+
+/// The arguments of a function, those of an interval as one number. Such an operator asks for the list of its values first.
+pub fn Filled.arguments(x: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let x: Value = x
+    if FcnLambdaValue.is(x.r, vm) {
+        x = Value.toFcnRcd_v(x, vm, mut th)?
+    }
+    if FcnRcdValue.is(x.r, vm) {
+        let f: FcnRcdValue = FcnRcdValue { r: x.r }
+        let sf = th.open(1, 1, vm)?
+        return leave(if f.nn(0xf2857ff)?.values_(vm).len(0xc7dcd02, vm)? == 0 { Arr.new(0, C_Value, vm, mut th)? } else { if f.nn(0x1ff28c3)?.domain_(vm).r != 0 { f.nn(0x1ff28c3)?.domain_(vm) } else { Arr.from([Value { r: IntValue.gen(f.nn(0x1ec2399)?.intv_(vm).nn(0xaa5bf4d)?.low_(vm), IntValue.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Value, vm, mut th)? } }, sf, mut th)
+    }
+    if TupleValue.is(x.r, vm) {
+        let sf = th.open(1, 1, vm)?
+        return leave(if (TupleValue { r: x.r }.elems_(vm).len(0x35b2552, vm)? == 0) { Arr.new(0, C_Value, vm, mut th)? } else { Arr.from([Value { r: IntValue.gen(1, IntValue.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm).r], C_Value, vm, mut th)? }, sf, mut th)
+    }
+    if RecordValue.is(x.r, vm) {
+        let sf = th.open(2, 2, vm)?
+        let r: RecordValue = RecordValue { r: x.r }.keep(sf, 0, vm)
+        return leave(if r.nn(0x7dcaff7)?.names_(vm).len(0xaa84bd4, vm)? == 0 { Arr.new(0, C_Value, vm, mut th)? } else { Arr.from([Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_UniqueString(UniqueString { r: r.nn(0x7dcaff7)?.names_(vm).at(0, 0x2726b8a, vm)? }, vm, mut th)? }).r }.keep(sf, 1, vm).r], C_Value, vm, mut th)? }, sf, mut th)
+    }
+    return Arr.new(0, C_Value, vm, mut th)?
+}
+
+pub fn Filled.values(x: Value, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    let x: Value = x
+    if FcnLambdaValue.is(x.r, vm) {
+        x = Value.toFcnRcd_v(x, vm, mut th)?
+    }
+    let sf = th.open(1, 1, vm)?
+    return leave(if FcnRcdValue.is(x.r, vm) { FcnRcdValue { r: x.r }.values_(vm) } else { if TupleValue.is(x.r, vm) { TupleValue { r: x.r }.elems_(vm) } else { if RecordValue.is(x.r, vm) { RecordValue { r: x.r }.values_(vm) } else { if SetEnumValue.is(x.r, vm) { ValueVec.toArray_v(SetEnumValue { r: x.r }.elems_(vm).keep(sf, 0, vm).nn(0x4c71262)?, vm, mut th)? } else { Arr.new(0, C_Value, vm, mut th)? } } } }, sf, mut th)
+}
+
+/// 1: no model value has a type such as `T_a`; 2: all of them have one; 3: some.
+@inline(always) pub fn Filled.types(vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let l: Arr = ModelValue.mvs_(ModelValue.on(vm, mut th)?)
+    let m: Arr = Filled.models_(vm)
+    let t: i32 = Filled.types_(vm)
+    return if (m.r == l.r) && (t != 0) { t } else { Filled.count(vm, mut th)? }
+}
+
+@overflow(wrap)
+pub fn Filled.count(vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: classOf(C_Filled).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        let l: Arr = ModelValue.mvs_(ModelValue.on(vm, mut th)?)
+        let a: bool = false
+        let b: bool = false
+        if l.r != 0 {
+            {
+                let arr_: Arr = l
+                let len_: i32 = arr_.len(0x0cd4057, vm)?
+                let i_: i32 = 0
+                while i_ < len_ {
+                    let m: ModelValue = ModelValue { r: arr_.at(i_, 0x2471770, vm)? }
+                    if m.nn(0x5cfc4ea)?.type__(vm) != 0u16 {
+                        a = true
+                    } else {
+                        b = true
+                    }
+                    i_ = i_ + 1
+                }
+            }
+        }
+        let t: i32 = if !a { 1 } else { if b { 3i32 } else { 2 } }
+        Filled.types_set(0, vm)
+        Filled.models_set(l, vm)
+        Filled.types_set(t, vm)
+        let rr3: i32 = t
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+pub fn Filled.subset(a: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let base1: u32 = th.sp
+    try {
+        return Filled.subset1(a, b, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if Filled_Late.is(xx1.r, vm) {
+            let e: Filled_Late = Filled_Late { r: xx1.r }
+            return leave(Filled.subset1(a, b, vm, mut th)?, sf, mut th)
+        } else { fail ee1 }
+        th.sp = sf
+    } }
+    return Value.null
+}
+
+pub fn Filled.subset1(a: Value, b: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let q: i32 = Filled.begin(vm, mut th)?
+    let r: Value = Value.null
+    let sf = th.enter(1, 2, vm)?
+    try {
+        {
+            Filled.through(a, b, vm, mut th)?
+            r = Enumerable.isSubsetEq_v(Enumerable.cast(a.r, vm)?.nn(0x42e211e)?, b, vm, mut th)?.keep(sf, 0, vm)
+        }
+    } catch { ee2 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee2.ref())
+        {
+            Filled.end(q, vm, mut th)?
+        }
+        fail ee2
+    } }
+    {
+        Filled.end(q, vm, mut th)?
+    }
+    Filled.sure(q, vm, mut th)?
+    return leave(r, sf, mut th)
 }
 
 @inline(always) pub fn Filled.listed(v: Value, vm: VM) -> bool {
@@ -393,17 +1108,17 @@ pub fn Filled.every(s: Value, x: Value, vm: VM, mut th: Th) needs { Os } fails {
     } else if SubsetValue.is(s.r, vm) && !KSubsetValue.is(s.r, vm) {
         Filled.through(x, SubsetValue { r: s.r }.set_(vm), vm, mut th)?
     } else if (SetOfFcnsValue.is(s.r, vm) && !Filled.listed(SetOfFcnsValue { r: s.r }.range_(vm), vm)) {
-        let f: Value = Value.toFcnRcd_v(x.nn(0xa88e484)?, vm, mut th)?
-        if f.r != 0 {
+        let f: Value = Value.toFcnRcd_v(x.nn(0xa88e484)?, vm, mut th)?.keep(sf, 0, vm)
+        if ((f.r != 0) && Filled.domain(FcnRcdValue.cast(f.r, vm)?, SetOfFcnsValue { r: s.r }.domain_(vm), vm, mut th)?) {
             {
-                let arr_: Arr = FcnRcdValue.cast(f.r, vm)?.values_(vm).keep(sf, 0, vm)
+                th.more(sf, 1, 3, vm)
+                let arr_: Arr = FcnRcdValue.cast(f.r, vm)?.values_(vm).keep(sf, 1, vm)
                 let len_: i32 = arr_.len(0x0cd4057, vm)?
                 let i_: i32 = 0
-                th.more(sf, 1, 2, vm)
                 while i_ < len_ {
                     th.poll(vm)
                     let y: Value = Value { r: arr_.at(i_, 0x2471770, vm)? }
-                    if (!Filled.member(SetOfFcnsValue { r: s.r }.range_(vm), y.keep(sf, 1, vm), vm, mut th)?) {
+                    if (!Filled.member(SetOfFcnsValue { r: s.r }.range_(vm), y.keep(sf, 2, vm), vm, mut th)?) {
                         th.sp = sf; return ()
                     }
                     i_ = i_ + 1
@@ -463,6 +1178,12 @@ pub fn Filled.every(s: Value, x: Value, vm: VM, mut th: Th) needs { Os } fails {
     let sf = th.begin(1, vm)
     th.begun(sf, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; QuietTool_Stop.new(S_a_large_set, vm, mut th)? }).r)
+}
+
+/// Whether a function has this domain. TLC looks at that first, and at the values only if it is so.
+pub fn Filled.domain(f: FcnRcdValue, d: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(if f.nn(0x1ec2399)?.intv_(vm).r != 0 { IntervalValue.equals(f.nn(0x1ec2399)?.intv_(vm).nn(0xc1d9240)?, Object { r: d.r }, vm, mut th)? } else { { let t1: Object = Object { r: d.r }; let t2: Object = Object { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(FcnRcdValue.cast(FcnRcdValue.normalize(f.nn(0x91f488c)?, vm, mut th)?.r, vm)?.nn(0xfe4a1cb)?.domain_(vm), true, vm, mut th)? }).r }.keep(sf, 0, vm); Object.equals_v(t1.nn(0x8208f60)?, t2, vm, mut th)? } }, sf, mut th)
 }
 
 @inline(always) pub fn Filled.there(v: Value) -> bool {
@@ -549,4 +1270,60 @@ pub fn Filled.in_(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex 
         }
     }
     return leave(false, sf, mut th)
+}
+
+@inline(always) pub fn Filled.lambda_static_0(vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    return IntArr.new(1, vm, mut th)?
+}
+
+// Static initializers
+pub fn Filled.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    Filled.quiet_set(ThreadLocal.withInitial(Supplier { r: Filled_L1.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn Filled.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3197) { return vm }; Filled.start(vm, mut th)?; vm }
+@cold pub fn Filled.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(3197, C_Filled, vm, mut th)? { return () }
+    try {
+        Filled.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(3197, C_Filled, e, vm, mut th) } }
+    initEnd(3197, vm)
+}
+
+// java.util.function.Supplier for tlc2.value.impl.Filled.lambda$static$0()[I
+@derive(Copy, Eq) pub struct Filled_L1 { pub r: u32 }
+pub const Filled_L1.null: Filled_L1 = Filled_L1 { r: 0 }
+@inline(always) pub fn Filled_L1.nn(this: Filled_L1, site: u64) -> Filled_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Filled_L1.keep(this: Filled_L1, sf: u32, k: u64, vm: VM) -> Filled_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Filled_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Filled_L1 }
+@inline(always) pub fn Filled_L1.cast(o: u32, vm: VM) -> Filled_L1 fails { Ex } { if o != 0 && !Filled_L1.is(o, vm) { fail badCast(o, C_Filled_L1, vm) }; Filled_L1 { r: o } }
+pub fn Filled_L1.new(vm: VM, mut th: Th) -> Filled_L1 needs { Os } fails { Ex } {
+    let this = Filled_L1 { r: alloc(C_Filled_L1, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn Filled_L1.get(this: Filled_L1, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: Filled.lambda_static_0(Filled.on(vm, mut th)?, mut th)?.r }
+}
+
+// The first such value came while an answer was worked out. Whoever has begun does it once more: then somebody looks from the start.
+// class tlc2.value.impl.Filled$Late extends tlc2.tool.impl.QuietTool$Stop
+@derive(Copy, Eq) pub struct Filled_Late { pub r: u32 }
+pub const Filled_Late.null: Filled_Late = Filled_Late { r: 0 }
+@inline(always) pub fn Filled_Late.nn(this: Filled_Late, site: u64) -> Filled_Late fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Filled_Late.keep(this: Filled_Late, sf: u32, k: u64, vm: VM) -> Filled_Late { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Filled_Late.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Filled_Late }
+@inline(always) pub fn Filled_Late.cast(o: u32, vm: VM) -> Filled_Late fails { Ex } { if o != 0 && !Filled_Late.is(o, vm) { fail badCast(o, C_Filled_Late, vm) }; Filled_Late { r: o } }
+
+@inline(always) pub fn Filled_Late.init(this: Filled_Late, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    QuietTool_Stop.init(QuietTool_Stop { r: this.r }, S_values_that_TLC_can_t_all_compare, vm, mut th)?
+    return ()
+}
+pub fn Filled_Late.new(vm: VM, mut th: Th) -> Filled_Late needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Filled_Late { r: alloc(C_Filled_Late, 5, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
 }

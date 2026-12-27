@@ -160,6 +160,8 @@ private static void check(File f, ZipFile z) throws IOException {
   }
   public static URL url(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) return u; } return null; }
   public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) l.add(u); } return l; }
+  /** What a file of the program holds, or null. */
+  static byte[] mine(String name) { return builtin(name); }
   /** Files of the library itself: those of the user can't take their place. */
   public static InputStream library(String name) { return new ByteArrayInputStream(builtin(name)); }
   /** One of the big tables, or null in a program that was built without them. */

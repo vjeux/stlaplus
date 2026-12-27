@@ -34,6 +34,13 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
   private final FcnParams params;      // the function formals
   public final SemanticNode body;      // the function body
   private ValueExcept[] excepts;  // the EXCEPTs
+  /** sTLA+: the same function with these domains, and with nothing that both have but what stands in the context. */
+  final FcnLambdaValue over(final Value[] domains) {
+    final FcnLambdaValue r = new FcnLambdaValue(new FcnParams(this.params.formals, this.params.isTuples, domains), this.body, this.tool, this.con, this.state, this.pstate, this.control, this.cm);
+    if (this.excepts != null) { r.excepts = new ValueExcept[this.excepts.length]; for (int i = 0; i < r.excepts.length; i++) { r.excepts[i] = new ValueExcept(this.excepts[i]); } }
+    if (this.fcnRcd != null) { r.fcnRcd = (FcnRcdValue) this.fcnRcd.deepCopy(); }
+    return r;
+  }
   /** sTLA+: what the EXCEPTs hold. TLC can list it later, and nobody else can see it. */
   public final Value[] held() { ValueVec l = new ValueVec(); if (excepts != null) for (ValueExcept e : excepts) { l.addElement(e.value); for (Value v : e.path) l.addElement(v); } return l.toArray(); }
   private final ITool tool;
@@ -766,6 +773,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
         }
         fcnRcd.normalize();
         this.fcnRcd = fcnRcd;
+        stla.spec.Hush.listed(this); // sTLA+
       }
       return fcnRcd;
 

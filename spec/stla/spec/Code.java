@@ -27,6 +27,7 @@ final class Code {
     int key = -1;
     int[] in; Function f;
     /** For EMIT: the registers of the state, and that of its key. */
+    /** For tests: the same state for `Small`. */ private V[] small;
     private int[] words; int[] words() { if (words == null) { words = V2.registers(state); if (key >= 0) { words = Arrays.copyOf(words, words.length + 1); words[words.length - 1] = key; } } return words; }
     Ins(int op, int to, int a, int b, int c, long k) { this.op = op; this.to = to; this.a = a; this.b = b; this.c = c; this.k = k; }
   }
@@ -109,6 +110,8 @@ final class Code {
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `too_large` and `Q_LARGE`, from src/code.blood.
    */
   static final Ask LARGE = new Ask("too many operations", true); private final int room;
+  /** One more expression. When there is no room for another instruction, nothing that comes can have a result: TLC does it, whatever it is, and nobody has to look at it. An attempt that is given up can make room again. */
+  void look() { if (size > room && effort.gives) throw LARGE; effort.look(); }
   void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) { if (limit < room || !effort.gives) throw new TooLong(); if (plain(i)) throw LARGE; } if (!plain(i)) { effects++; if (flat) throw new Branch(); } cur.add(i); }
   /**
    * Whether it can also be done where nobody needs its result, so that no branch is necessary around it. The first two cells of a value are always there. Any other one only behind the test that says so: what stands there instead would be taken
@@ -255,15 +258,25 @@ final class Code {
   /** The same number in a register that nobody else gets. What a test in front of this place says about it is not true for the number itself, which can stand in other places, too. */
   int own(int r) { if (known(r) != null) return r; int n = regs++; add(new Ins(ADD, n, r, constant(0), 0, 0)); return n; }
   /** Goes on only if `c` is 1. */
-  void need(int c, String why) { if (is(c, 1)) return; if (is(c, 0)) throw new Ask(why); Text l = block(() -> { throw new Ask(why); }); branch(c, null, l); }
+  void need(int c, String why) { Long k = known(c); if (k != null) { if (k == 0) throw new Ask(why); return; } Text l = block(() -> { throw new Ask(why); }); branch(c, null, l); }
   /** Writes the code of `r` into a list of its own. */
   Text block(Runnable r) { Text old = cur, l = new Text(); int n = enter(l); try { r.run(); } catch (Ask e) { ask(e); } finally { leave(old, n); } return l; }
   /** Why the last attempt was given up; `LONG`: there was no room for it. */
   Ask why; static final Ask LONG = new Ask("code that gets too long");
   /** Places that ask in every case, although what stands there was to be remembered. */
   int hopeless;
+  /** One more of them. */
+  void lost() { hopeless++; firm(); }
+  /** How many attempts are open now; for the innermost one that must not have such a place, its number, and how many there were before it. */
+  private int tries, only = -1, before;
+  /** Such a place that no attempt inside of that one can take back any more. */
+  private void firm() { if (tries == only && hopeless > before) throw new Hopeless(); } private static final class Hopeless extends RuntimeException { Hopeless() { super("a place that always asks", null, false, false); } }
+  static final Ask HOPELESS = new Ask("a member that has to be known");
+  /** The same as `attempt` for something that is of no use if there is such a place in it. It ends right there: nobody looks at what stands behind it. */
+  boolean hopeful(Runnable r) { int o = only, h = before; try { return attempt(() -> { only = tries; before = hopeless; r.run(); }); } catch (Hopeless e) { why = HOPELESS; return false; } finally { only = o; before = h; } }
   /** Writes the code of `r`, up to `most` instructions. If it asks or gets too long, nothing of it is left, and the answer is false. */
-  boolean attempt(int most, Runnable r) {
+  boolean attempt(int most, Runnable r) { tries++; boolean good; try { good = attempt1(most, r); } finally { tries--; } if (good) firm(); return good; }
+  private boolean attempt1(int most, Runnable r) {
     Text l = cur; Ins at = l.last; int had = size, did = effects, old = list, mine, end = limit, vague = hopeless, next = regs; boolean less = most < limit - size, good = false; if (less) limit = size + most; list = mine = next(); open[mine] = true;
     try { r.run(); good = true; into[mine] = old + 1; return true; }
     catch (Ask e) { why = e; return false; } catch (TooLong e) { if (!less || size > end || e.looks) throw e; why = LONG; return false; }
@@ -306,6 +319,8 @@ final class Code {
     }
     if (known(r) == null) span(r, low, high); return r;
   }
+  /** For the answer of each question for which TLC's evaluator works out something of the specification: the registers that it reads. */
+  final Map<Integer, int[]> worked = new HashMap<>();
   /** Whether anything in it asks a question. */
   boolean looks;
   /** The answer to a question about two words. Asks where the answer is that TLC has to do it. */
@@ -323,8 +338,8 @@ final class Code {
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `row_at` and `fixed_word`, from src/seqs.blood.
    */
   int read(int word, int i, int k) {
-    Long x = known(word), y = known(i); if (y != null && y != 0) { k += (int) (long) y; i = constant(0); y = 0L; }
-    if (k < 2) throw new IllegalStateException("not a part of a value"); if (x != null && y != null) return constant(terms.cell(Terms.form(x), k)); return put(READ, word, i, 0, k);
+    Long x = known(word), y = known(i); long at = k; if (y != null && y != 0) { at += y; i = constant(0); }
+    if (x != null && y != null) return constant(terms.part(Terms.form(x), at)); if (at < 2 || at > Integer.MAX_VALUE) throw new IllegalStateException("not a part of a value"); return put(READ, word, i, 0, at);
   }
   /** What stands in the second cell: the type and the kind, and how many members or arguments there are. Values never change, so this is the same wherever it is read. */
   int top(int word) { Long x = known(word); return x != null ? constant(terms.cell(Terms.form(x), 1)) : put(READ, word, constant(0), 0, 1); }
@@ -333,7 +348,7 @@ final class Code {
   int type(int word) { return op(SHR, top(word), constant(36)); }
   /** Whether a word is that of a set; the same for a function. */
   int set(int word) { int k = kind(word); return and(op(LT, constant(Terms.RANGE - 1), k), op(LT, k, constant(Terms.SET + 1))); }
-  int function(int word) { return op(LT, constant(Terms.TUPLE - 1), kind(word)); }
+  int function(int word) { int k = kind(word); return and(op(LT, constant(Terms.TUPLE - 1), k), op(LT, k, constant(Terms.FUNCTION + 1))); }
   /** The first of the registers with the results of a function. Asks where the function does. */
   int call(Function f, int[] in) {
     for (Ins i : calls) if (i.f == f && Arrays.equals(i.in, in) && there(i.b)) return i.a;
@@ -361,8 +376,12 @@ final class Code {
   int get(int cell) { int r = regs++; add(new Ins(MOVE, 0, cell, 0, 0, r)); return r; }
   void set(int cell, int v) { add(new Ins(MOVE, 0, v, 0, 0, cell)); }
 
-  void branch(int c, Text yes, Text no) { Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
-  void when(int c, Runnable r) { if (is(c, 0)) return; if (is(c, 1)) { r.run(); return; } Text l = block(r); if (!l.isEmpty()) branch(c, l, null); }
+  /**
+   * Where the condition is known, nobody may come here with it: only the way that is taken may be written. On the other one the code would work out things that are not there, such as the ends of an interval from a list, and what is known is worked out
+   * at once, while the code is made.
+   */
+  void branch(int c, Text yes, Text no) { if (known(c) != null) throw new IllegalStateException("a branch on something that is known"); Ins i = new Ins(IF, 0, c, 0, 0, 0); i.yes = yes; i.no = no; add(i); }
+  void when(int c, Runnable r) { Long k = known(c); if (k != null) { if (k != 0) r.run(); return; } Text l = block(r); if (!l.isEmpty()) branch(c, l, null); }
   /** Makes sure that on every way each register is written before something reads it. */
   void verify(int inputs) { close(); verify(all, new Written(inputs, regs)); keeps(all, inputs); verified = true; }
   /** Nothing more is written. All that {@link Whole} puts together is looked at there, so what goes into it needs no look of its own. What runs by itself does, see `once`. */
@@ -437,7 +456,15 @@ final class Code {
     if (k != null && k != x || s != null && (x < s[0] || x > s[1]) || m != null && x > m || (x & ~may(r)) != 0) throw new IllegalStateException("register " + r + " is " + x + ", but the code knows " + (k != null ? "that it is " + k : s != null && (x < s[0] || x > s[1]) ? s[0] + " to " + s[1] : m != null && x > m ? "at most " + m : "only the bits " + Long.toHexString(may(r))));
   }
   /** For tests: runs the code once more, only to look at what is known about its registers. */
-  void facts(long[] r, Terms terms) { run(this, Arrays.copyOf(r, Math.max(r.length, regs)), new ArrayList<>(), new ArrayList<>(), terms); }
+  void facts(long[] r, Terms terms) { run(this, Arrays.copyOf(r, Math.max(r.length, regs)), null, null, terms); }
+  /** For tests: what `run` writes here has only the registers of each next state, and these are numbered from 0 on in its description. A state can have tens of thousands of next states, and the code as many registers. */
+  static final class Small extends ArrayList<long[]> {
+    /** The same next states with the registers of the code. */ final List<V[]> states = new ArrayList<>();
+    void add(V[] s, long[] w) { states.add(s); super.add(w); }
+    @Override public boolean add(long[] w) { states.add(null); return super.add(w); }
+    @Override public long[] remove(int i) { states.remove(i); return super.remove(i); }
+  }
+
   private static boolean go(Code c, Text l, long[] r, List<V[]> out, List<long[]> regs, Terms terms, int deep) {
     for (Ins i = l.first; i != null; i = i.next) switch (i.op) {
       case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (Run.MACHINE == 2) for (int k = 0; k < f.args; k++) f.code.holds(Function.HEAD + k, q[Function.HEAD + k]); if (!go(f.code, f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); if (Run.MACHINE == 2) for (int k = 0; k < f.results; k++) c.holds(i.a + k, r[i.a + k]); break; }
@@ -451,7 +478,7 @@ final class Code {
       case MOVE: r[(int) i.k] = r[i.a]; if (Run.MACHINE == 2) c.holds((int) i.k, r[i.a]); break;
       case IF: { Text n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(c, n, r, out, regs, terms, deep)) return false; break; }
       case ASK: asked = (int) i.k; return false;
-      case EMIT: if (out != null) { out.add(i.state); regs.add(r.clone()); } break;
+      case EMIT: if (out != null) if (regs instanceof Small) { if (i.small == null) i.small = V2.renumber(i.state, new int[] {0}); int[] w = V2.registers(i.state); long[] x = new long[w.length]; for (int k = 0; k < x.length; k++) x[k] = r[w[k]]; out.add(i.small); ((Small) regs).add(i.state, x); } else { out.add(i.state); regs.add(r.clone()); } break;
       case RESULT: r[0] = r[i.a]; break;
       case TRY: { int n = out == null ? 0 : out.size(); if (!go(c, i.yes, r, out, regs, terms, deep) && out != null) { while (out.size() > n) { out.remove(out.size() - 1); regs.remove(regs.size() - 1); } out.add(null); regs.add(new long[] {i.k, asked}); } break; }
       default: r[i.to] = work(i.op, r[i.a], r[i.b]); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]);

@@ -14,12 +14,19 @@ final class Share {
   static long all() { long h = Runtime.getRuntime().maxMemory(); return BYTES > 0 ? BYTES : Math.max(h / 2, h / 8 * 5 - (64L << 20)); }
   /** What each of them has alone, as long as there is no store, or if there is a behavior graph beside it. */
   static long quarter(long heap) { return BYTES > 0 ? Math.min(BYTES, heap / 4) : heap / 4; }
-  synchronized boolean has(long n) { return used + n <= most; }
-  synchronized boolean take(long n) { if (used + n > most) return false; used += n; return true; }
+  /** What can be made again. It only stays as long as nobody needs its place, and then all of it goes. */
+  private long spare; private Runnable forget = () -> { };
+  void spare(Runnable r) { forget = r; }
+  /** Whether something that can be made again may stay. */
+  synchronized boolean keep(long n) { if (used + spare + n > most) return false; spare += n; return true; }
+  synchronized void loose(long n) { spare = Math.max(0, spare - n); }
+  private boolean room(long n) { if (used + n > most) return false; if (used + spare + n > most) { spare = 0; forget.run(); } return true; }
+  synchronized boolean has(long n) { return room(n); }
+  synchronized boolean take(long n) { if (!room(n)) return false; used += n; return true; }
   synchronized void back(long n) { used -= n; lent -= n; }
   /** The same for the store: what it has goes back all at once when it ends. */
-  private long lent; synchronized boolean lend(long n) { if (used + n > most) return false; used += n; lent += n; return true; } synchronized void returned(long n) { back(n); } synchronized long lent() { return lent; }
-  synchronized void most(long n) { most = n; }
+  private long lent; synchronized boolean lend(long n) { if (!room(n)) return false; used += n; lent += n; return true; } synchronized void returned(long n) { back(n); } synchronized long lent() { return lent; }
+  synchronized void most(long n) { most = n; if (spare > 0 && used + spare > most) { spare = 0; forget.run(); } }
   synchronized long left() { return Math.max(0, most - used); }
   /** Whether more is in use than there may be. */
   synchronized boolean over() { return used > most; }

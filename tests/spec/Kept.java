@@ -1,0 +1,70 @@
+import java.nio.file.*;
+import java.util.*;
+
+/**
+ * Kept DIR SEED COUNT [CELLS]: places where TLC keeps a set as it was written, and all ways to make TLC list it. For each place (row) and each use (column) COUNT models: one state uses the set, later ones look at it, by the same way or by another one. DIR/twin has the same models, but there the
+ * use has the set written in place, and TLC makes a new one for that. Only where TLC itself tells the two apart, a model says something about the cell. DIR/list.txt names the row, the column and the place of the use for each model. CELLS is a file with lines `ROW COLUMN`: only these.
+ */
+public class Kept {
+  static final String U = "((SUBSET {1, 2}) \\cup (SUBSET {2, 3}))";
+  static final String[] SETS = {U, U, U, "((SUBSET {1}) \\cup {{5}, {1}})", "(UNION {SUBSET {1, 2}, SUBSET {2, 3}})", "{x \\in " + U + " : Cardinality(x) < 2}", "{x \\in " + U + " : Cardinality(x) > 7}", "{x \\in " + U + " : Cardinality(x) > 7}", "(" + U + " \\ {{3}})", "(({1, 2} \\X {3}) \\cup ({2, 0} \\X {3}))", "([{1} -> {5}] \\cup [{1} -> {3}])", "(({5} \\X {1}) \\cup ({3} \\X {1}))"};
+  /** `@`: the set. `s` is a set with a number. In the columns with `next` a variable gets it. */
+  static final String[][] USES = {{"=", "@ = @"}, {"#", "@ # s"}, {"Cardinality", "Cardinality(@) >= 0"}, {"count-SUBSET", "Cardinality(SUBSET @) > 0"}, {"count-[@->T]", "Cardinality([@ -> {1, 2}]) > 0"}, {"count-[T->@]", "Cardinality([{1, 2} -> @]) >= 0"}, {"count-X", "Cardinality(@ \\X {1, 2}) >= 0"}, {"count-rcd", "Cardinality([a : @, b : {1}]) >= 0"}, {"count-cup", "Cardinality(@ \\cup {s}) > 0"}, {"count-filter", "Cardinality({zx \\in @ : TRUE}) >= 0"},
+      {"in-a-set", "Cardinality({@, {{n}}}) = 2"}, {"member-of", "@ \\in {s, @}"}, {"CHOOSE", "(CHOOSE zq \\in {@, s} : TRUE) # {{n}}"}, {"forall-in", "\\A zx \\in @ : zx = zx"}, {"subseteq", "@ \\subseteq @"}, {"in", "((s \\in @) \\/ TRUE)"}, {"in-SUBSET", "@ \\in SUBSET @"}, {"tuple=", "<<@, 1>> = <<@, 1>>"}, {"record=", "[a |-> @] = [a |-> @]"}, {"key", "[zq \\in {@} |-> 1][@] = 1"}, {":>", "(((@) :> 1) @@@ (s :> 2)) # <<>>"}, {"domain", "[zq \\in @ |-> 1] # <<>>"}, {"DOMAIN=", "DOMAIN [zq \\in @ |-> 1] = @"},
+      {"apply", "\\A zq \\in @ : [zx \\in @ |-> 1][zq] = 1"}, {"UNION", "UNION {@, {s}} # {}"}, {"cap", "@ \\cap @ # {n}"}, {"diff", "@ \\ {s} # {n}"}, {"TLCFP", "TLCFP(@) = TLCFP(@)"}, {"ToString", "ToString(@) # \"\""}, {"PrintT", "PrintT(@)"}, {"Assert", "Assert(TRUE, @)"}, {"IsFiniteSet", "IsFiniteSet(@)"}, {"SetToBag", "BagCardinality(SetToBag(@)) >= 0"}, {"RandomElement", "(@ = {} \\/ RandomElement(@) # n)"}, {"kSubset", "Cardinality(kSubset(1, @)) >= 0"}, {"fold", "FoldSet(LAMBDA x, y : y + 1, 0, @) >= 0"},
+      {"through-SUBSET", "\\A zx \\in SUBSET @ : zx # {n}"}, {"TLCSet", "TLCSet(8, @)"}, {"fingerprint", "next", "@"}, {"fp-in-tuple", "next", "<<@, n>>"}, {"fp-in-domain", "next", "[zx \\in {@} |-> 1]"},
+      {"fcn#", "[zq \\in @ |-> zq] # <<n>>"}, {"fcn2#", "[zq, zr \\in @ |-> n] # <<n>>"}, {"fcnX#", "[zq \\in @ \\X {1} |-> n] # <<n>>"}, {"fcnS#", "[zq \\in SUBSET @ |-> n] # <<n>>"}, {"fcn=fcn", "[zq \\in @ |-> n] = [zq \\in @ |-> n]"}, {"fcn-in", "[zq \\in @ |-> 1] \\in [@ -> {1, 2}]"}, {"DOMAIN-fcn2", "DOMAIN [zq, zr \\in @ |-> 1] # {n}"}, {"DOMAIN-fcnX", "DOMAIN [zq \\in {1} \\X @ |-> 1] # {n}"}, {"let-fcn", "LET zf == [zq \\in @ |-> n] IN zf # <<n>> /\\ zf = zf"}, {"apply2", "\\A zq \\in @ : [zx, zy \\in @ |-> 1][zq, zq] = 1"}, {"fcn-ToString", "ToString([zq \\in @ |-> 1]) # \"\""}, {"EXCEPT-fcn", "[[zq \\in @ |-> n] EXCEPT ![{77}] = 2] # <<n>>"},
+      {"fp-fcn", "next", "[zx \\in @ |-> 1]"}, {"fp-fcn2", "next", "[zx, zy \\in @ |-> 1]"}, {"fp-fcnX", "next", "[zx \\in @ \\X {1} |-> 1]"}, {"fp-fcnXr", "next", "[zx \\in {1} \\X @ |-> 1]"}, {"fp-fcnS", "next", "[zx \\in SUBSET @ |-> 1]"}, {"fp-fcn-in-rec", "next", "[a |-> [zx, zy \\in @ |-> n]]"}, {"fp-fcn-of-set", "next", "[zx \\in {1, 2} |-> @]"}};
+  /** The first ones see how often a member comes, or whether something fails; the others in which order they come. */
+  static final String[] LOOKS = {"o' \\in @", "o' \\in @", "o' \\in @", "o' \\in @", "o' = (\"a\" \\in @)", "o' = (\"a\" \\in @)", "o' = (<<\"a\">> \\in @)", "o' \\in (@ \\ {s})", "\\E zx \\in @ : o' = 1", "o' \\in @ /\\ PrintT(o')", "o' = 1 /\\ \\E zx \\in @ : PrintT(zx)", "o' = (CHOOSE zx \\in @ : PrintT(zx))", "o' = ([zx \\in {1} |-> \"a\"] \\in @)", "o' = 1 /\\ PrintT(@)", "o' \\in {<<zx, 1>> : zx \\in @} /\\ PrintT(o')"};
+  /** For Seq(S), which TLC cannot go through. */
+  static final String[] SEQ = {"o' = (<<\"a\">> \\in @)", "o' = (<<5>> \\in @)", "o' = (<<{1}, 5>> \\in @)", "o' = (<<<<\"a\">>>> \\in @)", "o' = 1 /\\ PrintT(@)", "o' = (<<{1}>> \\in @)"};
+  /**
+   * A row: its name, a definition, and the ways to the set. `B` is the set, or the constant K. A way can have a second part, after `~`, that says what is there, with `#` for the set. `Q` is the argument of the actions, and `v` a variable.
+   */
+  static final String[][] ROWS = {
+      {"seq", "P == LET q == B IN <<Seq(q), q>>", "P[2]", "P[1]~Seq(#)"}, {"seqself", "P == Seq(B)", "P~Seq(#)"}, {"endless", "P == [[i \\in Nat |-> 0] EXCEPT ![1] = B]", "P[1]", "[P EXCEPT ![2] = 1][1]"},
+      {"actop", "Cst(z) == K", "Q(1)", "K"}, {"actlam", "", "Q(1)", "K"}, {"ctxtuple", "", "Q[1]", "(LET q == Q IN q[1])"}, {"ctxconst", "P == <<B, 1>>", "Q[1]", "P[1]"}, {"ctxrecord", "P == [a |-> B, b |-> 2]", "Q.a", "P.a"}, {"ctxsubset", "", "Q[1]", "Q[2]~SUBSET #"},
+      {"spec", "", "Q"}, {"spectuple", "P == <<B, 1>>", "Q[1]", "P[1]"}, {"letnext", "", "Q"}, {"propop", "", "K"}, {"hidden", "", "v", "K"}, {"hiddenpart", "P == <<B, 1>>", "v[1]", "P[1]"}, {"recop", "RECURSIVE Rc(_, _)\nRc(x, i) == IF i = 0 THEN x ELSE Rc(x, i - 1)\nP == Rc(B, 2)", "P", "Rc(P, 2)", "Rc(P, n % 3)"},
+      {"besub", "P == LET q == B IN <<SUBSET q, q>>", "P[2]", "P[1]~(SUBSET #)"}, {"bedom", "P == LET q == B IN <<[q -> {1}], q>>", "P[2]", "P[1]~[# -> {1}]"}, {"berange", "P == LET q == B IN <<[{1} -> q], q>>", "P[2]", "P[1]~[{1} -> #]"}, {"beprod", "P == LET q == B IN <<q \\X {1}, q>>", "P[2]", "P[1]~(# \\X {1})"}, {"berec", "P == LET q == B IN <<[a : q], q>>", "P[2]", "P[1]~[a : #]"},
+      {"beunion", "P == LET q == B IN <<UNION {q}, q>>", "P[2]", "P[1]~(UNION {#})"}, {"becup", "P == LET q == B IN <<q \\cup {}, q>>", "P[2]", "P[1]~(# \\cup {})"}, {"becup2", "P == LET q == B IN <<q \\cup SUBSET {1}, q>>", "P[2]", "P[1]~(# \\cup SUBSET {1})"}, {"becap", "P == LET q == B IN <<q \\cap q, q>>", "P[2]", "P[1]~(# \\cap #)"}, {"bediff", "P == LET q == B IN <<q \\ {{9}}, q>>", "P[2]", "P[1]~(# \\ {{9}})"},
+      {"befilter", "P == LET q == B IN <<{x \\in q : x # {77}}, q>>", "P[2]", "P[1]~{x \\in # : x # {77}}"}, {"befcn", "P == LET q == B IN <<[x \\in q |-> 1], q>>", "P[2]", "(DOMAIN P[1])"}, {"bebig", "P == LET q == B IN <<[x \\in q |-> [i \\in Nat |-> 1]], q>>", "P[2]", "(DOMAIN P[1])"}, {"post", "", "K"}, {"alias", "", "K"}, {"new", "New(z) == B", "New(0)"}, {"inplace", "", "#"}};
+
+  final Random r; Kept(Random r) { this.r = r; } int i(int n) { return r.nextInt(n); } boolean p(int x) { return i(100) < x; } String of(String... l) { return l[i(l.length)]; }
+  /** The model, its twin, the configuration, and where the use stands. */
+  String[] model(String name, String[] row, String[] use) {
+    String kind = row[0], set = of(SETS), b = p(40) ? "K" : set; if (Set.of("actop", "actlam", "propop", "hidden", "post", "alias").contains(kind)) b = "K"; if (kind.equals("inplace") || kind.equals("new")) b = set; int ways = row.length - 2, way = i(ways), back = ways > 1 && p(70) ? (way + 1 + i(ways - 1)) % ways : way; if (kind.equals("actop") || kind.equals("actlam")) { way = p(75) ? 0 : 1; if (way == 1) back = 0; }
+    String[] at = (row[2 + way] + "~#").split("~"), to = (row[2 + back] + "~#").split("~"); String w = at[0].replace("#", set), in = at[1].replace("#", set), l = to[0].replace("#", set); boolean q = kind.startsWith("act") || kind.startsWith("ctx") || kind.startsWith("spec") || kind.equals("letnext"), next = use[1].equals("next");
+    String when = next ? "next" : w.contains("Q") || w.contains("v") ? of("act", "act", "act", "same") : kind.equals("propop") ? "propop" : of("act", "act", "act", "act", "con", "acon", "inv", "init", "prop", "same"); String t = next ? use[2] : use[1], u = t.replace("@@@", "\u0007").replace("@", w).replace("\u0007", "@@"), u0 = t.replace("@@@", "\u0007").replace("@", in).replace("\u0007", "@@");
+    String k = when.equals("same") ? "n % 10 = 9" : "n = " + of("25", "25", "38", "12"), late = p(10) ? " /\\ PrintT(\"use\")" : "", look = to[1].startsWith("Seq") ? of(SEQ) : of(LOOKS); look = look.replace("@", l); if (kind.equals("post") || kind.equals("alias")) look = "o' = 1"; boolean first = p(50); String a = q ? kind.startsWith("act") ? "(Q(_))" : "(Q)" : "";
+    StringBuilder m = new StringBuilder("---- MODULE " + name + " ----\nEXTENDS Integers, Sequences, FiniteSets, TLC, TLCExt, Bags, FiniteSetsExt\nVARIABLES n, s, o, v\nvars == <<n, s, o, v>>\nK == " + set + "\n"); if (!row[1].isEmpty()) m.append(row[1].replaceAll("\\bB\\b", java.util.regex.Matcher.quoteReplacement(b))).append("\n");
+    String cond = "(" + k + " => (\u0001" + late + "))", keep = kind.equals("hidden") ? "K" : kind.equals("hiddenpart") ? "P" : "0", same = next ? "v' = (IF " + k + " THEN \u0001 ELSE 0)" : "v' = v";
+    m.append("Init == n = 0 /\\ s = {0} /\\ o = 0 /\\ v = ").append(keep).append(when.equals("init") ? " /\\ (" + cond.replace("(" + k + " =>", "(TRUE =>") + " \\/ TRUE)" : "").append("\n");
+    m.append("A").append(a).append(" == n < 60 /\\ n % 10 # 9 /\\ n' = n + 1 /\\ s' = {n % 3} /\\ o' = 0 /\\ ").append(same).append(when.equals("act") ? " /\\ " + cond : "").append("\n");
+    m.append("B").append(a).append(" == n < 60 /\\ n % 10 = 9 /\\ n > ").append(of("5", "30")).append(" /\\ n' = n + 1 /\\ s' = s /\\ v' = ").append(next ? "0" : "v").append(when.equals("same") && first ? " /\\ " + cond : "").append(" /\\ ").append(look).append(when.equals("same") && !first ? " /\\ " + cond : "").append("\n");
+    m.append("D").append(a).append(" == n < 60 /\\ n % 10 = 9 /\\ n <= 30 /\\ n' = n + 1 /\\ s' = s /\\ o' = 0 /\\ v' = ").append(next ? "0" : "v").append("\n"); String all = q ? "A(Q) \\/ B(Q) \\/ D(Q)" : "A \\/ B \\/ D"; StringBuilder c = new StringBuilder("CHECK_DEADLOCK FALSE\n");
+    switch (kind) {
+      case "actop": m.append("Next == A(Cst) \\/ B(Cst) \\/ D(Cst)\n"); break; case "actlam": m.append("Next == A(LAMBDA z : K) \\/ B(LAMBDA z : K) \\/ D(LAMBDA z : K)\n"); break;
+      case "ctxtuple": m.append("Next == \\E Q \\in {<<" + b + ", 1>>} : " + all + "\n"); break; case "ctxsubset": m.append("Next == \\E Q \\in {<<z, SUBSET z>> : z \\in {" + b + "}} : " + all + "\n"); break;
+      case "ctxconst": case "ctxrecord": m.append(p(50) ? "Next == \\E Q \\in {P} : " + all + "\n" : "Next == A(P) \\/ B(P) \\/ D(P)\n"); break; case "letnext": m.append("Next == LET Q == " + b + " IN " + all + "\n"); break;
+      case "spec": case "spectuple": m.append("Step(Q) == " + all + "\nAll(Q) == Init /\\ [][Step(Q)]_vars\nSpec == All(" + (kind.equals("spec") ? b : "P") + ")\n"); c.append("SPECIFICATION Spec\n"); break; default: m.append("Next == " + all + "\n");
+    }
+    if (!kind.startsWith("spec")) c.append("INIT Init\nNEXT Next\n"); if (kind.startsWith("hidden")) { m.append("Vw == <<n, s, o>>\n"); c.append("VIEW Vw\n"); }
+    switch (when) {
+      case "con": m.append("Con == " + cond + "\n"); c.append("CONSTRAINT Con\n"); break; case "acon": m.append("Con == " + cond + "\n"); c.append("ACTION_CONSTRAINT Con\n"); break; case "inv": m.append("Inv == " + cond + "\n"); c.append("INVARIANT Inv\n"); break;
+      case "prop": m.append("Prop == [][" + cond + "]_vars\n"); c.append("PROPERTY Prop\n"); break; case "propop": m.append("Pq(Q) == " + of("[][", "<>[](n < 99 /\\ ", "[]<>(n < 99 /\\ ") + "\u0006" + "\nProp == Pq(K)\n"); c.append("PROPERTY Prop\n"); break; default:
+    }
+    if (kind.equals("post")) { m.append("Post == " + of("\\A zx \\in K : PrintT(zx)", "PrintT(K)", "PrintT(<<\"a\" \\in K>>)", "PrintT(Cardinality({zx \\in K : PrintT(zx)}))", "PrintT(CHOOSE zx \\in K : PrintT(zx))") + "\n"); c.append("POSTCONDITION Post\n"); }
+    if (kind.equals("alias")) { m.append("Al == [n |-> n, x |-> " + of("\\A zx \\in K : PrintT(zx)", "ToString(K)", "\"a\" \\in K", "CHOOSE zx \\in K : PrintT(zx)", "Cardinality({zx \\in K : PrintT(zx)})") + "]\nEnd == n < " + of("57", "31", "41") + "\n"); c.append("ALIAS Al\nINVARIANT End\n"); }
+    String z = m.append("====\n").toString(), on = z, off = z; if (when.equals("propop")) { boolean box = z.contains("== [][\u0006"); String e = box ? "]_vars" : ")"; on = z.replace("\u0006", cond.replaceAll("\\bK\\b", "Q") + e); off = z.replace("\u0006", cond + e); u = u.replaceAll("\\bK\\b", "Q"); }
+    return new String[] {on.replace("\u0001", u), off.replace("\u0001", u0), c.toString(), when};
+  }
+  public static void main(String[] a) throws Exception {
+    Path d = Path.of(a[0]), w = d.resolve("twin"); Files.createDirectories(w); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]), k = 0; Set<String> only = a.length > 3 ? new HashSet<>(Files.readAllLines(Path.of(a[3]))) : null; StringBuilder l = new StringBuilder();
+    for (String[] row : ROWS) for (String[] use : USES) {
+      if (only != null && !only.contains(row[0] + " " + use[0]) || use[1].equals("next") && (row[0].startsWith("hidden") || row[0].equals("propop"))) continue;
+      for (int i = 0; i < count; i++) { String n = "Kept" + seed + "x" + k++; String[] m = new Kept(new Random(seed * 1000003L + k * 7919L)).model(n, row, use); Files.writeString(d.resolve(n + ".tla"), m[0]); Files.writeString(w.resolve(n + ".tla"), m[1]); Files.writeString(d.resolve(n + ".cfg"), m[2]); Files.writeString(w.resolve(n + ".cfg"), m[2]); l.append(n + " " + row[0] + " " + use[0] + " " + m[3] + "\n"); }
+    }
+    Files.writeString(d.resolve("list.txt"), l.toString()); System.out.println(k + " models");
+  }
+}

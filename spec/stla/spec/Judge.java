@@ -24,7 +24,7 @@ final class Judge {
     try { quiet.allow(MOST); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at + "\n" + e); }
     if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at);
     for (int k = 0; k < r.size(); k++) for (int j = 0; j < engine.shapes.length; j++) {
-      Value v = Engine.value(l.get(k), j), w = Engine.value(r.get(k), j);
+      Value v = engine.given(l.get(k), j), w = engine.given(r.get(k), j);
       if (!alike(v, w)) throw new IllegalStateException(v.getClass().getSimpleName() + " " + v + ", and " + w.getClass().getSimpleName() + " " + w + " by TLC" + at);
     }
   }
@@ -32,12 +32,14 @@ final class Judge {
    * Whether two values are written in the same way. What TLC keeps without a list has to be the very same object: the code can copy it, but knows nothing of it.
    * That is so for a function, too, after its fingerprint has filled in the list of its values: IsFiniteSet and the texts of some errors still tell the difference.
    */
-  private static boolean alike(Value a, Value b) {
-    if (a == b) return true; if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
+  private boolean alike(Value a, Value b) {
+    if (a == b) return true; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
     if (a instanceof TupleValue) return alike(((TupleValue) a).elems, ((TupleValue) b).elems); if (a instanceof RecordValue) return Arrays.equals(((RecordValue) a).names, ((RecordValue) b).names) && alike(((RecordValue) a).values, ((RecordValue) b).values);
     if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && (f.intv != null ? f.intv.equals(g.intv) : alike(f.domain, g.domain)) && alike(f.values, g.values); } return false;
   }
-  private static boolean alike(Value[] a, Value[] b) { if (a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
+  /** Two sets that TLC keeps as they were written. With a VIEW, one that nobody has listed yet can have no number, though the same one in a state has: then it goes by what they are and how they are written. */
+  private boolean same(Value a, Value b) { try { return engine.terms.kept(a) == engine.terms.kept(b); } catch (Code.Ask e) { return a.getClass() == b.getClass() && a.toString().equals(b.toString()); } }
+  private boolean alike(Value[] a, Value[] b) { if (a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
 
   // TLC keeps the values of arguments, so it has to have its own.
   private Action[] copies() {
@@ -47,7 +49,7 @@ final class Judge {
   }
   private static Context copy(Context c) {
     List<Context> l = new ArrayList<>(); for (; !c.isEmpty(); c = c.next()) l.add(c); Context r = Context.Empty;
-    for (int i = l.size() - 1; i >= 0; i--) { Object v = l.get(i).getValue(); if (l.get(i).getName() == null) throw new Code.Ask("a branch of a context"); r = r.cons(l.get(i).getName(), v instanceof LazyValue ? new LazyValue(((LazyValue) v).expr, copy(((LazyValue) v).con), tlc2.tool.coverage.CostModel.DO_NOT_RECORD) : v instanceof Value && !(v instanceof OpValue) && !Engine.listed((Value) v) ? Compiler.fresh((Value) v) : v); }
+    for (int i = l.size() - 1; i >= 0; i--) { Object v = l.get(i).getValue(); if (l.get(i).getName() == null) throw new Code.Ask("a branch of a context"); r = r.cons(l.get(i).getName(), v instanceof LazyValue ? new LazyValue(((LazyValue) v).expr, copy(((LazyValue) v).con), tlc2.tool.coverage.CostModel.DO_NOT_RECORD) : v instanceof Value && !(v instanceof OpValue) && !Engine.listed((Value) v) ? Compiler.late((Value) v) ? Questions.sorted((Value) v) : Compiler.fresh((Value) v) : v); }
     return r;
   }
 }

@@ -17,13 +17,18 @@ import util.UniqueString;
  */
 final class Questions {
   /** What an answer is: the word of a value, a number, 1 or 0; or the word of a set with all its members in order, for a loop: nobody else sees that one. */
-  static final int ANY = 0, INT = 1, BOOL = 2, LIST = 3, ORDER = 4;
+  static final int ANY = 0, INT = 1, BOOL = 2, LIST = 3, ORDER = 4, /** For a state, see `Terms.kept`. */ KEPT = 5;
   /** TLC does something with values. Null, or anything thrown: it does it itself. */
   interface Does { Value of(Value[] v); }
 
   final Terms terms; final QuietTool quiet; final Kept kept; Engine engine;
   /** Whether an operator in Java goes through a set as TLC holds it, in another order or with members that come twice. */
-  boolean folds; /** Whether IsFiniteSet can be reached: it tells whether TLC has a list of the values of a function. */ boolean finite;
+  boolean folds; /** Whether IsFiniteSet or IsInjective can be reached: they tell whether TLC has kept a function as it was written. */ boolean finite; /** Whether an operator can be reached that the user has written in Java. */ boolean strange;
+  /**
+   * Whether a function can be made that has several arguments or a domain that TLC may not list. As long as TLC keeps such a function as it was written, its domain is S \X T, say; as soon as somebody has asked for all of it, the domain is a list. For what is
+   * no tuple, one fails and the other one says that it is not there. So TLC does DOMAIN itself if such a function can come out of what stands behind it, see `Compiler.domains`.
+   */
+  boolean odd;
   Questions(Terms terms, QuietTool quiet, Kept kept) { this.terms = terms; terms.about = this; this.quiet = quiet; this.kept = kept; }
 
   /** `s.member(x)` on the form of `x`, as far as nothing can fail: else this asks, and TLC looks itself. */
@@ -160,15 +165,17 @@ final class Questions {
   }
   /** An argument or a definition: TLC works it out when it is needed. */
   private final class Later {
-    final SemanticNode expr; final Reader in; final boolean kept; Names names; Later(SemanticNode e, Reader r, boolean k) { expr = e; in = r; kept = k; }
+    final SemanticNode expr; final Reader in; final boolean kept, fresh; Names names; Later(SemanticNode e, Reader r, boolean k, boolean f) { expr = e; in = r; kept = k; fresh = f; }
     /** If TLC has worked it out for f[x] already, it has a function in it without a list of its values. */
-    LazyValue make(long[] w) { LazyValue v = new LazyValue(expr, names.make(w), CostModel.DO_NOT_RECORD); if (kept) v.getValue(quiet, state(in.read[0], w), state(in.read[1], w), EvalControl.KeepLazy); return v; }
+    LazyValue make(long[] w) { LazyValue v = new LazyValue(expr, names.make(w), !fresh, CostModel.DO_NOT_RECORD); if (kept) v.getValue(quiet, state(in.read[0], w), state(in.read[1], w), EvalControl.KeepLazy); return v; }
   }
 
   static final int INPUTS = 64;
   /** The words of one question, each register once; and in `key` everything else that it depends on. */
   final class Words {
     final Compiler comp; final List<Integer> regs = new ArrayList<>(); final StringBuilder key = new StringBuilder();
+    /** Whether TLC's evaluator has to work out an expression of the specification for it. */
+    boolean works;
     /** Whether one of the words is the number of a value. */
     boolean any;
     /** Which of them are. */
@@ -182,7 +189,7 @@ final class Questions {
     private V[] own(V[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = own(l[i]); return r; }
     V own(V v) {
       if (v instanceof V.Known) return v; if (v instanceof V.Place) return new V.Place(((V.Place) v).list, own(((V.Place) v).r)); if (v instanceof V.Any) return new V.Any(own(((V.Any) v).r)); if (v instanceof V.Int) return new V.Int(own(((V.Int) v).r)); if (v instanceof V.Bool) return new V.Bool(own(((V.Bool) v).r));
-      if (v instanceof V.Str) return new V.Str(own(((V.Str) v).r)); if (v instanceof V.Mod) return new V.Mod(own(((V.Mod) v).r)); if (v instanceof V.Range) return new V.Range(own(((V.Range) v).lo), own(((V.Range) v).hi)); if (v instanceof V.One) return new V.One(own(((V.One) v).of));
+      if (v instanceof V.Str) return new V.Str(own(((V.Str) v).r)); if (v instanceof V.Mod) return new V.Mod(own(((V.Mod) v).r), ((V.Mod) v).type); if (v instanceof V.Range) return new V.Range(own(((V.Range) v).lo), own(((V.Range) v).hi)); if (v instanceof V.One) return new V.One(own(((V.One) v).of));
       if (v instanceof V.Set) { int[] w = ((V.Set) v).w.clone(); for (int i = 0; i < w.length; i++) w[i] = own(w[i]); return new V.Set(((V.Set) v).list, w); }
       if (v instanceof V.Seq) return new V.Seq(own(((V.Seq) v).len), own(((V.Seq) v).vals)); if (v instanceof V.Fcn) return new V.Fcn(((V.Fcn) v).kind, ((V.Fcn) v).dom, own(((V.Fcn) v).vals));
       if (v instanceof V.Few) { V.Few f = (V.Few) v; int[] h = f.head().clone(); for (int i = 0; i < h.length; i++) h[i] = own(h[i]); return f.with(h, own(f.vals)); }
@@ -205,7 +212,7 @@ final class Questions {
       if (v instanceof V.Int) { int x = ((V.Int) v).r; long[] s = comp.code.span(x); if (s != null && s[1] - s[0] >= 0 && s[1] - s[0] < WORKED) can(x, s[0], s[1] - s[0] + 1); return atom('i', x, V.Int::new); }
       if (v instanceof V.Bool) { can(((V.Bool) v).r, 0, 2); return atom('b', ((V.Bool) v).r, V.Bool::new); }
       if (v instanceof V.Str) return atom('s', ((V.Str) v).r, V.Str::new);
-      if (v instanceof V.Mod) return atom('m', ((V.Mod) v).r, V.Mod::new);
+      if (v instanceof V.Mod) { int y = ((V.Mod) v).type; return atom('m', ((V.Mod) v).r, i -> new V.Mod(i, y)); }
       if (v instanceof V.Range) { int l = ((V.Range) v).lo, h = ((V.Range) v).hi; key.append('r'); return new Put(new V.Range(must(l), must(h))); }
       if (v instanceof V.Set) { Value[] l = ((V.Set) v).list; list(l); int[] w = ((V.Set) v).w.clone(); if (l.length <= 8) can(w[0], 0, 1 << l.length); for (int i = 0; i < w.length; i++) w[i] = must(w[i]); return new Put(new V.Set(l, w)); }
       if (v instanceof V.One) { key.append('1'); Part x = part(((V.One) v).of); return new Single(x); }
@@ -220,7 +227,7 @@ final class Questions {
     }
     /** A register that has a place also if it is known: a part of something larger. */
     private int must(int r) { int i = at(r); key.append(i).append(' '); return i; }
-    private Part plan(SemanticNode e, Compiler.Scope c, V[] s0, V[] s1, int control) { key.append('p').append(control).append(',').append(number(e)).append('('); Reader r = new Reader(this, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); key.append(')'); return new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); }
+    private Part plan(SemanticNode e, Compiler.Scope c, V[] s0, V[] s1, int control) { works = true; key.append('p').append(control).append(',').append(number(e)).append('('); Reader r = new Reader(this, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); key.append(')'); return new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); }
   }
   /** A number for a list of values: the same for lists with the same values. */
   private int content(Value[] l) { return terms.lists.of(l).id; }
@@ -258,9 +265,10 @@ final class Questions {
     /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
     int sets;
     private boolean part(long[] w) { int x = parts[0].form(w); if (sets == 1) return parts[1].has(terms, w, x); if (!terms.set(x) || terms.count(x) > 10000) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!parts[1].has(terms, w, terms.member(x, i))) return false; return true; }
-    long tlc(long[] w) {
-      boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin();
-      try { long r = word(does.of(make(parts, parts.length, w)), want); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; }
+    long tlc(long[] w) { try { return tlc1(w); } catch (tlc2.value.impl.Filled.Late e) { return tlc1(w); } }
+    private long tlc1(long[] w) {
+      boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
+      try { long r = word(does.of(make(parts, parts.length, w)), want); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
     }
   }
   /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
@@ -294,7 +302,8 @@ final class Questions {
       case BOOL: return r instanceof BoolValue ? ((BoolValue) r).val ? 1 : 0 : Terms.NO;
       case LIST: { Value l = list(r); return l == null ? Terms.NO : terms.of(l); }
       case ORDER: { if (!(r instanceof Enumerable) || !steady(r)) return Terms.NO; Value l = list(r); return l == null ? Terms.NO : terms.of(l); }
-      default: return terms.of(whole(r));
+      case KEPT: return terms.kept(r);
+      default: { Value w = sorted(r, terms); if (w != null) return terms.of(w); long k = terms.written ? terms.open(r) : 0; if (k != 0) return k; return terms.of(whole(r)); }
     }
   }
   /** The words behind the two of a question. */
@@ -344,6 +353,7 @@ final class Questions {
     Code code = comp.code; int n = k.regs.size(); Pressed p = n > 2 && !later && PRESS ? new Pressed(code, k) : null; String s = p == null ? k.key.toString() : k.key + p.toString(); Terms.Question q = made.get(s); if (q == null) { made.put(s, q = make.get()); if (p != null) ((Work) q).pressed = p; terms.number(q); }
     List<Integer> l = p == null ? k.regs : p.write(code, k.regs); int m = l.size(), a = m == 0 ? code.constant(0) : l.get(0); if (later) a = code.later(code.known(a)); for (int i = 1; i < m - 1; i++) a = code.pair(a, l.get(i));
     int r = code.look(q, a, m < 2 ? code.constant(0) : l.get(m - 1));
+    if (k.works && code.known(r) == null) code.worked.put(r, k.regs.stream().filter(x -> code.known(x) == null).mapToInt(x -> x).toArray());
     if (code.known(r) == null) { if (want == INT) code.span(r, Integer.MIN_VALUE, Integer.MAX_VALUE); else if (want == BOOL) code.span(r, 0, 1); }
     return r;
   }
@@ -376,10 +386,17 @@ final class Questions {
     long[] read(Terms t, long[] p) { long[] w = new long[n]; for (int i = 0; i < n; i++) { long x = bits[i] == 64 ? p[word[i]] : p[word[i]] >>> shift[i] & (1L << bits[i]) - 1; w[i] = value[i] ? t.word((int) x) : x + low[i]; } return w; }
     @Override public String toString() { StringBuilder s = new StringBuilder(" pressed"); for (int i = 0; i < n; i++) s.append(value[i] ? " v" : " ").append(word[i]).append('.').append(shift[i]).append('.').append(bits[i]).append('.').append(low[i]); return s.toString(); }
   }
+  /** Asks until TLC has sorted this object, see `Compiler.waits`. The answer is looked up in each state, also if there is one while the code is written. */
+  void sorted(Code code, Value own) { Terms.Question t = made.get("sorted " + number(own)); if (t == null) { made.put("sorted " + number(own), t = new Terms.Question() { { waits = true; } @Override long answer(long a, long b) { if (Compiler.plain(own)) return 1; terms.soon = true; return Terms.NO; } }); terms.number(t); } code.look(t, code.later(0), code.constant(0)); }
   /** Something that needs no value of TLC. */
   private int direct(Code code, String name, Terms.Question q, int a, int b) { Terms.Question o = made.get(name); if (o == null) { made.put(name, o = q); terms.number(o); } return code.look(o, a, b); }
 
   // Sets and functions as numbers.
+  /** For a set that TLC keeps as it was written, and that is a part of a state, the set with a list of its members: TLC goes through them in that order. */
+  int listed(Code code, int set) {
+    if (!terms.written || !Terms.READS) return set; Long k = code.known(set); if (k != null) return code.constant(terms.word(terms.list(Terms.form(k))));
+    int r = code.regs++; Code.Text a = code.block(() -> code.set(r, code.read(set, code.constant(0), 2))), b = code.block(() -> code.set(r, set)); code.branch(code.op(Code.EQ, code.kind(set), code.constant(Terms.WRITTEN)), a, b); return r;
+  }
   int count(Code code, int set) {
     if (Terms.READS) { code.need(code.set(set), "something that TLC has to do"); return code.parts(set); }
     int r = direct(code, "count", new Terms.Question() { @Override long answer(long a, long b) { int f = Terms.form(a); return terms.set(f) ? terms.count(f) : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, Integer.MAX_VALUE); return r;
@@ -397,25 +414,21 @@ final class Questions {
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `held_at`, `indexed` and `field_in`, from src/seqs.blood.
    */
-  int at(Compiler c, int f, V x, java.util.function.IntSupplier other) {
-    Code code = c.code; boolean number = Compiler.kind(x) == 1; Long name = x instanceof V.Known && Compiler.kind(x) == 2 ? (long) terms.of(((V.Known) x).v) : null; if (!number && name == null) return other.getAsInt();
-    int kind = code.kind(f), to = code.regs++, zero = code.constant(0), low = code.constant(0xffffffffL); int n = number ? c.num(x) : 0;
-    Runnable otherwise = () -> { int v = other.getAsInt(); code.set(to, v); };
-    int fast = number ? code.and(code.op(Code.LT, code.constant(Terms.TUPLE - 1), kind), code.op(Code.LT, kind, code.constant(Terms.INTERVAL + 1))) : code.op(Code.EQ, kind, code.constant(Terms.RECORD));
-    Code.Text yes = code.block(() -> {
-      if (number) {
-        // Two cells of the domain are its ends. A tuple begins with 1.
-        int i = code.op(Code.SUB, n, code.pick(code.op(Code.EQ, kind, code.constant(Terms.TUPLE)), code.constant(1), code.read(code.read(f, zero, 2), zero, 2)));
-        int in = code.and(code.not(code.op(Code.LT, i, zero)), code.op(Code.LT, i, code.parts(f))); Code.Text a = code.block(() -> code.set(to, code.read(f, i, 3))), b = code.block(otherwise); code.branch(in, a, b);
-      } else fields(code, f, code.op(Code.AND, code.constant(name), low), 0, to, otherwise);
-    }), no = code.block(otherwise); code.branch(fast, yes, no); return to;
+  int at(Compiler c, int f, V x, Compiler.Reg other) {
+    Code code = c.code; boolean number = Compiler.kind(x) == 1; Long name = x instanceof V.Known && Compiler.kind(x) == 2 ? (long) terms.of(((V.Known) x).v) : null; if (!number && name == null) return other.get();
+    int kind = code.kind(f), zero = code.constant(0); if (!number) return c.lazily(code.op(Code.EQ, kind, code.constant(Terms.RECORD)), () -> field(c, f, code.op(Code.AND, code.constant(name), code.constant(0xffffffffL)), 0, other), other);
+    int n = c.num(x); return c.lazily(code.and(code.op(Code.LT, code.constant(Terms.TUPLE - 1), kind), code.op(Code.LT, kind, code.constant(Terms.INTERVAL + 1))), () -> {
+      // Two cells of the domain are its ends. A tuple begins with 1.
+      int i = code.op(Code.SUB, n, code.pick(code.op(Code.EQ, kind, code.constant(Terms.TUPLE)), code.constant(1), code.read(code.read(f, zero, 2), zero, 2)));
+      return c.lazily(code.and(code.not(code.op(Code.LT, i, zero)), code.op(Code.LT, i, code.parts(f))), () -> code.read(f, i, 3), other);
+    }, other);
   }
   private static final int FIELDS = 6;
-  private void fields(Code code, int f, int name, int i, int to, Runnable otherwise) {
-    if (i == FIELDS) { otherwise.run(); return; } int zero = code.constant(0), names = code.read(f, zero, 2);
-    // The names are the members of the domain. A record has at least one.
-    Code.Text there = code.block(() -> { int same = code.op(Code.EQ, code.op(Code.AND, code.read(names, zero, 2 + i), code.constant(0xffffffffL)), name); Code.Text a = code.block(() -> code.set(to, code.read(f, zero, 3 + i))), b = code.block(() -> fields(code, f, name, i + 1, to, otherwise)); code.branch(same, a, b); });
-    if (i == 0) { code.cur.take(there); return; } Code.Text none = code.block(otherwise); code.branch(code.op(Code.LT, code.constant(i), code.parts(f)), there, none);
+  /** The value of a field of a record, from its field number i on: the names are the members of the domain. A record has at least one. */
+  private int field(Compiler c, int f, int name, int i, Compiler.Reg other) {
+    if (i == FIELDS) return other.get(); Code code = c.code; int zero = code.constant(0);
+    Compiler.Reg there = () -> c.lazily(code.op(Code.EQ, code.op(Code.AND, code.read(code.read(f, zero, 2), zero, 2 + i), code.constant(0xffffffffL)), name), () -> code.read(f, zero, 3 + i), () -> field(c, f, name, i + 1, other));
+    return i == 0 ? there.get() : c.lazily(code.op(Code.LT, code.constant(i), code.parts(f)), there, other);
   }
   /** The members of a set whose bits are 1, in a set of up to 63. */
   int some(Code code, int set, int bits) { return direct(code, "some", new Terms.Question() { @Override long answer(long a, long b) {
@@ -503,20 +516,25 @@ final class Questions {
     private Object same;
     private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
     private Object value(Object v, int at) {
-      if (v instanceof Compiler.Lazy) comp.use((Compiler.Lazy) v, false);
+      if (v instanceof Compiler.Lazy && !dry) comp.use((Compiler.Lazy) v, false);
       if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); }
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
-      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]); k.key.append(sure ? "kept" : ""); if (comp.unsure(z, states[0], states[1])) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } Later l = new Later(z.expr, this, sure); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.always = sure; have.put(z, y); } if (enables |= comp.uses(z.expr).enables) comp.passed(z); else comp.touched(z, states[0], states[1]); same = y; return l; } finally { depth--; } }
-      if (v instanceof V) return part((V) v);
+      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]); k.key.append(sure ? "kept" : ""); if (comp.unsure(z, states[0], states[1])) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (comp.unsure(z, states[0], states[1]) && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } if (dry) { } else if (enables |= comp.uses(z.expr).enables) comp.passed(z); else comp.touched(z, states[0], states[1]); same = y; return l; } finally { depth--; } }
+      if (v instanceof V) return part(comp.sorted((V) v));
       if (v instanceof OpValue && !QuietTool.pure(v)) throw new Code.Ask("an operator in Java", true);
       k.key.append('d').append(number(v)).append(' '); same = v; return v;
     }
-    private int depth; /** Whether nobody knows if TLC has kept some function in it without a list. */ boolean unsure; private boolean enables;
+    private int depth; /** Whether somebody only wants to know what it reads. */ boolean dry; /** Whether nobody knows if TLC has kept some function in it without a list. */ boolean unsure; private boolean enables;
   }
   private Part[] given(Words k, V[] v) { if (v == null) return null; k.key.append("given "); return k.parts(v); }
+  /** The registers that one question for all of an expression would read; null if there can't be one, or if nobody knows how TLC has a function in it. */
+  int[] reads(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1) {
+    Words k = new Words(comp); Reader r = new Reader(k, s0, s1); r.dry = true; try { comp.domains(e); r.names(comp.uses(e), c, Compiler.NOW); } catch (Code.Ask x) { return null; } return r.unsure ? null : k.regs.stream().filter(x -> comp.code.known(x) == null).mapToInt(x -> x).toArray();
+  }
   /** What TLC's evaluator makes of an expression: a question whose words are all that it reads. `nodes`: parts of it that have the values `given` already. */
   int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, int control, SemanticNode[] nodes, V[] given) {
-    Words k = new Words(comp); k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(quiet.early ? "early " : " ").append(number(e)).append(comp.inside() ? " in " : " "); boolean test = comp.test; Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW);
+    comp.domains(e);
+    Words k = new Words(comp); k.works = true; k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(quiet.early ? "early " : " ").append(number(e)).append(comp.inside() ? " in " : " "); boolean test = comp.test; Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW);
     // The words of a set or an interval have places also where they are known, see `must`. Code for the question counts on their values, so with other values there it is another question.
     for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
     later = constant(comp, k); try { return ask(comp, k, () -> {
@@ -546,6 +564,7 @@ final class Questions {
   }
   /** The value of an expression that reads nothing that is only known later, in TLC's form; null if it does, or if that takes too long. */
   Value constant(Compiler comp, SemanticNode e, Compiler.Scope c, V[] s0, V[] s1, int steps, int control) {
+    comp.domains(e);
     if (!comp.fixed(e, c, s0, s1)) return null;
     Words k = new Words(comp); k.key.append(control).append(',').append(number(e)).append(' '); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); if (!constant(comp, k)) return null;
     for (int x : k.regs) k.key.append(' ').append(comp.code.known(x)); String s = k.key.toString(); Value v = constants.get(s); if (v != null) return v; String bad = failed.get(s); if (bad != null) throw new Failed(bad); if (comp.steps <= 0) return null;
@@ -620,17 +639,22 @@ final class Questions {
   private static boolean alike(Value a, Value b, boolean strict) { return same(new Value[] {a, b}, strict); }
   /**
    * What some values have in common, as far as it says whether TLC can compare each two of them. They are taken one after the other, so it takes as long as to read each of them once: to look at all pairs, and at all pairs of what is in them, takes far too long for sets of sets.
-   * Two tuples are only compared as far as both go, and two records where both have a field, so each place and each field has its own.
+   * Two tuples are only compared as far as both go, and two records where both have a field, so each place and each field has its own. And two functions of any kind are only compared if they have equally many arguments: without `strict`, there is one of these
+   * for each number of them.
    */
   private static final class Common {
     private static final int NOTHING = 0, NUMBER = 1, STRING = 2, TRUTH = 3, SET = 4, TUPLE = 5, FUNCTION = 6, RECORD = 7;
-    private final boolean strict; private int kind; /** Whether there is a model value among them; an interval that is too long to list; a set with a list; a function on numbers that has no list of them. */ private boolean model, wide, listed, numbers;
-    /** The members of sets, or what functions give; the arguments of functions. */ private Common of, from; private List<Common> places; private List<TupleValue> tuples; private Map<Integer, Common> fields;
+    private final boolean strict; private int kind; /** Whether there is a model value among them; an interval that is too long to list; a set with a list; a function on numbers that has no list of them. */ private boolean model, wide, listed, numbers; /** The type of the model values that have one. */ private int type;
+    /** The members of sets, or what functions give; the arguments of functions. */ private Common of, from; private List<Common> places; private List<TupleValue> tuples; private Map<Integer, Common> fields, sizes; /** Whether all functions here have equally many arguments. */ private boolean one;
     Common(boolean strict) { this.strict = strict; }
     /** False if TLC can't compare it with all that came before. */
     boolean add(Value v) {
-      if (v instanceof ModelValue) { if (strict && kind != NOTHING) return false; model = true; return true; } if (strict && model) return false;
+      if (v instanceof ModelValue) { int t = ((ModelValue) v).type; if (strict) { if (kind != NOTHING || model && t != type) return false; type = t; model = true; return true; } if (t == 0) { model = true; return true; } if (kind != NOTHING || type != 0 && type != t) return false; type = t; return true; } if (strict && model || type != 0) return false;
       int k = v instanceof IntValue ? NUMBER : v instanceof StringValue ? STRING : v instanceof BoolValue ? TRUTH : sort(v) == SETS ? SET : v instanceof TupleValue ? TUPLE : v instanceof FcnRcdValue ? FUNCTION : v instanceof RecordValue ? RECORD : NOTHING; if (k == NOTHING) return false;
+      if (!strict && !one && k >= TUPLE) {
+        if (kind != NOTHING && kind != FUNCTION) return false; kind = FUNCTION; int n = v instanceof TupleValue ? ((TupleValue) v).elems.length : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values.length : ((RecordValue) v).values.length; if (n == 0) return true;
+        if (sizes == null) sizes = new HashMap<>(); Common c = sizes.get(n); if (c == null) { sizes.put(n, c = new Common(false)); c.one = true; } return c.add(v);
+      }
       if (kind == NOTHING) { kind = k; if (k == SET || k == FUNCTION) of = new Common(strict); if (k == FUNCTION) from = new Common(strict); if (k == TUPLE) { places = new ArrayList<>(); tuples = new ArrayList<>(); } if (k == RECORD) fields = new HashMap<>(); }
       else if (kind == TUPLE && k == FUNCTION) { kind = FUNCTION; of = new Common(strict); from = new Common(strict); for (TupleValue t : tuples) if (!tuple(t)) return false; }
       else if (kind != k && !(kind == FUNCTION && k == TUPLE)) return false;
@@ -643,13 +667,15 @@ final class Questions {
       }
     }
     private boolean tuple(TupleValue t) { numbers = true; return numbers() && of.all(t.elems); }
-    private boolean numbers() { return !numbers || !from.model && (from.kind == NOTHING || from.kind == NUMBER); }
+    private boolean numbers() { return !numbers || !from.model && from.type == 0 && (from.kind == NOTHING || from.kind == NUMBER); }
     boolean all(Value[] l) { for (Value v : l) if (!add(v)) return false; return l.length <= 1 << 10 || kind <= TRUTH; }
   }
   static boolean same(Value[] l) { return same(l, true); }
   /** The same, but a model value can be among others. */
   static boolean near(Value[] l) { return same(l, false); }
   private static boolean same(Value[] l, boolean strict) { return new Common(strict).all(l); }
+  /** The same for the first `n` of them, however many there are. */
+  static boolean near(Value[] l, int n) { Common c = new Common(false); for (int i = 0; i < n; i++) if (!c.add(l[i])) return false; return true; }
 
   /** The members of a set; of an interval only the lowest, since all of them are numbers. */
   private static Value[] members(Value v) { return v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : ((IntervalValue) v).low > ((IntervalValue) v).high ? new Value[0] : new Value[] {IntValue.gen(((IntervalValue) v).low)}; }
@@ -659,11 +685,13 @@ final class Questions {
   private static boolean numbers(Value[] l) { for (Value v : l) if (!(v instanceof IntValue)) return false; return true; }
   /** Whether TLC can compare a value with everything that a set may have as a member. Only what the set is made of counts, and nobody lists it for that. */
   static boolean meets(Value s, Value x) {
-    if (x instanceof ModelValue) return ((ModelValue) x).type == 0; if (s instanceof IntervalValue) return x instanceof IntValue || ((IntervalValue) s).low > ((IntervalValue) s).high;
-    if (s instanceof SetEnumValue) { boolean simple = sort(x) == 0; ValueVec l = ((SetEnumValue) s).elems; for (int i = 0; i < l.size(); i++) { Value y = l.elementAt(i); if (simple ? y.getClass() != x.getClass() && !(y instanceof ModelValue && ((ModelValue) y).type == 0) : !alike(y, x, false)) return false; } return true; }
+    if (x instanceof ModelValue && ((ModelValue) x).type == 0) return true; if (s instanceof IntervalValue) return x instanceof IntValue || ((IntervalValue) s).low > ((IntervalValue) s).high;
+    if (s instanceof SetEnumValue) { boolean simple = sort(x) == 0; ValueVec l = ((SetEnumValue) s).elems; for (int i = 0; i < l.size(); i++) { Value y = l.elementAt(i); if (simple ? x instanceof ModelValue || y instanceof ModelValue ? !Shape.meets(Shape.atom(x), Shape.atom(y)) : y.getClass() != x.getClass() : !alike(y, x, false)) return false; } return true; }
     if (s instanceof UserValue) { Object u = ((UserValue) s).userObj; return x instanceof IntValue && (u instanceof tlc2.module.Naturals || u instanceof tlc2.module.Integers) || x instanceof StringValue && u instanceof tlc2.module.Strings; }
     if (s instanceof SetPredValue) return meets(((SetPredValue) s).inVal, x); if (s instanceof SetDiffValue) return meets(((SetDiffValue) s).set1, x);
-    if (s instanceof SetCupValue) return meets(((SetCupValue) s).set1, x) && meets(((SetCupValue) s).set2, x); if (s instanceof SetCapValue) return meets(((SetCapValue) s).set1, x) || meets(((SetCapValue) s).set2, x);
+    if (s instanceof SetCupValue) return meets(((SetCupValue) s).set1, x) && meets(((SetCupValue) s).set2, x); 
+    // The members of S \cap T are those of S, as they are written there: an equal one in T can have {0, 1, 2} as its domain and not 0..2, and TLC compares that in another way.
+    if (s instanceof SetCapValue) return meets(((SetCapValue) s).set1 instanceof Enumerable ? ((SetCapValue) s).set1 : ((SetCapValue) s).set2, x);
     if (s instanceof SubsetValue) { if (sort(x) != SETS || Shape.long_(x)) return false; // TLC lists an interval before it compares it with a set
       for (Value y : members(x)) if (!meets(((SubsetValue) s).set, y)) return false; return true; }
     if (s instanceof UnionValue) { Value t = ((UnionValue) s).set; if (t instanceof SubsetValue) return meets(((SubsetValue) t).set, x); if (!(t instanceof SetEnumValue)) return false; ValueVec l = ((SetEnumValue) t).elems; for (int i = 0; i < l.size(); i++) if (!meets(l.elementAt(i), x)) return false; return true; }
@@ -697,14 +725,17 @@ final class Questions {
   private static boolean foreign(Value[] l) { for (Value v : l) if (foreign(v)) return true; return false; }
 
   /** The same value sorted, as it will be as soon as somebody compares it or stores it. It asks where a part of it is not listed: TLC keeps it like that, and it can fail or show itself in another way. */
-  static Value whole(Value v) { Value w = sorted(v); if (w == null) throw no("a value that TLC does not list: " + v.getClass().getSimpleName()); return w; }
+  Value whole(Value v) { return whole(v, terms); }
+  private static Value whole(Value v, Terms t) { Value w = sorted(v, t); if (w == null) throw no("a value that TLC does not list: " + v.getClass().getSimpleName()); return w; }
   /** The same, or null. */
-  static Value sorted(Value v) {
-    if (Compiler.plain(v)) return v;
-    if (v instanceof TupleValue) { Value[] l = sorted(((TupleValue) v).elems); return l == null ? null : new TupleValue(l); }
-    if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; Value[] l = sorted(r.values); return l == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()).normalize(); }
-    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; Value[] l = sorted(f.values); if (l == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = sorted(f.domain); return d == null ? null : new FcnRcdValue(d, l, false).normalize(); }
-    if (v instanceof SetEnumValue) { Value[] l = sorted(((SetEnumValue) v).elems.toArray()); if (l == null) return null; SetEnumValue s = (SetEnumValue) new SetEnumValue(l, false).normalize(); return hides(l, s) ? null : s; }
+  static Value sorted(Value v) { return sorted(v, null); }
+  /** `t`: the sets of states may be in it, as they are. */
+  private static Value sorted(Value v, Terms t) {
+    if (Compiler.plain(v) || t != null && t.own(v)) return v;
+    if (v instanceof TupleValue) { Value[] l = sorted(((TupleValue) v).elems, t); return l == null ? null : new TupleValue(l); }
+    if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; Value[] l = sorted(r.values, t); return l == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()).normalize(); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; Value[] l = sorted(f.values, t); if (l == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = sorted(f.domain, t); return d == null ? null : new FcnRcdValue(d, l, false).normalize(); }
+    if (v instanceof SetEnumValue) { Value[] l = sorted(((SetEnumValue) v).elems.toArray(), t); if (l == null) return null; SetEnumValue s = (SetEnumValue) new SetEnumValue(l, false).normalize(); return hides(l, s) ? null : s; }
     return null;
   }
   /**
@@ -723,10 +754,10 @@ final class Questions {
     if (a instanceof TupleValue) return b instanceof TupleValue && written(((TupleValue) a).elems, ((TupleValue) b).elems);
     if (a instanceof RecordValue) return b instanceof RecordValue && written(((RecordValue) a).values, ((RecordValue) b).values);
     if (a instanceof FcnRcdValue) { if (!(b instanceof FcnRcdValue)) return false; FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && written(f.values, g.values) && (f.intv != null || written(f.domain, g.domain)); }
-    return a.getClass() == b.getClass();
+    return a.getClass() == b.getClass() && (Compiler.plain(a) || !(a instanceof Enumerable));
   }
   private static boolean written(Value[] a, Value[] b) { if (a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!written(a[i], b[i])) return false; return true; }
-  private static Value[] sorted(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = sorted(l[i])) == null) return null; return r; }
+  private static Value[] sorted(Value[] l, Terms t) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = sorted(l[i], t)) == null) return null; return r; }
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   static boolean steady(Value v) {
     if (Compiler.plain(v)) return true; if (!(v instanceof Enumerable)) return false;
@@ -738,7 +769,7 @@ final class Questions {
   private static void unions(Value v) {
     if (v instanceof SetCupValue) { unions(((SetCupValue) v).set1); unions(((SetCupValue) v).set2); } else if (v instanceof SetCapValue) { unions(((SetCapValue) v).set1); unions(((SetCapValue) v).set2); } else if (v instanceof SetDiffValue) unions(((SetDiffValue) v).set1); else if (v instanceof SetPredValue) unions(((SetPredValue) v).inVal);
     if (!(v instanceof UnionValue) || !(((UnionValue) v).set instanceof SetEnumValue)) return; ValueVec l = new ValueVec();
-    for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y)); } }
+    for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y, null)); } }
     if (l.size() > 1 && hides(l.toArray(), (SetEnumValue) new SetEnumValue(l.toArray(), false).normalize())) throw no("equal members of a union that are not the same");
   }
   /** Whether it has very many members that TLC makes one by one: the subsets of a set of more than 12, for example. */
@@ -750,7 +781,7 @@ final class Questions {
   static Value list(Value v) {
     if (v instanceof IntervalValue && !Shape.wide(v)) return v; if (Compiler.plain(v) && v instanceof SetEnumValue) return v; if (!(v instanceof Enumerable)) return null; unions(v);
     ValueVec l = new ValueVec(); ValueEnumeration n = ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED); Value a = null, b;
-    while ((b = n.nextElement()) != null) { if (l.size() == 1 << 17) return null; b = whole(b); if (a != null && a.compareTo(b) >= 0) { if (a.equals(b)) continue; return null; } l.addElement(a = b); }
+    while ((b = n.nextElement()) != null) { if (l.size() == 1 << 17) return null; b = whole(b, null); if (a != null && a.compareTo(b) >= 0) { if (a.equals(b)) continue; return null; } l.addElement(a = b); }
     return new SetEnumValue(l, true);
   }
 }

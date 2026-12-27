@@ -1,0 +1,12 @@
+---- MODULE EndWithErrorInGraph ----
+\* As in EndWithGraph, but the property fails for the last state.
+EXTENDS Naturals
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y \in 0..2
+Next == \/ x < 30 /\ x' = x + 1 /\ y' = y
+        \/ y < 30 /\ y' = y + 1 /\ x' = x
+Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+Inv == x + y < 25
+Live == <>(IF x + y = 25 THEN y = "a" ELSE x > 99)
+====

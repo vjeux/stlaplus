@@ -13,11 +13,13 @@ public final class MeetsT {
   private static Value atom(int k) {
     switch (k % 5) {
       case 0: case 4: return IntValue.gen(r.nextInt(4)); case 1: return new StringValue(UniqueString.of("" + (char) ('a' + r.nextInt(3)))); case 2: return r.nextBoolean() ? BoolValue.ValTrue : BoolValue.ValFalse;
-      default: return models[r.nextInt(models.length)];
+      default: { int g = group; return models[g == 0 ? r.nextInt(2) : g == 1 ? r.nextInt(4) : r.nextInt(3) == 0 ? 4 : r.nextInt(2)]; }
     }
   }
+  /** Which model values come: without a type; these and `A_0`, `A_1`; these and `B_0`. */ private static int group;
   /** Mostly of one kind, so that TLC can put them in order. */
-  private static Value atoms(int k) {
+  private static Value atoms(int k) { group = r.nextInt(3); return atoms1(k); }
+  private static Value atoms1(int k) {
     if (k % 5 == 4 && r.nextInt(2) == 0) { int low = r.nextInt(3); return new IntervalValue(low, low + r.nextInt(3) - 1); } int n = r.nextInt(4); TreeSet<Value> m = new TreeSet<>(); for (int i = 0; i < n; i++) m.add(atom(k)); if (r.nextInt(6) == 0) m.add(models[0]);
     return new SetEnumValue(m.toArray(new Value[0]), true);
   }
@@ -32,7 +34,7 @@ public final class MeetsT {
     }
   }
   /** A value like the members of a set of that kind, sometimes with another domain, or of another length, or with a part of another kind. */
-  private static Value like(int k, int d) {
+  private static Value like(int k, int d) { if (r.nextInt(3) == 0) group = r.nextInt(3);
     if (r.nextInt(20) == 0) k = r.nextInt(8 * 8 * 8 * 8); if (r.nextInt(30) == 0) return models[0]; if (d <= 0) return atom(k); int next = k / 8;
     switch (k % 8) {
       case 0: return atom(next); case 1: { int n = r.nextInt(3); List<Value> l = new ArrayList<>(); if (d == 1 && next % 5 == 4 && r.nextInt(3) == 0) return new IntervalValue(0, r.nextInt(3)); for (int i = 0; i < n; i++) l.add(like(next, d - 1)); return new SetEnumValue(l.toArray(new Value[0]), false); }
@@ -51,7 +53,7 @@ public final class MeetsT {
   private static SetEnumValue list(Value s) { if (!few(s, 600)) return null; try { SetEnumValue l = (SetEnumValue) Compiler.fresh(s).toSetEnum(); if (l != null) l.normalize(); return l; } catch (RuntimeException e) { return null; } }
   private static String show(Value v) { try { return v.toUnquotedString(); } catch (RuntimeException e) { return v.getClass().getSimpleName(); } }
   public static void main(String[] a) throws Exception {
-    long seed = Long.parseLong(a[0]); int count = Integer.parseInt(a[1]); long yes = 0, no = 0, careful = 0, none = 0, compared = 0, in = 0, bad = 0; ModelValue.init(); models = new ModelValue[2]; for (int i = 0; i < models.length; i++) models[i] = (ModelValue) ModelValue.make("m" + i);
+    long seed = Long.parseLong(a[0]); int count = Integer.parseInt(a[1]); long yes = 0, no = 0, careful = 0, none = 0, compared = 0, in = 0, bad = 0; ModelValue.init(); String[] names = {"m0", "m1", "A_0", "A_1", "B_0"}; models = new ModelValue[names.length]; for (int i = 0; i < models.length; i++) models[i] = (ModelValue) ModelValue.make(names[i]);
     for (int c = 0; c < count; c++) {
       r = new Random(seed * 1000003 + c); r.nextInt(); int k = r.nextInt(8 * 8 * 8 * 8), d = 1 + r.nextInt(3); Value s = set(k, d), x; try { x = like(k, d); x.deepNormalize(); } catch (RuntimeException e) { continue; }
       boolean said = Engine.meets(s, x); SetEnumValue l = list(s); if (l == null) { none++; continue; } String wrong = null;

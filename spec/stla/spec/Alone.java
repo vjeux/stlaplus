@@ -24,7 +24,7 @@ final class Alone {
       Clean.drop(c); Alone r = new Alone(q, w, c); r.slots = c.regs;
       if (Run.MACHINE > 0) try { Mach m = new Mach(c); r.at = Machine.code(m.code()); r.slots = c.slots; } catch (LinkageError e) { }
       return r;
-    } catch (Terms.Full | IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); w.open = "no code: " + e; return null; } finally { q.quiet.early = early; Run.doing(o); }
+    } catch (Terms.Full e) { throw e; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); w.open = "no code: " + e; return null; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); w.open = "no code: " + e; return null; } finally { q.quiet.early = early; Run.doing(o); }
   }
   long of(long[] w) {
     long[] r = free.poll(); if (r == null) r = new long[slots]; System.arraycopy(w, 0, r, 1, work.n); runs++; boolean ok = false; long k = 0;

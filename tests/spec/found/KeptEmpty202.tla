@@ -1,0 +1,10 @@
+---- MODULE KeptEmpty202 ----
+(* An empty function with two arguments is no sequence as long as TLC keeps it as it was written. *)
+EXTENDS Integers, Sequences, FiniteSets, TLC
+VARIABLES n, o
+vars == <<n, o>>
+Q(f) == f[1] = 1 /\ DOMAIN f = {1, 2}
+Init == n = 0 /\ o = 0
+Next == n < 12 /\ n' = n + 1 /\ o' = 0
+Inv == n < 5 \/ [f |-> [a \in {}, b \in {1} |-> 1]].f \in Seq(Nat)
+====

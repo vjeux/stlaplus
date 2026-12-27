@@ -23,7 +23,7 @@ final class Sieve {
     try {
       for (tla2sany.semantic.SymbolNode n : c.uses(v.pred).names.keySet()) if (n.getKind() == tla2sany.semantic.ASTConstants.VariableDeclKind) return null;
       List<Value> l = new ArrayList<>(); if (!(size(v.inVal) >= LEAST) || !add(v.inVal, v, l)) return null; if (Run.MACHINE == 2) check(v, l); return l;
-    } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return null; }
+    } catch (IllegalStateException e) { Run.slip(e, "while a filter was listed"); return null; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); return null; }
   }
   private static void check(SetPredValue v, List<Value> l) {
     try { compare(v, l); } catch (IllegalStateException e) { throw e; } catch (RuntimeException | StackOverflowError e) { throw new IllegalStateException("a filter that TLC can't compare: " + e); }

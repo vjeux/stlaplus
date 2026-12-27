@@ -2,6 +2,7 @@ package stla.spec;
 
 import java.util.Set;
 import tlc2.output.EC;
+import tlc2.value.impl.FcnLambdaValue;
 
 /**
  * Warnings of TLC's evaluator, where the compiler lets it work at another time or more often than TLC does, or leaves something out.
@@ -17,12 +18,21 @@ public final class Hush {
   static final int PRINT = 0, STOP = 1, MUTE = 2;
   // What this thread does with them, and whether one has ended an evaluation: TLC's evaluator catches exceptions on the way and throws others.
   private static final ThreadLocal<int[]> now = ThreadLocal.withInitial(() -> new int[2]);
-  private static int set(int how) { int[] n = now.get(); int o = n[0]; if (o == PRINT) n[1] = 0; if (o != MUTE) n[0] = how; return o; }
+  private static int set(int how) { int[] n = now.get(); int o = n[0]; if (o == PRINT) { n[1] = 0; lists.get().clear(); } if (o != MUTE) n[0] = how; return o; }
   /** While the compiler lets TLC's evaluator work. Answers with what has to be put back afterwards. */
   static int stop() { return set(STOP); }
   static int mute() { return set(MUTE); }
   static void back(int how) { now.get()[0] = how; }
   static boolean stopped() { return now.get()[1] != 0; }
+  /**
+   * Functions of TLC that have got a list of their values while the compiler let TLC's evaluator work. If that fails, TLC does the same again, and has to find them as they were: for the text of an error TLC lists a function that it had kept as it
+   * was written, and with the list the next error has another text.
+   */
+  private static final ThreadLocal<java.util.ArrayList<FcnLambdaValue>> lists = ThreadLocal.withInitial(java.util.ArrayList::new);
+  /** For `FcnLambdaValue`: it has just got its list. */
+  public static void listed(FcnLambdaValue f) { if (now.get()[0] == STOP) lists.get().add(f); }
+  /** The evaluation has failed, and TLC does it again. All other workers stand still, or there are none. */
+  static void failed() { for (FcnLambdaValue f : lists.get()) f.fcnRcd = null; lists.get().clear(); }
 
   /** For `MP`: a warning would be printed. Answers true if it must not. */
   public static boolean kept() { int[] n = now.get(); if (n[0] == STOP) { n[1] = 1; throw new RuntimeException("a warning", null, false, false) { }; } return n[0] == MUTE; }

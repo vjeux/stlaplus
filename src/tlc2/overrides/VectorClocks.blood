@@ -1,0 +1,342 @@
+namespace stla
+
+// Translated from tlc2/overrides/VectorClocks.java
+
+// Copyright (c) 2023 Microsoft Research. All rights reserved.
+// Copyright (c) 2023, Oracle and/or its affiliates.
+//
+// The MIT License (MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+// AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+// WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Contributors:
+//   Markus Alexander Kuppe - initial API and implementation
+// class tlc2.overrides.VectorClocks
+@derive(Copy, Eq) pub struct VectorClocks { pub r: u32 }
+pub const VectorClocks.null: VectorClocks = VectorClocks { r: 0 }
+@inline(always) pub fn VectorClocks.nn(this: VectorClocks, site: u64) -> VectorClocks fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks.keep(this: VectorClocks, sf: u32, k: u64, vm: VM) -> VectorClocks { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_VectorClocks || (k >= CLASS_COUNT && vm.isUser(k, C_VectorClocks)) }
+@inline(always) pub fn VectorClocks.cast(o: u32, vm: VM) -> VectorClocks fails { Ex } { if o != 0 && !VectorClocks.is(o, vm) { fail badCast(o, C_VectorClocks, vm) }; VectorClocks { r: o } }
+
+@inline(always) pub fn VectorClocks.init(this: VectorClocks) {
+    return ()
+}
+pub fn VectorClocks.new(vm: VM, mut th: Th) -> VectorClocks needs { Os } fails { Ex } {
+    let this = VectorClocks { r: alloc(C_VectorClocks, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+// Remove this node from its children, i.e., reduce the in-degree of this node's
+// children by one.
+// The implementation is inspired by (MIT licensed) ShiViz. Specifically:
+// https://github.com/DistributedClocks/shiviz/blob/
+// ff02d48ed2bcda065f326aa25409cb317be9feb9/js/model/modelGraph.js
+@overflow(wrap)
+pub fn VectorClocks.causalOrder(v: TupleValue, opClock: OpValue, opNode: OpValue, opDomain: OpValue, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    // A1) Sort each node's individual log which can be totally ordered.
+    let sf = th.enter(6, 13, vm)?
+    let n2l: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
+    {
+        let j: i32 = 0
+        th.more(sf, 6, 8, vm)
+        while j < v.nn(0x473e7bb)?.elems_(vm).len(0x4c8d1bf, vm)? {
+            th.poll(vm)
+            let val: Value = Value { r: v.nn(0x473e7bb)?.elems_(vm).at(j, 0x9e9b6f9, vm)? }.keep(sf, 1, vm)
+            let nodeId: Value = ({ let t1: OpValue = opNode; let t2: Arr = Arr.from([val.r], C_Value, vm, mut th)?.keep(sf, 2, vm); OpValue.eval_Values_int_v(t1.nn(0xa769c87)?, t2, EvalControl.Clear, vm, mut th)? }).keep(sf, 2, vm)
+            let vc: Value = ({ let t3: OpValue = opClock; let t4: Arr = Arr.from([val.r], C_Value, vm, mut th)?.keep(sf, 3, vm); OpValue.eval_Values_int_v(t3.nn(0x1755f80)?, t4, EvalControl.Clear, vm, mut th)? }).keep(sf, 3, vm)
+            let nodeTime: Value = ({ let t5: Value = vc; let t6: Arr = Arr.from([nodeId.r], C_Value, vm, mut th)?.keep(sf, 4, vm); Value.select(t5.nn(0xe026f22)?, t6, vm, mut th)? }).keep(sf, 4, vm)
+            let dom: Enumerable = Enumerable.cast(Value.toSetEnum_v(({ let t7: OpValue = opDomain; let t8: Arr = Arr.from([vc.r], C_Value, vm, mut th)?.keep(sf, 5, vm); OpValue.eval_Values_int_v(t7.nn(0x377d98e)?, t8, EvalControl.Clear, vm, mut th)? }).keep(sf, 6, vm).nn(0x0e8fbb0)?, vm, mut th)?.r, vm)?.keep(sf, 5, vm)
+            let list: LinkedList = LinkedList.cast(({ let t9: Map = n2l; let t10: Object = Object { r: nodeId.r }; let t11: Function_java = Function_java { r: VectorClocks_L1.new(vm, mut th)?.r }.keep(sf, 6, vm); Map.computeIfAbsent_v(t9.nn(0x1e8de06)?, t10, t11, vm, mut th)? }).r, vm)?
+            let _ = { let t12: LinkedList = list.keep(sf, 7, vm); let t13: Object = Object { r: VectorClocks_GraphNode.new(vc, nodeTime, dom, val, vm, mut th)?.r }.keep(sf, 6, vm); LinkedList.add_Object_v(t12.nn(0xbf150b2)?, t13, vm, mut th)? }
+            j = j + 1
+        }
+        th.sp = sf + 6
+    }
+    // A2) Totally order each node's vector clocks in the log! They are likely
+    // already be ordered, because a single process is unlike to have its log
+    // reordered.
+    { let t14: Iterable = Iterable { r: Map.values_v(n2l.nn(0xda04076)?, vm, mut th)?.r }.keep(sf, 2, vm); let t15: Consumer = Consumer { r: VectorClocks_L2.new(vm, mut th)?.r }.keep(sf, 1, vm); Iterable.forEach_v(t14.nn(0x0b2df39)?, t15, vm, mut th)? }
+    // It suffices the compare the node's vector clock value because a node's vector
+    // clock value is incremented on every receive: "Each time a process receives a
+    // message, it increments its own logical clock in the vector by one and ...'
+    // ----------------------------------------------------------------------- //
+    // B) Merge the totally ordered logs into a directed acyclic graph (DAG).
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(n2l.nn(0x8b2667b)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x1a69b72)?, vm, mut th)?.keep(sf, 1, vm)
+        th.more(sf, 6, 13, vm)
+        while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
+            th.poll(vm)
+            let host: Value = Value.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
+            {
+                let list: LinkedList = LinkedList.cast(Map.get_v(n2l.nn(0x7407713)?, Object { r: host.r }, vm, mut th)?.r, vm)?.keep(sf, 3, vm)
+                // Initialize the global vector clock.
+                let globalClock: Map = Map { r: HashMap.new(vm, mut th)?.r }.keep(sf, 4, vm)
+                { let t16: Iterable = Iterable { r: Map.keySet_v(n2l.nn(0x8b2667b)?, vm, mut th)?.r }.keep(sf, 6, vm); let t17: Consumer = Consumer { r: VectorClocks_L3.new(globalClock, vm, mut th)?.r }.keep(sf, 5, vm); Iterable.forEach_v(t16.nn(0x261eec9)?, t17, vm, mut th)? }
+                {
+                    let i: i32 = 0
+                    while i < LinkedList.size_v(list.nn(0x91f804d)?, vm, mut th)? {
+                        th.poll(vm)
+                        let gn: VectorClocks_GraphNode = VectorClocks_GraphNode.cast(LinkedList.get_v(list.nn(0x5865fc9)?, i, vm, mut th)?.r, vm)?.keep(sf, 5, vm)
+                        let _ = { let t18: Map = globalClock; let t19: Object = Object { r: host.r }; let t20: Object = Object { r: VectorClocks_GraphNode.getTime(gn.nn(0xbc9bee7)?, vm).r }; Map.put_v(t18.nn(0x88a35c6)?, t19, t20, vm, mut th)? }
+                        let c: Value = VectorClocks_GraphNode.getClock(gn.nn(0xd7acd04)?, vm).keep(sf, 6, vm)
+                        let hosts: ValueEnumeration = Enumerable.elements_v(VectorClocks_GraphNode.getHosts(gn.nn(0xf45af00)?, vm).nn(0x592fa21)?, vm, mut th)?.keep(sf, 7, vm)
+                        let otherHost: Value = Value.null
+                        while (({ otherHost = ValueEnumeration.nextElement_v(hosts.nn(0x00d79c0)?, vm, mut th)?.keep(sf, 8, vm); otherHost }).r != 0) {
+                            th.poll(vm)
+                            let time: Value = ({ let t21: Value = c; let t22: Arr = Arr.from([otherHost.r], C_Value, vm, mut th)?.keep(sf, 9, vm); Value.select(t21.nn(0xf9c43b2)?, t22, vm, mut th)? }).keep(sf, 9, vm)
+                            if (IValue.compareTo_v(IValue { r: Value.cast(Map.get_v(globalClock.nn(0xb456b2f)?, Object { r: otherHost.r }, vm, mut th)?.r, vm)?.r }.keep(sf, 10, vm).nn(0xcc90cac)?, Object { r: time.r }, vm, mut th)? < 0) {
+                                let _ = Map.put_v(globalClock.nn(0x88a35c6)?, Object { r: otherHost.r }, Object { r: time.r }, vm, mut th)?
+                                let idx: i32 = IntValue.cast(time.r, vm)?.nn(0x7aa2d53)?.val_(vm) - 1
+                                { let t23: VectorClocks_GraphNode = gn; let t24: VectorClocks_GraphNode = VectorClocks_GraphNode.cast(LinkedList.get_v(LinkedList.cast(Map.get_v(n2l.nn(0x7407713)?, Object { r: otherHost.r }, vm, mut th)?.r, vm)?.keep(sf, 11, vm).nn(0xcdd12cf)?, idx, vm, mut th)?.r, vm)?.keep(sf, 12, vm); VectorClocks_GraphNode.addParent(t23.nn(0xb9a1f3d)?, t24, vm, mut th)? }
+                            }
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+        }
+        th.sp = sf + 6
+    }
+    // ----------------------------------------------------------------------- //
+    // C) Pop one of the DAG's roots (zero in-degree) and append it to the list. We
+    // know that at least one head of lists will be a root.
+    let sorted: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(v.nn(0x473e7bb)?.elems_(vm).len(0x4c8d1bf, vm)?, vm, mut th)? }).r }.keep(sf, 1, vm)
+    let i: i32 = 0
+    while (({ let t25: i32 = i; i = t25 + 1; t25 }) < v.nn(0x473e7bb)?.elems_(vm).len(0x4c8d1bf, vm)?) {
+        th.poll(vm)
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(n2l.nn(0x8b2667b)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0x1a69b72)?, vm, mut th)?.keep(sf, 2, vm)
+            while Iterator.hasNext_v(i_.nn(0x4f0ceb2)?, vm, mut th)? {
+                th.poll(vm)
+                let host: Value = Value.cast(Iterator.next_v(i_.nn(0xa0e7749)?, vm, mut th)?.r, vm)?
+                {
+                    let list: LinkedList = LinkedList.cast(Map.get_v(n2l.nn(0x7407713)?, Object { r: host.r }.keep(sf, 3, vm), vm, mut th)?.r, vm)?.keep(sf, 3, vm)
+                    if (AbstractCollection.isEmpty_v(AbstractCollection { r: list.r }.nn(0x64cc4ad)?, vm, mut th)?) {
+                        continue
+                    }
+                    if !VectorClocks_GraphNode.hasParents(VectorClocks_GraphNode.cast(LinkedList.peek_v(list.nn(0x18f34d6)?, vm, mut th)?.r, vm)?.keep(sf, 4, vm).nn(0x37dd90e)?, vm, mut th)? {
+                        let g: VectorClocks_GraphNode = VectorClocks_GraphNode.cast(LinkedList.remove_v(list.nn(0xc0fa200)?, vm, mut th)?.r, vm)?
+                        let _ = { let t26: List_java = sorted; let t27: Object = Object { r: VectorClocks_GraphNode.delete(g.keep(sf, 5, vm).nn(0x7ba9a3c)?, vm, mut th)?.r }; List_java.add_Object_v(t26.nn(0xa5dad5d)?, t27, vm, mut th)? }
+                    }
+                }
+            }
+        }
+    }
+    if (!vm.noAssert && !(Collection.size_v(Collection { r: sorted.r }.nn(0x7a67b93)?, vm, mut th)? == v.nn(0x473e7bb)?.elems_(vm).len(0x4c8d1bf, vm)?)) && vm.asserts(C_VectorClocks) {
+        VectorClocks.causalOrder_x1(vm, mut th)?
+        return leave(Value.null, sf, mut th)
+    }
+    return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(Arr.cast(({ let t28: Collection = Collection { r: sorted.r }; let t29: Arr = Arr.new(Collection.size_v(Collection { r: sorted.r }.nn(0x7a67b93)?, vm, mut th)?, C_Value, vm, mut th)?.keep(sf, 2, vm); Collection.toArray_Objects_v(t28.nn(0x4d7f71c)?, t29, vm, mut th)? }).r, C_Value, vm)?.keep(sf, 3, vm), vm, mut th)? }).r }, sf, mut th)
+}
+
+// A part of causalOrder that ends with an exception.
+@cold fn VectorClocks.causalOrder_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
+}
+
+@inline(always) pub fn VectorClocks.lambda_causalOrder_2(globalClock: Map, h: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = { let t1: Map = globalClock; let t2: Object = Object { r: h.r }; let t3: Object = Object { r: IntValue.ValZero_(IntValue.on(vm, mut th)?).r }; Map.put_v(t1.nn(0x2f7f623)?, t2, t3, vm, mut th)? }
+    return ()
+}
+
+pub fn VectorClocks.lambda_causalOrder_1(list: LinkedList, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    { let t1: List_java = List_java { r: list.r }; let t2: Comparator = Comparator { r: VectorClocks_1.new(vm, mut th)?.r }.keep(sf, 0, vm); List_java.sort_v(t1.nn(0x86d0fbe)?, t2, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+@inline(always) pub fn VectorClocks.lambda_causalOrder_0(k: Value, vm: VM, mut th: Th) -> LinkedList needs { Os } fails { Ex } {
+    return LinkedList.new(vm, mut th)?
+}
+
+// java.util.function.Function for tlc2.overrides.VectorClocks.lambda$causalOrder$0(Ltlc2.value.impl.Value;)Ljava.util.LinkedList;
+@derive(Copy, Eq) pub struct VectorClocks_L1 { pub r: u32 }
+pub const VectorClocks_L1.null: VectorClocks_L1 = VectorClocks_L1 { r: 0 }
+@inline(always) pub fn VectorClocks_L1.nn(this: VectorClocks_L1, site: u64) -> VectorClocks_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_L1.keep(this: VectorClocks_L1, sf: u32, k: u64, vm: VM) -> VectorClocks_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_L1 }
+@inline(always) pub fn VectorClocks_L1.cast(o: u32, vm: VM) -> VectorClocks_L1 fails { Ex } { if o != 0 && !VectorClocks_L1.is(o, vm) { fail badCast(o, C_VectorClocks_L1, vm) }; VectorClocks_L1 { r: o } }
+pub fn VectorClocks_L1.new(vm: VM, mut th: Th) -> VectorClocks_L1 needs { Os } fails { Ex } {
+    let this = VectorClocks_L1 { r: alloc(C_VectorClocks_L1, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn VectorClocks_L1.apply(this: VectorClocks_L1, a0: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: VectorClocks.lambda_causalOrder_0(Value.cast(a0.r, vm)?, vm, mut th)?.r }
+}
+
+// java.util.function.Consumer for tlc2.overrides.VectorClocks.lambda$causalOrder$1(Ljava.util.LinkedList;)V
+@derive(Copy, Eq) pub struct VectorClocks_L2 { pub r: u32 }
+pub const VectorClocks_L2.null: VectorClocks_L2 = VectorClocks_L2 { r: 0 }
+@inline(always) pub fn VectorClocks_L2.nn(this: VectorClocks_L2, site: u64) -> VectorClocks_L2 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_L2.keep(this: VectorClocks_L2, sf: u32, k: u64, vm: VM) -> VectorClocks_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_L2 }
+@inline(always) pub fn VectorClocks_L2.cast(o: u32, vm: VM) -> VectorClocks_L2 fails { Ex } { if o != 0 && !VectorClocks_L2.is(o, vm) { fail badCast(o, C_VectorClocks_L2, vm) }; VectorClocks_L2 { r: o } }
+pub fn VectorClocks_L2.new(vm: VM, mut th: Th) -> VectorClocks_L2 needs { Os } fails { Ex } {
+    let this = VectorClocks_L2 { r: alloc(C_VectorClocks_L2, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn VectorClocks_L2.accept(this: VectorClocks_L2, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    VectorClocks.lambda_causalOrder_1(LinkedList.cast(a0.r, vm)?, vm, mut th)?
+    return ()
+}
+
+// java.util.function.Consumer for tlc2.overrides.VectorClocks.lambda$causalOrder$2(Ljava.util.Map;Ltlc2.value.impl.Value;)V
+@derive(Copy, Eq) pub struct VectorClocks_L3 { pub r: u32 }
+pub const VectorClocks_L3.null: VectorClocks_L3 = VectorClocks_L3 { r: 0 }
+@inline(always) pub fn VectorClocks_L3.nn(this: VectorClocks_L3, site: u64) -> VectorClocks_L3 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_L3.keep(this: VectorClocks_L3, sf: u32, k: u64, vm: VM) -> VectorClocks_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_L3 }
+@inline(always) pub fn VectorClocks_L3.cast(o: u32, vm: VM) -> VectorClocks_L3 fails { Ex } { if o != 0 && !VectorClocks_L3.is(o, vm) { fail badCast(o, C_VectorClocks_L3, vm) }; VectorClocks_L3 { r: o } }
+@inline(always) pub fn VectorClocks_L3.c0_(this: VectorClocks_L3, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+pub fn VectorClocks_L3.new(c0: Map, vm: VM, mut th: Th) -> VectorClocks_L3 needs { Os } fails { Ex } {
+    let this = VectorClocks_L3 { r: alloc(C_VectorClocks_L3, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    published()
+    return this
+}
+pub fn VectorClocks_L3.accept(this: VectorClocks_L3, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    VectorClocks.lambda_causalOrder_2(this.c0_(vm), Value.cast(a0.r, vm)?, vm, mut th)?
+    return ()
+}
+
+// class tlc2.overrides.VectorClocks$GraphNode
+@derive(Copy, Eq) pub struct VectorClocks_GraphNode { pub r: u32 }
+pub const VectorClocks_GraphNode.null: VectorClocks_GraphNode = VectorClocks_GraphNode { r: 0 }
+@inline(always) pub fn VectorClocks_GraphNode.nn(this: VectorClocks_GraphNode, site: u64) -> VectorClocks_GraphNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_GraphNode.keep(this: VectorClocks_GraphNode, sf: u32, k: u64, vm: VM) -> VectorClocks_GraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_GraphNode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_GraphNode }
+@inline(always) pub fn VectorClocks_GraphNode.cast(o: u32, vm: VM) -> VectorClocks_GraphNode fails { Ex } { if o != 0 && !VectorClocks_GraphNode.is(o, vm) { fail badCast(o, C_VectorClocks_GraphNode, vm) }; VectorClocks_GraphNode { r: o } }
+@inline(always) pub fn VectorClocks_GraphNode.parents_(this: VectorClocks_GraphNode, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.parents_set(this: VectorClocks_GraphNode, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VectorClocks_GraphNode.children_(this: VectorClocks_GraphNode, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.children_set(this: VectorClocks_GraphNode, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VectorClocks_GraphNode.value_(this: VectorClocks_GraphNode, vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.value_set(this: VectorClocks_GraphNode, v: Value, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VectorClocks_GraphNode.clock_(this: VectorClocks_GraphNode, vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.clock_set(this: VectorClocks_GraphNode, v: Value, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VectorClocks_GraphNode.domain_(this: VectorClocks_GraphNode, vm: VM) -> Enumerable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Enumerable { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.domain_set(this: VectorClocks_GraphNode, v: Enumerable, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VectorClocks_GraphNode.time_(this: VectorClocks_GraphNode, vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn VectorClocks_GraphNode.time_set(this: VectorClocks_GraphNode, v: Value, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+
+pub fn VectorClocks_GraphNode.init(this: VectorClocks_GraphNode, clock: Value, time: Value, domain: Enumerable, value: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.parents_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }, vm)
+    this.children_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }, vm)
+    this.clock_set(clock, vm)
+    this.time_set(time, vm)
+    this.domain_set(domain, vm)
+    this.value_set(value, vm)
+    return ()
+}
+pub fn VectorClocks_GraphNode.new(a0: Value, a1: Value, a2: Enumerable, a3: Value, vm: VM, mut th: Th) -> VectorClocks_GraphNode needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = VectorClocks_GraphNode { r: alloc(C_VectorClocks_GraphNode, 7, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+@inline(always) pub fn VectorClocks_GraphNode.getClock(this: VectorClocks_GraphNode, vm: VM) -> Value {
+    return this.clock_(vm)
+}
+
+@inline(always) pub fn VectorClocks_GraphNode.getTime(this: VectorClocks_GraphNode, vm: VM) -> Value {
+    return this.time_(vm)
+}
+
+@inline(always) pub fn VectorClocks_GraphNode.getHosts(this: VectorClocks_GraphNode, vm: VM) -> Enumerable {
+    return this.domain_(vm)
+}
+
+@inline(always) pub fn VectorClocks_GraphNode.hasParents(this: VectorClocks_GraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return !Collection.isEmpty_v(Collection { r: this.parents_(vm).r }.nn(0x51973bc)?, vm, mut th)?
+}
+
+pub fn VectorClocks_GraphNode.addParent(this: VectorClocks_GraphNode, p: VectorClocks_GraphNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Collection.add_v(Collection { r: this.parents_(vm).r }.nn(0x857fc17)?, Object { r: p.r }, vm, mut th)?
+    let _ = Collection.add_v(Collection { r: p.nn(0x0584fe5)?.children_(vm).r }.nn(0x2ed5395)?, Object { r: this.r }, vm, mut th)?
+    return ()
+}
+
+pub fn VectorClocks_GraphNode.delete(this: VectorClocks_GraphNode, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    // Remove this node from its children, i.e., reduce the in-degree of this node's
+    // children by one.
+    let sf = th.enter(1, 1, vm)?
+    { let t1: Iterable = Iterable { r: this.children_(vm).r }; let t2: Consumer = Consumer { r: VectorClocks_GraphNode_L1.new(this, vm, mut th)?.r }.keep(sf, 0, vm); Iterable.forEach_v(t1.nn(0x708f2b1)?, t2, vm, mut th)? }
+    return leave(this.value_(vm), sf, mut th)
+}
+
+@inline(always) pub fn VectorClocks_GraphNode.lambda_delete_0(this: VectorClocks_GraphNode, g: VectorClocks_GraphNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Collection.remove_v(Collection { r: g.nn(0xa1896e2)?.parents_(vm).r }.nn(0xf0c670f)?, Object { r: this.r }, vm, mut th)?
+    return ()
+}
+
+// java.util.function.Consumer for tlc2.overrides.VectorClocks$GraphNode.lambda$delete$0(Ltlc2.overrides.VectorClocks$GraphNode;)V
+@derive(Copy, Eq) pub struct VectorClocks_GraphNode_L1 { pub r: u32 }
+pub const VectorClocks_GraphNode_L1.null: VectorClocks_GraphNode_L1 = VectorClocks_GraphNode_L1 { r: 0 }
+@inline(always) pub fn VectorClocks_GraphNode_L1.nn(this: VectorClocks_GraphNode_L1, site: u64) -> VectorClocks_GraphNode_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_GraphNode_L1.keep(this: VectorClocks_GraphNode_L1, sf: u32, k: u64, vm: VM) -> VectorClocks_GraphNode_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_GraphNode_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_GraphNode_L1 }
+@inline(always) pub fn VectorClocks_GraphNode_L1.cast(o: u32, vm: VM) -> VectorClocks_GraphNode_L1 fails { Ex } { if o != 0 && !VectorClocks_GraphNode_L1.is(o, vm) { fail badCast(o, C_VectorClocks_GraphNode_L1, vm) }; VectorClocks_GraphNode_L1 { r: o } }
+@inline(always) pub fn VectorClocks_GraphNode_L1.c0_(this: VectorClocks_GraphNode_L1, vm: VM) -> VectorClocks_GraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; VectorClocks_GraphNode { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+pub fn VectorClocks_GraphNode_L1.new(c0: VectorClocks_GraphNode, vm: VM, mut th: Th) -> VectorClocks_GraphNode_L1 needs { Os } fails { Ex } {
+    let this = VectorClocks_GraphNode_L1 { r: alloc(C_VectorClocks_GraphNode_L1, 2, vm, mut th)? }
+    vm.putL(this.r, 1, c0.r)
+    published()
+    return this
+}
+pub fn VectorClocks_GraphNode_L1.accept(this: VectorClocks_GraphNode_L1, a0: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    { let t1: VectorClocks_GraphNode = VectorClocks_GraphNode.cast(a0.r, vm)?; VectorClocks_GraphNode.lambda_delete_0(this.c0_(vm).nn(0)?, t1, vm, mut th)? }
+    return ()
+}
+
+// class tlc2.overrides.VectorClocks$1 implements java.util.Comparator
+@derive(Copy, Eq) pub struct VectorClocks_1 { pub r: u32 }
+pub const VectorClocks_1.null: VectorClocks_1 = VectorClocks_1 { r: 0 }
+@inline(always) pub fn VectorClocks_1.nn(this: VectorClocks_1, site: u64) -> VectorClocks_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn VectorClocks_1.keep(this: VectorClocks_1, sf: u32, k: u64, vm: VM) -> VectorClocks_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn VectorClocks_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_VectorClocks_1 }
+@inline(always) pub fn VectorClocks_1.cast(o: u32, vm: VM) -> VectorClocks_1 fails { Ex } { if o != 0 && !VectorClocks_1.is(o, vm) { fail badCast(o, C_VectorClocks_1, vm) }; VectorClocks_1 { r: o } }
+
+@inline(always) pub fn VectorClocks_1.init(this: VectorClocks_1) {
+    return ()
+}
+pub fn VectorClocks_1.new(vm: VM, mut th: Th) -> VectorClocks_1 needs { Os } fails { Ex } {
+    let this = VectorClocks_1 { r: alloc(C_VectorClocks_1, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+@inline(always) pub fn VectorClocks_1.compare_VectorClocks_GraphNode_VectorClocks_GraphNode(this: VectorClocks_1, o1: VectorClocks_GraphNode, o2: VectorClocks_GraphNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    // It suffices the compare the node's vector clock value because a node's vector
+    // clock value is incremented on every receive: "Each time a process receives a
+    // message, it increments its own logical clock in the vector by one and ...'
+    return { let t1: IValue = IValue { r: VectorClocks_GraphNode.getTime(o1.nn(0xc958729)?, vm).r }; let t2: Object = Object { r: VectorClocks_GraphNode.getTime(o2.nn(0x596c430)?, vm).r }; IValue.compareTo_v(t1.nn(0x783b6bb)?, t2, vm, mut th)? }
+}
+
+@inline(always) pub fn VectorClocks_1.compare_Object_Object(this: VectorClocks_1, o1: Object, o2: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return VectorClocks_1.compare_VectorClocks_GraphNode_VectorClocks_GraphNode(this, VectorClocks_GraphNode.cast(o1.r, vm)?, VectorClocks_GraphNode.cast(o2.r, vm)?, vm, mut th)?
+}

@@ -2,6 +2,7 @@ package stla.spec;
 
 import java.util.*;
 import tla2sany.semantic.*;
+import tlc2.TLCGlobals;
 import tlc2.tool.*;
 import tlc2.tool.impl.*;
 import tlc2.util.Context;
@@ -28,24 +29,42 @@ final class Unsorted {
   private static Tool last; private static boolean said;
   /** Whether there is one in what the code would work out. */
   static synchronized boolean in(Tool t) {
-    if (t == last) return said; Unsorted u = new Unsorted(t);
+    if (t == last) return said; Unsorted u = new Unsorted(t); if (TLCGlobals.getNumWorkers() > 1 && Shared.in(t)) { last = t; return said = true; }
     try { u.all(); } catch (StackOverflowError e) { u.found = true; } u.found |= u.keyed && u.shown && u.mixed;
     if (u.found) { Run.count("no code: a value that TLC sorts later"); if (Deopt.ON) Deopt.once("no code", u.what, "", "a value that TLC lists or sorts later"); } last = t; return said = u.found;
   }
   private void all() {
     for (int i = 0; i < tool.getInitStateSpec().size(); i++) look(tool.getInitStateSpec().elementAt(i));
-    for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedInits(), tool.getImpliedActions(), tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) look(a);
+    for (Action[] l : new Action[][] {tool.getInvariants(), tool.getImpliedInits(), tool.getImpliedActions(), tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) look(a);
+    for (Action a : tool.getActions()) { look(a.pred); acts(a.con); }
     for (ExprNode[] l : new ExprNode[][] {tool.getModelConstraints(), tool.getActionConstraints()}) for (ExprNode e : l) look(e);
     look(tool.getViewSpec());
   }
   private void look(Action a) { look(a.pred); look(a.con); }
   private void look(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { found |= c.getValue() instanceof OpLambdaValue; value(c.getValue(), null); } }
+  /** The same for an action. The code waits until TLC has sorted what stands there, see `Compiler.waits`. With several workers it depends on the timing who sorts it when, so there TLC does everything. */
+  private void acts(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { Object v = c.getValue(); found |= v instanceof OpLambdaValue; if (!(TLCGlobals.getNumWorkers() == 1 && v instanceof Value && Compiler.late((Value) v))) value(v, null); } }
   /** What a name stands for. */
   private void value(Object v, SymbolNode n) {
     if (found || v == null) return;
     if (v instanceof LazyValue) { if (seen.add(v)) { look(((LazyValue) v).expr); look(((LazyValue) v).con); } }
     else if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; if (BuiltInOPs.getOpCode(d.getName()) == 0 && seen.add(d)) look(d.getBody()); }
-    else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) { boolean r = Questions.loose((Value) v) || sequences((Value) v) && ranges(n) || keeps((Value) v, n); found |= r; if (r && what.isEmpty()) what = (n == null ? "a value without a name" : n.getName() + " at " + n.getLocation()) + ", " + v.getClass().getSimpleName(); } // `keeps` can find something behind another name
+    else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) { boolean r = Questions.loose((Value) v) || range((Value) v) && noticed((Value) v) || keeps((Value) v, n); found |= r; if (r && what.isEmpty()) what = (n == null ? "a value without a name" : n.getName() + " at " + n.getLocation()) + ", " + v.getClass().getSimpleName(); } // `keeps` can find something behind another name
+  }
+  /**
+   * Whether somebody compares, counts or prints a constant with a Seq(S) in it. If all of them are only looked into, nobody lists or sorts the S: TLC keeps it as it was written until the end. An S always counts if
+   * already the look into it changes something: see `stirs`, and the condition of a filter can list what the filter has in its context.
+   */
+  private boolean noticed(Value v) { if (deep(v, true) || stirred(v)) return true; if (notice == null) notice = Shared.sequences(tool); return notice; } private Boolean notice;
+  /** Whether TLC sorts or lists something in the S of a Seq(S) when somebody looks for a value in it. */
+  private static boolean stirred(Value v) { if (v instanceof UserValue) { Value s = Filled.range(v); return s != null && stirs(s); } if (Compiler.plain(v)) return false; boolean[] r = {false}; parts(v, x -> r[0] |= stirred(x)); return r[0]; }
+  /** The same for a set. TLC compares the value with the members of a list, and sorts these for it, but not the list. It compares the domain of a function with that of a set of functions, and it sorts what it goes through for a UNION. */
+  private static boolean stirs(Value v) {
+    if (Compiler.plain(v)) return false; if (v instanceof UserValue) { Value s = Filled.range(v); return s != null && stirs(s); }
+    if (v instanceof SetEnumValue) { for (Value x : ((SetEnumValue) v).elems.toArray()) if (!Compiler.plain(x)) return true; return false; }
+    if (v instanceof SetOfFcnsValue) return !Compiler.plain(((SetOfFcnsValue) v).domain) || stirs(((SetOfFcnsValue) v).range); if (v instanceof UnionValue && !Compiler.plain(((UnionValue) v).set)) return true;
+    if (!(v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue || v instanceof SubsetValue || v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue || v instanceof SetPredValue || v instanceof UnionValue)) return true;
+    boolean[] r = {false}; parts(v, x -> r[0] |= stirs(x)); return r[0];
   }
   /** Whether there is something hidden in a constant that TLC can list later. It is made again for that: then what has a name can be told from what is only there. */
   private boolean keeps(Value v, SymbolNode n) {
@@ -54,14 +73,16 @@ final class Unsorted {
     return true;
   }
   /** Whether there is a filter or a function in a value that has a context with something else in it than itself, or an EXCEPT; or a Seq(S). */
-  private static boolean deep(Value v) {
-    if (Compiler.plain(v)) return false; if (v instanceof UserValue) return sequences(v);
+  private static boolean deep(Value v) { return deep(v, false); }
+  /** `within`: a Seq(S) only counts if there is such a filter or function in the S. */
+  private static boolean deep(Value v, boolean within) {
+    if (Compiler.plain(v)) return false; if (v instanceof UserValue) { Value s = Filled.range(v); return s != null && (!within || deep(s, true)); }
     if (v instanceof SetPredValue && !((SetPredValue) v).con.isEmpty()) return true;
-    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; if (f.hasRcd()) return deep(f.getRcd()); if (f.held().length > 0) return true; for (Context c = f.getCon(); !c.isEmpty(); c = c.next()) if (c.getValue() != v) return true; return deep(f.getDomain()); }
-    boolean[] r = {false}; parts(v, x -> r[0] |= deep(x)); return r[0];
+    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; if (f.hasRcd()) return deep(f.getRcd(), within); if (f.held().length > 0) return true; for (Context c = f.getCon(); !c.isEmpty(); c = c.next()) if (c.getValue() != v) return true; return deep(f.getDomain(), within); }
+    boolean[] r = {false}; parts(v, x -> r[0] |= deep(x, within)); return r[0];
   }
   private boolean hidden(Value v, Set<Object> once) {
-    if (Compiler.plain(v) || !once.add(v) || named(v)) return false; if (v instanceof UserValue) return lists(v, Collections.emptySet()); boolean[] r = {false};
+    if (Compiler.plain(v) || !once.add(v) || named(v)) return false; if (v instanceof UserValue) return lists(v, Collections.emptySet()) && noticed(v); boolean[] r = {false};
     if (v instanceof SetPredValue) r[0] = holds(((SetPredValue) v).con, once); else if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; r[0] = holds(f.getCon(), once) || hidden(f.getDomain(), once); for (Value x : f.held()) r[0] |= lists(x, once); }
     parts(v, x -> r[0] |= hidden(x, once)); return r[0];
   }
@@ -114,18 +135,18 @@ final class Unsorted {
     UniqueString o = null; for (ExprOrOpArgNode x : args) { UniqueString n = ((StringValue) ((OpApplNode) x).getArgs()[0].getToolObject(id)).getVal(); if (o != null && o.compareTo(n) > 0) return true; o = n; } return false;
   }
   private QuietTool quiet() { if (quiet == null) { quiet = new QuietTool(tool); quiet.rough = true; } return quiet; }
-  /** Whether something in the value of `TLCEval(e)` is not sorted after TLC has worked it out. With names from outside, TLC does that again each time. */
+  /** Whether something in the value of `TLCEval(e)` is not sorted after TLC has worked it out, or can be listed later. TLC keeps that value at this place of the text. With names from outside, it works it out again each time. */
   private boolean open(SemanticNode e) {
-    if (!makes(e, Collections.newSetFromMap(new IdentityHashMap<>()))) return false;
-    Value v; try { v = quiet().value(e, Context.Empty, TLCState.Empty, TLCState.Empty, 1 << 20, EvalControl.Clear, null, null); if (v instanceof TupleValue || v instanceof RecordValue) v = v.toFcnRcd(); v.deepNormalize(); } catch (RuntimeException x) { return true; } finally { quiet().filled(); }
-    return Questions.loose(v) || sequences(v) && range(v);
+    for (Object n : ((ExprNode) e).getAllParams()) if (n instanceof FormalParamNode) return false; if (!makes(e, Collections.newSetFromMap(new IdentityHashMap<>()))) return false;
+    Value v; try { v = quiet().value(e, Context.Empty, TLCState.Empty, TLCState.Empty, 1 << 20, EvalControl.Clear, null, null); Value w = v.toSetEnum(); if (w == null) w = v.toFcnRcd(); if (w != null) v = w; v.deepNormalize(); } catch (RuntimeException x) { return true; } finally { quiet().filled(); }
+    return Questions.loose(v) || range(v) || lists(v, Collections.emptySet());
   }
-  /** Whether a function or a record is made in an expression, or in what it uses: only the domain of a function has parts that are not sorted. */
+  /** Whether a function, a record, or a set that TLC does not list is made in an expression, or in what it uses. In nothing else is there a part that is not sorted or not listed. */
   private boolean makes(SemanticNode e, Set<Object> seen) {
     if (e == null) return false;
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); int op = BuiltInOPs.getOpCode(n.getName()); if (op == ToolGlobals.OPCODE_fc || op == ToolGlobals.OPCODE_nrfs || op == ToolGlobals.OPCODE_rfs || op == ToolGlobals.OPCODE_rc || op == ToolGlobals.OPCODE_sof || op == ToolGlobals.OPCODE_sor) return true;
+        OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); int op = BuiltInOPs.getOpCode(n.getName()); if (op == ToolGlobals.OPCODE_fc || op == ToolGlobals.OPCODE_nrfs || op == ToolGlobals.OPCODE_rfs || op == ToolGlobals.OPCODE_rc || op == ToolGlobals.OPCODE_sof || op == ToolGlobals.OPCODE_sor || op == ToolGlobals.OPCODE_subset || op == ToolGlobals.OPCODE_cp) return true;
         if (op == 0 && made(n, seen)) return true; for (ExprOrOpArgNode x : a.getArgs()) if (makes(x, seen)) return true; if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) if (makes(x, seen)) return true; return false;
       }
       case ASTConstants.LetInKind: for (OpDefNode d : ((LetInNode) e).getLets()) if (makes(d.getBody(), seen)) return true; return makes(((LetInNode) e).getBody(), seen);
@@ -141,16 +162,12 @@ final class Unsorted {
   /** Whether there is no function in a constant. */
   private static boolean plain(Value v) { if (v instanceof SetEnumValue) { for (Value x : ((SetEnumValue) v).elems.toArray()) if (!plain(x)) return false; return true; } return atom(v) || v instanceof IntervalValue; }
   /** Whether there is a Seq(S) in a value. */
-  private static boolean sequences(Value v) {
+  static boolean sequences(Value v) {
     if (v instanceof UserValue) return ((UserValue) v).userObj instanceof tlc2.module.Sequences; if (Compiler.plain(v)) return false; boolean[] r = {false}; parts(v, x -> r[0] |= sequences(x)); return r[0];
   }
-  /** Whether what stands in one of these is not sorted. TLC keeps the S to itself, so the constant is made again. A set of numbers or strings is no matter: it is sorted before it is written. */
-  private boolean ranges(SymbolNode n) {
-    if (!(n instanceof OpDefNode) || ((OpDefNode) n).getArity() != 0) return true;
-    try { return range(quiet().value(((OpDefNode) n).getBody(), Context.Empty, TLCState.Empty, TLCState.Empty, 1 << 20, EvalControl.Clear, null, null)); } catch (RuntimeException x) { return true; } finally { quiet().filled(); }
-  }
-  private boolean range(Value v) {
-    if (v instanceof UserValue) { Value s = quiet().of(v); if (s == null) return ((UserValue) v).userObj instanceof tlc2.module.Sequences; if (s instanceof SetEnumValue) { for (Value x : ((SetEnumValue) s).elems.toArray()) if (!atom(x)) return Questions.loose(s); return false; } return Questions.loose(s) || range(s); }
+  /** Whether the S of a Seq(S) that TLC has is not sorted. TLC doesn't sort it with the constant, unless it is the value of another one. */
+  private static boolean range(Value v) {
+    if (v instanceof UserValue) { Value s = Filled.range(v); return s != null && (Questions.loose(s) || range(s)); }
     if (Compiler.plain(v)) return false; boolean[] r = {false}; parts(v, x -> r[0] |= range(x)); return r[0];
   }
   private static boolean atom(Value v) { return v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue; }

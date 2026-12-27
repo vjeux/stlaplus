@@ -9,11 +9,11 @@ import tlc2.value.impl.Value;
 /**
  * The next states of a worker. Each action is done completely by its code, or by TLC's evaluator as if there were no code: the code hands
  * its states over only after it has come to its end. All that happens to a state afterwards is up to TLC's `Worker`.
- * Each worker has its own, so nothing here is shared. `-Dstla.compile=true` turns it on.
+ * Each worker has its own, so nothing here is shared. `-Dstla.compile=false` turns it off.
  */
 public final class Run {
-  /** Only if somebody asks for it, and never where the system lets nobody write code: in a browser, for example. */
-  private static final boolean ON = Boolean.getBoolean("stla.compile") && Machine.works();
+  /** Off if somebody says so, and where the system lets nobody write code: in a browser, for example. Then TLC works alone, as if there were no compiler. */
+  private static final boolean ON = !"false".equalsIgnoreCase(System.getProperty("stla.compile")) && Machine.works();
   /** 1: machine code; 2: machine code and the interpreter beside it, which must agree; 0: the interpreter alone. */
   static final int MACHINE = Integer.getInteger("stla.compile.machine", 1);
   private boolean machine;
@@ -172,14 +172,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (done.size() < MOST) { left -= 100; for (tla2sany.semantic.OpDeclNode v : s.getVars()) if (left > 0) weigh((tlc2.value.impl.Value) s.lookup(v.getName())); }
     if (done.size() >= MOST || left <= 0) done = null; else done.add(s);
   }
-  /** Takes a value off `left`: more than its bytes are, also where values share parts. Those that are not listed can hold anything, so they take all. */
+  /** Takes a value off `left`: more than its bytes are, also where values share parts. Those that have no number in a state can hold anything, so they take all. */
   private void weigh(tlc2.value.impl.Value v) {
     left -= 64;
     if (v instanceof tlc2.value.impl.TupleValue) weigh(((tlc2.value.impl.TupleValue) v).elems);
     else if (v instanceof tlc2.value.impl.RecordValue) weigh(((tlc2.value.impl.RecordValue) v).values);
     else if (v instanceof tlc2.value.impl.FcnRcdValue) { tlc2.value.impl.FcnRcdValue f = (tlc2.value.impl.FcnRcdValue) v; weigh(f.values); if (f.domain != null) weigh(f.domain); }
     else if (v instanceof tlc2.value.impl.SetEnumValue) { tlc2.value.impl.ValueVec l = ((tlc2.value.impl.SetEnumValue) v).elems; left -= 32L * l.size(); for (int i = 0; i < l.size() && left > 0; i++) weigh(l.elementAt(i)); }
-    else if (!Engine.listed(v)) left = 0;
+    else if (!Engine.listed(v)) left -= Terms.keeps(v) ? 64L * v.size() : left; // TLC has a list of it by now
   }
   private void weigh(tlc2.value.impl.Value[] l) { left -= 32L * l.length; for (int i = 0; i < l.length && left > 0; i++) weigh(l[i]); }
   /**
@@ -226,13 +226,43 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
-  /** Which of them TLC compares, and so whether it fails, depends on whether a set of them is sorted already. */
-  private static boolean typed() { if (tlc2.value.impl.ModelValue.mvs != null) for (tlc2.value.impl.ModelValue m : tlc2.value.impl.ModelValue.mvs) if (m.type != 0) return true; return false; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return can(tool, all) ? new Run(tool) : null; }
+  /** When this worker has begun with its state in TLC's way. */
+  private long onset;
+  /**
+   * With several workers, an error ends TLC in another way than with one: while one worker fails, writes the text and prints the trace, the others go on. One of them can find a violated invariant first, and what they find decides whether TLC fails
+   * again when it evaluates once more for the positions. In the store one state is done after the other. So before an error is reported, the others go on, if they have stood still, and there is no store any more. No worker makes code now: the end
+   * comes soon, and until then all of them should be as fast as in TLC.
+   *
+   * In Java's TLC it takes some milliseconds to fail for the first time. In models where several ways go on side by side, the others do 100 to 300 states meanwhile. So the worker that has failed waits until they have done so many. Another one that
+   * fails meanwhile waits behind it. If something is violated (`e` is null), TLC reports that at once.
+   *
+   * It is different if the state has many next states: in TLC the others take the first ones while this worker still looks for more. If one of them fails, too, TLC always reports that from some 100 to 300 next states on. So with many new states the
+   * others get the time for as many, also if something is violated, and whoever fails among them goes first.
+   *
+   * Nobody waits if there is nothing to do or somebody has reported something (`over`), and if the states take long, only as long as the others would have had in TLC, at most a second.
+   */
+  public void others(Throwable e, int fresh, java.util.function.BooleanSupplier over) throws java.io.IOException {
+    if (line == null || TLCGlobals.continuation || e instanceof OutOfMemoryError || e instanceof INextStateFunctor.InvariantViolatedException) return;
+    boolean late = fresh >= OVERTAKEN; if (e == null && !late) return;
+    if (first && line.closed()) {
+      line.took = System.nanoTime() - onset; if (stored()) in.leave(); full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
+      count("an error: the others go on"); line.failed = true; line.release(); onset = System.nanoTime();
+    } else if (!line.failed) return;
+    line.turns(e == null ? fresh : fresh + MEANWHILE, onset + Math.min(1000000000L, 10000000L + 2 * line.took), late, over);
+  }
+  private static final int MEANWHILE = 150, OVERTAKEN = 64;
+  /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. */
+  public Exact exact(tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
+    if (!EXACT || !(e instanceof RuntimeException) || engine == null && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
+    return Exact.of(tool, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, s, t, e, what, places);
+  }
+  /** `-Dstla.compile.exact=false`: an error is about the states that the code has made. */
+  static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));
   /** Whether any code may be made. */
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
-    String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : typed() ? "typed model values" : TLCGlobals.setBound < 64 ? "a small -maxSetSize"
+    String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < 64 ? "a small -maxSetSize"
         : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : null;
     if (s == null) return !Unsorted.in(tool); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
@@ -284,9 +314,11 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
         TLCState t = engine.state(i, s, p); b.add(t); Print f = engine.print(i, p);
         if (plain != null && tested) {
           Engine.Tests x = engine.tests(i, p, 1); Tool l = tool;
+          if (x != null) { // there are no more than some thousand of them
           said("the constraints", x.model, in, i, p, t, () -> l.isInModel(t) && l.isInActions(s, t));
           said("the implied actions", x.implied, in, i, p, t, () -> { for (Action y : l.getImpliedActions()) if (!l.isValid(y, s, t)) return false; return true; });
           said("the invariants", x.valid, in, i, p, t, () -> { for (Action y : l.getInvariants()) if (!l.isValid(y, t)) return false; return true; });
+          }
         }
         if (f != null && plain != null) { String x, y; try { x = "" + f.of(engine.out, p + 1, engine.kept); } catch (RuntimeException e) { x = "an error"; } try { y = "" + t.fingerPrint(); } catch (RuntimeException e) { y = "an error"; } if (!x.equals(y)) throw new IllegalStateException("fingerprint " + x + " and not " + y + " for\n" + t); }
       }
@@ -305,9 +337,15 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** There was no memory for the code, or it would only ask. From now on TLC does everything. */
   private boolean off;
   /** Something is not as it should be while code is made. Nothing of it was used yet, so TLC goes on without code. */
-  private void mistake(IllegalStateException e) { if (STRICT) throw e; count("MISTAKE while code was made: " + e.getMessage()); stop(); }
+  private void mistake(IllegalStateException e) { slip(e, "while code was made"); stop(); }
+  /** A mistake that shows itself where nothing of its result was used yet: what it was about is left to TLC, and the run goes on. For tests, it ends the run. */
+  static void slip(IllegalStateException e, String when) { if (STRICT) throw e; if (COUNTS) count("MISTAKE " + when + ": " + e.getMessage()); if (Deopt.ON) Deopt.once("mistake", "", "", when + ": " + e.getMessage()); }
+  /** `-Dstla.compile.slip=N`, for tests: every N-th piece of code that is made, and every N-th answer, has such a mistake. Not with `strict`. */
+  private static final int SLIP = Integer.getInteger("stla.compile.slip", 0); private static int slips;
+  static void slips() { if (SLIP > 0 && ++slips % SLIP == 0) throw new IllegalStateException("a mistake for a test"); }
   private void stop() { off = full = true; machine = false; if (line == null) done = null; engine.drop(); }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
+    if (line != null) { onset = System.nanoTime(); if (line.failed) line.turn(); }
     if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
@@ -325,7 +363,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       // longer ways. Then TLCGet("level") is higher there, in TLC too: the longer a worker holds a state, the more often.
       // What the others would do meanwhile is not worth much: the store needs a small part of that time for it. And it needs to know all of these states.
       if (seen == next && first && line.hope && !line.closed()) line.close(host);
-      if (seen == next) try { engine.look(s); engine.compile(); taught += engine.wrote(); if (engine.helps()) machine = MACHINE > 0 && engine.machine(); else { if (Deopt.ON) for (int i = 0; i < actions.length; i++) Deopt.none(engine, "action " + Deopt.name(actions[i]), engine.codes[i]); stop(); } } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
+      if (seen == next) try { engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
       return;
     }
     if (alone) { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "only the store may have code, because of constraints and temporal properties"); } tool.getNextStates(to, s); return; }

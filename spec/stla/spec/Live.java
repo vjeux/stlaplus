@@ -146,7 +146,8 @@ public final class Live implements ILiveCheck {
   /** Whether nobody can notice how often something is evaluated. */
   private boolean quiet(Parts[][] st, Parts[][] sp) {
     for (Side s : sides) if (!s.small()) { used = false; return no("a large tableau: " + s.nodes + " nodes"); }
-    Pure p = new Pure(tool); if (tool.getViewSpec() != null && !p.of(tool.getViewSpec())) return no("a view that somebody notices");
+    // Each fingerprint works the view out, and here they are taken before the predicates.
+    Pure p = new Pure(tool); if (tool.getViewSpec() != null && !p.of(tool.getViewSpec())) { used = false; return no("a view that somebody notices"); }
     for (Side s : sides) { for (Parts x : st[s.number]) if (!pure(x, p)) return no(x); for (Parts x : sp[s.number]) if (!pure(x, p)) return no(x); for (Parts[] y : s.nodeTests) for (Parts x : y) if (!pure(x, p)) return no(x); }
     for (Action a : tool.getActions()) if (!p.of(a.pred) || !p.all(a.con)) return no("an action that somebody notices: " + a.getName());
     for (tla2sany.semantic.ExprNode e : tool.getModelConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
@@ -369,6 +370,7 @@ public final class Live implements ILiveCheck {
   @Override public void addNextState(ITool t, TLCState s, long fp, SetOfStates next) throws IOException {
     if (states != null) throw new IllegalStateException("a state that TLC does not have");
     if (used && again()) alone();
+    if (used && over && stopped && possible && alike == null && !closed && numbers.find(fp) == done) { if (tried || !last(t, s, next)) { alone(); tlc.addNextState(t, s, fp, next); } return; }
     int me = used ? numbers.find(fp) : -1;
     if (used && alike != null) { if (!stopped && me == done && alike(t, s, me, next)) return; alone(); }
     if (used && (stopped || me != done || !add(me) || next.size() != n)) alone();
@@ -398,6 +400,36 @@ public final class Live implements ILiveCheck {
     sure = count; done = me + 1;
   }
 
+  /** For `Worker`: the search has ended with an error, and nobody will look at the graph any more. */
+  public void over() { over = true; }
+  private boolean over;
+  /**
+   * The state in which the search has ended. TLC still puts it into its graph, and that can only be noticed if something fails or warns then, or if a behavior comes to a point from which on nothing matters: that is one more error. TLC may make all
+   * next states of this state again for that, also those behind the error. So all of them are looked at here, more than TLC does. If nothing happens, TLC's own graph is not needed, and it can have many millions of steps. False if TLC has to do it.
+   */
+  private boolean last(ITool t, TLCState s, SetOfStates next) {
+    Map<Long, Integer> numbered = states == null ? null : new HashMap<>();
+    int old = Hush.stop(); try {
+      SetOfStates all = new SetOfStates(64); for (int i = next.size(); i > 0; i--) { TLCState y = next.next(); all.put(y.fingerPrint(), y, tool); } next.resetNext();
+      for (Action a : t.getActions()) { StateVec v = t.getNextStates(a, s); for (int i = 0; i < v.size(); i++) { TLCState y = v.elementAt(i); if (!t.isGoodState(y)) return false; if (t.isInModel(y) && t.isInActions(s, y)) all.put(y.fingerPrint(), y, tool); } }
+      int me = done, m = all.size(); TLCState[] l = new TLCState[m]; for (int i = 0; i < m; i++) { l[i] = all.next(); long fp = l[i].fingerPrint(); int k; if (numbered != null) { k = states.number(l[i]); if (k < 0) k = count; numbered.put(fp, k); } else { k = numbers.find(fp); if (k < 0) { if (!take(numbers.needs())) return false; k = numbers.add(fp); } } saw(k); }
+      if (!add(me) || n != m) return false; byte[] one = new byte[ones.size()];
+      for (TLCState y : l) {
+        int k = numbered != null ? numbered.get(y.fingerPrint()) : numbers.find(y.fingerPrint()), at = place[find(k)]; byte[] two = new byte[twos.size()], node = new byte[ones.size()]; boolean known = known(k);
+        for (Side x : sides) { for (int j : x.newStep) if (say(stepTests.get(j), t, s, y, one, two)) step(at, j, 1); if (!known) for (int j = 0; j < x.nodes; j++) { boolean r = true; for (Parts z : x.nodeTests[j]) if (!(r = say(z, t, y, null, node, null))) break; if (r) node(k, x.word * 64 + x.shift + j, 1); } }
+      }
+      for (Side x : sides) for (int j : x.newState) if (say(stateTests.get(j), t, s, null, one, null)) state(j, 1);
+      for (Side x : sides) if (x.stops && !reach(x, me)) return false; end(); Run.count("the last state, without TLC's graph"); return true;
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); return false; } finally { next.resetNext(); Hush.back(old); }
+  }
+
+  /** The same while the store has the states: `s` is the present one. If TLC has to do it, what the search has found so far stays as it was. Nobody looks a second time: which nodes a behavior can reach is written down by now, so nothing would be new. */
+  private boolean tried;
+  boolean ended(ITool t, TLCState s) {
+    tried = true; int had = count; int[] l = Arrays.copyOf(list, n); SetOfStates next = new SetOfStates(16); next.put(s.fingerPrint(), s, tool); if (last(t, s, next)) return true;
+    count = had; begin(); for (int k : l) saw(k); return false;
+  }
+
   // ---------------------------------------------------------------- with a view or symmetry
 
   /** What is said about steps of `Alike`: `steps` has it, one after the other. */
@@ -416,7 +448,7 @@ public final class Live implements ILiveCheck {
     int old = Hush.stop(); try {
       Alike.Near n = about(t, s); for (int i = next.size(); i > 0; i--) if (!step(t, s, next.next(), n)) { next.resetNext(); return false; } next.resetNext();
       return add(me, n, source(t, w -> (TLCState) w), next.capacity());
-    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { next.resetNext(); return false; } finally { Hush.back(old); } // TLC finds the error again
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); next.resetNext(); return false; } finally { Hush.back(old); } // TLC finds the error again
   }
   /** What TLC says about other states that it has at hand, for the present state. It makes their next states for that. */
   Alike.Source source(ITool t, java.util.function.Function<Object, TLCState> state) {
