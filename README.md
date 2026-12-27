@@ -47,12 +47,13 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 **It is off by default, because it can still give a wrong result in rare cases.** So run without it for a result that matters. What we know of in 1.0.0:
 
 - It can miss the error that TLC reports for values of different kinds, or report it later: where a specification looks for a value in a union such as `Nat \cup {"none"}`, that is of a set that TLC doesn't list with one that it does.
+- It can miss an error in a filter over an intersection such as `{f \in [0..2 -> S] \cap [{0, 1, 2} -> T] : ...}`, where the two sides write the domain of their functions in different ways.
 - With `TLCEval` of a tuple or record that has a union or a set of subsets inside, it can make too many states, stop with an error that isn't one, or miss one.
 - If one step goes through `SUBSET S` and another one through `S`, where `S` is a set that TLC doesn't list, it can count too many generated states.
 - With more than one worker, a specification whose result depends on when TLC lists one of its sets can end without an error that TLC reports.
 - With a large value in a variable and little memory, it can end with "Java heap space" where TLC doesn't.
 
-The first four are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
+The first five are repaired already and come with the next release. [DESIGN.md](DESIGN.md) has the details, and all mistakes of earlier versions; [spec/ENGINE.md](spec/ENGINE.md) says how it works.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
