@@ -1,0 +1,10 @@
+---- MODULE ListedInTheFirstState ----
+EXTENDS Integers, FiniteSets
+VARIABLES n, o, p
+K == UNION {SUBSET {1, 2}, SUBSET {2, 3}}
+Op(S) == S
+A == ~(n % 8 = 7) /\ n < 60 /\ n' = n + 1 /\ o' = (IF n = 99 THEN Op(K) ELSE {}) /\ p' = 0
+B == n % 8 = 7 /\ n < 60 /\ n' = n + 1 /\ o' = o /\ p' \in K
+Init == n = 0 /\ o = K /\ p = 0
+Next == B \/ A
+====

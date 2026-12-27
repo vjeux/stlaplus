@@ -471,8 +471,11 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.Fcn && s != null && s.kind == Shape.FCN && ((V.Fcn) v).kind == s.form && V2.same(((V.Fcn) v).dom, s.list)) { V.Fcn f = (V.Fcn) v; V[] l = f.vals.clone(); for (int i = 0; i < l.length; i++) l[i] = stored(l[i], s.parts[i]); return new V.Fcn(f.kind, f.dom, l); }
     throw ask("a value that TLC does not list", true);
   }
-  /** A new object for a state: it gets a list there. In TLC a constant of the specification gets one with the first such state, but nobody who asks for its members hears of that: where the order would be another one then, the code asks. */
-  private static Value apart(Value v) { try { return fresh(v); } catch (Code.Ask e) { return v; } }
+  /**
+   * A new object for a state: it gets a list there, for its fingerprint. In TLC, that can be a constant of the specification itself, and from then on its members come in another order, or each only once. So the copy of a constant gets a list here, too, if somebody can
+   * notice that: then TLC has to do the first such state, see `QuietTool.filled`. With a VIEW, TLC only lists what is in the view, see `Terms.viewed`.
+   */
+  private Value apart(Value v) { if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && v.size() > Terms.WRITTEN_MOST)) v.fingerPrint(tlc2.util.FP64.New()); try { return fresh(v); } catch (Code.Ask e) { return v; } }
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;
   /** The word of the view of a state. TLC has sorted all values by then. */
