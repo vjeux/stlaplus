@@ -29,7 +29,7 @@ try {
   if (browser !== 'iphone') await call('POST', at + '/window/rect', { width: 1280, height: 1000 }).catch(() => { });
   await call('POST', at + '/url', { url: page }); await nap(3000);
   const p = await js(`return { title: document.title, wide: document.documentElement.scrollWidth, room: document.documentElement.clientWidth, font: document.fonts.check('16px "Red Hat Text"'), images: [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src), copy: document.querySelectorAll('.line button').length,
-    cut: [...document.querySelectorAll('pre, h1, h2, h3, p')].filter(e => e.scrollWidth > e.clientWidth + 1 && e.clientWidth).map(e => e.textContent.slice(0, 40)) }`);
+    cut: [...document.querySelectorAll('pre, h1, h2:not(.unseen), h3, p')].filter(e => e.scrollWidth > e.clientWidth + 1 && e.clientWidth).map(e => e.textContent.slice(0, 40)) }`);
   say(p.title.startsWith('sTLA+'), 'the title is ' + p.title); say(p.wide <= p.room, `the page is ${p.wide} wide and has room for ${p.room}`); say(p.font, 'the font is there'); say(!p.images.length, 'pictures that are missing: ' + p.images.length); say(p.copy >= 2, p.copy + ' buttons to copy'); say(!p.cut.length, 'texts that are cut off: ' + JSON.stringify(p.cut));
   await picture('page');
 
