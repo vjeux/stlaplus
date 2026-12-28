@@ -10,12 +10,12 @@ import java.util.Arrays;
  * - the same for the step from the state to itself, whether it is one of these or not;
  * - what the tests say about the state.
  *
- * What the tests say is written in words of 62 bits, as many as a piece of code can say at once (`-Dstla.compile.word=N`: fewer, for tests). If there are at most 31 tests of steps, their bits stand from bit 33 on in the word with the number; else they have words of their own behind it.
+ * What the tests say is written in words of 62 bits, as many as a piece of code can say at once (`-Dstla.compile.word=N`: fewer, for tests). Bit 33 says that this is known; else {@link Tests} works it out when somebody needs it. If there are at most 30 tests of steps, their bits stand from bit 34 on in the word with the number; else they have words of their own behind it.
  *
  * What is said about the nodes of the tableaux is known before a state is done. So it stands beside the records, by the number of the state, in words of 64 bits.
  */
 final class Records {
-  static final int WORD = Math.min(62, Integer.getInteger("stla.compile.word", 62)), LOW = 33;
+  static final int WORD = Math.min(62, Integer.getInteger("stla.compile.word", 62)), LOW = 34; static final long SAID = 1L << 33;
   /** Words for a step, for what is said about a step, a state, and the nodes; and whether what is said about a step stands beside its number. */
   final int each, steps, states, nodes; final boolean packed;
   /** The pieces with the records. One record alone goes into the piece in work, of which `used` words are taken; many at once get a piece of their own. */

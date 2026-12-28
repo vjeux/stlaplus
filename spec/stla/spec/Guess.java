@@ -38,7 +38,7 @@ class Guess extends Descriptions implements ToolGlobals {
     /** Which operator of TLA+ it applies, or 0; else the bit of the name, and what it stands for if it is not bound. */ int op = -1; long bit; Object top;
     List<Name> bound; Fields fields;
     Node(Compiler.Uses u) {
-      strange = u.strange; int k = u.names.size(); names = new SymbolNode[k]; bits = new long[k]; then = new boolean[k]; long a = 0, v = 0, l = 0; boolean t = false; int i = 0;
+      strange = u.strange; int k = u.names.size(); names = new SymbolNode[k]; bits = new long[k]; then = new boolean[k]; long a = 0, v = 0, l = 0; boolean t = (u.others & ~Compiler.NOW) != 0; int i = 0;
       for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) { SymbolNode n = names[i] = x.getKey(); long b = bits[i] = Compiler.Scope.bit(n); boolean y = then[i++] = x.getValue() != Compiler.NOW; a |= b; t |= y; if (n.getKind() == ASTConstants.VariableDeclKind) { v |= b; if (y) l |= b; } } all = a; vars = v; late = l; later = t;
     }
   }
@@ -99,7 +99,7 @@ class Guess extends Descriptions implements ToolGlobals {
   }
   private boolean ours(Value[] l) { if (l.length > LONGEST) return false; for (Value v : l) if (!ours(v)) return false; return true; }
   /** What a name stands for that TLC has worked out before the search. */
-  private D named(Value v, SymbolNode n) { if (Compiler.plain(v)) return know(v); D d = names.get(v); if (d != null) { spend(1); return d; } Value w = own(v, n); names.put(v, d = w == v ? know(w) : small(know(w))); return d; }
+  private D named(Value v, SymbolNode n) { D d = names.get(v); if (d != null) { spend(1); return d; } if (Compiler.plain(v)) return know(v); Value w = own(v, n); names.put(v, d = w == v ? know(w) : small(know(w))); return d; }
   private final Map<Value, D> names = new IdentityHashMap<>();
   /** The same value made again: TLC's own object stays as it is. */
   private Value own(Value v, SymbolNode n) { try { quiet.allow(20000); Value w = quiet.own(n, 20000); quiet.filled(); return w; } catch (RuntimeException | StackOverflowError e) { Value w = tlc2.value.impl.Filled.copy(v); return w == null ? v : w; } }
@@ -355,7 +355,7 @@ class Guess extends Descriptions implements ToolGlobals {
   private Compiler.Scope assumed(SemanticNode e, Compiler.Scope c, boolean want) {
     if (e instanceof LabelNode) return assume(((LabelNode) e).getBody(), c, want); if (e instanceof LetInNode) { assume(((LetInNode) e).getBody(), comp.lets((LetInNode) e, c), want); return c; } if (e instanceof SubstInNode) { assume(((SubstInNode) e).getBody(), comp.subst(((SubstInNode) e).getSubsts(), c), want); return c; } if (!(e instanceof OpApplNode)) { vague = true; return c; }
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); Node u = node(a); int op = u.op; String java = "";
-    if (op == 0) { Object v = stands(a, u, c); if (v instanceof Compiler.Lazy) { assume(((Compiler.Lazy) v).expr, ((Compiler.Lazy) v).scope, want); return c; } if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) vague = true; else assume(d.getBody(), call(d, args, c), want); return c; } } else if (v instanceof OpValue) java = QuietTool.method(v); else return types ? c : refine(e, c, want ? yes : no); }
+    if (op == 0) { Object v = stands(a, u, c); if (v instanceof Compiler.Lazy) { assume(((Compiler.Lazy) v).expr, ((Compiler.Lazy) v).scope, want); return c; } if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (comp.loops(d)) vague = true; else assume(d.getBody(), call(d, args, c), want); return c; } } else if (v instanceof OpValue) java = QuietTool.method(v); else return types ? c : refine(e, c, want ? yes : no); }
     boolean and = op == OPCODE_cl || op == OPCODE_land; if (and || op == OPCODE_dl || op == OPCODE_lor) { if (and == want) { for (ExprOrOpArgNode x : args) if (!dead) c = assume(x, c, want); return c; } return types ? c : only(args, c, want); }
     if (types && op != OPCODE_bf && !(want && (op == OPCODE_in || op == OPCODE_subseteq))) return c;
     switch (op) {

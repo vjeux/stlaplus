@@ -774,6 +774,16 @@ final class Questions {
     for (Value x : l) { if (x instanceof IntValue || x instanceof StringValue || x instanceof ModelValue || x instanceof BoolValue) continue; int lo = 0, hi = n - 1; while (lo < hi) { int i = lo + hi >>> 1; if (s.elems.elementAt(i).compareTo(x) < 0) lo = i + 1; else hi = i; } if (!written(x, s.elems.elementAt(lo))) return true; }
     return false;
   }
+  /**
+   * Whether a set in a value loses a member when somebody sorts it, because an equal one was written in another way: see `hides`. TLC sorts a value of a state only for the fingerprint. Constraints look at the state before that, so do invariants if it is outside of the constraints, and
+   * so does the rest of the action. All of them still find both members, and TLC can fail for one of the two and not for the other one. So whoever sorts a value before it has a number has to ask here first.
+   */
+  static boolean loses(Value v) {
+    if (Compiler.plain(v)) return false; if (v instanceof SetEnumValue) { Value[] l = ((SetEnumValue) v).elems.toArray(); return loses(l) || !v.isNormalized() && hides(l, (SetEnumValue) new SetEnumValue(l.clone(), false).normalize()); }
+    if (v instanceof TupleValue) return loses(((TupleValue) v).elems); if (v instanceof RecordValue) return loses(((RecordValue) v).values); if (v instanceof FcnRcdValue) return loses(((FcnRcdValue) v).values) || ((FcnRcdValue) v).domain != null && loses(((FcnRcdValue) v).domain);
+    return v instanceof FcnLambdaValue && ((FcnLambdaValue) v).fcnRcd != null ? loses(((FcnLambdaValue) v).fcnRcd) : loses(tlc2.value.impl.Filled.parts(v));
+  }
+  private static boolean loses(Value[] l) { for (Value x : l) if (loses(x)) return true; return false; }
   /** Whether two sorted values that are equal were also written in the same way: they are printed and listed alike. */
   static boolean written(Value a, Value b) {
     if (a == b) return true;
@@ -789,7 +799,7 @@ final class Questions {
   static boolean steady(Value v) {
     if (Compiler.plain(v)) return true; if (!(v instanceof Enumerable)) return false;
     ValueEnumeration n = ((Enumerable) v).elements(); Value a = null, b; int k = 0;
-    while ((b = n.nextElement()) != null) { if (++k > 1 << 20) return false; b.deepNormalize(); if (a != null && a.compareTo(b) >= 0) return false; a = b; }
+    while ((b = n.nextElement()) != null) { if (++k > 1 << 20 || loses(b)) return false; b.deepNormalize(); if (a != null && a.compareTo(b) >= 0) return false; a = b; }
     return true;
   }
   /** Asks if sets of a UNION that TLC does not list have equal members that are not the same, wherever it is in `v`: the first one stays, but the order of the sets is not known here, see `once`. */

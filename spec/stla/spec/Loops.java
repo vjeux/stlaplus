@@ -46,6 +46,7 @@ final class Loops {
   private long[] alone; private final int words; private int kinds; private int[] table = new int[256];
   /** For all states that are alone, in the order in which they stand in memory. */
   private void kinds() {
+    for (int k = 0; k < done; k++) if (num[k] == -1) { long p = graph.at(k); long[] r = graph.part(p); int z = (int) p + 1; live.settle(k, r, z + (int) r[z - 1]); } live.settled();
     int last = 0, other = 0; for (int k = 0; k < done; k++) {
       if (num[k] != -1) continue; int a = kinds * words, i = a; if (a + words > alone.length) alone = Arrays.copyOf(alone, (int) Math.min(Integer.MAX_VALUE - 16, Math.max(a + words, alone.length * 2L)));
       long p = graph.at(k); long[] l = alone, r = graph.part(p); int z = (int) p + 1; z += (int) r[z - 1];
@@ -71,6 +72,7 @@ final class Loops {
       boolean[] some = new boolean[sides.length]; long all = 0; for (Live.Side s : sides) if (maybe[s.number] && s.nodes > 0 && s.wide == null && s.word == w) { some[s.number] = true; all |= s.all << s.shift; }
       if (all == 0) continue; reach(w, all); look(some); has = null; for (int k = 0; k < r.length; k++) r[k] |= some[k];
     }
+    for (boolean b : r) if (b) { steps(); break; }
     return r;
   }
   /** For each state the nodes that a behavior can have there, for the orders of solution in work. They stand where they stand in the word about the state. Null as long as nobody knows. */
@@ -115,9 +117,17 @@ final class Loops {
     }
     for (int c = 0; c < many && left > 0; c++) for (int i = 0; i < left; i++) if (may(open[i], c, state, step)) { r[open[i].number] = true; open[i--] = open[--left]; }
   }
+  /** What the tests say about the steps inside of a component is known from here on. {@link Cycle} only looks at those of a component that was looked at here, and at the steps from a state to itself. */
+  private final java.util.BitSet known = new java.util.BitSet();
+  private void steps(int c) {
+    if (known.get(c)) return; known.set(c); int mark = SEVERAL + c;
+    for (int i = first[c]; i < first[c + 1]; i++) { int k = states[i]; long p = graph.at(k); long[] r = graph.part(p); int e = (int) p + 1; for (int z = e + (int) r[e - 1]; e <= z; e += each) { int to = (int) r[e]; if (to < done && num[to] == mark) live.settle(k, r, e); } } live.settled();
+  }
+  /** All of them, before {@link Cycle} looks. */ private void steps() { for (int c = 0; c < many; c++) steps(c); }
   private static boolean enough(Live.Side s, long[] state, long[] step) { return s.may(state, step); }
   /** What all states of a component have together, and all steps between them; only those states count that go with a node of the tableau in which a behavior can stay. */
   private boolean may(Live.Side s, int c, long[] state, long[] step) {
+    steps(c);
     Arrays.fill(state, 0); Arrays.fill(step, 0); long kept = 0; int mark = SEVERAL + c;
     for (int i = first[c]; i < first[c + 1]; i++) {
       int k = states[i]; if (s.nodes > 0) { long m = nodes(s, k); if (m == 0) continue; kept |= m; } long p = graph.at(k); long[] r = graph.part(p); int e = (int) p + 1, z = e + (int) r[e - 1];

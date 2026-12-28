@@ -82,7 +82,7 @@ final class Infer extends Guess {
     boolean enough = cases.size() >= MOST_CASES; if (e instanceof LabelNode) { split(((LabelNode) e).getBody(), c, spread); return; } if (e instanceof LetInNode) { split(((LetInNode) e).getBody(), comp.lets((LetInNode) e, c), spread); return; } if (e instanceof SubstInNode) { split(((SubstInNode) e).getBody(), comp.subst(((SubstInNode) e).getSubsts(), c), spread); return; }
     if (e instanceof OpApplNode && !enough) {
       OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == OPCODE_dl || op == OPCODE_lor) { for (ExprOrOpArgNode x : a.getArgs()) split(x, c, spread); return; }
-      if (op == 0 && deep < 100) { Object v = comp.lookup(a.getOperator(), c); if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !((OpDefNode) v).getInRecursive()) { deep++; split(((OpDefNode) v).getBody(), comp.call((OpDefNode) v, a.getArgs(), c), spread); deep--; return; } }
+      if (op == 0 && deep < 100) { Object v = comp.lookup(a.getOperator(), c); if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !comp.loops((OpDefNode) v)) { deep++; split(((OpDefNode) v).getBody(), comp.call((OpDefNode) v, a.getArgs(), c), spread); deep--; return; } }
       if (op == OPCODE_be) { List<Name> n = names(a); int had = cases.size(); if (n != null) { if (bounds(a.getArgs()[0], n, n.size() - 1, c, spread)) return; while (cases.size() > had) cases.remove(cases.size() - 1); } }
     }
     Case x = new Case(); x.e = e; x.c = c; cases.add(x);

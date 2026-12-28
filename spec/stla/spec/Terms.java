@@ -48,7 +48,7 @@ final class Terms {
   /** The memory for all of this, together with the states of the store. */
   final Share share;
   final Lists lists = new Lists(this);
-  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(() -> Arrays.fill(values, null)); pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
+  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(this::loose); pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
 
   // ---------------------------------------------------------------- values
 
@@ -266,7 +266,7 @@ final class Terms {
   private int written(Value v) {
     Object[] p = ways(v); if (p == null || !calm(p) || (viewed || opening) && waits(v)) throw no(); try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
     Value l = Questions.list(v); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
-    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); } written = true; return r;
+    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; } written = true; return r;
   }
   /** What a value is after TLC has written it to its disk and has read it from there: each set in it that was kept as it was written has a list then, and is one like any other. */
   int unwritten(int f) {
@@ -314,9 +314,13 @@ final class Terms {
   private boolean brief; private int[] lately = new int[256]; private int last;
   void brief() { brief = true; }
   void forget() { while (last > 0) { int f = lately[--last], i = (int) (cell(f, 0) >>> 32); if (values[i] != null) { values[i] = null; share.loose(bytes(f)); } } }
+  /** Nobody needs TLC's objects, all of them can be made again. Only one for a set that TLC keeps as it was written has to stay: nothing else knows what that is. */
+  private void loose() { int at = 0; for (int k = 0; k < stays; k++) { Arrays.fill(values, at, stay[k], null); at = stay[k] + 1; } Arrays.fill(values, at, values.length, null); }
+  /** Where those stand, one behind the other. */ private int[] stay = new int[4]; private int stays;
   private Value make(int f) {
     int m = count(f), k = kind(f);
     switch (k) {
+      case WRITTEN: throw new IllegalStateException("a set that TLC keeps as it was written is gone");
       case INT: return IntValue.gen(atom(f));
       case BOOL: return atom(f) != 0 ? BoolValue.ValTrue : BoolValue.ValFalse;
       case STR: return kept.text(atom(f));

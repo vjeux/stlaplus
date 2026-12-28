@@ -21,7 +21,7 @@ final class Judge {
     if (actions == null) actions = copies(); if (actions[i] == null) return; List<TLCState> r = new ArrayList<>(); java.util.function.Supplier<String> at = () -> " in action " + actions[i].getLocation() + " from\n" + s; // only for an error: the text of a set counts what it is made of, and that lists TLC's own object
     // Up to symmetry TLC can fail when it makes the fingerprint, because it compares values for it. It says so itself when it gets the state.
     boolean[] made = {false}; INextStateFunctor f = new INextStateFunctor() { @Override public Object addElement(TLCState x, Action y, TLCState t) { made[0] = true; t.fingerPrint(); made[0] = false; r.add(t.copy()); return this; } };
-    try { quiet.allow(MOST); quiet.follow(); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at.get() + "\n" + e); }
+    try { quiet.allow(MOST); quiet.follow(); follow(actions[i].con, engine.actions[i].con); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at.get() + "\n" + e); }
     if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at.get());
     for (int k = 0; k < r.size(); k++) for (int j = 0; j < engine.shapes.length; j++) {
       Value v = engine.given(l.get(k), j), w = engine.given(r.get(k), j);
@@ -41,6 +41,13 @@ final class Judge {
   private boolean same(Value a, Value b) { try { return engine.terms.kept(a) == engine.terms.kept(b); } catch (Code.Ask e) { return a.getClass() == b.getClass() && a.toString().equals(b.toString()); } }
   private boolean alike(Value[] a, Value[] b) { if (a.length != b.length) return false; for (int i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
 
+  /** The arguments of an action are copies as well. They get the lists that TLC's own objects have by now, see `QuietTool.follow`. */
+  private static void follow(Context mine, Context own) {
+    for (; !own.isEmpty() && !mine.isEmpty(); own = own.next(), mine = mine.next()) {
+      Object v = own.getValue(), w = mine.getValue(); if (v == w) continue;
+      if (v instanceof LazyValue && w instanceof LazyValue) follow(((LazyValue) w).con, ((LazyValue) v).con); else if (v instanceof Value && w instanceof Value) Filled.follow((Value) w, (Value) v);
+    }
+  }
   // TLC keeps the values of arguments, so it has to have its own.
   private Action[] copies() {
     Action[] l = engine.actions, r = new Action[l.length];

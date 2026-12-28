@@ -108,7 +108,7 @@ final class Store implements States {
   /** With a view or symmetry, the next states of the present state as TLC has them at hand; else null. */
   private final Kin kin;
 
-  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); kin = live != null && live.keyed ? new Kin(this) : null; hand = live != null && live.loud && kin == null ? new Hand(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); } }
+  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); if (live != null) live.late((l, n) -> said.late(this, l, n)); kin = live != null && live.keyed ? new Kin(this) : null; hand = live != null && live.loud && kin == null ? new Hand(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); } }
   /** Whether there can be a second copy of the rows with another layout, and a table beside the one of now. */
   private boolean twice(Pack p) { return share.has((parts * (PART * (long) p.total) + table.length) * 8); }
 
@@ -411,6 +411,7 @@ final class Store implements States {
       int level = deep > 0 ? deep : level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
       if (made == pack && all != spots() && !all(!all)) { full = true; leave("a condition that warns"); return; } // no condition that warns again may be left out; for the graph, see `lived`
+      if (engine.comp.fair && engine.comp.alien) { engine.comp.fair = false; engine.anew(); made = null; }
       if ((made != pack || engine.surprised()) && !make()) { full = true; leave("the code for whole states gets too long, or there is no memory"); return; } // there is no other try
       if (engine.terms.full) { full = true; leave("no room for more values"); return; }
       cap = level >= DEEP ? me + pages[3] - (crew == null ? 0 : holes) : Integer.MAX_VALUE; if (size > cap || level >= DEEP && open() >= pages[3]) { leave("too many steps for TLC's queue"); return; }
@@ -700,7 +701,7 @@ final class Store implements States {
   private static Store first1(Run r, Engine e, Worker h, Set s, Queue q, Trace f, Start x) {
     synchronized (q) {
       int n = x.size(); if (n == 0 || q.wanted() || q.tlc.size() != 0 || s.tlc.size() != 0 || e.terms.full) return null;
-      if (e.codes == null && (!e.useful() || Run.MACHINE == 2 && !e.machine())) return null;
+      if (r.live != null) Tests.fair(r.live, e); if (e.codes == null && (!e.useful() || Run.MACHINE == 2 && !e.machine())) return null;
       Store t = new Store(r, e, h, s, q, f);
       t.pack = x.pack(); t.width = t.pack.total; t.compared = t.pack.width; t.rows = x.rows(); t.table = x.table(); t.shift = x.shift(); t.parts = n + PART - 1 >> BITS; if (t.inside = t.inside(t.pack)) { t.table = new long[t.table.length]; for (int i = 0; i < n; i++) { long[] y = t.rows[i >> BITS]; int j = i & PART - 1; long c = t.pack.hash(y, j); enter(t.table, t.shift, c, entry(true, y, j, c, i)); } }
       t.most = t.table.length / 2; if (!t.count(t.parts, t.width, t.table.length)) return null;
@@ -768,6 +769,7 @@ final class Store implements States {
    * file are the same ones, at the same places, as if TLC had written them itself.
    */
   @Override public void leave() throws IOException {
+    if (live != null) live.settle();
     try { give(); } finally { set.store = null; trace.store = null; free(); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } queue.left(); } // once, also if the disk is full
   }
   /**

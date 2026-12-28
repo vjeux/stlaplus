@@ -6,24 +6,26 @@ import java.util.Arrays;
  * For temporal properties, the machine code of the search ({@link Loop}) also writes down the behavior graph: the records of the states that it has done, see {@link Records}. This class says where all of that stands, behind the words of the
  * loop.
  *
- * The predicates are pieces of code, see {@link Tests}: for ENABLED, for steps, for states, and for the nodes of the tableaux. First come their addresses, then two arrays of registers: one for tests of steps, with the row of the state from
+ * The predicates are pieces of code, see {@link Tests}: those that only ask, those for ENABLED, for steps, for states, and for the nodes of the tableaux. First come their addresses, then two arrays of registers: one for tests of steps, with the row of the state from
  * word 1 on, that of the next state behind it, and what the pieces for ENABLED say; and one for tests that look at one row only. Then come the records, one behind the other, and behind them what is said about the nodes of each new state, in
  * the order of their numbers.
  */
 final class Graph {
   /** How many pieces of code there are of each kind, in this order; and for each the word of the registers that says where it goes on, or 0. */
-  final int enabled, steps, states, nodes; final int[] holds;
+  final int asks, enabled, steps, states, nodes; final int[] holds;
   /** For each piece for nodes the number of its first bit; how many words a state has for its nodes. */
   final int[] bit; final int words;
   /** Words for a step, and whether what is said about it stands beside the number of the state. */
   final int each; final boolean packed;
+  /** Whether nothing is said about steps here, because it is worked out later: see {@link Tests#late}. */
+  final boolean late;
   /** The first word of the addresses, of the registers for steps, of those for one row, and of the records; and how many words there are for records. */
   final int code, two, one, from; private final int row; private int room;
   /** `-Dstla.compile.graph.room=N`: at least so many words, for tests. */
   private static final int LEAST = Integer.getInteger("stla.compile.graph.room", 1 << 14);
 
-  Graph(int row, int at, int enabled, int steps, int states, int[] bit, Records r, int[] holds, int two, int one) {
-    this.row = row; this.enabled = enabled; this.steps = steps; this.states = states; this.bit = bit; nodes = bit.length; words = r.nodes; each = r.each; packed = r.packed; this.holds = holds; code = at; this.two = at + holds.length; this.one = this.two + two; from = this.one + one;
+  Graph(int row, int at, int asks, int enabled, int steps, int states, int[] bit, Records r, int[] holds, int two, int one, boolean late) {
+    this.late = late; this.asks = asks; this.row = row; this.enabled = enabled; this.steps = steps; this.states = states; this.bit = bit; nodes = bit.length; words = r.nodes; each = r.each; packed = r.packed; this.holds = holds; code = at; this.two = at + holds.length; this.one = this.two + two; from = this.one + one;
   }
   /** The most words that the records of so many states can take that get their lists at once, if these have `out` words. */
   private int round(int out) { return (out / (row + 2) + 1) * each + Loop.MANY * (1 + each + states); }

@@ -90,7 +90,8 @@ final class Compiler implements ToolGlobals {
   /** Members of a list that each have a copy; and numbers of a range whose ends are only known later. */ private static final int LISTED = 256, NUMBERS = 16;
   /** Expressions that are looked at to write out a call of something that uses itself. */ private static final int WRITTEN_OUT = 30000;
   Compiler(Tool tool, Kept kept, Terms terms, Forms forms) {
-    this.tool = tool; this.kept = kept; this.terms = terms; this.forms = forms; this.quiet = new QuietTool(tool); this.id = tool.getId(); q = new Questions(terms, quiet, kept);
+    this.tool = tool; this.kept = kept; this.terms = terms; this.forms = forms; this.quiet = new QuietTool(tool); this.id = tool.getId(); rings = new Rings(tool); q = new Questions(terms, quiet, kept);
+    tops();
     // Whether operators in Java go through sets as TLC holds them has to be known before the first question.
     try {
       for (Action a : tool.getActions()) reaches(a); for (Action a : tool.getInvariants()) reaches(a); for (Action a : tool.getImpliedActions()) reaches(a);
@@ -182,9 +183,10 @@ final class Compiler implements ToolGlobals {
   /** The names that an expression needs from outside, with all that they stand for in TLC, and in which states. */
   static final class Uses {
     final Map<SymbolNode, Integer> names = new LinkedHashMap<>(); boolean strange; /** Whether a function is made in it. */ boolean makes; /** Whether ENABLED is in it: there TLC works names out once more, and remembers what it finds then. */ boolean enables;
+    /** In which states definitions are looked at that stand in no scope, all of them together: see `outer`. */ int others;
     boolean put(SymbolNode n, int at) { Integer o = names.get(n); if (o != null && (o | at) == o) return false; names.put(n, o == null ? at : o | at); return true; }
-    void add(Uses u, int at) { strange |= u.strange; makes |= u.makes; enables |= u.enables; for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) put(x.getKey(), in(at, x.getValue())); }
-    boolean same(Uses u) { return strange == u.strange && makes == u.makes && enables == u.enables && names.equals(u.names); }
+    void add(Uses u, int at) { strange |= u.strange; makes |= u.makes; enables |= u.enables; others |= in(at, u.others); for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) put(x.getKey(), in(at, x.getValue())); }
+    boolean same(Uses u) { return strange == u.strange && makes == u.makes && enables == u.enables && others == u.others && names.equals(u.names); }
   }
   /** Where something is looked at that stands in an expression which is looked at in `at`. */
   static int in(int at, int b) { return ((at & NOW) != 0 ? b : 0) | ((at & THEN) != 0 ? ((b & NOW) != 0 ? THEN : 0) | ((b & ~NOW) != 0 ? NONE : 0) : 0) | ((at & NONE) != 0 ? NONE : 0); }
@@ -193,6 +195,12 @@ final class Compiler implements ToolGlobals {
     for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) { int b = in(at, x.getValue()); Integer o = need.get(x.getKey()); if (o == null || (o | b) != o) { need.put(x.getKey(), o == null ? b : o | b); more = true; } }
     return more;
   }
+  /**
+   * The definitions of the modules themselves. Only arguments, bound names, names of a LET and what an instance puts in place of a constant or variable can stand in a scope. A definition of a module never does, so there is nothing to say of its name if it is an operator: what counts is what
+   * its body needs. A specification can have thousands of them that all use each other, and then each of them would need all others.
+   */
+  private final Set<SymbolNode> outer = Collections.newSetFromMap(new IdentityHashMap<>());
+  private void tops() { for (tla2sany.semantic.ModuleNode m : tool.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes()) Collections.addAll(outer, m.getOpDefs()); }
   private final Map<SemanticNode, Uses> uses = new IdentityHashMap<>();
   /** What is known of definitions while others are looked at that use them, and those that were seen in this round. */
   private Map<SemanticNode, Uses> parts; private Set<SemanticNode> seen; private boolean grown;
@@ -228,12 +236,12 @@ final class Compiler implements ToolGlobals {
   private void argument(ExprOrOpArgNode a, int at, Uses u) { if (at == 0) return; if (a instanceof OpArgNode) name(((OpArgNode) a).getOp(), null, at, u); else { Uses n = new Uses(); look(a, NOW, n); u.add(n, at); } }
   /** A name with its arguments; null if it is only passed on. Answers which operator of TLA+ it is, or 0. */
   private int name(SymbolNode n, ExprOrOpArgNode[] args, int at, Uses u) {
-    u.put(n, at); if (n.getKind() == ASTConstants.VariableDeclKind) return 0;
-    Object v = tool.lookup(n, Context.Empty, false);
+    if (n.getKind() == ASTConstants.VariableDeclKind) { u.put(n, at); return 0; }
+    Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode && outer.contains(n)) u.others |= at; else u.put(n, at);
     if (v instanceof LazyValue) { u.strange = true; return 0; }
     if (v instanceof OpDefNode) {
       OpDefNode d = (OpDefNode) v; int op = BuiltInOPs.getOpCode(d.getName()); if (op != 0) return op;
-      Uses b = body(d.getBody()); u.strange |= b.strange; u.makes |= b.makes; u.enables |= b.enables; FormalParamNode[] p = d.getParams();
+      Uses b = body(d.getBody()); u.strange |= b.strange; u.makes |= b.makes; u.enables |= b.enables; u.others |= in(at, b.others); FormalParamNode[] p = d.getParams();
       for (Map.Entry<SymbolNode, Integer> x : new ArrayList<>(b.names.entrySet())) { int i = 0; while (i < p.length && p[i] != x.getKey()) i++; if (i == p.length) u.put(x.getKey(), in(at, x.getValue())); else if (args != null) argument(args[i], in(at, x.getValue()), u); }
       return 0;
     }
@@ -242,13 +250,15 @@ final class Compiler implements ToolGlobals {
     if (args != null) for (ExprOrOpArgNode a : args) argument(a, v == n ? in(at, NOW | THEN) : at, u);
     return 0;
   }
+  /** The same for what stands in ENABLED. */
+  private static int tried(int at, int b) { return ((b & NOW) != 0 ? at : 0) | ((b & ~NOW) != 0 ? NONE : 0); }
   private void look(OpApplNode a, int at, Uses u) {
     ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == 0) { op = name(a.getOperator(), args, at, u); if (op == 0) return; }
     switch (op) {
       case OPCODE_prime: look(args[0], in(at, THEN), u); return;
       case OPCODE_unchanged: look(args[0], in(at, NOW | THEN), u); return;
       case OPCODE_sa: case OPCODE_aa: look(args[0], at, u); look(args[1], in(at, NOW | THEN), u); return;
-      case OPCODE_enabled: { u.enables = true; Uses n = new Uses(); look(args[0], NOW, n); u.strange |= n.strange; u.makes |= n.makes; for (Map.Entry<SymbolNode, Integer> x : n.names.entrySet()) u.put(x.getKey(), ((x.getValue() & NOW) != 0 ? at : 0) | ((x.getValue() & ~NOW) != 0 ? NONE : 0)); return; }
+      case OPCODE_enabled: { u.enables = true; Uses n = new Uses(); look(args[0], NOW, n); u.strange |= n.strange; u.makes |= n.makes; u.others |= tried(at, n.others); for (Map.Entry<SymbolNode, Integer> x : n.names.entrySet()) u.put(x.getKey(), tried(at, x.getValue())); return; }
       case OPCODE_exc: {
         look(args[0], at, u);
         for (int i = 1; i < args.length; i++) { ExprOrOpArgNode[] p = ((OpApplNode) args[i]).getArgs(); look(p[0], at, u); Uses n = new Uses(); look(p[1], NOW, n); n.names.remove(EXCEPT_AT); u.add(n, at); }
@@ -275,7 +285,7 @@ final class Compiler implements ToolGlobals {
   private boolean lists(SemanticNode e, int d) {
     if (e instanceof LabelNode) return lists(((LabelNode) e).getBody(), d); if (!(e instanceof OpApplNode) || d > 20) return false; OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] x = a.getArgs(); Object v = null; int op = BuiltInOPs.getOpCode(a.getOperator().getName());
     if (op == 0) {
-      v = tool.lookup(a.getOperator(), Context.Empty, false); if (v instanceof OpDefNode) { OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return f.getArity() == 0 && !f.getInRecursive() && lists(f.getBody(), d + 1); }
+      v = tool.lookup(a.getOperator(), Context.Empty, false); if (v instanceof OpDefNode) { OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return f.getArity() == 0 && !loops(f) && lists(f.getBody(), d + 1); }
       else return v instanceof Reducible || v instanceof MethodValue && QuietTool.method(v).endsWith(".DotDot");
     }
     switch (op) { case OPCODE_se: case OPCODE_soa: return true; case OPCODE_sso: return lists(a.getBdedQuantBounds()[0], d + 1); case OPCODE_setdiff: return lists(x[0], d + 1); case OPCODE_cap: return lists(x[0], d + 1) || lists(x[1], d + 1); case OPCODE_cup: return lists(x[0], d + 1) && lists(x[1], d + 1); default: return false; }
@@ -338,7 +348,7 @@ final class Compiler implements ToolGlobals {
   /** Whether something can look at the next state. */
   private boolean steps(Lazy z) { if (z.steps == null) { z.steps = true; z.steps = steps(z.expr, z.scope); } return z.steps; }
   private boolean steps(SemanticNode e, Scope c) {
-    Uses u = uses(e); if (u.strange) return true;
+    Uses u = uses(e); if (u.strange || (u.others & ~NOW) != 0) return true;
     for (int b : u.names.values()) if (b != NOW) return true;
     for (SymbolNode n : u.names.keySet()) { Object v = bound(n, c); if (v != null && (v instanceof Lazy ? steps((Lazy) v) : v instanceof OpDefNode ? v != n && steps(((OpDefNode) v).getBody(), c) : !(v instanceof V || v instanceof MethodValue))) return true; }
     return false;
@@ -439,6 +449,80 @@ final class Compiler implements ToolGlobals {
 
   // ---------------------------------------------------------------- next states
 
+  /**
+   * Whether somebody wants to know if TLC can compare each value that an action gives a variable with those that this variable has in the states, also where the action goes on to no next state: see `Tests.certain`. Where the code comes to a value that can't be compared, it asks.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `of_another_kind`, from src/code.blood: a step asks when it comes to a value of another kind.
+   */
+  boolean fair;
+  /** Why that is not certain, although no code asks; null if it is. */ String unsure;
+  /** The code has come to a value that can't be compared with all others. From then on nobody leaves anything out, else TLC would have to do each such state. */ boolean alien;
+  private void near(int x, V v) {
+    if (!fair || unsure != null || initial || v == old[x]) return; if (shapes == null) { unsure = "no forms"; return; } V[] w = {null}; if (!code.attempt(() -> w[0] = listed(v)) || opens(w[0])) unsure = "a value that TLC does not list for variable " + x; else near(w[0], old[x], shapes[x], "" + x);
+  }
+  /** The same for x' \in s: there TLC compares x' with the members. Those of a set that it has listed get into `near` one by one. A filter, a difference or an intersection can have others in it, and an empty set of functions has a domain. */
+  private V told(V s) { near(s); return s; }
+  private void near(V s) { if (fair && !initial && unsure == null && open(s) && !(s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SUBSETS && !open(((V.Lots) s).parts[0]) || s instanceof V.Other && ((V.Other) s).v instanceof SubsetValue && !(((V.Other) s).v instanceof KSubsetValue) && plain(((SubsetValue) ((V.Other) s).v).set))) unsure = "a variable that gets a member of a set that TLC does not list"; }
+  /**
+   * TLC takes the members of \A in two orders: in an action the first one, then the last one, and so on back to the second; in a formula one after the other. It ends at the first one that is FALSE. So a member that fails can come in one of the two only. If somebody counts on both, all members are looked at here,
+   * and the code asks if one of them can fail.
+   */
+  private void every(OpApplNode e, Scope c, V[] s0, V[] s1) {
+    if (!fair || initial || unsure != null) return; Code.Text l = code.block(() -> walk(e, bounds(e, domains(e, c, s0, s1)), c, (s, in) -> code.when(in, () -> truth(e.getArgs()[0], s, s0, s1))));
+    if (Code.always(l)) unsure = "a \\A of which nobody knows whether a member can fail"; else if (Code.asks(l)) code.cur.take(l);
+  }
+  /** Whatever is certain about a value and all values of a form needs no code. `o`: what stands there in the present state, if that is known; its values are looked at once for each state. */
+  private void near(V v, V o, Shape s, String at) {
+    if (s == null || v == o || kind(v) == 3 || s.kind == Shape.MOD && s.type == 3) return; // everything can be compared with a model value without a type
+    switch (s.kind) {
+      case Shape.INT: if (kind(v) == 1) return; break; case Shape.STR: if (kind(v) == 2) return; break; case Shape.BOOL: if (kind(v) == 4) return; break; case Shape.MOD: if (kind(v) == s.type) return; break; case Shape.RANGE: if (interval(v)) return; break;
+      case Shape.ONE: if (v instanceof V.Place && meet(((V.Place) v).list, s.list)) return; break;
+      case Shape.SET: if (v instanceof V.Set && meet(((V.Set) v).list, s.list)) return; break;
+      case Shape.SEQ: if (v instanceof V.Seq || v instanceof V.Fcn && ((V.Fcn) v).kind == V.TUPLE) { V[] p = o instanceof V.Seq ? ((V.Seq) o).vals : null; if (s.parts.length > 0) for (V y : v instanceof V.Seq ? ((V.Seq) v).vals : ((V.Fcn) v).vals) { boolean had = false; if (p != null) for (V z : p) had |= y == z; if (!had) near(y, null, s.parts[0], at + "."); } return; } break;
+      case Shape.FCN: {
+        V[] l = v instanceof V.Seq && s.form == V.TUPLE ? ((V.Seq) v).vals : v instanceof V.Fcn && ((V.Fcn) v).kind == s.form && V2.same(((V.Fcn) v).dom, s.list) ? ((V.Fcn) v).vals : null; if (l == null) break;
+        V[] p = o instanceof V.Fcn ? ((V.Fcn) o).vals : null; for (int i = 0; i < l.length && i < s.parts.length; i++) near(l[i], p != null && i < p.length ? p[i] : null, s.parts[i], at + "." + i); return;
+      }
+      default:
+    }
+    if (s.kind == Shape.HELD || v instanceof V.Held) { unsure = "a value that TLC keeps as it is"; return; }
+    int r = box(v); Long k = code.known(r); if (k != null && !some(s) && near(Terms.form(k), s, at)) return;
+    code.look(suits.computeIfAbsent(s.kind == Shape.ANY ? at : at + " " + number(s), z -> new Suits(s, at)), k == null ? r : code.later(k), code.constant(0));
+  }
+  /** Whether the row has only the number of a value at one of the places of a form. */ private static boolean some(Shape s) { if (s.kind == Shape.ANY) return true; if (s.parts != null) for (Shape p : s.parts) if (p != null && some(p)) return true; return false; }
+  /** Whether TLC can compare each value of the first list with each of the second one. */
+  private static boolean meet(Value[] a, Value[] b) {
+    if (a.length == 0 || b.length == 0) return true; if (Shape.atoms(a) && Shape.atoms(b)) return Shape.meets(Shape.atom(a[0]), Shape.atom(b[0])); if ((long) a.length * b.length > 10000) return false;
+    for (Value x : a) for (Value y : b) if (Shape.atom(x) != 0 && Shape.atom(y) != 0 ? !Shape.meets(Shape.atom(x), Shape.atom(y)) : !Shape.fits(x, y)) return false; return true;
+  }
+  /** Whether a value can be compared with all values of a form, at this place of the state. Where the row has only the number of a value, all of them that come there have to fit together, see {@link Mould}. */
+  private final class Suits extends Terms.Question { final Shape s; final String at; Suits(Shape s, String at) { this.s = s; this.at = at; terms.number(this); } @Override long answer(long a, long b) { if (near(Terms.form(a), s, at)) return 1; alien = true; return Terms.NO; } }
+  private final Map<String, Suits> suits = new HashMap<>(); private final Map<String, Mould> moulds = new HashMap<>(); private final Map<Shape, Integer> shaped = new IdentityHashMap<>();
+  private int number(Shape s) { Integer n = shaped.get(s); if (n == null) shaped.put(s, n = shaped.size()); return n; }
+  /** What the values of a list are made of, and all others that came to this place. */
+  private Mould mould(String at, Shape s) { String k = s == null ? at : at + " " + number(s); Mould m = moulds.get(k); if (m == null) { m = new Mould(terms, new Mould.Known()); if (s != null) for (Value v : s.list) m.apart |= !m.takes(Terms.form(terms.of(v))); moulds.put(k, m); } return m; }
+  /** Nothing fits to a list of which TLC can't compare all values. */ private static boolean takes(Mould m, int f) { return !m.apart && m.takes(f); }
+  private boolean members(int f, Mould m) { int k = terms.kind(f), n = terms.count(f); if (!terms.set(f)) return false; if (k == Terms.RANGE) return n == 0 || takes(m, terms.member(f, 0)); for (int i = 0; i < n; i++) if (!takes(m, terms.member(f, i))) return false; return true; }
+  private boolean near(int f, Shape s, String at) {
+    int k = terms.kind(f); if (s == null || k == Terms.MOD && terms.model(f) == 0) return true;
+    switch (s.kind) {
+      case Shape.ANY: return mould(at, null).takes(f);
+      case Shape.INT: return k == Terms.INT; case Shape.STR: return k == Terms.STR; case Shape.BOOL: return k == Terms.BOOL; case Shape.MOD: return s.type == 3 || k == Terms.MOD && -terms.model(f) == s.type;
+      case Shape.RANGE: { if (!terms.set(f)) return false; if (k != Terms.RANGE) for (int i = 0; i < terms.count(f); i++) if (terms.kind(terms.member(f, i)) != Terms.INT) return false; return true; }
+      case Shape.ONE: return takes(mould(at, s), f); case Shape.SET: return members(f, mould(at, s));
+      case Shape.SETS: { if (!terms.set(f) || k == Terms.RANGE) return false; for (int i = 0; i < terms.count(f); i++) if (!members(terms.member(f, i), mould(at, s))) return false; return true; }
+      case Shape.SEQ: { if (terms.function(f) && terms.count(f) == 0) return true; if (k != Terms.TUPLE) return false; if (s.parts.length > 0) for (int i = 0; i < terms.count(f); i++) if (!near(terms.entry(f, i), s.parts[0], at + ".")) return false; return true; }
+      case Shape.FCN: {
+        // TLC first looks at how many arguments there are, then at these, and at the values only if all arguments are the same. Between a tuple and another function it takes only numbers.
+        if (!terms.function(f)) return false; int n = terms.count(f); if (n != s.list.length || n == 0) return true; if (k == Terms.RECORD != (s.form == V.RECORD)) return false; boolean row = k == Terms.TUPLE || k == Terms.INTERVAL; if (row != (s.form == V.TUPLE || s.form == V.INTERVAL)) for (int i = 0; i < n; i++) if (!(s.list[i] instanceof IntValue) || terms.kind(terms.argument(f, i)) != Terms.INT) return false;
+        boolean same = true; for (int i = 0; i < n; i++) { if (!takes(mould(at + " of", s), terms.argument(f, i))) return false; same &= Terms.form(terms.of(s.list[i])) == terms.argument(f, i); } if (!same) return true;
+        for (int i = 0; i < n; i++) if (!near(terms.entry(f, i), s.parts[i], at + "." + i)) return false; return true;
+      }
+      default: return false;
+    }
+  }
+  /** The same for the values of the present state. */
+  void near(V[] s) { for (int i = 0; i < s.length && unsure == null; i++) near(s[i], null, shapes[i], "" + i); }
   void next(SemanticNode pred, Rest rest, Scope c, V[] now) {
     if (++deep > 400) throw ask("too deep"); code.look();
     try {
@@ -497,7 +581,13 @@ final class Compiler implements ToolGlobals {
    * A new object for a state: it gets a list there, for its fingerprint. In TLC, that can be a constant of the specification itself, and from then on its members come in another order, or each only once. So the copy of a constant gets a list here, too, if somebody can
    * notice that: then TLC has to do the first such state, see `QuietTool.filled`. With a VIEW, TLC only lists what is in the view, see `Terms.viewed`.
    */
-  private Value apart(Value v) { if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) v.fingerPrint(tlc2.util.FP64.New()); try { return fresh(v); } catch (Code.Ask e) { return v; } }
+  private Value apart(Value v) {
+    if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) {
+      // Constraints and the rest of the action look at it before the fingerprint, and what TLC sorts away then is still there for them.
+      if (Questions.loses(v)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
+    }
+    try { return fresh(v); } catch (Code.Ask e) { return v; }
+  }
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;
   /** The word of the view of a state. TLC has sorted all values by then. */
@@ -587,6 +677,18 @@ final class Compiler implements ToolGlobals {
     return v instanceof V.Set ? plain(((V.Set) v).list) : !open(v);
   }
   static boolean plain(Value[] l) { for (Value v : l) if (!good(v)) return false; return true; }
+  /**
+   * Values that are plain, by their objects: what is made of lists stays like that, whoever looks at it. A constant can be a table with hundreds of thousands of values, and the code that is written may use a small part of it thousands of times.
+   */
+  private final Set<Value> sound = Collections.newSetFromMap(new IdentityHashMap<>());
+  private boolean clear(Value v) {
+    if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true; if (sound.contains(v)) return true; if (!plain(v)) return false; if (sound.size() > 100000) sound.clear(); whole(v); return true;
+  }
+  /** With it, all of its parts are. */
+  private void whole(Value v) {
+    Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : null; if (l == null || !sound.add(v)) return;
+    for (Value x : l) whole(x); if (v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null) for (Value x : ((FcnRcdValue) v).domain) whole(x);
+  }
   /** Whether it is plain and nothing in it is wide. If it is made of others, these are good already, so only what it has itself can be wide. */
   private static boolean good(Value v) {
     if (!plain(v)) return false; if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (Shape.wide(s.toString())) return false; return true; }
@@ -651,7 +753,7 @@ final class Compiler implements ToolGlobals {
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
     if (op == 0) {
       Object v = lookup(a.getOperator(), c); if (!(v instanceof OpDefNode)) return false; OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName());
-      if (op == 0) { if (f.getInRecursive()) return false; split(f.getBody(), call(f, args, c), s, l, d); return true; }
+      if (op == 0) { if (loops(f)) return false; split(f.getBody(), call(f, args, c), s, l, d); return true; }
     }
     switch (op) {
       case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode x : args) split(x, c, s, l, d); return true;
@@ -735,7 +837,7 @@ final class Compiler implements ToolGlobals {
     if (op == 0) {
       Object v = lookup(a.getOperator(), c); if (v instanceof SymbolNode && ((SymbolNode) v).getKind() == ASTConstants.VariableDeclKind) return ((SymbolNode) v).getName().getVarLoc() >= 0; if (v instanceof Lazy) return settled((Lazy) v);
       if (v instanceof V) return settled((V) v); if (v instanceof OpValue) return settled(QuietTool.method(v), x, c, d);
-      if (v instanceof Value) return plain((Value) v); if (!(v instanceof OpDefNode)) return false; OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return !f.getInRecursive() && settled(f.getBody(), call(f, x, c), d + 1);
+      if (v instanceof Value) return plain((Value) v); if (!(v instanceof OpDefNode)) return false; OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return !loops(f) && settled(f.getBody(), call(f, x, c), d + 1);
     }
     switch (op) {
       case OPCODE_eq: case OPCODE_noteq: case OPCODE_lnot: case OPCODE_land: case OPCODE_lor: case OPCODE_implies: case OPCODE_equiv: case OPCODE_cl: case OPCODE_dl: case OPCODE_in: case OPCODE_notin: case OPCODE_subseteq: case OPCODE_be: case OPCODE_bf: case OPCODE_enabled: case OPCODE_neg: return true;
@@ -796,7 +898,7 @@ final class Compiler implements ToolGlobals {
         OpDefNode d = (OpDefNode) v;
         op = BuiltInOPs.getOpCode(d.getName());
         if (op == 0) {
-          if (!d.getInRecursive()) { next(d.getBody(), rest, call(d, args, c), now); return; }
+          if (!loops(d)) { next(d.getBody(), rest, call(d, args, c), now); return; }
           if (once(e, c, 0) && !turned) { given(e, rest, c, now); return; } again(d, () -> { next(d.getBody(), rest, call(d, args, c), now); return null; }); return;
         }
       } else if (v instanceof Lazy) { Lazy z = (Lazy) v; use(z, true); next(z.expr, rest, z.scope, now); return; }
@@ -824,7 +926,7 @@ final class Compiler implements ToolGlobals {
           if (one) code.when(w, () -> go(rest, now)); else times(w, () -> go(rest, now)); return;
         }
         walk(b, b.size() - 1, c, code.constant(1), new Integer[b.size()], (s, in) -> l.add(s));
-        if (l.isEmpty()) { go(rest, now); return; }
+        if (l.isEmpty()) { go(rest, now); return; } if (l.size() > 2) every(e, c, s0(now), s1(now));
         Rest r = rest;
         for (int i = 1; i < l.size(); i++) r = new Rest(args[0], l.get(i), r, PRED);
         next(args[0], r, l.get(0), now);
@@ -836,10 +938,10 @@ final class Compiler implements ToolGlobals {
         int x = initial ? variable(args[0], c) : primed(args[0], c);
         if (x < 0) { given(e, rest, c, now); return; }
         if (now[x] != null) { V v = eval(args[1], c, s0(now), s1(now)); int k = op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v); code.when(k, () -> go(rest, now)); return; }
-        if (op == OPCODE_eq) { V v = toward(shapes == null ? null : shapes[x], () -> eval(args[1], c, s0(now), s1(now))); V[] n = now.clone(); n[x] = v; go(rest, n); return; }
+        if (op == OPCODE_eq) { V v = toward(shapes == null ? null : shapes[x], () -> eval(args[1], c, s0(now), s1(now))); near(x, v); V[] n = now.clone(); n[x] = v; go(rest, n); return; }
         Consumer<V> then = y -> { V[] n = now.clone(); n[x] = y; go(rest, n); }; if (initial && op == OPCODE_in && through(x, args[1], c, now, then)) return;
-        V v = op == OPCODE_in ? ordered(args[1], c, s0(now), s1(now), shapes == null ? null : shapes[x]) : subsets(eval(args[1], c, s0(now), s1(now)));
-        if (initial) { elements(v, then); return; } elements(v, y -> { V[] n = now.clone(); n[x] = y; go(rest, n); });
+        V v = op == OPCODE_in ? ordered(args[1], c, s0(now), s1(now), shapes == null ? null : shapes[x]) : subsets(told(eval(args[1], c, s0(now), s1(now))));
+        if (initial) { elements(v, then); return; } elements(v, y -> { near(x, y); V[] n = now.clone(); n[x] = y; go(rest, n); });
         return;
       }
       case OPCODE_implies: { if (counted(e, rest, c, now)) return; int k = truth(args[0], c, s0(now), s1(now)); either(k, () -> next(args[1], rest, c, now), () -> go(rest, now)); return; }
@@ -869,7 +971,7 @@ final class Compiler implements ToolGlobals {
     if (e instanceof SubstInNode) return ways(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), s0, now);
     if (!(e instanceof OpApplNode)) return truth(e, c, s0, now);
     OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
-    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) { use((Lazy) v, true); return ways(((Lazy) v).expr, ((Lazy) v).scope, s0, now); } if (!(v instanceof OpDefNode)) return truth(e, c, s0, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (d.getInRecursive()) { if (once(e, c, 0) && !turned) return truth(e, c, s0, now); return num(again(d, () -> new V.Int(ways(d.getBody(), call(d, args, c), s0, now)))); } return ways(d.getBody(), call(d, args, c), s0, now); } }
+    if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) { use((Lazy) v, true); return ways(((Lazy) v).expr, ((Lazy) v).scope, s0, now); } if (!(v instanceof OpDefNode)) return truth(e, c, s0, now); OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { if (loops(d)) { if (once(e, c, 0) && !turned) return truth(e, c, s0, now); return num(again(d, () -> new V.Int(ways(d.getBody(), call(d, args, c), s0, now)))); } return ways(d.getBody(), call(d, args, c), s0, now); } }
     switch (op) {
       case OPCODE_cl: case OPCODE_land: { int r = ways(args[0], c, s0, now); for (int i = 1; i < args.length; i++) { int j = i, k = r; r = lazily(some(k), () -> few(code.op(Code.MUL, k, ways(args[j], c, s0, now))), 0); } return r; }
       case OPCODE_dl: case OPCODE_lor: { int r = code.constant(0); for (ExprOrOpArgNode x : args) r = few(code.op(Code.ADD, r, ways(x, c, s0, now))); return r; }
@@ -882,6 +984,7 @@ final class Compiler implements ToolGlobals {
         V[] d = domains(a, c, s0, now); List<Name> b = bounds(a, d); if (b.size() != 1) throw ask("sets that are not known"); Name x = b.get(0); int size = x.bound.size(), had = code.effects; int[] all = {0}; boolean seen = perhaps(args[0], c);
         // If nothing can fail in any of them, their order does not matter.
         if (size >= 0 && size <= 64 && code.attempt(() -> { int r = code.constant(1); for (int i = 0; i < size; i++) { int in = x.bound.there(i); if (code.is(in, 0)) continue; int j = i; int[] k = {0}; perhaps(seen, () -> k[0] = ways(args[0], bind(c, x, x.bound.value(j)), s0, now)); r = few(code.op(Code.MUL, r, code.pick(in, k[0], code.constant(1)))); if (code.effects != had) throw BRANCH; } all[0] = r; })) return all[0];
+        if (size != 1 && size != 2) every(a, c, s0, now);
         boolean there = size > 0 && size <= 64; for (int i = 0; i < size && there; i++) there = code.is(x.bound.there(i), 1);
         if (there && code.attempt(() -> { int r = ways(args[0], bind(c, x, x.bound.value(0)), s0, now); for (int i = size - 1; i > 0; i--) { int k = r, j = i; r = lazily(some(k), () -> few(code.op(Code.MUL, k, ways(args[0], bind(c, x, x.bound.value(j)), s0, now))), 0); } all[0] = r; })) return all[0];
         // The same for places of which some have no member: the first one that is there can stand anywhere.
@@ -917,7 +1020,7 @@ final class Compiler implements ToolGlobals {
     if (e instanceof SubstInNode) return once(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), d + 1);
     if (!(e instanceof OpApplNode)) return true; OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
     if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return once(((Lazy) v).expr, ((Lazy) v).scope, d + 1); if (!(v instanceof OpDefNode)) return true; op = BuiltInOPs.getOpCode(((OpDefNode) v).getName()); if (op == 0) {
-      OpDefNode f = (OpDefNode) v; if (!f.getInRecursive()) return once(f.getBody(), call(f, args, c), d + 1);
+      OpDefNode f = (OpDefNode) v; if (!loops(f)) return once(f.getBody(), call(f, args, c), d + 1);
       // Inside of itself it has one way if all that it passes on has one: the next round gets that in place of its arguments, and what an argument is differs from call to call.
       if (!met.add(f)) { for (ExprOrOpArgNode x : args) if (x instanceof OpArgNode || !once(x, c, d + 1)) return false; return true; }
       try { return once(f.getBody(), call(f, args, c), d + 1); } finally { met.remove(f); }
@@ -971,6 +1074,12 @@ final class Compiler implements ToolGlobals {
     if (v instanceof OpDefNode) return variable(((OpDefNode) v).getBody(), c);
     return n.getKind() == ASTConstants.VariableDeclKind && v == n ? n.getName().getVarLoc() : -1;
   }
+  /** Whether an expression is nothing but variables, by themselves or in tuples, and names for these. */
+  private boolean variables(SemanticNode e, Scope c, int d) {
+    if (variable(e, c) >= 0) return true; if (d > 20 || !(e instanceof OpApplNode)) return false; OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+    if (op == OPCODE_tup) { for (ExprOrOpArgNode y : a.getArgs()) if (!variables(y, c, d + 1)) return false; return true; } if (op != 0 || a.getArgs().length > 0) return false;
+    Object v = lookup(a.getOperator(), c); return v instanceof OpDefNode ? variables(((OpDefNode) v).getBody(), c, d + 1) : v instanceof Lazy && variables(((Lazy) v).expr, ((Lazy) v).scope, d + 1);
+  }
   void unchanged(SemanticNode e, Rest rest, Scope c, V[] now) {
     int x = variable(e, c);
     if (x >= 0) {
@@ -984,6 +1093,7 @@ final class Compiler implements ToolGlobals {
       ExprOrOpArgNode[] args = a.getArgs();
       if (BuiltInOPs.getOpCode(a.getOperator().getName()) == OPCODE_tup) {
         if (args.length == 0) { go(rest, now); return; }
+        if (fair && !initial && unsure == null && !variables(a, c, 0)) unsure = "UNCHANGED of a tuple with something else than variables";
         Rest r = rest;
         for (int i = args.length - 1; i > 0; i--) r = new Rest(args[i], c, r, UNCHANGED);
         unchanged(args[0], r, c, now);
@@ -1060,7 +1170,7 @@ final class Compiler implements ToolGlobals {
     for (int i = 0; i < 20; i++) {
       if (m instanceof LabelNode) { m = ((LabelNode) m).getBody(); continue; } if (m instanceof LetInNode) { k = lets((LetInNode) m, k); m = ((LetInNode) m).getBody(); continue; } if (m instanceof SubstInNode) { k = subst(((SubstInNode) m).getSubsts(), k); m = ((SubstInNode) m).getBody(); continue; }
       if (!(m instanceof OpApplNode)) break; OpApplNode a = (OpApplNode) m; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == OPCODE_sso && !a.isBdedQuantATuple()[0]) f = a; if (op != 0) break; Object v = lookup(a.getOperator(), k);
-      if (v instanceof Lazy) { use((Lazy) v, false); m = ((Lazy) v).expr; k = ((Lazy) v).scope; } else if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !((OpDefNode) v).getInRecursive()) { k = call((OpDefNode) v, a.getArgs(), k); m = ((OpDefNode) v).getBody(); } else { if (v instanceof SetPredValue && filter((SetPredValue) v)) made = (SetPredValue) v; break; }
+      if (v instanceof Lazy) { use((Lazy) v, false); m = ((Lazy) v).expr; k = ((Lazy) v).scope; } else if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !loops((OpDefNode) v)) { k = call((OpDefNode) v, a.getArgs(), k); m = ((OpDefNode) v).getBody(); } else { if (v instanceof SetPredValue && filter((SetPredValue) v)) made = (SetPredValue) v; break; }
     }
     OpApplNode g = f; SetPredValue h = made; Scope in = h != null ? scope(h.con) : k; FormalParamNode y0 = h != null ? (FormalParamNode) h.vars : g != null ? g.getBdedQuantSymbolLists()[0][0] : null; SemanticNode test = h != null ? h.pred : g != null ? g.getArgs()[0] : null;
     Members1 p; Value s; try { s = h != null ? h.inVal : g == null ? q.constant(this, e, c, now, null, STEPS, control()) : q.constant(this, g.getBdedQuantBounds()[0], k, now, null, STEPS, control()); if (s == null || !(s instanceof Enumerable)) return false; p = parts(s); } catch (Code.Ask y) { return false; }
@@ -1115,7 +1225,7 @@ final class Compiler implements ToolGlobals {
       Object v = lookup(e.getOperator(), c);
       if (v instanceof OpDefNode) {
         OpDefNode d = (OpDefNode) v; op = BuiltInOPs.getOpCode(d.getName());
-        if (op == 0) { if (d.getInRecursive()) throw new Whole(); return can(d.getBody(), rest, call(d, args, c), now); }
+        if (op == 0) { if (loops(d)) throw new Whole(); return can(d.getBody(), rest, call(d, args, c), now); }
       } else if (v instanceof Lazy) return can(((Lazy) v).expr, rest, ((Lazy) v).scope, now);
       else return lazily(truth(e, c, here, now), () -> can(rest, now), 0);
     }
@@ -1249,9 +1359,9 @@ final class Compiler implements ToolGlobals {
         case 0: {
           if (d == 0 && x.length == 0) return null; // a name has its value already, or gets one that it keeps
           if (n.getKind() == ASTConstants.VariableDeclKind) return null; // also one of another module that an instance puts something in place of: inside of ENABLED it is a variable of its own under a prime
-          Object v = c.lookup(n); if (v == null) v = tool.lookup(n, Context.Empty, false); if (v instanceof V.Known && ((V.Known) v).own != null) return null; Value k = v instanceof V.Known ? ((V.Known) v).v : null; if (k != null) return x.length == 0 && plain(k) ? k : null;
+          Object v = c.lookup(n); if (v == null) v = tool.lookup(n, Context.Empty, false); if (v instanceof V.Known && ((V.Known) v).own != null) return null; Value k = v instanceof V.Known ? ((V.Known) v).v : null; if (k != null) return x.length == 0 && clear(k) ? k : null;
           if (v instanceof Lazy && x.length == 0) { Lazy z = (Lazy) v; Value r = quick(z.expr, z.scope, d + 1); if (r != null) use(z, false); return r; }
-          if (!(v instanceof MethodValue)) return v instanceof Value && !(v instanceof OpValue) && x.length == 0 && plain((Value) v) ? (Value) v : null; if (!numbers(QuietTool.method(v))) return null;
+          if (!(v instanceof MethodValue)) return v instanceof Value && !(v instanceof OpValue) && x.length == 0 && clear((Value) v) ? (Value) v : null; if (!numbers(QuietTool.method(v))) return null;
           Value[] a = new Value[x.length]; for (int i = 0; i < a.length; i++) if (!((a[i] = quick(x[i], c, d + 1)) instanceof IntValue)) return null; return ((MethodValue) v).eval(a, EvalControl.Clear);
         }
         case OPCODE_eq: case OPCODE_noteq: { Value a = quick(x[0], c, d + 1), b = a == null ? null : quick(x[1], c, d + 1); if (b == null || !(a instanceof BoolValue && b instanceof BoolValue || Shape.atom(a) != 0 && Shape.atom(a) == Shape.atom(b))) return null; return a.equals(b) == (BuiltInOPs.getOpCode(n.getName()) == OPCODE_eq) ? BoolValue.ValTrue : BoolValue.ValFalse; }
@@ -1259,8 +1369,8 @@ final class Compiler implements ToolGlobals {
         case OPCODE_implies: { Value a = quick(x[0], c, d + 1); if (!(a instanceof BoolValue)) return null; if (!((BoolValue) a).val) return BoolValue.ValTrue; Value b = quick(x[1], c, d + 1); return b instanceof BoolValue ? b : null; }
         case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode y : x) { Value a = quick(y, c, d + 1); if (!(a instanceof BoolValue)) return null; if (!((BoolValue) a).val) return BoolValue.ValFalse; } return BoolValue.ValTrue;
         case OPCODE_dl: case OPCODE_lor: for (ExprOrOpArgNode y : x) { Value a = quick(y, c, d + 1); if (!(a instanceof BoolValue)) return null; if (((BoolValue) a).val) return BoolValue.ValTrue; } return BoolValue.ValFalse;
-        case OPCODE_fa: { Value f = x.length == 2 ? quick(x[0], c, d + 1) : null, a = f instanceof FunctionValue ? quick(x[1], c, d + 1) : null, r = a == null ? null : ((FunctionValue) f).apply(a, EvalControl.Clear); return r != null && plain(r) ? r : null; }
-        case OPCODE_rs: { Value f = quick(x[0], c, d + 1), r = f instanceof RecordValue ? ((RecordValue) f).select((Value) x[1].getToolObject(id)) : null; return r != null && plain(r) ? r : null; }
+        case OPCODE_fa: { Value f = x.length == 2 ? quick(x[0], c, d + 1) : null, a = f instanceof FunctionValue ? quick(x[1], c, d + 1) : null, r = a == null ? null : ((FunctionValue) f).apply(a, EvalControl.Clear); return r != null && clear(r) ? r : null; }
+        case OPCODE_rs: { Value f = quick(x[0], c, d + 1), r = f instanceof RecordValue ? ((RecordValue) f).select((Value) x[1].getToolObject(id)) : null; return r != null && clear(r) ? r : null; }
         case OPCODE_tup: { Value[] a = new Value[x.length]; for (int i = 0; i < a.length; i++) if ((a[i] = quick(x[i], c, d + 1)) == null) return null; return new TupleValue(a); }
         case OPCODE_se: { if (x.length > 1) return null; Value a = x.length == 0 ? null : quick(x[0], c, d + 1); return x.length == 0 ? new SetEnumValue(new Value[0], true) : a == null ? null : new SetEnumValue(new Value[] {a}, true); }
         case OPCODE_setdiff: { Value a = quick(x[0], c, d + 1), b = a instanceof SetEnumValue ? quick(x[1], c, d + 1) : null; if (!(b instanceof SetEnumValue) || b.size() > 1) return null; Value w = ((SetEnumValue) a).diff(b); return plain(w) ? w : null; }
@@ -1492,7 +1602,9 @@ final class Compiler implements ToolGlobals {
   }
   private Map<OpDefNode, List<Lazy>> names = new IdentityHashMap<>();
   /** Whether an operator uses itself, also one that comes from an instance of another module: that is another definition, and the one that it comes from is used in it. */
-  private static boolean itself(OpDefNode d) { return d.getInRecursive() || source(d).getInRecursive(); }
+  private boolean itself(OpDefNode d) { return rings.itself(d) || source(d) != d && rings.itself(source(d)); }
+  /** The same for one that is written out where it stands. */ boolean loops(OpDefNode d) { return rings.itself(d); }
+  private final Rings rings;
   private static OpDefNode source(OpDefNode d) { return d.getSource(); }
   /** The arguments of a call that are known while the code is written; null for each of the others. */
   private static final class Known { final OpDefNode of; final Value[] v; Known(OpDefNode d, Value[] v) { of = d; this.v = v; } }
@@ -1981,6 +2093,14 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Known || s instanceof V.Other) { Value v = value(s), a = like(x); boolean all = a != null || x instanceof V.Place; for (Value y : a != null ? new Value[] {a} : x instanceof V.Place ? ((V.Place) x).list : new Value[0]) all &= Engine.meets(v, y); if (all) return; }
     code.need(q.ask(this, "meets", Questions.BOOL, MEETS, x, s), "a value that TLC may have to compare with the members of a filter");
   }
+  /**
+   * Whether TLC can compare each of these values with everything that a set is made of, also with what does not get into it. For `S \subseteq T`, TLC asks T for each member of S, and a filter looks into its own set before it knows whether the condition holds. So
+   * bits for the members that T has in the end say enough only then.
+   */
+  private static boolean meets(Value[] l, V s) {
+    if (s instanceof V.Filter) return meets(l, ((V.Filter) s).set); if (s instanceof V.Lots) { V.Lots w = (V.Lots) s; return (w.kind == V.Lots.CUP || w.kind == V.Lots.CAP || w.kind == V.Lots.DIFF) && meets(l, w.parts[0]) && meets(l, w.parts[1]); }
+    if (!(s instanceof V.Set || s instanceof V.Range || s instanceof V.Known || s instanceof V.Other)) return false; Value v = s instanceof V.Set ? new SetEnumValue(((V.Set) s).list, true) : s instanceof V.Range ? new IntervalValue(0, 1) : value(s); for (Value x : l) if (!Engine.meets(v, x)) return false; return true;
+  }
   private static final Questions.Does MEETS = v -> Engine.meets(v[1], v[0]) ? BoolValue.ValTrue : BoolValue.ValFalse;
   /** A value with all the parts that a description may have, so that TLC can compare it with exactly the same things; null if there is none. */
   private static Value like(V v) {
@@ -2093,23 +2213,28 @@ final class Compiler implements ToolGlobals {
   int all(V[] l, At s, int i) { if (i == l.length) return code.constant(1); int k = member(l[i], known(s.get(i))); return i == l.length - 1 ? k : lazily(k, () -> all(l, s, i + 1), 0); }
   int names(V.Fcn f, SetOfRcdsValue w, int i) { if (i == f.vals.length) return code.constant(1); if (!((StringValue) f.dom[i]).val.equals(w.names[i])) return code.constant(0); int k = member(f.vals[i], known(w.values[i])); return i == f.vals.length - 1 ? k : lazily(k, () -> names(f, w, i + 1), 0); }
 
-  int subset(V a0, V b0) {
+  int subset(V a0, V b0) { return subset(a0, b0, false); }
+  /**
+   * `every`: TLC goes through the first set in an order that is not known here, and ends at the first member that is not in the second one. So the answer only counts if TLC can look for each of them, whichever comes first, as in `Filled.subset`.
+   */
+  private int subset(V a0, V b0, boolean every) {
     V a = opened(a0), b = opened(b0);
     int[] r = {0}; if (a instanceof V.One) return member(((V.One) a).of, b); if (a instanceof V.Few && !(b instanceof V.Any) && code.attempt(() -> r[0] = allIn((V.Few) a, b))) return r[0];
-    if (!(a instanceof V.Any || b instanceof V.Any || open(a)) && code.attempt(() -> r[0] = inside(a, b))) return r[0];
+    if (!(a instanceof V.Any || b instanceof V.Any || open(a)) && code.attempt(() -> r[0] = inside(a, b, every))) return r[0];
     if (a instanceof V.Set && b instanceof V.Any) return empty(less((V.Set) a, over((V.Any) b, ((V.Set) a).list, false)));
     if (a instanceof V.Any && b instanceof V.Set) { V.Set y = (V.Set) b; return lazily(q.inside(code, y.list, ((V.Any) a).r, 0), () -> empty(less(over((V.Any) a, y.list, false), y)), 0); }
-    if (open(a) && code.attempt(() -> r[0] = subset(bits(a), open(b) ? bits(b) : b))) return r[0];
+    if (open(a) && code.attempt(() -> { V.Set s = bits(a); r[0] = subset(s, open(b) && meets(s.list, b) ? bits(b) : b, true); })) return r[0];
+    if (every) throw ask("a set in an order that is not known");
     return q.ask(this, "sub", Questions.BOOL, SUBSET, a, b);
   }
   private int empty(V.Set s) { int r = code.constant(1); for (int w : s.w) r = code.and(r, code.op(Code.EQ, w, code.constant(0))); return r; }
-  private int inside(V a, V b) {
+  private int inside(V a, V b, boolean every) {
     if (a instanceof V.Known && b instanceof V.Known) { comparable(members(((V.Known) a).v), members(((V.Known) b).v)); try { return code.constant(((BoolValue) ((Enumerable) ((V.Known) a).v).isSubsetEq(((V.Known) b).v)).val ? 1 : 0); } catch (RuntimeException e) { throw ask("sets that can't be compared"); } }
     V.Set s = set(a);
     if (s == null) throw ask("a subset of a set that is not known");
     if (b instanceof V.Set) { V.Set t = (V.Set) b; Value[] j = terms.lists.join(s.list, t.list); if (j != null) { int[] x = move(s, j), y = move(t, j); int r = code.constant(1); for (int i = 0; i < x.length; i++) r = code.and(r, code.op(Code.EQ, code.op(Code.AND, x[i], code.op(Code.XOR, y[i], code.constant(-1))), code.constant(0))); return r; } }
     int r = code.constant(1);
-    for (int i = 0; i < s.list.length; i++) { int j = i, q = r; r = lazily(q, () -> { int in = bit(s, j); return lazily(in, () -> member(known(s.list[j]), b), 1); }, 0); }
+    for (int i = 0; i < s.list.length; i++) { int j = i, q = r; Reg one = () -> lazily(bit(s, j), () -> member(known(s.list[j]), b), 1); r = every ? code.and(q, one.get()) : lazily(q, one, 0); }
     return r;
   }
   static Value reduce(int op, Value a, Value b) {
@@ -2796,7 +2921,7 @@ final class Compiler implements ToolGlobals {
 
   /** The set on the right of x' \in S. TLC takes its members as they come, so it has to be listed already, or TLC finds them in the same order. */
   private V ordered(SemanticNode e, Scope c, V[] s0, V[] s1, Shape g) {
-    V s = toward(Shape.each(g), () -> eval(e, c, s0, s1)); if (!open(s) || s instanceof V.Other || s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SUBSETS && !open(((V.Lots) s).parts[0])) return s;
+    V s = toward(Shape.each(g), () -> eval(e, c, s0, s1)); if (here == null) near(s); if (!open(s) || s instanceof V.Other || s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SUBSETS && !open(((V.Lots) s).parts[0])) return s;
     return of(q.ask(this, "order", Questions.ORDER, v -> v[0], s), Questions.ANY);
   }
   /** The members of a set for x' \in S, one next state for each. */
@@ -2840,7 +2965,7 @@ final class Compiler implements ToolGlobals {
   private static List<Value> take(Value v, boolean sorted) {
     List<Value> l = new ArrayList<>();
     if (v instanceof IntervalValue && many((IntervalValue) v, 1 << 16) || v instanceof SubsetValue && Shape.long_(((SubsetValue) v).set)) throw ask("a large set");
-    try { ValueEnumeration n = sorted ? ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED) : ((Enumerable) v).elements(); Value x; while ((x = n.nextElement()) != null) { if (l.size() == 1 << 16) throw ask("a large set"); x.deepNormalize(); l.add(x); } } catch (Code.Ask e) { throw e; } catch (RuntimeException e) { throw ask("a set that can't be listed"); }
+    try { ValueEnumeration n = sorted ? ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED) : ((Enumerable) v).elements(); Value x; while ((x = n.nextElement()) != null) { if (l.size() == 1 << 16) throw ask("a large set"); if (Questions.loses(x)) throw ask("a set with equal members that are not the same"); x.deepNormalize(); l.add(x); } } catch (Code.Ask e) { throw e; } catch (RuntimeException e) { throw ask("a set that can't be listed"); }
     return l;
   }
 
@@ -3092,7 +3217,7 @@ final class Compiler implements ToolGlobals {
     try {
       Object f = lookup(((OpArgNode) a).getOp(), c); if (f instanceof MethodValue && QuietTool.pure(f)) return method((MethodValue) f, v, Questions.ANY); if (!(f instanceof OpDefNode)) throw ask("an operator as an argument");
       OpDefNode d = (OpDefNode) f; int op = BuiltInOPs.getOpCode(d.getName()); FormalParamNode[] p = d.getParams(); if (op != 0 || p.length != v.length) throw ask("an operator as an argument");
-      Scope t = c; for (int i = 0; i < p.length; i++) t = t.cons(p[i], v[i]); Scope in = t; return d.getInRecursive() ? again(d, () -> eval(d.getBody(), in, s0, s1)) : eval(d.getBody(), in, s0, s1);
+      Scope t = c; for (int i = 0; i < p.length; i++) t = t.cons(p[i], v[i]); Scope in = t; return loops(d) ? again(d, () -> eval(d.getBody(), in, s0, s1)) : eval(d.getBody(), in, s0, s1);
     } finally { keep = k; }
   }
   /** The members of a set that TLC has listed. */

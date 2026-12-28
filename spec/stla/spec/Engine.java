@@ -214,7 +214,7 @@ public final class Engine {
   }
   private static Tool idle; private static Shape[] idleFor; private static long idleRoom; private static boolean idleKeys;
   private void compile1() {
-    layout(); comp.forget(); expects = terms.written; V[] old = this.old; left = room; tries = 8 * room;
+    layout(); comp.forget(); expects = terms.written; comp.unsure = expects ? "a set that TLC keeps as it was written" : null; V[] old = this.old; left = room; tries = 8 * room;
     // All actions are written in the same way, and together they have the room of one piece of code.
     //
     // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `ways`, from src/code.blood.

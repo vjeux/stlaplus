@@ -120,7 +120,7 @@ final class Loop extends Asm {
     if (graph != null) {
       load(RAX, RBX, FROM * 8); number(ADD, RAX, 1); store(RAX, RBX, EDGE * 8); set(0, RBX, ASKED * 8);
       load(RAX, RBX, HEAD * 8); place(); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RBX, (graph.two + 1 + j) * 8); if (graph.enabled > 0) store(RAX, RBX, (graph.one + 1 + j) * 8); }
-      for (int i = 0; i < graph.enabled; i++) { says(i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); }
+      for (int i = 0; i < graph.enabled; i++) { says(graph.asks + i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); }
     }
     if (deadlock) { op(CMP, RBP, RBX, END * 8); jump(GE, here); }
     // ---------------------------------------------------------------- one of its next states
@@ -165,7 +165,9 @@ final class Loop extends Asm {
     if (graph != null) {
       load(RAX, RBX, EDGE * 8); load(RCX, RBX, FROM * 8); op(SUB, RAX, RCX); number(SUB, RAX, 1); store(RAX, RBX, RCX, 8, 0);
       if (graph.steps > 0) copy(graph.two, graph.two + row); load(RAX, RBX, HEAD * 8); step();
-      if (graph.states > 0) copy(graph.two, graph.one); for (int i = 0; i < graph.states; i++) { says(graph.enabled + graph.steps + i, graph.one); note(EDGE); }
+      if (graph.states + graph.asks > 0) copy(graph.two, graph.one);
+      // These have no check left where the code of the actions has made the same one: they could read what is not there. So they only run where no action has asked, and that is certain here.
+      for (int i = 0; i < graph.asks; i++) says(i, graph.one); for (int i = 0; i < graph.states; i++) { says(graph.asks + graph.enabled + graph.steps + i, graph.one); note(EDGE); }
       int said = label(); load(RAX, RBX, ASKED * 8); test(RAX); jump(E, said); store(RBP, RBX, PLACE * 8); number(RAX, TESTS); jump(out); here(said);
       load(RAX, RBX, EDGE * 8); store(RAX, RBX, FROM * 8);
     }
@@ -186,18 +188,20 @@ final class Loop extends Asm {
   private void edge() {
     if (graph.steps > 0) for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.two + 1 + row + j) * 8); }
     move(RAX, R9); step(); if (graph.nodes == 0) return;
-    int old = label(); load(RAX, RBX, NUMBER * 8); shr(RAX, 32); jump(E, old);
+    int old = label(); load(RAX, RBX, NUMBER * 8); shr(RAX, 32); number(AND, RAX, 1); jump(E, old);
     for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.one + 1 + j) * 8); }
     for (int i = 0; i < graph.nodes; i++) {
-      says(graph.enabled + graph.steps + graph.states + i, graph.one); int s = graph.bit[i] % 64; if (s == 0) { note(NEWS); continue; }
+      says(graph.asks + graph.enabled + graph.steps + graph.states + i, graph.one); int s = graph.bit[i] % 64; if (s == 0) { note(NEWS); continue; }
       shl(RAX, s); load(RCX, RBX, NEWS * 8); op(OR, RAX, RBX, RCX, 8, -8); store(RAX, RBX, RCX, 8, -8);
     }
     here(old);
   }
   /** Writes down a step: rax is the number of the state that it goes to, and its row stands beside that of the present state if there are pieces for steps. */
   private void step() {
-    store(RAX, RBX, NUMBER * 8); if (!graph.packed || graph.steps == 0) note(EDGE);
-    for (int i = 0; i < graph.steps; i++) { says(graph.enabled + i, graph.two); if (graph.packed) { shl(RAX, Records.LOW); op(OR, RAX, RBX, NUMBER * 8); } note(EDGE); }
+    if (graph.late) { store(RAX, RBX, NUMBER * 8); note(EDGE); if (graph.each > 1) { number(RAX, 0); for (int i = 1; i < graph.each; i++) note(EDGE); } return; }
+    if (graph.steps > 0) { number(RCX, Records.SAID); op(OR, RAX, RCX); } store(RAX, RBX, NUMBER * 8);
+    if (!graph.packed || graph.steps == 0) note(EDGE);
+    for (int i = 0; i < graph.steps; i++) { says(graph.asks + graph.enabled + i, graph.two); if (graph.packed) { shl(RAX, Records.LOW); op(OR, RAX, RBX, NUMBER * 8); } note(EDGE); }
   }
   /** Copies the row that stands behind the word `from`. */
   private void copy(int from, int to) { for (int j = 1; j <= row; j++) { load(RAX, RBX, (from + j) * 8); store(RAX, RBX, (to + j) * 8); } }

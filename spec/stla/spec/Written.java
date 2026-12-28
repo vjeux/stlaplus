@@ -137,7 +137,7 @@ final class Written implements ToolGlobals {
     if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; FormalParamNode[] p = d.getParams(); for (int i = 0; i < p.length && i < x.length; i++) bind(p[i], x[i], m); return value(d.getBody(), m); }
     if (v instanceof OpValue) return java((OpValue) v, x, m);
     // TLC has worked it out before the search. The text can be another one than the configuration says, and what it says can fail. So only the value counts, unless that is an object which TLC works on later on.
-    if (v instanceof Value) return of((Value) v, new int[] {2000});
+    if (v instanceof Value) return Compiler.plain((Value) v) ? listed.computeIfAbsent(v, k -> intervals((Value) k)) : of((Value) v, new int[] {2000});
     if (passed.containsKey(n)) { int r = 0, all = 0; for (ExprOrOpArgNode y : x) if (y instanceof OpArgNode) return ALL; else all |= value(y, m); for (SymbolNode o : new ArrayList<>(passed.get(n))) r |= called(o, x, all, m); return r; }
     Integer r = names.get(m).get(n); if (r != null) { for (ExprOrOpArgNode y : x) if (!(y instanceof OpArgNode)) value(y, m); return r; }
     changed |= !waiting.get(m).contains(n) && waiting.get(m).add(n); return x.length > 0 ? ALL : 0; // nobody has bound it so far
@@ -161,12 +161,20 @@ final class Written implements ToolGlobals {
   /** What comes out of an operator in Java. TLC's own and the CommunityModules make no function that is kept as it was written, but they can give back one that they have got. */
   private static int java(String s, int v) {
     int i = s.lastIndexOf('.'); String c = s.substring(0, Math.max(0, i)), n = s.substring(i + 1);
+    if (s.equals("tlc2.module.TLC.Assert") || s.equals("tlc2.module.TLC.ToString")) return 0; // TRUE or an error, and a string
     if (s.equals("tlc2.module.Naturals.DotDot") || s.equals("tlc2.module.Integers.DotDot")) return INTERVAL; if (c.equals("tlc2.module.Naturals") || c.equals("tlc2.module.Integers")) return n.equals("Nat") || n.equals("Int") ? SET : 0; if (c.equals("tlc2.module.FiniteSets") || s.equals("tlc2.module.Sequences.Len")) return 0;
     if (c.equals("tlc2.module.Sequences")) return n.equals("Head") ? part(v) : n.equals("Seq") ? SET | v & INSIDE : with(v); if (s.equals("tlc2.module.TLC.MakeFcn")) return with(v); if (s.equals("tlc2.module.TLC.CombineFcn")) return v & INSIDE; if (s.equals("tlc2.module.TLCEval.tlcEval")) return v & (SET | INSIDE);
     return c.equals("tlc2.module.TLC") || c.equals("tlc2.module.Bags") || c.startsWith("tlc2.overrides.") && !c.equals("tlc2.overrides.TLCExt") ? some(v) : ALL; // what comes out of a register or a trace can be anything
   }
   /** Something that is made of others, or one of them, or a part of one. */
   private static int some(int v) { return v | part(v) | with(v) | SET | INTERVAL | (SET | INTERVAL) << 3; }
+  /** The same for a constant that has lists of everything in it. A specification can bring tables with hundreds of thousands of values, so each is looked at once. */
+  private final Map<Object, Integer> listed = new IdentityHashMap<>();
+  private static int intervals(Value v) {
+    if (v instanceof IntervalValue) return INTERVAL; if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; return (f.domain == null ? 0 : intervals(f.domain)) | intervals(f.values); }
+    return v instanceof TupleValue ? intervals(((TupleValue) v).elems) : v instanceof RecordValue ? intervals(((RecordValue) v).values) : v instanceof SetEnumValue ? intervals(((SetEnumValue) v).elems.toArray()) : 0;
+  }
+  private static int intervals(Value[] l) { int r = 0; for (Value x : l) r |= with(intervals(x)); return r; }
   /** The same for a value that is there already. What a function or filter in it works out later is looked at, too. */
   private int of(Value v, int[] left) {
     if (--left[0] < 0) return ALL; if (v instanceof IntervalValue) return INTERVAL; if (v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof BoolValue || v instanceof OpValue) return 0;

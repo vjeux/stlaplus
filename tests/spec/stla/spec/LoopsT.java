@@ -16,6 +16,8 @@ import util.ToolIO;
  * - `Loops.may`: a component of the states, with those nodes only that a behavior can have there, has all of that somewhere.
  * - `Loops.reach`: these are the nodes that can come after each other from an initial state on, no more and no less.
  *
+ * In half of the graphs, what is said about a step only comes when `Loops` asks for it (`Live.settle`).
+ *
  * And where there is a counterexample, `Loops` must not say that there is none. A whole run of TLC would nearly never show such a mistake: the graph has to be just so, and the predicates, too.
  */
 public final class LoopsT {
@@ -55,13 +57,15 @@ public final class LoopsT {
     // In some graphs a step only leads on, or to the state itself: then each state is a component of its own, and what is said about one of them can decide.
     boolean on = r.nextInt(3) == 0; if (on) often = 2 + r.nextInt(6);
     // And in some, the same is said about many states: then only the way to them makes a difference.
+    // In some, what a step says only comes when somebody asks for it. Whoever looks at one without asking finds that nothing holds.
+    boolean late = r.nextInt(2) == 0; l.late((a, m) -> { long[] w = new long[m * l.stepWords]; for (int i = 0; i < m; i++) { int k = Steps.from(a[i]), z = Steps.to(a[i]), t = 0; while (to[k][t] != z) t++; for (int j = 0; j < sp; j++) if (step[k][t][j]) w[i * l.stepWords + j / Records.WORD] |= 1L << j % Records.WORD; } return w; });
     int few = r.nextInt(3) == 0 ? 1 + r.nextInt(3) : 0; long[][] nodes = new long[few][l.sides.length]; boolean[][] says = new boolean[few][st], steps = new boolean[few][sp]; for (int i = 0; i < few; i++) { for (Live.Side s : l.sides) nodes[i][s.number] = some(s.nodes); for (int j = 0; j < st; j++) says[i][j] = r.nextInt(often) == 0; for (int j = 0; j < sp; j++) steps[i][j] = r.nextInt(often) == 0; }
     for (done = 0; done < n && (last || done < most); done++) {
       l.begin(); for (int i = r.nextInt(ways + 1); i > 0; i--) l.saw(r.nextInt(3) >= back && n < most ? n++ : on ? done + r.nextInt(n - done) : r.nextInt(n)); if (!l.add(done)) throw new OutOfMemoryError();
       to[done] = Arrays.copyOf(l.list, l.n); step[done] = new boolean[l.n][sp]; state[done] = new boolean[st];
-      for (int i = 0; i < l.n; i++) { for (int j = 0; j < sp; j++) if (few > 0 ? steps[done % few][j] : r.nextInt(often) == 0) { step[done][i][j] = true; l.step(i, j, 1); } int k = to[done][i]; if (!l.known(k)) { for (Live.Side s : l.sides) if (s.nodes > 0) l.node(k, s.word * 64 + s.shift, few > 0 ? nodes[k % few][s.number] : some(s.nodes)); l.know(k); } }
+      for (int i = 0; i < l.n; i++) { int same = 0; while (to[done][same] != to[done][i]) same++; for (int j = 0; j < sp; j++) if (late && same < i ? step[done][same][j] : few > 0 ? steps[done % few][j] : r.nextInt(often) == 0) { step[done][i][j] = true; if (!late) l.step(i, j, 1); } int k = to[done][i]; if (!l.known(k)) { for (Live.Side s : l.sides) if (s.nodes > 0) l.node(k, s.word * 64 + s.shift, few > 0 ? nodes[k % few][s.number] : some(s.nodes)); l.know(k); } }
       for (int j = 0; j < st; j++) if (few > 0 ? says[done % few][j] : r.nextInt(often) == 0) { state[done][j] = true; l.state(j, 1); }
-      if (!l.added(done)) throw new IllegalStateException("TLC would end");
+      if (!late) l.said(); if (!l.added(done)) throw new IllegalStateException("TLC would end");
     }
   }
 

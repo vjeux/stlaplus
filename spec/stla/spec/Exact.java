@@ -90,11 +90,11 @@ public final class Exact {
   /** Whether an error is always made again. If not, a state must not have anything in another way than TLC has it: `Compiler.lists`. */
   static boolean always(Tool tool) { return Run.EXACT && !tlc2.TLCGlobals.continuation && pure(tool) && temporal(tool); }
   private static boolean pure(Tool tool) {
-    Pure p = new Pure(tool); for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
+    Pure p = new Pure(tool); p.again = true; for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
     for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedActions()}) for (Action a : l) if (!pure(p, a)) return false;
     for (ExprNode[] l : new ExprNode[][] {tool.getModelConstraints(), tool.getActionConstraints()}) for (ExprNode x : l) if (!p.of(x)) return false; return tool.getViewSpec() == null || p.of(tool.getViewSpec());
   }
   /** The same for all temporal formulas: an error in one of them is evaluated with all others. */
-  private static boolean temporal(Tool tool) { Pure p = new Pure(tool); for (Action[] l : new Action[][] {tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) if (!pure(p, a)) return false; return true; }
+  private static boolean temporal(Tool tool) { Pure p = new Pure(tool); p.again = true; for (Action[] l : new Action[][] {tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) if (!pure(p, a)) return false; return true; }
   private static boolean pure(Pure p, Action a) { return p.of(a.pred) && p.all(a.con); }
 }

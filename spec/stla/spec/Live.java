@@ -335,6 +335,27 @@ public final class Live implements ILiveCheck {
   void state(int test, long bits) { record[self + graph.each + test / Records.WORD] |= bits << test % Records.WORD; }
   void step(int x, int test, long bits) { if (x == n - 1 && !own) put(test, bits, self); else { put(test, bits, base + 1 + x * graph.each); if (own && list[x] == done) put(test, bits, self); } }
   private void put(int test, long bits, int at) { if (graph.packed) record[at] |= bits << Records.LOW + test; else record[at + 1 + test / Records.WORD] |= bits << test % Records.WORD; }
+  /** All that the tests say about the steps of the present state is written down now. */
+  void said() { if (stepWords == 0) return; for (int i = base + 1; i <= self; i += graph.each) record[i] |= Records.SAID; }
+  // What a step says is only needed between two states of one component, and most steps lead from one to another. So nobody works it out while the search runs, see `Tests.late`: whoever needs it asks for it with `settle`, and then calls `settled` before the first look at it.
+  /** What the tests say about the first `n` of these steps, see `Tests.late`. */ interface Late { long[] of(long[] steps, int n); }
+  private Late late; void late(Late l) { late = l; }
+  /** The steps that somebody has asked for, see `Steps.step`, and where their records stand. */ private static final int ASKS = 1 << 12; private long[] asks = new long[0]; private long[][] asksIn = new long[0][]; private int[] asksAt = new int[0]; private int asking;
+  /** What the tests say about the step at `i` of the record `r` of state `k` has to be known soon. */
+  void settle(int k, long[] r, int i) {
+    if (stepWords == 0 || (r[i] & Records.SAID) != 0) return; if (asks.length == 0) { asks = new long[ASKS]; asksIn = new long[ASKS][]; asksAt = new int[ASKS]; } if (asking == ASKS) settled();
+    asks[asking] = Steps.step(k, (int) r[i], other(k)); asksIn[asking] = r; asksAt[asking++] = i;
+  }
+  /** All that somebody has asked for is known from here on. */
+  void settled() {
+    int n = asking; if (n == 0) return; asking = 0; long[] w = late.of(asks, n);
+    for (int j = 0, p = 0; j < n; j++, p += stepWords) { long[] r = asksIn[j]; int i = asksAt[j]; asksIn[j] = null; if ((r[i] & Records.SAID) != 0) continue; if (graph.packed) r[i] |= w[p] << Records.LOW; else System.arraycopy(w, p, r, i + 1, stepWords); r[i] |= Records.SAID; settled++; }
+  }
+  /** Whether a state has a step to another one. */ private int otherOf = -1; private boolean otherIs;
+  private boolean other(int k) { if (k == otherOf) return otherIs; otherOf = k; long p = graph.at(k); long[] r = graph.part(p); int i = (int) p + 1; for (int z = i + (int) r[i - 1]; i < z; i += graph.each) if ((int) r[i] != k) return otherIs = true; return otherIs = false; }
+  /** The same for all steps from the states that are done. */
+  void settle() { if (!used || stepWords == 0 || late == null || alike != null) return; for (int k = whole; k < done; k++) { long p = graph.at(k); long[] r = graph.part(p); int i = (int) p + 1; for (int z = i + (int) r[i - 1]; i <= z; i += graph.each) settle(k, r, i); } settled(); whole = done; }
+  /** States below this one have all of it. For the report: how many steps were worked out late. */ private int whole; private long settled;
   void node(int k, int bit, long bits) { graph.node(k, bit >> 6, bits << bit); }
   /** All of this has been said. False if TLC ends the search here, because a behavior has come to a point from which on nothing matters. */
   boolean added(int me) { if (stopped) return false; for (Side s : sides) if (s.watched && !reach(s, me)) { stopped = true; return false; } sure = count; done = me + 1; return true; }
@@ -518,7 +539,7 @@ public final class Live implements ILiveCheck {
       }
       if (x.watched && !reach(x, me)) { Hush.back(old); if (loud) { print = false; Hush.release(before, false); } alone(); tlc.addNextState(t, s, fp, next); return; }
     } } finally { if (possible) Hush.back(old); if (print) Hush.release(before, true); }
-    for (int i = 0; i < n; i++) know(list[i]);
+    said(); for (int i = 0; i < n; i++) know(list[i]);
     sure = count; done = me + 1;
   }
 
@@ -541,7 +562,7 @@ public final class Live implements ILiveCheck {
         int k = numbered != null ? numbered.get(y.fingerPrint()) : numbers.find(y.fingerPrint()), at = place[find(k)]; byte[] two = new byte[twos.size()], node = new byte[ones.size()]; boolean known = known(k);
         for (Side x : sides) { for (int j : x.newStep) if (say(stepTests.get(j), t, s, y, one, two)) step(at, j, 1); if (!known && x.wide != null) { x.wide.say(t, y, node); said(x.wide, k, node); } else if (!known) for (int j = 0; j < x.nodes; j++) { boolean r = true; for (Parts z : x.nodeTests[j]) if (!(r = say(z, t, y, null, node, null))) break; if (r) node(k, x.word * 64 + x.shift + j, 1); } }
       }
-      for (Side x : sides) for (int j : x.newState) if (say(stateTests.get(j), t, s, null, one, null)) state(j, 1);
+      said(); for (Side x : sides) for (int j : x.newState) if (say(stateTests.get(j), t, s, null, one, null)) state(j, 1);
       for (Side x : sides) if (x.stops && !reach(x, me)) return false; end(); Run.count("the last state, without TLC's graph"); return true;
     } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); return false; } finally { next.resetNext(); Hush.back(old); }
   }
@@ -610,7 +631,7 @@ public final class Live implements ILiveCheck {
   private int[] order(Next x, int m) { long[] f = new long[x.n]; for (int i = 0; i < f.length; i++) f[i] = numbers.get(x.to[i]); return order(f, x.n, x.own, m); }
   private void give(Side s, Next x, int[] o) throws IOException { if (s.tableau) tableau(s, x, o); else plain(s, x, o); }
   /** Whoever needs TLC's own graph gets it. */
-  private void complete() throws IOException { if (!used) return; States s = states; if (s != null) s.leave(); give(); }
+  private void complete() throws IOException { if (!used) return; States s = states; if (s != null) { settle(); s.leave(); } give(); }
   /** From here on TLC goes on alone. */
   private void alone() throws IOException { complete(); end(); Run.count("alone after " + given); }
   /** From here on several workers put states into the graph: that is only made for one. */
@@ -692,12 +713,12 @@ public final class Live implements ILiveCheck {
     try {
       for (Side s : sides) sum += size[s.number] = size(s);
       if (!PROVE) { MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS, new String[] {last ? "complete" : "current", Long.toString(sum), sides.length == 1 ? "" : sides.length + " branches of "}); tlc.told = true; }
-      boolean[] may = alike == null && LOOPS ? new Loops(this).may() : null; if (may != null && Run.COUNTS) { int n = 0; for (boolean x : may) if (x) n++; Run.count("components: " + (n == 0 ? "enough for all" : n < may.length ? "enough for some" : "not enough")); }
+      if (!LOOPS) settle(); boolean[] may = alike == null && LOOPS ? new Loops(this).may() : null; if (may != null && Run.COUNTS) { int n = 0; for (boolean x : may) if (x) n++; Run.count("components: " + (n == 0 ? "enough for all" : n < may.length ? "enough for some" : "not enough")); }
       for (Side s : sides) if (!bad && (may == null || may[s.number])) bad = new Cycle(this, s, alike == null ? null : alike[s.number]).bad();
     } catch (OutOfMemoryError e) { bad = true; }
     if (PROVE) check(); none = PROVE && !bad; if (bad || PROVE) return -1;
     tlc.told = false; MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS_END, TLC.convertRuntimeToHumanReadable(System.currentTimeMillis() - begin));
-    for (Side s : sides) { s.last = size[s.number]; if (alike != null) alike[s.number].check(done); } checked = done; Run.count("checked " + (last ? "at the end" : "on the way") + (states != null ? ", with a store" : "")); return EC.NO_ERROR;
+    for (Side s : sides) { s.last = size[s.number]; if (alike != null) alike[s.number].check(done); } checked = done; if (Run.COUNTS && settled > 0) Run.count("steps that were worked out late: " + settled); Run.count("checked " + (last ? "at the end" : "on the way") + (states != null ? ", with a store" : "")); return EC.NO_ERROR;
   }
   /** Before the workers stop, only bounds are known for it. `check` looks at the exact number. */
   @Override public boolean doLiveCheck() { if (!used) return tlc.doLiveCheck(); for (Side s : sides) if (more(s, s.nodes == 0 ? done : count)) return true; return false; }

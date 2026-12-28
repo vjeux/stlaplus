@@ -1,0 +1,134 @@
+package stla.spec;
+
+import java.util.*;
+
+/**
+ * Which questions of a predicate about a step can't come any more once all next states of its first state have been made by code. A fair action is mostly a part of the next-state relation, so the code of the actions has made the same tests before, at the
+ * same conditions. If it has not asked, nobody has to ask there again.
+ *
+ * Each value gets a number by what it is computed from, so the same value has the same number in all pieces of code. At a question of an action, the conditions on the way to it can't all hold together: that is a fact about each state that the code has done alone.
+ * A question of a predicate that has all conditions of a fact on its way never comes.
+ *
+ * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: only what can ask is worked out while the next states are made, and only to ask there; what is known at that place decides most of it.
+ */
+final class Sure {
+  /** Kinds of values that no instruction has: a word of the states, the number of a round, a cell in a loop, one of two values, a call and what it is about, a result of it, and that a loop is in one of its rounds. */
+  private static final int INPUT = 100, INDEX = 101, FRESH = 102, EITHER = 103, CALLS = 104, RESULT = 105, ROUND = 106;
+  /** With more values or facts than this, all other questions stay. */
+  private static final int MOST = 1 << 20, FACTS = 1 << 16;
+  private int n = 1; private int[] op = new int[1024], x = new int[1024], y = new int[1024], z = new int[1024]; private long[] k = new long[1024]; private boolean[] bool = new boolean[1024]; { op[0] = -1; } // 0 is no value
+  private int[] table = new int[4096];
+  private static int hash(int o, int a, int b, int c, long v) { long h = (((o * 31L + a) * 0x9e3779b97f4a7c15L ^ b) * 0x9e3779b97f4a7c15L ^ c) * 0x9e3779b97f4a7c15L ^ v * 0x9e3779b97f4a7c15L; return (int) (h ^ h >>> 32); }
+  @SuppressWarnings("serial") private static final class Many extends RuntimeException { Many() { super(null, null, false, false); } }
+  /** The number of a value. */
+  private int id(int o, int a, int b, int c, long v) {
+    if ((o == Code.ADD || o == Code.MUL || o == Code.AND || o == Code.OR || o == Code.XOR || o == Code.EQ) && a > b) { int t = a; a = b; b = t; }
+    if (o == Code.ADD || o == Code.OR || o == Code.XOR) { if (zero(a)) return b; if (zero(b)) return a; } if ((o == Code.SUB || o == Code.SHL || o == Code.SHR) && zero(b)) return a; if ((o == Code.PICK || o == EITHER) && b == c) return b;
+    if (o == Code.PICK) o = EITHER;
+    int m = table.length - 1, q = hash(o, a, b, c, v) & m; for (int i; (i = table[q]) != 0; q = q + 1 & m) if (op[i] == o && x[i] == a && y[i] == b && z[i] == c && k[i] == v) return i;
+    if (n >= MOST) throw new Many(); if (n == op.length) { int w = n * 2; op = Arrays.copyOf(op, w); x = Arrays.copyOf(x, w); y = Arrays.copyOf(y, w); z = Arrays.copyOf(z, w); k = Arrays.copyOf(k, w); bool = Arrays.copyOf(bool, w); }
+    int r = n++; op[r] = o; x[r] = a; y[r] = b; z[r] = c; k[r] = v; table[q] = r;
+    bool[r] = o == Code.EQ || o == Code.LT || o == CALLS || o == Code.CONST && (v == 0 || v == 1) || (o == Code.OR || o == Code.XOR) && bool[a] && bool[b] || o == Code.AND && (bool[a] || bool[b]) || o == EITHER && bool[b] && bool[c];
+    if (n * 2 > table.length) { table = new int[table.length * 2]; m = table.length - 1; for (int i = 1; i < n; i++) { q = hash(op[i], x[i], y[i], z[i], k[i]) & m; while (table[q] != 0) q = q + 1 & m; table[q] = i; } }
+    return r;
+  }
+  private boolean zero(int i) { return op[i] == Code.CONST && k[i] == 0; }
+  private boolean one(int i) { return op[i] == Code.CONST && k[i] == 1; }
+  private int fresh() { return id(FRESH, 0, 0, 0, n); }
+
+  /**
+   * What holds at the present place: twice the number of a value, and 1 more if it is not 0. `need`: that is so because the code has asked otherwise. A fact doesn't need these: where the conditions in front of such a question hold, and it has not come, this holds, too.
+   */
+  private int[] path = new int[256]; private boolean[] need = new boolean[256]; private int deep; private final Set<Integer> has = new HashSet<>();
+  /** How many places in `path` are against something in front of them: then nobody ever comes here. */
+  private int against; private boolean[] no = new boolean[256];
+  private void add(int i, boolean yes, boolean from) {
+    boolean wrong = op[i] == Code.CONST && k[i] != 0 != yes; if (op[i] == Code.CONST && !wrong) return;
+    if (!wrong) switch (op[i]) {
+      case Code.XOR: if (one(y[i]) && bool[x[i]]) { add(x[i], !yes, from); return; } if (one(x[i]) && bool[y[i]]) { add(y[i], !yes, from); return; } break;
+      case Code.EQ: if (zero(y[i]) && bool[x[i]]) { add(x[i], !yes, from); return; } if (zero(x[i]) && bool[y[i]]) { add(y[i], !yes, from); return; } break;
+      case Code.AND: if (yes && bool[x[i]] && bool[y[i]]) { add(x[i], true, from); add(y[i], true, from); return; } break;
+      case Code.OR: if (!yes) { add(x[i], false, from); add(y[i], false, from); return; } break;
+      case EITHER: {
+        int a = y[i], b = z[i]; if (yes ? zero(b) : op[b] == Code.CONST && !zero(b)) { add(x[i], true, from); add(a, yes, from); return; }
+        if (yes ? zero(a) : op[a] == Code.CONST && !zero(a)) { add(x[i], false, from); add(b, yes, from); return; } break;
+      }
+      default:
+    }
+    put(i * 2 + (yes ? 1 : 0), from, wrong);
+  }
+  private void put(int l, boolean from, boolean wrong) {
+    if (deep == path.length) { path = Arrays.copyOf(path, deep * 2); need = Arrays.copyOf(need, deep * 2); no = Arrays.copyOf(no, deep * 2); }
+    if (!has.add(l)) return; path[deep] = l; need[deep] = from; if (no[deep++] = wrong || has.contains(l ^ 1)) against++;
+  }
+  private void back(int d) { while (deep > d) { has.remove(path[--deep]); if (no[deep]) against--; } }
+
+  /** The facts, by the last of their conditions. */
+  private final Map<Integer, List<int[]>> never = new HashMap<>(); private int facts; private boolean full, making;
+  /** The questions of the last predicate that never come. */
+  private final Set<Code.Ins> gone = Collections.newSetFromMap(new IdentityHashMap<>());
+  /** Number of the functions that are called. */ private final Map<Function, Integer> functions = new IdentityHashMap<>();
+  /**
+   * The code of an action, for a state with so many words. Where one code is for all members of a group (`Engine.Group`), one more input says which one it is. That is nothing that a predicate knows, so a fact that needs it never helps; any other fact holds, since there is at least one member.
+   */
+  void made(Code c, int words) { if (full || !seen.add(c)) return; making = true; try { run(c, words); } catch (Many e) { full = true; } }
+  private final Set<Code> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+  /** For tests, `-Dstla.compile.sure=false`: every question stays. */ private static final boolean SURE = !"false".equals(System.getProperty("stla.compile.sure"));
+  /**
+   * What is left of a predicate if nobody needs its result, only the questions that can still come; null if there is none. The first inputs are the words of the state. What comes out may only run on a state that the code has done alone.
+   */
+  Code asks(Code c) {
+    making = false; gone.clear(); if (SURE) try { run(c, c.inputs); } catch (Many e) { }
+    Code r = new Code(c.inputs, Integer.MAX_VALUE); r.regs = c.regs; r.reasons.addAll(c.reasons); r.terms = c.terms; r.looks = c.looks; copy(c.all, r.all); Clean.drop(r); return any(r.all) ? r : null;
+  }
+  /** Whether something asks. A loop can stay where nothing does any more: it still finds out when it ends. */
+  private static boolean any(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.ASK || any(i.yes) || any(i.no)) return true; return false; }
+  private void copy(Code.Text l, Code.Text to) {
+    for (Code.Ins i = l.first; i != null; i = i.next) {
+      if (i.op == Code.RESULT) continue;
+      if (i.op == Code.IF) { if (over(i.yes)) { if (i.no != null) copy(i.no, to); continue; } if (over(i.no)) { if (i.yes != null) copy(i.yes, to); continue; } }
+      Code.Ins n = new Code.Ins(i.op, i.to, i.a, i.b, i.c, i.k); n.in = i.in; n.f = i.f; if (i.yes != null) copy(i.yes, n.yes = new Code.Text()); if (i.no != null) copy(i.no, n.no = new Code.Text()); to.add(n);
+    }
+  }
+  /** Whether nobody ever comes to this block: it ends with a question that never comes, and has no other one. */
+  private boolean over(Code.Text l) { return l != null && Code.ends(l) && gone.contains(l.last) && all(l); }
+  private boolean all(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.ASK && !gone.contains(i) || !all(i.yes) || !all(i.no)) return false; return true; }
+
+  private int rounds;
+  private void run(Code c, int words) { int[] v = new int[c.regs]; for (int i = 1; i < c.inputs; i++) v[i] = i <= words ? id(INPUT, 0, 0, 0, i) : fresh(); deep = rounds = against = 0; has.clear(); walk(c.all, v); }
+  /** Goes through a list; `v` has the number of the value in each register. False if it ends with a question. */
+  private boolean walk(Code.Text l, int[] v) {
+    if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) switch (i.op) {
+      case Code.CONST: v[i.to] = id(Code.CONST, 0, 0, 0, i.k); break;
+      case Code.ASK: ask(i); return false;
+      case Code.EMIT: case Code.RESULT: case Code.RETURN: break;
+      case Code.MOVE: v[(int) i.k] = v[i.a]; break;
+      case Code.TRY: { int d = deep; walk(i.yes, v.clone()); back(d); break; }
+      case Code.CALL: { Integer f = functions.get(i.f); if (f == null) functions.put(i.f, f = functions.size()); int h = 0; for (int r : i.in) h = id(CALLS, h, v[r], 1, 0); v[i.to] = id(CALLS, h, 0, 0, f); for (int j = 0; j < i.f.results; j++) v[i.a + j] = id(RESULT, v[i.to], 0, 0, j); break; }
+      // A fact about one round is one about each of them, so the same number in another loop with as many rounds has it, too. What is written in the loop can be anything at its start and behind it.
+      case Code.LOOP: { int s = id(INDEX, v[i.a], 0, 0, rounds), d = deep; int[] m = writes(i.yes, null); for (int r : m) v[r] = fresh(); v[i.to] = s; put(id(ROUND, s, 0, 0, 0) * 2 + 1, false, false); rounds++; walk(i.yes, v); rounds--; back(d); for (int r : m) v[r] = fresh(); break; }
+      case Code.IF: {
+        int c = v[i.a], d = deep; int[] r = writes(i.yes, i.no), was = new int[r.length], a = new int[r.length]; for (int j = 0; j < r.length; j++) was[j] = v[r[j]];
+        add(c, true, false); boolean p = walk(i.yes, v); back(d); for (int j = 0; j < r.length; j++) { a[j] = v[r[j]]; v[r[j]] = was[j]; }
+        add(c, false, false); boolean q = walk(i.no, v); back(d);
+        for (int j = 0; j < r.length; j++) { int b = v[r[j]]; v[r[j]] = !p ? b : !q ? a[j] : a[j] == 0 || b == 0 ? 0 : id(EITHER, c, a[j], b, 0); }
+        if (!p && !q) return false; if (!p) add(c, false, true); else if (!q) add(c, true, true); break;
+      }
+      case Code.PICK: v[i.to] = id(EITHER, v[i.a], v[i.b], v[i.c], 0); break;
+      case Code.COUNT: v[i.to] = id(Code.COUNT, v[i.a], 0, 0, 0); break;
+      case Code.AT: v[i.to] = id(Code.AT, v[i.a], 0, 0, i.k); break;
+      default: v[i.to] = id(i.op, v[i.a], v[i.b], 0, i.op == Code.LOOK || i.op == Code.READ ? i.k : 0);
+    }
+    return true;
+  }
+  private static int[] writes(Code.Text a, Code.Text b) { BitSet r = new BitSet(); moves(a, r); moves(b, r); int[] l = new int[r.cardinality()]; for (int i = r.nextSetBit(0), n = 0; i >= 0; i = r.nextSetBit(i + 1)) l[n++] = i; return l; }
+  private static void moves(Code.Text l, BitSet r) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.MOVE) r.set((int) i.k); moves(i.yes, r); moves(i.no, r); } }
+  private void ask(Code.Ins i) {
+    if (making) {
+      int c = 0; for (int j = 0; j < deep; j++) if (!need[j]) c++; if (against > 0 || c == 0) return; if (++facts > FACTS) throw new Many();
+      int[] q = new int[c]; c = 0; for (int j = 0; j < deep; j++) if (!need[j]) q[c++] = path[j]; never.computeIfAbsent(q[c - 1], w -> new ArrayList<>()).add(q); return;
+    }
+    if (against > 0) { gone.add(i); return; }
+    for (int j = 0; j < deep; j++) { List<int[]> l = never.get(path[j]); if (l != null) next: for (int[] q : l) { for (int w : q) if (!has.contains(w)) continue next; gone.add(i); return; } }
+  }
+}
