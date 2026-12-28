@@ -14,7 +14,7 @@ on:
         description: "An archive with a folder stla-test: the program stla, cases, and run.sh"
         required: true
       machine:
-        description: "macos-15, macos-26, ubuntu-24.04-arm"
+        description: "macos-15, macos-26, ubuntu-24.04-arm, ubuntu-22.04-arm, ubuntu-22.04, windows-2025 (in WSL)"
         required: true
       options:
         description: "Options of the program for the cases"
@@ -46,6 +46,7 @@ jobs:
 
   run:
     needs: fetch
+    if: ${{ !startsWith(inputs.machine, 'windows') }}
     runs-on: ${{ inputs.machine }}
     timeout-minutes: 45
     env:
@@ -69,5 +70,33 @@ jobs:
         run: |
           if [ -f stla-test/more.sh ]; then
             sh stla-test/more.sh "$PWD/stla-test/stla" 240
+            if [ -f stla-test/crowd.sh ]; then sh stla-test/crowd.sh 40; fi
             if [ -f stla-test/stla_planted ]; then echo "with a mistake on purpose:"; sh stla-test/more.sh "$PWD/stla-test/stla_planted" 240 || true; fi
           fi
+
+  # There is no program for Windows. This runs the one for Linux in the Windows Subsystem for Linux.
+  windows:
+    needs: fetch
+    if: ${{ startsWith(inputs.machine, 'windows') }}
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: archive
+      - shell: pwsh
+        run: |
+          wsl --version
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- uname -a
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'mkdir -p /root/t && tar -C /root/t -xzf archive.tar.gz && /root/t/stla-test/stla -version && nproc && free -m'
+      - shell: pwsh
+        env:
+          OPTIONS: ${{ inputs.options }}
+        run: |
+          wsl -d Ubuntu-24.04 -u root -- sh -c "sh /root/t/stla-test/run.sh /root/t/stla-test/stla $env:OPTIONS"
+      # The files of a specification often lie on the Windows side.
+      - shell: pwsh
+        run: |
+          tar -xzf archive.tar.gz
+          wsl -d Ubuntu-24.04 -u root -- sh -c 'cd stla-test/cases && pwd && /root/t/stla-test/stla tlc -noTE RereadCall | tail -3 && /root/t/stla-test/stla tlc -noTE -workers 3 LateManyNextStates | tail -3'
