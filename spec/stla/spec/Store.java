@@ -21,12 +21,14 @@ import tlc2.tool.queue.*;
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: next states are made for up to 64 states ahead, their places in the table are fetched together, and a state is compared as a whole; up to symmetry, `fill` works out what is compared for all of them at once, and TLC does those with values that can't be compared.
  */
 final class Store implements States {
-  private static final int BITS = 14, PART = 1 << BITS;
+  /** The rows stand in pieces of so many. `-Dstla.compile.piece=N`, for tests: 1 << N, at least 128. */ static final int BITS = Math.max(7, Integer.getInteger("stla.compile.piece", 14)), PART = 1 << BITS;
   /** For tests: leaves the store after so many states; TLC does every n-th state; everything is handed over when TLC has found the n-th new state,
    *  before it goes on; the first layout is too narrow. */
   static final int LEAVE = Integer.getInteger("stla.compile.leave", 0);
   private static final int EVERY = Integer.getInteger("stla.compile.every", 0), HAND = Integer.getInteger("stla.compile.hand", 0), NARROW = Integer.getInteger("stla.compile.narrow", 0);
   static final boolean TEST = LEAVE > 0 || HAND > 0;
+  /** `-Dstla.compile.rows=N`, for tests: there is only room for so many new states, so that another store begins soon, see `anew`. */ private static final int ROWS = Integer.getInteger("stla.compile.rows", 0);
+  private int last() { return ROWS > 0 && used() ? Math.max(begun, roots) + ROWS : Integer.MAX_VALUE; }
   private int turn, hands;
   /**
    * TLC can't write states with a higher level to its queue on disk, and says so when it does. It writes a page only when one is full and another one is not empty yet. So from here on fewer states than a page has may wait: `cap` is the row that must
@@ -65,9 +67,53 @@ final class Store implements States {
    * What so many parts need, with a table of this size. When the store hands over, each state needs a place in TLC's file, one word, and with several workers or a behavior graph also its fingerprint, before anything can be given back. The table is not
    * needed any more by then.
    */
-  private long need(long parts, int width, long table) { return parts * (PART * (long) width + PART / 2) + Math.max(table, parts * PART * (live != null || crews > 1 ? 2 : 1)); }
+  private long need(long parts, int width, long table) { return parts * (PART * (long) width + PART / 2) - (thin - fat) * (long) PART * (width - compared) + Math.max(table, parts * PART * (live != null || crews > 1 ? 2 : 1)); }
   /** Counts what there is now. False if it is too much; then nothing is counted. */
-  private boolean count(long parts, int width, long table) { long n = need(parts, width, table); if (n > have && !share.lend((n - have) * 8)) return false; if (n < have) share.returned((have - n) * 8); have = n; return true; }
+  private boolean count(long parts, int width, long table) { long n = need(parts, width, table) - have; if (n > 0) { if (!share.lend(n * 8)) return false; } else share.returned(-n * 8); have += n; return true; } // `lend` can make rows thin, and then `have` is less than before
+  /**
+   * Nobody goes on from a state that is done: of its row only the words are needed that are compared. With a view or symmetry the others are often more than half of it. So when there is no more room, the pieces of these rows are written again without them. From then on the code looks into these at another
+   * distance (`Loop.known`), and two states are still only the same if all these words are. What TLC needs of such a state is its fingerprint, and that follows from them, see `unpack`. The pieces up to `fat` have the initial states that the code has made, with which a trace begins, and stay; those from there up to `thin` have such rows.
+   * After that, the rows can't get another layout.
+   */
+  private void slim() {
+    int from = Math.max(thin, known < roots ? roots + PART - 1 >> BITS : 0), to = head - 1 >> BITS; if (moving || live != null || crew != null || crews > 1 && !pack.keyed && !pack.fills() || PROOF || over || compared == width || size == 0 || from >= to) return;
+    if (!bare) {
+      some = new long[engine.words + 2]; pack.unpack(rows[0], 0, some, 1); fat = thin = from; bare = true;
+      if (made == pack && loopAt != 0) { Loop l; long a; try { l = loop(false); a = Machine.code(l.code()); } catch (OutOfMemoryError e) { a = 0; l = null; } if (a == 0) { fat = thin = 0; bare = false; return; } Machine.free(loopAt, loop.n); loop = l; loopAt = a; } if (Run.COUNTS) Run.count("thin rows from " + size + " states on: " + compared + " words of " + width);
+    }
+    for (int p = from, n = width, m = compared; p < to; p++) {
+      long[] a = rows[p], b; try { b = new long[PART * m]; } catch (OutOfMemoryError e) { break; }
+      for (int x = 0, y = 0; y < b.length; x += n, y += m) for (int j = 0; j < m; j++) b[y + j] = a[x + j]; rows[p] = b; thin = p + 1; if (FULL) { if (p >= beside.length) beside = Arrays.copyOf(beside, 2 * p + 2); beside[p] = a; }
+    }
+    placed = Math.min(placed, from); places(); count(parts, width, table.length);
+  }
+  private int fat, thin; /** Whether there are such pieces, or will be in a moment. */ private boolean bare; /** While all rows are written again, for another layout or other forms: a value can come up there that needs more room. */ private boolean moving; /** The words of the first state: what stands for the variables that a thin row says nothing about. */ private long[] some;
+  /** `-Dstla.compile.thin=true`, for tests: as soon as a piece is done. */ private static final boolean THIN = Boolean.getBoolean("stla.compile.thin");
+  /**
+   * `-Dstla.compile.full=true`, for tests: the whole rows stay beside the thin ones, with a table of their own. After each search, every state that was taken for a new one is looked for among them, and so is every next state that was taken for a known one. With several workers there are no thin rows.
+   */
+  private static final boolean FULL = Boolean.getBoolean("stla.compile.full");
+  private long[][] beside = new long[0][]; private int[] twins = new int[1 << 10]; private int compares; private Pack twinned; private long looks; private long[] full(int p) { return p >= fat && p < thin ? beside[p] : rows[p]; }
+  private String shown(int k) { long[] u = new long[engine.words + 2]; pack.unpack(full(k >> BITS), (k & PART - 1) * width, u, 1); return String.valueOf(engine.state(u, 0)); }
+  /** The row that has the same words to compare as the one in `w` at `p`, by the whole rows; or -1. `add`: it gets this number. */
+  private int twin(long[] w, int p, int add) {
+    int m = twins.length - 1; for (int q = (int) (pack.hash(w, p) >>> 40) & m, k; ; q = q + 1 & m) {
+      if ((k = twins[q] - 1) < 0) { if (add >= 0) twins[q] = add + 1; return -1; } int i = 0, o = (k & PART - 1) * width; long[] r = full(k >> BITS); while (i < compared && r[o + i] == w[p + i]) i++; if (i == compared) return k;
+    }
+  }
+  private void compare() {
+    if (size * 2 > twins.length || twinned != pack) { twins = new int[Math.max(twins.length, Integer.highestOneBit(size) * 4)]; compares = 0; twinned = pack; }
+    for (; compares < size; compares++) { int k = compares, j = twin(full(k >> BITS), (k & PART - 1) * width, k); if (j >= 0) throw wrong("state " + k + " was taken for a new one, but it is state " + j + ":\n" + shown(j)); }
+  }
+  /** The next states in the lists that the code has just made and looked for. */
+  private void compare(long[] w) {
+    if (made != pack || made == null) return; compare(); long[] l = out; for (int s = 0, n = (int) Math.min(w[Loop.LISTS], w[Loop.HEAD] - w[Loop.AHEAD]); s < n; s++) for (int q = (int) w[Loop.AT + s], z = (int) w[Loop.AT + s + 1]; q < z; q += l[q] < 0 ? 2 : width + 2)
+      if (l[q] >= 0 && l[q] >>> Loop.OUTSIDE == 0) { looks++; if (twin(l, q + 1, -1) < 0 && test[STATE] == null && test[STEP] == null) { long[] u = new long[engine.words + 2]; pack.unpack(l, q + 1, u, 1); throw wrong("a next state was taken for a known one, but it is a new one, by action " + action(l[q]) + " of state " + (w[Loop.AHEAD] + s) + " of " + size + (old != null ? ", with old fingerprints" : "") + ":\n" + shown((int) w[Loop.AHEAD] + s) + "\nthe next state:\n" + engine.state(u, 0)); } }
+  }
+  /** The words of a row, from 1 on. For a thin one those of a state that counts as the same one. */
+  private void unpack(int k, long[] w) { int p = k >> BITS; if (p < fat || p >= thin) { pack.unpack(rows[p], (k & PART - 1) * width, w, 1); return; } System.arraycopy(some, 1, w, 1, engine.words); pack.known(rows[p], (k & PART - 1) * compared, w, 1); }
+  /** For tests: the fingerprints of the states that will be thin soon, before and after that. */
+  private void slims() { int from = Math.max(thin, known < roots ? roots + PART - 1 >> BITS : 0), to = head - 1 >> BITS; if (from >= to) return; boolean two = Run.MACHINE == 2; long[] a = two ? prints(from << BITS, to << BITS) : null; slim(); if (two && !Arrays.equals(a, prints(from << BITS, to << BITS))) throw wrong("other fingerprints from thin rows"); }
   /** One more part of the rows. False if there is no memory for it. */
   boolean part() {
     if (!count(parts + 1, width, table.length)) return false;
@@ -96,7 +142,7 @@ final class Store implements States {
   private void hand(int from, int to) { while (from < to) { int l = level(from), z = step + 2 < steps ? Math.min(to, levels[step + 2]) : to; crew.add(from, z - from, l); from = z; } }
   /** Several workers search together, if that is possible and worth it. True if they did. */
   private boolean together() {
-    if (crews < 2 || pack.keyed || pack.fills()) return false; long open = open(); Crew c = crew;
+    if (crews < 2 || pack.keyed || pack.fills() || bare) return false; long open = open(); Crew c = crew;
     if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; if (c == null) { if (old != null || live != null) { crews = 0; return false; } c = new Crew(this, crews); c.alone(single, spent); stop = tail = size; deep = 0; crew = c; }
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }
     if (deep > 0) c.front(head, stop - head, deep); else hand(head, stop); hand(tail, size); stop = head;
@@ -108,9 +154,9 @@ final class Store implements States {
   /** With a view or symmetry, the next states of the present state as TLC has them at hand; else null. */
   private final Kin kin;
 
-  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); if (live != null) live.late((l, n) -> said.late(this, l, n)); kin = live != null && live.keyed ? new Kin(this) : null; hand = live != null && live.loud && kin == null ? new Hand(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); } }
+  private Store(Run r, Engine e, Worker h, Set s, Queue q, Trace t) { live = r.live; said = live == null ? null : new Tests(live, e); if (live != null) live.late((l, n) -> said.late(this, l, n)); kin = live != null && live.keyed ? new Kin(this) : null; hand = live != null && live.loud && kin == null ? new Hand(this) : null; run = r; engine = e; host = h; set = s; queue = q; trace = t; if (live != null) share = new Share(Share.quarter(Runtime.getRuntime().maxMemory())); else { share = e.terms.share; share.most(Share.all()); share.last(this::slim); } }
   /** Whether there can be a second copy of the rows with another layout, and a table beside the one of now. */
-  private boolean twice(Pack p) { return share.has((parts * (PART * (long) p.total) + table.length) * 8); }
+  private boolean twice(Pack p) { return !bare && share.has((parts * (PART * (long) p.total) + table.length) * 8); }
 
   long distinct() { Crew c = crew; if (c != null) return c.busy() ? c.states() : size - holes + (fresh != null ? 1 : 0); return (old != null ? old.size() + size - roots : size) - ghosts + (fresh != null ? 1 : 0); }
   long open() { Crew c = crew; if (c != null) return c.busy() ? c.open() : Math.max(0, stop - head + c.waiting() + size - tail); return Math.max(0, size - head - (ghosts - behind)); }
@@ -124,7 +170,7 @@ final class Store implements States {
     long[] t = table; int m = t.length - 1, n = width, c = compared; long x;
     if (inside) { long y = w[at] | Long.MIN_VALUE; for (int q = (int) (h >>> shift); (x = t[q]) != 0; q = q + 1 & m) if (x == y) return 0; return -1; }
     for (int q = (int) (h >>> shift); (x = t[q]) != 0; q = q + 1 & m) if ((x ^ h) >>> 32 == 0) {
-      int k = (int) x - 1; long[] r = rows[k >> BITS]; int j = (k & PART - 1) * n, i = 0;
+      int k = (int) x - 1, p = k >> BITS; long[] r = rows[p]; int j = (k & PART - 1) * (p >= fat && p < thin ? compared : n), i = 0;
       while (i < c && r[j + i] == w[at + i]) i++;
       if (i == c) return k;
     }
@@ -147,9 +193,10 @@ final class Store implements States {
   /** From row `k` on, all have this level. */
   private void rise(int k, int level) { if (steps > 0 && levels[steps - 1] == level) return; if (steps + 2 > levels.length) levels = Arrays.copyOf(levels, steps * 2); levels[steps++] = k; levels[steps++] = level; }
   /** Makes room for `n` more rows; false if there is none. */
-  private boolean room(int n) { return !(full |= !space(n)); }
+  private boolean room(int n) { if (space(n)) return !full; if ((long) size + n <= cap) return tight(); return !(full = true); } // beyond `cap` it is TLC's queue that ends
+  /** There is no memory for more. */ private boolean tight() { full = shut = true; waits = open(); return false; }
   private boolean space(int n) {
-    if ((long) size + n > cap) return false;
+    if ((long) size + n > cap || (long) size + n > last()) return false;
     if ((long) size + n > 1 << 30) return false; while ((long) parts << BITS < (long) size + n) if (!part()) return false; return table((long) size + n);
   }
   /** Room in the table for so many states. */
@@ -159,12 +206,13 @@ final class Store implements States {
         // Four times as large, as long as that is not much of the memory that is left: the fuller it is, the more places have to be looked at.
         int by = table.length * 4L <= 1 << 30 && share.left() / 64 >= table.length * 4L ? 2 : 1; long need = (long) table.length << by; if (need > 1 << 30 || !share.has(need * 8)) return tight(n);
         long[] t = new long[(int) need]; if (!count(parts, width, need)) return tight(n); Crew c = crew;
-        if (c != null && table.length >= Crew.LARGE) { for (long x : c.move(table, t, shift - by)) enter(t, shift - by, inside ? Pack.hash(x & Long.MAX_VALUE) : x, x); } else if (inside) { for (long x : table) if (x != 0) enter(t, shift - by, Pack.hash(x & Long.MAX_VALUE), x); } else for (long x : table) if (x != 0) enter(t, shift - by, x, x);
+        if (c != null && table.length >= Crew.LARGE) { for (long x : c.move(table, t, shift - by)) enter(t, shift - by, inside ? Pack.hash(x & Long.MAX_VALUE) : x, x); } else if (table.length >= GROW && Grow.move(table, t, shift - by, inside)) { } else if (inside) { for (long x : table) if (x != 0) enter(t, shift - by, Pack.hash(x & Long.MAX_VALUE), x); } else for (long x : table) if (x != 0) enter(t, shift - by, x, x);
         table = t; shift -= by; most = t.length / 2;
       }
     } catch (OutOfMemoryError e) { return tight(n); }
     return true;
   }
+  /** `-Dstla.compile.grow=N`, for tests: from so many places on, machine code moves what stands in a table into the next one, see {@link Grow}. */ private static final int GROW = Integer.getInteger("stla.compile.grow", 1 << 14);
   /** There can't be a larger table. */
   private boolean tight(long n) { most = table.length / 8 * 7; return n <= most; }
   /** The level of a row that is not in front of the last one that was asked for. */
@@ -264,7 +312,7 @@ final class Store implements States {
   private static final int AHEAD = Math.max(1, Math.min(Loop.MANY, Integer.getInteger("stla.compile.ahead", Loop.MANY)));
   /** The search as machine code, its place, and the array that it works with: see {@link Loop}. */
   private Loop loop; private long loopAt; long[] words = new long[Loop.LENGTH];
-  private Loop loop(boolean several) { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph); }
+  private Loop loop(boolean several) { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, bare); }
   /**
    * For temporal properties: where the search writes down the behavior graph itself, see {@link Graph}. Null if each state goes into it one by one, after the search has found its next states: with a view or symmetry, where TLC can end the search
    * in the middle, where a predicate has no code, or where there is not enough memory for many states at once. `-Dstla.compile.graph=false`, for tests: always one by one.
@@ -277,7 +325,7 @@ final class Store implements States {
   private boolean share() { if (shared != 0) return true; Loop l = loop(true); byte[] b = l.code(); sharedSize = l.n; shared = Machine.code(b); return shared != 0; }
   /** Where the pieces of `rows` and `parents` stand, for the code; so many of them are written down. */
   long[] places = new long[32]; int placed;
-  private void places() { if (parts * 2 > places.length) { places = Arrays.copyOf(places, parts * 4); placed = 0; } if (placed < parts) { Machine.places(rows, parents, placed, parts, places); placed = parts; } }
+  private void places() { if (parts * 2 > places.length) { places = Arrays.copyOf(places, parts * 4); placed = 0; } if (placed < parts) { Machine.places(rows, parents, placed, parts, places); for (int i = Math.max(placed, fat); i < thin; i++) places[2 * i] |= 1; placed = parts; } }
   /** Runs {@link Sweep} on the rows. `w` has its words, `said` gets what the pieces of code say, and `r` is an array of registers that is long enough for all of them. */
   void sweep(long at, long[] w, long[] said, long[] r) { places(); Machine.search(at, w, places, rows, parents, parts, table, said, r, r, engine.terms.table, engine.terms.cells); }
   /** The states with a list whose next states TLC might fail to compare up to symmetry; null if there are none. */
@@ -290,10 +338,10 @@ final class Store implements States {
   /** Runs the code until it has a result. `until`: the first state that it does not do; `one`: it only makes the lists. */
   private int go(int until, boolean one) {
     if (crew == null && bound > head && engine.terms.written) until = Math.min(until, bound); places(); if (graph != null) words = graph.begin(words, out.length); long[] w = words; w[Loop.HEAD] = head; w[Loop.SIZE] = w[Loop.START] = size; w[Loop.LIMIT] = until; w[Loop.SHIFT] = shift; w[Loop.MASK] = table.length - 1; w[Loop.STOP] = one ? 1 : 0; w[Loop.PHASE] = 0;
-    w[Loop.ROOM] = Math.min(Math.min((long) parts << BITS, most), cap);
+    w[Loop.ROOM] = Math.min(Math.min((long) parts << BITS, most), Math.min(cap, last()));
     Terms t = engine.terms; t.again();
     // Whatever ends this, also an error: what the code has done is done. Its new states are in the table, so they have to be in the rows, too, or nobody would ever go on from them.
-    try { return go(w, t, t.dropped, 0); } finally { size = (int) words[Loop.SIZE]; head = (int) words[Loop.HEAD]; }
+    try { return go(w, t, t.dropped, 0); } finally { size = (int) words[Loop.SIZE]; head = (int) words[Loop.HEAD]; if (FULL && !one && crew == null) compare(words); }
   }
   private int go(long[] w, Terms t, int d, int n) {
     for (; ; ) {
@@ -369,7 +417,7 @@ final class Store implements States {
    * another row, it is 1, and nothing has happened.
    */
   private int one(long[] w, int p, long[] r, int q, long h, int me, int level) {
-    if (((size >> BITS) >= parts || size >= most || size >= cap) && !room(1)) return 1;
+    if (((size >> BITS) >= parts || size >= most || size >= cap || size >= last()) && !room(1)) return 1;
     int k = find(r, q, h), in = 1;
     if (before) in = told[p - 1 - toldAt];
     else {
@@ -407,13 +455,13 @@ final class Store implements States {
         // From now on a value can be written in another way after it was on TLC's disk, also if it was the first one of its class. So each form needs a place.
         if (!moved(pack.placed())) { leave("no memory for more states"); return; } try { turn(); } catch (Terms.Full e) { }
       }
-      if (old != null && ghost(me)) { behind++; head = me + 1; continue; }
+      if (old != null && ghost(me)) { behind++; head = me + 1; continue; } if (THIN) slims();
       int level = deep > 0 ? deep : level(me);
       alone = EVERY > 0 && ++turn % EVERY == 0;
       if (made == pack && all != spots() && !all(!all)) { full = true; leave("a condition that warns"); return; } // no condition that warns again may be left out; for the graph, see `lived`
       if (engine.comp.fair && engine.comp.alien) { engine.comp.fair = false; engine.anew(); made = null; }
       if ((made != pack || engine.surprised()) && !make()) { full = true; leave("the code for whole states gets too long, or there is no memory"); return; } // there is no other try
-      if (engine.terms.full) { full = true; leave("no room for more values"); return; }
+      if (engine.terms.full) { tight(); leave("no room for more values"); return; }
       cap = level >= DEEP ? me + pages[3] - (crew == null ? 0 : holes) : Integer.MAX_VALUE; if (size > cap || level >= DEEP && open() >= pages[3]) { leave("too many steps for TLC's queue"); return; }
       if (queue.finished || LEAVE > 0 && ++count > LEAVE) { leave(); return; }
       if (!tried && made == pack && Run.MACHINE == 1 && size - since >= SPLIT && !special()) { full = true; leave("the code for whole states gets too long"); return; }
@@ -492,7 +540,7 @@ final class Store implements States {
    * search ends in between.
    */
   private boolean batch(int me, int level, int most) throws IOException {
-    int until = Math.min(crew == null ? size : stop, me + most); if (deep == 0 && step + 2 < steps) until = Math.min(until, levels[step + 2]); int had = size;
+    if (FULL && crew == null) { compare(); most = Math.min(most, AHEAD); } int until = Math.min(crew == null ? size : stop, me + most); if (deep == 0 && step + 2 < steps) until = Math.min(until, levels[step + 2]); int had = size;
     if ((size >> BITS) >= parts || size >= most) space(1); // if there is none, the code stops at the first new state
     if (graph != null) { words = graph.begin(words, out.length); if (!live.fits(graph.room(), graph.most())) { oneByOne = true; made = null; return true; } } // the code is made once more, without the graph
     int doing = Run.doing(Run.CODE), k; long t = crews > 1 ? System.nanoTime() : 0; try { k = go(until, false); } finally { Run.doing(doing); if (size > had) rise(had, level + 1); if (graph != null) live.done(words, graph, head); } int done = head - me; long[] l = out, w = words;
@@ -646,9 +694,9 @@ final class Store implements States {
   /** Gives all rows a layout in which `w` has a place. The code comes later: what it has written stays as it is. */
   private boolean widen(long[] w) { return moved(pack.with(w, 1)); }
   /** Gives all rows this layout. */
-  private boolean moved(Pack p) { if (p == pack) return true; int o = Run.doing(Run.MOVING); try { return widen1(p); } catch (Terms.Full | Code.Ask e) { return false; } finally { Run.doing(o); } }
+  private boolean moved(Pack p) { if (p == pack) return true; if (bare) return tight(); int o = Run.doing(Run.MOVING); moving = true; try { return widen1(p); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); } }
   private boolean widen1(Pack p) {
-    Pack q = pack; if (!twice(p)) { full = true; return false; }
+    Pack q = pack; if (!twice(p)) return tight();
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.total];
       long[] t = new long[table.length], u = new long[engine.words + 2]; full = false; boolean in = inside(p);
@@ -659,14 +707,14 @@ final class Store implements States {
 
   /** Gives all rows forms that have room for `s`, too. False if that is not possible; then nothing has changed. */
   private boolean reform(TLCState s) {
-    Shape[] to = engine.wider(s); if (to == null) return false; int o = Run.doing(Run.MOVING); try { return reform1(to, s); } catch (Terms.Full | Code.Ask e) { return false; } finally { Run.doing(o); }
+    Shape[] to = engine.wider(s); if (to == null) return false; int o = Run.doing(Run.MOVING); moving = true; try { return reform1(to, s); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); }
   }
   private boolean reform1(Shape[] to, TLCState s) {
-    Fit f = Fit.of(engine.old, to, engine.kept, true); if (f == null) return false;
+    if (bare) return tight(); Fit f = Fit.of(engine.old, to, engine.kept, true); if (f == null) return false;
     long[] u = new long[engine.words + 2], w = new long[f.words + 2]; Pack.Seen seen = new Pack.Seen(f.words); Pack q = pack;
     int[] at = {1}; for (int i = 0; i < to.length; i++) if (!to[i].write(engine.given(s, i), w, at, engine.kept)) return false; seen.add(w, 1);
     for (int k = 0; k < size; k++) { if (hole(k)) continue; q.unpack(rows[k >> BITS], (k & PART - 1) * q.total, u, 1); if (!f.of(u, 1, w, 1)) return false; seen.add(w, 1); }
-    Pack p = Pack.of(to, seen, q.keyed, engine.keys == null ? null : engine.keys.front(to)); if (!twice(p)) { full = true; return false; }
+    Pack p = Pack.of(to, seen, q.keyed, engine.keys == null ? null : engine.keys.front(to)); if (!twice(p)) return tight();
     try {
       long[][] a = new long[rows.length][]; for (int i = 0; i < parts; i++) a[i] = new long[PART * p.total];
       long[] t = new long[table.length]; boolean in = inside(p);
@@ -693,7 +741,7 @@ final class Store implements States {
     synchronized (q) { boolean good = false; try { Store t = begin(r, e, h, s, q, f, done); good = t != null; return t; } finally { if (!good) none(e); } }
   }
   /** There is no store: the values have their quarter for themselves. */
-  private static void none(Engine e) { Share x = e.terms.share; x.back(x.lent()); x.most(Share.quarter(Engine.heap())); }
+  private static void none(Engine e) { Share x = e.terms.share; x.last(null); x.back(x.lent()); x.most(Share.quarter(Engine.heap())); }
   /** All initial states, as the code has made them: they do not go through TLC's queue, set and file first. Null if there can't be a store; then nothing has changed. */
   static Store first(Run r, Engine e, Worker h, Set s, Queue q, Trace f, Start x) {
     boolean good = false; try { Store t = first1(r, e, h, s, q, f, x); good = t != null; return t; } finally { if (!good) none(e); }
@@ -732,17 +780,19 @@ final class Store implements States {
     long most = Share.quarter(Runtime.getRuntime().maxMemory());
     // All that is needed on the way, before the first state leaves TLC's queue: the words of each state twice, its place in the table and in the file, and the table with
     // the fingerprints of the others.
-    if (s.tlc.size() * 32 + (all + (done == null ? 0 : done.size())) * (80 + 16L * e.words) > most / 2) { why = "no memory for the states"; r.full = true; return null; }
+    // Those that are only known by their fingerprints have a part of the memory for as long as there is this store. Then some have been handed over before, so there is no other large thing beside it, and the states that wait may take more than at the first time.
+    long number = s.tlc.size(), prints = done == null || done.size() + all != number ? Table.bytes(number) : 0, may = prints == 0 ? most / 2 : (Share.all() - prints) / 2;
+    if (prints >= 1L << 33 || (all + (done == null ? 0 : done.size())) * (80 + 16L * e.words) > may) { why = "no memory for the states"; r.full = true; return null; }
     Store t = new Store(r, e, h, s, q, f);
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
     if (done != null && done.size() + all == s.tlc.size()) for (TLCState x : done) { long[] a = e.all(x); if (a == null) break; a[0] = x.getLevel(); w.add(a); seen.add(a, 1); }
     int first = w.size();
     if (r.live != null && (done == null || first + all != s.tlc.size())) return null; // for temporal properties, all states have to be here
     if (done == null || first + all != s.tlc.size()) { // some are only known by their fingerprints
-      w.clear(); first = 0; h.flush(); for (Worker x : q.workers) x.flush(); t.old = new Table(most / 8); TLCTrace.Enumerator known = f.elements();
-      try { long k = 0; while (known.nextPos() != -1) { long fp = known.nextFP(); k++; if (!t.old.room(1)) { r.full = true; return null; } if (!t.old.add(fp)) return null; } if (k != s.tlc.size()) return null; } finally { known.close(); }
+      w.clear(); first = 0; h.flush(); for (Worker x : q.workers) x.flush(); try { t.old = new Table(number); } catch (OutOfMemoryError y) { why = "no memory for the fingerprints"; r.full = true; return null; } t.share.most(Share.all() - Table.bytes(number)); TLCTrace.Enumerator known = f.elements();
+      try { long k = 0; while (known.nextPos() != -1) { long fp = known.nextFP(); if (++k > number || !t.old.add(fp)) return null; } if (k != number) return null; } finally { known.close(); }
     }
-    if (all * n > most / 8) { r.full = true; return null; }
+    if (all * n * 8 > may) { r.full = true; return null; }
     t.rootAt = new long[first + (int) all]; t.rootBy = new int[first + (int) all];
     boolean[] no = {false};
     try {
@@ -754,6 +804,8 @@ final class Store implements States {
     if (no[0]) return null;
     t.pack = Pack.of(e.shapes, seen, e.keys != null && e.keys.asks(), e.keys == null ? null : e.keys.front(e.shapes)); if (NARROW > 0) { t.pack = t.pack.squeeze(new Random(NARROW)); for (long[] a : w) if (!t.pack.fits(a, 1)) t.pack = t.pack.with(a, 1); }
     t.width = t.pack.total; t.compared = t.pack.width; t.inside = t.inside(t.pack);
+    // To hand over and to take over once more takes about as long as TLC alone needs for a fifth of all states. So there has to be room for some more than that.
+    if (prints > 0 && t.share.left() < all * (8L * t.width + 20) + number / 4 * (8L * t.compared + 20)) { why = "no memory for many more states"; r.full = true; return null; }
     if (!t.room(w.size())) { r.full = true; return null; }
     long[] row = new long[t.width];
     for (long[] a : w) { if (!t.packed(a, row)) { if (t.pack.fills()) { r.full = true; return null; } throw new IllegalStateException("a state without a place"); } long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) throw new IllegalStateException("a state that is there twice"); t.put(row, 0, k, -1, (int) a[0]); }
@@ -770,7 +822,8 @@ final class Store implements States {
    */
   @Override public void leave() throws IOException {
     if (live != null) live.settle();
-    try { give(); } finally { set.store = null; trace.store = null; free(); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } queue.left(); } // once, also if the disk is full
+    if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words, " + (size - head) + " of them wait");
+    share.last(null); try { give(); } finally { set.store = null; trace.store = null; free(); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } queue.left(); } // once, also if the disk is full
   }
   /**
    * The first state on the way to an error. TLC only has its fingerprint, and makes all initial states once more to find it, which can take longer than the whole search. The store only has initial states that code has made. That is only done if
@@ -778,6 +831,13 @@ final class Store implements States {
    */
   static final class Beginning { final Tool tool; final long print; final TLCState state; Beginning(Tool t, long p, TLCState s) { tool = t; print = p; state = s; } }
   static volatile Beginning start;
+  /**
+   * Whether there was no more room, and there can be another store: with rows for the states that wait, and only the fingerprints of those that are done, see `old`. TLC has all states then, and goes on with fingerprints, too, so this takes nothing away. It has to be worth it: the rows of the
+   * states that wait may take a quarter of the memory at most, so that there is room for as many again. And to begin takes a while, the longer the more states there are: a store that does few of them is the last one, for example if it is the values that take the memory.
+   */
+  boolean anew() { return AGAIN && shut && waits * (width + 1) * 8 < share.most() / 4 && (ROWS > 0 || old == null || head - begun >= FEW + old.size() / 32); }
+  private static final int FEW = 1000;
+  /** Whether it was the memory, and how many states waited then. */ private boolean shut; private long waits; /** `-Dstla.compile.more=false`: no other store after one that was full. */ private static final boolean AGAIN = !"false".equals(System.getProperty("stla.compile.more"));
   /** Whether the search has ended with an error, and TLC has got nothing but the way to it. */
   private boolean over;
   /**
@@ -790,6 +850,7 @@ final class Store implements States {
     long at = 0; int by = host.myGetId();
     while (n > 0) { int k = way[--n]; if (k < known) { at = rootAt[k]; by = rootBy[k]; continue; } long fp = prints(k, k + 1)[0]; at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); if (k < roots) { TLCState s = state(k, TLCState.INIT_LEVEL, LATER, by); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); } }
     mine.uid = at; mine.workerId = (short) by; if (fresh != null) { fresh.uid = host.record(at, by, fresh.fingerPrint()); fresh.workerId = (short) host.myGetId(); }
+    if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words");
     over = true; if (live == null) table = null; if (crew != null) crew.close(); Run.count("the end: only the way to the error");
   }
   /** For tests, with `-Dstla.compile.proof=true`: at the very end TLC gets all states after all. It has to count as many as it was told, and as many have to wait. */
@@ -809,7 +870,7 @@ final class Store implements States {
       int b = bound, i = b, n = 0; if (ghosts == 0) i = (int) Math.min(size, (long) b + most); else for (; i < size && n < most; i++) if (!ghost(i)) n++;
       // Another state has come behind these before TLC has taken the first one of them.
       if (i < size && (i < roots || parent(i) < b)) {
-        for (int k = b, e; k < i; k = e) { e = Math.min(i, (k | PART - 1) + 1); pack.forms(rows[k >> BITS], (k & PART - 1) * width, e - k, engine.terms); } bound = i; continue;
+        for (int k = b, e; k < i; k = e) { e = Math.min(i, (k | PART - 1) + 1); if (k >> BITS >= fat && k >> BITS < thin) continue; pack.forms(rows[k >> BITS], (k & PART - 1) * width, e - k, engine.terms); } bound = i; continue;
       }
       // The first one that comes from a state of this page or a later one: new states stand in the order of those that they come from.
       if (ghosts != 0) { for (i = b; i < size && (i < roots || parent(i) < b); i++) { } bound = i; continue; }
@@ -903,7 +964,7 @@ final class Store implements States {
     Thread[] t = new Thread[k]; Throwable[] bad = new Throwable[1]; if (pack.fills()) { images(from, r, k); return r; }
     for (int j = 0; j < k; j++) {
       int a = (int) ((long) n * j / k), z = (int) ((long) n * (j + 1) / k); Print p = engine.print(); Keys.Viewed v = pack.front != null ? engine.keys.viewed() : null;
-      Runnable x = () -> { long[] w = new long[engine.words + 2]; for (int i = a; i < z; i++) { int q = from + i; if (ghost(q)) continue; if (pack.keyed) { r[i] = engine.keys.print(rows[q >> BITS][(q & PART - 1) * width]); continue; } pack.unpack(rows[q >> BITS], (q & PART - 1) * width, w, 1); r[i] = v != null ? v.of(w) : p.of(w, 1, engine.kept); } };
+      Runnable x = () -> { long[] w = new long[engine.words + 2]; for (int i = a; i < z; i++) { int q = from + i; if (ghost(q)) continue; if (pack.keyed) { int y = q >> BITS; r[i] = engine.keys.print(rows[y][(q & PART - 1) * (y >= fat && y < thin ? 1 : width)]); continue; } unpack(q, w); r[i] = v != null ? v.of(w) : p.of(w, 1, engine.kept); } };
       if (k == 1) { x.run(); return r; }
       t[j] = new Thread(x, "fingerprints"); t[j].setUncaughtExceptionHandler((q, e) -> bad[0] = e); t[j].start();
     }
@@ -920,8 +981,9 @@ final class Store implements States {
       Thread[] t = new Thread[k]; int begin = at, many = had; long[] x = a; Throwable[] bad = new Throwable[1];
       for (int j = 0; j < k && many > 0; j++) { int p = (int) ((long) many * j / k), z = (int) ((long) many * (j + 1) / k); Keys.Viewed y = v[j]; Runnable d = () -> { for (int q = p; q < z; q++) if (!ghost(from + begin + q) && r[begin + q] == 0) r[begin + q] = y.of(x, q * w - 1); }; if (k == 1) d.run(); else { t[j] = new Thread(d, "fingerprints"); t[j].setUncaughtExceptionHandler((q, e) -> bad[0] = e); t[j].start(); } }
       if (alone) join(t); int m = 0; for (; m < each && i + m < n; m++) {
-        int q = from + i + m; if (ghost(q)) continue; pack.unpack(rows[q >> BITS], (q & PART - 1) * width, u, 1);
-        try { engine.keys.least(u, pack.front); System.arraycopy(u, 1, b, m * w, w); } catch (Terms.Full | Code.Ask e) { pack.unpack(rows[q >> BITS], (q & PART - 1) * width, u, 1); r[i + m] = engine.state(u, 0, 1).fingerPrint(); }
+        int q = from + i + m; if (ghost(q)) continue; unpack(q, u);
+        // Where a variable outside of the view has a say, a thin row has the words of TLC's smallest state already.
+        try { if (q >> BITS < fat || q >> BITS >= thin || !((Images) pack.front).exact) engine.keys.least(u, pack.front); System.arraycopy(u, 1, b, m * w, w); } catch (Terms.Full | Code.Ask e) { unpack(q, u); r[i + m] = engine.state(u, 0, 1).fingerPrint(); }
       }
       join(t);
       if (bad[0] != null) throw new IllegalStateException("a fingerprint that can't be made", bad[0]); at = i; had = m; i += m; a = b; b = x;

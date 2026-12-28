@@ -1,6 +1,6 @@
 ---- MODULE WrittenSetsWithLittleMemory ----
 \* When the memory gets short, all of TLC's objects for values go, because they can be made again. For a set that TLC keeps as it was written they can't: only its object knows what it is.
-\* compiler: -Dstla.compile.memory=200000
+\* compiler: -Dstla.compile.memory=200000 -Dstla.compile.piece=7
 EXTENDS Integers, Sequences, FiniteSets, TLC
 VARIABLES s, t, q, n
 Sets == {SUBSET {1, 2}, SUBSET {3}, {1} \cup {5}, {<<1, 2>>, <<1, 3>>} \cup {<<n, n>>}, [a : {1, 2}], {1, 2} \X {n}}

@@ -413,9 +413,9 @@ final class Body extends Emit {
       else for (JCExpressionStatement u : s.step) if (!visited.contains(TreeInfo.skipParens(u.expr))) unreachable(u, "the body of the loop never ends");
       line("}");
     });
-    after(l);
     slots = keep;
     if (scope) { ind--; line("}"); }
+    after(l); // outside of the block: javac has the same names for the counter of each `for (x : list)`, and a jump that goes on with a loop further out counts there
   }
 
   void labeled(JCLabeledStatement s) {

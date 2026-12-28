@@ -31,7 +31,7 @@ JNIEXPORT jint JNICALL Java_stla_spec_Machine_search(JNIEnv *e, jclass c, jlong 
   a[z] = cells;
   for (int i = 0; i < n; i++) p[i] = (*e)->GetPrimitiveArrayCritical(e, a[i], 0);
   jlong *w = p[6], *q = p[1]; for (int i = 0; i < 6; i++) w[18 + i] = (jlong) p[i];
-  for (int i = 0; i < 2 * parts; i++) q[i] = (jlong) p[7 + i];
+  for (int i = 0; i < 2 * parts; i++) q[i] = (jlong) p[7 + i] | (q[i] & 1); // for a piece with thin rows, see Store.places
   ((jlong *) p[5])[1] = (jlong) p[z];
   jint k = ((jint (*)(jlong *)) at)(w);
   for (int i = n - 1; i >= 0; i--) (*e)->ReleasePrimitiveArrayCritical(e, a[i], p[i], 0);

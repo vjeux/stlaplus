@@ -28,7 +28,7 @@ final class Images extends Front {
   /** For each step its words, in the order that they have in the row, and whether they are in the view. */
   private final List<int[]> steps = new ArrayList<>(); private final List<Boolean> shown = new ArrayList<>();
   /** Whether a variable outside of the view changes: then the steps are in TLC's order, and so is what is the smallest. */
-  private final boolean exact;
+  final boolean exact;
 
   Images(Keys k, Shape[] s) {
     super(words(s)); keys = k; terms = k.terms; shapes = s; int n = words = order.length; boolean[] seen = new boolean[n];

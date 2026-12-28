@@ -147,7 +147,11 @@ static int doing(int k) { if (COUNT == null) return 0; long t = System.nanoTime(
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { doing(OTHER); StringBuilder b = new StringBuilder("time:"); for (int i = 0; i < spent.length; i++) b.append(' ').append(DOING[i]).append(' ').append(spent[i] / 1000000).append(" ms (").append(times[i]).append(")").append(i < spent.length - 1 ? "," : ""); count(b.toString()); })); }
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"))); }
   /** The same for what TLC's evaluator had to work out: the model, microseconds, how often, why, and what. */
-  static void report(Engine e) { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { for (String s : e.terms.report()) count("question\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.calls.report()) count("function\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); })); }
+  static void report(Engine e) { if (COUNT != null) synchronized (reports) { reports.add(e); } }
+  private static final java.util.List<Engine> reports = new ArrayList<>(); static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { synchronized (reports) { for (Engine e : reports) says(e); } })); }
+  private static void says(Engine e) { for (String s : e.terms.report()) count("question\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.calls.report()) count("function\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); }
+  /** Nobody needs this engine any more: its reports are written now, so that it does not stay in memory until the end. */
+  private static void gone(Engine e) { if (COUNT != null) synchronized (reports) { if (reports.remove(e)) says(e); } Deopt.gone(e); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
   public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE ? Store.Set.of(s) : s; }
@@ -222,8 +226,20 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     try { in = Store.first(this, e, host, (Store.Set) s, (Store.Queue) q, (Store.Trace) t, x); } catch (OutOfMemoryError | Terms.Full y) { in = null; }
     if (in == null) return false; if (line != null) line.begin(host); engine.drop(); engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
   }
+  /**
+   * The store had no more room, but TLC has all states now, and most of the memory was for states that are done and for values that only stood in those. So an engine begins anew, with no value, and learns from the next states; then there is another store with rows for the states that wait
+   * and only fingerprints of the others, see `Store.old`. Then two states can count as the same one if they have the same fingerprint, but no more often than in TLC, which goes on in this way without the store.
+   */
+  private void again() {
+    Engine e = engine; in = null; e.drop(); gone(e); if (Deopt.ON) Deopt.once("store", "", "", "it begins again, with fingerprints for the states that are done"); count("once more: after " + byCode + " states by code");
+    // With a view or symmetry the new one needs a way to the keys, too: without it, states that count as the same one would all be new.
+    boolean keyed = e.keys != null; try { engine = null; engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); engine = e; stop(); return; }
+    machine = false; seen = 0; next = FIRST; met = taught = 0; enter = 0; due = null; more = false;
+    // Several workers: the others wait once more, as for the first store. Nobody has kept the states that are done.
+    if (line != null) { for (Run r : line.runs) r.done = null; began = System.nanoTime(); }
+  }
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
-  private void out() { if (in != null) { done = null; full |= in.full || live != null; if (line != null) { line.hope = false; for (Run r : line.runs) r.done = null; } } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
+  private void out() { if (in != null) { done = null; boolean more = in.full && in.anew() && live == null; full |= in.full && !more || live != null; if (more) { again(); return; } if (line != null) { line.hope = false; for (Run r : line.runs) r.done = null; } } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
   /** For `Worker`: whether the store has put the present state into its behavior graph. */
   public boolean lived() throws java.io.IOException { return stored() && live != null && in.lived(); }
   /** For `Worker`: whether the store keeps the next states of the present state, so that TLC does not need its own set of them. */

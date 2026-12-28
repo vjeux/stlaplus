@@ -101,7 +101,7 @@ public final class Start {
     if (l.length > 0) test[STATE] = engine.check(old, in, () -> { int k = comp.all(comp.code.constant(1), l, old, null); if (both.length > 0) comp.code.when(comp.code.not(k), () -> comp.code.need(comp.all(comp.code.constant(1), both, old, null), "an invariant outside of the constraints")); comp.result(k); }); if (both.length > 0) test[VALID] = engine.check(old, in, () -> comp.result(comp.all(comp.code.constant(1), both, old, null)));
     int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
     for (int i = 0; i < 4; i++) if (test[i] != null) { if (Code.always(test[i].all)) throw new Late("a test that always asks: " + test[i].reasons); test[i] = Whole.test(test[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
-    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
+    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, false); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; words[Loop.SHIFT] = shift; int k; while ((k = Machine.search(at, words, places, rows, parents, parts, table, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
@@ -114,7 +114,7 @@ public final class Start {
 
   // ---------------------------------------------------------------- the states
 
-  private static final int BITS = 14, PART = 1 << BITS; private long[] out, regs, words, places = new long[32]; private long search; private int placed;
+  private static final int BITS = Store.BITS, PART = 1 << BITS; private long[] out, regs, words, places = new long[32]; private long search; private int placed;
   private long[][] rows = new long[16][]; private int[][] parents = new int[16][]; private int size, parts; private long[] table = new long[1 << 13]; private int shift = 64 - 13;
   /** Looks for all states in the array, and gives the new ones their places. */
   private void enter(int end) {

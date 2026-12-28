@@ -33,5 +33,5 @@ final class Steps extends Asm {
   /** Calls a piece on the registers at rdi. If it asks, the code goes to `no`. */
   private void says(int i, int no) { lea(RSI, RBP, -1, 1, 0); load(RDX, RBX, Loop.TERMS * 8); call(RBX, (Loop.LENGTH + i) * 8); number(CMP, RAX, 1); jump(NE, no); }
   /** rdx = the address of row rax, see `Loop.place`. */
-  private void place(int row) { move(RDX, RAX); shr(RDX, 10); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, 16383); if (row == 1) lea(RDX, RDX, RAX, 8, 0); else { times(RAX, RAX, row * 8); op(ADD, RDX, RAX); } }
+  private void place(int row) { move(RDX, RAX); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, Store.PART - 1); if (row == 1) lea(RDX, RDX, RAX, 8, 0); else { times(RAX, RAX, row * 8); op(ADD, RDX, RAX); } }
 }

@@ -31,6 +31,10 @@ final class Deopt {
   /** The same for something that is true for the whole run, however often it is asked. */
   static synchronized void once(String kind, String what, String where, String why) { if (!all.containsKey(kind + "\t" + line(what) + "\t" + line(where) + "\t" + line(why))) add(kind, what, where, why); }
   static synchronized void engine(Engine e) { if (ON) engines.add(e); }
+  /** What the evaluator of an engine worked out once for the same input, in the middle of code. If nobody needs the engine any more, that is written down now. */
+  private static final Map<String, long[]> worked = new LinkedHashMap<>();
+  private static void worked(Engine e) { try { for (String s : e.comp.q.report()) { String[] x = s.split("\t"); worked.computeIfAbsent(line(x[3]) + "\t" + line(x[2]), k -> new long[1])[0] += Long.parseLong(x[1]); } } catch (RuntimeException x) { } }
+  static synchronized void gone(Engine e) { if (ON && engines.remove(e)) worked(e); }
 
   // A reason of the code has the place and, if an answer was missing, the number of the question behind it.
   private static final char AT = 1, ASKED = 2;
@@ -55,9 +59,8 @@ final class Deopt {
 
   private static synchronized void end() {
     PrintWriter w = out(); List<String> l = new ArrayList<>(); for (Map.Entry<String, long[]> e : all.entrySet()) { String[] s = e.getKey().split("\t", 2); l.add(s[0] + "\t" + e.getValue()[0] + "\t" + s[1]); }
-    // Those that the evaluator worked out once for the same input, in the middle of code.
-    Map<String, long[]> m = new LinkedHashMap<>(); for (Engine e : engines) try { for (String s : e.comp.q.report()) { String[] x = s.split("\t"); m.computeIfAbsent(line(x[3]) + "\t" + line(x[2]), k -> new long[1])[0] += Long.parseLong(x[1]); } } catch (RuntimeException x) { }
-    for (Map.Entry<String, long[]> e : m.entrySet()) l.add("expression\t" + e.getValue()[0] + "\t\t" + e.getKey());
+    for (Engine e : engines) worked(e);
+    for (Map.Entry<String, long[]> e : worked.entrySet()) l.add("expression\t" + e.getValue()[0] + "\t\t" + e.getKey());
     l.sort((a, b) -> Long.compare(Long.parseLong(b.split("\t")[1]), Long.parseLong(a.split("\t")[1])));
     w.println("deopts: " + (Run.byCode + code) + " states by code, " + partly + " partly with TLC's evaluator, " + tlc + " by TLC's evaluator, " + Run.begun + " initial states by code"); for (String s : l) w.println(s); w.flush();
   }

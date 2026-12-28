@@ -26,6 +26,12 @@ final class Terms {
   /** Whether that has happened. */
   boolean full;
   private Full full() { full = true; return new Full(); }
+  /** For the report: how many values of each kind there are, what the parts of this take, and how much of all memory is in use. */
+  String size() {
+    long[] c = new long[16], w = new long[16]; for (int f = 1; f < end; ) { int k = kind(f), m = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? count(f) : k == WRITTEN ? 2 + parts(f) : 1 + count(f); c[k]++; w[k] += m + 2; f += m + 2; }
+    StringBuilder b = new StringBuilder("memory: ").append(n).append(" values in ").append(end >> 17).append(" of ").append(cells.length >> 17).append(" MB:"); for (int k = 0; k < 16; k++) if (c[k] > 0) b.append(" kind ").append(k).append(": ").append(c[k]).append(" in ").append(w[k] >> 17).append(" MB,");
+    return b.append(" their hashes ").append((forms.length + classes.length >> 18) + (runs.length >> 17)).append(" MB, answers ").append(table.length >> 17).append(" MB, dropped ").append(dropped).append(" times, pairs ").append(pair.a.length >> 16).append(" MB; in use ").append(share.used() >> 20).append(" of ").append(share.most() >> 20).append(" MB, ").append(share.lent() >> 20).append(" of it states").toString();
+  }
   Full much() { return full(); }
 
   private final Kept kept;
@@ -167,9 +173,12 @@ final class Terms {
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
     long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd();
-    // The old array is still there while the new one is filled. Where there is no room for one that is twice as large, a quarter more is enough for a while.
-    if (!share.has(size * 8L) || size > 1 << 30) { size = cells.length + (cells.length >> 2) + m; if (!share.has(size * 8L) || size > 1 << 30) throw full(); }
-    try { long[] c = Arrays.copyOf(cells, (int) size); share.take((size - cells.length) * 8L); cells = c; place(table); } catch (OutOfMemoryError e) { throw full(); }
+    // The old array is still there while the new one is filled, but only for that moment: so it may take memory that is kept free for TLC, see `Share.swap`. Where there is no room for one that is twice as large, a quarter more is enough for a while, or a 32nd.
+    int now = cells.length, least = 2 + m; for (long next : new long[] {size, now + (now >> 2) + least, now + (now >> 5) + least}) {
+      if (next > 1 << 30 || !share.swap(now * 8L, next * 8L)) continue;
+      try { long[] c = Arrays.copyOf(cells, (int) next); share.take((next - now) * 8L); cells = c; place(table); return; } catch (OutOfMemoryError e) { }
+    }
+    throw full();
   }
   /** Room for the number of one more value, and in the tables. */
   private void more() {
@@ -508,16 +517,18 @@ private int place(int f, int x) {
   }
 }
 /**
- * `f @@ g`. TLC looks for each argument of g among those of f, and then puts all of them in order: it makes the result anew, also if g adds nothing. Both have their arguments in order, and here all of these can be compared.
+ * `f @@ g`. TLC looks for each argument of g among those of f, and then puts all of them in order: it makes the result anew, also if g adds nothing. Both have their arguments in order, so here each one of g is looked for by halves, behind the one before it. That compares it with both of its
+ * neighbors, and if TLC can compare these, it can compare all of them, see `sort`. Where that's not so, see `apart`, or where TLC compares sets by what they were made of, see `equal`, it is compared with all of them, as in TLC. So the arguments don't need to have one type: messages are often
+ * records with different fields.
  *
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `combine`, from src/value.blood.
  */
 int merge(int f, int g) {
-  if (!function(f) || !function(g)) throw no(); int a = domain(f), b = domain(g), m = count(f), n = count(g); if (m > MANY || n > MANY || m > 0 && type(a) == 0 || n > 0 && type(b) == 0 || m > 0 && n > 0 && type(a) != type(b)) throw no();
-  int[] d = new int[m + n], v = new int[m + n]; int k = 0;
-  for (int i = 0, j = 0; i < m || j < n; ) {
-    int x = i < m ? member(a, i) : 0, y = j < n ? member(b, j) : 0, c = i == m ? 1 : j == n ? -1 : compare(x, y);
-    if (c > 0) { d[k] = y; v[k++] = entry(g, j++); } else { d[k] = x; v[k++] = entry(f, i++); if (c == 0) j++; }
+  if (!function(f) || !function(g)) throw no(); int a = domain(f), b = domain(g), m = count(f), n = count(g), k = m, from = 0; if (m > MANY || n > MANY) throw no(); boolean all = written || apart();
+  int[] d = new int[m + n], v = new int[m + n]; for (int i = 0; i < m; i++) { d[i] = member(a, i); v[i] = entry(f, i); }
+  for (int j = 0; j < n; j++) {
+    int y = member(b, j), lo = from, hi = k; if (all && !kin(a, y)) for (int i = 0; i < m; i++) equal(y, member(a, i)); boolean there = false; while (lo < hi && !there) { int i = lo + (hi - lo >> 1), c = compare(y, d[i]); if (c == 0) { there = true; lo = i; } else if (c < 0) hi = i; else lo = i + 1; }
+    if (!there) { System.arraycopy(d, lo, d, lo + 1, k - lo); System.arraycopy(v, lo, v, lo + 1, k - lo); d[lo] = y; v[lo] = entry(g, j); k++; } from = lo + 1;
   }
   return over(FUNCTION, tuple(SET, d, k), Arrays.copyOf(v, k));
 }

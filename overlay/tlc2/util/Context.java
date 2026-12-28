@@ -51,11 +51,28 @@ public final class Context implements Iterator<Context> {
 	
 	private final static Context BaseBranch = new Context(null, null, Empty);
 	
+	/**
+	 * sTLA+: whether a definition of a module could find a name here that it uses: a constant or a variable that an instance puts something in place of, or a definition that has got a value. The names of arguments, of quantifiers and of LET stand in no definition of a module but their own.
+	 */
+	private final boolean open;
+	public final boolean isOpen() { return open; }
+	/** sTLA+: what a definition of a module sees instead of the names of whoever uses it. It is not empty, because TLCEval keeps what it has worked out where there is no name at all. */
+	private static Context shut;
+	public final Context shut() {
+		if (isDeepEmpty()) return this;
+		Context c = shut; if (c == null) shut = c = Empty.let(tlc2.tool.ToolGlobals.EXCEPT_AT, tlc2.value.impl.IntValue.ValOne); return c; // no such definition has an @ outside of its own EXCEPT
+	}
+
 	private Context(SymbolNode name, Object value, final Context next) {
+		this(name, value, next, !(name == null || name instanceof tla2sany.semantic.FormalParamNode));
+	}
+	private Context(SymbolNode name, Object value, final Context next, final boolean opens) {
 		this.name = name;
 		this.value = value;
 		this.next = next;
 		this.names = (next == null ? 0 : next.names) | bit(name);
+		this.open = opens || next != null && next.open;
+		if (name != null && !name.bound) name.bound = true;
 	}
 
 	// This method is only called within the context of the ENABLED (temporal)
@@ -74,12 +91,17 @@ public final class Context implements Iterator<Context> {
 		return new Context(name, value, this);
 	}
 
+	/** sTLA+: the same for a name of a LET, or for the @ of an EXCEPT. */
+	public final Context let(SymbolNode name, Object value) {
+		return new Context(name, value, this, false);
+	}
+
 	/**
 	 * This method returns the value for the name var. It returns null if this
 	 * context does not contain var.
 	 */
 	public final Object lookup(SymbolNode var) {
-		if ((names & bit(var)) == 0) return null; // sTLA+: a branch has no name and no value
+		if (var == null || !var.bound || (names & bit(var)) == 0) return null; // sTLA+: a branch has no name and no value
 		Context cur = this;
 		// Follow the linked list of Contexts (chain) starting at this context
 		// until a Context has been reached whose name (SymbolNode) is identical
@@ -129,7 +151,7 @@ public final class Context implements Iterator<Context> {
 	 *         could not be found in the search along the Context "chain"
 	 */
 	public final Object lookup(final SymbolNode var, final boolean cutoff) {
-		if ((names & bit(var)) == 0) return null; // sTLA+: the same
+		if (var == null || !var.bound || (names & bit(var)) == 0) return null; // sTLA+: the same
 		Context cur = this;
 		// Follow the linked list of Contexts (chain) starting at this context until a Context has been
 		// reached whose name (SymbolNode) is identical to the searched for var. Stop if the Context's

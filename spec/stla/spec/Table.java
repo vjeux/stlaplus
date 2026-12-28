@@ -4,29 +4,20 @@ import java.util.Arrays;
 
 /** Fingerprints in one array. A place is chosen by the upper bits, so the array is nearly sorted. 0 stands for an empty place. */
 final class Table {
-  private long[] t = new long[1 << 12]; private int shift = 64 - 12, n; private boolean zero;
-  private final long most;
-  /** `most`: how many places it may have. */
-  Table(long most) { this.most = most; }
+  private final long[] t; private int n; private boolean zero;
+  /** Bytes for so many fingerprints: a fifth of the places stays empty, so that few have to be looked at. */
+  static long bytes(long n) { return 8 * places(n); }
+  private static long places(long n) { return n + n / 4 + 16; }
+  /** For so many fingerprints at most. */
+  Table(long n) { t = new long[(int) places(n)]; }
   long size() { return n + (zero ? 1 : 0); }
-  boolean contains(long fp) { if (fp == 0) return zero; int m = t.length - 1, q = (int) (fp >>> shift); long x; while ((x = t[q]) != 0) { if (x == fp) return true; q = q + 1 & m; } return false; }
-  /** Whether it is new. There has to be room for it. */
+  private int place(long fp) { return (int) ((fp >>> 32) * t.length >>> 32); }
+  boolean contains(long fp) { if (fp == 0) return zero; int q = place(fp); long x; while ((x = t[q]) != 0) { if (x == fp) return true; if (++q == t.length) q = 0; } return false; }
+  /** Whether it is new. */
   boolean add(long fp) {
     if (fp == 0) { if (zero) return false; return zero = true; }
-    int m = t.length - 1, q = (int) (fp >>> shift); long x;
-    while ((x = t[q]) != 0) { if (x == fp) return false; q = q + 1 & m; }
+    int q = place(fp); long x; while ((x = t[q]) != 0) { if (x == fp) return false; if (++q == t.length) q = 0; }
     t[q] = fp; n++; return true;
-  }
-  /** Makes room for `k` more, so that at least half of the places stay empty; false if that is not possible. */
-  boolean room(int k) {
-    while ((long) n + k > t.length / 2) {
-      if (t.length * 2L > most || t.length > 1 << 29) return false;
-      long[] old = t, x; try { x = new long[old.length * 2]; } catch (OutOfMemoryError e) { return false; }
-      int m = x.length - 1; shift--;
-      for (long fp : old) if (fp != 0) { int q = (int) (fp >>> shift); while (x[q] != 0) q = q + 1 & m; x[q] = fp; }
-      t = x;
-    }
-    return true;
   }
   long[] all() { long[] r = new long[n + (zero ? 1 : 0)]; int k = zero ? 1 : 0; for (long fp : t) if (fp != 0) r[k++] = fp; return r; }
   /**

@@ -231,7 +231,7 @@ public final class QuietTool extends Tool {
       Value[] l = new Value[path.length];
       for (int j = 0; j < l.length; j++) l[j] = eval(path[j], c, s0, s1, control, cm);
       Value at = r.select(l); if (at == null) throw new Stop("EXCEPT outside of the domain");
-      r = r.takeExcept(new ValueExcept(l, eval(p[1], c.cons(EXCEPT_AT, at), s0, s1, control, cm)));
+      r = r.takeExcept(new ValueExcept(l, eval(p[1], c.let(EXCEPT_AT, at), s0, s1, control, cm)));
     }
     return r;
   }

@@ -139,6 +139,10 @@ final class Pack {
   /** Whether somebody has to look at each row before it is compared, see {@link Keys#fill}: to make the smallest words, or only to see whether TLC can compare what the permutations make of the variables outside of the view. */
   boolean fills() { return front instanceof Images && ((Images) front).steps() > 0; }
   void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= !own[i] ? x << 32 : row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }
+  /**
+   * The words of a state as far as those say them that are compared, from a row that has no others, see `Store.slim`. Those of variables outside of the view stay as they are in `w`. Up to symmetry this can be another state, which counts as the same one. A value has the first form of its class.
+   */
+  void known(long[] row, int from, long[] w, int to) { for (int j = 0, n = front == null ? bits.length : front.upto; j < n; j++) { int i = front == null ? j : front.order[j]; long x = row[from + word[i] - (front == null || j < front.still ? 0 : moving)] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= x << 32; w[to + i] = x; } }
   boolean any(int i) { return any[i]; }
   /** The values in so many rows from `at` on as TLC has them after they were on its disk, see `Terms.unwritten`: they stay equal. Mostly the next row has the same one. */
   void forms(long[] row, int at, int rows, Terms t) {

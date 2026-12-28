@@ -22,6 +22,7 @@ import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.LabelNode;
 import tla2sany.semantic.LevelNode;
 import tla2sany.semantic.LetInNode;
+import tla2sany.semantic.ModuleNode;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDeclNode;
@@ -213,6 +214,7 @@ public abstract class Tool
       this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies;
 
       this.toolMode = mode;
+      if (mode != Mode.MC_DEBUG) this.close(); // sTLA+: the debugger shows all names
 		// set variables to the static filed in the state
 		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG || Boolean.getBoolean(TLCSTATEMUTEXT_KEY)) {
 			assert TLCState.Empty instanceof TLCStateMutExt;
@@ -240,6 +242,27 @@ public abstract class Tool
 		for (int i = 0; i < initAndNext.size(); i++) {
 			initAndNext.elementAt(i).setId(i);
 		}
+  }
+
+  /**
+   * sTLA+: the names for the body of a definition. TLC puts its arguments in front of all names that there are where it is used, although a definition of a module can only see its own: each call makes the chain longer, and whoever looks for a name that is not in it goes through all of it.
+   * So it gets a chain of its own. That holds if no argument is an operator, since that one looks for its names in the chain of whoever applies it, and if no constant, variable or definition has a value in the chain, as in an instance and in ENABLED.
+   */
+  private final Context scope(final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final CostModel cm) {
+    if (d.closed == 0 || c.isOpen() || d.closed == 1 && !closed(d)) return this.getOpContext(d, args, c, true, cm, toolId);
+    final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, cm, toolId)); return c1;
+  }
+  /** A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, if it is asked for in its own definition. */
+  private static boolean closed(final OpDefNode d) { final boolean k = !loops(d.getBody()); d.closed = (byte) (k ? 2 : 0); return k; }
+  private static boolean loops(final SemanticNode e) {
+    if (e == null) return false; if (e instanceof LetInNode) for (final OpDefNode d : ((LetInNode) e).getLets()) if (d.getInRecursive() && d.getArity() == 0 || loops(d.getBody())) return true;
+    final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if (!(x instanceof OpDefNode) && loops(x)) return true; return false;
+  }
+  private final void close() {
+    if (this.getSpecProcessor().getSpecObj() == null) return; final ModuleNode[] all = this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes();
+    // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
+    for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
+    for (final ModuleNode m : all) defs: for (final OpDefNode d : m.getOpDefs()) { if (d.getBody() == null || d.getParams() == null) continue; for (final FormalParamNode p : d.getParams()) if (p.getArity() > 0) continue defs; d.closed = 1; }
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
@@ -1873,7 +1896,7 @@ public abstract class Tool
 	  OpDefNode opDef = letDefs[i];
 	  if (opDef.getArity() == 0) {
 	    Value rhs = new LazyValue(opDef.getBody(), c1, cm);
-	    c1 = c1.cons(opDef, rhs);
+	    c1 = c1.let(opDef, rhs); // sTLA+: see `Context.isOpen`
 	  }
 	}
 	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
@@ -2061,7 +2084,7 @@ public abstract class Tool
             OpDefNode opDef = (OpDefNode)val;
             opcode = BuiltInOPs.getOpCode(opDef.getName());
             if (opcode == 0) {
-              Context c1 = this.getOpContext(opDef, args, c, true, cm, toolId);
+              Context c1 = this.scope(opDef, args, c, cm); // sTLA+
               res = this.eval(opDef.getBody(), c1, s0, s1, control, cm);
             }
           }
@@ -2343,7 +2366,7 @@ public abstract class Tool
                   MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[]{args[0].toString()});
               }
               else {
-                Context c1 = c.cons(EXCEPT_AT, atVal);
+                Context c1 = c.let(EXCEPT_AT, atVal); // sTLA+: the same
                 Value rhs = this.eval(pairArgs[1], c1, s0, s1, control,  coverage ? cm.get(pairNode) : cm);
                 ValueExcept vex = new ValueExcept(lhs, rhs);
                 result = (Value) result.takeExcept(vex);
@@ -3026,7 +3049,7 @@ public abstract class Tool
               OpDefNode opDef = letDefs[i];
               if (opDef.getArity() == 0) {
                 Value rhs = new LazyValue(opDef.getBody(), c1, cm);
-                c1 = c1.cons(opDef, rhs);
+                c1 = c1.let(opDef, rhs); // sTLA+: the same
               }
             }
             return this.enabled(pred1.getBody(), acts, c1, s0, s1, cm);

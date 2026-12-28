@@ -18,7 +18,7 @@ import java.util.*;
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
  */
 final class Crew {
-  private static final int BITS = 14, PART = 1 << BITS, BLOCK = 64;
+  private static final int BITS = Store.BITS, PART = 1 << BITS, BLOCK = 64;
   /** So many pieces a worker takes at most at once, and so many blocks of 64 rows it gets at most. The more there is to do, the less often the workers should have to wait for each other. */
   private static final int MANY = 16;
   /** For tests: the most rows in a piece; how many states have to wait before a phase begins; it ends after so many pieces; and tables with so many places grow by the work of all. */
@@ -110,7 +110,7 @@ final class Crew {
     // All of them together ask for an eighth of the places at once.
     run = (int) Math.max(BLOCK, Math.min(MANY * BLOCK, (most - valid) / (16L * size) & -BLOCK)); credit = (int) Math.max(BLOCK, Math.min(4 * MANY * BLOCK, (most - valid) / (8L * size)));
     for (long i = rows; i < (long) s.parts << BITS; i = (i >> BITS) + 1 << BITS) Arrays.fill(s.parents[(int) (i >> BITS)], (int) i & PART - 1, PART, HOLE);
-    // Where each part stands has to be written down before anybody can see one of its rows in the table. So there is room for all parts that can come.
+    // Where each part stands has to be written down before anybody can see one of its rows in the table. So there is room for nearly all parts that can come, and `rows` does not go beyond that.
     int all = (int) (most + (long) size * run >> BITS) + s.parts + 2; if (s.places.length < 2 * all) { s.places = new long[2 * all]; s.placed = 0; } if (s.placed < s.parts) { Machine.places(s.rows, s.parents, s.placed, s.parts, s.places); s.placed = s.parts; }
     parts = new Parts(s.rows, s.parents, s.parts); s.engine.terms.again();
     phases++; busy = true; begin = System.nanoTime(); all(false); ends[why]++; judge(System.nanoTime() - begin); vain = why == GROW && done == before ? vain + 1 : 0;
@@ -199,6 +199,8 @@ final class Crew {
   }
   private boolean rows(long n) {
     if (n > 1 << 30) return false;
+    // Nobody can write down where more parts stand while others read that. Then this phase ends, and the next one begins with more room for it.
+    if (n - 1 >> BITS >= s.places.length / 2) return false;
     while ((long) s.parts << BITS < n) { if (!s.part()) return false; int k = s.parts - 1; Arrays.fill(s.parents[k], HOLE); Machine.places(s.rows, s.parents, k, k + 1, s.places); s.placed = k + 1; parts = new Parts(s.rows, s.parents, k + 1); }
     return true;
   }

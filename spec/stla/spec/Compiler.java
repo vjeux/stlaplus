@@ -677,29 +677,21 @@ final class Compiler implements ToolGlobals {
     return v instanceof V.Set ? plain(((V.Set) v).list) : !open(v);
   }
   static boolean plain(Value[] l) { for (Value v : l) if (!good(v)) return false; return true; }
-  /**
-   * Values that are plain, by their objects: what is made of lists stays like that, whoever looks at it. A constant can be a table with hundreds of thousands of values, and the code that is written may use a small part of it thousands of times.
-   */
-  private final Set<Value> sound = Collections.newSetFromMap(new IdentityHashMap<>());
-  private boolean clear(Value v) {
-    if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true; if (sound.contains(v)) return true; if (!plain(v)) return false; if (sound.size() > 100000) sound.clear(); whole(v); return true;
-  }
-  /** With it, all of its parts are. */
-  private void whole(Value v) {
-    Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : null; if (l == null || !sound.add(v)) return;
-    for (Value x : l) whole(x); if (v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null) for (Value x : ((FcnRcdValue) v).domain) whole(x);
-  }
   /** Whether it is plain and nothing in it is wide. If it is made of others, these are good already, so only what it has itself can be wide. */
   private static boolean good(Value v) {
     if (!plain(v)) return false; if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (Shape.wide(s.toString())) return false; return true; }
     return !(v instanceof StringValue || v instanceof IntervalValue) || !Shape.wide(v);
   }
   static boolean plain(Value v) {
+    if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true;
+    if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v)) return false; tlc2.value.impl.Itself.found(v); return true;
+  }
+  private static boolean plainly(Value v) {
     if (v instanceof TupleValue) return plain(((TupleValue) v).elems);
     if (v instanceof RecordValue) return v.isNormalized() && plain(((RecordValue) v).values);
     if (v instanceof FcnRcdValue) return v.isNormalized() && plain(((FcnRcdValue) v).values) && (((FcnRcdValue) v).domain == null || plain(((FcnRcdValue) v).domain));
     if (v instanceof SetEnumValue) return v.isNormalized() && plain(((SetEnumValue) v).elems.toArray());
-    return v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue;
+    return false;
   }
   /** An invariant, constraint or other test of one state. */
   void test(Action a) { result(truth(a.pred, scope(a.con), old, null)); }
@@ -1359,9 +1351,9 @@ final class Compiler implements ToolGlobals {
         case 0: {
           if (d == 0 && x.length == 0) return null; // a name has its value already, or gets one that it keeps
           if (n.getKind() == ASTConstants.VariableDeclKind) return null; // also one of another module that an instance puts something in place of: inside of ENABLED it is a variable of its own under a prime
-          Object v = c.lookup(n); if (v == null) v = tool.lookup(n, Context.Empty, false); if (v instanceof V.Known && ((V.Known) v).own != null) return null; Value k = v instanceof V.Known ? ((V.Known) v).v : null; if (k != null) return x.length == 0 && clear(k) ? k : null;
+          Object v = c.lookup(n); if (v == null) v = tool.lookup(n, Context.Empty, false); if (v instanceof V.Known && ((V.Known) v).own != null) return null; Value k = v instanceof V.Known ? ((V.Known) v).v : null; if (k != null) return x.length == 0 && plain(k) ? k : null;
           if (v instanceof Lazy && x.length == 0) { Lazy z = (Lazy) v; Value r = quick(z.expr, z.scope, d + 1); if (r != null) use(z, false); return r; }
-          if (!(v instanceof MethodValue)) return v instanceof Value && !(v instanceof OpValue) && x.length == 0 && clear((Value) v) ? (Value) v : null; if (!numbers(QuietTool.method(v))) return null;
+          if (!(v instanceof MethodValue)) return v instanceof Value && !(v instanceof OpValue) && x.length == 0 && plain((Value) v) ? (Value) v : null; if (!numbers(QuietTool.method(v))) return null;
           Value[] a = new Value[x.length]; for (int i = 0; i < a.length; i++) if (!((a[i] = quick(x[i], c, d + 1)) instanceof IntValue)) return null; return ((MethodValue) v).eval(a, EvalControl.Clear);
         }
         case OPCODE_eq: case OPCODE_noteq: { Value a = quick(x[0], c, d + 1), b = a == null ? null : quick(x[1], c, d + 1); if (b == null || !(a instanceof BoolValue && b instanceof BoolValue || Shape.atom(a) != 0 && Shape.atom(a) == Shape.atom(b))) return null; return a.equals(b) == (BuiltInOPs.getOpCode(n.getName()) == OPCODE_eq) ? BoolValue.ValTrue : BoolValue.ValFalse; }
@@ -1369,8 +1361,8 @@ final class Compiler implements ToolGlobals {
         case OPCODE_implies: { Value a = quick(x[0], c, d + 1); if (!(a instanceof BoolValue)) return null; if (!((BoolValue) a).val) return BoolValue.ValTrue; Value b = quick(x[1], c, d + 1); return b instanceof BoolValue ? b : null; }
         case OPCODE_cl: case OPCODE_land: for (ExprOrOpArgNode y : x) { Value a = quick(y, c, d + 1); if (!(a instanceof BoolValue)) return null; if (!((BoolValue) a).val) return BoolValue.ValFalse; } return BoolValue.ValTrue;
         case OPCODE_dl: case OPCODE_lor: for (ExprOrOpArgNode y : x) { Value a = quick(y, c, d + 1); if (!(a instanceof BoolValue)) return null; if (((BoolValue) a).val) return BoolValue.ValTrue; } return BoolValue.ValFalse;
-        case OPCODE_fa: { Value f = x.length == 2 ? quick(x[0], c, d + 1) : null, a = f instanceof FunctionValue ? quick(x[1], c, d + 1) : null, r = a == null ? null : ((FunctionValue) f).apply(a, EvalControl.Clear); return r != null && clear(r) ? r : null; }
-        case OPCODE_rs: { Value f = quick(x[0], c, d + 1), r = f instanceof RecordValue ? ((RecordValue) f).select((Value) x[1].getToolObject(id)) : null; return r != null && clear(r) ? r : null; }
+        case OPCODE_fa: { Value f = x.length == 2 ? quick(x[0], c, d + 1) : null, a = f instanceof FunctionValue ? quick(x[1], c, d + 1) : null, r = a == null ? null : ((FunctionValue) f).apply(a, EvalControl.Clear); return r != null && plain(r) ? r : null; }
+        case OPCODE_rs: { Value f = quick(x[0], c, d + 1), r = f instanceof RecordValue ? ((RecordValue) f).select((Value) x[1].getToolObject(id)) : null; return r != null && plain(r) ? r : null; }
         case OPCODE_tup: { Value[] a = new Value[x.length]; for (int i = 0; i < a.length; i++) if ((a[i] = quick(x[i], c, d + 1)) == null) return null; return new TupleValue(a); }
         case OPCODE_se: { if (x.length > 1) return null; Value a = x.length == 0 ? null : quick(x[0], c, d + 1); return x.length == 0 ? new SetEnumValue(new Value[0], true) : a == null ? null : new SetEnumValue(new Value[] {a}, true); }
         case OPCODE_setdiff: { Value a = quick(x[0], c, d + 1), b = a instanceof SetEnumValue ? quick(x[1], c, d + 1) : null; if (!(b instanceof SetEnumValue) || b.size() > 1) return null; Value w = ((SetEnumValue) a).diff(b); return plain(w) ? w : null; }

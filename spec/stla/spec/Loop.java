@@ -46,14 +46,14 @@ final class Loop extends Asm {
   /** A state outside of the constraints has this bit in its number. In front of it, from bit 32 on, stands the member of a group of actions, see `Engine.Group`. */
   static final int OUTSIDE = 62;
 
-  private final int row, step; private final int[] holds; private final boolean apart; private final Graph graph;
+  private final int row, key, step; private final int[] holds; private final boolean apart, thin; private final Graph graph;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
-   * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
+   * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`. `thin`: there can be pieces with rows that only have the words that are compared, see `known`.
    */
-  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph) {
-    this.row = row; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
+  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean thin) {
+    this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; this.thin = thin; step = row + 2;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     for (int r : new int[] {RBX, RBP, R12, R13, R14, R15}) push(r); number(SUB, RSP, 8);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -93,7 +93,7 @@ final class Loop extends Asm {
       int each = label(), mark = label(), skip = label(), end = label(); number(RBP, 2);
       here(each); op(CMP, RBP, R9); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
       load(RSI, R12, RBP, 8, (row + 1) * 8); move(RAX, RSI); shr(RAX);
-      load(RAX, R13, RAX, 8, 0); test(RAX); jump(E, skip); move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, skip); move32(RAX, RAX); number(SUB, RAX, 1); place(); fetch(RDX, -1, 1, 0);
+      load(RAX, R13, RAX, 8, 0); test(RAX); jump(E, skip); move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, skip); move32(RAX, RAX); number(SUB, RAX, 1); known(); fetch(RDX, -1, 1, 0);
       here(skip); number(ADD, RBP, step); jump(each);
       here(mark); number(ADD, RBP, 2); jump(each);
       here(end);
@@ -137,7 +137,7 @@ final class Loop extends Asm {
     here(seen);
     if (inside) { op(CMP, RAX, RSI); jump(NE, behind); }
     else { move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, behind);
-    move32(RAX, RAX); number(SUB, RAX, 1); if (graph != null) move(R9, RAX); place();
+    move32(RAX, RAX); number(SUB, RAX, 1); if (graph != null) move(R9, RAX); known();
     for (int j = 0; j < key; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); op(CMP, RAX, RDX, j * 8); jump(NE, behind); } }
     if (graph != null) { here(edge); edge(); }
     here(next); number(ADD, RBP, step); jump(entry); // it is known, or counts for nothing
@@ -154,7 +154,7 @@ final class Loop extends Asm {
     }
     here(enter); op(CMP, R15, RBX, ROOM * 8); jump(GE, shared ? full : here);
     move(RAX, R15); place(); for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RDX, j * 8); }
-    move(RDX, R15); shr(RDX, 10); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 8); move(RAX, R15); number(AND, RAX, 16383); load(RCX, RBX, HEAD * 8); store32(RCX, RDX, RAX, 4, 0);
+    move(RDX, R15); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 8); move(RAX, R15); number(AND, RAX, Store.PART - 1); load(RCX, RBX, HEAD * 8); store32(RCX, RDX, RAX, 4, 0);
     if (shared) {
       // Another worker can have been faster. Then its state stands there now, which can be the same one; this row counts for nothing, and the next one takes its place.
       if (!inside) { shr(RSI, 32); shl(RSI, 32); lea(RAX, R15, -1, 1, 1); op(OR, RSI, RAX); } number(RAX, 0); swap(RSI, R13, RDI, 8, 0); jump(NE, seen); number(ADD, R15, 1);
@@ -215,8 +215,14 @@ final class Loop extends Asm {
   private void note(int at) { load(RCX, RBX, at * 8); store(RAX, RBX, RCX, 8, 0); number(ADD, RCX, 1); store(RCX, RBX, at * 8); }
   /** rbp = where the list of the state in work begins. Changes rcx. */
   private void start() { load(RCX, RBX, HEAD * 8); op(SUB, RCX, RBX, AHEAD * 8); load(RBP, RBX, RCX, 8, AT * 8); }
-  /** rdx = the address of row rax. Changes rax. A piece has 1 << 14 rows, see `Store.BITS`; its address and that of the parents stand side by side. */
-  private void place() { move(RDX, RAX); shr(RDX, 10); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, 16383); if (row == 1) lea(RDX, RDX, RAX, 8, 0); else { times(RAX, RAX, row * 8); op(ADD, RDX, RAX); } }
+  /** The same for a row that is only compared. If its piece has nothing but the words for that, the lowest bit of its address is set, and the rows stand closer together. Changes r10, too. */
+  private void known() {
+    if (!thin) { place(); return; } move(RDX, RAX); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, Store.PART - 1);
+    // rdx + rax * row * 8 - (0 or 1) * (1 + rax * (row - key) * 8): no jump, because nobody can guess in which piece the next row stands.
+    move(R10, RDX); number(AND, R10, 1); op(SUB, RDX, R10); times(R10, RAX); times(R10, R10, (row - key) * 8); times(RAX, RAX, row * 8); op(ADD, RDX, RAX); op(SUB, RDX, R10);
+  }
+  /** rdx = the address of row rax. Changes rax. A piece has `Store.PART` rows; its address and that of the parents stand side by side. */
+  private void place() { move(RDX, RAX); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, Store.PART - 1); if (row == 1) lea(RDX, RDX, RAX, 8, 0); else { times(RAX, RAX, row * 8); op(ADD, RDX, RAX); } }
   /** What a test says about the next state at rbp: rax is 1 or 0. If TLC or somebody else has to look, the code goes to `no`. Only rbx, rbp and r12 to r15 stay as they were. */
   private void test(int i, int no) {
     load(R8, RBX, TREGS * 8); int o = 1;

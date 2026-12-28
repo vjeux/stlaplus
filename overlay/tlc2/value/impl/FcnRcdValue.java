@@ -45,6 +45,8 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   // Workers may share this function, so normalize() sorts domain and values in
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
+  /** sTLA+: see {@link Itself}. */
+  transient boolean whole, plain;
 //  private int[] indexTbl;  // speed up function application
   public static final Value EmptyFcn = new FcnRcdValue(new Value[0], new Value[0], true);
 
@@ -158,6 +160,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
 
   @Override
   public final int compareTo(Object obj) {
+    if (this == obj && Itself.clear(this)) return 0; // sTLA+
     try {
 
 			final FcnRcdValue fcn = obj instanceof Value ? (FcnRcdValue) ((Value) obj).toFcnRcd() : null;
@@ -269,6 +272,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   }
   
   public final boolean equals(Object obj) {
+    if (this == obj && Itself.clear(this)) return true; // sTLA+
     try {
 
       FcnRcdValue fcn = obj instanceof Value ? (FcnRcdValue) ((Value)obj).toFcnRcd() : null;
