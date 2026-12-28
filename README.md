@@ -28,11 +28,23 @@ It needs Linux on x86-64 with the GNU C library 2.34 or newer (Ubuntu 22.04, Deb
 ./stla repl
 ```
 
-**In place of Java:** with a link to it that is called `java`, the program does what `java` does with the tools: `java -version`, `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC MySpec`, `java -jar tla2tools.jar MySpec`, `java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC MySpec`. So scripts that call Java work as they are. It runs its own tools then, not those in the jar, so another version of TLC in there makes no difference. The extension for VS Code finds it if `tlaplus.java.home` is a folder where `bin/java` is this link; the commands that it runs work, but we have not tried it inside of VS Code yet.
+### In place of Java
+
+With a link to it that is called `java`, the program does what `java` does with the tools: `java -version`, `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC MySpec`, `java -jar tla2tools.jar MySpec`, `java -cp tla2tools.jar:CommunityModules-deps.jar tlc2.TLC MySpec`. So scripts that call Java work as they are. It runs its own tools then, not those in the jar, so another version of TLC in there makes no difference. The extension for VS Code finds it if `tlaplus.java.home` is a folder where `bin/java` is this link; the commands that it runs work, but we have not tried it inside of VS Code yet.
+
+**In VS Code,** the TLA+ extension runs with it if the setting `tlaplus.java.home` names a folder where `bin/java` is such a link:
+
+```
+mkdir -p ~/stla-java/bin && ln -s "$PWD/stla/stla" ~/stla-java/bin/java
+```
+
+Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with the whole path. Checking a model, the trace of an error and the debugger were tried with version 2026.12.270157 of the extension.
 
 A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
 
-**To build it yourself,** you need Clang 23, LLD, Blood 0.0.22, and the packages with the headers of the C library and GCC's files for the linker (`glibc-devel` and `gcc`, or `libc6-dev` and `gcc`). It takes about 40 GB of memory and seven minutes on eight cores:
+### Build it yourself
+
+You need Clang 23, LLD, Blood 0.0.22, and the packages with the headers of the C library and GCC's files for the linker (`glibc-devel` and `gcc`, or `libc6-dev` and `gcc`). It takes about 40 GB of memory and seven minutes on eight cores:
 
 ```
 blood build --lto=thin --pgo use=stla.profdata -o stla
@@ -42,9 +54,11 @@ A program that shall run on another machine with an older system needs `BLOOD_NO
 
 `stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 2,131 runs: 651 of TLC's own test models, 1,476 of random ones, and 4 of two that were translated from TypeScript; 585 of them without the compiler for specifications. Models that were not among them take 8 % less time than with the profile of the versions before without that compiler, and 2 % less with it (77 and 95 models, one worker); a third one that was translated from TypeScript takes 37 instead of 48 seconds. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
-**A compiler for specifications.** The model checker turns the actions of a specification into machine code while it runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. On 1,336 models of 60 projects that companies and foundations have published, TLC takes 15,678 seconds and 1.11.0 takes 421, both with one worker on the same machine. With several workers, all of them search together with this code, but there is less to gain so far, and some models have no code then: the page of each release has the numbers. For the first 400 states or so there is none either, because TLC's evaluator is quicker for them. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
+### The compiler for specifications
 
-It is on by default since 1.1.0, and `./stla -Dstla.compile=false tlc MySpec` turns it off. What we know to be wrong stands on the page of each release. [DESIGN.md](DESIGN.md) says how it works and has all mistakes of earlier versions, [spec/ENGINE.md](spec/ENGINE.md) has the details, and the page of each [release](https://github.com/vjeux/stlaplus/releases) what is known about it.
+The model checker turns the actions of a specification into machine code while it runs. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. On 1,336 models of 60 projects that companies and foundations have published, TLC takes 15,678 seconds and 1.11.0 takes 421, both with one worker on the same machine. With several workers, all of them search together with this code, but there is less to gain so far, and some models have no code then: the page of each release has the numbers. For the first 400 states or so there is none either, because TLC's evaluator is quicker for them. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
+
+[BENCHMARKS.md](BENCHMARKS.md) has the times of each project. It is on by default since 1.1.0, and `./stla -Dstla.compile=false tlc MySpec` turns it off. What we know to be wrong stands on the page of each release. [DESIGN.md](DESIGN.md) says how it works and has all mistakes of earlier versions, [spec/ENGINE.md](spec/ENGINE.md) has the details, and the page of each [release](https://github.com/vjeux/stlaplus/releases) what is known about it.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -52,7 +66,7 @@ Your own Java classes work, as long as they need only a small part of the Java l
 
 ## In the browser
 
-Try it: <https://vjeux.github.io/stlaplus/>
+Try it: <https://vjeux.github.io/stlaplus/check/>
 
 `node web/build.mjs --serve` makes a page with the parser, the PlusCal translator and the model checker, as WebAssembly, and shows it on your machine. Its threads are real ones where the page may share memory between them. [`web/README.md`](web/README.md) has the details.
 

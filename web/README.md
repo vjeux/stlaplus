@@ -1,14 +1,14 @@
 # sTLA+ in the browser
 
 A page that runs the parser, the PlusCal translator and the model checker TLC. Everything happens in the browser: no server
-sees the specification. It is online at <https://vjeux.github.io/stlaplus/>, which is the branch `gh-pages`: the files of `out/web`
-without `stla.wasm`, since the page loads `stla.wasm.gz`.
+sees the specification. It is online at <https://vjeux.github.io/stlaplus/check/>. The branch `gh-pages` has the files of `out/web`
+without `stla.wasm`, since the page loads `stla.wasm.gz`. The page in front of it comes from [`../site`](../site/make.mjs).
 
 ```
 node web/build.mjs --serve
 ```
 
-This makes the page in `out/web` and shows it at <http://localhost:8000/>. You need Blood 0.0.22, Clang with `wasm-ld`, and Node
+This makes the page in `out/web/check` and shows it at <http://localhost:8000/check/>. You need Blood 0.0.22, Clang with `wasm-ld`, and Node
 (tested with versions 22 and 24). The program is the same as the native one, all of the TLA+ tools: 69 MB, of which 15 MB are loaded (gzip).
 
 From a clean copy this takes about five minutes and up to 20 GB of memory (25 December 2026, version 99ece511). Once it was still busy after 25 minutes, in a directory where an earlier build had failed, and then the system ended it for lack of memory. Whether the state that was left there is the reason is not known. Deleting `out/web-build` makes a clean start. The page online is a build of 24 December.
