@@ -1,4 +1,5 @@
 ---- MODULE WideAndLateBad ----
+\* not through the disk
 \* What is said about a step of 70 fair actions has words of its own. One of 33,000 states has 12,000 new next states. The lists grow for these in the middle of the search, and there have to be places in the behavior graph for more states than the lists had room for before.
 EXTENDS Naturals
 VARIABLE x

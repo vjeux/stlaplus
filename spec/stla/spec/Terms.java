@@ -695,7 +695,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
       soon = false; long v = answer(x[0], x[1], x[2]); if (dropped != d) return; int p = find(table, x[0], x[1], x[2]); if (p > 0) table[p + 3] = v; if (v == NO && soon && (++x[3] < 5 || questions.get((int) x[0] - 1).waits)) again.add(x);
     }
   }
-  /** Whether other workers read the table at this moment. They look at the number of the question first, so that is written last. */
+  /** Whether other workers read the table at this moment. They look at the number of the question first, so that is written last, with a release (`Machine.answer`), and the code reads it with an acquire: with it, a worker also sees the cells of the value that the answer stands for. The cells never move meanwhile. */
   private boolean crowd;
   /** There is no room for an answer unless all others are forgotten, and that is not possible while other workers read them. Nobody but {@link #shared} knows this one. */
   private static final class Crowd extends Error { Crowd() { super("no room for an answer"); } }

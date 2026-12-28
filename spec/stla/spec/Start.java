@@ -121,7 +121,7 @@ public final class Start {
   }
   private static final int STATE = 0, VALID = 3;
   /** Calls the code for the states and tells it where the table is. So the processor hears about each place there as soon as the state is made. As in blood-tla. */
-  private static final class Call extends Asm { Call() { push(RBX); move(RBX, RDI); load(RDI, RBX, Loop.REGS * 8); load(RSI, RBX, Loop.OUT * 8); load(RDX, RBX, Loop.TERMS * 8); load(RCX, RBX, Loop.SHIFT * 8); load(R8, RBX, Loop.TABLE * 8); call(RBX, Loop.CODE * 8); pop(RBX); back(); } }
+  private static final class Call extends Asm { Call() { enter(RBX); move(RBX, RDI); load(RDI, RBX, Loop.REGS * 8); load(RSI, RBX, Loop.OUT * 8); load(RDX, RBX, Loop.TERMS * 8); load(RCX, RBX, Loop.SHIFT * 8); load(R8, RBX, Loop.TABLE * 8); call(RBX, Loop.CODE * 8); leave(RBX); } }
 
   // ---------------------------------------------------------------- the states
 

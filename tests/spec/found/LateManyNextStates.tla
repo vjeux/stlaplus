@@ -1,4 +1,5 @@
 ---- MODULE LateManyNextStates ----
+\* not through the disk
 \* A state with very many next states comes late, when code does the search and writes down the behavior graph. The lists for next states grow then, and the graph needs room for all of these states and for what is said about their nodes.
 EXTENDS Naturals
 VARIABLE x

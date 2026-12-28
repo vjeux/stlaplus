@@ -152,6 +152,9 @@ public abstract class TLCState implements Serializable {
 	  return this;
   }
 
+  // sTLA+: the level that a predecessor would give, for a state that comes out of a row.
+  public final TLCState atLevel(final int level) { this.level = level; return this; }
+
   public TLCState unsetPredecessor() {
 	  return this;
   }

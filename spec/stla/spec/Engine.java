@@ -92,15 +92,17 @@ public final class Engine {
   /** Machine code for all actions. Each of them gets it when it runs for the first time: mostly none of them does, because the store has code of its own. Answers false where the system does not allow any. */
   boolean machine() { synchronized (MAKING) { try { return load(); } catch (LinkageError e) { free(); return false; } } }
   private boolean load() {
-    free(); long t = Machine.code(new byte[] {(byte) 0xc3}); if (t == 0) return false; Machine.free(t, 1); machs = new Mach[codes.length]; at = new long[codes.length]; regs = new long[words + 1]; later = new Tests[codes.length][]; return true;
+    free(); if (!Machine.works()) return false; machs = new Mach[codes.length]; at = new long[codes.length]; regs = new long[words + 1]; later = new Tests[codes.length][]; return true;
   }
   /** The same for one of them. False if there is no memory for it: then TLC does this action. */
   private boolean load(int action) {
     int i = base(action); if (at[i] != 0) return at[i] != NONE; int o = Run.doing(Run.MAKING); at[i] = NONE;
-    try { synchronized (MAKING) { Mach m = new Mach(codes[i]); long t = Machine.code(m.code()); if (t == 0) return false; machs[i] = m; at[i] = t; if (codes[i].slots > regs.length) regs = Arrays.copyOf(regs, codes[i].slots); later[i] = new Tests[m.states.size()]; for (int j = 0; j < later[i].length; j++) later[i][j] = new Tests(); return true; } } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } finally { Run.doing(o); }
+    try { synchronized (MAKING) { Mach m = new Mach(codes[i]); byte[] b = m.code(); if (codes[i].slots > regs.length) regs = Arrays.copyOf(regs, codes[i].slots); Tests[] l = new Tests[m.states.size()]; for (int j = 0; j < l.length; j++) l[j] = new Tests(); Run.fails(); long t = Machine.code(b); if (t == 0) return false; machs[i] = m; later[i] = l; at[i] = t; return true; } } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } finally { Run.doing(o); }
   }
   private static final long NONE = -1;
-  void free() { if (at != null) for (int i = 0; i < at.length; i++) if (at[i] != 0 && at[i] != NONE) Machine.free(at[i], machs[i].n); at = null; if (later != null) for (Tests[] l : later) if (l != null) for (Tests t : l) for (Test x : new Test[] {t.model, t.implied, t.valid}) if (x != null) Machine.free(x.at, x.mach.n); later = null; made = 0; }
+  /** Nothing here may need memory: whoever fails in the middle would give the same pieces back once more. */
+  void free() { long[] a = at; at = null; if (a != null) for (int i = 0; i < a.length; i++) if (a[i] != 0 && a[i] != NONE) Machine.free(a[i], machs[i].n); Tests[][] m = later; later = null; if (m != null) for (Tests[] l : m) if (l != null) for (Tests t : l) { free(t.model); free(t.implied); free(t.valid); } made = 0; }
+  private static void free(Test t) { if (t != null) Machine.free(t.at, t.mach.n); }
   /** Runs the machine code of an action. False if it asks; else the next states lie in `out`, from word 2 up to the one that out[0] says. */
   /** Whether the last action has more next states than a list of them may have. */ boolean gave;
   boolean go(int action) {
@@ -130,14 +132,7 @@ public final class Engine {
     return level(t, (int) row[at]);
   }
   TLCState state(long[] w, int at, int level) { long x = w[at]; w[at] = level; try { return state(w, at); } finally { w[at] = x; } }
-  // TLC only lets a state follow another one, so one that is a level higher has to stand in front of it.
-  private TLCState before; private int top;
-  private TLCState level(TLCState t, int level) {
-    if (level == TLCState.INIT_LEVEL) return t;
-    if (top == 0 || top >= level) { before = TLCState.Empty.createEmpty(); top = 1; }
-    while (top < level - 1) { TLCState n = TLCState.Empty.createEmpty(); n.setPredecessor(before); before = n; top++; }
-    return t.setPredecessor(before);
-  }
+  private static TLCState level(TLCState t, int level) { return t.atLevel(level); }
   /** Where the words of the next one begin. */
   int after(int action, int p) { return p + 1 + machs[base(action)].states.get((int) out[p]).length; }
   /** Makes the fingerprint of a state from its words; null if that is not possible. */

@@ -19,7 +19,7 @@ final class Lowest extends Asm {
   /** `from`, `mask`, `shown`: for each step its first word in the row, which bits of its words count, and whether its smallest words are compared. */
   Lowest(Pack p, int[] from, long[][] mask, boolean[] shown) {
     int top = label(), mark = label(), out = label(), bits = TABLES + 2 * mask.length; boolean[] there = new boolean[p.moving];
-    push(R14); push(R15); load(R8, RDI, AT * 8); load(R9, RDI, END * 8); number(R15, Pack.MIX);
+    words(p.total); enter(R14, R15); load(R8, RDI, AT * 8); load(R9, RDI, END * 8); number(R15, Pack.MIX);
     here(top);
     op(CMP, R8, R9); jump(GE, out); small(CMP, RSI, R8, 8, 0, 0); jump(L, mark);
     lea(R10, RSI, R8, 8, 8); number(R11, 0);
@@ -47,7 +47,7 @@ final class Lowest extends Asm {
     fold(); times(RAX, R15); store(RAX, R10, p.total * 8);
     number(ADD, R8, p.total + 2); jump(top);
     here(mark); number(ADD, R8, 2); jump(top);
-    here(out); store(R8, RDI, AT * 8); number(RAX, 0); pop(R15); pop(R14); back();
+    here(out); store(R8, RDI, AT * 8); number(RAX, 0); leave(R14, R15);
   }
   /** r = the bits that count of a word of the row; `at`: where these bits stand. */
   private void read(int r, int word, long mask, int at) { load(r, R10, word * 8); if (mask != -1) op(AND, r, RDI, at * 8); }

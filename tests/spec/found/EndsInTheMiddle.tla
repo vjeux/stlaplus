@@ -1,4 +1,5 @@
 ---- MODULE EndsInTheMiddle ----
+\* not through the disk
 (* An initial state is done, and then a behavior comes back to it with the last thing that violates the property. TLC ends the search at that moment. *)
 EXTENDS Naturals
 VARIABLES n, b

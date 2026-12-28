@@ -8,7 +8,7 @@ final class Sweep extends Asm {
   /** `row`: words of a row. `holds`: for each piece the word of the registers that says where it goes on, or 0. */
   Sweep(int row, int[] holds) {
     int top = label(), out = label(), saved[] = {RBX, RBP, R12, R13, R14, R15};
-    for (int r : saved) push(r); number(SUB, RSP, 8);
+    words(row); enter(saved);
     move(RBX, RDI); load(R12, RBX, Loop.OUT * 8); load(R13, RBX, Loop.HEAD * 8); load(R14, RBX, Loop.ROWS * 8); load(RBP, RBX, Loop.REGS * 8);
     here(top); op(CMP, R13, RBX, Loop.LIMIT * 8); jump(GE, out);
     // Where the row stands: see `Loop.place`.
@@ -20,6 +20,6 @@ final class Sweep extends Asm {
       load(RAX, RBP, 0); store(RAX, R12, i * 8);
     }
     number(ADD, R12, holds.length * 8); number(ADD, R13, 1); jump(top);
-    here(out); store(R13, RBX, Loop.HEAD * 8); number(ADD, RSP, 8); for (int i = saved.length; i-- > 0; ) pop(saved[i]); back();
+    here(out); store(R13, RBX, Loop.HEAD * 8); leave(saved);
   }
 }

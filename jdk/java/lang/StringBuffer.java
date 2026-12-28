@@ -15,7 +15,7 @@ public final class StringBuffer extends AbstractStringBuilder implements java.io
   public synchronized StringBuffer append(char[] v, int off, int n) { add(v, off, n); return this; }
   public synchronized StringBuffer append(boolean v) { add(v ? "true" : "false"); return this; }
   public synchronized StringBuffer append(char c) { add(c); return this; }
-  public synchronized StringBuffer append(int v) { add(Integer.toString(v)); return this; }
+  public synchronized StringBuffer append(int v) { add(v); return this; }
   public synchronized StringBuffer append(long v) { add(Long.toString(v)); return this; }
   public synchronized StringBuffer append(float v) { add(Float.toString(v)); return this; }
   public synchronized StringBuffer append(double v) { add(Double.toString(v)); return this; }

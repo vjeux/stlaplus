@@ -9,14 +9,18 @@ import java.util.stream.*;
  */
 public class Shares {
   static final String DEFS = "Q == (SUBSET {1, 2}) \\cup (SUBSET {2, 3})\nZ == {x \\in Q : Cardinality(x) > 7}\nId(x) == x\nCnt(x) == Cardinality(x)\nAp(F(_), x) == F(x)\nP == <<Q, 1>>\nPart(z) == Cardinality(z[1])\nRECURSIVE Rc(_, _)\nRc(q, i) == IF i = 0 THEN Cardinality(q) ELSE Rc(q, i - 1)\n"
-      + "Fil == {x \\in SUBSET {1} : Cardinality(Q) > 1}\nSum[i \\in Nat] == IF i = 0 THEN 0 ELSE i + Sum[i - 1]\nBad[i \\in 0..70] == IF i = 0 THEN Cardinality(Q) ELSE Bad[i - 1]\nFin[i \\in 0..70] == IF i = 0 THEN 0 ELSE Fin[i - 1] + 1\n";
+      + "Fil == {x \\in SUBSET {1} : Cardinality(Q) > 1}\nSum[i \\in Nat] == IF i = 0 THEN 0 ELSE i + Sum[i - 1]\nBad[i \\in 0..70] == IF i = 0 THEN Cardinality(Q) ELSE Bad[i - 1]\nFin[i \\in 0..70] == IF i = 0 THEN 0 ELSE Fin[i - 1] + 1\n"
+      + "Nev == [p : Nat, q : {1, 2}]\nTwo == Nev \\cup [p : Nat, r : {1}]\nNon == [p : Nat, q : {}]\nPart2 == [p : Nat, q : Q]\n";
   /** TLC lists something in each of these, or in what it is made of. */
   static final String[] LISTS = {"Cardinality(Q) > 1", "Cnt(Q) > 1", "Cardinality(Id(Q)) > 1", "Q = Q", "Id(Q) # {n}", "(LET q == Q IN Cardinality(q)) > 1", "(LET q == Q IN LET z == q IN z = z)", "Cardinality(CHOOSE q \\in {Q} : TRUE) > 1", "(\\E q \\in {Q} : Cardinality(q) > 1)", "(\\E x \\in SUBSET Q : x # {n})", "Z = {}",
       "Cardinality({} \\cup Q) > 1", "{Q} # {{n}}", "<<Q>> # <<{n}>>", "(\\A f \\in [Q -> {1}] : f = f)", "(\\A f \\in [{1} -> SUBSET Q] : TRUE)", "ToString(Q) # \"q\"", "Q \\in {Q}", "o \\in {{n}, Q}", "(IF n > 3 THEN Q ELSE {}) # {n}", "Cardinality(SUBSET Q) > 1", "[x \\in {1} |-> Q][1] = Q", "(\\A x \\in {x \\in SUBSET Q : TRUE} : TRUE)",
-      "Part(P) > 1", "Rc(Q, 2) > 1", "{1} \\in Fil", "Ap(LAMBDA q : Cardinality(q), Q) > 1", "Ap(Cnt, Q) > 1", "Bad[n] > 1", "Fin = Fin", "Cardinality({Fin}) = 1", "([x \\in Q |-> 1] # <<>>)", "(DOMAIN [x \\in Q |-> n] # {})", "(ENABLED (o' \\in SUBSET Q))"};
+      "Part(P) > 1", "Rc(Q, 2) > 1", "{1} \\in Fil", "Ap(LAMBDA q : Cardinality(q), Q) > 1", "Ap(Cnt, Q) > 1", "Bad[n] > 1", "Fin = Fin", "Cardinality({Fin}) = 1", "([x \\in Q |-> 1] # <<>>)", "(DOMAIN [x \\in Q |-> n] # {})", "(ENABLED (o' \\in SUBSET Q))",
+      "Cardinality(Non) = 0", "Non = {}", "<<>> \\in Seq(Non)", "<<[p |-> n, q |-> {1}]>> \\in Seq(Part2)"};
   /** Nothing is listed here. */
   static final String[] LOOKS = {"o \\in Q", "o \\subseteq UNION Q", "(\\A x \\in Q : x # {n})", "o \\in SUBSET (1..9)", "{o} \\subseteq Q", "Cardinality({x \\in Q : x # {n}}) > 1", "(CHOOSE x \\in Q : TRUE) # {n}", "Q \\subseteq Q", "o \\notin Z", "{o} \\in SUBSET Q", "<<o, o>> \\in Q \\X Q", "[a |-> o] \\in [a : Q]", "(LET q == Q IN o \\in q)",
-      "o \\in Id(Q)", "Cardinality(Q \\ {{n}}) > 1", "Cardinality(Q \\cap Q) > 1", "[x \\in {1} |-> o] \\in [{1} -> Q]", "Sum[n] >= 0", "Fin[n] = n", "(ENABLED (o' \\in Q))"};
+      "o \\in Id(Q)", "Cardinality(Q \\ {{n}}) > 1", "Cardinality(Q \\cap Q) > 1", "[x \\in {1} |-> o] \\in [{1} -> Q]", "Sum[n] >= 0", "Fin[n] = n", "(ENABLED (o' \\in Q))",
+      // TLC never has a list of these sets, whatever somebody does with them: see `Shared.never`.
+      "<<[p |-> n, q |-> 1]>> \\in Seq(Nev)", "Nev = Nev", "[p |-> n, r |-> 1] \\in Id(Two)", "<<[p |-> n, r |-> 1]>> \\in Seq(Two)", "{[p |-> n, r |-> 1]} \\in SUBSET Two"};
 
   static String run(String[] a, Path d, String m, int workers) throws Exception {
     Path t = Files.createTempDirectory("shares"), c = t.resolve("count"); List<String> l = List.of(System.getProperty("java.home") + "/bin/java", "-XX:+UseSerialGC", "-Xmx1g", "-Xss16m", "-Dstla.compile=true", "-Dstla.compile.after=5", "-Dstla.compile.count=" + c, "-cp", a[0] + ":" + a[1], "InJava", a[2], "-workers", "" + workers, "-fp", "1", "-seed", "1", "-noTE", "-metadir", t + "/m", m);

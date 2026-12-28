@@ -15,7 +15,7 @@ public final class StringBuilder extends AbstractStringBuilder implements java.i
   public StringBuilder append(char[] v, int off, int n) { add(v, off, n); return this; }
   public StringBuilder append(boolean v) { add(v ? "true" : "false"); return this; }
   public StringBuilder append(char c) { add(c); return this; }
-  public StringBuilder append(int v) { add(Integer.toString(v)); return this; }
+  public StringBuilder append(int v) { add(v); return this; }
   public StringBuilder append(long v) { add(Long.toString(v)); return this; }
   public StringBuilder append(float v) { add(Float.toString(v)); return this; }
   public StringBuilder append(double v) { add(Double.toString(v)); return this; }

@@ -27,7 +27,7 @@ public final class LookT {
     }
     if (deep > 0) while (have.size() > mark) have.remove(have.size() - 1);
   }
-  static void emit() { Code.Ins i = new Code.Ins(Code.EMIT, 0, 0, 0, 0, 0); i.state = new V[1 + r.nextInt(4)]; for (int k = 0; k < i.state.length; k++) i.state[k] = new V.Int(pick()); c.add(i); }
+  static void emit() { V[] v = new V[1 + r.nextInt(4)]; for (int k = 0; k < v.length; k++) v[k] = new V.Int(pick()); c.add(c.emit(v, -1)); }
   static String show(Code.Text l, String in) { StringBuilder b = new StringBuilder(); for (Code.Ins i = l.first; i != null; i = i.next) { b.append(in).append(i.op).append(" to ").append(i.op == Code.MOVE ? i.k : i.to).append(" from ").append(i.a).append(" ").append(i.b).append(" ").append(i.c).append(" k ").append(i.k); if (i.state != null) for (V v : i.state) b.append(" r").append(((V.Int) v).r); b.append("\n"); if (i.yes != null) b.append(show(i.yes, in + "  ")); if (i.no != null) b.append(in).append("else\n").append(show(i.no, in + "  ")); } return b.toString(); }
   public static void main(String[] a) throws Exception {
     System.load(a[0]); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]), same = 0, asks = 0, looks = 0, loops = 0, late = 0; long misses = 0;

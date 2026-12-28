@@ -40,6 +40,16 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
     room(b - a);
     for (int i = a; i < b; i++) value[count++] = s.charAt(i);
   }
+  /** The digits of a number, without a String in between. */
+  final void add(int v) {
+    int r = v < 0 ? v : -v, n = v < 0 ? 2 : 1;
+    for (int k = r; k <= -10; k /= 10) n++;
+    room(n);
+    int at = count + n;
+    count = at;
+    do { value[--at] = (char) ('0' - r % 10); r /= 10; } while (r != 0);
+    if (v < 0) value[--at] = '-';
+  }
   final void addCodePoint(int c) {
     if (c < 0x10000) add((char) c); else { add(Character.highSurrogate(c)); add(Character.lowSurrogate(c)); }
   }

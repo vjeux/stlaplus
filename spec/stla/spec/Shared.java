@@ -19,7 +19,7 @@ final class Shared {
   private Shared(Tool t) { tool = t; }
   private static Tool last; private static boolean said;
   static synchronized boolean in(Tool t) {
-    if (t == last) return said; Shared s = new Shared(t); try { s.all(); } catch (IllegalStateException e) { Run.slip(e, "while constants were looked at"); s.found = true; } catch (RuntimeException | StackOverflowError e) { s.found = true; } if (s.found) Run.count("no code: a set that one of several workers lists for the others"); last = t; return said = s.found;
+    if (t == last) return said; Shared s = new Shared(t); try { s.all(); } catch (IllegalStateException e) { Run.slip(e, "while constants were looked at"); s.found = true; } catch (RuntimeException | StackOverflowError e) { s.found = true; } if (s.found) { Run.count("no code: a set that one of several workers lists for the others"); if (Deopt.ON) Deopt.once("no code", s.what, "", "a set that one of several workers lists for the others"); } last = t; return said = s.found;
   }
   /** For any number of workers, and with the initial states: whether TLC can list or sort the S of a Seq(S) in one of its constants, and somebody can notice it. `Seq(S)` itself has no list, but whoever compares or prints it does that with S. */
   static boolean sequences(Tool t) {
@@ -49,9 +49,23 @@ final class Shared {
 
   // ---------------------------------------------------------------- values that TLC has
 
-  private void value(Value v, int use) { if (Compiler.plain(v) || !once(v, use)) return; if (!only || Unsorted.sequences(v)) found |= !(use == ANY ? still(v) : use == OUT ? out(v) : in(v)); inside(v); } // a filter or a function can compare another constant
+  /** Which one it is, for a report: its name, what happens to it, and what it is made of. Its text would list it. */ private String what = ""; private SymbolNode at;
+  private static String made(Value v, int deep) { StringBuilder b = new StringBuilder(v.getClass().getSimpleName()); if (deep > 0 && !Compiler.plain(v)) { Value[] l = members(v); if (l == null) l = Filled.parts(v); b.append('('); for (int i = 0; i < l.length && i < 6; i++) b.append(i > 0 ? ", " : "").append(made(l[i], deep - 1)); b.append(')'); } return b.toString(); }
+  private void value(Value v, int use) { if (Compiler.plain(v) || !once(v, use)) return; if (!only || Unsorted.sequences(v)) { boolean r = !(use == ANY ? still(v) : use == OUT ? out(v) : in(v)); if (r && what.isEmpty() && Deopt.ON) what = (at == null ? "no name" : at.getName() + " at " + at.getLocation()) + (use == ANY ? ", anything" : use == OUT ? ", gone through" : ", looked into") + ": " + made(v, 3); found |= r; } inside(v); } // a filter or a function can compare another constant
+  /**
+   * Whether TLC can never have a list of a set, whoever asks for it: a set of records or a product with a part that has no end and that TLC can't go through, such as `[term : Nat]`. TLC goes through each part before it keeps anything, so it fails, and the set and its parts are as before. Before that it can
+   * list a part itself, so nothing may be there that somebody could notice: all other parts have a list, or none that ever comes. If one of them is empty, TLC never gets to the one without an end.
+   */
+  private static boolean never(Value v) {
+    Value[] l = v instanceof SetOfRcdsValue ? ((SetOfRcdsValue) v).values : v instanceof SetOfTuplesValue ? ((SetOfTuplesValue) v).sets : null;
+    if (l == null) { if (!(v instanceof SetCupValue)) return false; Value a = ((SetCupValue) v).set1, b = ((SetCupValue) v).set2; return (never(a) || endless(a)) && (never(b) || endless(b) || Compiler.plain(b)) || Compiler.plain(a) && (never(b) || endless(b)); }
+    boolean r = false; for (Value x : l) if (endless(x) || never(x)) r = true; else if (!Compiler.plain(x) || x instanceof SetEnumValue && x.size() == 0 || x instanceof IntervalValue && x.size() == 0) return false; return r;
+  }
+  /** Nat, Int, Real and STRING: nobody can go through them, and there is nothing in them. The same for a Seq(S) if S has a list. */
+  private static boolean endless(Value v) { return v instanceof UserValue && (Filled.range(v) == null || Compiler.plain(Filled.range(v))); }
   /** Whether nobody notices if TLC lists something in a value: it is listed, or it comes in the same order and each member once, and is no filter. See `Filled.still`. */
   private static boolean still(Value v) {
+    if (never(v)) return true;
     if (Compiler.plain(v) || v instanceof UserValue && !(((UserValue) v).userObj instanceof tlc2.module.Sequences)) return true; Value[] l = members(v); if (l != null) { for (Value x : l) if (!still(x)) return false; return true; }
     return v instanceof Enumerable && !(v instanceof SetPredValue) && Filled.still(v);
   }
@@ -83,10 +97,10 @@ final class Shared {
   private final Map<SymbolNode, List<SemanticNode>> given = new IdentityHashMap<>(); private final Map<SymbolNode, Integer> used = new IdentityHashMap<>();
   private void give(SymbolNode n, SemanticNode e) { List<SemanticNode> l = given.computeIfAbsent(n, k -> new ArrayList<>()); for (SemanticNode x : l) if (x == e) return; l.add(e); Integer u = used.get(n); if (u != null) look(e, u); }
   private void name(SymbolNode n, int use) {
-    if (found) return; Object v = tool.lookup(n, Context.Empty, false);
+    if (found) return; at = n; Object v = tool.lookup(n, Context.Empty, false);
     if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { if (once(v, use)) look(((OpDefNode) v).getBody(), use); }
     else if (v instanceof LazyValue || v instanceof OpLambdaValue) found = true; else if (v instanceof Value && !(v instanceof OpValue)) value((Value) v, use);
-    Integer u = used.get(n); if (u != null && u >= use) return; used.put(n, use); List<Object> h = held.get(n); if (h != null) for (Object y : h.toArray()) value((Value) y, use); List<SemanticNode> l = given.get(n); if (l != null) for (SemanticNode e : l.toArray(new SemanticNode[0])) look(e, use);
+    at = n; Integer u = used.get(n); if (u != null && u >= use) return; used.put(n, use); List<Object> h = held.get(n); if (h != null) for (Object y : h.toArray()) value((Value) y, use); List<SemanticNode> l = given.get(n); if (l != null) for (SemanticNode e : l.toArray(new SemanticNode[0])) look(e, use);
   }
   private void look(SemanticNode e, int use) {
     if (found || e == null) return;

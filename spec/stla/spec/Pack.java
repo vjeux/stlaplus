@@ -135,7 +135,7 @@ final class Pack {
   /** Whether two rows have the same state, but for the forms. */
   boolean same(long[] r, int a, long[] s, int b) { for (int j = keyed ? 1 : 0; j < body; j++) if ((j < key || j >= key + moving) && r[a + j] != s[b + j]) return false; return true; }
   /** The rows of this layout with their smallest words, see {@link Images}. */
-  private Images.Rows images; Images.Rows images() { if (images == null && front instanceof Images) images = ((Images) front).rows(this); return images; }
+  private Images.Rows images; Images.Rows images() { if (images == null && front instanceof Images) images = ((Images) front).rows(this); return images; } /** Gives back what was made for that. */ void drop() { if (images != null) images.free(); }
   /** Whether somebody has to look at each row before it is compared, see {@link Keys#fill}: to make the smallest words, or only to see whether TLC can compare what the permutations make of the variables outside of the view. */
   boolean fills() { return front instanceof Images && ((Images) front).steps() > 0; }
   void unpack(long[] row, int from, long[] w, int to) { for (int i = 0; i < bits.length; i++) { long x = row[from + word[i]] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= !own[i] ? x << 32 : row[from + body + form[i] / 2] >>> 32 * (form[i] & 1) << 32; w[to + i] = x; } if (keyed) w[to + bits.length] = row[from]; }

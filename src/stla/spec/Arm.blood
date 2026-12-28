@@ -1,0 +1,607 @@
+namespace stla
+
+// Translated from stla/spec/Arm.java
+
+// Writes instructions for ARM processors (AArch64), all with 64 bits unless it says something else. Operations and conditions have the numbers that x86-64 has for them, because {@link Asm} and {@link Mach} say what they want in these.
+//
+// x16 and x17 are for the inside of one operation here: x16 for an address, x17 for a number or a word of memory. Nobody else keeps anything in them. x18 belongs to the system.
+// class stla.spec.Arm
+@derive(Copy, Eq) pub struct Arm { pub r: u32 }
+pub const Arm.null: Arm = Arm { r: 0 }
+@inline(always) pub fn Arm.nn(this: Arm, site: u64) -> Arm fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Arm.keep(this: Arm, sf: u32, k: u64, vm: VM) -> Arm { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Arm.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arm }
+@inline(always) pub fn Arm.cast(o: u32, vm: VM) -> Arm fails { Ex } { if o != 0 && !Arm.is(o, vm) { fail badCast(o, C_Arm, vm) }; Arm { r: o } }
+pub const Arm.T: i32 = 17
+pub const Arm.AT: i32 = 16
+pub const Arm.ZERO: i32 = 31
+pub const Arm.SP: i32 = 31
+pub const Arm.ADD: i32 = 0
+pub const Arm.OR: i32 = 1
+pub const Arm.AND: i32 = 4
+pub const Arm.SUB: i32 = 5
+pub const Arm.XOR: i32 = 6
+pub const Arm.CMP: i32 = 7
+@inline(always) pub fn Arm.to_(this: Arm, vm: VM) -> Bytes { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Bytes { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Arm.to_set(this: Arm, v: Bytes, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Arm.far_(this: Arm, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Arm.far_set(this: Arm, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Arm.init(this: Arm, b: Bytes, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.far_set(Boolean.getBoolean(S_stla_compile_far, Boolean.on(vm, mut th)?, mut th)?, vm)
+    this.to_set(b, vm)
+    return ()
+}
+pub fn Arm.new(a0: Bytes, vm: VM, mut th: Th) -> Arm needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Arm { r: alloc(C_Arm, 3, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+// Whether jumps under a condition and addresses can be further away than 1 MB: they take two instructions.
+@inline(always) pub fn Arm.ins(this: Arm, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Bytes.word_v(this.to_(vm).nn(0x4d4fef4)?, x, vm, mut th)?
+    return ()
+}
+
+// ---------------------------------------------------------------- numbers
+@overflow(wrap)
+pub fn Arm.number(this: Arm, r: i32, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let zeros: i32 = 0
+    let ones: i32 = 0
+    {
+        let i: i32 = 0
+        while i < 64 {
+            let x: i64 = (k.to_u64() >> i.to_i64().to_u64()).to_i64() & 65535i64
+            if x == 0i64 {
+                zeros = zeros + 1
+            }
+            if x == 65535i64 {
+                ones = ones + 1
+            }
+            i = i + 16
+        }
+    }
+    let m: i32 = 0
+    if (((zeros < 3) && (ones < 3)) && (({ m = Arm.mask(k, vm, mut th)?; m }) >= 0)) {
+        Arm.ins(this, (((-1308622848) | (m << 10)) | 992) | r, vm, mut th)?
+        return ()
+    }
+    let not: bool = ones > zeros
+    let skip: i32 = if not { 65535i32 } else { 0 }
+    let first: bool = true
+    {
+        let i: i32 = 0
+        while i < 4 {
+            th.poll(vm)
+            let x: i32 = (k.to_u64() >> (16 * i).to_i64().to_u64()).to_i64().to_i32() & 65535
+            if x == skip {
+                i = i + 1
+                continue
+            }
+            Arm.ins(this, (((if !first { -226492416 } else { if not { -1837105152i32 } else { -763363328 } }) | (i << 21)) | ((if first && not { (~x) & 65535 } else { x }) << 5)) | r, vm, mut th)?
+            first = false
+            i = i + 1
+        }
+    }
+    if first {
+        Arm.ins(this, (if not { -1837105152i32 } else { -763363328 }) | r, vm, mut th)?
+    }
+    return ()
+}
+
+/// How AND, OR and XOR write a number that is a row of ones, turned and repeated: 13 bits. -1 if it is none.
+@overflow(wrap)
+pub fn Arm.mask(k: i64, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if (k == 0i64) || (k == (-1i64)) {
+        return -1
+    }
+    let size: i32 = 64
+    while size > 2 {
+        let h: i32 = size / 2
+        let m: i64 = (1i64 << h.to_i64()) - 1i64
+        if (k & m) != ((k.to_u64() >> h.to_i64().to_u64()).to_i64() & m) {
+            break
+        }
+        size = h
+    }
+    let m: i64 = if size == 64 { -1i64 } else { (1i64 << size.to_i64()) - 1i64 }
+    let x: i64 = k & m
+    let ones: i32 = Long.bitCount(x, Long.on(vm, mut th)?, mut th)?
+    if ones == size {
+        return -1
+    }
+    {
+        let r: i32 = 0
+        while r < size {
+            let y: i64 = if r == 0 { x } else { ((x << r.to_i64()) | (x.to_u64() >> (size - r).to_i64().to_u64()).to_i64()) & m }
+            if y == ((1i64 << ones.to_i64()) - 1i64) {
+                return ((((if size == 64 { 1i32 } else { 0 }) << 12) | (r << 6)) | (if size == 64 { 0 } else { (~((2 * size) - 1)) & 63 })) | (ones - 1)
+            }
+            r = r + 1
+        }
+    }
+    return -1
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.move_(this: Arm, d: i32, m: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if d != m {
+        Arm.ins(this, ((-1442839584) | (m << 16)) | d, vm, mut th)?
+    }
+    return ()
+}
+
+/// The lower 32 bits.
+@inline(always) @overflow(wrap) pub fn Arm.move32(this: Arm, d: i32, m: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (704644064 | (m << 16)) | d, vm, mut th)?
+    return ()
+}
+
+// ---------------------------------------------------------------- operations
+/// d = x o y, where y is shifted to the left first. `sets`: it says by the flags whether the result is 0 or negative; OR and XOR can't.
+@overflow(wrap)
+pub fn Arm.op_int_boolean_int_int_int_int(this: Arm, o: i32, sets: bool, d: i32, x: i32, y: i32, left: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((((if o == Arm.ADD { if sets { -1426063360i32 } else { -1962934272 } } else { if o == Arm.SUB { if sets { -352321536i32 } else { -889192448 } } else { if o == Arm.AND { if sets { -369098752i32 } else { -1979711488 } } else { if o == Arm.OR { -1442840576 } else { if o == Arm.XOR { -905969664i32 } else { -352321536 } } } } }) | (y << 16)) | (left << 10)) | (x << 5)) | (if o == Arm.CMP { Arm.ZERO } else { d }), vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.op_int_int_int_int(this: Arm, o: i32, d: i32, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.op_int_boolean_int_int_int_int(this, o, false, d, x, y, 0, vm, mut th)?
+    return ()
+}
+
+/// The same with a number in the place of y. Such operations have names of their own, because a register is a number here, too.
+@overflow(wrap)
+pub fn Arm.opNumber_int_boolean_int_int_long(this: Arm, o: i32, sets: bool, d: i32, x: i32, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let o: i32 = o
+    let sets: bool = sets
+    let d: i32 = d
+    if o == Arm.CMP {
+        sets = true
+        d = Arm.ZERO
+        o = Arm.SUB
+    }
+    if (o == Arm.ADD) || (o == Arm.SUB) {
+        let less: bool = (o == Arm.SUB) != (k < 0i64)
+        let a: i64 = Math.abs_long(k)
+        if ((a >= 0i64) && (a < 4096i64)) || (((a >= 0i64) && ((a & 4095i64) == 0i64)) && ((a >> 12i64) < 4096i64)) {
+            Arm.ins(this, (((if less { if sets { -251658240i32 } else { -788529152 } } else { if sets { -1325400064i32 } else { -1862270976 } }) | (if a < 4096i64 { a.to_i32() << 10 } else { 4194304 | ((a >> 12i64).to_i32() << 10) })) | (x << 5)) | d, vm, mut th)?
+            return ()
+        }
+    } else {
+        let m: i32 = Arm.mask(k, vm, mut th)?
+        if m >= 0 {
+            Arm.ins(this, (((if o == Arm.AND { if sets { -234881024i32 } else { -1845493760 } } else { if o == Arm.OR { -1308622848i32 } else { -771751936 } }) | (m << 10)) | (x << 5)) | d, vm, mut th)?
+            return ()
+        }
+    }
+    if x == Arm.T {
+        Arm.opNumber_int_boolean_int_int_long_x1(vm, mut th)?
+        return ()
+    }
+    Arm.number(this, Arm.T, k, vm, mut th)?
+    Arm.op_int_boolean_int_int_int_int(this, o, sets, d, x, Arm.T, 0, vm, mut th)?
+    return ()
+}
+
+// A part of opNumber_int_boolean_int_int_long that ends with an exception.
+@cold fn Arm.opNumber_int_boolean_int_int_long_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_x17_twice, vm, mut th)? }).r)
+}
+
+@inline(always) pub fn Arm.opNumber_int_int_int_long(this: Arm, o: i32, d: i32, x: i32, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.opNumber_int_boolean_int_int_long(this, o, false, d, x, k, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.compare(this: Arm, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.op_int_boolean_int_int_int_int(this, Arm.CMP, true, Arm.ZERO, x, y, 0, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.compareNumber(this: Arm, x: i32, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.opNumber_int_boolean_int_int_long(this, Arm.CMP, true, Arm.ZERO, x, k, vm, mut th)?
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.shl(this: Arm, d: i32, x: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let k: i32 = k
+    k = k & 63
+    Arm.ins(this, ((((-750780416) | (((64 - k) & 63) << 16)) | ((63 - k) << 10)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.shr(this: Arm, d: i32, x: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (((-750715904) | ((k & 63) << 16)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+/// By the lower 6 bits of y.
+@inline(always) @overflow(wrap) pub fn Arm.shift(this: Arm, left: bool, d: i32, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (((if left { -1698684928i32 } else { -1698683904 }) | (y << 16)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+/// d = x ^ y >>> k.
+@inline(always) @overflow(wrap) pub fn Arm.fold(this: Arm, d: i32, x: i32, y: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((((-901775360) | (y << 16)) | (k << 10)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.times(this: Arm, d: i32, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (((-1694467072) | (y << 16)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+pub fn Arm.timesNumber(this: Arm, d: i32, x: i32, k: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if Long.bitCount(k, Long.on(vm, mut th)?, mut th)? == 1 {
+        Arm.shl(this, d, x, Long.numberOfTrailingZeros(k, Long.on(vm, mut th)?, mut th)?, vm, mut th)?
+    } else {
+        Arm.number(this, Arm.T, k, vm, mut th)?
+        Arm.times(this, d, x, Arm.T, vm, mut th)?
+    }
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.divide(this: Arm, d: i32, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (((-1698690048) | (y << 16)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+/// d = a - x * y.
+@inline(always) @overflow(wrap) pub fn Arm.rest(this: Arm, d: i32, a: i32, x: i32, y: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((((-1694466048) | (y << 16)) | (a << 10)) | (x << 5)) | d, vm, mut th)?
+    return ()
+}
+
+/// How many bits are 1.
+@overflow(wrap)
+pub fn Arm.count(this: Arm, d: i32, x: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((-1637416960) | (x << 5)) | 16, vm, mut th)?
+    Arm.ins(this, 237001232, vm, mut th)?
+    Arm.ins(this, 238139920, vm, mut th)?
+    Arm.ins(this, 505807360 | d, vm, mut th)?
+    return ()
+}
+
+// ---------------------------------------------------------------- memory
+/// d = x + k. The flags stay as they are.
+@overflow(wrap)
+pub fn Arm.plus(this: Arm, d: i32, x: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let x: i32 = x
+    if k == 0 {
+        Arm.move_(this, d, x, vm, mut th)?
+        return ()
+    }
+    let a: i32 = Math.abs_int(k)
+    let o: i32 = if k < 0 { -788529152i32 } else { -1862270976 }
+    if a >= 16777216 {
+        Arm.plus_x1(vm, mut th)?
+        return ()
+    }
+    if (a >> 12) != 0 {
+        Arm.ins(this, (((o | 4194304) | ((a >> 12) << 10)) | (x << 5)) | d, vm, mut th)?
+        x = d
+    }
+    if (a & 4095) != 0 {
+        Arm.ins(this, ((o | ((a & 4095) << 10)) | (x << 5)) | d, vm, mut th)?
+    }
+    return ()
+}
+
+// A part of plus that ends with an exception.
+@cold fn Arm.plus_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_place_that_is_too_far, vm, mut th)? }).r)
+}
+
+/// x16 = base + index * 2^left.
+@inline(always) pub fn Arm.place(this: Arm, base: i32, index: i32, left: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.op_int_boolean_int_int_int_int(this, Arm.ADD, false, Arm.AT, base, index, left, vm, mut th)?
+    return ()
+}
+
+/// One word, or half of one.
+@overflow(wrap)
+pub fn Arm.mem(this: Arm, wide: bool, load: bool, r: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let s: i32 = if wide { 3i32 } else { 2 }
+    if ((disp >= 0) && ((disp & ((1 << s) - 1)) == 0)) && ((disp >> s) < 4096) {
+        Arm.ins(this, ((((if wide { -117440512i32 } else { -1191182336 }) | (if load { 4194304i32 } else { 0 })) | ((disp >> s) << 10)) | (base << 5)) | r, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    if (disp >= (-256)) && (disp < 256) {
+        Arm.ins(this, ((((if wide { -134217728i32 } else { -1207959552 }) | (if load { 4194304i32 } else { 0 })) | ((disp & 511) << 12)) | (base << 5)) | r, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    // The upper part of the distance goes into x16.
+    let low: i32 = (disp & 4095) & (-(1 << s))
+    Arm.plus(this, Arm.AT, base, disp - low, vm, mut th)?
+    Arm.mem(this, wide, load, r, Arm.AT, low, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+@inline(always) pub fn Arm.load(this: Arm, r: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.mem(this, true, true, r, base, disp, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.store(this: Arm, r: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.mem(this, true, false, r, base, disp, vm, mut th)?
+    return ()
+}
+
+/// Two words side by side; the distance is less than 512.
+@inline(always) @overflow(wrap) pub fn Arm.store2(this: Arm, r: i32, s: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((((-1459617792) | (((disp >> 3) & 127) << 15)) | (s << 10)) | (base << 5)) | r, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.load32(this: Arm, r: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.mem(this, false, true, r, base, disp, vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.store32(this: Arm, r: i32, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.mem(this, false, false, r, base, disp, vm, mut th)?
+    return ()
+}
+
+/// The word at base + index * 8.
+@inline(always) @overflow(wrap) pub fn Arm.load8(this: Arm, r: i32, base: i32, index: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (((-127895552) | (index << 16)) | (base << 5)) | r, vm, mut th)?
+    return ()
+}
+
+/// The word at x16. Whatever this processor reads after it was also written before it, if somebody has written it with a release.
+@inline(always) @overflow(wrap) pub fn Arm.acquire(this: Arm, r: i32, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((-924845056) | (at << 5)) | r, vm, mut th)?
+    return ()
+}
+
+/// Tells the processor that this place is needed soon.
+@overflow(wrap)
+pub fn Arm.fetch(this: Arm, base: i32, disp: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let base: i32 = base
+    let disp: i32 = disp
+    if ((disp < 0) || (disp >= 32768)) || ((disp & 7) != 0) {
+        Arm.plus(this, Arm.AT, base, disp, vm, mut th)?
+        base = Arm.AT
+        disp = 0
+    }
+    Arm.ins(this, ((-109051904) | ((disp >> 3) << 10)) | (base << 5), vm, mut th)?
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.fetch8(this: Arm, base: i32, index: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((-123701248) | (index << 16)) | (base << 5), vm, mut th)?
+    return ()
+}
+
+/// Writes `r` to the place in x16 if the word there is `old`; else `old` gets that word. The flag for "equal" says whether it was written. No other processor comes in between. It is an acquire and a release: what this one has written before is there for everybody who
+/// finds `r`, and what was written before the word that it finds is there for this one. Changes x9.
+@overflow(wrap)
+pub fn Arm.swap(this: Arm, r: i32, old: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, -933233135, vm, mut th)?
+    Arm.compare(this, Arm.T, old, vm, mut th)?
+    Arm.ins(this, 1409286241, vm, mut th)?
+    Arm.ins(this, (-938869248) | r, vm, mut th)?
+    Arm.ins(this, 905969545, vm, mut th)?
+    Arm.move_(this, old, Arm.T, vm, mut th)?
+    return ()
+}
+
+// ---------------------------------------------------------------- jumps
+/// The number of a condition: equal, negative, less, greater, and their opposites.
+pub fn Arm.condition(c: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    match c {
+        4 => {
+            return 0
+        }
+        5 => {
+            return 1
+        }
+        8 => {
+            return 4
+        }
+        9 => {
+            return 5
+        }
+        12 => {
+            return 11
+        }
+        13 => {
+            return 10
+        }
+        14 => {
+            return 13
+        }
+        15 => {
+            return 12
+        }
+        _ => {
+            Arm.condition_x1(c, vm, mut th)?
+            return 0
+        }
+    }
+    return 0
+}
+
+// A part of condition that ends with an exception.
+@cold fn Arm.condition_x1(c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(cat2(S_condition__26d2, Str.valueOf_int(c, Str.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.choose(this: Arm, c: i32, d: i32, yes: i32, no: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((((-1702887424) | (no << 16)) | (Arm.condition(c, vm, mut th)? << 12)) | (yes << 5)) | d, vm, mut th)?
+    return ()
+}
+
+/// d = 1 or 0.
+@inline(always) @overflow(wrap) pub fn Arm.truth(this: Arm, c: i32, d: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, ((-1700853792) | ((Arm.condition(c, vm, mut th)? ^ 1) << 12)) | d, vm, mut th)?
+    return ()
+}
+
+/// Jumps whose target {@link #aim} writes later: always, under a condition, or if a register is 0 or not.
+@inline(always) pub fn Arm.jump(this: Arm, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, 335544320, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn Arm.jump_int(this: Arm, c: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.far_(vm) {
+        Arm.ins(this, 1409286208 | (Arm.condition(c, vm, mut th)? ^ 1), vm, mut th)?
+        Arm.jump(this, vm, mut th)?
+    } else {
+        Arm.ins(this, 1409286144 | Arm.condition(c, vm, mut th)?, vm, mut th)?
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn Arm.jump_boolean_int(this: Arm, zero: bool, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.far_(vm) {
+        Arm.ins(this, ((if zero { -1258291200i32 } else { -1275068416 }) | 64) | r, vm, mut th)?
+        Arm.jump(this, vm, mut th)?
+    } else {
+        Arm.ins(this, (if zero { -1275068416i32 } else { -1258291200 }) | r, vm, mut th)?
+    }
+    return ()
+}
+
+/// r = an address in the code, which `aim` writes later; it is not further away than 1 MB.
+@inline(always) @overflow(wrap) pub fn Arm.address_int(this: Arm, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, 268435456 | r, vm, mut th)?
+    return ()
+}
+
+/// r = the address of the place `at` in the code. All code begins at a multiple of 4096.
+@overflow(wrap)
+pub fn Arm.address_int_int(this: Arm, r: i32, at: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let d: i32 = at - this.to_(vm).nn(0x38ffe9c)?.n_(vm)
+    if !this.far_(vm) {
+        Arm.ins(this, Arm.aim(268435456 | r, d, vm, mut th)?, vm, mut th)?
+        return ()
+    }
+    let p: i32 = (at >> 12) - (this.to_(vm).nn(0x38ffe9c)?.n_(vm) >> 12)
+    Arm.ins(this, (((-1879048192) | ((p & 3) << 29)) | (((p >> 2) & 524287) << 5)) | r, vm, mut th)?
+    Arm.ins(this, (((-1862270976) | ((at & 4095) << 10)) | (r << 5)) | r, vm, mut th)?
+    return ()
+}
+
+@overflow(wrap)
+pub fn Arm.aim(x: i32, d: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if ((d & 3) != 0) && ((x & (-1627389952)) != 268435456) {
+        Arm.aim_x1(vm, mut th)?
+        return 0
+    }
+    if (x & 2080374784) == 335544320 {
+        return (x & (-67108864)) | ((d >> 2) & 67108863)
+    }
+    if (d < (-1048576)) || (d >= 1048576) {
+        Arm.aim_x2(vm, mut th)?
+        return 0
+    }
+    if (x & (-1627389952)) == 268435456 {
+        return ((x & (-1627389921)) | ((d & 3) << 29)) | (((d >> 2) & 524287) << 5)
+    }
+    return (x & (-16777185)) | (((d >> 2) & 524287) << 5)
+}
+
+// A part of aim that ends with an exception.
+@cold fn Arm.aim_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_jump_between_two_instructions, vm, mut th)? }).r)
+}
+
+// A part of aim that ends with an exception.
+@cold fn Arm.aim_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; Arm_Far.new(vm, mut th)? }).r)
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.go(this: Arm, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (-702611456) | (r << 5), vm, mut th)?
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Arm.call(this: Arm, r: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, (-700514304) | (r << 5), vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Arm.back(this: Arm, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arm.ins(this, -698416192, vm, mut th)?
+    return ()
+}
+
+/// Puts registers onto the stack, which is always a multiple of 16; and takes them back.
+@overflow(wrap)
+pub fn Arm.push(this: Arm, l: IntArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let s: i32 = (l.len(0xcddd5e6, vm)? + 1) & (-2)
+    Arm.ins(this, (((-788529152) | ((s * 8) << 10)) | 992) | Arm.SP, vm, mut th)?
+    {
+        let i: i32 = 0
+        while i < l.len(0xcddd5e6, vm)? {
+            th.poll(vm)
+            if (i + 1) < l.len(0xcddd5e6, vm)? {
+                Arm.ins(this, ((((-1459617792) | (i << 15)) | (l.at(i + 1, 0xc45eb78, vm)? << 10)) | 992) | l.at(i, 0xc45eb78, vm)?, vm, mut th)?
+            } else {
+                Arm.store(this, l.at(i, 0xc45eb78, vm)?, Arm.SP, i * 8, vm, mut th)?
+            }
+            i = i + 2
+        }
+    }
+    return ()
+}
+
+@overflow(wrap)
+pub fn Arm.pop(this: Arm, l: IntArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let s: i32 = (l.len(0xcddd5e6, vm)? + 1) & (-2)
+    {
+        let i: i32 = 0
+        while i < l.len(0xcddd5e6, vm)? {
+            th.poll(vm)
+            if (i + 1) < l.len(0xcddd5e6, vm)? {
+                Arm.ins(this, ((((-1455423488) | (i << 15)) | (l.at(i + 1, 0xc45eb78, vm)? << 10)) | 992) | l.at(i, 0xc45eb78, vm)?, vm, mut th)?
+            } else {
+                Arm.load(this, l.at(i, 0xc45eb78, vm)?, Arm.SP, i * 8, vm, mut th)?
+            }
+            i = i + 2
+        }
+    }
+    Arm.ins(this, (((-1862270976) | ((s * 8) << 10)) | 992) | Arm.SP, vm, mut th)?
+    return ()
+}
+
+// Thrown where a jump is too far for its instruction: 1 MB. Then the code is written again, see {@link #far}.
+// class stla.spec.Arm$Far extends java.lang.IllegalStateException
+@derive(Copy, Eq) pub struct Arm_Far { pub r: u32 }
+pub const Arm_Far.null: Arm_Far = Arm_Far { r: 0 }
+@inline(always) pub fn Arm_Far.nn(this: Arm_Far, site: u64) -> Arm_Far fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Arm_Far.keep(this: Arm_Far, sf: u32, k: u64, vm: VM) -> Arm_Far { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Arm_Far.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arm_Far }
+@inline(always) pub fn Arm_Far.cast(o: u32, vm: VM) -> Arm_Far fails { Ex } { if o != 0 && !Arm_Far.is(o, vm) { fail badCast(o, C_Arm_Far, vm) }; Arm_Far { r: o } }
+
+@inline(always) pub fn Arm_Far.init(this: Arm_Far, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    IllegalStateException.init_Str(IllegalStateException { r: this.r }, S_a_jump_that_is_too_far, vm, mut th)?
+    return ()
+}
+pub fn Arm_Far.new(vm: VM, mut th: Th) -> Arm_Far needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Arm_Far { r: alloc(C_Arm_Far, 5, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}

@@ -7,8 +7,12 @@ final class Machine {
   /** Memory with this code; 0 where the system does not allow that. */
   @Fx("vm io") static native long code(byte[] code);
   @Fx("io") static native void free(long at, long n);
+  /** The processor that it runs on: 1 for x86-64, 2 for AArch64, 0 for one that there is no code for. */
+  @Fx("io") static native int kind(); static final int ARM = 2;
+  /** The same, also with a library that was made before there was `kind`, which only tests in Java can have: those are for x86-64. Else the compiler would be off there without a word, and a comparison with TLC would find no difference. */
+  static int processor() { try { return kind(); } catch (LinkageError e) { return 1; } }
   /** Whether that is possible here. */
-  static boolean works() { try { long t = code(new byte[] {(byte) 0xc3}); if (t == 0) return false; free(t, 1); return true; } catch (LinkageError e) { return false; } }
+  static boolean works() { try { if (processor() == 0) return false; long t = code(new byte[] {(byte) 0xc3}); if (t == 0) return false; free(t, 1); return true; } catch (LinkageError e) { return false; } }
   /** What the last collection has found alive, in bytes, and how many collections there were. In Java there is no such thing. */
   @Fx("vm") static native long alive();
   @Fx("vm") static native int rounds();

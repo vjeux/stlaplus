@@ -41,6 +41,8 @@ public abstract class SymbolNode extends LevelNode {
   public byte closed;
   /** sTLA+: whether nothing that it comes to asks for a value in another state, see `tlc2.tool.impl.Stirs`. */
   public boolean still;
+  /** sTLA+: only while `Stirs` works: which definition this is. */
+  public int number;
   /** sTLA+: the same definition for `tlc2.tool.impl.Quick`. */
   public volatile Object quick;
 

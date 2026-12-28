@@ -11,20 +11,24 @@ import tlc2.value.impl.*;
  * asks for it, so names that stand for the same argument can have it together. What is not known here counts as one that does.
  */
 final class Stirs implements ToolGlobals {
-  private final Tool tool; private final Map<OpDefNode, Set<OpDefNode>> users = new IdentityHashMap<>(); private final Set<OpDefNode> stirs = Collections.newSetFromMap(new IdentityHashMap<>());
-  private final Set<OpDefNode> outer = Collections.newSetFromMap(new IdentityHashMap<>()), inner = Collections.newSetFromMap(new IdentityHashMap<>()); private OpDefNode now; private boolean bad; private Stirs(Tool t) { tool = t; }
+  private final Tool tool; private final Set<OpDefNode> inner = Collections.newSetFromMap(new IdentityHashMap<>()); private int now; private boolean bad; private Stirs(Tool t) { tool = t; }
+  /** For the definition with the number i (`OpDefNode.number`, from 1 on): whose bodies have its name, `count[i]` of them, each once. */
+  private int[][] users; private int[] count;
   static void mark(Tool t, ModuleNode[] all) {
-    Stirs s = new Stirs(t); List<OpDefNode> l = new ArrayList<>(); for (ModuleNode m : all) for (OpDefNode d : m.getOpDefs()) if (d.getBody() != null) l.add(d); s.outer.addAll(l);
-    try { for (OpDefNode d : l) { s.now = d; s.bad = false; s.inner.clear(); s.look(d.getBody(), 0); if (s.bad) s.stirs.add(d); } } catch (StackOverflowError e) { for (OpDefNode d : l) d.still = false; return; }
-    Deque<OpDefNode> q = new ArrayDeque<>(s.stirs); while (!q.isEmpty()) { Set<OpDefNode> u = s.users.get(q.pop()); if (u != null) for (OpDefNode d : u) if (s.stirs.add(d)) q.push(d); }
-    for (OpDefNode d : l) d.still = !s.stirs.contains(d);
+    Stirs s = new Stirs(t); List<OpDefNode> l = new ArrayList<>(); for (ModuleNode m : all) for (OpDefNode d : m.getOpDefs()) if (d.getBody() != null && (d.number == 0 || d.number > l.size() || l.get(d.number - 1) != d)) { l.add(d); d.number = l.size(); }
+    int n = l.size(); s.users = new int[n + 1][]; s.count = new int[n + 1]; boolean[] stirs = new boolean[n + 1]; int[] todo = new int[n + 1]; int left = 0;
+    try { for (int i = 1; i <= n; i++) { s.now = i; s.bad = false; if (!s.inner.isEmpty()) s.inner.clear(); s.look(l.get(i - 1).getBody(), 0); if (s.bad) { stirs[i] = true; todo[left++] = i; } } } catch (StackOverflowError e) { for (OpDefNode d : l) { d.still = false; d.number = 0; } return; }
+    while (left > 0) { int i = todo[--left]; for (int k = 0; k < s.count[i]; k++) { int u = s.users[i][k]; if (!stirs[u]) { stirs[u] = true; todo[left++] = u; } } }
+    for (int i = 1; i <= n; i++) { OpDefNode d = l.get(i - 1); d.still = !stirs[i]; d.number = 0; }
   }
+  private void used(int i) { int[] u = users[i]; int n = count[i]; if (n > 0 && u[n - 1] == now) return; if (u == null) users[i] = u = new int[4]; else if (n == u.length) users[i] = u = Arrays.copyOf(u, 2 * n); u[n] = now; count[i] = n + 1; }
   private void name(SymbolNode n) {
     if (n.getKind() == ASTConstants.FormalParamKind || n.getKind() == ASTConstants.VariableDeclKind) return; Object v = tool.lookup(n, Context.Empty, false);
-    // A LAMBDA, or an operator of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
-    if (v instanceof OpDefNode && !outer.contains(v) && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { if (inner.add((OpDefNode) v)) { if (((OpDefNode) v).getBody() == null) bad = true; else look(((OpDefNode) v).getBody(), 0); } return; }
-    if (v instanceof OpDefNode) { if (BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) users.computeIfAbsent((OpDefNode) v, k -> Collections.newSetFromMap(new IdentityHashMap<>())).add(now); else op(BuiltInOPs.getOpCode(((OpDefNode) v).getName())); }
-    else if (v instanceof LazyValue || v instanceof EvaluatingValue && !QuietTool.method(v).equals("tlc2.module.TLCEval.tlcEval")) bad = true;
+    if (v instanceof OpDefNode) {
+      OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) used(d.number);
+      // A LAMBDA, or an operator of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
+      else if (inner.add(d)) { if (d.getBody() == null) bad = true; else look(d.getBody(), 0); }
+    } else if (v instanceof LazyValue || v instanceof EvaluatingValue && !QuietTool.method(v).equals("tlc2.module.TLCEval.tlcEval")) bad = true;
   }
   private void op(int k) { bad |= k == OPCODE_prime || k == OPCODE_unchanged || k == OPCODE_enabled || k == OPCODE_sa || k == OPCODE_aa || k == OPCODE_cdot || k > OPCODE_cdot; }
   private void look(SemanticNode e, int d) {

@@ -79,7 +79,7 @@ final class Store implements States {
     int from = Math.max(thin, stays + PART - 1 >> BITS), to = head - 1 >> BITS; if (moving || live != null || crew != null || crews > 1 && !pack.keyed && !pack.fills() || PROOF || over || compared == width || size == 0 || from >= to) return;
     if (!bare) {
       some = new long[engine.words + 2]; pack.unpack(rows[0], 0, some, 1); fat = thin = from; bare = true;
-      if (made == pack && loopAt != 0) { Loop l; long a; try { l = loop(false); a = Machine.code(l.code()); } catch (OutOfMemoryError e) { a = 0; l = null; } if (a == 0) { fat = thin = 0; bare = false; return; } Machine.free(loopAt, loop.n); loop = l; loopAt = a; } if (Run.COUNTS) Run.count("thin rows from " + size + " states on: " + compared + " words of " + width);
+      if (made == pack && loopAt != 0) { Loop l = null; long a = 0; int n = 0; try { l = loop(false); byte[] b = l.code(); n = b.length; a = Machine.code(b); } catch (OutOfMemoryError e) { } catch (IllegalStateException e) { Run.slip(e, "while code was made"); } if (a == 0) { fat = thin = 0; bare = false; return; } Machine.free(loopAt, loopSize); loop = l; loopAt = a; loopSize = n; } if (Run.COUNTS) Run.count("thin rows from " + size + " states on: " + compared + " words of " + width);
     }
     for (int p = from, n = width, m = compared; p < to; p++) {
       long[] a = rows[p], b; try { b = new long[PART * m]; } catch (OutOfMemoryError e) { break; }
@@ -224,7 +224,7 @@ final class Store implements States {
   // ---------------------------------------------------------------- code
 
   /** The code for the layout `made`, and the action of each of its next states. */
-  private Pack made; Mach mach; Code whole; long code; private final List<Integer> actions = new ArrayList<>(), each = new ArrayList<>();
+  private Pack made; Mach mach; Code whole; long code; /** How long `code` is: if something fails behind it, there is no `mach` any more. */ private int codeSize; private final List<Integer> actions = new ArrayList<>(), each = new ArrayList<>();
   /** The row of the state is in `regs` from 1 on. In `out` stand the next states from 2 to out[0]: a number, the row, its hash. Or a mark: -1 -
    *  the number of an action that asks, and why. */
   long[] regs; private long[] out = new long[Integer.getInteger("stla.compile.out", 4096)];
@@ -246,7 +246,10 @@ final class Store implements States {
   private boolean spots() { if (about == null || !Hush.again()) return false; if (spots == null) { spots = new HashSet<>(); for (tlc2.tool.Action a : engine.tool.getInvariants()) { Pure p = new Pure(engine.tool); p.places = spots; if (p.of(a.pred)) p.all(a.con); } } return Hush.again(spots); }
   /** Changes that. False if there is no code for the search any more. */
   private boolean all(boolean now) { all = now; forget(); for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] = mask(changed.get(k)); return again(); }
-  private boolean again() { if (loopAt != 0) Machine.free(loopAt, loop.n); if (shared != 0) Machine.free(shared, sharedSize); shared = 0; loop = loop(false); loopAt = Machine.code(loop.code()); return loopAt != 0; }
+  private boolean again() { end(); try { return begin(); } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
+  /** Gives the search back. What is behind this can fail at any place, so nobody may find an address here that is not ours any more, and how long a piece is must be known without the object that made it. */
+  private void end() { if (loopAt != 0) Machine.free(loopAt, loopSize); loopAt = 0; if (shared != 0) Machine.free(shared, sharedSize); shared = 0; }
+  private boolean begin() { Loop l = loop(false); byte[] b = l.code(); loopSize = b.length; loopAt = Machine.code(b); loop = l; Run.fails(); return loopAt != 0; }
   private long mask(BitSet c) {
     if (about == null || all) return -1; long m = 0;
     for (int b = 0; b < about.length; b++) if (about[b] != null) { boolean some = about[b].get(0); for (int r = about[b].nextSetBit(1); r >= 0 && !some; r = about[b].nextSetBit(r + 1)) some = c.get(r - 1); if (some) m |= 1L << b; } return m;
@@ -279,11 +282,11 @@ final class Store implements States {
       for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] == 0 ? 0 : at.get(masks[k]); apart = true; return again();
     } finally { Run.doing(o); }
   }
-  private void free() { forget(); if (said != null) said.free(); if (made != null && made.fills()) made.images().free(); if (code != 0) Machine.free(code, mach.n); code = 0; if (loopAt != 0) Machine.free(loopAt, loop.n); loopAt = 0; if (shared != 0) Machine.free(shared, sharedSize); shared = 0; for (int i = 0; i < 4; i++) { if (testAt[i] != 0) Machine.free(testAt[i], testSize[i]); testAt[i] = 0; } }
+  private void free() { forget(); if (said != null) said.free(); if (made != null) made.drop(); if (pack != null) pack.drop(); if (code != 0) Machine.free(code, codeSize); code = 0; end(); for (int i = 0; i < 4; i++) { if (testAt[i] != 0) Machine.free(testAt[i], testSize[i]); testAt[i] = 0; } }
   /** Makes the code for the present layout; false if that is not possible. */
   private boolean make() {
     // A mistake here has not changed anything yet: TLC goes on without code. For tests, it ends the run.
-    int o = Run.doing(Run.MAKING); try { return make1(); } catch (IllegalStateException e) { Run.slip(e, "while code was made"); made = null; whole = null; mach = null; return false; } finally { Run.doing(o); }
+    int o = Run.doing(Run.MAKING); try { return make1(); } catch (IllegalStateException e) { Run.slip(e, "while code was made"); made = null; whole = null; mach = null; return false; } catch (OutOfMemoryError e) { made = null; whole = null; mach = null; engine.drop(); return false; } finally { Run.doing(o); }
   }
   /** For the report: the tests by name. */
   private static final String[] NAMES = {"constraint", "step", "implied", "invariant"};
@@ -292,7 +295,7 @@ final class Store implements States {
     try {
       if (engine.codes == null) { engine.compile(); if (Run.MACHINE == 2 && !engine.machine()) return false; }
       if (codes != engine.codes) { codes = engine.codes; System.arraycopy(engine.tests(), 0, plain, 0, 4); about = plain[VALID] == null || !less() ? null : engine.comp.reads(plain[VALID], engine.old); }
-      actions.clear(); each.clear(); changed.clear(); whole = Whole.next(engine.codes, engine.groups, engine.shapes, pack, engine.kept, actions, each, changed); mach = new Mach(whole, false, !pack.fills(), false); code = Machine.code(mach.code()); if (code == 0) return false;
+      actions.clear(); each.clear(); changed.clear(); whole = Whole.next(engine.codes, engine.groups, engine.shapes, pack, engine.kept, actions, each, changed); mach = new Mach(whole, false, !pack.fills(), false); code = Machine.code(mach.code()); codeSize = mach.n; if (code == 0) return false; Run.slips(); Run.fails();
       int most = 2 * width + 2;
       for (int i = 0; i < 4; i++) if (plain[i] != null) { test[i] = Whole.test(plain[i], pack, i == STEP || i == IMPLIED ? 2 : 1, i == VALID ? 1 : 0); Mach m = new Mach(test[i], false); testSize[i] = m.n; testAt[i] = Machine.code(m.code()); if (testAt[i] == 0) return false; most = Math.max(most, test[i].slots); }
       regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all);
@@ -300,7 +303,7 @@ final class Store implements States {
       before = (test[STATE] != null || test[STEP] != null) && (!sure || test[STEP] != null && (live != null || Code.asks(test[STEP].all)) || test[IMPLIED] != null || test[VALID] != null);
       if (said != null && !said.make(pack)) return false; graph = said != null && GRAPH && !oneByOne && kin == null && Run.MACHINE == 1 && !live.stops() && said.known(this) ? said.graph(Loop.LENGTH + changed.size(), width) : null;
     } catch (Code.TooLong | StackOverflowError | Terms.Full e) { return false; } catch (OutOfMemoryError e) { made = null; whole = null; mach = null; engine.drop(); return false; }
-    loop = loop(false); loopAt = Machine.code(loop.code()); if (loopAt == 0) return false; words[Loop.CODE] = code; System.arraycopy(testAt, 0, words, Loop.TEST, 4); words[Loop.LISTS] = 0; cant = null; out[1] = out.length - mach.most; if (pack.fills()) pack.images().make();
+    if (!begin()) return false; words[Loop.CODE] = code; System.arraycopy(testAt, 0, words, Loop.TEST, 4); words[Loop.LISTS] = 0; cant = null; out[1] = out.length - mach.most; if (pack.fills()) pack.images().make();
     words = graph != null ? graph.make(words, out.length) : Arrays.copyOf(words, Loop.LENGTH + changed.size()); if (graph != null) said.addresses(words, graph); masks = new long[changed.size()]; all = spots(); for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] = mask(changed.get(k)); since = size;
     if (Run.COUNTS) { Run.count("piece loop " + Long.toHexString(loopAt) + " " + loop.n); Run.count("piece next " + Long.toHexString(code) + " " + mach.n); for (int i = 0; i < 4; i++) if (testAt[i] != 0) Run.count("piece " + NAMES[i] + " " + Long.toHexString(testAt[i]) + " " + testSize[i]); }
     made = pack; return Run.MACHINE != 2 || special();
@@ -311,8 +314,8 @@ final class Store implements States {
    */
   private static final int AHEAD = Math.max(1, Math.min(Loop.MANY, Integer.getInteger("stla.compile.ahead", Loop.MANY)));
   /** The search as machine code, its place, and the array that it works with: see {@link Loop}. */
-  private Loop loop; private long loopAt; long[] words = new long[Loop.LENGTH];
-  private Loop loop(boolean several) { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, bare); }
+  private Loop loop; private long loopAt; private int loopSize; long[] words = new long[Loop.LENGTH];
+  private Loop loop(boolean several) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, bare); }
   /**
    * For temporal properties: where the search writes down the behavior graph itself, see {@link Graph}. Null if each state goes into it one by one, after the search has found its next states: with a view or symmetry, where TLC can end the search
    * in the middle, where a predicate has no code, or where there is not enough memory for many states at once. `-Dstla.compile.graph=false`, for tests: always one by one.
@@ -322,7 +325,7 @@ final class Store implements States {
   private void asks() { if (graph != null && !said.known(this)) { oneByOne = true; made = null; } }
   /** The same for several workers at once; 0 if nobody has needed it since the code was made. */
   long shared; private int sharedSize;
-  private boolean share() { if (shared != 0) return true; Loop l = loop(true); byte[] b = l.code(); sharedSize = l.n; shared = Machine.code(b); return shared != 0; }
+  private boolean share() { if (shared != 0) return true; try { byte[] b = loop(true).code(); sharedSize = b.length; shared = Machine.code(b); Run.fails(); return shared != 0; } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
   /** Where the pieces of `rows` and `parents` stand, for the code; so many of them are written down. */
   long[] places = new long[32]; int placed;
   private void places() { if (parts * 2 > places.length) { places = Arrays.copyOf(places, parts * 4); placed = 0; } if (placed < parts) { Machine.places(rows, parents, placed, parts, places); for (int i = Math.max(placed, fat); i < thin; i++) places[2 * i] |= 1; placed = parts; } }
@@ -450,7 +453,7 @@ final class Store implements States {
     int count = 0; mine = null;
     while (more()) {
       if (queue.suspended) { queue.pause(); if (!used()) return; } // somebody has taken everything for TLC meanwhile
-      int me = head;
+      Run.fails(); int me = head;
       if (engine.terms.written && crew == null) {
         // From now on a value can be written in another way after it was on TLC's disk, also if it was the first one of its class. So each form needs a place.
         if (!moved(pack.placed())) { leave("no memory for more states"); return; } try { turn(); } catch (Terms.Full e) { }
@@ -529,7 +532,7 @@ final class Store implements States {
     if (Deopt.ON) says(p, end);
     if (PROOF && level != levelOf(me)) throw wrong("level " + level + " for a state with level " + levelOf(me));
     long at = me < known ? rootAt[me] : LATER; int by = me < known ? rootBy[me] : host.myGetId();
-    mine = state(me, at, by); mineRow = me; mineLevel = level; place = p; last = end; given = true; Run.byTlc++;
+    mine = state(me, level, at, by); mineRow = me; mineLevel = level; place = p; last = end; given = true; Run.byTlc++;
   }
   /** Whether nothing has to be done between two states, so that the code can do many of them at once. */
   private boolean whole() { return (graph != null || live == null && Run.PEEK == 0) && old == null && Run.MACHINE == 1 && EVERY == 0 && HAND == 0; }
@@ -827,7 +830,7 @@ final class Store implements States {
   @Override public void leave() throws IOException {
     if (live != null) live.settle();
     if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words, " + (size - head) + " of them wait");
-    share.last(null); try { give(); } finally { set.store = null; trace.store = null; free(); if (live != null) live.late(null); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } queue.left(); } // once, also if the disk is full
+    share.last(null); try { give(); } finally { set.store = null; trace.store = null; try { free(); if (live != null) live.late(null); if (crew != null) crew.close(); rows = null; parents = null; if (live == null) { none(engine); if (share.over()) engine.terms.much(); } } finally { queue.left(); } } // once, also if the disk or the memory is full
   }
   /**
    * The first state on the way to an error. TLC only has its fingerprint, and makes all initial states once more to find it, which can take longer than the whole search. The store only has initial states that code has made. That is only done if

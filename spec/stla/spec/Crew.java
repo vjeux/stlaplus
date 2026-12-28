@@ -155,7 +155,12 @@ final class Crew {
 
   // ---------------------------------------------------------------- what the workers share during a phase
 
-  /** The rows as they are now. Whoever sees a row in the table also sees its part here. */
+  /**
+   * The rows as they are now. Whoever sees a row in the table also sees its part here.
+   *
+   * What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the answers, see `Mach.look` and `Terms.shared`. The list of pieces, blocks of rows, the numbers of
+   * states, and all that is made before a phase begins, code included, go through the monitor of this object. While they fill a larger table (`move`), each one writes only its own slice, and the old one doesn't change; they meet at the monitor when they are done.
+   */
   private static final class Parts { final long[][] rows; final int[][] parents; final int n; Parts(long[][] r, int[][] p, int n) { rows = r; parents = p; this.n = n; } }
   private volatile Parts parts;
 
@@ -274,7 +279,7 @@ final class Crew {
     }
     /** Does the states of a piece, as far as the code can. */
     private void piece(long p) {
-      long[] w = this.w; int from = first(p), to = from + Crew.count(p), n = s.width + 2; w[Loop.HEAD] = from;
+      Run.fails(); long[] w = this.w; int from = first(p), to = from + Crew.count(p), n = s.width + 2; w[Loop.HEAD] = from;
       while (w[Loop.HEAD] < to) {
         int head = (int) w[Loop.HEAD]; w[Loop.AHEAD] = head; w[Loop.LISTS] = 0; w[Loop.LIMIT] = to; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; asked = -1;
         boolean ok = lists(head); if (ok) { long k = used() + (out[0] - 2) / n; ok = !ending && (k <= credit || room(this, k)); }

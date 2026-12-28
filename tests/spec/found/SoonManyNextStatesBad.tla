@@ -1,4 +1,5 @@
 ---- MODULE SoonManyNextStatesBad ----
+\* not through the disk
 \* compiler: -Dstla.compile.after=5 -Dstla.compile.start=0
 \* All first states lead to one that has 12,000 new next states and that is one of the next to be done. So the code finds these already when it looks ahead, before the search goes on. The lists are longer then than those for which the behavior
 \* graph got its room. What is said about a step of 70 fair actions has words of its own, so there were places for fewer states than the next round of the search finds.

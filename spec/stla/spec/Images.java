@@ -231,12 +231,12 @@ final class Images extends Front {
     private void begin() { if (era != keys.era()) { era = keys.era(); table.forget(); } }
 
     /** The code for all answers that are known, see {@link Lowest}. */
-    private Lowest quick; private long code; private long[] args;
+    private long code; private int codeSize; private long[] args;
     void make() {
-      if (code != 0) return; int[] from = new int[steps.length]; boolean[] in = new boolean[from.length]; for (int i = 0; i < from.length; i++) { from[i] = steps[i].from; in[i] = steps[i].shown; } quick = new Lowest(pack, from, table.mask, in); code = Machine.code(quick.code());
-      args = new long[Lowest.words(table.mask)]; int at = Lowest.TABLES + 2 * from.length; for (long[] m : table.mask) for (long x : m) args[at++] = x; if (Run.COUNTS && code != 0) Run.count("piece keys " + Long.toHexString(code) + " " + quick.n);
+      if (code != 0) return; int[] from = new int[steps.length]; boolean[] in = new boolean[from.length]; for (int i = 0; i < from.length; i++) { from[i] = steps[i].from; in[i] = steps[i].shown; } args = new long[Lowest.words(table.mask)]; int at = Lowest.TABLES + 2 * from.length; for (long[] m : table.mask) for (long x : m) args[at++] = x;
+      byte[] b = new Lowest(pack, from, table.mask, in).code(); codeSize = b.length; code = Machine.code(b); if (Run.COUNTS && code != 0) Run.count("piece keys " + Long.toHexString(code) + " " + codeSize);
     }
-    void free() { if (code != 0) Machine.free(code, quick.n); code = 0; quick = null; }
+    void free() { if (code != 0) Machine.free(code, codeSize); code = 0; }
     /** Does the next states from `at` on in a list, up to the first one where an answer is not known: that is the result, or the end of the list. Without the code, it only finds the next one. */
     int known(long[] out, int at, int end) {
       if (code == 0) { while (at < end && out[at] < 0) at += 2; return at; }

@@ -63,6 +63,9 @@ public class SimpleSanyOutput implements SanyOutput {
     this.getStream(level).println(0 == args.length ? format : String.format(format, args));
   }
 
+  /** sTLA+: whether somebody gets what is said on this level. */
+  public static boolean heard(SanyOutput out, LogLevel level) { return out.getStream(level) != SilentSanyOutput.NullOutputStream; }
+
   @Override
   public PrintStream getStream(LogLevel level) {
     return

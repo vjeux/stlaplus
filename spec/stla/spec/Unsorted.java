@@ -38,12 +38,22 @@ final class Unsorted {
     for (Action[] l : new Action[][] {tool.getInvariants(), tool.getImpliedInits(), tool.getImpliedActions(), tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) look(a);
     for (Action a : tool.getActions()) { look(a.pred); acts(a.con); }
     for (ExprNode[] l : new ExprNode[][] {tool.getModelConstraints(), tool.getActionConstraints()}) for (ExprNode e : l) look(e);
-    look(tool.getViewSpec());
+    look(tool.getViewSpec()); if (asks || !late.isEmpty() && (tool.hasAlias() || !tool.getModelConfig().getPostConditions().isEmpty())) for (Value v : late) value(v, null); // nobody has looked at what these two do
   }
   private void look(Action a) { look(a.pred); look(a.con); }
   private void look(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { found |= c.getValue() instanceof OpLambdaValue; value(c.getValue(), null); } }
-  /** The same for an action. The code waits until TLC has sorted what stands there, see `Compiler.waits`. With several workers it depends on the timing who sorts it when, so there TLC does everything. */
-  private void acts(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { Object v = c.getValue(); found |= v instanceof OpLambdaValue; if (!(TLCGlobals.getNumWorkers() == 1 && v instanceof Value && Compiler.late((Value) v))) value(v, null); } }
+  /** The same for an action. The code waits until TLC has sorted what stands there, see `Compiler.waits`. With several workers it depends on the timing who sorts it when, so there TLC does everything, unless nobody can tell: see `ordered` and `asks`. */
+  private void acts(Context c) { for (; c != null && !c.isEmpty(); c = c.next()) { Object v = c.getValue(); found |= v instanceof OpLambdaValue; if (!(v instanceof Value && Compiler.late((Value) v) && (TLCGlobals.getNumWorkers() == 1 || ordered((Value) v) && late.add((Value) v)))) value(v, null); } }
+  /** Arguments that are as good as sorted, if nothing asks a record for its fields: what the specification does is only known at the end. */ private final List<Value> late = new ArrayList<>(); private boolean asks;
+  /**
+   * Whether nothing changes when TLC sorts an argument: it is a record whose fields stand in TLC's order already, or a tuple, and so is all that is in it. Then only a mark says that nobody has sorted it yet. If the fields stand in another order, everybody can see who sorted it when: the trace has the
+   * arguments of an action in the line above a state, and TLC with four workers always showed them sorted there, where the code, with its other timing, showed them as they were written. A set does not count either: TLC looks for a value in another way once it is sorted, and says something else if it can't compare the two.
+   * The set of the fields has the mark of its record, so the same holds for `1 \in DOMAIN r`: the error had another text than any of 300 runs of TLC. So nothing may ask for that set, neither DOMAIN nor an operator in Java that could, see `domains`.
+   */
+  private static boolean ordered(Value v) {
+    if (Compiler.plain(v)) return true; Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : null; if (l == null) return false;
+    if (v instanceof RecordValue) { UniqueString[] n = ((RecordValue) v).names; for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; } for (Value x : l) if (!ordered(x)) return false; return true;
+  }
   /** What a name stands for. */
   private void value(Object v, SymbolNode n) {
     if (found || v == null) return;
@@ -112,23 +122,26 @@ final class Unsorted {
     if (found || e == null) return;
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == ToolGlobals.OPCODE_rc || op == ToolGlobals.OPCODE_sor) mixed |= turned(a.getArgs());
+        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == ToolGlobals.OPCODE_rc || op == ToolGlobals.OPCODE_sor) mixed |= turned(a.getArgs()); asks |= op == ToolGlobals.OPCODE_domain;
         Object v = name(a.getOperator()); if (v instanceof OpValue) operator((OpValue) v, a.getArgs());
         for (ExprOrOpArgNode x : a.getArgs()) look(x); if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) look(x); return;
       }
       case ASTConstants.LetInKind: for (OpDefNode d : ((LetInNode) e).getLets()) value(d, null); look(((LetInNode) e).getBody()); return;
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) look(s.getExpr()); look(((SubstInNode) e).getBody()); return;
       case ASTConstants.LabelKind: look(((LabelNode) e).getBody()); return;
-      case ASTConstants.OpArgKind: { Object v = name(((OpArgNode) e).getOp()); if (v instanceof OpValue) { shown |= !QuietTool.pure(v); mixed |= combines((OpValue) v); } return; }
+      case ASTConstants.OpArgKind: { Object v = name(((OpArgNode) e).getOp()); if (v instanceof OpValue) { shown |= !QuietTool.pure(v); mixed |= combines((OpValue) v); asks |= domains((OpValue) v); } return; }
       default:
     }
   }
   /** An operator in Java: whether it shows something of a state, puts functions together, or keeps something constant that is not sorted. */
   private void operator(OpValue v, ExprOrOpArgNode[] args) {
+    asks |= domains(v);
     if (QuietTool.evaluates(v)) { found |= args[0] instanceof ExprNode && args[0].getLevel() == LevelConstants.ConstantLevel && open(args[0]); return; }
     mixed |= combines(v); int from = QuietTool.pure(v) ? QuietTool.method(v).equals("tlc2.module.TLC.Assert") ? 1 : args.length : 0;
     for (int i = from; i < args.length; i++) shown |= args[i].getLevel() > LevelConstants.ConstantLevel;
   }
+  /** Whether an operator in Java can ask a record for its fields. Those of these modules don't: they take numbers, sets and sequences, and a record is none of them. */
+  private static boolean domains(OpValue v) { if (!QuietTool.pure(v)) return true; String m = QuietTool.method(v); for (String k : new String[] {"Naturals.", "Integers.", "FiniteSets.", "Sequences."}) if (m.startsWith("tlc2.module." + k)) return false; return true; }
   private static boolean combines(OpValue v) { String m = QuietTool.pure(v) ? QuietTool.method(v) : ""; return m.equals("tlc2.module.TLC.CombineFcn") || m.startsWith("tlc2.module.Bags."); }
   /** Whether the fields of a record stand in another order than TLC has them. */
   private boolean turned(ExprOrOpArgNode[] args) {

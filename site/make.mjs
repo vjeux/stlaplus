@@ -10,9 +10,10 @@ const { version, systems, projects, eight, slower } = JSON.parse(readFileSync(jo
 // The rows of the page: these projects, after all models together with one worker and the long ones with eight.
 const SHOWN = [['MongoDB', 'mongodb/mongo'], ['Microsoft CCF', 'microsoft/CCF']];
 const SYSTEMS = {
-  mac: { name: 'Mac', file: 'macos-arm64', works: 'macOS (Apple Silicon)', short: 'macOS' },
-  linux: { name: 'Linux', file: 'linux-x86_64', works: 'Linux (x86-64)', short: 'Linux' },
-  arm: { name: 'Linux ARM', file: 'linux-arm64', works: 'Linux (ARM64)', short: 'Linux ARM' },
+  mac: { name: 'Mac', file: 'macos-arm64', on: 'macOS', kind: 'Apple Silicon' },
+  intel: { name: 'Intel Mac', file: 'macos-x86_64', on: 'macOS', kind: 'Intel' },
+  linux: { name: 'Linux', file: 'linux-x86_64', on: 'Linux', kind: 'x86-64' },
+  arm: { name: 'Linux ARM', file: 'linux-arm64', on: 'Linux', kind: 'ARM64' },
 };
 
 const all = projects.reduce((a, p) => a.map((x, i) => x + p[i + 1]), [0, 0, 0]), two = x => String(x).padStart(2, '0');
@@ -29,11 +30,11 @@ const rows = [row(`All ${models(all[0])}`, `Specifications from ${projects.lengt
 // With only one system there is nothing to choose.
 const downloads = (systems.length === 1 ? '' : systems.map((k, i) => `      <input type="radio" name="system" id="${k}"${i ? '' : ' checked'}><label for="${k}">${SYSTEMS[k].name}</label>`).join('\n') + '\n')
   + systems.map(k => `      <div class="line ${k}"><pre><code><span>curl -L</span> <span>https://github.com/</span><span>vjeux/stlaplus/</span><span>releases/latest/download/</span><span>stla-${SYSTEMS[k].file}.tar.gz</span> <span>| tar xz</span></code></pre></div>`).join('\n');
-const works = systems.includes('arm') && systems.includes('linux') ? [...systems.filter(k => k === 'mac').map(k => SYSTEMS[k].works), 'Linux (x86-64, ARM64)'] : systems.map(k => SYSTEMS[k].works);
+const on = [...new Set(systems.map(k => SYSTEMS[k].on))], works = on.map(o => `${o} (${systems.filter(k => SYSTEMS[k].on === o).map(k => SYSTEMS[k].kind).join(', ')})`);
 
 function fill(file) {
-  const s = readFileSync(join(here, file), 'utf8').replaceAll('@VERSION@', version).replace('@ROWS@', () => rows).replace('@DOWNLOADS@', () => downloads).replace('@PROJECTS@', projects.length).replace('@DOWNLOAD@', systems.length === 1 ? `Download it for ${SYSTEMS[systems[0]].works}` : 'Download it for your system')
-    .replace('@SYSTEMS@', `${works.join(', ')} and Windows (in WSL 2).`).replace('@WORKS@', [...new Set(systems.map(k => SYSTEMS[k].short.replace(' ARM', '')))].concat('Windows (WSL 2)').map(x => `<b>${x}</b>`).join('<i>·</i>'));
+  const s = readFileSync(join(here, file), 'utf8').replaceAll('@VERSION@', version).replace('@ROWS@', () => rows).replace('@DOWNLOADS@', () => downloads).replace('@PROJECTS@', projects.length).replace('@DOWNLOAD@', systems.length === 1 ? `Download it for ${works[0]}` : 'Download it for your system')
+    .replace('@SYSTEMS@', `${works.join(', ')} and Windows (in WSL 2).`).replace('@WORKS@', on.concat('Windows (WSL 2)').map(x => `<b>${x}</b>`).join('<i>·</i>'));
   if (/@[A-Z]+@/.test(s)) throw new Error(`${file}: ${/@[A-Z]+@/.exec(s)[0]} is left open`);
   return s;
 }

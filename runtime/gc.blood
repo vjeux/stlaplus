@@ -40,6 +40,8 @@ pub struct Mem {
     /// Blocks to fill, found by the last collection: first those that are partly used, then free ones.
     pub part: Vec<std.sync.Atomic<u32>>
     pub free: Vec<std.sync.Atomic<u32>>
+    /// For each block in `part`: it has no gap with more lines than that. See `gap`.
+    pub room: Vec<std.sync.Atomic<u32>>
     /// Collect after this many allocations, and overwrite what is free: finds references that the collector cannot see.
     pub stress: u32
     /// Objects and words of each class at the last collection, with `-Xheap`; else empty.
@@ -111,6 +113,7 @@ pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool) -> Me
         lines: Vec.zeroed_atomic_u32(n * MARKS.to_u64())
         part: Vec.zeroed_atomic_u32(n)
         free: Vec.zeroed_atomic_u32(n)
+        room: Vec.zeroed_atomic_u32(n)
         stress: stress
         counts: Vec.zeroed_atomic_u32(if count { CLASS_COUNT.to_u64() * 2 } else { 0 })
     }
@@ -217,15 +220,18 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
     true
 }
 
-/// The first of `k` free lines in a row in a block, or 0.
+/// The first of `k` free lines in a row in a block, or 0. Then the longest gap is noted, and until the next collection nobody looks for a longer one in this block again: gaps only get shorter until then. A block can have some hundred of
+/// them, and there are nine sizes to look for, so looking took a quarter of the time where many strings are made.
 @overflow(wrap) fn gap(b: u32, k: u32, vm: VM) -> u32 {
     let l = b * LINES
     let end = l + LINES
+    let most: u32 = 0
     loop {
         l = seek(l, end, 0xffffffff, vm)
-        if l == end { return 0 }
+        if l == end { setAt(vm.gc.room, b, most); return 0 }
         let e = seek(l, end, 0, vm)
         if e - l >= k { return l }
+        most = std.num.max<u32>(most, e - l)
         l = e
     }
 }
@@ -242,6 +248,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
     let end = vm.ld(G_PART_END)
     while i < end {
         let b = at(vm.gc.part, i)
+        if at(vm.gc.room, b) < k { i += 1; continue }
         // Nobody else fills it or looks into it.
         if casAt(vm.gc.blocks, b, B_SMALL, B_LOOK) {
             let l = gap(b, k, vm)
@@ -548,7 +555,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             alive += used
             if used == 0 { setAt(vm.gc.blocks, b, B_FREE); setAt(vm.gc.free, frees, b); frees += 1 } else {
                 setAt(vm.gc.blocks, b, B_SMALL)
-                if used < LINES { setAt(vm.gc.part, parts, b); parts += 1 }
+                if used < LINES { setAt(vm.gc.part, parts, b); setAt(vm.gc.room, b, LINES); parts += 1 }
             }
             if vm.gc.stress != 0 { poison(b, vm) }
         } else if s == B_LARGE {

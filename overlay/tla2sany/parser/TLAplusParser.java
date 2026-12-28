@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree, TLAplusParserConstants {
 
   private tla2sany.output.SanyOutput out = new tla2sany.output.SilentSanyOutput();
+  private boolean traced; // sTLA+: whether somebody gets the messages of `bpa` and `epa`
 
   public TLAplusParser(tla2sany.output.SanyOutput out, byte[] sourceInput) {
     this(out, new java.io.ByteArrayInputStream(sourceInput));
@@ -24,6 +25,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
   public TLAplusParser(tla2sany.output.SanyOutput out, java.io.InputStream sourceInput) {
     this(sourceInput, java.nio.charset.StandardCharsets.UTF_8.name());
     this.out = out;
+    this.traced = tla2sany.output.SimpleSanyOutput.heard(out, LogLevel.TRACE);
   }
 
   public String[] dependencies() {
@@ -116,7 +118,16 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
       }
     }
 //   ParseTree.setNumberFlags( numberFlag, decimalFlag );
+    forget();
     return PErrors.empty();
+  }
+
+  /** sTLA+: the parser stays in memory as long as its tree, and through these fields all tokens of the file. */
+  private void forget() {
+    java.util.Arrays.fill(msgStack, null);
+    for (int i = 0; i < jj_2_rtns.length; i++) jj_2_rtns[i] = new JJCalls();
+    jj_lastpos = jj_scanpos = null;
+    token_source.done();
   }
 
 // Lookahead mechanisms for definitions
@@ -479,7 +490,7 @@ Operator lastOp;
       SyntaxTreeNode child = (SyntaxTreeNode) children[i] ;
       if (! (   child.isKind(N_ConjList)
              || child.isKind(N_DisjList))) {
-         if (!junctionListCtx.isAboveCurrent(child.location[1])) {
+         if (!junctionListCtx.isAboveCurrent(child.beginColumn)) {
            throw new ParseException(
               "Item at " + child.getLocation().toString() +
               " is not properly indented inside conjunction or " +
@@ -690,14 +701,14 @@ Operator lastOp;
 
   private final void bpa( String s) { // Beginning of Production Actions 
     addHeir( null );
-    this.out.log(LogLevel.TRACE, "Beginning %s", s);
+    if (traced) this.out.log(LogLevel.TRACE, "Beginning %s", s);
     pushMsg( s, getToken(1) );
     expecting = emptyString;
   }
 
   private final void epa() {
     popMsg();
-    this.out.log(LogLevel.TRACE, "Ending %s", msgStack[msgStackCurrentSize]);
+    if (traced) this.out.log(LogLevel.TRACE, "Ending %s", msgStack[msgStackCurrentSize]);
     Assert.check( popHeir(), EC.SANY_PARSER_CHECK_2);
  // "Assertion error in epa()" 
     expecting = emptyString;
@@ -5596,7 +5607,7 @@ SyntaxTreeNode tn;
     epa();
     if ( expr != null ) {  // no extra (), FairnessHook can't be null ** Add check.
       if (FairnessHook == null) {
-        {if (true) throw new ParseException("Ill-structured fairness expression at line " + zn[0].location[0] + ", column " + zn[0].location[1]);}
+        {if (true) throw new ParseException("Ill-structured fairness expression at line " + zn[0].beginLine + ", column " + zn[0].beginColumn);}
       }
 
       SyntaxTreeNode parameters[] = (SyntaxTreeNode[]) FairnessHook.heirs();
@@ -5606,12 +5617,12 @@ SyntaxTreeNode tn;
         zn[3] = parameters[1];
         zn[4] = parameters[2];
       } else {
-        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].location[0] + ": " + zn[0].location[1] + "\n", "-- --") );
+        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].beginLine + ": " + zn[0].beginColumn + "\n", "-- --") );
         {if (true) return expr;}
       }
 // left for level checking.
 //      if ( expr.isKind( N_ActionExpr ) ) {
-//        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].location[0] + ": " + zn[0].location[1] + ": use of an action form\n", "-- --") );
+//        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].beginLine + ": " + zn[0].beginColumn + ": use of an action form\n", "-- --") );
 //        return expr;
 //      }
     } else { // reattach FairnessHook ! unless it is tuple
@@ -5625,7 +5636,7 @@ SyntaxTreeNode tn;
 // "ParenExpr", "SetEnumerate", "SubsetOf", "SetOfAll", "FcnConst",
 // "SetOfFcns", "RcdConstructor", "SetOfRcds", "Except",
 // "Tuple", "ActionExpr"
-        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].location[0] + ": " + zn[0].location[1] + ": could not link arguments\n", "-- --") );
+        PErrors.push( new ParseError("Error in fairness expression at " + zn[0].beginLine + ": " + zn[0].beginColumn + ": could not link arguments\n", "-- --") );
         {if (true) return zn[1];}
       }
     }

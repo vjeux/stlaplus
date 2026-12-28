@@ -15,7 +15,7 @@ final class Steps extends Asm {
   /** `row`: words of a row. `enabled`, `steps`: for each piece the word of the registers that says where it goes on, or 0. `last`: whether the last piece for ENABLED can be left out. */
   Steps(int row, int[] enabled, int[] steps, int one, boolean last) {
     int top = label(), out = label(), same = label(), known = Loop.LENGTH + enabled.length + steps.length, saved[] = {RBX, RBP, R12, R13, R14, R15};
-    for (int r : saved) push(r); number(SUB, RSP, 8);
+    words(row); enter(saved);
     move(RBX, RDI); load(R12, RBX, Loop.OUT * 8); load(R13, RBX, Loop.HEAD * 8); load(R14, RBX, Loop.ROWS * 8); load(RBP, RBX, Loop.REGS * 8); number(RAX, -1); store(RAX, RBX, known * 8);
     move(RAX, R13); times(RAX, RAX, steps.length * 8); op(ADD, R12, RAX);
     here(top); op(CMP, R13, RBX, Loop.LIMIT * 8); jump(GE, out);
@@ -28,7 +28,7 @@ final class Steps extends Asm {
     here(same); move32(RAX, R15); place(row); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RBP, (1 + row + j) * 8); }
     for (int i = 0; i < steps.length; i++) { if (steps[i] > 0) set(0, RBP, steps[i] * 8); move(RDI, RBP); says(enabled.length + i, out); load(RAX, RBP, 0); store(RAX, R12, i * 8); }
     number(ADD, R12, steps.length * 8); number(ADD, R13, 1); jump(top);
-    here(out); store(R13, RBX, Loop.HEAD * 8); number(ADD, RSP, 8); for (int i = saved.length; i-- > 0; ) pop(saved[i]); back();
+    here(out); store(R13, RBX, Loop.HEAD * 8); leave(saved);
   }
   /** Calls a piece on the registers at rdi. If it asks, the code goes to `no`. */
   private void says(int i, int no) { lea(RSI, RBP, -1, 1, 0); load(RDX, RBX, Loop.TERMS * 8); call(RBX, (Loop.LENGTH + i) * 8); number(CMP, RAX, 1); jump(NE, no); }

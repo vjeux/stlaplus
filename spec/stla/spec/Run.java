@@ -374,6 +374,12 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** `-Dstla.compile.slip=N`, for tests: every N-th piece of code that is made, and every N-th answer, has such a mistake. Not with `strict`. */
   private static final int SLIP = Integer.getInteger("stla.compile.slip", 0); private static int slips;
   static void slips() { if (SLIP > 0 && ++slips % SLIP == 0) throw new IllegalStateException("a mistake for a test"); }
+  /** `-Dstla.compile.fail=N`, for tests: when the store comes to such a place for the N-th time, something fails there, `-Dstla.compile.fail.with=memory`, `mistake` or anything else. */
+  private static final int FAIL = Integer.getInteger("stla.compile.fail", 0); private static final java.util.concurrent.atomic.AtomicInteger FAILS = new java.util.concurrent.atomic.AtomicInteger();
+  static void fails() {
+    if (FAIL <= 0 || FAILS.incrementAndGet() != FAIL) return; String s = System.getProperty("stla.compile.fail.with", "");
+    if (s.equals("memory")) throw new OutOfMemoryError("for a test"); if (s.equals("mistake")) throw new IllegalStateException("for a test"); throw new UnsupportedOperationException("for a test");
+  }
   /** TLC goes on alone for good. So all that the engine has is free again: its values can take a quarter of the memory. The code of the invariants has them, too. */
   private void stop() { off = full = true; machine = false; if (line == null) done = null; tests = null; from = null; Engine e = engine; if (e == null) return; e.drop(); gone(e); engine = null; had = true; if (line == null) Kept.none(); }
   /** Whether there was one. */ private boolean had;

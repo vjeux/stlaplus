@@ -5,7 +5,8 @@ package stla.spec;
  * `Store.one` do. A state counts as known only if all words of its row are the same. The code comes back where something else has to happen, and says where it was. Then nothing of the next state at that place has happened yet.
  *
  * Several workers can run it at the same time (`shared`), each with words, lists and registers of its own. Then a row gets its place in the table by one instruction that no other processor can interrupt, and only if the place is still
- * empty. The row itself is written before. So whoever finds a number in the table also finds the row, and nobody has to wait for anybody.
+ * empty. The row itself is written before. So whoever finds a number in the table also finds the row, and nobody has to wait for anybody. x86-64 shows the writes of one processor to the others in their order. ARM doesn't, so there the number is written with a release and read with an acquire: whoever
+ * reads it sees all that its writer had written or seen before. That is the row, and also where its piece stands, because the writer has got its rows from the monitor of `Crew` after somebody had written that down. The release is needed for that. The acquire is there so that nothing depends on a finer point: ARM keeps a read behind another one that its address comes from.
  *
  * It has one argument, an array of numbers: the words below. rbx has its address, r12 that of the lists of next states, r13 that of the table, r14 that of the addresses of the rows; r15 is the number of rows, rbp the place in the lists.
  *
@@ -55,7 +56,7 @@ final class Loop extends Asm {
   Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean thin) {
     this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; this.thin = thin; step = row + 2;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
-    for (int r : new int[] {RBX, RBP, R12, R13, R14, R15}) push(r); number(SUB, RSP, 8);
+    words(row); enter(RBX, RBP, R12, R13, R14, R15);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
     load(RAX, RBX, PHASE * 8); test(RAX); jump(NE, resume);
     here(top);
@@ -88,7 +89,7 @@ final class Loop extends Asm {
       int each = label(), mark = label(), end = label(); number(RBP, 2); here(each); op(CMP, RBP, R9); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
       load(RAX, R12, RBP, 8, (row + 1) * 8); shr(RAX); fetch(R13, RAX, 8, 0); number(ADD, RBP, step); jump(each); here(mark); number(ADD, RBP, 2); jump(each); here(end);
     }
-    // The same for the rows that stand at these places.
+    // The same for the rows that stand at these places. That is only a hint, so it needs no order: a number or an address that is too old leads to a place that nobody needs, and the processor doesn't fail there.
     if (!inside) {
       int each = label(), mark = label(), skip = label(), end = label(); number(RBP, 2);
       here(each); op(CMP, RBP, R9); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
@@ -133,7 +134,8 @@ final class Loop extends Asm {
     load(RSI, R12, RBP, 8, (row + 1) * 8); load(RCX, RBX, SHIFT * 8); move(RDI, RSI); shr(RDI);
     if (inside) { number(RSI, Long.MIN_VALUE); op(OR, RSI, R12, RBP, 8, 8); }
     here(probe);
-    load(RAX, R13, RDI, 8, 0); test(RAX); jump(E, fresh);
+    // With other workers: whoever sees a number here also sees the row and the piece that it stands in, because `swap` has written it after them.
+    if (shared) acquire(RAX, R13, RDI, 8); else load(RAX, R13, RDI, 8, 0); test(RAX); jump(E, fresh);
     here(seen);
     if (inside) { op(CMP, RAX, RSI); jump(NE, behind); }
     else { move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, behind);
@@ -157,7 +159,7 @@ final class Loop extends Asm {
     move(RDX, R15); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 8); move(RAX, R15); number(AND, RAX, Store.PART - 1); load(RCX, RBX, HEAD * 8); store32(RCX, RDX, RAX, 4, 0);
     if (shared) {
       // Another worker can have been faster. Then its state stands there now, which can be the same one; this row counts for nothing, and the next one takes its place.
-      if (!inside) { shr(RSI, 32); shl(RSI, 32); lea(RAX, R15, -1, 1, 1); op(OR, RSI, RAX); } number(RAX, 0); swap(RSI, R13, RDI, 8, 0); jump(NE, seen); number(ADD, R15, 1);
+      if (!inside) { shr(RSI, 32); shl(RSI, 32); lea(RAX, R15, -1, 1, 1); op(OR, RSI, RAX); } number(RAX, 0); swap(RSI, R13, RDI, 8); jump(NE, seen); number(ADD, R15, 1);
     } else { number(ADD, R15, 1); if (!inside) { shr(RSI, 32); shl(RSI, 32); op(OR, RSI, R15); } store(RSI, R13, RDI, 8, 0); }
     if (graph != null) { number(R9, 1L << 32); lea(RAX, R15, -1, 1, -1); op(OR, R9, RAX); jump(edge); } else jump(next);
     // ---------------------------------------------------------------- the ends
@@ -179,7 +181,7 @@ final class Loop extends Asm {
     here(here); store(RBP, RBX, PLACE * 8); number(RAX, HERE); jump(out);
     here(full); store(RBP, RBX, PLACE * 8); number(RAX, FULL); jump(out);
     here(done); number(RAX, DONE);
-    here(out); store(R15, RBX, SIZE * 8); number(ADD, RSP, 8); for (int r : new int[] {R15, R14, R13, R12, RBP, RBX}) pop(r); back();
+    here(out); store(R15, RBX, SIZE * 8); leave(RBX, RBP, R12, R13, R14, R15);
   }
 
   /**

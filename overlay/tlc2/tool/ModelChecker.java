@@ -262,7 +262,9 @@ public class ModelChecker extends AbstractChecker
                 report("TLC terminated with error");
                 return result;
             }
-            if (this.errState == null)
+            // sTLA+: a worker that fails before it has taken a state from the queue has none to report. In TLC that can only be its first one, but `stla.spec.Store` does many states before it hands one out. The exception is printed, and this is no success.
+            if (this.errState == null && this.keepCallStack && this.errorCode != EC.NO_ERROR) { result = this.errorCode; }
+            else if (this.errState == null)
             {
                 // Always check liveness properties at the end:
                 if (this.checkLiveness)
