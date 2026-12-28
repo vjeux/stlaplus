@@ -77,7 +77,7 @@ final class Tests {
       case Parts.AND: return both(c, x.of, s0, s1, more);
       case Parts.OR: { int r = c.code.constant(0); for (Parts y : x.of) r = c.lazily(c.code.not(r), () -> form(c, y, s0, s1, more), 1); return r; }
       case Parts.STATE: return c.bool(c.eval(x.body, c.scope(x.con), s0, null));
-      case Parts.ENABLED: { if (x.box && x.sub != null) return c.code.constant(1); if (more == 0) return c.enabled(x.body, x.sub, c.scope(x.con), s0); int i = Parts.find(atoms, x), w = i == all ? enabled.length - 1 : i / Records.WORD; return c.code.op(Code.AND, c.code.op(Code.SHR, more + w, c.code.constant(i == all ? 0 : i % Records.WORD)), c.code.constant(1)); }
+      case Parts.ENABLED: { if (x.box && x.sub != null) return c.code.constant(1); if (more == 0) return c.enabled(x.body, x.sub, c.scope(x.con), s0); int i = Parts.find(atoms, x), w = 0; while (i >= enabled[w].from + enabled[w].size) w++; return c.code.op(Code.AND, c.code.op(Code.SHR, more + w, c.code.constant(i - enabled[w].from)), c.code.constant(1)); }
       default: {
         Compiler.Scope k = c.scope(x.con); if (x.sub == null) return c.bool(c.eval(x.body, k, s0, s1));
         int same = c.equal(c.eval(x.sub, k, s0, null), c.eval(x.sub, k, s1, null)); if (!exactly && certain() && whole(x)) return c.code.not(same); return c.lazily(c.code.not(same), () -> c.bool(c.eval(x.body, k, s0, s1)), x.box ? 1 : 0);
@@ -137,8 +137,8 @@ final class Tests {
     List<Batch> r = new ArrayList<>();
     for (Batch b : l) {
       if (again) { b.plain = plain(b); b.always = Code.always(b.plain.all); }
-      // If one test can't be compiled, the others in the batch have code of their own. ENABLED is looked up by its number, so these stay together.
-      if ((b.always || SINGLE) && b.size > 1 && b.kind != ENABLED) for (int i = 0; i < b.size; i++) { Batch x = new Batch(b.kind, b.from + i, 1); x.plain = plain(x); x.always = Code.always(x.plain.all); r.add(x); } else r.add(b);
+      // If one test can't be compiled, or if they are too long together, each in the batch has code of its own.
+      if ((b.always || SINGLE) && b.size > 1) for (int i = 0; i < b.size; i++) { Batch x = new Batch(b.kind, b.from + i, 1); x.plain = plain(x); x.always = Code.always(x.plain.all); r.add(x); } else r.add(b);
     }
     for (Batch b : r) {
       if (b.always) continue;
@@ -193,7 +193,7 @@ final class Tests {
     }
     if (Run.MACHINE == 2) check(t, me, s, steps);
     if (later && !engine.terms.full) { for (Batch b : enabled) sure(b, 0); for (int i = 0; i < n; i++) for (Batch b : steps) sure(b, i); }
-    if (open) { asked++; if (!(live.loud ? loud(t, me, s) : tlc(t, me, s, steps))) return false; } else coded++;
+    if (open) { asked++; if (!(live.loud || live.ordered ? inOrder(t, me, s, steps) : tlc(t, me, s, steps))) return false; } else coded++;
     for (Batch b : states) live.state(b.from, b.says[0]);
     for (int i = 0; i < n; i++) {
       if (!later) for (Batch b : steps) live.step(i, b.from, b.says[i]);
@@ -207,7 +207,7 @@ final class Tests {
   /** What the tests of the state say, and those about the nodes of its next states; nothing about its steps. */
   private boolean rest(Store t, int me) {
     int n = live.n; int[] list = live.list; t.row(me, regs, 1); for (Batch b : states) ask(b, 0); if (nodes.length > 0) for (int i = 0; i < n; i++) if (!live.known(list[i])) { t.row(list[i], regs, 1); for (Batch b : nodes) ask(b, i); }
-    if (open) { asked++; if (!tlc(t, me, null, new Batch[0])) return false; } else coded++;
+    if (open) { asked++; if (!(live.ordered ? inOrder(t, me, null, new Batch[0]) : tlc(t, me, null, new Batch[0]))) return false; } else coded++;
     for (Batch b : states) live.state(b.from, b.says[0]); if (nodes.length > 0) for (int i = 0; i < n; i++) if (!live.known(list[i])) { for (Batch b : nodes) live.node(list[i], b.from, b.says[i]); live.know(list[i]); } return true;
   }
   /**
@@ -330,17 +330,17 @@ final class Tests {
     return true;
   }
   /**
-   * The same if something can print. The code asks before it comes to that, so nothing is printed for what it has answered. All other tests are evaluated in TLC's order: for each order of solution those of all steps, those of the state, and for each node of the tableau the
+   * The same if something can print, or make a string for the text of an error (`Live.ordered`). The code asks before it comes to that, so nothing is printed for what it has answered. All other tests are evaluated in TLC's order: for each order of solution those of all steps, those of the state, and for each node of the tableau the
    * predicates about each next state; and the next states come in the order in which TLC goes through its set. See `Live.addNextState`.
    */
-  private boolean loud(Store t, int me, TLCState s) {
+  private boolean inOrder(Store t, int me, TLCState s, Batch[] steps) {
     int n = live.n, old = Hush.stop(); int[] list = live.list;
     try {
       if (s == null) s = t.state(me); TLCState[] y = new TLCState[n]; byte[] one = new byte[live.ones.size()]; byte[][] two = new byte[n][live.twos.size()], node = new byte[n][one.length];
       int[] turn = Live.order(t.prints(list, n), n, live.own(), live.places());
       for (Batch b : states) if (b.says[0] < 0) b.says[0] = OPEN; for (int i = 0; i < n; i++) { for (Batch b : steps) if (b.says[i] < 0) b.says[i] = OPEN; }
       for (Live.Side x : live.sides) {
-        for (int k = 0; k < n; k++) { int i = turn[k]; for (int j : x.newStep) { Batch b = of(steps, j); if (b.says[i] >= 0) continue; if (y[i] == null) y[i] = made(t, s, me, i); if (Live.say(live.stepTests.get(j), tool, s, y[i], one, two[i])) b.says[i] |= 1L << j - b.from; } }
+        if (steps.length > 0) for (int k = 0; k < n; k++) { int i = turn[k]; for (int j : x.newStep) { Batch b = of(steps, j); if (b.says[i] >= 0) continue; if (y[i] == null) y[i] = made(t, s, me, i); if (Live.say(live.stepTests.get(j), tool, s, y[i], one, two[i])) b.says[i] |= 1L << j - b.from; } }
         for (int j : x.newState) { Batch b = of(states, j); if (b.says[0] < 0 && Live.say(live.stateTests.get(j), tool, s, null, one, null)) b.says[0] |= 1L << j - b.from; }
         for (int a = 0; a < x.nodes; a++) for (int k = 0; k < n; k++) { int i = turn[k]; if (!asks(x, i)) continue; if (y[i] == null) y[i] = made(t, s, me, i); for (Parts z : x.nodeTests[a]) if (!Live.say(z, tool, y[i], null, node[i], null)) break; }
       }

@@ -1919,8 +1919,11 @@ public class MP
      * @param errorCode
      * @param parameters
      */
+    /** sTLA+: how many warnings there were, also of those that nobody sees. */
+    public static volatile long warned;
     public static void printWarning(int errorCode, String... parameters)
     {
+        warned++;
     	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, parameters);
     	}
@@ -1952,6 +1955,7 @@ public class MP
      */
     public static void printWarning(int errorCode, String parameters, Throwable e)
     {
+        warned++;
     	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, e);
     	}

@@ -65,6 +65,7 @@ public class ZipFile implements Closeable {
     int p = begin[i];
     ZipEntry e = new ZipEntry(new String(b, p + 46, length(p), java.nio.charset.StandardCharsets.UTF_8));
     e.method = (int) number(b, p + 10, 2);
+    e.crc = number(b, p + 16, 4);
     e.packed = number(b, p + 20, 4);
     e.size = number(b, p + 24, 4);
     e.at = number(b, p + 42, 4);

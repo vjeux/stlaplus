@@ -39,6 +39,11 @@ public final class Live implements ILiveCheck {
   /** False as soon as TLC goes on with its own graph alone. */
   private volatile boolean used = true;
   /** Whether somebody else than TLC may have the states, and why not. */
+  /**
+   * Whether a predicate can make a string for the text of an error, see `Pure.ends`. An ALIAS and a POSTCONDITION are evaluated after the error, and can print a set of strings: these come in the order in which they were made. So the first predicate that fails has to be the one that fails in TLC, and what the code leaves open is evaluated in TLC's order. The code itself asks
+   * before it comes to such a string, and what TLC does once more after that makes the same strings again.
+   */
+  boolean ordered; /** Whether one in a tableau can. Then TLC adds the initial states, each before its invariants. */ boolean orderedNodes;
   final boolean possible; String why = "";
   /**
    * Whether a predicate, an action or a constraint prints, and nobody notices anything else. Then what prints is evaluated as often as TLC does it, and in the same order; and as soon as a state would get a node of a tableau after it was done, TLC goes on alone, because it
@@ -186,6 +191,7 @@ public final class Live implements ILiveCheck {
       s.state = new int[st[s.number].length]; s.newState = number(st[s.number], stateTests, s.state); s.step = new int[sp[s.number].length]; s.newStep = number(sp[s.number], stepTests, s.step);
       if (possible) { for (Parts x : st[s.number]) Parts.number(x, ones, twos); for (Parts x : sp[s.number]) Parts.number(x, ones, twos); for (Parts[] y : s.nodeTests) for (Parts x : y) Parts.number(x, ones, twos); }
     }
+    if (ordered || loud) for (Side s : sides) for (Parts[] y : s.nodeTests) for (Parts z : y) orderedNodes |= !pure(z, new Pure(tool));
     if (used && loud) {
       boolean[] one = loud(ones), two = loud(twos); for (Side s : sides) { for (Parts x : st[s.number]) loud(x, one, two); for (Parts x : sp[s.number]) loud(x, one, two); for (Parts[] y : s.nodeTests) for (Parts x : y) loudNodes |= loud(x, one, two); s.newState = s.state; s.newStep = s.step; }
       for (Parts x : stateTests) loud(x, one, two); for (Parts x : stepTests) loud(x, one, two);
@@ -224,10 +230,12 @@ public final class Live implements ILiveCheck {
     for (Side s : sides) if (!s.small() && (keyed || !s.possible())) { used = false; return no("a large tableau: " + s.nodes + " nodes"); }
     // Each fingerprint works the view out, and here they are taken before the predicates.
     Pure p = new Pure(tool); if (tool.getViewSpec() != null && !p.of(tool.getViewSpec())) { used = false; return no("a view that somebody notices"); }
-    if (quiet(st, sp, p)) return true; if (keyed) return false; p = new Pure(tool); p.prints = true; return loud = quiet(st, sp, p);
+    if (quiet(st, sp, p)) return true; if (keyed) return false; p = new Pure(tool); p.ends = true; if (quiet(st, sp, p)) return ordered = true; p = new Pure(tool); p.ends = p.prints = true; return loud = quiet(st, sp, p);
   }
   private boolean quiet(Parts[][] st, Parts[][] sp, Pure p) {
     for (Side s : sides) { for (Parts x : st[s.number]) if (!pure(x, p)) return no(x); for (Parts x : sp[s.number]) if (!pure(x, p)) return no(x); for (Parts[] y : s.nodeTests) for (Parts x : y) if (!pure(x, p)) return no(x); }
+    // An action or a constraint is only evaluated by TLC, and more often there than here. If it fails, it does so the first time.
+    boolean prints = p.prints; p = new Pure(tool); p.prints = prints; p.ends = true;
     for (Action a : tool.getActions()) if (!p.of(a.pred) || !p.all(a.con)) return no("an action that somebody notices: " + a.getName());
     for (tla2sany.semantic.ExprNode e : tool.getModelConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
     for (tla2sany.semantic.ExprNode e : tool.getActionConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
@@ -240,10 +248,10 @@ public final class Live implements ILiveCheck {
   boolean again() { if (!possible || !Hush.again()) return false; if (spots == null) spots(spots = new HashSet<>()); return Hush.again(spots); }
   private Set<String> spots;
   private void spots(Set<String> to) {
-    Pure p = new Pure(tool); p.places = to; boolean tableau = false; for (Side s : sides) tableau |= s.tableau; if (tool.getViewSpec() != null) p.of(tool.getViewSpec()); if (!tableau) return;
+    Pure p = new Pure(tool); p.places = to; p.ends = true; boolean tableau = false; for (Side s : sides) tableau |= s.tableau; if (tool.getViewSpec() != null) p.of(tool.getViewSpec()); if (!tableau) return;
     for (Action a : tool.getActions()) if (p.of(a.pred)) p.all(a.con); for (tla2sany.semantic.ExprNode e : tool.getModelConstraints()) p.of(e); for (tla2sany.semantic.ExprNode e : tool.getActionConstraints()) p.of(e);
   }
-  private boolean[] loud(List<Parts> l) { boolean[] r = new boolean[l.size()]; for (int i = 0; i < r.length; i++) r[i] = !pure(l.get(i), new Pure(tool)); return r; }
+  private boolean[] loud(List<Parts> l) { boolean[] r = new boolean[l.size()]; for (int i = 0; i < r.length; i++) { Pure p = new Pure(tool); p.ends = true; r[i] = !pure(l.get(i), p); } return r; }
   private static boolean loud(Parts x, boolean[] one, boolean[] two) { boolean r = false; for (Parts y : x.of) r |= loud(y, one, two); if (x.kind >= Parts.STATE) r = x.loud = (x.kind == Parts.STEP ? two : one)[x.number]; return r; }
   private static boolean pure(Parts x, Pure p) { if (x == null) return false; for (Parts y : x.of) if (!pure(y, p)) return false; return p.of(x.body) && p.of(x.sub) && (x.con == null || p.all(x.con)); }
 
@@ -551,7 +559,7 @@ public final class Live implements ILiveCheck {
    * next states of this state again for that, also those behind the error. So all of them are looked at here, more than TLC does. If nothing happens, TLC's own graph is not needed, and it can have many millions of steps. False if TLC has to do it.
    */
   private boolean last(ITool t, TLCState s, SetOfStates next) {
-    if (loud) return false;
+    if (loud || ordered) return false;
     Map<Long, Integer> numbered = states == null ? null : new HashMap<>();
     int old = Hush.stop(); try {
       SetOfStates all = new SetOfStates(64); for (int i = next.size(); i > 0; i--) { TLCState y = next.next(); all.put(y.fingerPrint(), y, tool); } next.resetNext();

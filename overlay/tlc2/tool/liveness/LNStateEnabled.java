@@ -46,7 +46,20 @@ class LNStateEnabled extends LNState {
 	final ExprNode getSubscript() { return this.subscript; }
 	final boolean isBox() { return this.isBox; }
 
+	/** sTLA+: the answer for the state of the last time, see `Once`: TLC asks for each step from it. `quiet`: whether that may be kept, 1 no, 2 yes. */
+	private final tlc2.tool.impl.Once known = new tlc2.tool.impl.Once(0);
+	private byte quiet;
 	public final boolean eval(ITool tool, TLCState s1, TLCState s2) {
+		if (quiet == 0) { quiet = (byte) (tlc2.tool.impl.Once.quiet(tool, getContext(), this.pred, this.subscript) ? 2 : 1); }
+		if (quiet == 1 || !(tool instanceof tlc2.tool.impl.FastTool)) { return eval1(tool, s1, s2); } // after an error, TLC does it once more and writes down each expression that it comes to
+		final tlc2.value.impl.Value k = known.value(s1);
+		if (k != null) { return ((tlc2.value.impl.BoolValue) k).val; }
+		final long w = tlc2.output.MP.warned;
+		final boolean r = eval1(tool, s1, s2);
+		known.keep(s1, r ? tlc2.value.impl.BoolValue.ValTrue : tlc2.value.impl.BoolValue.ValFalse, w);
+		return r;
+	}
+	private boolean eval1(ITool tool, TLCState s1, TLCState s2) {
 		// Note that s2 is useless.
 		if (this.isBox && this.subscript != null) {
 			return true;

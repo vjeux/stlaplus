@@ -11,6 +11,15 @@ import tlc2.value.impl.*;
  * The forms of its arguments and of its result are found by writing the code until nothing changes any more: each call inside of it adds what it passes on, and has the result that is known so far. What has no
  * form of this kind stays a question: functions and sets that TLC keeps without a list, operators that change from one call to the next, and whatever looks at the next state.
  *
+ * Operators that do not use themselves are written out wherever they are used. In a specification that a program has written (3.7 MB; in the first 200 seconds 299 operators were written out 106,810 times) that makes far too much code, so functions were tried for these, too. They made it slower, measured on its 183,062 states, in Java:
+ *
+ * - As it is: 104 and 111 seconds.
+ * - A function for the operator with the most instructions (240 each, 5,332 times): 125. For all with more than 200 instructions, from the fourth time on: 138. 1,340 functions were made then, for 391 operators, and 119 times none could be made. To make them took 15 seconds longer, and what is left for TLC's evaluator stayed the same.
+ * - A question of its own for each long operator, so that it has code of its own and its values are remembered: 118 and 119, with three settings.
+ * - The same, and a question can end with a UNION: not at its end after 285. What was asked for all at once before is asked for in parts then, and TLC's evaluator takes longer for these.
+ *
+ * TLC's evaluator took 74 of the 111 seconds, 75 and 76 with functions, 88 to 90 with questions, and 249 of 285 in the last one. Shorter code does not change that, so the next idea has to be about what is asked.
+ *
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: an operator that uses itself is written out if that comes to an end, else it is a function of machine code, whose forms are found in rounds.
  */
 final class Calls {

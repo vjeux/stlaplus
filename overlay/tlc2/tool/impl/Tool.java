@@ -258,6 +258,13 @@ public abstract class Tool
     if (e == null) return false; if (e instanceof LetInNode) for (final OpDefNode d : ((LetInNode) e).getLets()) if (d.getInRecursive() && d.getArity() == 0 || loops(d.getBody())) return true;
     final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if (!(x instanceof OpDefNode) && loops(x)) return true; return false;
   }
+  /** sTLA+: an expression of a fairness condition, see `Once`. */
+  final Value once(final Once o, final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
+    final Value k = o.value(s0); if (k != null && !Once.CHECK) return k; final long w = tlc2.output.MP.warned; final Quick.Def q = this.quick(d);
+    final Value v = q != null ? Quick.call(q, this, args, c, s0, s1, control, cm) : this.eval(d.getBody(), this.scope(d, args, c, cm), s0, s1, control, cm);
+    if (k != null && !Once.same(k, v, new java.util.IdentityHashMap<>(), new java.util.IdentityHashMap<>())) throw new IllegalStateException("another value was kept for " + d.getName() + ": " + k + " and not " + v); // for tests
+    o.keep(s0, v, w); return v;
+  }
   /** sTLA+: whether definitions are worked out by `Quick`: when all constants have their values, and nobody wants to see TLC at work. */
   private boolean quick;
   final Quick.Def quick(final OpDefNode d) {
@@ -2098,7 +2105,10 @@ public abstract class Tool
             OpDefNode opDef = (OpDefNode)val;
             opcode = BuiltInOPs.getOpCode(opDef.getName());
             if (opcode == 0) {
-              if (this.quick && s1 != null && !c.isOpen()) { final Quick.Def q = this.quick(opDef); if (q != null) return Quick.call(q, this, args, c, s0, s1, control, cm); } // sTLA+
+              if (this.quick && s1 != null && !c.isOpen()) { // sTLA+
+                final Once o = (Once) expr.getToolObject(Once.ID); if (o != null && o.tool == toolId && !EvalControl.isKeepLazy(control)) return this.once(o, opDef, args, c, s0, s1, control, cm);
+                final Quick.Def q = this.quick(opDef); if (q != null) return Quick.call(q, this, args, c, s0, s1, control, cm);
+              }
               Context c1 = this.scope(opDef, args, c, cm); // sTLA+
               res = this.eval(opDef.getBody(), c1, s0, s1, control, cm);
             }

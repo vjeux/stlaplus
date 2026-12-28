@@ -22,8 +22,14 @@ final class Pure {
    * Whether TLC has evaluated all of it already, and does it again now. Then `ToString` is as good as any other operator: TLC has strings in the order in which they were made, and the one that comes out is there already.
    */
   boolean again;
+  /** Whether all constants have to be listed and sorted already. TLC lists others when it needs that for the first time, and from then on looks for a value in another way. */
+  boolean still;
   /** Whether something may print: then only the order counts, and how often it is evaluated. */
   boolean prints;
+  /**
+   * Whether an error ends the run, and whoever evaluates this fails at the same place as TLC, see `Live.ordered`. Then the strings that are made for its text are those of TLC. `AssertError` catches an error, but it is not pure itself, so nobody looks into it.
+   */
+  boolean ends;
   /** Whether something in what was looked at can warn. */
   boolean warns;
 
@@ -41,15 +47,24 @@ final class Pure {
     if (v instanceof OpDefNode) return operator((OpDefNode) v);
     if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
+    if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return v instanceof UserValue && (s == null || Compiler.plain(s)); }
     return v instanceof Value || v instanceof SymbolNode && !(v instanceof ThmOrAssumpDefNode);
   }
   private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
   private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.lookup(n, Context.Empty, false)); }
+  /** `Assert(FALSE, e)`: it always fails. With a condition that can hold, TLC makes the string as well, and goes on. */
+  private boolean fails(OpApplNode a) {
+    if (a.getArgs().length != 2 || !(a.getArgs()[0] instanceof OpApplNode) || !QuietTool.asserts(tool.lookup(a.getOperator(), Context.Empty, false))) return false;
+    Object v = tool.lookup(((OpApplNode) a.getArgs()[0]).getOperator(), Context.Empty, false); return v instanceof BoolValue && !((BoolValue) v).val;
+  }
+  /** The message of such an error. A string that TLC makes for it comes behind all others, so none of these changes its place, and nothing comes after it. What was looked at here is not known for other places: there the same operator can matter. */
+  private boolean last(SemanticNode e) { if (again) return of1(e); if (end == null) { end = new Pure(tool); end.again = true; end.prints = prints; end.places = places; } boolean r = end.of(e); warns |= end.warns; return r; }
+  private Pure end;
   private boolean of1(SemanticNode e) {
     if (e == null) return true; if (places != null) places.add(e.toString());
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); warns |= op == ToolGlobals.OPCODE_exc || op == ToolGlobals.OPCODE_unchanged; if (!symbol(a.getOperator())) return false;
+        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); warns |= op == ToolGlobals.OPCODE_exc || op == ToolGlobals.OPCODE_unchanged; if (!symbol(a.getOperator())) return false; if (ends && fails(a)) return last(a.getArgs()[1]);
         for (ExprOrOpArgNode x : a.getArgs()) if (!of1(x)) return false;
         for (ExprNode x : a.getBdedQuantBounds()) if (!of1(x)) return false;
         return true;

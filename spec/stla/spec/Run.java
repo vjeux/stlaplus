@@ -124,7 +124,7 @@ public final class Run {
   }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
-    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Unsorted.in((Tool) tool)) return c;
+    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Unsorted.in((Tool) tool, false)) return c;
     if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
     Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() && (l.possible || TLCGlobals.getNumWorkers() == 1) ? l : c;
   }
@@ -148,10 +148,10 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"))); }
   /** The same for what TLC's evaluator had to work out: the model, microseconds, how often, why, and what. */
   static void report(Engine e) { if (COUNT != null) synchronized (reports) { reports.add(e); } }
-  private static final java.util.List<Engine> reports = new ArrayList<>(); static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { synchronized (reports) { for (Engine e : reports) says(e); } })); }
+  private static final java.util.List<Engine> reports = new ArrayList<>(); static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { java.util.List<Engine> l; synchronized (reports) { l = new ArrayList<>(reports); } for (Engine e : l) says(e); })); }
   private static void says(Engine e) { for (String s : e.terms.report()) count("question\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.calls.report()) count("function\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); }
-  /** Nobody needs this engine any more: its reports are written now, so that it does not stay in memory until the end. */
-  private static void gone(Engine e) { if (COUNT != null) synchronized (reports) { if (reports.remove(e)) says(e); } Deopt.gone(e); }
+  /** Nobody needs this engine any more: its reports are written now, so that it does not stay in memory until the end. Not under the lock of the list: `count` takes the one of this class, and whoever makes an engine in `late` has that one and waits for the list. */
+  private static void gone(Engine e) { if (COUNT != null) { boolean had; synchronized (reports) { had = reports.remove(e); } if (had) says(e); } Deopt.gone(e); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
   public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE ? Store.Set.of(s) : s; }
@@ -217,7 +217,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     return b.state.copy();
   }
   /** Whether a store could begin with all initial states. */
-  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && !live.loudNodes && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
+  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && !live.loudNodes && !live.orderedNodes && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
   /** For `ModelChecker`: whether the store can have the behavior graph for temporal properties, too. */
   public boolean lives() { return live != null; }
   /** Takes all initial states into the store, with the numbers and forms that they have in `x`. False if that is not possible; then nothing has changed. */
@@ -277,10 +277,10 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     line.turns(e == null ? fresh : fresh + MEANWHILE, onset + Math.min(1000000000L, 10000000L + 2 * line.took), late, over);
   }
   private static final int MEANWHILE = 150, OVERTAKEN = 64;
-  /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. */
-  public Exact exact(tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
-    if (!EXACT || !(e instanceof RuntimeException) || engine == null && !had && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
-    return Exact.of(tool, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, s, t, e, what, places);
+  /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. `r`: null if there is no code for the steps; the initial states can come from code all the same. */
+  public static Exact exact(Run r, Tool tool, boolean dump, tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
+    if (!EXACT || !(e instanceof RuntimeException) || (r == null || r.engine == null && !r.had) && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
+    return Exact.of(tool, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, dump, s, t, e, what, places);
   }
   /** `-Dstla.compile.exact=false`: an error is about the states that the code has made. */
   static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));
@@ -288,7 +288,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
     String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < 64 ? "a small -maxSetSize"
         : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : null;
-    if (s == null) return !Unsorted.in(tool); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
+    if (s == null) return !Unsorted.in(tool, !all.isNoop()); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
 
   /** The search, if it takes fingerprints instead of states. */

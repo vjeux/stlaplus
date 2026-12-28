@@ -46,9 +46,9 @@ pub fn Exact.new(a0: TLCState, a1: TLCState, a2: Throwable, a3: SetOfStates, vm:
 }
 
 // What has failed: the next states, a constraint or an implied action; an invariant; something in a temporal property.
-/// Null if the error has to stay as it is.
+/// Null if the error has to stay as it is. `dump`: TLC writes each new state to a file, right after its fingerprint. That lists all sets and functions in it, and sorts them, so the states that are made again are written, too.
 @overflow(wrap)
-pub fn Exact.of(tool: Tool, file: Exact_Records, disk: NavigableMap, state: TLCState, next: TLCState, e: Throwable, what: i32, places: i32, vm: VM, mut th: Th) -> Exact needs { Os } fails { Ex } {
+pub fn Exact.of(tool: Tool, file: Exact_Records, disk: NavigableMap, dump: bool, state: TLCState, next: TLCState, e: Throwable, what: i32, places: i32, vm: VM, mut th: Th) -> Exact needs { Os } fails { Ex } {
     let invariants: bool = what == Exact.INVARIANT
     if ((!RuntimeException.is(e.r, vm) || INextStateFunctor_InvariantViolatedException.is(e.r, vm)) || !Exact.pure_Tool(tool, vm, mut th)?) || ((what == Exact.TEMPORAL) && !Exact.temporal(tool, vm, mut th)?) {
         return Exact.null
@@ -96,6 +96,9 @@ pub fn Exact.of(tool: Tool, file: Exact_Records, disk: NavigableMap, state: TLCS
                         }
                         return leave(rr2, sf, mut th)
                     }
+                    if dump {
+                        let _ = TLCState.toString_v(t, vm, mut th)?
+                    }
                     t.uid_set(w.at(1, 0x05086db, vm)?, vm)
                     t.workerId_set(w.at(2, 0x05086db, vm)?.to_i16(), vm)
                     if disk.r != 0 {
@@ -131,9 +134,10 @@ pub fn Exact.of(tool: Tool, file: Exact_Records, disk: NavigableMap, state: TLCS
                 }
                 return leave(rr4, sf, mut th)
             }
-            let print: i64 = if invariants { TLCState.fingerPrint_v(next.nn(0x945a0f5)?, vm, mut th)? } else { 0i64 }
-            let here: Throwable = (if next.r == 0 { Exact.again(tool, state, print, false, vm, mut th)?.nn(0x1287bbe)?.error_(vm) } else { Exact.once(tool, state, next, invariants, vm, mut th)? }).keep(sf, 2, vm)
-            let there: Exact = Exact.again(tool, s, print, invariants, vm, mut th)?.keep(sf, 3, vm)
+            let show: bool = (dump && (next.r != 0)) && (next.uid_(vm) != TLCState.INIT_UID.to_i64())
+            let print: i64 = if invariants || show { TLCState.fingerPrint_v(next.nn(0x945a0f5)?, vm, mut th)? } else { 0i64 }
+            let here: Throwable = (if next.r == 0 { Exact.again(tool, state, print, false, false, vm, mut th)?.nn(0x8c21427)?.error_(vm) } else { Exact.once(tool, state, next, invariants, vm, mut th)? }).keep(sf, 2, vm)
+            let there: Exact = Exact.again(tool, s, print, invariants, show, vm, mut th)?.keep(sf, 3, vm)
             if (here.r != 0) && (there.nn(0x01dc9e2)?.error_(vm).r == 0) {
                 let rr5: Exact = Exact.none(S_TLC_does_not_fail, vm, mut th)?
                 ff1 = true
@@ -265,14 +269,14 @@ pub fn Exact.once(tool: Tool, s: TLCState, t: TLCState, invariants: bool, vm: VM
     return Throwable.null
 }
 
-/// What TLC does with the next states of a state, until it fails. Without an error if it does not.
-pub fn Exact.again(tool: Tool, s: TLCState, print: i64, invariants: bool, vm: VM, mut th: Th) -> Exact needs { Os } fails { Ex } {
+/// What TLC does with the next states of a state, until it fails. Without an error if it does not. `print`: the fingerprint of the one for which the invariants are asked for, or of the one that was new and has been written to a file before it failed (`show`).
+pub fn Exact.again(tool: Tool, s: TLCState, print: i64, invariants: bool, show: bool, vm: VM, mut th: Th) -> Exact needs { Os } fails { Ex } {
     let sf = th.enter(1, 4, vm)?
     let at: Arr = Arr.from([TLCState.null.r], C_TLCState, vm, mut th)?.keep(sf, 0, vm)
     IdThread.setCurrentState(s, IdThread.on(vm, mut th)?, mut th)?
     try {
         th.more(sf, 1, 2, vm)
-        let _ = { let t1: Tool = tool; let t2: INextStateFunctor = INextStateFunctor { r: Exact_1.new(at, tool, invariants, print, vm, mut th)?.r }.keep(sf, 1, vm); let t3: TLCState = s; Tool.getNextStates_INextStateFunctor_TLCState_v(t1.nn(0x5cf298a)?, t2, t3, vm, mut th)? }
+        let _ = { let t1: Tool = tool; let t2: INextStateFunctor = INextStateFunctor { r: Exact_1.new(at, tool, invariants, show, print, vm, mut th)?.r }.keep(sf, 1, vm); let t3: TLCState = s; Tool.getNextStates_INextStateFunctor_TLCState_v(t1.nn(0x5cf298a)?, t2, t3, vm, mut th)? }
         th.sp = sf + 1
     } catch { ee1 => {
         th.sp = sf + 1
@@ -520,7 +524,7 @@ pub fn Exact_L1.addElement(this: Exact_L1, a0: TLCState, vm: VM, mut th: Th) -> 
 pub const Exact_Records.null: Exact_Records = Exact_Records { r: 0 }
 @inline(always) pub fn Exact_Records.nn(this: Exact_Records, site: u64) -> Exact_Records fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn Exact_Records.keep(this: Exact_Records, sf: u32, k: u64, vm: VM) -> Exact_Records { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn Exact_Records.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3509 || (k >= CLASS_COUNT && vm.isUser(k, C_Exact_Records)) }
+@inline(always) pub fn Exact_Records.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3513 || (k >= CLASS_COUNT && vm.isUser(k, C_Exact_Records)) }
 @inline(always) pub fn Exact_Records.cast(o: u32, vm: VM) -> Exact_Records fails { Ex } { if o != 0 && !Exact_Records.is(o, vm) { fail badCast(o, C_Exact_Records, vm) }; Exact_Records { r: o } }
 
 // abstract at(IJ)[J
@@ -554,23 +558,26 @@ pub const Exact_1.null: Exact_1 = Exact_1 { r: 0 }
 @inline(always) pub fn Exact_1.cast(o: u32, vm: VM) -> Exact_1 fails { Ex } { if o != 0 && !Exact_1.is(o, vm) { fail badCast(o, C_Exact_1, vm) }; Exact_1 { r: o } }
 @inline(always) @overflow(wrap) pub fn Exact_1.val_print_(this: Exact_1, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
 @inline(always) @overflow(wrap) pub fn Exact_1.val_print_set(this: Exact_1, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Exact_1.val_invariants_(this: Exact_1, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) != 0 }
-@inline(always) pub fn Exact_1.val_invariants_set(this: Exact_1, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Exact_1.val_tool_(this: Exact_1, vm: VM) -> Tool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tool { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Exact_1.val_tool_set(this: Exact_1, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Exact_1.val_at_(this: Exact_1, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Exact_1.val_at_set(this: Exact_1, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Exact_1.val_show_(this: Exact_1, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Exact_1.val_show_set(this: Exact_1, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Exact_1.val_invariants_(this: Exact_1, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Exact_1.val_invariants_set(this: Exact_1, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Exact_1.val_tool_(this: Exact_1, vm: VM) -> Tool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tool { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Exact_1.val_tool_set(this: Exact_1, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Exact_1.val_at_(this: Exact_1, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Exact_1.val_at_set(this: Exact_1, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
 
-pub fn Exact_1.init(this: Exact_1, val_at: Arr, val_tool: Tool, val_invariants: bool, val_print: i64, vm: VM) {
+pub fn Exact_1.init(this: Exact_1, val_at: Arr, val_tool: Tool, val_invariants: bool, val_show: bool, val_print: i64, vm: VM) {
     this.val_at_set(val_at, vm)
     this.val_tool_set(val_tool, vm)
     this.val_invariants_set(val_invariants, vm)
+    this.val_show_set(val_show, vm)
     this.val_print_set(val_print, vm)
     return ()
 }
-pub fn Exact_1.new(a0: Arr, a1: Tool, a2: bool, a3: i64, vm: VM, mut th: Th) -> Exact_1 needs { Os } fails { Ex } {
-    let this = Exact_1 { r: alloc(C_Exact_1, 6, vm, mut th)? }
-    this.init(a0, a1, a2, a3, vm)
+pub fn Exact_1.new(a0: Arr, a1: Tool, a2: bool, a3: bool, a4: i64, vm: VM, mut th: Th) -> Exact_1 needs { Os } fails { Ex } {
+    let this = Exact_1 { r: alloc(C_Exact_1, 7, vm, mut th)? }
+    this.init(a0, a1, a2, a3, a4, vm)
     published()
     return this
 }
@@ -585,6 +592,9 @@ pub fn Exact_1.addElement(this: Exact_1, x: TLCState, a: Action, t: TLCState, vm
     let sf = th.enter(2, 2, vm)?
     let in_: bool = ({ let t1: Tool = this.val_tool_(vm); let t2: TLCState = TLCState.setAction_v(TLCState.setPredecessor_TLCState_v(t.nn(0x8c4ed62)?, x, vm, mut th)?.keep(sf, 0, vm).nn(0xf660a93)?, a, vm, mut th)?.keep(sf, 1, vm); Tool.isInModel_TLCState(t1.nn(0xaa831fc)?, t2, vm, mut th)? }) && Tool.isInActions_TLCState_TLCState(this.val_tool_(vm).nn(0x10abab6)?, x, t, vm, mut th)?
     let f: i64 = if in_ || this.val_invariants_(vm) { TLCState.fingerPrint_ITool_v(t.nn(0x0343d17)?, ITool { r: this.val_tool_(vm).r }, vm, mut th)? } else { 0i64 }
+    if (this.val_show_(vm) && in_) && (f == this.val_print_(vm)) {
+        let _ = TLCState.toString_v(t.nn(0x46b7e06)?, vm, mut th)?
+    }
     if this.val_invariants_(vm) && (f == this.val_print_(vm)) {
         {
             let arr_: Arr = Spec.getInvariants(Spec { r: this.val_tool_(vm).r }.nn(0x030e88a)?, vm, mut th)?.keep(sf, 0, vm)

@@ -133,6 +133,8 @@ The first six have one cause: something that was true at one place of the code w
 - The body of a definition of a module gets a chain of names of its own, which only has its arguments. TLC puts them in front of all names that there are at the place of the call. That holds if no argument is an operator, and if no constant, variable or definition has got a value in the chain, as in an instance (`Tool.scope`).
 
 - `Quick` works the bodies of the modules' own definitions out, instead of `Tool`. When it comes to one for the first time, it looks through it once and gives each name in it a place in a small array, so nobody searches for a name later. It does everything else in TLC's order and with TLC's errors: an argument is worked out when somebody asks for it for the first time, and each name keeps a value of its own. For what it does not know, it makes TLC's chain of names and hands the expression to `Tool`. New in 1.9.0; `-Dstla.quick=false` turns it off.
+- `Once` keeps what an expression of a fairness condition is worth in a state, until the next state comes: TLC works the right side of `x' \in S` out for the next states, once more for ENABLED, and again for each step. That is only done if nothing that goes into it can be another one by then, and nobody can notice that it is not worked out again. Values change where they stand, as soon as somebody compares them, so everybody gets a copy as it was made. After an error, TLC writes down which expressions it comes to; then nothing that is kept is used. New in 1.10.0.
+- Calls inside of each other take less of the stack here than in Java. An operator that calls itself without an end would go much deeper, and the work for each call can grow with the depth. So `Quick` counts what the calls would take at least in Java, and ends at twice what the stack has.
 
 **Repaired in 1.9.0:**
 
@@ -140,6 +142,11 @@ The first six have one cause: something that was true at one place of the code w
 - Wrong in 1.8.0: with `-debugger` and `-simulate` together, the debugger did not show the names of whoever has called a definition, because of the shorter chain above.
 - With a small heap, 1.8.0 ended with "Java heap space" where TLC gets through. States and values only take the memory now that is left beside everything else, and after the compiler has stopped, nobody holds its values any more.
 - Where a set loses one of two equal members when it is sorted, the code left the state to TLC since 1.7.0, also if nobody could notice it (`TwoWaysOfAConstant`).
+
+**Repaired in 1.10.0:**
+
+- Wrong in 1.9.0: an operator that calls itself without an end took much longer to fail than before, see above.
+- With `-dump`, the text of an error could be another one of TLC's, because TLC lists a value when it writes it to the file, and the states that are made again for an error were not written. With a `VIEW`, too, nobody sorts the argument of a function in a state, and the code had it sorted (`DumpedWithAView`, `DumpedWithAViewAndFails`).
 
 **No code for very large specifications,** since 1.9.0: with more than 50,000 expressions, each definition counted once, TLC's evaluator does everything (`Large`). Those come from programs. tla-ts, for one, makes TLA+ from TypeScript, with an interpreter for JavaScript in it. The compiler looks through all of a specification several times before the search, and there that takes longer than it saves.
 
@@ -220,3 +227,9 @@ Java takes the language of its messages, the one of its numbers and dates, and t
 - JMX and Java Flight Recorder only exist inside a JVM.
 - There are no stack traces: compiled code does not know Java's lines.
 - Compressed trace files hold the same content, but other bytes.
+
+### The profile
+
+`stla.profdata` was made from the sources shortly before version 1.9.0. So Clang has no counts for what is newer or has changed since, nor for what none of the runs needed. Of the 70 files of the compiler for specifications (`spec/stla/spec`), all but `Large`, `Sieve` and `Table` occur in it. Only one of the runs had four workers and that compiler together. What is missing can only make the program slower, never wrong. `llvm-profdata show --all-functions stla.profdata` lists what is in it.
+
+For a new one, build with `--pgo generate=DIR`, run models, and put the files in DIR together with `llvm-profdata merge --sparse`. The counts are only written when a program ends with `exit`, and this one ends with `_exit`: then they are missing, and nothing says so. For these runs `exit` has to stand in `runtime/native/os.blood` in its place, and in the list of symbols in `package.blood`.

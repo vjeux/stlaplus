@@ -1,4 +1,5 @@
 ---- MODULE GrowsFarther ----
+\* long states
 EXTENDS Integers, Sequences, FiniteSets
 VARIABLES n, v0, v1
 Init == n = 0 /\ v0 = [i \in 0..2666 |-> 0] /\ v1 = <<>>

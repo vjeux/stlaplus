@@ -158,8 +158,9 @@ final class Questions {
   /** Something for TLC's evaluator. */
   private final class Plan extends Part {
     final SemanticNode expr; final Names names; final Part[] now, then; final int steps, control; final SemanticNode[] nodes; final Part[] given; final boolean unsure;
-    Plan(SemanticNode e, Names n, Reader r, int steps, int control, SemanticNode[] nodes, Part[] given) { expr = e; names = n; now = r.read[0]; then = r.read[1]; this.steps = steps; this.control = control; this.nodes = nodes; this.given = given; unsure = r.unsure; }
-    @Override Value make(long[] w) { Value v = quiet.value(expr, names.make(w), state(now, w), state(then, w), steps, control, nodes, given == null ? null : Questions.make(given, given.length, w)); if (unsure && functions(v)) throw no("a function that TLC may keep without its values"); return v; }
+    Plan(SemanticNode e, Names n, Reader r, int steps, int control, SemanticNode[] nodes, Part[] given) { expr = e; names = n; now = r.read[0]; then = r.read[1]; this.steps = steps; this.control = control; this.nodes = nodes; this.given = given; unsure = r.unsure; reader = r; }
+    private final Reader reader;
+    @Override Value make(long[] w) { LazyValue[] had = run; run = new LazyValue[reader.laters]; Context c; try { c = names.make(w); } finally { run = had; } Value v = quiet.value(expr, c, state(now, w), state(then, w), steps, control, nodes, given == null ? null : Questions.make(given, given.length, w)); if (unsure && functions(v)) throw no("a function that TLC may keep without its values"); return v; }
   }
   private static boolean functions(Value v) {
     if (v instanceof FcnRcdValue || v instanceof FcnLambdaValue) return true; if (v instanceof TupleValue) return functions(((TupleValue) v).elems); if (v instanceof RecordValue) return functions(((RecordValue) v).values);
@@ -173,27 +174,32 @@ final class Questions {
   }
   /** Names, and what stands for them: a part, another expression with its own names, or what TLC has. `scope`: the same for the compiler. */
   private final class Names {
-    final SymbolNode[] name; final Object[] what; final Compiler.Scope scope;
-    Names(SymbolNode[] n, Object[] w, Compiler.Scope s) { name = n; what = w; scope = s; }
+    final SymbolNode[] name; final Object[] what; final Compiler.Scope scope; /** The names that no definition of a module can mean, see `Context.isOpen`. */ private final boolean[] own;
+    Names(SymbolNode[] n, Object[] w, Compiler.Scope s, boolean[] own) { name = n; what = w; scope = s; this.own = own; }
     Context make(long[] w) {
       Context c = Context.Empty;
-      for (int i = name.length - 1; i >= 0; i--) { Object x = what[i]; c = c.cons(name[i], x instanceof Part ? ((Part) x).make(w) : x instanceof Later ? ((Later) x).make(w) : x); }
+      for (int i = name.length - 1; i >= 0; i--) { Object x = what[i], v = x instanceof Part ? ((Part) x).make(w) : x instanceof Later ? ((Later) x).make(w) : x; c = own[i] ? c.let(name[i], v) : c.cons(name[i], v); }
       return c;
     }
   }
-  /** An argument or a definition: TLC works it out when it is needed. */
+  /**
+   * An argument or a definition: TLC works it out when it is needed, and keeps the value for all others who ask. So there is one of it in a question, whoever comes to it: with one for each place, a chain of names in which each one uses those before it twice would be worked out twice as often with each of them.
+   */
   private final class Later {
-    final SemanticNode expr; final Reader in; final boolean kept, fresh; Names names; Later(SemanticNode e, Reader r, boolean k, boolean f) { expr = e; in = r; kept = k; fresh = f; }
+    final SemanticNode expr; final Reader in; final boolean kept, fresh; Names names; /** Its place in `run`, its number in the text of the question, and what it is for the compiler. */ final int place, number; Compiler.Lazy own;
+    Later(SemanticNode e, Reader r, boolean k, boolean f) { expr = e; in = r; kept = k; fresh = f; place = r.laters++; number = r.k.laters++; }
     /** If TLC has worked it out for f[x] already, it has a function in it without a list of its values. */
-    LazyValue make(long[] w) { LazyValue v = new LazyValue(expr, names.make(w), !fresh, CostModel.DO_NOT_RECORD); if (kept) v.getValue(quiet, state(in.read[0], w), state(in.read[1], w), EvalControl.KeepLazy); return v; }
+    LazyValue make(long[] w) { LazyValue v = run[place]; if (v != null) return v; run[place] = v = new LazyValue(expr, names.make(w), !fresh, CostModel.DO_NOT_RECORD); if (kept) v.getValue(quiet, state(in.read[0], w), state(in.read[1], w), EvalControl.KeepLazy); return v; }
   }
+
+  /** Those of the question that is put together at the moment. */ private LazyValue[] run;
 
   static final int INPUTS = 64;
   /** The words of one question, each register once; and in `key` everything else that it depends on. */
   final class Words {
     final Compiler comp; final List<Integer> regs = new ArrayList<>(); final StringBuilder key = new StringBuilder();
     /** Whether TLC's evaluator has to work out an expression of the specification for it. */
-    boolean works;
+    boolean works; /** How many names in it are worked out later. */ private int laters;
     /** Whether one of the words is the number of a value. */
     boolean any;
     /** Which of them are. */
@@ -202,7 +208,7 @@ final class Questions {
     boolean alone = true; final List<Long> fixed = new ArrayList<>();
     private int own(int r) {
       Long x = comp.code.known(r); if (x != null) { int i = fixed.indexOf(x); if (i < 0) { i = fixed.size(); fixed.add(x); } return INPUTS + i; }
-      int i = regs.indexOf(r); if (i < 0 || i >= INPUTS - 1) { alone = false; return 0; } return i + 1;
+      Integer i = places.get(r); if (i == null || i >= INPUTS - 1) { alone = false; return 0; } return i + 1;
     }
     private V[] own(V[] l) { V[] r = new V[l.length]; for (int i = 0; i < r.length; i++) r[i] = own(l[i]); return r; }
     V own(V v) {
@@ -216,7 +222,8 @@ final class Questions {
     Words(Compiler comp) { this.comp = comp; }
     /** What a register can have: `n` numbers from the first one on. A register that is not here can have anything. */
     final Map<Integer, long[]> can = new HashMap<>(); private void can(int r, long low, long n) { if (n > 0 && n <= WORKED) can.put(r, new long[] {low, n}); }
-    int at(int r) { int i = regs.indexOf(r); if (i < 0) { i = regs.size(); regs.add(r); } return i; }
+    int at(int r) { Integer i = places.get(r); if (i == null) { places.put(r, i = regs.size()); regs.add(r); } return i; }
+    private final Map<Integer, Integer> places = new HashMap<>();
     private int put(char c, int r) { Long k = comp.code.known(r); if (k != null) { key.append('=').append(c).append(k).append(' '); return -1; } int i = at(r); key.append(c).append(i).append(' '); return i; }
     private void list(Value[] l) { key.append('[').append(content(l)).append(']'); }
     private Part[] parts(V[] l) { Part[] r = new Part[l.length]; for (int i = 0; i < l.length; i++) r[i] = part(l[i]); return r; }
@@ -528,27 +535,35 @@ final class Questions {
     }
     /** `at`: in which states it is looked at. */
     Names names(Compiler.Uses u, Compiler.Scope c, int at) {
-      enables |= u.enables;
-      return names(comp.needs(u, c), at);
+      enables |= u.enables; Names n = names(comp.needs(u, c), at);
+      // TLC may work any of them out while it answers, and then it may keep a function in it without a list. With an ENABLED somewhere in the question it may do that once more.
+      if (!dry) for (Map<Compiler.Lazy, Later> m : later.values()) for (Compiler.Lazy z : m.keySet()) if (enables) comp.passed(z); else comp.touched(z, states[0], states[1]);
+      return n;
     }
     private Names names(Compiler.Needs u, int at) {
       for (int i = 0; i < u.vars.length; i++) { int m = Compiler.in(at, u.in[i]); if ((m & Compiler.NOW) != 0) variable(0, u.vars[i]); if ((m & Compiler.THEN) != 0) variable(1, u.vars[i]); }
       SymbolNode[] name = new SymbolNode[u.bound.length]; Object[] what = new Object[name.length], mine = new Object[name.length];
       for (int i = 0; i < name.length; i++) { Compiler.Scope s = u.bound[i]; name[i] = s.name; k.key.append('n').append(number(s.name)).append('='); what[i] = value(s.value, Compiler.in(at, u.at[i])); mine[i] = same; }
-      Compiler.Scope t = Compiler.Scope.Empty; for (int i = name.length - 1; i >= 0; i--) t = t.cons(name[i], mine[i]); return new Names(name, what, t);
+      Compiler.Scope t = Compiler.Scope.Empty; for (int i = name.length - 1; i >= 0; i--) t = t.cons(name[i], mine[i]); boolean[] own = new boolean[name.length]; for (int i = 0; i < own.length; i++) own[i] = name[i] == ToolGlobals.EXCEPT_AT || let(u.bound[i]); return new Names(name, what, t, own);
     }
+    /** Whether a name was defined in a LET: it stands for its own text. */
+    private boolean let(Compiler.Scope s) { return s.name instanceof OpDefNode && s.value instanceof Compiler.Lazy && ((Compiler.Lazy) s.value).expr == ((OpDefNode) s.name).getBody(); }
     /** What the last call of `value` stands for in the compiler. */
     private Object same;
     private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
     private Object value(Object v, int at) {
       if (v instanceof Compiler.Lazy && !dry) comp.use((Compiler.Lazy) v, false);
-      if (v instanceof Compiler.Lazy && at == Compiler.NOW) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); if (comp.doubt((Compiler.Lazy) v, states[0], states[1])) throw new Code.Ask("a function that TLC may keep without its values"); }
+      // TLC works a name out once more for an ENABLED, and remembers what it finds then: so the value that it has here does not count for the second place where it stands.
+      boolean twice = v instanceof Compiler.Lazy && twice((Compiler.Lazy) v);
+      if (v instanceof Compiler.Lazy && at == Compiler.NOW && !(twice && enables)) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); if (comp.doubt((Compiler.Lazy) v, states[0], states[1])) throw new Code.Ask("a function that TLC may keep without its values"); }
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
-      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]); k.key.append(sure ? "kept" : ""); if (comp.unsure(z, states[0], states[1])) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (comp.unsure(z, states[0], states[1]) && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } if (dry) { } else if (enables |= comp.uses(z.expr).enables) comp.passed(z); else comp.touched(z, states[0], states[1]); same = y; return l; } finally { depth--; } }
+      if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; Later one = later.computeIfAbsent(at, x -> new IdentityHashMap<>()).get(z); if (one != null) { k.key.append('^').append(one.number).append(' '); same = one.own; return one; } enables |= comp.uses(z.expr).enables; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]), other = comp.unsure(z, states[0], states[1], twice); k.key.append(sure ? "kept" : ""); if (other) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (other && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } l.own = y; later.get(at).put(z, l); same = y; return l; } finally { depth--; } }
       if (v instanceof V) return part(comp.sorted((V) v));
       if (v instanceof OpValue && !QuietTool.pure(v)) throw new Code.Ask("an operator in Java", true);
       k.key.append('d').append(number(v)).append(' '); same = v; return v;
     }
+    /** Whether a name stands in the question already, for some way to look at it. */ private boolean twice(Compiler.Lazy z) { for (Map<Compiler.Lazy, Later> m : later.values()) if (m.containsKey(z)) return true; return false; }
+    /** Those that are there already, for each way to look at them. */ private final Map<Integer, Map<Compiler.Lazy, Later>> later = new HashMap<>(); private int laters;
     private int depth; /** Whether somebody only wants to know what it reads. */ boolean dry; /** Whether nobody knows if TLC has kept some function in it without a list. */ boolean unsure; private boolean enables;
   }
   private Part[] given(Words k, V[] v) { if (v == null) return null; k.key.append("given "); return k.parts(v); }

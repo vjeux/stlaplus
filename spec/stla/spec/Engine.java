@@ -23,6 +23,8 @@ public final class Engine {
   Value given(TLCState s, int i) { return open(value(s, i)); }
   Value open(Value v) { return comp.lists && !Compiler.plain(v) ? Filled.open(v) : v; }
   /** Whether all parts of a value are listed and sorted. */
+  /** For `Once`: whether an expression that TLC has evaluated already gives the same again in the same state, and nobody notices it. */
+  public static boolean still(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.again = p.still = true; return p.of(e); }
   public static boolean listed(Value v) { return Compiler.plain(v); }
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   public static boolean steady(Value v) { return Questions.steady(v); }

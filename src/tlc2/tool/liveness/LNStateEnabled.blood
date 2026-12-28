@@ -30,19 +30,25 @@ pub const LNStateEnabled.null: LNStateEnabled = LNStateEnabled { r: 0 }
 @inline(always) pub fn LNStateEnabled.subscript_set(this: LNStateEnabled, v: ExprNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn LNStateEnabled.isBox_(this: LNStateEnabled, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn LNStateEnabled.isBox_set(this: LNStateEnabled, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LNStateEnabled.known_(this: LNStateEnabled, vm: VM) -> Once { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Once { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LNStateEnabled.known_set(this: LNStateEnabled, v: Once, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LNStateEnabled.quiet_(this: LNStateEnabled, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed).to_i8() }
+@inline(always) @overflow(wrap) pub fn LNStateEnabled.quiet_set(this: LNStateEnabled, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
 
-pub fn LNStateEnabled.init(this: LNStateEnabled, pred: ExprNode, con: Context_util, subscript: ExprNode, isBox: bool, vm: VM) {
+pub fn LNStateEnabled.init(this: LNStateEnabled, pred: ExprNode, con: Context_util, subscript: ExprNode, isBox: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     LNState.init(LNState { r: this.r }, con, vm)
+    this.known_set({ let _ = Once.on(vm, mut th)?; Once.new(0, vm, mut th)? }, vm)
     this.pred_set(pred, vm)
     this.subscript_set(subscript, vm)
     this.isBox_set(isBox, vm)
     return ()
 }
 pub fn LNStateEnabled.new(a0: ExprNode, a1: Context_util, a2: ExprNode, a3: bool, vm: VM, mut th: Th) -> LNStateEnabled needs { Os } fails { Ex } {
-    let this = LNStateEnabled { r: alloc(C_LNStateEnabled, 6, vm, mut th)? }
-    this.init(a0, a1, a2, a3, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = LNStateEnabled { r: alloc(C_LNStateEnabled, 8, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, vm, mut th)?
     published()
-    return this
+    return leave(this, sf, mut th)
 }
 
 // sTLA+: for the compiler, see `Parts`.
@@ -58,7 +64,28 @@ pub fn LNStateEnabled.new(a0: ExprNode, a1: Context_util, a2: ExprNode, a3: bool
     return this.isBox_(vm)
 }
 
+// sTLA+: the answer for the state of the last time, see `Once`: TLC asks for each step from it. `quiet`: whether that may be kept, 1 no, 2 yes.
 pub fn LNStateEnabled.eval(this: LNStateEnabled, tool: ITool, s1: TLCState, s2: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if this.quiet_(vm) == 0 {
+        let sf = th.enter(1, 1, vm)?
+        this.quiet_set((if (Once.quiet(tool, LNState.getContext(LNState { r: this.r }, vm), Arr.from([this.pred_(vm).r, this.subscript_(vm).r], C_ExprNode, vm, mut th)?.keep(sf, 0, vm), Once.on(vm, mut th)?, mut th)?) { 2i32 } else { 1 }).to_i8(), vm)
+        th.sp = sf
+    }
+    if (this.quiet_(vm) == 1) || !FastTool.is(tool.r, vm) {
+        return LNStateEnabled.eval1(this, tool, s1, s2, vm, mut th)?
+    }
+    // after an error, TLC does it once more and writes down each expression that it comes to
+    let k: Value = Once.value(this.known_(vm).nn(0xdaa0645)?, s1, vm, mut th)?
+    if k.r != 0 {
+        return BoolValue.cast(k.r, vm)?.val_(vm)
+    }
+    let w: i64 = MP.warned_(MP.on(vm, mut th)?)
+    let r: bool = LNStateEnabled.eval1(this, tool, s1, s2, vm, mut th)?
+    { let t1: Once = this.known_(vm); let t2: TLCState = s1; let t3: Value = if r { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } }; let t4: i64 = w; Once.keep_(t1.nn(0xd6fcfea)?, t2, t3, t4, vm, mut th)? }
+    return r
+}
+
+pub fn LNStateEnabled.eval1(this: LNStateEnabled, tool: ITool, s1: TLCState, s2: TLCState, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     // Note that s2 is useless.
     if this.isBox_(vm) && (this.subscript_(vm).r != 0) {
         return true

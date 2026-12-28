@@ -102,6 +102,8 @@ public final class QuietTool extends Tool {
   public static boolean prints(Object v) { if (!(v instanceof MethodValue)) return false; String s = method(v); return s.equals("tlc2.module.TLC.PrintT") || s.equals("tlc2.module.TLC.Print"); }
   /** `ToString`: it makes a string that TLC may not have had before, and does nothing else that somebody can notice. */
   public static boolean writes(Object v) { return v instanceof MethodValue && method(v).equals("tlc2.module.TLC.ToString"); }
+  /** `Assert` of the module TLC. */
+  public static boolean asserts(Object v) { return v instanceof MethodValue && method(v).equals("tlc2.module.TLC.Assert"); }
   /** The operators in Java that only look at their arguments. */
   public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
   public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }

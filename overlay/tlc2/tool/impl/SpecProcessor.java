@@ -2328,8 +2328,9 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 			final Class<?> idx = this.tlaClass.loadClass(ovrde);
 			if (idx != null && ITLCOverrides.class.isAssignableFrom(idx)) {
 				try {
-					final ITLCOverrides index = (ITLCOverrides) idx.newInstance();
-					final Class<?>[] candidateClasses = index.get();
+					// sTLA+: without the classes that only have operators for modules that are not there, if their files are known
+					final Class<?>[] needed = Overrides.of(idx, modSet.keySet());
+					final Class<?>[] candidateClasses = needed != null ? needed : ((ITLCOverrides) idx.newInstance()).get();
 					for (Class<?> c : candidateClasses) {
 						final Method[] candidateMethods = c.getDeclaredMethods();
 						LOOP: for (Method m : candidateMethods) {

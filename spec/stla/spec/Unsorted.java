@@ -14,7 +14,7 @@ import util.UniqueString;
  * its own, which are always sorted. So what the specification makes of such a text could differ, and with it even the states. In these specifications TLC does everything:
  * - One uses a constant like `[b |-> 2, a |-> 1] :> 7`. When TLC works out its constants, it sorts them, but not what stands in the domain of a function, nor the S of a `Seq(S)`. It has one object for each constant, and sorts these parts as soon as
  *   somebody compares it, in whatever state that is. The same holds for `TLCEval` of something constant.
- * - One has a VIEW or SYMMETRY, and makes a text of something in a state. For its fingerprint TLC sorts all of a state, but there it takes the fingerprint of something else, and the domains of the functions in the state stay as they were written.
+ * - One has a VIEW or SYMMETRY, and makes a text of something in a state, or there is a `-dump`, for which TLC writes all states. (With SYMMETRY and `-dump` nobody has found a case where it shows: it is treated alike to be careful.) For its fingerprint TLC sorts all of a state, but there it takes the fingerprint of something else, and the domains of the functions in the state stay as they were written.
  *   That only matters if something is written in another order than TLC has it: the fields of a record, or the parts of `f @@ g`.
  * - One has a constant that keeps something which TLC can list later, where nobody finds it who looks at the parts of the constant: what the condition of a filter or the body of a function gets from a LET, an argument or a bound name; what an EXCEPT
  *   has put into a function without a list; the S of a `Seq(S)`. TLC keeps that in its one object, and from the list on some errors do not come any more, see `QuietTool.own`. If it is the value of a name of the specification, it is no matter.
@@ -26,10 +26,10 @@ final class Unsorted {
   private final Tool tool; private final int id; private final boolean keyed; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); private boolean found, shown, mixed; private QuietTool quiet;
   private Unsorted(Tool t) { tool = t; id = t.getId(); keyed = t.getViewSpec() != null || Keys.symmetric(t); }
   /** Which one it is, for a report. */ private String what = "";
-  private static Tool last; private static boolean said;
-  /** Whether there is one in what the code would work out. */
-  static synchronized boolean in(Tool t) {
-    if (t == last) return said; Unsorted u = new Unsorted(t); if (TLCGlobals.getNumWorkers() > 1 && Shared.in(t)) { last = t; return said = true; }
+  private static Tool last; private static boolean said, dumped;
+  /** Whether there is one in what the code would work out. `dump`: TLC writes each new state to a file. */
+  static synchronized boolean in(Tool t, boolean dump) {
+    if (t == last && dump == dumped) return said; dumped = dump; Unsorted u = new Unsorted(t); u.shown = dump; if (TLCGlobals.getNumWorkers() > 1 && Shared.in(t)) { last = t; return said = true; }
     try { u.all(); } catch (StackOverflowError e) { u.found = true; } u.found |= u.keyed && u.shown && u.mixed;
     if (u.found) { Run.count("no code: a value that TLC sorts later"); if (Deopt.ON) Deopt.once("no code", u.what, "", "a value that TLC lists or sorts later"); } last = t; return said = u.found;
   }

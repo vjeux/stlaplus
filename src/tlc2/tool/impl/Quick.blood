@@ -15,10 +15,12 @@ pub const Quick.null: Quick = Quick { r: 0 }
 @inline(always) pub fn Quick.keep(this: Quick, sf: u32, k: u64, vm: VM) -> Quick { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Quick.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Quick }
 @inline(always) pub fn Quick.cast(o: u32, vm: VM) -> Quick fails { Ex } { if o != 0 && !Quick.is(o, vm) { fail badCast(o, C_Quick, vm) }; Quick { r: o } }
-@inline(always) pub fn Quick.ON_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3006].load(std.sync.Ordering.Relaxed) != 0 }
-@inline(always) pub fn Quick.ON_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3006].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Quick.SHUT_(vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[3007].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Quick.SHUT_set(v: Context_util, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3007].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Quick.ON_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3014].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Quick.ON_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3014].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Quick.DEEP_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3015].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Quick.DEEP_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3015].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Quick.SHUT_(vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[3016].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Quick.SHUT_set(v: Context_util, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3016].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Quick.init(this: Quick) {
     return ()
@@ -30,7 +32,54 @@ pub fn Quick.new(vm: VM, mut th: Th) -> Quick needs { Os } fails { Ex } {
     return this
 }
 
+// An operator that calls itself without an end only stops when the stack is full. Here each call takes much less of it than in Java's TLC, and the work for each can grow with the depth, for a set that gets larger, say. So the end would come much later than in TLC. That is why the
+// calls are counted: each one with what it and the expressions around it take at least in Java, in bytes (`least`), as measured with TLC's jar and the parallel collector. When these are twice as many as the stack has, it is full.
+/// What an expression takes at least of Java's stack while something in it is worked out. A name in front of an expression, and the names of a LET, take next to nothing.
+@inline(always) pub fn Quick.least(e: SemanticNode, vm: VM) -> i32 {
+    return if OpApplNode.is(e.r, vm) { 180i32 } else { 40 }
+}
+
+@overflow(wrap)
+pub fn Quick.stack(vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let b: i64 = 0i64
+    let base1: u32 = th.sp
+    try {
+        {
+            let sf = th.enter(3, 3, vm)?
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: RuntimeMXBean.getInputArguments_v(ManagementFactory.getRuntimeMXBean(ManagementFactory.on(vm, mut th)?, mut th)?.keep(sf, 0, vm).nn(0xfc00a52)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x2c862ab)?, vm, mut th)?.keep(sf, 0, vm)
+            while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+                th.poll(vm)
+                let s: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?
+                if Str.startsWith_Str(s.nn(0x3c09f1f)?, S_Xss, vm)? {
+                    b = Quick.size(Str.substring_int(s.keep(sf, 1, vm).nn(0x860c1a6)?, 4, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+                } else if Str.startsWith_Str(s.nn(0x3c09f1f)?, S_XX_ThreadStackSize, vm)? {
+                    b = 1024i64 * Quick.size(Str.substring_int(s.keep(sf, 1, vm).nn(0x860c1a6)?, 20, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?
+                }
+            }
+            th.sp = sf
+        }
+    } catch { ee1 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        let xx1: Throwable = caught(ee1, sf, vm, mut th)
+        if RuntimeException.is(xx1.r, vm) {
+            let e: RuntimeException = RuntimeException { r: xx1.r }
+        } else { fail ee1 }
+        th.sp = sf
+    } }
+    return if b <= 0i64 { 1048576i64 } else { b }
+}
+
+@overflow(wrap)
+pub fn Quick.size(s: Str, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let n: i32 = Str.length(s.nn(0xe85ccab)?, vm)? - 1
+    let k: i32 = Str.indexOf_int(S_kKmMgG, Str.charAt(s.nn(0xd49a419)?, n, vm, mut th)?.to_i32(), vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    return leave(Long.parseLong_Str((if k < 0 { s } else { Str.substring_int_int(s.nn(0xd329795)?, 0, n, vm, mut th)? }).keep(sf, 0, vm), Long.on(vm, mut th)?, mut th)? << (if k < 0 { 0 } else { 10 * ((k / 2) + 1) }).to_i64(), sf, mut th)
+}
+
 // What TLC has where there are no names of this definition.
+// For a call from here. `around`: what it and the expressions around it take. Those that wait for an argument that is worked out later are not counted.
 // TLC's chain with these names.
 // The same for TLC. A value that is there stays the one. Without one, it takes the names as they are now: those of quantifiers have other values later.
 // What stands in the place of an argument: a value that is there already, or something for later.
@@ -39,7 +88,7 @@ pub fn Quick.new(vm: VM, mut th: Th) -> Quick needs { Os } fails { Ex } {
 pub fn Quick.call(d: Quick_Def, t: Tool, args: Arr, c: Context_util, s0: TLCState, s1: TLCState, control: i32, cm: CostModel, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
     let sf = th.enter(2, 2, vm)?
     let b: Quick_Node = Quick_Def.body(d.nn(0xbdb849a)?, t, vm, mut th)?.keep(sf, 0, vm)
-    let f: Quick_Frame = Quick_Frame.new(d.nn(0x8481b18)?.size_(vm), t, s0, s1, cm, Context_util.shut(c.nn(0xe3fedbf)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 1, vm)
+    let f: Quick_Frame = Quick_Frame.new_int_Tool_TLCState_TLCState_CostModel_Context_util_int(d.nn(0x8481b18)?.size_(vm), t, s0, s1, cm, Context_util.shut(c.nn(0xe3fedbf)?, vm, mut th)?.keep(sf, 1, vm), 0, vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
         while i < args.len(0x21f5f7c, vm)? {
@@ -57,19 +106,21 @@ pub fn Quick.call(d: Quick_Def, t: Tool, args: Arr, c: Context_util, s0: TLCStat
 }
 
 // Static initializers
+@overflow(wrap)
 pub fn Quick.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     Quick.ON_set(!Str.equals(S_false, Object { r: System.getProperty_Str(S_stla_quick, System.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)? && !LazyValue.LAZYEVAL_OFF_(LazyValue.on(vm, mut th)?), vm)
+    Quick.DEEP_set(Math.min_long_long(1073741824i64, 2i64 * Quick.stack(vm, mut th)?).to_i32(), vm)
     Quick.SHUT_set(Context_util.shut(({ let t1: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); let t2: SymbolNode = SymbolNode { r: ToolGlobals.EXCEPT_AT_(ToolGlobals.on(vm, mut th)?).r }; let t3: Object = Object { r: IntValue.ValOne_(IntValue.on(vm, mut th)?).r }; Context_util.let_(t1.nn(0xbc88cda)?, t2, t3, vm, mut th)? }).keep(sf, 0, vm).nn(0x0950468)?, vm, mut th)?, vm)
     th.sp = sf; return ()
 }
-@inline(always) pub fn Quick.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3005) { return vm }; Quick.start(vm, mut th)?; vm }
+@inline(always) pub fn Quick.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3013) { return vm }; Quick.start(vm, mut th)?; vm }
 @cold pub fn Quick.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(3005, C_Quick, vm, mut th)? { return () }
+    if !initBegin(3013, C_Quick, vm, mut th)? { return () }
     try {
         Quick.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(3005, C_Quick, e, vm, mut th) } }
-    initEnd(3005, vm)
+    } catch { e => { fail initFailed(3013, C_Quick, e, vm, mut th) } }
+    initEnd(3013, vm)
 }
 
 // A definition.
@@ -199,20 +250,40 @@ pub const Quick_Frame.null: Quick_Frame = Quick_Frame { r: 0 }
 @inline(always) pub fn Quick_Frame.cm_set(this: Quick_Frame, v: CostModel, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Quick_Frame.base_(this: Quick_Frame, vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Context_util { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Quick_Frame.base_set(this: Quick_Frame, v: Context_util, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Quick_Frame.deep_(this: Quick_Frame, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Quick_Frame.deep_set(this: Quick_Frame, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
-pub fn Quick_Frame.init(this: Quick_Frame, n: i32, t: Tool, a: TLCState, b: TLCState, c: CostModel, d: Context_util, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Quick_Frame.init_int_Tool_TLCState_TLCState_CostModel_Context_util_int(this: Quick_Frame, n: i32, t: Tool, a: TLCState, b: TLCState, c: CostModel, d: Context_util, e: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.at_set(Arr.new(n, C_Object, vm, mut th)?, vm)
     this.tool_set(t, vm)
     this.s0_set(a, vm)
     this.s1_set(b, vm)
     this.cm_set(c, vm)
     this.base_set(d, vm)
+    this.deep_set(e, vm)
+    if e > Quick.DEEP_(Quick.on(vm, mut th)?) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StackOverflowError.new(vm, mut th)? }).r)
+    }
     return ()
 }
-pub fn Quick_Frame.new(a0: i32, a1: Tool, a2: TLCState, a3: TLCState, a4: CostModel, a5: Context_util, vm: VM, mut th: Th) -> Quick_Frame needs { Os } fails { Ex } {
+pub fn Quick_Frame.new_int_Tool_TLCState_TLCState_CostModel_Context_util_int(a0: i32, a1: Tool, a2: TLCState, a3: TLCState, a4: CostModel, a5: Context_util, a6: i32, vm: VM, mut th: Th) -> Quick_Frame needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Quick_Frame { r: alloc(C_Quick_Frame, 7, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(a0, a1, a2, a3, a4, a5, vm, mut th)?
+    let this = Quick_Frame { r: alloc(C_Quick_Frame, 8, vm, mut th)? }.keep(sf, 0, vm)
+    this.init_int_Tool_TLCState_TLCState_CostModel_Context_util_int(a0, a1, a2, a3, a4, a5, a6, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Quick_Frame.init_int_Quick_Frame_Context_util_int(this: Quick_Frame, n: i32, f: Quick_Frame, d: Context_util, around: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, 3, vm)?
+    Quick_Frame.init_int_Tool_TLCState_TLCState_CostModel_Context_util_int(this, n, f.nn(0x4f97025)?.tool_(vm).keep(sf, 2, vm), f.nn(0x0aa6fcc)?.s0_(vm).keep(sf, 1, vm), f.nn(0x7c7b2bb)?.s1_(vm).keep(sf, 0, vm), f.nn(0x9f1b3ca)?.cm_(vm), d, f.nn(0x08b1a5c)?.deep_(vm) + around, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn Quick_Frame.new_int_Quick_Frame_Context_util_int(a0: i32, a1: Quick_Frame, a2: Context_util, a3: i32, vm: VM, mut th: Th) -> Quick_Frame needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Quick_Frame { r: alloc(C_Quick_Frame, 8, vm, mut th)? }.keep(sf, 0, vm)
+    this.init_int_Quick_Frame_Context_util_int(a0, a1, a2, a3, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
@@ -306,7 +377,7 @@ pub fn Quick_Later.lazy(this: Quick_Later, vm: VM, mut th: Th) -> LazyValue need
 pub const Quick_Node.null: Quick_Node = Quick_Node { r: 0 }
 @inline(always) pub fn Quick_Node.nn(this: Quick_Node, site: u64) -> Quick_Node fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn Quick_Node.keep(this: Quick_Node, sf: u32, k: u64, vm: VM) -> Quick_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn Quick_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Quick_Node && k <= 3650) || (k >= CLASS_COUNT && vm.isUser(k, C_Quick_Node)) }
+@inline(always) pub fn Quick_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Quick_Node && k <= 3659) || (k >= CLASS_COUNT && vm.isUser(k, C_Quick_Node)) }
 @inline(always) pub fn Quick_Node.cast(o: u32, vm: VM) -> Quick_Node fails { Ex } { if o != 0 && !Quick_Node.is(o, vm) { fail badCast(o, C_Quick_Node, vm) }; Quick_Node { r: o } }
 @inline(always) pub fn Quick_Node.expr_(this: Quick_Node, vm: VM) -> SemanticNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SemanticNode { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Quick_Node.expr_set(this: Quick_Node, v: SemanticNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
@@ -481,16 +552,19 @@ pub const Quick_Call.null: Quick_Call = Quick_Call { r: 0 }
 @inline(always) pub fn Quick_Call.d_set(this: Quick_Call, v: Quick_Def, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Quick_Call.args_(this: Quick_Call, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Quick_Call.args_set(this: Quick_Call, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Quick_Call.around_(this: Quick_Call, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Quick_Call.around_set(this: Quick_Call, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn Quick_Call.init(this: Quick_Call, e: SemanticNode, s: Quick_Scope, d: Quick_Def, a: Arr, vm: VM) {
+pub fn Quick_Call.init(this: Quick_Call, e: SemanticNode, s: Quick_Scope, d: Quick_Def, a: Arr, i: i32, vm: VM) {
     Quick_Node.init(Quick_Node { r: this.r }, e, s, vm)
     this.d_set(d, vm)
     this.args_set(a, vm)
+    this.around_set(i, vm)
     return ()
 }
-pub fn Quick_Call.new(a0: SemanticNode, a1: Quick_Scope, a2: Quick_Def, a3: Arr, vm: VM, mut th: Th) -> Quick_Call needs { Os } fails { Ex } {
-    let this = Quick_Call { r: alloc(C_Quick_Call, 5, vm, mut th)? }
-    this.init(a0, a1, a2, a3, vm)
+pub fn Quick_Call.new(a0: SemanticNode, a1: Quick_Scope, a2: Quick_Def, a3: Arr, a4: i32, vm: VM, mut th: Th) -> Quick_Call needs { Os } fails { Ex } {
+    let this = Quick_Call { r: alloc(C_Quick_Call, 6, vm, mut th)? }
+    this.init(a0, a1, a2, a3, a4, vm)
     published()
     return this
 }
@@ -499,7 +573,7 @@ pub fn Quick_Call.new(a0: SemanticNode, a1: Quick_Scope, a2: Quick_Def, a3: Arr,
 pub fn Quick_Call.of(this: Quick_Call, f: Quick_Frame, control: i32, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
     let sf = th.enter(2, 3, vm)?
     let b: Quick_Node = ({ let t1: Quick_Def = this.d_(vm); let t2: Tool = f.nn(0x4f97025)?.tool_(vm); Quick_Def.body(t1.nn(0xf2c1efc)?, t2, vm, mut th)? }).keep(sf, 0, vm)
-    let g: Quick_Frame = Quick_Frame.new(this.d_(vm).nn(0x42fe73e)?.size_(vm), f.nn(0x4f97025)?.tool_(vm), f.nn(0x0aa6fcc)?.s0_(vm), f.nn(0x7c7b2bb)?.s1_(vm), f.nn(0x9f1b3ca)?.cm_(vm), if (Quick_Node { r: this.r }.scope__(vm).r == 0) { f.nn(0x2237089)?.base_(vm) } else { Quick.SHUT_(Quick.on(vm, mut th)?) }, vm, mut th)?.keep(sf, 1, vm)
+    let g: Quick_Frame = Quick_Frame.new_int_Quick_Frame_Context_util_int(this.d_(vm).nn(0x42fe73e)?.size_(vm), f, if (Quick_Node { r: this.r }.scope__(vm).r == 0) { f.nn(0x2237089)?.base_(vm) } else { Quick.SHUT_(Quick.on(vm, mut th)?) }, this.around_(vm), vm, mut th)?.keep(sf, 1, vm)
     {
         let i: i32 = 0
         th.more(sf, 2, 3, vm)
@@ -664,52 +738,52 @@ pub fn Quick_Java.kind(v: MethodValue, vm: VM, mut th: Th) -> i32 needs { Os } f
     }
     {
         th.more(sf, 1, 2, vm)
-        let s8853_: Str = ({ let t1: Str = m; let t2: i32 = Str.lastIndexOf_int(m.nn(0xf38ae0b)?, 46, vm, mut th)? + 1; Str.substring_int(t1.nn(0x389ce9d)?, t2, vm, mut th)? }).keep(sf, 1, vm)
-        let tmp8853_: i32 = -1
-        match Str.hashCode(s8853_.nn(0x7cc1c39)?, vm, mut th)? {
+        let s10642_: Str = ({ let t1: Str = m; let t2: i32 = Str.lastIndexOf_int(m.nn(0xf38ae0b)?, 46, vm, mut th)? + 1; Str.substring_int(t1.nn(0x389ce9d)?, t2, vm, mut th)? }).keep(sf, 1, vm)
+        let tmp10642_: i32 = -1
+        match Str.hashCode(s10642_.nn(0x7cc1c39)?, vm, mut th)? {
             2490810 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_Plus.r }, vm, mut th)?) {
-                    tmp8853_ = 0
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_Plus.r }, vm, mut th)?) {
+                    tmp10642_ = 0
                 }
             }
             74348624 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_Minus.r }, vm, mut th)?) {
-                    tmp8853_ = 1
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_Minus.r }, vm, mut th)?) {
+                    tmp10642_ = 1
                 }
             }
             2440 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_LT.r }, vm, mut th)?) {
-                    tmp8853_ = 2
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_LT.r }, vm, mut th)?) {
+                    tmp10642_ = 2
                 }
             }
             2425 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_LE.r }, vm, mut th)?) {
-                    tmp8853_ = 3
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_LE.r }, vm, mut th)?) {
+                    tmp10642_ = 3
                 }
             }
             2285 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_GT.r }, vm, mut th)?) {
-                    tmp8853_ = 4
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_GT.r }, vm, mut th)?) {
+                    tmp10642_ = 4
                 }
             }
             70451 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_GEQ.r }, vm, mut th)?) {
-                    tmp8853_ = 5
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_GEQ.r }, vm, mut th)?) {
+                    tmp10642_ = 5
                 }
             }
             2047371417 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_Divide.r }, vm, mut th)?) {
-                    tmp8853_ = 6
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_Divide.r }, vm, mut th)?) {
+                    tmp10642_ = 6
                 }
             }
             77538 => {
-                if (Str.equals(s8853_.nn(0xb93f537)?, Object { r: S_Mod.r }, vm, mut th)?) {
-                    tmp8853_ = 7
+                if (Str.equals(s10642_.nn(0xb93f537)?, Object { r: S_Mod.r }, vm, mut th)?) {
+                    tmp10642_ = 7
                 }
             }
             _ => {}
         }
-        match tmp8853_ {
+        match tmp10642_ {
             0 => {
                 return leave(1, sf, mut th)
             }
@@ -1566,13 +1640,15 @@ pub const Quick_Maker.null: Quick_Maker = Quick_Maker { r: 0 }
 @inline(always) pub fn Quick_Maker.tool_set(this: Quick_Maker, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Quick_Maker.size_(this: Quick_Maker, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Quick_Maker.size_set(this: Quick_Maker, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Quick_Maker.around_(this: Quick_Maker, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Quick_Maker.around_set(this: Quick_Maker, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Quick_Maker.init(this: Quick_Maker, t: Tool, vm: VM) {
     this.tool_set(t, vm)
     return ()
 }
 pub fn Quick_Maker.new(a0: Tool, vm: VM, mut th: Th) -> Quick_Maker needs { Os } fails { Ex } {
-    let this = Quick_Maker { r: alloc(C_Quick_Maker, 3, vm, mut th)? }
+    let this = Quick_Maker { r: alloc(C_Quick_Maker, 4, vm, mut th)? }
     this.init(a0, vm)
     published()
     return this
@@ -1597,8 +1673,18 @@ pub fn Quick_Maker.nodes(this: Quick_Maker, l: Arr, s: Quick_Scope, vm: VM, mut 
     return leave(r, sf, mut th)
 }
 
+// Bytes of Java's stack for the expression that is looked at, and for all around it in its definition.
 @overflow(wrap)
 pub fn Quick_Maker.node(this: Quick_Maker, e: SemanticNode, s: Quick_Scope, vm: VM, mut th: Th) -> Quick_Node needs { Os } fails { Ex } {
+    let l: i32 = Quick.least(e, Quick.on(vm, mut th)?)
+    this.around_set(this.around_(vm) + l, vm)
+    let n: Quick_Node = Quick_Maker.node1(this, e, s, vm, mut th)?
+    this.around_set(this.around_(vm) - l, vm)
+    return n
+}
+
+@overflow(wrap)
+pub fn Quick_Maker.node1(this: Quick_Maker, e: SemanticNode, s: Quick_Scope, vm: VM, mut th: Th) -> Quick_Node needs { Os } fails { Ex } {
     match SemanticNode.getKind(e.nn(0x98be780)?, vm) {
         ASTConstants.NumeralKind | ASTConstants.DecimalKind | ASTConstants.StringKind => {
             {
@@ -1675,6 +1761,9 @@ pub fn Quick_Maker.appl(this: Quick_Maker, e: OpApplNode, s: Quick_Scope, vm: VM
     let n: SymbolNode = OpApplNode.getOperator(e.nn(0xa054f9b)?, vm)
     let a: Arr = OpApplNode.getArgs(e.nn(0x69151ea)?, vm)
     let op: i32 = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(n.nn(0xa65aa51)?, vm), BuiltInOPs.on(vm, mut th)?)?
+    if (({ let t1: SemanticNode = SemanticNode { r: e.r }; let t2: i32 = Once.ID_(Once.on(vm, mut th)?); SemanticNode.getToolObject(t1.nn(0xf984f3e)?, t2, vm)? }).r != 0) {
+        return Quick_Node { r: Quick_Other.new(SemanticNode { r: e.r }, s, vm, mut th)?.r }
+    }
     if op == 0 {
         if a.len(0x3fe6da9, vm)? == 0 {
             let x: Quick_Node = Quick_Maker.name(this, SemanticNode { r: e.r }, n, s, vm, mut th)?
@@ -1692,10 +1781,10 @@ pub fn Quick_Maker.appl(this: Quick_Maker, e: OpApplNode, s: Quick_Scope, vm: VM
             }
         }
         if (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind) {
-            return if ((a.len(0x3fe6da9, vm)? == 0) && (({ let t1: Tool = this.tool_(vm); let t2: SymbolNode = n; let t3: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t1.nn(0xc86410e)?, t2, t3, false, vm, mut th)? }).r == n.r)) { Quick_Node { r: Quick_Var.new(SemanticNode { r: e.r }, s, SymbolNode.getName(n.nn(0xa65aa51)?, vm), vm, mut th)?.r } } else { Quick_Node { r: Quick_Other.new(SemanticNode { r: e.r }, s, vm, mut th)?.r } }
+            return if ((a.len(0x3fe6da9, vm)? == 0) && (({ let t3: Tool = this.tool_(vm); let t4: SymbolNode = n; let t5: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t3.nn(0xc86410e)?, t4, t5, false, vm, mut th)? }).r == n.r)) { Quick_Node { r: Quick_Var.new(SemanticNode { r: e.r }, s, SymbolNode.getName(n.nn(0xa65aa51)?, vm), vm, mut th)?.r } } else { Quick_Node { r: Quick_Other.new(SemanticNode { r: e.r }, s, vm, mut th)?.r } }
         }
         let sf = th.open(1, 3, vm)?
-        let v: Object = ({ let t4: Tool = this.tool_(vm); let t5: SymbolNode = n; let t6: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t4.nn(0xc86410e)?, t5, t6, false, vm, mut th)? }).keep(sf, 0, vm)
+        let v: Object = ({ let t6: Tool = this.tool_(vm); let t7: SymbolNode = n; let t8: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t6.nn(0xc86410e)?, t7, t8, false, vm, mut th)? }).keep(sf, 0, vm)
         if OpDefNode.is(v.r, vm) {
             let d: OpDefNode = OpDefNode { r: v.r }
             if a.len(0x3fe6da9, vm)? == 0 {
@@ -1724,7 +1813,7 @@ pub fn Quick_Maker.appl(this: Quick_Maker, e: OpApplNode, s: Quick_Scope, vm: VM
                     }
                 }
                 th.more(sf, 1, 3, vm)
-                return leave(Quick_Node { r: Quick_Call.new(SemanticNode { r: e.r }, s, q.keep(sf, 2, vm), Quick_Maker.nodes(this, a, s, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }, sf, mut th)
+                return leave(Quick_Node { r: Quick_Call.new(SemanticNode { r: e.r }, s, q.keep(sf, 2, vm), Quick_Maker.nodes(this, a, s, vm, mut th)?.keep(sf, 1, vm), this.around_(vm), vm, mut th)?.r }, sf, mut th)
             }
         } else if MethodValue.is(v.r, vm) {
             {
@@ -1802,7 +1891,7 @@ pub fn Quick_Maker.appl(this: Quick_Maker, e: OpApplNode, s: Quick_Scope, vm: VM
         ToolGlobals.OPCODE_rs => {
             {
                 let sf = th.open(2, 2, vm)?
-                let v: Object = ({ let t7: SemanticNode = SemanticNode { r: ExprOrOpArgNode { r: a.at(1, 0x6ee3840, vm)? }.r }; let t8: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SemanticNode.getToolObject(t7.nn(0x6260e16)?, t8, vm)? }).keep(sf, 0, vm)
+                let v: Object = ({ let t9: SemanticNode = SemanticNode { r: ExprOrOpArgNode { r: a.at(1, 0x6ee3840, vm)? }.r }; let t10: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SemanticNode.getToolObject(t9.nn(0x6260e16)?, t10, vm)? }).keep(sf, 0, vm)
                 return leave(if Value.is(v.r, vm) { Quick_Node { r: Quick_Field.new(SemanticNode { r: e.r }, s, Quick_Maker.node(this, SemanticNode { r: ExprOrOpArgNode { r: a.at(0, 0x6ee3840, vm)? }.r }, s, vm, mut th)?.keep(sf, 1, vm), Value { r: v.r }, vm, mut th)?.r } } else { Quick_Node { r: Quick_Other.new(SemanticNode { r: e.r }, s, vm, mut th)?.r } }, sf, mut th)
             }
         }
@@ -1816,7 +1905,7 @@ pub fn Quick_Maker.appl(this: Quick_Maker, e: OpApplNode, s: Quick_Scope, vm: VM
                     while i < a.len(0x3fe6da9, vm)? {
                         th.poll(vm)
                         let p: Arr = OpApplNode.getArgs(OpApplNode.cast(ExprOrOpArgNode { r: a.at(i, 0x6ee3840, vm)? }.r, vm)?.nn(0xb47cbec)?, vm)
-                        let v: Object = { let t9: SemanticNode = SemanticNode { r: ExprOrOpArgNode { r: p.at(0, 0x30797d8, vm)? }.r }; let t10: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SemanticNode.getToolObject(t9.nn(0x9e031bd)?, t10, vm)? }
+                        let v: Object = { let t11: SemanticNode = SemanticNode { r: ExprOrOpArgNode { r: p.at(0, 0x30797d8, vm)? }.r }; let t12: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SemanticNode.getToolObject(t11.nn(0x9e031bd)?, t12, vm)? }
                         if !StringValue.is(v.r, vm) {
                             return leave(Quick_Node { r: Quick_Other.new(SemanticNode { r: e.r }, s, vm, mut th)?.r }, sf, mut th)
                         }

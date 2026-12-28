@@ -22,6 +22,18 @@ import util.UniqueString;
 final class Quick implements ToolGlobals {
   static final boolean ON = !"false".equals(System.getProperty("stla.quick")) && !LazyValue.LAZYEVAL_OFF;
 
+  /**
+   * An operator that calls itself without an end only stops when the stack is full. Here each call takes much less of it than in Java's TLC, and the work for each can grow with the depth, for a set that gets larger, say. So the end would come much later than in TLC. That is why the
+   * calls are counted: each one with what it and the expressions around it take at least in Java, in bytes (`least`), as measured with TLC's jar and the parallel collector. When these are twice as many as the stack has, it is full.
+   */
+  private static final int DEEP = (int) Math.min(1 << 30, 2 * stack());
+  /** What an expression takes at least of Java's stack while something in it is worked out. A name in front of an expression, and the names of a LET, take next to nothing. */
+  private static int least(SemanticNode e) { return e instanceof OpApplNode ? 180 : 40; }
+  private static long stack() {
+    long b = 0; try { for (String s : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) if (s.startsWith("-Xss")) b = size(s.substring(4)); else if (s.startsWith("-XX:ThreadStackSize=")) b = 1024 * size(s.substring(20)); } catch (RuntimeException e) { } return b <= 0 ? 1 << 20 : b;
+  }
+  private static long size(String s) { int n = s.length() - 1; int k = "kKmMgG".indexOf(s.charAt(n)); return Long.parseLong(k < 0 ? s : s.substring(0, n)) << (k < 0 ? 0 : 10 * (k / 2 + 1)); }
+
   /** A definition. */
   static final class Def {
     final OpDefNode of; final int tool; private volatile Node body; int size; final FormalParamNode[] formals;
@@ -34,8 +46,10 @@ final class Quick implements ToolGlobals {
 
   /** What one call has: the arguments, the names of its LETs, and those of its quantifiers. Each is a value, a `Later`, or a `LazyValue` of TLC. */
   static final class Frame {
-    final Object[] at; final Tool tool; final TLCState s0, s1; final CostModel cm; /** What TLC has where there are no names of this definition. */ final Context base;
-    Frame(int n, Tool t, TLCState a, TLCState b, CostModel c, Context d) { at = new Object[n]; tool = t; s0 = a; s1 = b; cm = c; base = d; }
+    final Object[] at; final Tool tool; final TLCState s0, s1; final CostModel cm; /** What TLC has where there are no names of this definition. */ final Context base; private final int deep;
+    Frame(int n, Tool t, TLCState a, TLCState b, CostModel c, Context d, int e) { at = new Object[n]; tool = t; s0 = a; s1 = b; cm = c; base = d; deep = e; if (e > DEEP) throw new StackOverflowError(); }
+    /** For a call from here. `around`: what it and the expressions around it take. Those that wait for an argument that is worked out later are not counted. */
+    Frame(int n, Frame f, Context d, int around) { this(n, f.tool, f.s0, f.s1, f.cm, d, f.deep + around); }
     /** TLC's chain with these names. */
     Context context(Scope s) { if (s == null) return base; Object v = at[s.at]; Context c = context(s.next); return c.let(s.name, v instanceof Later ? ((Later) v).lazy() : v); }
     Value value(int i, int control) { Object v = at[i]; return v instanceof Value ? v instanceof LazyValue ? ((LazyValue) v).getValue(tool, s0, s1, control) : (Value) v : ((Later) v).value(control); }
@@ -59,7 +73,7 @@ final class Quick implements ToolGlobals {
 
   /** TLC calls the body of `d`. */
   static Value call(Def d, Tool t, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
-    Node b = d.body(t); Frame f = new Frame(d.size, t, s0, s1, cm, c.shut()); for (int i = 0; i < args.length; i++) f.at[i] = t.getVal(args[i], c, true, cm, t.toolId); return b.of(f, control);
+    Node b = d.body(t); Frame f = new Frame(d.size, t, s0, s1, cm, c.shut(), 0); for (int i = 0; i < args.length; i++) f.at[i] = t.getVal(args[i], c, true, cm, t.toolId); return b.of(f, control);
   }
 
   /** What a definition sees instead of the names of whoever uses it. */
@@ -79,9 +93,9 @@ final class Quick implements ToolGlobals {
     Value of(Frame f, int control) { Object v = f.s0.lookup(name); return v != null ? (Value) v : tlc(f, control); } // as an argument it is one for later, as in TLC: whoever gets it can ask for it in the next state
   }
   static final class Call extends Node {
-    final Def d; final Node[] args; Call(SemanticNode e, Scope s, Def d, Node[] a) { super(e, s); this.d = d; args = a; }
+    final Def d; final Node[] args; final int around; Call(SemanticNode e, Scope s, Def d, Node[] a, int i) { super(e, s); this.d = d; args = a; around = i; }
     Value of(Frame f, int control) {
-      Node b = d.body(f.tool); Frame g = new Frame(d.size, f.tool, f.s0, f.s1, f.cm, scope == null ? f.base : SHUT);
+      Node b = d.body(f.tool); Frame g = new Frame(d.size, f, scope == null ? f.base : SHUT, around);
       for (int i = 0; i < args.length; i++) g.at[i] = args[i].later(f); return b.of(g, control);
     }
   }
@@ -236,7 +250,10 @@ final class Quick implements ToolGlobals {
     private final Tool tool; int size; Maker(Tool t) { tool = t; }
     Scope add(Scope s, SymbolNode n) { return new Scope(n, size++, s); }
     private Node[] nodes(ExprOrOpArgNode[] l, Scope s) { Node[] r = new Node[l.length]; for (int i = 0; i < r.length; i++) r[i] = node(l[i], s); return r; }
-    Node node(SemanticNode e, Scope s) {
+    /** Bytes of Java's stack for the expression that is looked at, and for all around it in its definition. */
+    private int around;
+    Node node(SemanticNode e, Scope s) { int l = least(e); around += l; Node n = node1(e, s); around -= l; return n; }
+    private Node node1(SemanticNode e, Scope s) {
       switch (e.getKind()) {
         case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: { Object v = e.getToolObject(tool.toolId); return v instanceof Value ? new Const(e, s, (Value) v) : new Other(e, s); }
         case ASTConstants.AtNodeKind: return name(e, EXCEPT_AT, s);
@@ -252,7 +269,7 @@ final class Quick implements ToolGlobals {
     }
     private Node name(SemanticNode e, SymbolNode n, Scope s) { for (Scope i = s; i != null; i = i.next) if (i.name == n) return new Name(e, s, i.at); return null; }
     private Node appl(OpApplNode e, Scope s) {
-      SymbolNode n = e.getOperator(); ExprOrOpArgNode[] a = e.getArgs(); int op = BuiltInOPs.getOpCode(n.getName());
+      SymbolNode n = e.getOperator(); ExprOrOpArgNode[] a = e.getArgs(); int op = BuiltInOPs.getOpCode(n.getName()); if (e.getToolObject(Once.ID) != null) return new Other(e, s);
       if (op == 0) {
         if (a.length == 0) { Node x = name(e, n, s); if (x != null) return x; }
         for (Scope i = s; i != null; i = i.next) if (i.name == n) return new Other(e, s);
@@ -260,7 +277,7 @@ final class Quick implements ToolGlobals {
         Object v = tool.lookup(n, Context.Empty, false);
         if (v instanceof OpDefNode) {
           OpDefNode d = (OpDefNode) v; if (a.length == 0) { Value k = tool.steady(n); if (k != null) return new Const(e, s, k); }
-          op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { Def q = tool.quick(d); if (q == null || q.formals.length != a.length) return new Other(e, s); for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); return new Call(e, s, q, nodes(a, s)); }
+          op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { Def q = tool.quick(d); if (q == null || q.formals.length != a.length) return new Other(e, s); for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); return new Call(e, s, q, nodes(a, s), around); }
         } else if (v instanceof MethodValue) { for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); return a.length == 0 ? new Other(e, s) : new Java(e, s, (MethodValue) v, nodes(a, s), Java.kind((MethodValue) v)); }
         else if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue) && a.length == 0) return new Const(e, s, (Value) v);
         else return new Other(e, s);

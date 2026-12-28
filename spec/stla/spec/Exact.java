@@ -30,8 +30,8 @@ public final class Exact {
   /** What has failed: the next states, a constraint or an implied action; an invariant; something in a temporal property. */
   public static final int STEP = 0, INVARIANT = 1, TEMPORAL = 2;
   private static final class Found extends RuntimeException { Found() { super("found", null, false, false); } }
-  /** Null if the error has to stay as it is. */
-  static Exact of(Tool tool, Records file, NavigableMap<Long, Long> disk, TLCState state, TLCState next, Throwable e, int what, int places) {
+  /** Null if the error has to stay as it is. `dump`: TLC writes each new state to a file, right after its fingerprint. That lists all sets and functions in it, and sorts them, so the states that are made again are written, too. */
+  static Exact of(Tool tool, Records file, NavigableMap<Long, Long> disk, boolean dump, TLCState state, TLCState next, Throwable e, int what, int places) {
     boolean invariants = what == INVARIANT;
     if (!(e instanceof RuntimeException) || e instanceof INextStateFunctor.InvariantViolatedException || !pure(tool) || what == TEMPORAL && !temporal(tool)) return null; int hush = Hush.mute();
     try {
@@ -39,12 +39,12 @@ public final class Exact {
       while (true) { long[] r = file.at(by, at); way.add(new long[] {r[2], at, by}); if (r[0] == 1) break; at = r[0]; by = (int) r[1]; }
       TLCState s = null; for (int i = way.size() - 1; i >= 0; i--) {
         long[] w = way.get(i); TLCState t; if (s == null) t = first(tool, w[0]); else { TLCStateInfo x = tool.getState(w[0], s); t = x == null ? null : x.state; } if (t == null) return null; // TLC looks for it in the same way for its trace, and then says itself that it isn't there: a constant that it has listed meanwhile can have other members, or equal ones that are written in another way.
-        t.uid = w[1]; t.workerId = (short) w[2]; if (disk != null) { Map.Entry<Long, Long> p = disk.floorEntry(w[1]); if (p != null && p.getValue() >= w[1]) t = read(t); } s = t;
+        if (dump) t.toString(); t.uid = w[1]; t.workerId = (short) w[2]; if (disk != null) { Map.Entry<Long, Long> p = disk.floorEntry(w[1]); if (p != null && p.getValue() >= w[1]) t = read(t); } s = t;
       }
       // Up to symmetry or with a view, the trace that TLC prints can lead to another state with this fingerprint. Then TLC's own state is not known here.
       if (Keys.symmetric(tool) || tool.getViewSpec() != null) { TLCState x = copy(s), y = copy(state); if (x == null || y == null || !read(x).equals(read(y))) return null; }
       Run.count("an error on the states that TLC has"); if (what == TEMPORAL) return all(tool, s, places);
-      long print = invariants ? next.fingerPrint() : 0; Throwable here = next == null ? again(tool, state, print, false).error : once(tool, state, next, invariants); Exact there = again(tool, s, print, invariants);
+      boolean show = dump && next != null && next.uid != TLCState.INIT_UID; long print = invariants || show ? next.fingerPrint() : 0; Throwable here = next == null ? again(tool, state, print, false, false).error : once(tool, state, next, invariants); Exact there = again(tool, s, print, invariants, show);
       if (here != null && there.error == null) return none("TLC does not fail");
       return new Exact(s, there.next != null ? there.next : next, differs(here, there.error) ? there.error : e, null);
     } catch (IOException x) { return none("" + x); } catch (RuntimeException | StackOverflowError | OutOfMemoryError x) { if (x instanceof IllegalStateException && Run.STRICT) throw (IllegalStateException) x; return null; } finally { Hush.back(hush); }
@@ -58,12 +58,12 @@ public final class Exact {
     tlc2.util.IdThread.setCurrentState(s);
     try { if (tool.isInModel(t) && tool.isInActions(s, t) || invariants) t.fingerPrint(tool); if (invariants) for (Action i : tool.getInvariants()) if (!tool.isValid(i, t)) return null; for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, s, t)) return null; return null; } catch (RuntimeException e) { return e; }
   }
-  /** What TLC does with the next states of a state, until it fails. Without an error if it does not. */
-  private static Exact again(Tool tool, TLCState s, long print, boolean invariants) {
+  /** What TLC does with the next states of a state, until it fails. Without an error if it does not. `print`: the fingerprint of the one for which the invariants are asked for, or of the one that was new and has been written to a file before it failed (`show`). */
+  private static Exact again(Tool tool, TLCState s, long print, boolean invariants, boolean show) {
     TLCState[] at = {null}; tlc2.util.IdThread.setCurrentState(s);
     try {
       tool.getNextStates(new INextStateFunctor() { @Override public Object addElement(TLCState x, Action a, TLCState t) {
-        at[0] = t; if (!tool.isGoodState(t)) throw new Found(); boolean in = tool.isInModel(t.setPredecessor(x).setAction(a)) && tool.isInActions(x, t); long f = in || invariants ? t.fingerPrint(tool) : 0;
+        at[0] = t; if (!tool.isGoodState(t)) throw new Found(); boolean in = tool.isInModel(t.setPredecessor(x).setAction(a)) && tool.isInActions(x, t); long f = in || invariants ? t.fingerPrint(tool) : 0; if (show && in && f == print) t.toString();
         if (invariants && f == print) { for (Action i : tool.getInvariants()) if (!tool.isValid(i, t)) throw new Found(); }
         for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, x, t)) throw new Found(); at[0] = null; return this;
       } }, s);

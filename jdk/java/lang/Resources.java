@@ -150,6 +150,19 @@ private static void check(File f, ZipFile z) throws IOException {
     }
     return null;
   }
+  /**
+   * For files that the user can have in a jar: the entry of each in the table of contents of the first jar on the class path that has the first one, null for those that it does not have. Null if one of them comes from somewhere else, or if something is wrong with that jar.
+   */
+  static java.util.zip.ZipEntry[] entries(String[] names) {
+    java.util.zip.ZipEntry[] r = new java.util.zip.ZipEntry[names.length]; Entry e, from = null; int left = names.length;
+    for (int i = 0; left > 0 && (e = entry(i)) != null; i++) {
+      if (e.file == program) continue; ZipFile z = e.dir ? null : jar(e.file); if (!e.dir && z == null) continue;
+      if (from == null && z != null && z.getEntry(names[0]) != null) { from = e; try { check(e.file, z); } catch (IOException x) { return null; } }
+      // One in front takes the place of that in the jar. Those behind do not count, but for the ones that the jar does not have.
+      for (int k = 0; k < names.length; k++) if (r[k] == null) { if (e != from) { if (find(e, names[k]) != null) return null; } else if ((r[k] = z.getEntry(names[k])) != null) left--; }
+    }
+    return from == null ? null : r;
+  }
   /** A file in a directory or a jar. */
   public static URL find(URL u, String name) {
     if (!u.getProtocol().equals("file")) return null;

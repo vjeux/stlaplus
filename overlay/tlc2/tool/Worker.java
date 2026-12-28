@@ -574,8 +574,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {
-		if (this.compiled == null || this.tlc.errState != null || TLCGlobals.continuation) { return null; }
-		return this.compiled.exact(this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
+		if (this.tlc.errState != null || TLCGlobals.continuation) { return null; }
+		return stla.spec.Run.exact(this.compiled, this.tool, !this.allStateWriter.isNoop(), this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
 	}
 	/** Reports an error of the next states or of a constraint. False if it has to stay as it is. */
 	private boolean exact(final TLCState curState, final TLCState succState, final Throwable e) throws Throwable {
