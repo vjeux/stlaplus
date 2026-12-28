@@ -1,0 +1,70 @@
+name: site-check
+run-name: ${{ inputs.page }} in real browsers
+
+# Opens the website and its checker in Safari on a Mac and on an iPhone, in Firefox and in Edge. Started by hand, for a new version of the site: tests/web/browser.mjs says what it looks at.
+on:
+  workflow_dispatch:
+    inputs:
+      page:
+        description: The address of the website
+        default: https://vjeux.github.io/stlaplus/
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: macos-15, browser: safari }
+          - { machine: macos-26, browser: safari }
+          - { machine: ubuntu-24.04, browser: firefox }
+          - { machine: windows-2025, browser: MicrosoftEdge }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: tests/web
+      - shell: bash
+        env:
+          PAGE: ${{ inputs.page }}
+        run: |
+          case "${{ matrix.browser }}" in
+            safari) sudo safaridriver --enable; safaridriver -p 4444 & ;;
+            firefox) "$GECKOWEBDRIVER/geckodriver" --port 4444 > driver.log 2>&1 & ;;
+            MicrosoftEdge) "$EDGEWEBDRIVER/msedgedriver" --port=4444 > driver.log 2>&1 & ;;
+          esac
+          sleep 3
+          node tests/web/browser.mjs http://127.0.0.1:4444 "${{ matrix.browser }}" "$PAGE" pictures
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: pictures-${{ matrix.machine }}-${{ matrix.browser }}
+          path: pictures
+
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: tests/web
+      - shell: bash
+        env:
+          PAGE: ${{ inputs.page }}
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep "iPhone 1[5-9]" | head -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl list devices available | grep "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          sudo safaridriver --enable
+          safaridriver -p 4444 &
+          sleep 3
+          DEVICE=$DEVICE node tests/web/browser.mjs http://127.0.0.1:4444 iphone "$PAGE" pictures
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: pictures-iphone
+          path: pictures
