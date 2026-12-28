@@ -258,11 +258,18 @@ public abstract class Tool
     if (e == null) return false; if (e instanceof LetInNode) for (final OpDefNode d : ((LetInNode) e).getLets()) if (d.getInRecursive() && d.getArity() == 0 || loops(d.getBody())) return true;
     final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if (!(x instanceof OpDefNode) && loops(x)) return true; return false;
   }
+  /** sTLA+: whether definitions are worked out by `Quick`: when all constants have their values, and nobody wants to see TLC at work. */
+  private boolean quick;
+  final Quick.Def quick(final OpDefNode d) {
+    if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId) d.quick = q = new Quick.Def(d, this.toolId); return q;
+  }
+  final Value steady(final SymbolNode n) { return this.steadies == null ? null : this.steadies.get(n); }
   private final void close() {
     if (this.getSpecProcessor().getSpecObj() == null) return; final ModuleNode[] all = this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes();
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
     for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
     for (final ModuleNode m : all) defs: for (final OpDefNode d : m.getOpDefs()) { if (d.getBody() == null || d.getParams() == null) continue; for (final FormalParamNode p : d.getParams()) if (p.getArity() > 0) continue defs; d.closed = 1; }
+    this.quick = Quick.ON && this instanceof FastTool && !coverage;
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
@@ -274,6 +281,13 @@ public abstract class Tool
 	  this.actions = other.actions;
 	  this.actionVec = other.actionVec;
 	  this.toolMode = other.toolMode;
+	  if (this instanceof DebugTool) this.open(); // sTLA+
+  }
+
+  /** sTLA+: the debugger shows all names of whoever has called a definition, also with `-simulate`, where the mode doesn't say that there is one. */
+  private final void open() {
+    if (this.getSpecProcessor().getSpecObj() == null) return;
+    for (final ModuleNode m : this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes()) for (final OpDefNode d : m.getOpDefs()) d.closed = 0;
   }
 
   @Override
@@ -2084,6 +2098,7 @@ public abstract class Tool
             OpDefNode opDef = (OpDefNode)val;
             opcode = BuiltInOPs.getOpCode(opDef.getName());
             if (opcode == 0) {
+              if (this.quick && s1 != null && !c.isOpen()) { final Quick.Def q = this.quick(opDef); if (q != null) return Quick.call(q, this, args, c, s0, s1, control, cm); } // sTLA+
               Context c1 = this.scope(opDef, args, c, cm); // sTLA+
               res = this.eval(opDef.getBody(), c1, s0, s1, control, cm);
             }

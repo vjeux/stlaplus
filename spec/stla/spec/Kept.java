@@ -18,6 +18,8 @@ final class Kept {
    */
   private static int[] numbers = new int[1024]; private static int count;
   private static synchronized int number(int k) { if (k >= numbers.length) numbers = Arrays.copyOf(numbers, Math.max(k + 1, numbers.length * 2)); if (numbers[k] == 0) numbers[k] = ++count; return numbers[k]; }
+  /** There is no engine any more, and there won't be another one: with a specification that makes many strings this is a large table. */
+  static synchronized void none() { numbers = new int[1]; }
   /** Those that this worker has met: our number for each of TLC's, 0 for the others; and the name for each of ours. */
   private int[] mine = new int[256]; private UniqueString[] names = new UniqueString[64];
   /** Forgets the values, but not the names: the code has some of them in it. */

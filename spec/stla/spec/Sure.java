@@ -39,7 +39,7 @@ final class Sure {
   /**
    * What holds at the present place: twice the number of a value, and 1 more if it is not 0. `need`: that is so because the code has asked otherwise. A fact doesn't need these: where the conditions in front of such a question hold, and it has not come, this holds, too.
    */
-  private int[] path = new int[256]; private boolean[] need = new boolean[256]; private int deep; private final Set<Integer> has = new HashSet<>();
+  private int[] path = new int[256]; private boolean[] need = new boolean[256]; private int deep; /** Whether something is in `path`, by what stands there. */ private boolean[] has = new boolean[4096];
   /** How many places in `path` are against something in front of them: then nobody ever comes here. */
   private int against; private boolean[] no = new boolean[256];
   private void add(int i, boolean yes, boolean from) {
@@ -59,12 +59,14 @@ final class Sure {
   }
   private void put(int l, boolean from, boolean wrong) {
     if (deep == path.length) { path = Arrays.copyOf(path, deep * 2); need = Arrays.copyOf(need, deep * 2); no = Arrays.copyOf(no, deep * 2); }
-    if (!has.add(l)) return; path[deep] = l; need[deep] = from; if (no[deep++] = wrong || has.contains(l ^ 1)) against++;
+    if (l >= has.length) has = Arrays.copyOf(has, l * 2); if (has[l]) return; has[l] = true; path[deep] = l; need[deep] = from; if (no[deep++] = wrong || has[l ^ 1]) against++;
   }
-  private void back(int d) { while (deep > d) { has.remove(path[--deep]); if (no[deep]) against--; } }
+  private void back(int d) { while (deep > d) { has[path[--deep]] = false; if (no[deep]) against--; } }
 
   /** The facts, by the last of their conditions. */
   private final Map<Integer, List<int[]>> never = new HashMap<>(); private int facts; private boolean full, making;
+  /** What the questions of the last predicate that can still come are about: the numbers of those that TLC has to answer. */
+  final Set<Long> open = new HashSet<>();
   /** The questions of the last predicate that never come. */
   private final Set<Code.Ins> gone = Collections.newSetFromMap(new IdentityHashMap<>());
   /** Number of the functions that are called. */ private final Map<Function, Integer> functions = new IdentityHashMap<>();
@@ -78,7 +80,7 @@ final class Sure {
    * What is left of a predicate if nobody needs its result, only the questions that can still come; null if there is none. The first inputs are the words of the state. What comes out may only run on a state that the code has done alone.
    */
   Code asks(Code c) {
-    making = false; gone.clear(); if (SURE) try { run(c, c.inputs); } catch (Many e) { }
+    making = false; gone.clear(); open.clear(); if (SURE) try { run(c, c.inputs); } catch (Many e) { }
     Code r = new Code(c.inputs, Integer.MAX_VALUE); r.regs = c.regs; r.reasons.addAll(c.reasons); r.terms = c.terms; r.looks = c.looks; copy(c.all, r.all); Clean.drop(r); return any(r.all) ? r : null;
   }
   /** Whether something asks. A loop can stay where nothing does any more: it still finds out when it ends. */
@@ -95,7 +97,7 @@ final class Sure {
   private boolean all(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.ASK && !gone.contains(i) || !all(i.yes) || !all(i.no)) return false; return true; }
 
   private int rounds;
-  private void run(Code c, int words) { int[] v = new int[c.regs]; for (int i = 1; i < c.inputs; i++) v[i] = i <= words ? id(INPUT, 0, 0, 0, i) : fresh(); deep = rounds = against = 0; has.clear(); walk(c.all, v); }
+  private void run(Code c, int words) { int[] v = new int[c.regs]; for (int i = 1; i < c.inputs; i++) v[i] = i <= words ? id(INPUT, 0, 0, 0, i) : fresh(); rounds = 0; back(0); against = 0; walk(c.all, v); }
   /** Goes through a list; `v` has the number of the value in each register. False if it ends with a question. */
   private boolean walk(Code.Text l, int[] v) {
     if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) switch (i.op) {
@@ -121,14 +123,23 @@ final class Sure {
     }
     return true;
   }
-  private static int[] writes(Code.Text a, Code.Text b) { BitSet r = new BitSet(); moves(a, r); moves(b, r); int[] l = new int[r.cardinality()]; for (int i = r.nextSetBit(0), n = 0; i >= 0; i = r.nextSetBit(i + 1)) l[n++] = i; return l; }
-  private static void moves(Code.Text l, BitSet r) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.MOVE) r.set((int) i.k); moves(i.yes, r); moves(i.no, r); } }
+  /** The registers that lists write to, in order. Each list is looked at once, however many others are around it: actions have more than a hundred thousand instructions, forty deep. */
+  private final Map<Code.Text, int[]> moves = new IdentityHashMap<>(); private static final int[] NONE = {};
+  private int[] writes(Code.Text a, Code.Text b) { return join(moves(a), moves(b)); }
+  private int[] moves(Code.Text l) {
+    if (l == null) return NONE; int[] r = moves.get(l); if (r != null) return r; r = NONE; int[] own = new int[4]; int n = 0;
+    for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.MOVE) { if (n == own.length) own = Arrays.copyOf(own, n * 2); own[n++] = (int) i.k; } if (i.yes != null || i.no != null) r = join(r, writes(i.yes, i.no)); }
+    if (n > 0) { Arrays.sort(own, 0, n); int k = 0; for (int i = 0; i < n; i++) if (i == 0 || own[i] != own[i - 1]) own[k++] = own[i]; r = join(r, Arrays.copyOf(own, k)); } moves.put(l, r); return r;
+  }
+  /** What is in one of two such lists. */
+  private static int[] join(int[] a, int[] b) { if (a.length == 0) return b; if (b.length == 0) return a; int[] r = new int[a.length + b.length]; int i = 0, j = 0, n = 0; while (i < a.length || j < b.length) { int x = i < a.length ? a[i] : Integer.MAX_VALUE, y = j < b.length ? b[j] : Integer.MAX_VALUE; r[n++] = Math.min(x, y); if (x <= y) i++; if (y <= x) j++; } return n == r.length ? r : Arrays.copyOf(r, n); }
   private void ask(Code.Ins i) {
     if (making) {
       int c = 0; for (int j = 0; j < deep; j++) if (!need[j]) c++; if (against > 0 || c == 0) return; if (++facts > FACTS) throw new Many();
       int[] q = new int[c]; c = 0; for (int j = 0; j < deep; j++) if (!need[j]) q[c++] = path[j]; never.computeIfAbsent(q[c - 1], w -> new ArrayList<>()).add(q); return;
     }
     if (against > 0) { gone.add(i); return; }
-    for (int j = 0; j < deep; j++) { List<int[]> l = never.get(path[j]); if (l != null) next: for (int[] q : l) { for (int w : q) if (!has.contains(w)) continue next; gone.add(i); return; } }
+    for (int j = 0; j < deep; j++) { List<int[]> l = never.get(path[j]); if (l != null) next: for (int[] q : l) { for (int w : q) if (!(w < has.length && has[w])) continue next; gone.add(i); return; } }
+    if (deep > 0) { int c = path[deep - 1] >> 1, a = op[c] == Code.EQ ? op[x[c]] == Code.LOOK ? x[c] : op[y[c]] == Code.LOOK ? y[c] : 0 : 0; if (a != 0) open.add(k[a]); }
   }
 }

@@ -88,16 +88,28 @@ final class Tests {
   /** Finds out what can still ask once code has made all next states of a state. */
   private boolean asks(Pack p, boolean again) {
     if (again) {
-      List<Batch> l = new ArrayList<>(); Sure s = null; late = true; for (Batch b : steps) if (late && Code.asks(b.plain.all)) late = (s = sure(s)).asks(b.plain) == null;
-      if (near != null && Code.asks(near.all)) add(l, (s = sure(s)).asks(near));
+      sure = null; looks = null; List<Batch> l = new ArrayList<>(); late = true; for (Batch b : steps) late = late && left(b.plain, true) == null;
+      if (near != null) add(l, left(near, false));
       // All of ENABLED has to ask where TLC would, also ENABLED <<Next>>_v for a state with a step to another one, although its answer is known there: behind the last variable that gets a value, TLC evaluates a condition of an action as a formula when it makes the next states, but takes it as an action in ENABLED. So
       // it goes back to the other parts of a disjunction there, takes the members of \A in another order, and warns at UNCHANGED.
-      if (late) for (Batch b : enabled) if (Code.asks(b.plain.all)) add(l, (s = sure(s)).asks(b.plain));
-      ones = l.toArray(new Batch[0]); if (Run.COUNTS) Run.count("tests of steps: " + (late ? "late" : "at once") + ", " + ones.length + " pieces can ask" + (all < 0 ? "" : certain() ? ", Next is certain" : ", Next is not certain: " + engine.comp.unsure));
+      if (late) for (Batch b : enabled) add(l, left(b.plain, false));
+      sure = null; looks = null; ones = l.toArray(new Batch[0]); if (Run.COUNTS) Run.count("tests of steps: " + (late ? "late" : "at once") + ", " + ones.length + " pieces can ask" + (all < 0 ? "" : certain() ? ", Next is certain" : ", Next is not certain: " + engine.comp.unsure));
     }
     for (Batch b : ones) { if (b.always) continue; b.code = Whole.test(b.plain, p, 1, 0); Mach m = new Mach(b.code, false); b.bytes = m.n; b.at = Machine.code(m.code()); if (b.at == 0) return false; if (regs.length < b.code.slots) regs = new long[b.code.slots * 2]; } return true;
   }
-  private Sure sure(Sure s) { if (s != null) return s; s = new Sure(); for (Code c : engine.codes) s.made(c, engine.words); return s; }
+  /**
+   * What is left of a predicate, see `Sure.asks`. Often it alone says that nothing is left. What the actions say takes much longer to find: they can have more than a hundred thousand instructions. So with large actions it is not looked for if the predicate asks something that no action asks, and only nothing would help (`none`).
+   * A condition in front of that could still say that nobody comes there, but that is rare, and then all is as if this was not there.
+   */
+  private Code left(Code c, boolean none) {
+    if (!Code.asks(c.all)) return null; Sure own = new Sure(); Code r = own.asks(c); if (r == null) return null;
+    if (none && !own.open.isEmpty() && large()) { if (looks == null) { looks = new HashSet<>(); for (Code a : engine.codes) looks(a.all); } if (!looks.containsAll(own.open)) return r; }
+    if (sure == null) { sure = new Sure(); for (Code a : engine.codes) sure.made(a, engine.words); } return sure.asks(c);
+  }
+  /** `-Dstla.compile.large=N`, for tests: actions with more instructions than this together are large. */ private static final int LARGE = Integer.getInteger("stla.compile.large", 20000);
+  private boolean large() { long n = 0; for (Code a : engine.codes) n += a.size; return n > LARGE; }
+  /** What the actions say, and the numbers of all questions that are looked up in them; only there while somebody needs them. */ private Sure sure; private Set<Long> looks;
+  private void looks(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) { if (i.op == Code.LOOK) looks.add(i.k); looks(i.yes); looks(i.no); } }
   private static void add(List<Batch> l, Code c) { if (c == null) return; Batch b = new Batch(ASKS, 0, 1); b.plain = c; b.always = Code.always(c.all); l.add(b); }
   /** The code that asks if a value of the present state can't be compared with all that Next gives the variables; null if nobody needs it. */ private Code near;
   private Code plain(Batch b) {

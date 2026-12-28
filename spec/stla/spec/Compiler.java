@@ -99,7 +99,7 @@ final class Compiler implements ToolGlobals {
       // The initial predicate has tests, too, and so have temporal properties.
       boolean f = q.folds; for (Action a : tool.getTemporals()) reaches(a); for (Action a : tool.getImpliedTemporals()) reaches(a); for (Action a : tool.getImpliedInits()) reaches(a); for (int i = 0; i < tool.getInitStateSpec().size(); i++) reaches(tool.getInitStateSpec().elementAt(i)); q.folds = f;
     } catch (RuntimeException | StackOverflowError e) { Run.mine(e); q.folds = q.finite = true; }
-    written = q.odd ? new Written(tool) : null; lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
+    early = tool.getModelConstraints().length + tool.getActionConstraints().length > 0 || Keys.symmetric(tool); written = q.odd ? new Written(tool) : null; lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
   }
   /**
    * TLC keeps a function as it was written if its domain has no list, such as S \\X T, also in a state. For the fingerprint it works out all of its values and keeps them beside it. From then on it does the same with it as with any other function, but for these things:
@@ -583,11 +583,12 @@ final class Compiler implements ToolGlobals {
    */
   private Value apart(Value v) {
     if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) {
-      // Constraints and the rest of the action look at it before the fingerprint, and what TLC sorts away then is still there for them.
-      if (Questions.loses(v)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
+      // Constraints look at it before the fingerprint, and what TLC sorts away then is still there for them. Where there are none, nobody does: the rest of the action has the expression, not this value. Then TLC does not have to work it out once more, which can take long.
+      if (early && Questions.loses(v)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
     }
     try { return fresh(v); } catch (Code.Ask e) { return v; }
   }
+  /** Whether somebody looks at a next state before TLC takes its fingerprint. With symmetry TLC sorts what it has permuted, and nobody has found a case where that shows. */ private final boolean early;
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;
   /** The word of the view of a state. TLC has sorted all values by then. */
@@ -1460,8 +1461,9 @@ final class Compiler implements ToolGlobals {
     if (v instanceof V.Other) return ((V.Other) v).v instanceof Reducible ? 1 : 0; if (!open(v)) return 1; if (v instanceof V.Filter) return reduced(((V.Filter) v).set); if (!(v instanceof V.Lots)) return -1; V[] p = ((V.Lots) v).parts;
     switch (((V.Lots) v).kind) {
       case V.Lots.SET: return 1;
-      case V.Lots.CUP: return Math.min(reduced(p[0]), reduced(p[1])) > 0 ? 1 : reduced(p[0]) == 0 || reduced(p[1]) == 0 ? 0 : -1;
-      case V.Lots.CAP: return Math.max(reduced(p[0]), reduced(p[1])) > 0 ? 1 : reduced(p[0]) == 0 && reduced(p[1]) == 0 ? 0 : -1;
+      // Each part is asked once: with an operator that uses itself, one union can stand in the other, many levels deep.
+      case V.Lots.CUP: { int a = reduced(p[0]); if (a == 0) return 0; int b = reduced(p[1]); return b == 0 ? 0 : Math.min(a, b); }
+      case V.Lots.CAP: { int a = reduced(p[0]); if (a > 0) return 1; int b = reduced(p[1]); return b > 0 ? 1 : Math.min(a, b); }
       case V.Lots.DIFF: return reduced(p[0]);
       case V.Lots.UNION: { if (interval(p[0]) || reduced(p[0]) == 0) return 0; if (!(p[0] instanceof V.Lots) || ((V.Lots) p[0]).kind != V.Lots.SET) return -1; int r = 1; for (V x : ((V.Lots) p[0]).parts) { if (interval(x) || reduced(x) == 0) return 0; if (!(x instanceof V.Set || x instanceof V.One || x instanceof V.Known || x instanceof V.Lots && ((V.Lots) x).kind == V.Lots.SET)) r = -1; } return r; }
       default: return 0;

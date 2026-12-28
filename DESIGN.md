@@ -27,6 +27,7 @@ Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is nul
 ## Memory
 
 - The collector (`runtime/gc.blood`) stops all threads and marks. It never moves objects. The free lines of 32 bytes between them are filled again, also with larger objects.
+- Each collection goes through all objects that are alive. If collections have taken more than a tenth of the time, twice as much memory may be used up until the next one, but no more than a third of the heap.
 - So a program can keep less than in Java before the memory ends, where small objects stay between short-lived ones: a third to a half of the heap in the worst cases of `tests/lang/Keep.java`, and Java more than nine tenths. `-Xheap` prints what each collection leaves.
 - Local references that must survive a call which may collect are also written to a stack that the collector reads. A method takes words there only where it keeps something, so a way through it that keeps nothing costs nothing (`translator/src/stla/Frames.java`). Code that makes the text of an error and then ends with it is in functions of its own, `NAME_x1` and so on, marked `@cold`: otherwise its references would need words on every way.
 - Nodes of the syntax tree, names, and the counters for nodes are not collected while a specification is in use (`Build.LASTING` in the translator), so references to them need no words there. Each one registers itself when it is made, and an array that a node has is registered before another one takes its place (`jdk/java/lang/Lasting.java`). Before the next specification, in the REPL and when SANY reads several files, the tools say that nobody uses the old ones any more, and what cannot be reached is free again. A program of a user that reads specifications again and again keeps the nodes of all of them.
@@ -130,6 +131,17 @@ The first six have one cause: something that was true at one place of the code w
 - A name is only looked for in a context if some context has ever had a value for it (`SymbolNode.bound`).
 - A value is equal to itself without a comparison, if all of it is sorted and nothing in it can fail or be listed (`Itself`).
 - The body of a definition of a module gets a chain of names of its own, which only has its arguments. TLC puts them in front of all names that there are at the place of the call. That holds if no argument is an operator, and if no constant, variable or definition has got a value in the chain, as in an instance (`Tool.scope`).
+
+- `Quick` works the bodies of the modules' own definitions out, instead of `Tool`. When it comes to one for the first time, it looks through it once and gives each name in it a place in a small array, so nobody searches for a name later. It does everything else in TLC's order and with TLC's errors: an argument is worked out when somebody asks for it for the first time, and each name keeps a value of its own. For what it does not know, it makes TLC's chain of names and hands the expression to `Tool`. New in 1.9.0; `-Dstla.quick=false` turns it off.
+
+**Repaired in 1.9.0:**
+
+- Wrong in 1.1.0 to 1.8.0: an operator that uses itself and passes on `X \cup {...}` makes a union inside of a union. The compiler asked for both parts of each one twice, so each level took twice as long, and some models never got done (`UnionInAUnion`).
+- Wrong in 1.8.0: with `-debugger` and `-simulate` together, the debugger did not show the names of whoever has called a definition, because of the shorter chain above.
+- With a small heap, 1.8.0 ended with "Java heap space" where TLC gets through. States and values only take the memory now that is left beside everything else, and after the compiler has stopped, nobody holds its values any more.
+- Where a set loses one of two equal members when it is sorted, the code left the state to TLC since 1.7.0, also if nobody could notice it (`TwoWaysOfAConstant`).
+
+**No code for very large specifications,** since 1.9.0: with more than 50,000 expressions, each definition counted once, TLC's evaluator does everything (`Large`). Those come from programs. tla-ts, for one, makes TLA+ from TypeScript, with an interpreter for JavaScript in it. The compiler looks through all of a specification several times before the search, and there that takes longer than it saves.
 
 **Still open:** the text of an error can differ if an ALIAS fails for a function that TLC keeps as it was written, and if a temporal property looks for a value of another kind in a set such as `Seq({"a"})`. And with several workers and more than 32,767 steps from an initial state, a run can end with "when writing the disk" if TLC takes over a search with many waiting states from the store.
 

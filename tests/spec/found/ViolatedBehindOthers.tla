@@ -2,6 +2,7 @@
 \* The same with an invariant that is violated for the 3,901st next state.
 \* with a store
 \* workers: 4
+\* timing: 12 75
 EXTENDS Integers
 VARIABLES n, k, s, o
 R == [{1, 2} -> {0, 3}] \cup [{1, 2} -> {0, 4}]

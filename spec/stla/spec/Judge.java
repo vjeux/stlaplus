@@ -33,9 +33,23 @@ final class Judge {
    * That is so for a function, too, after its fingerprint has filled in the list of its values: IsFiniteSet and the texts of some errors still tell the difference.
    */
   private boolean alike(Value a, Value b) {
-    if (a == b) return true; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
+    if (a == b) return true; Value c = settled(b); if (c != null) b = c; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
     if (a instanceof TupleValue) return alike(((TupleValue) a).elems, ((TupleValue) b).elems); if (a instanceof RecordValue) return Arrays.equals(((RecordValue) a).names, ((RecordValue) b).names) && alike(((RecordValue) a).values, ((RecordValue) b).values);
     if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && (f.intv != null ? f.intv.equals(g.intv) : alike(f.domain, g.domain)) && alike(f.values, g.values); } return false;
+  }
+  /**
+   * A set that TLC keeps as it was written, with the lists that it was written from sorted: {{k}} in S \ {{k}}. The code has sorted them already. TLC only asks them what is in them, and not even that any more as soon as it has listed the whole, so nobody can tell. Null if there is nothing to sort, or if a list has something in it that
+   * TLC has not listed.
+   */
+  private static Value settled(Value v) {
+    if (Engine.listed(v)) return null; boolean two = v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue; if (!(two || v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue || v.getClass() == SubsetValue.class || v instanceof UnionValue)) return null;
+    Value[] p = tlc2.value.impl.Filled.parts(v).clone(); boolean other = false; for (int i = 0; i < p.length; i++) if (!Engine.listed(p[i])) { Value w = p[i] instanceof SetEnumValue ? Questions.sorted(p[i]) : settled(p[i]); if (w != null) { p[i] = w; other = true; } else if (p[i] instanceof SetEnumValue) return null; } if (!other) return null;
+    // With a list of the whole, that is what counts from now on: the other one gets it, too.
+    Value w = made(v, p); if (tlc2.value.impl.Filled.itself(v)) try { w.fingerPrint(tlc2.util.FP64.New()); } catch (RuntimeException e) { return null; } return w;
+  }
+  private static Value made(Value v, Value[] p) {
+    if (v instanceof SetCupValue) return new SetCupValue(p[0], p[1]); if (v instanceof SetCapValue) return new SetCapValue(p[0], p[1]); if (v instanceof SetDiffValue) return new SetDiffValue(p[0], p[1]); if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(p[0], p[1]);
+    if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), p, true); if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(p); return v instanceof UnionValue ? new UnionValue(p[0]) : new SubsetValue(p[0]);
   }
   /** Two sets that TLC keeps as they were written. With a VIEW, one that nobody has listed yet can have no number, though the same one in a state has: then it goes by what they are and how they are written. */
   private boolean same(Value a, Value b) { try { return engine.terms.kept(a) == engine.terms.kept(b); } catch (Code.Ask e) { return a.getClass() == b.getClass() && a.toString().equals(b.toString()); } }

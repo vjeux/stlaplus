@@ -124,7 +124,7 @@ public final class Run {
   }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
-    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Unsorted.in((Tool) tool)) return c;
+    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Unsorted.in((Tool) tool)) return c;
     if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
     Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() && (l.possible || TLCGlobals.getNumWorkers() == 1) ? l : c;
   }
@@ -224,14 +224,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t, Start x) {
     if (!first(s, q, t)) return false; Engine e = x.engine(); e.comp.keys = null;
     try { in = Store.first(this, e, host, (Store.Set) s, (Store.Queue) q, (Store.Trace) t, x); } catch (OutOfMemoryError | Terms.Full y) { in = null; }
-    if (in == null) return false; if (line != null) line.begin(host); engine.drop(); engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
+    if (in == null) return false; if (line != null) line.begin(host); if (engine != null) engine.drop(); engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
   }
   /**
    * The store had no more room, but TLC has all states now, and most of the memory was for states that are done and for values that only stood in those. So an engine begins anew, with no value, and learns from the next states; then there is another store with rows for the states that wait
    * and only fingerprints of the others, see `Store.old`. Then two states can count as the same one if they have the same fingerprint, but no more often than in TLC, which goes on in this way without the store.
    */
   private void again() {
-    Engine e = engine; in = null; e.drop(); gone(e); if (Deopt.ON) Deopt.once("store", "", "", "it begins again, with fingerprints for the states that are done"); count("once more: after " + byCode + " states by code");
+    Engine e = engine; in = null; tests = null; from = null; e.drop(); gone(e); if (Deopt.ON) Deopt.once("store", "", "", "it begins again, with fingerprints for the states that are done"); count("once more: after " + byCode + " states by code");
     // With a view or symmetry the new one needs a way to the keys, too: without it, states that count as the same one would all be new.
     boolean keyed = e.keys != null; try { engine = null; engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); engine = e; stop(); return; }
     machine = false; seen = 0; next = FIRST; met = taught = 0; enter = 0; due = null; more = false;
@@ -279,7 +279,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   private static final int MEANWHILE = 150, OVERTAKEN = 64;
   /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. */
   public Exact exact(tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
-    if (!EXACT || !(e instanceof RuntimeException) || engine == null && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
+    if (!EXACT || !(e instanceof RuntimeException) || engine == null && !had && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
     return Exact.of(tool, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, s, t, e, what, places);
   }
   /** `-Dstla.compile.exact=false`: an error is about the states that the code has made. */
@@ -287,7 +287,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** Whether any code may be made. */
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
     String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < 64 ? "a small -maxSetSize"
-        : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : null;
+        : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : null;
     if (s == null) return !Unsorted.in(tool); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
 
@@ -368,7 +368,9 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** `-Dstla.compile.slip=N`, for tests: every N-th piece of code that is made, and every N-th answer, has such a mistake. Not with `strict`. */
   private static final int SLIP = Integer.getInteger("stla.compile.slip", 0); private static int slips;
   static void slips() { if (SLIP > 0 && ++slips % SLIP == 0) throw new IllegalStateException("a mistake for a test"); }
-  private void stop() { off = full = true; machine = false; if (line == null) done = null; engine.drop(); }
+  /** TLC goes on alone for good. So all that the engine has is free again: its values can take a quarter of the memory. The code of the invariants has them, too. */
+  private void stop() { off = full = true; machine = false; if (line == null) done = null; tests = null; from = null; Engine e = engine; if (e == null) return; e.drop(); gone(e); engine = null; had = true; if (line == null) Kept.none(); }
+  /** Whether there was one. */ private boolean had;
   /** The state after which code is to be made, and whether more of it is wanted. */
   private TLCState due; private boolean more;
   /**
@@ -387,7 +389,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
     if (engine == null && !off && !(line.hope && ++hoped < HOPE)) late();
     if (engine == null || off) { if (Deopt.ON) { Deopt.tlc++; if (engine == null) Deopt.add("state", "", "", "another worker makes the code"); } tool.getNextStates(to, s); return; }
-    if (engine.terms.full) { if (Deopt.ON) { Deopt.tlc++; Deopt.once("no code", "", "", "no room for more values"); } stop(); tool.getNextStates(to, s); return; }
+    if (engine.terms.full || engine.terms.share.tight()) { if (Deopt.ON) { Deopt.tlc++; Deopt.once("no code", "", "", "no room for more values"); } stop(); tool.getNextStates(to, s); return; }
     int parts = engine.parts(s); met += parts;
     if (++seen == 1) began = System.nanoTime();
     if (seen <= next) {
