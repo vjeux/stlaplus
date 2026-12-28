@@ -30,29 +30,37 @@ export const MOST = 1900;
 export function start({ module, args, files = {}, heapMb = 1024, processors = navigator.hardwareConcurrency || 1, out = () => {}, cwd = '/work', threads = parallel(),
   spawn = () => new Worker(new URL('worker.mjs', import.meta.url), { type: 'module' }), host = new URL('host.mjs', import.meta.url).href }) {
   const all = [], idle = [], heap = Math.min(heapMb, MOST) * 1048576, bytes = heap + 100 * 1048576;
-  let settle;
+  let settle, over = false;
   const done = new Promise(r => { settle = r; });
-  const end = result => { for (const w of all) w.terminate(); settle(result); };
+  const end = result => { over = true; for (const w of all) w.terminate(); settle(result); };
   const inside = Object.fromEntries(Object.entries(files).map(([name, data]) => [cwd + '/' + name, data]));
-  const make = () => {
+  // If several workers begin at once and nothing of worker.mjs is there yet, Safari on an iPhone only starts one of them, and does not say why.
+  // Nothing has run in the others then, so they get another try.
+  const make = (job, tries = 5) => {
     const w = spawn();
+    let there = false;
     all.push(w);
     w.onmessage = ({ data: d }) => {
-      if (d.bytes) out(d.fd, d.bytes);
-      else if (d.fork) (idle.pop() ?? make()).postMessage({ be: 'thread', ...shared, id: d.fork, world: d.world });
+      if (d.here) there = true;
+      else if (d.bytes) out(d.fd, d.bytes);
+      else if (d.fork) give({ be: 'thread', ...shared, id: d.fork, world: d.world });
       else if (d.idle) idle.push(w);
       else if (d.error) end({ code: -1, error: d.error, files: {} });
       else end({ code: d.end, files: d.files });
     };
-    w.onerror = e => end({ code: -1, error: e.message || 'A worker did not start.', files: {} });
-    return w;
+    w.onerror = e => {
+      if (e.message || there || tries < 2) end({ code: -1, error: e.message || 'A worker did not start.', files: {} });
+      else { w.terminate(); setTimeout(() => over || make(job, tries - 1), 20); }
+    };
+    w.postMessage(job);
   };
+  const give = job => { const w = idle.pop(); if (w) w.postMessage(job); else make(job); };
   const about = { module, processors, cwd, host };
   let shared;
   if (threads) {
     shared = { ...about, memory: makeMemory(bytes), control: new SharedArrayBuffer(8640) };
-    make().postMessage({ be: 'files', ...shared, files: inside });
-    make().postMessage({ be: 'thread', ...shared, args, heap });
-  } else make().postMessage({ be: 'turns', ...about, bytes, args, heap, files: inside });
+    make({ be: 'files', ...shared, files: inside });
+    make({ be: 'thread', ...shared, args, heap });
+  } else make({ be: 'turns', ...about, bytes, args, heap, files: inside });
   return { done, stop: () => end({ code: null, files: {} }) };
 }
