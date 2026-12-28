@@ -1,0 +1,66 @@
+name: release-check
+
+# Runs the program that is attached to a release, or to a draft of one, on a machine of the system that it is for, against what TLC says about the same specifications.
+# Nothing is compiled here, and nothing is published. The file is in a draft release that only this repository sees.
+run-name: ${{ inputs.file }} of ${{ inputs.tag }} on ${{ inputs.machine }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release or draft that has the file"
+        required: true
+      file:
+        description: "An archive with a folder stla-test: the program stla, cases, and run.sh"
+        required: true
+      machine:
+        description: "macos-15, macos-26, ubuntu-24.04-arm"
+        required: true
+      options:
+        description: "Options of the program for the cases"
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  # GitHub shows a draft only to a token that may write, so this job has one, and it runs none of our files.
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      FILE: ${{ inputs.file }}
+    steps:
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$FILE" --output archive.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive
+          path: archive.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  run:
+    needs: fetch
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 45
+    env:
+      OPTIONS: ${{ inputs.options }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: archive
+      - run: tar xzf archive.tar.gz && uname -a && (sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; true)
+      - name: The version
+        run: ./stla-test/stla -version
+      - name: One small specification
+        run: |
+          cd stla-test/cases
+          ../stla tlc -noTE ArgumentAgainInEnabled || true
+          ../stla tlc -noTE -workers 3 LateManyNextStates | tail -5
+      - name: All cases
+        run: sh stla-test/run.sh "$PWD/stla-test/stla" $OPTIONS
