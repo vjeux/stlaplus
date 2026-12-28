@@ -62,10 +62,23 @@ abstract class V {
   }
   /** The numbers from one to another, in TLC an interval. */
   static final class Range extends V { final int lo, hi; Range(int lo, int hi) { this.lo = lo; this.hi = hi; } }
+  /**
+   * How many parts such a set may have, the same one counted each time. Whoever looks for a member goes through all of them, and an operator that uses itself can put the same set into the next one twice, as in R(X \\cap X, k - 1): then each level has twice as many. With more, the
+   * code asks. As a function of code the operator gets such a set worked out, see `Loose`.
+   */
+  private static final int PARTS = 200; private static int parts(V v) { return v instanceof Lots ? ((Lots) v).size : v instanceof Filter ? ((Filter) v).size : 1; }
+  private static int parts(V[] l) { int n = 1; for (V v : l) n += parts(v); if (n > PARTS) throw new Code.Ask("a set with too many parts that TLC keeps as it was written"); return n; }
   /** A set that TLC does not list, only asks for members: what it is, and its parts. */
-  static final class Lots extends V { static final int PRODUCT = 0, FUNCTIONS = 1, RECORDS = 2, SUBSETS = 3, SEQUENCES = 4, CUP = 5, CAP = 6, DIFF = 7, UNION = 8, SET = 9; final int kind; final V[] parts; final util.UniqueString[] names; Lots(int kind, V[] parts, util.UniqueString[] names) { this.kind = kind; this.parts = parts; this.names = names; } }
+  static final class Lots extends V { static final int PRODUCT = 0, FUNCTIONS = 1, RECORDS = 2, SUBSETS = 3, SEQUENCES = 4, CUP = 5, CAP = 6, DIFF = 7, UNION = 8, SET = 9; final int kind, size; final V[] parts; final util.UniqueString[] names; Lots(int kind, V[] parts, util.UniqueString[] names) { this.kind = kind; this.parts = parts; this.names = names; size = kind == SET ? 1 : V.parts(parts); } }
   /** {x \in S : p} for such a set. */
-  static final class Filter extends V { final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final V set; Filter(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, V set) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.set = set; } }
+  static final class Filter extends V { final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final V set; final int size; Filter(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, V set) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.set = set; size = V.parts(new V[] {set}); } }
+  /**
+   * Such a set that was worked out, with a bit for each member. TLC may have it as it was written, or as a list: nobody can notice which, as long as TLC can compare whatever is looked for in it with all that it is made of. `from` has these values, also those that never get
+   * into the set. Everything that could tell the two apart has to ask, so whoever does not know this kind finds nothing in it.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: such sets are worked out at once and ask if something fails, `as_set` in src/code.blood and `filter` in src/sets.blood.
+   */
+  static final class Loose extends V { final Set set; final Value[] from; Loose(Set set, Value[] from) { this.set = set; this.from = from; } }
   /** Any other value with a part that TLC does not list, or may not list: the expression for it, and TLC's EvalControl. */
   static final class Open extends V { /** For a function that TLC keeps without its values, with another one of them: the old function, the argument and the new value there. */ Lam of; V at, is; final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final int control; Open(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, int control) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.control = control; } }
   /** A function as it was written, without a list of its values: TLC works out only what is asked for. `self`: the name that it has inside of itself, or null. */

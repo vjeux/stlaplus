@@ -7,24 +7,27 @@ namespace stla
 pub const HashSet.null: HashSet = HashSet { r: 0 }
 @inline(always) pub fn HashSet.nn(this: HashSet, site: u64) -> HashSet fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn HashSet.keep(this: HashSet, sf: u32, k: u64, vm: VM) -> HashSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn HashSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashSet && k <= 916) || (k >= CLASS_COUNT && vm.isUser(k, C_HashSet)) }
+@inline(always) pub fn HashSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashSet && k <= 917) || (k >= CLASS_COUNT && vm.isUser(k, C_HashSet)) }
 @inline(always) pub fn HashSet.cast(o: u32, vm: VM) -> HashSet fails { Ex } { if o != 0 && !HashSet.is(o, vm) { fail badCast(o, C_HashSet, vm) }; HashSet { r: o } }
 @inline(always) pub fn HashSet.PRESENT_(vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[301].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn HashSet.PRESENT_set(v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[301].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn HashSet.map_(this: HashSet, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn HashSet.map_set(this: HashSet, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn HashSet.init(this: HashSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+// Null until something is added or cleared: SANY's `LevelNode` has four sets for each expression. Whoever only reads the set never writes it here, because several threads may do that at the same time.
+@inline(always) pub fn HashSet.made(this: HashSet, vm: VM, mut th: Th) -> HashMap needs { Os } fails { Ex } {
+    return if this.map_(vm).r != 0 { this.map_(vm) } else { { let t1: HashMap = HashMap.new(vm, mut th)?; this.map_set(t1, vm); t1 } }
+}
+
+@inline(always) pub fn HashSet.init(this: HashSet) {
     AbstractSet.init(AbstractSet { r: this.r })
-    this.map_set(HashMap.new(vm, mut th)?, vm)
     return ()
 }
 pub fn HashSet.new(vm: VM, mut th: Th) -> HashSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, 1, vm)?
-    let this = HashSet { r: alloc(C_HashSet, 2, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(vm, mut th)?
+    let this = HashSet { r: alloc(C_HashSet, 2, vm, mut th)? }
+    this.init()
     published()
-    return leave(this, sf, mut th)
+    return this
 }
 
 pub fn HashSet.init_Collection(this: HashSet, c: Collection, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -81,50 +84,58 @@ pub fn HashSet.new_HashMap(a0: HashMap, vm: VM, mut th: Th) -> HashSet needs { O
 
 pub fn HashSet.iterator(this: HashSet, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave(HashMap.keys(this.map_(vm).keep(sf, 0, vm).nn(0x1e00aae)?, vm, mut th)?, sf, mut th)
+    return leave(if this.map_(vm).r == 0 { Iterator { r: HashSet_None.new(this, vm, mut th)?.r } } else { HashMap.keys(this.map_(vm).keep(sf, 0, vm).nn(0x1e00aae)?, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn HashSet.size(this: HashSet, vm: VM) -> i32 fails { Ex } {
-    return this.map_(vm).nn(0x960d8de)?.size_(vm)
+    return if this.map_(vm).r == 0 { 0 } else { this.map_(vm).nn(0x960d8de)?.size_(vm) }
 }
 
 @inline(always) pub fn HashSet.isEmpty(this: HashSet, vm: VM) -> bool fails { Ex } {
-    return this.map_(vm).nn(0x960d8de)?.size_(vm) == 0
+    return (this.map_(vm).r == 0) || (this.map_(vm).nn(0x960d8de)?.size_(vm) == 0)
 }
 
 pub fn HashSet.contains(this: HashSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave(HashMap.containsKey_v(this.map_(vm).keep(sf, 0, vm).nn(0xcf0f1f3)?, o, vm, mut th)?, sf, mut th)
+    return leave((this.map_(vm).r != 0) && HashMap.containsKey_v(this.map_(vm).keep(sf, 0, vm).nn(0xcf0f1f3)?, o, vm, mut th)?, sf, mut th)
 }
 
 pub fn HashSet.add(this: HashSet, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave(HashMap.put_v(this.map_(vm).keep(sf, 0, vm).nn(0x1633c15)?, e, HashSet.PRESENT_(vm), vm, mut th)?.r == 0, sf, mut th)
+    return leave(HashMap.put_v(HashSet.made(this, vm, mut th)?.keep(sf, 0, vm).nn(0x63869f1)?, e, HashSet.PRESENT_(vm), vm, mut th)?.r == 0, sf, mut th)
 }
 
 pub fn HashSet.remove(this: HashSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if this.map_(vm).r == 0 {
+        let _ = HashMap.hash(o, vm, mut th)?
+        return false
+    }
     let sf = th.enter(1, 1, vm)?
     return leave(HashMap.remove_Object_v(this.map_(vm).keep(sf, 0, vm).nn(0x43295b2)?, o, vm, mut th)?.r == HashSet.PRESENT_(vm).r, sf, mut th)
 }
 
+// Java asks for the hash code of o, also here
 pub fn HashSet.clear(this: HashSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    HashMap.clear_v(this.map_(vm).keep(sf, 0, vm).nn(0xae3eafc)?, vm, mut th)?
+    HashMap.clear_v(HashSet.made(this, vm, mut th)?.keep(sf, 0, vm).nn(0xde9f158)?, vm, mut th)?
     th.sp = sf; return ()
 }
 
 pub fn HashSet.clone_(this: HashSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let s: HashSet = HashSet.null
-    let sf = th.enter(2, 2, vm)?
+    let sf = th.enter(1, 2, vm)?
     try {
         s = HashSet.cast(Object.clone_(Object { r: AbstractSet { r: this.r }.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
     } catch { ee1 => {
-        th.sp = sf + 2
-        vm.drop(sf + 1, sf + 2)
+        th.sp = sf + 1
         HashSet.clone__x1(ee1, vm, mut th)?
         return leave(Object.null, sf, mut th)
     } }
-    let t1: HashSet = s; let t2: HashMap = HashMap.cast(HashMap.clone__v(this.map_(vm).keep(sf, 1, vm).nn(0x9e4145d)?, vm, mut th)?.r, vm)?; t1.nn(0xe44e87a)?.map_set(t2, vm)
+    if this.map_(vm).r != 0 {
+        th.more(sf, 1, 2, vm)
+        let t1: HashSet = s; let t2: HashMap = HashMap.cast(HashMap.clone__v(this.map_(vm).keep(sf, 1, vm).nn(0x9e4145d)?, vm, mut th)?.r, vm)?; t1.nn(0xe44e87a)?.map_set(t2, vm)
+        th.sp = sf + 1
+    }
     return leave(Object { r: s.r }, sf, mut th)
 }
 
@@ -142,17 +153,18 @@ pub fn HashSet.clone_(this: HashSet, vm: VM, mut th: Th) -> Object needs { Os } 
 
 pub fn HashSet.writeObject(this: HashSet, s: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     ObjectOutputStream.defaultWriteObject_v(s.nn(0xe37201e)?, vm, mut th)?
-    { let t1: ObjectOutputStream = s; let t2: i32 = if this.map_(vm).nn(0xfb50bbc)?.table_(vm).r != 0 { this.map_(vm).nn(0xfb50bbc)?.table_(vm).len(0x9051e20, vm)? } else { if this.map_(vm).nn(0x4dfc975)?.threshold_(vm) > 0 { this.map_(vm).nn(0x4dfc975)?.threshold_(vm) } else { 16 } }; ObjectOutputStream.writeInt_v(t1.nn(0x9f68dbe)?, t2, vm, mut th)? }
-    { let t3: ObjectOutputStream = s; let t4: f32 = this.map_(vm).nn(0x54cf503)?.loadFactor_(vm); ObjectOutputStream.writeFloat_v(t3.nn(0x3391c7a)?, t4, vm, mut th)? }
-    let sf = th.enter(1, 2, vm)?
-    { let t5: ObjectOutputStream = s; let t6: i32 = HashMap.size_v(this.map_(vm).keep(sf, 0, vm).nn(0x0217922)?, vm, mut th)?; ObjectOutputStream.writeInt_v(t5.nn(0x9f68dbe)?, t6, vm, mut th)? }
+    let sf = th.enter(1, 3, vm)?
+    let map: HashMap = (if this.map_(vm).r != 0 { this.map_(vm) } else { HashMap.new(vm, mut th)? }).keep(sf, 0, vm)
+    { let t1: ObjectOutputStream = s; let t2: i32 = if map.nn(0xbf59554)?.table_(vm).r != 0 { map.nn(0xbf59554)?.table_(vm).len(0xadd2a81, vm)? } else { if map.nn(0x22cbb5a)?.threshold_(vm) > 0 { map.nn(0x22cbb5a)?.threshold_(vm) } else { 16 } }; ObjectOutputStream.writeInt_v(t1.nn(0x9f68dbe)?, t2, vm, mut th)? }
+    { let t3: ObjectOutputStream = s; let t4: f32 = map.nn(0x7a130bb)?.loadFactor_(vm); ObjectOutputStream.writeFloat_v(t3.nn(0x3391c7a)?, t4, vm, mut th)? }
+    { let t5: ObjectOutputStream = s; let t6: i32 = HashMap.size_v(map.nn(0xd9286eb)?, vm, mut th)?; ObjectOutputStream.writeInt_v(t5.nn(0x9f68dbe)?, t6, vm, mut th)? }
     {
-        th.more(sf, 1, 2, vm)
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: HashMap.keySet_v(this.map_(vm).keep(sf, 0, vm).nn(0xdada4dc)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0xaf91e09)?, vm, mut th)?.keep(sf, 0, vm)
-        while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
+        th.more(sf, 1, 3, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: HashMap.keySet_v(map.nn(0xb26375d)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0xaf91e09)?, vm, mut th)?.keep(sf, 1, vm)
+        while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
             th.poll(vm)
-            let e: Object = Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?
-            ObjectOutputStream.writeObject(s.nn(0xe786e40)?, e.keep(sf, 1, vm), vm, mut th)?
+            let e: Object = Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?
+            ObjectOutputStream.writeObject(s.nn(0xe786e40)?, e.keep(sf, 2, vm), vm, mut th)?
         }
         th.sp = sf + 1
     }
@@ -188,4 +200,41 @@ pub fn HashSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
         HashSet.clinit(vm, mut th)?
     } catch { e => { fail initFailed(300, C_HashSet, e, vm, mut th) } }
     initEnd(300, vm)
+}
+
+// Of a set without a map. If it has one later, it was changed.
+// class java.util.HashSet$None implements java.util.Iterator
+@derive(Copy, Eq) pub struct HashSet_None { pub r: u32 }
+pub const HashSet_None.null: HashSet_None = HashSet_None { r: 0 }
+@inline(always) pub fn HashSet_None.nn(this: HashSet_None, site: u64) -> HashSet_None fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn HashSet_None.keep(this: HashSet_None, sf: u32, k: u64, vm: VM) -> HashSet_None { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn HashSet_None.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashSet_None }
+@inline(always) pub fn HashSet_None.cast(o: u32, vm: VM) -> HashSet_None fails { Ex } { if o != 0 && !HashSet_None.is(o, vm) { fail badCast(o, C_HashSet_None, vm) }; HashSet_None { r: o } }
+@inline(always) pub fn HashSet_None.of_(this: HashSet_None, vm: VM) -> HashSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; HashSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashSet_None.of_set(this: HashSet_None, v: HashSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn HashSet_None.init(this: HashSet_None, s: HashSet, vm: VM) {
+    this.of_set(s, vm)
+    return ()
+}
+pub fn HashSet_None.new(a0: HashSet, vm: VM, mut th: Th) -> HashSet_None needs { Os } fails { Ex } {
+    let this = HashSet_None { r: alloc(C_HashSet_None, 2, vm, mut th)? }
+    this.init(a0, vm)
+    published()
+    return this
+}
+
+@inline(always) pub fn HashSet_None.hasNext(this: HashSet_None) -> bool {
+    return false
+}
+
+@cold pub fn HashSet_None.next(this: HashSet_None, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    if this.of_(vm).nn(0x1b82b3a)?.map_(vm).r != 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConcurrentModificationException.new(vm, mut th)? }).r)
+    }
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
+}
+
+@cold pub fn HashSet_None.remove(this: HashSet_None, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new(vm, mut th)? }).r)
 }

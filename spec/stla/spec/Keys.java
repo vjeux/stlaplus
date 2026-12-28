@@ -27,9 +27,11 @@ final class Keys {
   static boolean symmetric(Tool t) { return t.hasSymmetry() && !(TLCState.Empty instanceof TLCStateMut && TLCStateMut.permutations() == null); }
   /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
   static Keys of(Engine e) {
-    Tool t = e.tool; SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null;
-    if (v == null && p == null || p != null && (p.length > 50000 || !typed(p))) return null; Pure q = new Pure(t); if (v != null && !q.of(v)) return null; Keys k = new Keys(e, v, p); k.warns = q.warns; k.choose(); return k;
+    Tool t = e.tool; Pure q = new Pure(t); if (!can(t, q)) return null; Keys k = new Keys(e, t.getViewSpec(), t.hasSymmetry() ? TLCStateMut.permutations() : null); k.warns = q.warns; k.choose(); return k;
   }
+  /** The same as a question, for someone who has no engine yet. */
+  static boolean can(Tool t) { return can(t, new Pure(t)); }
+  private static boolean can(Tool t, Pure q) { SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null; return (v != null || p != null) && (p == null || p.length <= 50000 && typed(p)) && (v == null || q.of(v)); }
   /** Whether no permutation gives a model value another type: only then TLC can compare the image of a value with the same things as the value. */
   private static boolean typed(IMVPerm[] p) { for (IMVPerm q : p) for (ModelValue m : ModelValue.mvs) { Object x = q.get(m); if (x != null && ((ModelValue) x).type != m.type) return false; } return true; }
   /** `-Dstla.compile.keys=false`: always the third way. */

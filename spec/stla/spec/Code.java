@@ -147,6 +147,8 @@ final class Code {
   /** A number that nobody uses as long as the code is written. */
   int later(long k) { int r = regs++; first.add(new Ins(CONST, r, 0, 0, 0, k)); return r; }
   Long known(int r) { return consts.get(r); }
+  /** An input that always has this number. */
+  void known(int r, long k) { if (r < 1 || r >= inputs) throw new IllegalStateException("not an input"); consts.put(r, k); span(r, k, k); if (numbers.get(k) < 0) numbers.put(k, r); }
   boolean is(int r, long k) { return consts.containsKey(r) && consts.v[r] == k; }
   int op(int op, int a, int b) {
     boolean x = consts.containsKey(a), y = consts.containsKey(b);

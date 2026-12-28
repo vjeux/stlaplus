@@ -391,7 +391,7 @@ public class ModelChecker extends AbstractChecker
         }
 		try {
 			if (functor.start == null || !functor.start.all(functor)) { // sTLA+: else code has made all of them
-			tool.getInitStates(functor);
+			tool.getInitStates(functor.start == null ? functor : functor.start.rest(functor)); // sTLA+
 			if (functor.start != null) { functor.start.end(numberOfInitialStates); } // sTLA+: for tests
 			}
 		} catch (DoInitFunctor.InvariantViolatedException ive) {

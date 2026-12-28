@@ -10,7 +10,7 @@ namespace stla
 pub const V.null: V = V { r: 0 }
 @inline(always) pub fn V.nn(this: V, site: u64) -> V fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn V.keep(this: V, sf: u32, k: u64, vm: VM) -> V { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn V.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_V && k <= 3018) || (k >= CLASS_COUNT && vm.isUser(k, C_V)) }
+@inline(always) pub fn V.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_V && k <= 3033) || (k >= CLASS_COUNT && vm.isUser(k, C_V)) }
 @inline(always) pub fn V.cast(o: u32, vm: VM) -> V fails { Ex } { if o != 0 && !V.is(o, vm) { fail badCast(o, C_V, vm) }; V { r: o } }
 @inline(always) @overflow(wrap) pub fn V.plain_(this: V, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i8() }
 @inline(always) @overflow(wrap) pub fn V.plain_set(this: V, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
@@ -20,6 +20,7 @@ pub const V.FUNCTION: i32 = 2
 pub const V.INTERVAL: i32 = 3
 pub const V.EACH: i32 = 63
 pub const V.MOST: i32 = 256
+pub const V.PARTS: i32 = 200
 
 @inline(always) pub fn V.init(this: V) {
     return ()
@@ -44,6 +45,42 @@ pub const V.MOST: i32 = 256
 /// The place of a member in one number: its word, and behind that six bits for its bit.
 @inline(always) @overflow(wrap) pub fn V.place(i: i32) -> i32 {
     return ((i / V.EACH) << 6) | (i % V.EACH)
+}
+
+// The registers in front of those of the members.
+// The same with other registers.
+// Which members are there, if `head` has these values.
+// How many parts such a set may have, the same one counted each time. Whoever looks for a member goes through all of them, and an operator that uses itself can put the same set into the next one twice, as in R(X \\cap X, k - 1): then each level has twice as many. With more, the
+// code asks. As a function of code the operator gets such a set worked out, see `Loose`.
+@inline(always) pub fn V.parts_V(v: V, vm: VM) -> i32 {
+    return if V_Lots.is(v.r, vm) { V_Lots { r: v.r }.size_(vm) } else { if V_Filter.is(v.r, vm) { V_Filter { r: v.r }.size_(vm) } else { 1 } }
+}
+
+@overflow(wrap)
+pub fn V.parts_Vs(l: Arr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let n: i32 = 1
+    {
+        let arr_: Arr = l
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let v: V = V { r: arr_.at(i_, 0x945da69, vm)? }
+            n = n + V.parts_V(v, vm)
+            i_ = i_ + 1
+        }
+    }
+    if n > V.PARTS {
+        V.parts_Vs_x1(vm, mut th)?
+        return 0
+    }
+    return n
+}
+
+// A part of parts_Vs that ends with an exception.
+@cold fn V.parts_Vs_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; Code_Ask.new_Str(S_a_set_with_too_many_parts_that_TLC_kee, vm, mut th)? }).r)
 }
 
 // A value that is known when the code is made.
@@ -455,17 +492,14 @@ pub fn V_Few.new_int_ints_Vs_ints_int(a0: i32, a1: IntArr, a2: Arr, a3: IntArr, 
     return this.there_(vm).r == 0
 }
 
-/// The registers in front of those of the members.
 @inline(always) pub fn V_Few.head(this: V_Few, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
     return if this.there_(vm).r == 0 { IntArr.from([this.len_(vm)], vm, mut th)? } else { this.there_(vm) }
 }
 
-/// The same with other registers.
 @inline(always) pub fn V_Few.with(this: V_Few, head: IntArr, v: Arr, vm: VM, mut th: Th) -> V_Few needs { Os } fails { Ex } {
     return if this.there_(vm).r == 0 { V_Few.new_int_Vs(head.at(0, 0x3fc7902, vm)?, v, vm, mut th)? } else { V_Few.new_ints_Vs_ints_int(head, v, this.run_(vm), this.holes_(vm), vm, mut th)? }
 }
 
-/// Which members are there, if `head` has these values.
 @inline(always) pub fn V_Few.has(this: V_Few, head: LongArr, i: i32, vm: VM) -> bool fails { Ex } {
     return if this.there_(vm).r == 0 { i.to_i64() < head.at(0, 0xc321935, vm)? } else { head.at(i, 0xc321935, vm)? != 0i64 }
 }
@@ -516,21 +550,24 @@ pub const V_Lots.UNION: i32 = 8
 pub const V_Lots.SET: i32 = 9
 @inline(always) @overflow(wrap) pub fn V_Lots.kind_(this: V_Lots, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn V_Lots.kind_set(this: V_Lots, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn V_Lots.parts_(this: V_Lots, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn V_Lots.parts_set(this: V_Lots, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn V_Lots.names_(this: V_Lots, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn V_Lots.names_set(this: V_Lots, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn V_Lots.size_(this: V_Lots, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn V_Lots.size_set(this: V_Lots, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn V_Lots.parts_(this: V_Lots, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn V_Lots.parts_set(this: V_Lots, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn V_Lots.names_(this: V_Lots, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn V_Lots.names_set(this: V_Lots, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 
-pub fn V_Lots.init(this: V_Lots, kind: i32, parts: Arr, names: Arr, vm: VM) {
+pub fn V_Lots.init(this: V_Lots, kind: i32, parts: Arr, names: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     V.init(V { r: this.r })
     this.kind_set(kind, vm)
     this.parts_set(parts, vm)
     this.names_set(names, vm)
+    this.size_set(if kind == V_Lots.SET { 1 } else { V.parts_Vs(parts, vm, mut th)? }, vm)
     return ()
 }
 pub fn V_Lots.new(a0: i32, a1: Arr, a2: Arr, vm: VM, mut th: Th) -> V_Lots needs { Os } fails { Ex } {
-    let this = V_Lots { r: alloc(C_V_Lots, 5, vm, mut th)? }
-    this.init(a0, a1, a2, vm)
+    let this = V_Lots { r: alloc(C_V_Lots, 6, vm, mut th)? }
+    this.init(a0, a1, a2, vm, mut th)?
     published()
     return this
 }
@@ -553,19 +590,52 @@ pub const V_Filter.null: V_Filter = V_Filter { r: 0 }
 @inline(always) pub fn V_Filter.s1_set(this: V_Filter, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn V_Filter.set_(this: V_Filter, vm: VM) -> V { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; V { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn V_Filter.set_set(this: V_Filter, v: V, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn V_Filter.size_(this: V_Filter, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn V_Filter.size_set(this: V_Filter, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
-pub fn V_Filter.init(this: V_Filter, expr: OpApplNode, scope_: Compiler_Scope, s0: Arr, s1: Arr, set: V, vm: VM) {
+pub fn V_Filter.init(this: V_Filter, expr: OpApplNode, scope_: Compiler_Scope, s0: Arr, s1: Arr, set: V, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     V.init(V { r: this.r })
     this.expr_set(expr, vm)
     this.scope__set(scope_, vm)
     this.s0_set(s0, vm)
     this.s1_set(s1, vm)
     this.set_set(set, vm)
+    this.size_set(V.parts_Vs(Arr.from([set.r], C_V, vm, mut th)?, vm, mut th)?, vm)
     return ()
 }
 pub fn V_Filter.new(a0: OpApplNode, a1: Compiler_Scope, a2: Arr, a3: Arr, a4: V, vm: VM, mut th: Th) -> V_Filter needs { Os } fails { Ex } {
-    let this = V_Filter { r: alloc(C_V_Filter, 7, vm, mut th)? }
-    this.init(a0, a1, a2, a3, a4, vm)
+    let sf = th.enter(1, 1, vm)?
+    let this = V_Filter { r: alloc(C_V_Filter, 8, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, a4, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+// Such a set that was worked out, with a bit for each member. TLC may have it as it was written, or as a list: nobody can notice which, as long as TLC can compare whatever is looked for in it with all that it is made of. `from` has these values, also those that never get
+// into the set. Everything that could tell the two apart has to ask, so whoever does not know this kind finds nothing in it.
+//
+// The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: such sets are worked out at once and ask if something fails, `as_set` in src/code.blood and `filter` in src/sets.blood.
+// class stla.spec.V$Loose extends stla.spec.V
+@derive(Copy, Eq) pub struct V_Loose { pub r: u32 }
+pub const V_Loose.null: V_Loose = V_Loose { r: 0 }
+@inline(always) pub fn V_Loose.nn(this: V_Loose, site: u64) -> V_Loose fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn V_Loose.keep(this: V_Loose, sf: u32, k: u64, vm: VM) -> V_Loose { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn V_Loose.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_V_Loose }
+@inline(always) pub fn V_Loose.cast(o: u32, vm: VM) -> V_Loose fails { Ex } { if o != 0 && !V_Loose.is(o, vm) { fail badCast(o, C_V_Loose, vm) }; V_Loose { r: o } }
+@inline(always) pub fn V_Loose.set_(this: V_Loose, vm: VM) -> V_Set { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; V_Set { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn V_Loose.set_set(this: V_Loose, v: V_Set, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn V_Loose.from__(this: V_Loose, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn V_Loose.from__set(this: V_Loose, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn V_Loose.init(this: V_Loose, set: V_Set, from_: Arr, vm: VM) {
+    V.init(V { r: this.r })
+    this.set_set(set, vm)
+    this.from__set(from_, vm)
+    return ()
+}
+pub fn V_Loose.new(a0: V_Set, a1: Arr, vm: VM, mut th: Th) -> V_Loose needs { Os } fails { Ex } {
+    let this = V_Loose { r: alloc(C_V_Loose, 4, vm, mut th)? }
+    this.init(a0, a1, vm)
     published()
     return this
 }

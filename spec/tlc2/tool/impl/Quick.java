@@ -6,6 +6,7 @@ import tlc2.output.*;
 import tlc2.tool.*;
 import tlc2.tool.coverage.CostModel;
 import tlc2.util.Context;
+import tlc2.util.IdThread;
 import tlc2.value.Values;
 import tlc2.value.impl.*;
 import util.Assert;
@@ -36,44 +37,77 @@ final class Quick implements ToolGlobals {
 
   /** A definition. */
   static final class Def {
-    final OpDefNode of; final int tool; private volatile Node body; int size; final FormalParamNode[] formals;
-    Def(OpDefNode d, int t) { of = d; tool = t; formals = d.getParams(); }
+    final OpDefNode of; final int tool; /** Nothing in it asks for a value in another state: see `Stirs`. */ final boolean still; private volatile Node body; int size; final FormalParamNode[] formals;
+    Def(OpDefNode d, int t) { of = d; tool = t; formals = d.getParams(); still = d.still; }
     Node body(Tool t) { Node b = body; return b != null ? b : make(t); }
-    private synchronized Node make(Tool t) { if (body == null) { Maker m = new Maker(t); Scope s = null; for (FormalParamNode p : formals) s = m.add(s, p); Node b = m.node(of.getBody(), s); size = m.size; body = b; } return body; }
+    private synchronized Node make(Tool t) { if (body == null) { Maker m = new Maker(t, still); Scope s = null; for (FormalParamNode p : formals) s = m.add(s, p); Node b = m.node(of.getBody(), s); size = m.size; body = b; } return body; }
   }
   /** The names at a place of a definition, the last one first. */
   static final class Scope { final SymbolNode name; final int at; final Scope next; Scope(SymbolNode n, int i, Scope s) { name = n; at = i; next = s; } }
 
+  /** What stays the same while TLC works out one definition: the states, and what else its evaluator gets. */
+  static final class Env { final Tool tool; final TLCState s0, s1; final CostModel cm; final Stack stack; /** Whether other threads can sort a record while this one looks at it. */ final boolean several; Env(Tool t, TLCState a, TLCState b, CostModel c, Stack s) { tool = t; s0 = a; s1 = b; cm = c; stack = s; several = s.several; }
+    /** One more expression that is worked out: see `Few`. */ void count() { Tool t = tool; if (t.counts && ++t.work > t.most) stla.spec.Few.stop(t); }
+  }
+  /**
+   * The frames of a thread. One that is done is used again by the next call. Nobody holds on to it: TLC only gets values and chains of names (`Frame.context`), an argument for later stands in a frame further up, and that is done before. If something fails, `call` takes the frames back.
+   */
+  static final class Stack {
+    private Frame[] all = new Frame[64]; int top, high; final boolean several = tlc2.TLCGlobals.getNumWorkers() != 1;
+    Frame next(int n, Env e, Context d, int deep) {
+      if (deep > DEEP) throw new StackOverflowError(); e.count(); if (top == all.length) all = Arrays.copyOf(all, 2 * top); Frame f = all[top]; if (f == null || f.at.length < n) all[top] = f = new Frame(Math.max(n, 6)); if (++top > high) high = top; f.env = e; f.base = d; f.deep = deep; return f;
+    }
+    /** How much of Java's stack the calls take that are not done yet. */
+    int deep() { return top == 0 ? 0 : all[top - 1].deep; }
+    /** The frames from `n` on are done. When all are, they let go of their values: else a large one could stay in memory for a long time. */
+    void back(int n) { top = n; if (n > 0) return; for (int i = 0; i < high; i++) all[i].clear(); high = 0; if (all.length > 1024) all = Arrays.copyOf(all, 1024); }
+  }
+  private static final ThreadLocal<Stack> STACK = ThreadLocal.withInitial(Stack::new);
+  private static Stack stackOf() { Thread t = Thread.currentThread(); if (!(t instanceof IdThread)) return STACK.get(); IdThread i = (IdThread) t; if (i.quick == null) i.quick = new Stack(); return (Stack) i.quick; }
+
   /** What one call has: the arguments, the names of its LETs, and those of its quantifiers. Each is a value, a `Later`, or a `LazyValue` of TLC. */
   static final class Frame {
-    final Object[] at; final Tool tool; final TLCState s0, s1; final CostModel cm; /** What TLC has where there are no names of this definition. */ final Context base; private final int deep;
-    Frame(int n, Tool t, TLCState a, TLCState b, CostModel c, Context d, int e) { at = new Object[n]; tool = t; s0 = a; s1 = b; cm = c; base = d; deep = e; if (e > DEEP) throw new StackOverflowError(); }
-    /** For a call from here. `around`: what it and the expressions around it take. Those that wait for an argument that is worked out later are not counted. */
-    Frame(int n, Frame f, Context d, int around) { this(n, f.tool, f.s0, f.s1, f.cm, d, f.deep + around); }
+    final Object[] at; private final Later[] own; Env env; /** What TLC has where there are no names of this definition. */ Context base; private int deep;
+    Frame(int n) { at = new Object[n]; own = new Later[n]; }
+    void clear() { Arrays.fill(at, null); for (Later l : own) if (l != null) { l.frame = null; l.value = null; l.lazy = null; } env = null; base = null; }
+    /** Something for later, for the name at `i`. What this place had before is done. */
+    void later(int i, Node n, Frame f) { Later l = own[i]; if (l == null) own[i] = l = new Later(); l.node = n; l.frame = f; l.value = null; l.lazy = null; at[i] = l; }
     /** TLC's chain with these names. */
-    Context context(Scope s) { if (s == null) return base; Object v = at[s.at]; Context c = context(s.next); return c.let(s.name, v instanceof Later ? ((Later) v).lazy() : v); }
-    Value value(int i, int control) { Object v = at[i]; return v instanceof Value ? v instanceof LazyValue ? ((LazyValue) v).getValue(tool, s0, s1, control) : (Value) v : ((Later) v).value(control); }
+    Context context(Scope s) { if (s == null) return base; if (s.name == null) return SHUT; Object v = at[s.at]; Context c = context(s.next); return c.let(s.name, v instanceof Later ? ((Later) v).lazy() : v); }
+    Value value(int i, int control) { Object v = at[i]; return v instanceof Later ? ((Later) v).value(control) : v instanceof LazyValue ? ((LazyValue) v).getValue(env.tool, env.s0, env.s1, control) : (Value) v; }
   }
   /** An argument that is worked out when somebody asks for it. */
   static final class Later {
-    private final Node node; private final Frame frame; private Value value; private int how; private LazyValue lazy;
-    Later(Node n, Frame f) { node = n; frame = f; }
-    Value value(int control) { if (value != null) return value; if (lazy != null) return lazy.getValue(frame.tool, frame.s0, frame.s1, control); Value v = node.of(frame, control); if (lazy == null) { value = v; how = control; } else lazy.keep(v, frame.tool, frame.s0, frame.s1, control); return v; }
+    private Node node; private Frame frame; private Value value; private int how; private LazyValue lazy;
+    Value value(int control) {
+      if (value != null) return value; Env e = frame.env; if (lazy != null) return lazy.getValue(e.tool, e.s0, e.s1, control); Value v = node.of(frame, control); if (lazy == null) { value = v; how = control; } else lazy.keep(v, e.tool, e.s0, e.s1, control); return v;
+    }
     /** The same for TLC. A value that is there stays the one. Without one, it takes the names as they are now: those of quantifiers have other values later. */
-    LazyValue lazy() { if (lazy == null) { LazyValue l = new LazyValue(node.expr, frame.context(node.scope), true, frame.cm); if (value != null) l.keep(value, frame.tool, frame.s0, frame.s1, how); lazy = l; value = null; } return lazy; }
+    LazyValue lazy() { if (lazy == null) { Env e = frame.env; LazyValue l = new LazyValue(node.expr, frame.context(node.scope), true, e.cm); if (value != null) l.keep(value, e.tool, e.s0, e.s1, how); lazy = l; value = null; } return lazy; }
   }
 
   abstract static class Node {
     final SemanticNode expr; final Scope scope; Node(SemanticNode e, Scope s) { expr = e; scope = s; }
     abstract Value of(Frame f, int control);
-    /** What stands in the place of an argument: a value that is there already, or something for later. */
-    Object later(Frame f) { return new Later(this, f); }
-    final Value tlc(Frame f, int control) { return f.tool.eval(expr, f.context(scope), f.s0, f.s1, control, f.cm); }
+    /**
+     * Puts it into the place of an argument: a value that is there already, or something for later. `still`: whoever gets it only asks for it in the same states. `shared`: that also holds for the definition that the call stands in. Then both can have the same one: nobody makes it forget
+     * its value.
+     */
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.later(i, this, f); }
+    /** The place of a name, or -1; the value of a constant. */ int slot = -1; Value fixed;
+    /** Whether it is always true or false, or an error. */ boolean truth;
+    /** Its value. Names that have one and constants are nearly half of all nodes that are worked out, so they need no call. */
+    static Value get(Node n, Frame f, int control) { int i = n.slot; if (i >= 0) { Object v = f.at[i]; if (v instanceof Later) { Value w = ((Later) v).value; if (w != null) return w; } else if (!(v instanceof LazyValue)) return (Value) v; return f.value(i, control); } Value v = n.fixed; return v != null ? v : n.of(f, control); }
+    /** For a condition, a formula in a list, and so on: 1 if it is true, 0 if it is false. If it is no boolean, `no` says so, in the words of whoever asks. */
+    int test(Frame f, int control, Node asks, int part) { Value v = of(f, control); return v == BoolValue.ValTrue ? 1 : v == BoolValue.ValFalse ? 0 : v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); }
+    int no(Value v, int part, Node n) { throw new IllegalStateException(); }
+    final Value tlc(Frame f, int control) { Env e = f.env; return e.tool.eval(expr, f.context(scope), e.s0, e.s1, control, e.cm); }
   }
 
   /** TLC calls the body of `d`. */
   static Value call(Def d, Tool t, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
-    Node b = d.body(t); Frame f = new Frame(d.size, t, s0, s1, cm, c.shut(), 0); for (int i = 0; i < args.length; i++) f.at[i] = t.getVal(args[i], c, true, cm, t.toolId); return b.of(f, control);
+    Node b = d.body(t); Stack k = stackOf(); int top = k.top; Frame f = k.next(d.size, new Env(t, s0, s1, cm, k), c.shut(), k.deep());
+    try { for (int i = 0; i < args.length; i++) f.at[i] = t.getVal(args[i], c, true, cm, t.toolId); return b.of(f, control); } finally { k.back(top); }
   }
 
   /** What a definition sees instead of the names of whoever uses it. */
@@ -82,34 +116,49 @@ final class Quick implements ToolGlobals {
 
   static final class Other extends Node { Other(SemanticNode e, Scope s) { super(e, s); } Value of(Frame f, int control) { return tlc(f, control); } }
   /** An expression with a label: errors name the place with it. */
-  static final class Same extends Node { final Node a; Same(SemanticNode e, Scope s, Node x) { super(e, s); a = x; } Value of(Frame f, int control) { return a.of(f, control); } }
-  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; } Value of(Frame f, int control) { return v; } Object later(Frame f) { return v; } }
-  static final class Name extends Node { final int at; Name(SemanticNode e, Scope s, int i) { super(e, s); at = i; } Value of(Frame f, int control) { return f.value(at, control); }
-    /** Each name keeps a value of its own, as in TLC: ENABLED can ask one of them in another state, and then that one forgets what it had. */
-    Object later(Frame f) { Object v = f.at[at]; return v instanceof Value && !(v instanceof LazyValue) ? v : new Later(this, f); }
+  static final class Same extends Node { final Node a; Same(SemanticNode e, Scope s, Node x) { super(e, s); a = x; } Value of(Frame f, int control) { return get(a, f, control); } int test(Frame f, int control, Node asks, int part) { if (a.truth) return a.test(f, control, asks, part); Value v = get(a, f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } }
+  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; fixed = v; } Value of(Frame f, int control) { return v; } void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.at[i] = v; } }
+  static final class Name extends Node { final int at; Name(SemanticNode e, Scope s, int i) { super(e, s); at = i; slot = i; } Value of(Frame f, int control) { return f.value(at, control); }
+    /** Each name keeps a value of its own, as in TLC: ENABLED can ask one of them in another state, and then that one forgets what it had. If nobody does that, all of them have the same one. */
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { Object v = f.at[at]; if (shared || v instanceof Value && !(v instanceof LazyValue)) g.at[i] = v; else g.later(i, this, f); }
   }
   static final class Var extends Node {
     final UniqueString name; Var(SemanticNode e, Scope s, UniqueString n) { super(e, s); name = n; }
-    Value of(Frame f, int control) { Object v = f.s0.lookup(name); return v != null ? (Value) v : tlc(f, control); } // as an argument it is one for later, as in TLC: whoever gets it can ask for it in the next state
+    Value of(Frame f, int control) { Object v = f.env.s0.lookup(name); return v != null ? (Value) v : tlc(f, control); }
+    /** As an argument it is one for later, as in TLC, if whoever gets it can ask for it in the next state. */
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { Object v = still ? f.env.s0.lookup(name) : null; if (v != null) g.at[i] = v; else g.later(i, this, f); }
   }
   static final class Call extends Node {
-    final Def d; final Node[] args; final int around; Call(SemanticNode e, Scope s, Def d, Node[] a, int i) { super(e, s); this.d = d; args = a; around = i; }
+    final Def d; final Node[] args; final int around; final boolean shared; Call(SemanticNode e, Scope s, Def d, Node[] a, int i, boolean b) { super(e, s); this.d = d; args = a; around = i; shared = b && d.still; }
     Value of(Frame f, int control) {
-      Node b = d.body(f.tool); Frame g = new Frame(d.size, f, scope == null ? f.base : SHUT, around);
-      for (int i = 0; i < args.length; i++) g.at[i] = args[i].later(f); return b.of(g, control);
+      Env e = f.env; Node b = d.body(e.tool); Stack k = e.stack; Frame g = k.next(d.size, e, scope == null ? f.base : SHUT, f.deep + around);
+      for (int i = 0; i < args.length; i++) args[i].later(g, i, f, d.still, shared); Value v = b.of(g, control); k.top--; return v;
     }
+  }
+  /**
+   * The call of a small definition, whose body stands here and has its names in the frame of whoever calls it. An argument that is a name of the caller, too, has no place of its own if both can have the same one.
+   */
+  static final class Within extends Node {
+    final Def d; final Node[] args; final int[] at; final Node body; final boolean shared; Within(SemanticNode e, Scope s, Def d, Node[] a, int[] i, Node b, boolean c) { super(e, s); this.d = d; args = a; at = i; body = b; shared = c; truth = b.truth; }
+    private void enter(Frame f) { f.env.count(); for (int i = 0; i < at.length; i++) args[i].later(f, at[i], f, d.still, shared); }
+    Value of(Frame f, int control) { enter(f); return get(body, f, control); }
+    int test(Frame f, int control, Node asks, int part) { if (!truth) return super.test(f, control, asks, part); enter(f); return body.test(f, control, asks, part); }
   }
   static final class Let extends Node {
     final int[] at; final Node[] defs; final Node body; Let(SemanticNode e, Scope s, int[] i, Node[] d, Node b) { super(e, s); at = i; defs = d; body = b; }
-    Value of(Frame f, int control) { for (int i = 0; i < at.length; i++) f.at[at[i]] = new Later(defs[i], f); return body.of(f, control); }
+    Value of(Frame f, int control) { for (int i = 0; i < at.length; i++) f.later(at[i], defs[i], f); return get(body, f, control); }
+    int test(Frame f, int control, Node asks, int part) { if (!body.truth) return super.test(f, control, asks, part); for (int i = 0; i < at.length; i++) f.later(at[i], defs[i], f); return body.test(f, control, asks, part); }
   }
   /** An operator in Java. */
   static final class Java extends Node {
-    final MethodValue v; final Node[] args; final int kind; Java(SemanticNode e, Scope s, MethodValue v, Node[] a, int k) { super(e, s); this.v = v; args = a; kind = k; }
+    final MethodValue v; final Node[] args; final Node a, b; final int kind; Java(SemanticNode e, Scope s, MethodValue v, Node[] l, int k) { super(e, s); this.v = v; args = l; a = l[0]; b = l.length > 1 ? l[1] : null; kind = k; }
     Value of(Frame f, int control) {
       if (args.length == 2) {
-        Value a = args[0].of(f, control), b = args[1].of(f, control);
-        if (kind != 0 && a instanceof IntValue && b instanceof IntValue) {
+        Value a = get(this.a, f, control), b = get(this.b, f, control);
+        if (kind > 20) { // the same as in `tlc2.module.Sequences`
+          if (kind == APPEND && a instanceof TupleValue) { Value[] x = ((TupleValue) a).elems, y = new Value[x.length + 1]; System.arraycopy(x, 0, y, 0, x.length); y[x.length] = b; return new TupleValue(y); }
+          if (kind == CONCAT && a instanceof TupleValue && b instanceof TupleValue) { Value[] x = ((TupleValue) a).elems, y = ((TupleValue) b).elems, z = new Value[x.length + y.length]; System.arraycopy(x, 0, z, 0, x.length); System.arraycopy(y, 0, z, x.length, y.length); return new TupleValue(z); }
+        } else if (kind != 0 && a instanceof IntValue && b instanceof IntValue) {
           int x = ((IntValue) a).val, y = ((IntValue) b).val; long r;
           switch (kind) {
             case 1: r = (long) x + y; if (r == (int) r) return IntValue.gen((int) r); break;
@@ -125,129 +174,146 @@ final class Quick implements ToolGlobals {
         }
         return v.eval(new Value[] {a, b}, control);
       }
-      Value[] l = new Value[args.length]; for (int i = 0; i < l.length; i++) l[i] = args[i].of(f, control); return v.eval(l, control);
+      if (args.length == 1) {
+        Value a = get(this.a, f, control);
+        if (kind > 20 && a instanceof TupleValue) { Value[] x = ((TupleValue) a).elems; if (kind == LEN) return IntValue.gen(x.length); if (kind == HEAD && x.length > 0) return x[0]; if (kind == TAIL && x.length > 0) { Value[] y = new Value[x.length - 1]; System.arraycopy(x, 1, y, 0, y.length); return new TupleValue(y); } }
+        else if (kind == NEG && a instanceof IntValue) { int x = ((IntValue) a).val; if (x != Integer.MIN_VALUE) return IntValue.gen(-x); }
+        return v.eval(new Value[] {a}, control);
+      }
+      Value[] l = new Value[args.length]; for (int i = 0; i < l.length; i++) l[i] = get(args[i], f, control); return v.eval(l, control);
+    }
+    private static final int NEG = 10, LEN = 21, HEAD = 22, TAIL = 23, APPEND = 24, CONCAT = 25;
+    int test(Frame f, int control, Node asks, int part) {
+      if (kind >= 3 && kind <= 6) { Value a = get(this.a, f, control), b = get(this.b, f, control); if (a instanceof IntValue && b instanceof IntValue) { int x = ((IntValue) a).val, y = ((IntValue) b).val; return (kind == 3 ? x < y : kind == 4 ? x <= y : kind == 5 ? x > y : x >= y) ? 1 : 0; } Value r = v.eval(new Value[] {a, b}, control); return r instanceof BoolValue ? ((BoolValue) r).val ? 1 : 0 : asks.no(r, part, this); }
+      return super.test(f, control, asks, part);
     }
     /** Those with a short way. */
     static int kind(MethodValue v) {
-      String m = QuietTool.method(v); if (!m.startsWith("tlc2.module.Integers.") && !m.startsWith("tlc2.module.Naturals.")) return 0;
+      String m = QuietTool.method(v); if (!m.startsWith("tlc2.module.")) return 0; if (m.startsWith("tlc2.module.Sequences.")) switch (m.substring(22)) { case "Len": return LEN; case "Head": return HEAD; case "Tail": return TAIL; case "Append": return APPEND; case "Concat": return CONCAT; default: return 0; }
+      if (m.equals("tlc2.module.Integers.Neg")) return NEG; if (!m.startsWith("tlc2.module.Integers.") && !m.startsWith("tlc2.module.Naturals.")) return 0;
       switch (m.substring(m.lastIndexOf('.') + 1)) { case "Plus": return 1; case "Minus": return 2; case "LT": return 3; case "LE": return 4; case "GT": return 5; case "GEQ": return 6; case "Divide": return m.startsWith("tlc2.module.Naturals.") ? 9 : 7; case "Mod": return 8; default: return 0; }
     }
   }
 
   static final class If extends Node {
     final Node a, b, c; If(SemanticNode e, Scope s, Node[] x) { super(e, s); a = x[0]; b = x[1]; c = x[2]; }
-    Value of(Frame f, int control) {
-      Value v = a.of(f, control); if (!(v instanceof BoolValue)) Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as the condition of an IF.\n" + expr, expr, Context.Empty);
-      return ((BoolValue) v).val ? b.of(f, control) : c.of(f, control);
-    }
+    int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as the condition of an IF.\n" + expr, expr, Context.Empty); return 0; }
+    Value of(Frame f, int control) { return a.test(f, control, this, 0) != 0 ? get(b, f, control) : get(c, f, control); }
+    int test(Frame f, int control, Node asks, int part) { Value v; if (asks instanceof Two || asks instanceof If) return a.test(f, control, this, 0) != 0 ? b.test(f, control, asks, part) : c.test(f, control, asks, part); v = of(f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } // the others name the expression that they have asked, and that is this one
   }
   static final class Case extends Node {
     final Node[] when, then; Case(SemanticNode e, Scope s, Node[] a, Node[] b) { super(e, s); when = a; then = b; }
+    int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a condition of a CASE. " + n.expr, n.expr, Context.Empty); return 0; }
     Value of(Frame f, int control) {
       Node other = null;
       for (int i = 0; i < when.length; i++) {
         if (when[i] == null) { other = then[i]; continue; }
-        Value v = when[i].of(f, control); if (!(v instanceof BoolValue)) Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a condition of a CASE. " + when[i].expr, when[i].expr, Context.Empty);
-        if (((BoolValue) v).val) return then[i].of(f, control);
+        if (when[i].test(f, control, this, 0) != 0) return get(then[i], f, control);
       }
-      if (other == null) Assert.fail("Attempted to evaluate a CASE with no conditions true.\n" + expr, expr, Context.Empty); return other.of(f, control);
+      if (other == null) Assert.fail("Attempted to evaluate a CASE with no conditions true.\n" + expr, expr, Context.Empty); return get(other, f, control);
     }
   }
   /** A list of conjuncts or disjuncts. */
   static final class All extends Node {
-    final Node[] l; final boolean and; All(SemanticNode e, Scope s, Node[] x, boolean a) { super(e, s); l = x; and = a; }
-    Value of(Frame f, int control) {
-      for (Node n : l) {
-        Value v = n.of(f, control); if (!(v instanceof BoolValue)) Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a formula in a " + (and ? "con" : "dis") + "junction.\n" + n.expr, n.expr, Context.Empty);
-        if (((BoolValue) v).val != and) return bool(!and);
-      }
-      return bool(and);
-    }
+    final Node[] l; final boolean and; All(SemanticNode e, Scope s, Node[] x, boolean a) { super(e, s); truth = true; l = x; and = a; }
+    int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a formula in a " + (and ? "con" : "dis") + "junction.\n" + n.expr, n.expr, Context.Empty); return 0; }
+    int test(Frame f, int control, Node asks, int part) { for (Node n : l) if (n.test(f, control, this, 0) != 0 != and) return and ? 0 : 1; return and ? 1 : 0; }
+    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
   }
   /** P /\ Q, P \/ Q, P => Q. */
   static final class Two extends Node {
-    final Node a, b; final int op; Two(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); a = x[0]; b = x[1]; op = o; }
-    private void no(String which, Value v) { Assert.fail("Attempted to evaluate an expression of form P " + (op == OPCODE_land ? "/\\" : op == OPCODE_lor ? "\\/" : "=>") + " Q when " + which + " was\n" + v.getKindString() + ".\n" + expr, expr, Context.Empty); }
-    Value of(Frame f, int control) {
-      Value x = a.of(f, control); if (!(x instanceof BoolValue)) no("P", x); boolean p = ((BoolValue) x).val;
-      if (op == OPCODE_lor ? p : !p) return bool(op != OPCODE_land); Value y = b.of(f, control); if (!(y instanceof BoolValue)) no("Q", y); return y;
-    }
+    final Node a, b; final int op; Two(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); truth = true; a = x[0]; b = x[1]; op = o; }
+    int no(Value v, int part, Node n) { Assert.fail("Attempted to evaluate an expression of form P " + (op == OPCODE_land ? "/\\" : op == OPCODE_lor ? "\\/" : "=>") + " Q when " + (part == 0 ? "P" : "Q") + " was\n" + v.getKindString() + ".\n" + expr, expr, Context.Empty); return 0; }
+    int test(Frame f, int control, Node asks, int part) { boolean p = a.test(f, control, this, 0) != 0; if (op == OPCODE_lor ? p : !p) return op != OPCODE_land ? 1 : 0; return b.test(f, control, this, 1); }
+    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
   }
   static final class Not extends Node {
-    final Node a; Not(SemanticNode e, Scope s, Node x) { super(e, s); a = x; }
-    Value of(Frame f, int control) { Value v = a.of(f, control); if (!(v instanceof BoolValue)) Assert.fail("Attempted to apply the operator ~ to a non-boolean\n(" + v.getKindString() + ")\n" + expr, a.expr, Context.Empty); return bool(!((BoolValue) v).val); }
+    final Node a; Not(SemanticNode e, Scope s, Node x) { super(e, s); truth = true; a = x; }
+    int no(Value v, int part, Node n) { Assert.fail("Attempted to apply the operator ~ to a non-boolean\n(" + v.getKindString() + ")\n" + expr, a.expr, Context.Empty); return 0; }
+    int test(Frame f, int control, Node asks, int part) { return 1 - a.test(f, control, this, 0); }
+    Value of(Frame f, int control) { return bool(a.test(f, control, this, 0) == 0); }
   }
   static final class Compare extends Node {
-    final Node a, b; final int op; Compare(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); a = x[0]; b = x[1]; op = o; }
-    Value of(Frame f, int control) {
-      Value x = a.of(f, control), y = b.of(f, control);
-      switch (op) { case OPCODE_eq: return bool(x.equals(y)); case OPCODE_noteq: return bool(!x.equals(y)); case OPCODE_in: return bool(y.member(x)); default: return bool(!y.member(x)); }
+    final Node a, b; final int op; Compare(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); truth = true; a = x[0]; b = x[1]; op = o; }
+    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
+    int test(Frame f, int control, Node asks, int part) {
+      Value x = get(a, f, control), y = get(b, f, control);
+      if (op == OPCODE_eq || op == OPCODE_noteq) { boolean r = x instanceof StringValue && y instanceof StringValue ? ((StringValue) x).val.equals(((StringValue) y).val) : x instanceof IntValue && y instanceof IntValue ? ((IntValue) x).val == ((IntValue) y).val : x.equals(y); return r == (op == OPCODE_eq) ? 1 : 0; }
+      return y.member(x) == (op == OPCODE_in) ? 1 : 0;
     }
   }
   static final class Apply extends Node {
     final Node g, a; Apply(SemanticNode e, Scope s, Node[] x) { super(e, s); g = x[0]; a = x[1]; }
     Value of(Frame f, int control) {
-      Value v = g.of(f, EvalControl.setKeepLazy(control));
+      Value v = get(g, f, EvalControl.setKeepLazy(control));
+      if (v instanceof TupleValue) { Value w = get(a, f, control); Value[] l = ((TupleValue) v).elems; if (w instanceof IntValue) { int i = ((IntValue) w).val; if (i > 0 && i <= l.length) return l[i - 1]; } return ((TupleValue) v).apply(w, control); }
       if (!(v instanceof FcnRcdValue || v instanceof FcnLambdaValue || v instanceof TupleValue || v instanceof RecordValue)) Assert.fail("A non-function (" + v.getKindString() + ") was applied as a function.\n" + expr, expr, Context.Empty);
-      return ((FunctionValue) v).apply(a.of(f, control), control);
+      return ((FunctionValue) v).apply(get(a, f, control), control);
     }
   }
   static final class Field extends Node {
-    final Node r; final Value name; Field(SemanticNode e, Scope s, Node x, Value n) { super(e, s); r = x; name = n; }
+    final Node r; final Value name; /** Where it was the last time. */ private int last; Field(SemanticNode e, Scope s, Node x, Value n) { super(e, s); r = x; name = n; }
     Value of(Frame f, int control) {
-      Value v = r.of(f, control);
-      if (v instanceof RecordValue) { Value w = ((RecordValue) v).select(name); if (w == null) Assert.fail("Attempted to select nonexistent field " + name + " from the record\n" + Values.ppr(v.toString()) + "\n" + expr, expr, Context.Empty); return w; }
+      Value v = get(r, f, control);
+      if (v instanceof RecordValue) { 
+        RecordValue q = (RecordValue) v; Value w;
+        if (!f.env.several || q.isNormalized()) {
+          UniqueString[] l = q.names; UniqueString u = ((StringValue) name).val; int k = last; if (k >= l.length || !l[k].equals(u)) { k = 0; while (k < l.length && !l[k].equals(u)) k++; // a state that was on disk has names of its own, with the same numbers
+            if (!f.env.several) last = k; } // with several threads, all of them would write to the same place
+          w = k < l.length ? q.values[k] : null;
+        } else w = q.select(name); // another worker may be sorting it
+        if (w == null) Assert.fail("Attempted to select nonexistent field " + name + " from the record\n" + Values.ppr(v.toString()) + "\n" + expr, expr, Context.Empty); return w; }
       FcnRcdValue g = (FcnRcdValue) v.toFcnRcd(); if (g == null) Assert.fail("Attempted to select field " + name + " from a non-record value " + Values.ppr(v.toString()) + "\n" + expr, expr, Context.Empty); return g.apply(name, control);
     }
   }
   static final class Rcd extends Node {
-    final UniqueString[] names; final Node[] l; Rcd(SemanticNode e, Scope s, UniqueString[] n, Node[] x) { super(e, s); names = n; l = x; }
-    Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = l[i].of(f, control); return new RecordValue(names.clone(), v, false, f.cm); }
+    final UniqueString[] names; final Node[] l; /** Then nobody moves them, and all records can have the same list. The record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */ private final boolean sorted; Rcd(SemanticNode e, Scope s, UniqueString[] n, Node[] x) { super(e, s); names = n; l = x; boolean b = true; for (int i = 1; i < n.length; i++) b &= n[i - 1].compareTo(n[i]) < 0; sorted = b; }
+    Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new RecordValue(sorted ? names : names.clone(), v, false, f.env.cm); }
   }
-  static final class Tup extends Node { final Node[] l; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = l[i].of(f, control); return new TupleValue(v, f.cm); } }
-  static final class Enum extends Node { final Node[] l; Enum(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { ValueVec v = new ValueVec(l.length); for (Node n : l) v.addElement(n.of(f, control)); return new SetEnumValue(v, false, f.cm); } }
+  static final class Tup extends Node { final Node[] l; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new TupleValue(v, f.env.cm); } }
+  static final class Enum extends Node { final Node[] l; Enum(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { ValueVec v = new ValueVec(l.length); for (Node n : l) v.addElement(get(n, f, control)); return new SetEnumValue(v, false, f.env.cm); } }
   static final class Except extends Node {
     final Node r; final Node[][] path; final Node[] to; final int[] at; Except(SemanticNode e, Scope s, Node x, Node[][] p, Node[] t, int[] i) { super(e, s); r = x; path = p; to = t; at = i; }
     Value of(Frame f, int control) {
-      Value v = r.of(f, control);
+      Value v = get(r, f, control);
       for (int i = 0; i < path.length; i++) {
-        Value[] l = new Value[path[i].length]; for (int j = 0; j < l.length; j++) l[j] = path[i][j].of(f, control); Value old = v.select(l);
+        Value[] l = new Value[path[i].length]; for (int j = 0; j < l.length; j++) l[j] = get(path[i][j], f, control); Value old = v.select(l);
         if (old == null) { MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[] {r.expr.toString()}); continue; }
-        f.at[at[i]] = old; v = v.takeExcept(new ValueExcept(l, to[i].of(f, control)));
+        f.at[at[i]] = old; v = v.takeExcept(new ValueExcept(l, get(to[i], f, control)));
       }
       return v;
     }
   }
   static final class Domain extends Node {
     final Node a; Domain(SemanticNode e, Scope s, Node x) { super(e, s); a = x; }
-    Value of(Frame f, int control) { Value v = a.of(f, control); if (!(v instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + v.getKindString() + ")\n" + expr, expr, Context.Empty); return ((FunctionValue) v).getDomain(); }
+    Value of(Frame f, int control) { Value v = get(a, f, control); if (!(v instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + v.getKindString() + ")\n" + expr, expr, Context.Empty); return ((FunctionValue) v).getDomain(); }
   }
   /** \E, \A, {e : x \in S} and {x \in S : p} with one name. */
   static final class Each extends Node {
-    final Node set, body; final int at, op; final ExprNode bound; Each(SemanticNode e, Scope s, Node x, Node b, int i, int o, ExprNode d) { super(e, s); set = x; body = b; at = i; op = o; bound = d; }
+    final Node set, body; final int at, op; final ExprNode bound; int no(Value v, int part, Node n) { Assert.fail(EC.TLC_EXPECTED_VALUE, new String[] {"boolean", expr.toString()}, body.expr, Context.Empty); return 0; } Each(SemanticNode e, Scope s, Node x, Node b, int i, int o, ExprNode d) { super(e, s); set = x; body = b; at = i; op = o; bound = d; }
     Value of(Frame f, int control) {
-      Value s = set.of(f, control);
+      Value s = get(set, f, control);
       if (op == OPCODE_sso) {
-        if (!(s instanceof Reducible)) return new SetPredValue(((OpApplNode) expr).getBdedQuantSymbolLists()[0][0], s, body.expr, f.tool, f.context(scope), f.s0, f.s1, control, f.cm);
+        if (!(s instanceof Reducible)) return new SetPredValue(((OpApplNode) expr).getBdedQuantSymbolLists()[0][0], s, body.expr, f.env.tool, f.context(scope), f.env.s0, f.env.s1, control, f.env.cm);
         ValueVec l = new ValueVec(); ValueEnumeration n = ((Enumerable) s).elements(); Value x;
         while ((x = n.nextElement()) != null) {
-          f.at[at] = x; Value v = body.of(f, control); if (!(v instanceof BoolValue)) Assert.fail("Attempted to evaluate an expression of form {x \\in S : P(x)} when P was " + v.getKindString() + ".\n" + body.expr, body.expr, Context.Empty); if (((BoolValue) v).val) l.addElement(x);
+          f.env.count(); f.at[at] = x; Value v = get(body, f, control); if (!(v instanceof BoolValue)) Assert.fail("Attempted to evaluate an expression of form {x \\in S : P(x)} when P was " + v.getKindString() + ".\n" + body.expr, body.expr, Context.Empty); if (((BoolValue) v).val) l.addElement(x);
         }
-        return new SetEnumValue(l, s.isNormalized(), f.cm);
+        return new SetEnumValue(l, s.isNormalized(), f.env.cm);
       }
       if (!(s instanceof Enumerable)) Assert.fail(s.getNonEnumerableErrorMsg(bound), bound, Context.Empty);
       ValueEnumeration n = ((Enumerable) s).elements(Enumerable.Ordering.NORMALIZED); Value next = n.nextElement(); ValueVec l = op == OPCODE_soa ? new ValueVec() : null;
       while (next != null) {
-        f.at[at] = next; next = n.nextElement(); Value v = body.of(f, control); if (l != null) { l.addElement(v); continue; } // TLC takes the next member before it looks at this one
-        if (!(v instanceof BoolValue)) Assert.fail(EC.TLC_EXPECTED_VALUE, new String[] {"boolean", expr.toString()}, body.expr, Context.Empty); if (((BoolValue) v).val == (op == OPCODE_be)) return bool(op == OPCODE_be);
+        f.env.count(); f.at[at] = next; next = n.nextElement(); if (l != null) { l.addElement(get(body, f, control)); continue; } // TLC takes the next member before it looks at this one
+        if (body.test(f, control, this, 0) != 0 == (op == OPCODE_be)) return bool(op == OPCODE_be);
       }
-      return l != null ? new SetEnumValue(l, false, f.cm) : bool(op != OPCODE_be);
+      return l != null ? new SetEnumValue(l, false, f.env.cm) : bool(op != OPCODE_be);
     }
   }
 
   /** Looks through a definition and gives each name its place. */
   private static final class Maker {
-    private final Tool tool; int size; Maker(Tool t) { tool = t; }
+    private final Tool tool; private boolean still; private int within; /** How much stands in this definition that belongs to others. */ private int grown; int size; Maker(Tool t, boolean b) { tool = t; still = b; }
     Scope add(Scope s, SymbolNode n) { return new Scope(n, size++, s); }
     private Node[] nodes(ExprOrOpArgNode[] l, Scope s) { Node[] r = new Node[l.length]; for (int i = 0; i < r.length; i++) r[i] = node(l[i], s); return r; }
     /** Bytes of Java's stack for the expression that is looked at, and for all around it in its definition. */
@@ -267,6 +333,17 @@ final class Quick implements ToolGlobals {
         default: return new Other(e, s);
       }
     }
+    /** A body with at most so many expressions stands in its callers. */
+    private static final int SMALL = 16;
+    private static int count(SemanticNode e, int n) {
+      if (e == null) return n; if (++n > SMALL) return n;
+      switch (e.getKind()) {
+        case ASTConstants.LabelKind: return count(((LabelNode) e).getBody(), n);
+        case ASTConstants.LetInKind: for (OpDefNode d : ((LetInNode) e).getLets()) n = count(d.getBody(), n); return count(((LetInNode) e).getBody(), n);
+        case ASTConstants.OpApplKind: { OpApplNode a = (OpApplNode) e; if (a.getBdedQuantBounds() != null) for (ExprNode b : a.getBdedQuantBounds()) n = count(b, n); for (ExprOrOpArgNode x : a.getArgs()) { n = count(x, n); if (n > SMALL) return n; } return n; }
+        default: return n;
+      }
+    }
     private Node name(SemanticNode e, SymbolNode n, Scope s) { for (Scope i = s; i != null; i = i.next) if (i.name == n) return new Name(e, s, i.at); return null; }
     private Node appl(OpApplNode e, Scope s) {
       SymbolNode n = e.getOperator(); ExprOrOpArgNode[] a = e.getArgs(); int op = BuiltInOPs.getOpCode(n.getName()); if (e.getToolObject(Once.ID) != null) return new Other(e, s);
@@ -277,7 +354,12 @@ final class Quick implements ToolGlobals {
         Object v = tool.lookup(n, Context.Empty, false);
         if (v instanceof OpDefNode) {
           OpDefNode d = (OpDefNode) v; if (a.length == 0) { Value k = tool.steady(n); if (k != null) return new Const(e, s, k); }
-          op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { Def q = tool.quick(d); if (q == null || q.formals.length != a.length) return new Other(e, s); for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); return new Call(e, s, q, nodes(a, s), around); }
+          op = BuiltInOPs.getOpCode(d.getName()); if (op == 0) { Def q = tool.quick(d); if (q == null || q.formals.length != a.length) return new Other(e, s); for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); 
+            Node[] l = nodes(a, s); int n1 = count(d.getBody(), 0); if (within >= 4 || size > 60 || n1 > SMALL || grown + n1 > 400) return new Call(e, s, q, l, around, still); grown += n1;
+            boolean shared = still && q.still, before = still; Scope in = s == null ? null : new Scope(null, -1, null); List<Node> own = new ArrayList<>(); List<Integer> at = new ArrayList<>();
+            for (int i = 0; i < l.length; i++) if (shared && l[i] instanceof Name) in = new Scope(q.formals[i], ((Name) l[i]).at, in); else { in = add(in, q.formals[i]); own.add(l[i]); at.add(in.at); }
+            int[] x = new int[at.size()]; for (int i = 0; i < x.length; i++) x[i] = at.get(i); within++; still = q.still; Node b = node(d.getBody(), in); still = before; within--; return new Within(e, s, q, own.toArray(new Node[0]), x, b, shared);
+          }
         } else if (v instanceof MethodValue) { for (ExprOrOpArgNode x : a) if (!(x instanceof ExprNode)) return new Other(e, s); return a.length == 0 ? new Other(e, s) : new Java(e, s, (MethodValue) v, nodes(a, s), Java.kind((MethodValue) v)); }
         else if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue) && a.length == 0) return new Const(e, s, (Value) v);
         else return new Other(e, s);

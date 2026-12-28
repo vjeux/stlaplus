@@ -124,7 +124,17 @@ public final class Filled {
    * `x \in s`, `a \subseteq b`: TLC goes through a union or through the members of `a` until one of them decides. Which one comes first depends on whether the set has a list yet, and that is only known in the run. So here all of them are looked at, and if one
    * fails, it all does: then the answer is the same in whatever order they come.
    */
-  public static boolean member(Value s, Value x) { try { return member1(s, x); } catch (Late e) { return member1(s, x); } }
+  public static boolean member(Value s, Value x) { if (two(s) && (two(one(s)) || two(other(s)))) return member(s, x, new java.util.IdentityHashMap<>()); try { return member1(s, x); } catch (Late e) { return member1(s, x); } }
+  /**
+   * The same for one such set in another one, many levels deep, as an operator makes them that uses itself. TLC looks into the first part and then, if that doesn't decide, into the second one, and so does this. But if the same set stands in there twice, each level would take twice as
+   * long, so what is known of it for this value is kept.
+   */
+  private static boolean member(Value s, Value x, java.util.Map<Value, Boolean> known) {
+    Boolean k = known.get(s); if (k != null) return k; if (!two(s)) k = member(s, x); else { k = member(one(s), x, known); if (s instanceof SetCupValue ? !k : k) k = member(other(s), x, known) != s instanceof SetDiffValue; } known.put(s, k); return k;
+  }
+  private static boolean two(Value v) { return v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue; }
+  private static Value one(Value v) { return v instanceof SetCupValue ? ((SetCupValue) v).set1 : v instanceof SetCapValue ? ((SetCapValue) v).set1 : ((SetDiffValue) v).set1; }
+  private static Value other(Value v) { return v instanceof SetCupValue ? ((SetCupValue) v).set2 : v instanceof SetCapValue ? ((SetCapValue) v).set2 : ((SetDiffValue) v).set2; }
   private static boolean member1(Value s, Value x) { int q = begin(); boolean r; try { every(s, x); r = s.member(x); } finally { end(q); } sure(q); return r; }
   /**
    * TLC looks for a value in a set that nobody has sorted from the left on, and in a sorted one by halves. All sets here are sorted, but TLC's often are not. Both ways come to the same, unless there are three values of which TLC can compare the second one with

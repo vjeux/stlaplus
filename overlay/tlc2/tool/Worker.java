@@ -674,6 +674,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		if (result != EC.NO_ERROR) { System.exit(EC.ExitStatus.errorConstantToExitStatus(result)); }
 	}
 	private int peeked;
+	/** How many states were generated so far, the initial ones too. */
+	public final long generated() { return this.tlc.getStatesGenerated(); }
 	/** How many next states all workers have found. */
 	public final long all() { long n = 0L; for (final IWorker w : this.tlc.workers) { n += ((Worker) w).getStatesGenerated(); } return n; }
 	/** For how many states they have counted the new ones among the next states, and how many these are; -1 if some had too many for that. And the highest level of a new state. */

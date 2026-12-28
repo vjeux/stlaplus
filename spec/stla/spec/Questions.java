@@ -541,6 +541,7 @@ final class Questions {
       return n;
     }
     private Names names(Compiler.Needs u, int at) {
+      enables |= u.enables;
       for (int i = 0; i < u.vars.length; i++) { int m = Compiler.in(at, u.in[i]); if ((m & Compiler.NOW) != 0) variable(0, u.vars[i]); if ((m & Compiler.THEN) != 0) variable(1, u.vars[i]); }
       SymbolNode[] name = new SymbolNode[u.bound.length]; Object[] what = new Object[name.length], mine = new Object[name.length];
       for (int i = 0; i < name.length; i++) { Compiler.Scope s = u.bound[i]; name[i] = s.name; k.key.append('n').append(number(s.name)).append('='); what[i] = value(s.value, Compiler.in(at, u.at[i])); mine[i] = same; }
@@ -555,7 +556,7 @@ final class Questions {
       if (v instanceof Compiler.Lazy && !dry) comp.use((Compiler.Lazy) v, false);
       // TLC works a name out once more for an ENABLED, and remembers what it finds then: so the value that it has here does not count for the second place where it stands.
       boolean twice = v instanceof Compiler.Lazy && twice((Compiler.Lazy) v);
-      if (v instanceof Compiler.Lazy && at == Compiler.NOW && !(twice && enables)) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); if (comp.doubt((Compiler.Lazy) v, states[0], states[1])) throw new Code.Ask("a function that TLC may keep without its values"); }
+      if (v instanceof Compiler.Lazy && at == Compiler.NOW && !(enables && (twice || comp.again((Compiler.Lazy) v)))) { V x = comp.have((Compiler.Lazy) v, states[0], states[1]); if (x != null) return part(x); if (comp.doubt((Compiler.Lazy) v, states[0], states[1])) throw new Code.Ask("a function that TLC may keep without its values"); }
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
       if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; Later one = later.computeIfAbsent(at, x -> new IdentityHashMap<>()).get(z); if (one != null) { k.key.append('^').append(one.number).append(' '); same = one.own; return one; } enables |= comp.uses(z.expr).enables; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]), other = comp.unsure(z, states[0], states[1], twice); k.key.append(sure ? "kept" : ""); if (other) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (other && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } l.own = y; later.get(at).put(z, l); same = y; return l; } finally { depth--; } }
       if (v instanceof V) return part(comp.sorted((V) v));
@@ -571,6 +572,8 @@ final class Questions {
   int[] reads(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1) {
     Words k = new Words(comp); Reader r = new Reader(k, s0, s1); r.dry = true; try { comp.domains(e); r.names(comp.uses(e), c, Compiler.NOW); } catch (Code.Ask x) { return null; } return r.unsure ? null : k.regs.stream().filter(x -> comp.code.known(x) == null).mapToInt(x -> x).toArray();
   }
+  /** The set as TLC has it, for whoever goes through it. If it has very many members, TLC makes them one by one, and the first ones may decide: then nobody lists them all. */
+  private static final Does MEMBERS = v -> { if (many(v[0])) throw no("a large set of which few members may be needed"); return v[0]; };
   /** What TLC's evaluator makes of an expression: a question whose words are all that it reads. `nodes`: parts of it that have the values `given` already. */
   int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, int control, SemanticNode[] nodes, V[] given) {
     comp.domains(e);
@@ -578,7 +581,7 @@ final class Questions {
     // The words of a set or an interval have places also where they are known, see `must`. Code for the question counts on their values, so with other values there it is another question.
     for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
     later = constant(comp, k); try { return ask(comp, k, () -> {
-      Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, v -> v[0], null); if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x;
+      Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, want == LIST ? MEMBERS : v -> v[0], null); if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x;
     }, want); } finally { later = false; }
   }
   /** Values of all names of an expression together, for `each`. */ static final int WORKED = 256;
@@ -724,7 +727,7 @@ final class Questions {
   private static Value[] values(Value v) { return v instanceof TupleValue ? ((TupleValue) v).elems : ((FcnRcdValue) v).values; }
   /** Null: numbers. */
   private static Value[] arguments(Value v) { return v instanceof FcnRcdValue ? ((FcnRcdValue) v).domain : null; }
-  private static boolean numbers(Value[] l) { for (Value v : l) if (!(v instanceof IntValue)) return false; return true; }
+  static boolean numbers(Value[] l) { for (Value v : l) if (!(v instanceof IntValue)) return false; return true; }
   /** Whether TLC can compare a value with everything that a set may have as a member. Only what the set is made of counts, and nobody lists it for that. */
   static boolean meets(Value s, Value x) {
     if (x instanceof ModelValue && ((ModelValue) x).type == 0) return true; if (s instanceof IntervalValue) return x instanceof IntValue || ((IntervalValue) s).low > ((IntervalValue) s).high;

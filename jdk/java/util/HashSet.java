@@ -2,29 +2,39 @@ package java.util;
 
 public class HashSet<E> extends AbstractSet<E> implements Set<E>, Cloneable, java.io.Serializable {
   private static final Object PRESENT = new Object();
+  /** Null until something is added or cleared: SANY's `LevelNode` has four sets for each expression. Whoever only reads the set never writes it here, because several threads may do that at the same time. */
   HashMap<E, Object> map;
+  private HashMap<E, Object> made() { return map != null ? map : (map = new HashMap<>()); }
 
-  public HashSet() { map = new HashMap<>(); }
+  public HashSet() { }
   public HashSet(Collection<? extends E> c) { map = HashMap.newHashMap(Math.max(c.size(), 12)); addAll(c); }
   public HashSet(int cap) { map = new HashMap<>(cap); }
   public HashSet(int cap, float load) { map = new HashMap<>(cap, load); }
   HashSet(HashMap<E, Object> m) { map = m; }
 
-  public Iterator<E> iterator() { return map.keys(); }
-  public int size() { return map.size; }
-  public boolean isEmpty() { return map.size == 0; }
-  public boolean contains(Object o) { return map.containsKey(o); }
-  public boolean add(E e) { return map.put(e, PRESENT) == null; }
-  public boolean remove(Object o) { return map.remove(o) == PRESENT; }
-  public void clear() { map.clear(); }
+  public Iterator<E> iterator() { return map == null ? new None<>(this) : map.keys(); }
+  /** Of a set without a map. If it has one later, it was changed. */
+  private static final class None<E> implements Iterator<E> {
+    private final HashSet<E> of; None(HashSet<E> s) { of = s; }
+    public boolean hasNext() { return false; }
+    public E next() { if (of.map != null) throw new ConcurrentModificationException(); throw new NoSuchElementException(); }
+    public void remove() { throw new IllegalStateException(); }
+  }
+  public int size() { return map == null ? 0 : map.size; }
+  public boolean isEmpty() { return map == null || map.size == 0; }
+  public boolean contains(Object o) { return map != null && map.containsKey(o); }
+  public boolean add(E e) { return made().put(e, PRESENT) == null; }
+  public boolean remove(Object o) { if (map == null) { HashMap.hash(o); return false; } return map.remove(o) == PRESENT; } // Java asks for the hash code of o, also here
+  public void clear() { made().clear(); }
   @SuppressWarnings("unchecked") public Object clone() {
     HashSet<E> s;
     try { s = (HashSet<E>) super.clone(); } catch (CloneNotSupportedException e) { throw new InternalError(e); }
-    s.map = (HashMap<E, Object>) map.clone();
+    if (map != null) s.map = (HashMap<E, Object>) map.clone();
     return s;
   }
   private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException {
     s.defaultWriteObject();
+    HashMap<E, Object> map = this.map != null ? this.map : new HashMap<>();
     s.writeInt(map.table != null ? map.table.length : map.threshold > 0 ? map.threshold : 16);
     s.writeFloat(map.loadFactor);
     s.writeInt(map.size());

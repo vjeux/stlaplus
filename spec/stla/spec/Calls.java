@@ -62,9 +62,13 @@ final class Calls {
     for (int i = 0; i < n.bound.length; i++) {
       Object v = n.bound[i].value; if (n.at[i] != Compiler.NOW) throw no("the next state");
       if (v instanceof OpDefNode) { ops.add(n.bound[i].name); is.add(v); continue; } if (!(v instanceof V || v instanceof Compiler.Lazy)) throw no("an operator in Java");
+      // Its names have values, and those of this step.
+      if (n.enables && v instanceof Compiler.Lazy && c.again((Compiler.Lazy) v)) throw no("something about the next state in ENABLED");
       names.add(n.bound[i].name); a.add(v instanceof V ? c.sorted((V) v) : c.lazy((Compiler.Lazy) v, s0, s1, Questions.ANY)); if (v instanceof Compiler.Lazy) c.passed((Compiler.Lazy) v);
     }
     for (int i = 0; i < n.vars.length; i++) { int k = n.vars[i].getName().getVarLoc(); if (n.in[i] != Compiler.NOW || k < 0 || s0 == null || k >= s0.length || s0[k] == null) throw no("the next state"); a.add(s0[k]); }
+    // A set that TLC does not list is worked out here: what the operator does with it can't show whether TLC has a list.
+    for (int i = 0; i < a.size(); i++) if (Compiler.open(a.get(i)) && !(a.get(i) instanceof V.Lam || a.get(i) instanceof V.Open)) a.set(i, c.loose(a.get(i)));
     Shape[] in = new Shape[a.size()]; for (int i = 0; i < in.length; i++) if ((in[i] = form(a.get(i))) == null) throw no("a value without a list");
     One x = null; for (int i = open.size() - 1; i >= 0 && x == null; i--) if (open.get(i).d == d && open.get(i).want == want && open.get(i).test == c.test && alike(open.get(i), names, n.vars, ops, is)) { x = open.get(i); for (int j = i + 1; j < open.size(); j++) open.get(j).low = Math.min(open.get(j).low, i); }
     if (x != null) {
@@ -99,6 +103,10 @@ final class Calls {
    */
   private Shape join(One x, Shape a, Shape b) {
     if (room(a, b)) return a;
+    if (a.kind == Shape.LOOSE || b.kind == Shape.LOOSE) {
+      if (a.kind != Shape.LOOSE && a.kind != Shape.SET || b.kind != Shape.LOOSE && b.kind != Shape.SET || x.round >= OTHERS) throw no("a set that TLC does not list, and something else"); Shape s = new Shape(Shape.LOOSE); s.list = c.terms.lists.join(a.list, b.list); if (s.list == null) throw no("sets that don't fit");
+      s.from = c.beside(a.kind == Shape.SET ? a.list : a.from, b.kind == Shape.SET ? b.list : b.from); return s;
+    }
     if (a.kind == Shape.FCN && b.kind == Shape.FCN && a.form == b.form && a.parts.length == b.parts.length && V2.same(a.list, b.list)) { Shape s = new Shape(Shape.FCN); s.form = a.form; s.list = a.list; s.parts = new Shape[a.parts.length]; for (int i = 0; i < s.parts.length; i++) s.parts[i] = join(x, a.parts[i], b.parts[i]); return s; }
     if (a.kind == Shape.INT && b.kind == Shape.INT) { boolean end = x.round >= NUMBERS; return Shape.number(b.lo >= a.lo ? a.lo : end ? Integer.MIN_VALUE : b.lo, b.hi <= a.hi ? a.hi : end ? Integer.MAX_VALUE : b.hi); }
     Shape s = x.round >= OTHERS ? new Shape(Shape.ANY) : together(a, b); if (s == null) s = simple(Shape.join(a, b)); if (s == null) throw no("a value without a list"); return s;
@@ -143,7 +151,7 @@ final class Calls {
           int[] at = {Function.HEAD}; Compiler.Scope s = Compiler.Scope.Empty; V[] s0 = new V[c.old.length]; int n = x.names.length;
           for (int i = 0; i < x.ops.length; i++) s = s.cons(x.ops[i], x.is[i]);
           for (int i = 0; i < x.in.length; i++) { V v = x.same[i] != null ? x.same[i] : x.in[i].value(at); if (i < n) s = s.cons(x.names[i], v); else s0[x.vars[i - n].getName().getVarLoc()] = v; }
-          V r = c.eval(x.d.getBody(), s, s0, null, x.want); if (x.want == Questions.BOOL) r = new V.Bool(c.bool(r)); Shape o = form(r); if (o == null) throw no("a value without a list"); if (r instanceof V.One) o = new Shape(Shape.ANY);
+          V r = c.eval(x.d.getBody(), s, s0, null, x.want); if (x.want == Questions.BOOL) r = new V.Bool(c.bool(r)); if (Compiler.open(r) && !(r instanceof V.Lam || r instanceof V.Open) || x.out != null && x.out.kind == Shape.LOOSE) r = c.loose(r); Shape o = form(r); if (o == null) throw no("a value without a list"); if (r instanceof V.One) o = new Shape(Shape.ANY);
           if (x.out == null || !room(x.out, o)) { x.out = x.out == null ? o : join(x, x.out, o); x.grown = true; } if (x.grown) return;
           List<Integer> l = new ArrayList<>(); words(r, x.out, l); int[] in = new int[l.size()]; for (int i = 0; i < in.length; i++) in[i] = l.get(i); k.results(f, in); k.verify(f.inputs()); Clean.drop(k); f.code = k;
         }); } catch (Code.Ask e) { if (e != NOTHING || !x.grown) throw e; }
@@ -166,6 +174,7 @@ final class Calls {
 
   /** The form of a value, a number with the range that is known of it here; null if it has none. */
   private Shape form(V v) {
+    if (v instanceof V.Loose) { Shape s = new Shape(Shape.LOOSE); s.list = ((V.Loose) v).set.list; s.from = ((V.Loose) v).from; return s; }
     if (v instanceof V.Known) return form(((V.Known) v).v);
     if (v instanceof V.Int) { long[] s = c.ends((V.Int) v); return Shape.number(Math.max(s[0], Integer.MIN_VALUE), Math.min(s[1], Integer.MAX_VALUE)); }
     if (v instanceof V.Place) { Value[] l = ((V.Place) v).list; if (Shape.atom(l[0]) == 1 && Shape.atoms(l)) return Shape.number(((IntValue) l[0]).val, ((IntValue) l[l.length - 1]).val); }
@@ -188,6 +197,7 @@ final class Calls {
   }
   /** Whether all values of the other form have room in this one. */
   private boolean room(Shape a, Shape b) {
+    if (b.kind == Shape.LOOSE || a.kind == Shape.LOOSE) { if (a == b) return true; if (a.kind != Shape.LOOSE || b.kind != Shape.LOOSE && b.kind != Shape.SET) return false; for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; Set<Long> l = new HashSet<>(); for (Value v : a.from) l.add(c.terms.of(v)); for (Value v : b.kind == Shape.SET ? b.list : b.from) if (!l.contains(c.terms.of(v))) return false; return true; }
     if (a == b || a.kind == Shape.ANY) return true; if (a.kind == Shape.STR && strings(b, 2) || a.kind == Shape.MOD && strings(b, a.type)) return true; if (a.kind == Shape.MOD) return b.kind == Shape.MOD && a.type == b.type; if (a.kind == Shape.ONE && b.kind != Shape.ONE) { Value[] l = list(b); if (l == null) return false; for (int k : c.terms.lists.places(l, a.list)) if (k < 0) return false; return true; } if (a.kind != b.kind) return false; if (a.kind == Shape.INT) return a.lo <= b.lo && a.hi >= b.hi;
     if (a.kind == Shape.ONE) { for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
     if (a.kind == Shape.SET) { if (c.terms.lists.same(a.list, b.list) || b.list.length == 0) return true; if (a.list.length < b.list.length) return false; for (int k : c.terms.lists.places(b.list, a.list)) if (k < 0) return false; return true; }
@@ -203,6 +213,7 @@ final class Calls {
       case Shape.ANY: l.add(c.box(v)); return;
       case Shape.ONE: l.add(c.spot(v, s.list)); return;
       case Shape.RANGE: { if (!Compiler.interval(v)) throw no("no interval"); V.Range r = c.range(v); int none = c.code.op(Code.LT, r.hi, r.lo); l.add(c.code.pick(none, c.code.constant(1), r.lo)); l.add(c.code.pick(none, c.code.constant(0), r.hi)); return; }
+      case Shape.LOOSE: { for (int r : c.move(c.loose(v).set, s.list)) l.add(r); return; }
       case Shape.SET: { if (Compiler.interval(v)) throw no("an interval"); for (int r : c.move(c.set(c.fit(v, s)), s.list)) l.add(r); return; }
       case Shape.FCN: { V.Fcn f = Compiler.functions(v); if (f == null || f.kind != s.form || f.vals.length != s.parts.length) throw no("another function"); for (int i = 0; i < f.vals.length; i++) words(f.vals[i], s.parts[i], l); return; }
       default: throw no("another form");

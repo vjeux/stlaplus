@@ -184,6 +184,7 @@ public class SANY {
                              String fileName, 
                              SanyOutput out,
                              SanySettings settings) throws FrontEndException {
+    stla.Memory.reading(true); // sTLA+
     try {
       // **** Initialize the global environment
       frontEndInitialize();
@@ -219,6 +220,7 @@ public class SANY {
       out.log(LogLevel.ERROR, e.toString());
       throw new FrontEndException(e);
     }
+    finally { stla.Memory.reading(false); } // sTLA+
 
     return settings.doStrictErrorCodes
         ? SanyExitCode.fromCode(spec.getErrorLevel())

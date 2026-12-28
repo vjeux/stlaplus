@@ -32,16 +32,20 @@ public final class Start {
     boolean only();
   }
 
-  private final Tool tool; private final Engine engine; private final Compiler comp; private int vars;
-  private Start(Tool t) { tool = t; engine = new Engine(t); comp = engine.comp; }
+  private final Tool tool; private Engine engine; private Compiler comp; private int vars;
+  /** Whether TLC's evaluator may make some of them first, and all of them again if there is no code: it has to come to the same ones then. */ private final boolean few;
+  private Start(Tool t, boolean f) { tool = t; few = f; }
   /** Null if TLC has to do it. */
   public static Start of(ITool t, tlc2.util.IStateWriter w) {
+    if (t instanceof Tool) Few.begin((Tool) t);
     if (!ON || !(t instanceof Tool) || !Run.can((Tool) t, w) || ((Tool) t).getViewSpec() != null || Keys.symmetric((Tool) t) || !(TLCState.Empty instanceof TLCStateMut)) return null;
     Tool tool = (Tool) t; Pure p = new Pure(tool); Vect<Action> init = tool.getInitStateSpec(); if (init.size() == 0) return null;
     boolean ok = true; for (int i = 0; i < init.size(); i++) ok &= pure(p, init.elementAt(i));
     for (ExprNode x : tool.getModelConstraints()) ok &= p.of(x); for (Action x : tool.getInvariants()) ok &= pure(p, x); for (Action x : tool.getImpliedInits()) ok &= pure(p, x);
     if (!ok) { why("somebody could notice how often it is evaluated"); if (Deopt.ON) Deopt.once("initial states", "", "", "somebody could notice how often it is evaluated"); return null; }
-    return new Start(tool);
+    // As soon as TLC lists a constant, it can go through it in another order.
+    boolean few = Few.on(); if (few) { Pure q = new Pure(tool); q.still = true; for (int i = 0; i < init.size(); i++) few &= pure(q, init.elementAt(i)); }
+    return new Start(tool, few);
   }
   private static boolean pure(Pure p, Action a) { return p.of(a.pred) && p.all(a.con); }
   private static void why(String s) { if (Boolean.getBoolean("stla.compile.why")) System.err.println("initial states: " + s); }
@@ -49,28 +53,35 @@ public final class Start {
   /** For tests: what the code says, while TLC does all of it itself. */
   private static final boolean CHECK = Run.MACHINE == 2 && !Boolean.getBoolean("stla.compile.start.give");
   private long[] expect; private int at; private long generated;
-  /** For tests: a new state that TLC has made. */
-  public void learn(TLCState s, long fp) { if (expect == null) return; if (at < expect.length && expect[at] == fp) at++; else throw new IllegalStateException("initial state " + (at + 1) + " of the code is another one than\n" + s); }
+  /** States that TLC's evaluator has generated before there was code, and how many of them were new. */ private long had; private int known; private long[] first = new long[0]; int known() { return known; }
+  /** For the evaluator, if it has to make all of them after all: it gets on with those that it has not made yet. */
+  public IStateFunctor rest(IStateFunctor to) { return Few.behind(had, to); }
+  /** A new state that TLC has made; and for tests, whether it is the one of the code. */
+  public void learn(TLCState s, long fp) { if (expect == null) { if (known == first.length) first = Arrays.copyOf(first, 2 * known + 16); first[known++] = fp; return; } if (at < expect.length && expect[at] == fp) at++; else throw new IllegalStateException("initial state " + (at + 1) + " of the code is another one than\n" + s); }
   /** For tests: TLC has come to its end. */
   public void end(long n) { if (expect != null && (at != expect.length || n != generated)) throw new IllegalStateException("the code has " + generated + " initial states, " + expect.length + " of them new; TLC " + n + " and " + at); }
 
-  /** Makes all of them. If the answer is false, nothing has happened, and TLC has to do it. */
   /** Whether code has made the initial states. */ static boolean gave;
-  public boolean all(To to) { boolean r = all1(to); gave |= r; return r; }
+  /** Makes all of them. If the answer is false, TLC has to do it, but for those that it has made already, see `rest`. */
+  public <T extends To & IStateFunctor> boolean all(T to) { if (few) { long n = Few.inits(tool, to); if (n < 0) return true; had = n; if (Run.COUNTS) Run.count("code after " + n + " initial states and " + tool.work + " expressions"); } boolean r = all1(to); gave |= r; return r; }
   private boolean all1(To to) {
     int h = Hush.stop(), o = Run.doing(Run.START);
-    try { make(); why(made + " by code, " + size + " of them new"); return give(to); }
+    try { engine = new Engine(tool); comp = engine.comp; make(); why(made + " by code, " + size + " of them new"); return give(to); }
     catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (e instanceof IllegalStateException && Run.MACHINE == 2) throw e; Run.mine(e); why(e.toString()); if (Deopt.ON) Deopt.once("initial states", "", "", String.valueOf(e.getMessage())); return false; }
-    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { rows = null; table = null; if (expect == null) engine.drop(); } }
+    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { rows = null; table = null; if (expect == null && engine != null) engine.drop(); } }
   }
   private boolean give(To to) {
-    if (!CHECK && to.store(this)) { to.count(made); Run.begun = size; return given = true; }
+    if (known > 0 || had > 0) {
+      // They come in TLC's order, so these have to be the same ones.
+      if (known > size || had > made) throw new IllegalStateException("TLC has more initial states"); Print p = engine.print(); long[] u = new long[engine.words + 1]; for (int k = 0; k < known; k++) { row(k, u); if (p.of(u, 1, engine.kept) != first[k]) throw new IllegalStateException("TLC has another initial state"); }
+    }
+    if (!CHECK && to.store(this)) { to.count(made - had); Run.begun = size - known; return given = true; }
     if (!CHECK && to.only()) throw new Late("only the store may have them");
     Print p = engine.print(); int n = engine.words; long[] u = new long[n + 1], fp = new long[size]; V[] old = engine.old; for (int k = 0; k < size; k++) { row(k, u); fp[k] = p.of(u, 1, engine.kept); }
-    if (CHECK) { expect = fp; generated = made; return false; }
+    if (CHECK) { expect = fp; generated = made; at = known; return false; }
     Vect<Action> init = tool.getInitStateSpec(); Action a = init.elementAt(init.size() - 1); UniqueString[] names = new UniqueString[vars]; for (int i = 0; i < vars; i++) names[i] = TLCState.Empty.getVars()[i].getName();
-    for (int k = 0; k < size; k++) { row(k, u); TLCState t = TLCState.Empty.createEmpty(); int[] q = {1}; for (int i = 0; i < vars; i++) t.bind(names[i], engine.pool.read(old[i], u, q, engine.kept)); to.put(t.setAction(a), fp[k]); }
-    to.count(made); Run.begun = size; return true;
+    for (int k = known; k < size; k++) { row(k, u); TLCState t = TLCState.Empty.createEmpty(); int[] q = {1}; for (int i = 0; i < vars; i++) t.bind(names[i], engine.pool.read(old[i], u, q, engine.kept)); to.put(t.setAction(a), fp[k]); }
+    to.count(made - had); Run.begun = size - known; return true;
   }
   /** The store has the rows. */
   private boolean given;

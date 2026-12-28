@@ -9,7 +9,7 @@ node web/build.mjs --serve
 ```
 
 This makes the page in `out/web` and shows it at <http://localhost:8000/>. You need Blood 0.0.22, Clang with `wasm-ld`, and Node
-(tested with versions 22 and 24). The program is the same as the native one, all of the TLA+ tools: 46 MB, of which 10 MB are loaded (gzip).
+(tested with versions 22 and 24). The program is the same as the native one, all of the TLA+ tools: 69 MB, of which 15 MB are loaded (gzip).
 
 From a clean copy this takes about five minutes and up to 20 GB of memory (25 December 2026, version 99ece511). Once it was still busy after 25 minutes, in a directory where an earlier build had failed, and then the system ended it for lack of memory. Whether the state that was left there is the reason is not known. Deleting `out/web-build` makes a clean start. The page online is a build of 24 December.
 
@@ -57,7 +57,7 @@ suspend WebAssembly (JavaScript Promise Integration).
 
 `tests/web/stla` runs the program in Node with the files of the machine, so `tests/compare` can take it for `--port`. On the test models of
 tlaplus, all 431 that Java finishes give the same output, except for the number of processors that TLC prints: Node counts them in
-another way than Java. In browsers, only a few models were run, in Chromium 158 and Firefox 153. Safari was not tried.
+another way than Java. With version 1.11.0, 753 small specifications gave all that TLC prints in Node, too. In browsers, only a few models were run, in Chromium 157 and 158 and Firefox 153. Safari was not tried.
 
 One model with 5,854 states and temporal properties, on the same machine:
 

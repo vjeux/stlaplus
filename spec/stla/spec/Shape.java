@@ -12,7 +12,8 @@ import util.UniqueString;
 public final class Shape {
   static final int INT = 0, BOOL = 1, STR = 2, MOD = 3, FCN = 4, SET = 5, HELD = 6, SEQ = 7, RANGE = 8, ANY = 9, /** One of some values, see `V.Place`: only its place in their list stands in the row. */ ONE = 10,
       /** A set of at most `most` sets, whose members are in `list`: how many there are, and one word of bits for each, see `V.Few`. */ SETS = 11,
-      /** Only for what is wanted of an expression, see `Compiler.goal`: a set, each member of it for the form in `parts`. */ EACH = 12;
+      /** Only for what is wanted of an expression, see `Compiler.goal`: a set, each member of it for the form in `parts`. */ EACH = 12, /** Only for operators that use themselves: a set that TLC may keep as it was written, see `V.Loose`. */ LOOSE = 13;
+  /** For LOOSE: values for all that such a set may be made of, see `V.Loose`. */ Value[] from;
   int kind, form, most;
   Value[] list;
   Shape[] parts;
@@ -268,7 +269,7 @@ public final class Shape {
   }
   private int size = -1;
   int words() { return size >= 0 ? size : (size = count()); }
-  private int count() { if (kind == RANGE) return 2; if (kind == SETS) return 1 + most; if (kind == SET) return V.words(list.length); if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
+  private int count() { if (kind == RANGE) return 2; if (kind == SETS) return 1 + most; if (kind == SET || kind == LOOSE) return V.words(list.length); if (kind != FCN && kind != SEQ) return 1; int n = kind == SEQ ? 1 : 0; for (Shape p : parts) if (p != null) n += p.words(); return n; }
   V value(int[] next) {
     switch (kind) {
       case INT: return new V.Int(next[0]++, lo, hi);
@@ -276,6 +277,7 @@ public final class Shape {
       case STR: return new V.Str(next[0]++);
       case MOD: return new V.Mod(next[0]++, type);
       case SET: { int[] w = new int[V.words(list.length)]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Set(list, w); }
+      case LOOSE: { int[] w = new int[V.words(list.length)]; for (int i = 0; i < w.length; i++) w[i] = next[0]++; return new V.Loose(new V.Set(list, w), from); }
       case HELD: return new V.Held(next[0]++);
       case ANY: return new V.Any(next[0]++);
       case ONE: return new V.Place(list, next[0]++);

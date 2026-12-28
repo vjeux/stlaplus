@@ -265,6 +265,8 @@ public abstract class Tool
     if (k != null && !Once.same(k, v, new java.util.IdentityHashMap<>(), new java.util.IdentityHashMap<>())) throw new IllegalStateException("another value was kept for " + d.getName() + ": " + k + " and not " + v); // for tests
     o.keep(s0, v, w); return v;
   }
+  /** sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. */
+  public long work, most = Long.MAX_VALUE; public final boolean counts = TLCGlobals.getNumWorkers() == 1;
   /** sTLA+: whether definitions are worked out by `Quick`: when all constants have their values, and nobody wants to see TLC at work. */
   private boolean quick;
   final Quick.Def quick(final OpDefNode d) {
@@ -276,7 +278,7 @@ public abstract class Tool
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
     for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
     for (final ModuleNode m : all) defs: for (final OpDefNode d : m.getOpDefs()) { if (d.getBody() == null || d.getParams() == null) continue; for (final FormalParamNode p : d.getParams()) if (p.getArity() > 0) continue defs; d.closed = 1; }
-    this.quick = Quick.ON && this instanceof FastTool && !coverage;
+    this.quick = Quick.ON && this instanceof FastTool && !coverage; if (this.quick) Stirs.mark(this, all);
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
@@ -622,6 +624,7 @@ public abstract class Tool
 
   protected void getInitStatesAppl(OpApplNode init, ActionItemList acts,
                                        Context c, TLCState ps, IStateFunctor states, CostModel cm) {
+    if (this.work > this.most) stla.spec.Few.stop(this); // sTLA+: the same
     if (coverage) {cm = cm.get(init);}
         ExprOrOpArgNode[] args = init.getArgs();
         int alen = args.length;
@@ -1163,6 +1166,7 @@ public abstract class Tool
   
   protected final TLCState getNextStatesApplImpl(final Action action, final OpApplNode pred, final ActionItemList acts, final Context c,
                                            final TLCState s0, final TLCState s1, final INextStateFunctor nss, final CostModel cm) {
+        if (this.counts) this.work++; // sTLA+
         final ExprOrOpArgNode[] args = pred.getArgs();
         final int alen = args.length;
         final SymbolNode opNode = pred.getOperator();
@@ -1965,6 +1969,7 @@ public abstract class Tool
 
   protected final Value evalApplImpl(final OpApplNode expr, Context c, TLCState s0,
                               TLCState s1, final int control, CostModel cm) {
+    if (this.counts && ++this.work > this.most) stla.spec.Few.stop(this); // sTLA+: code goes on
     if (coverage){
     	cm = cm.getAndIncrement(expr);
     }
@@ -3155,6 +3160,7 @@ public abstract class Tool
 
   protected final TLCState enabledApplImpl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm)
   {
+        if (this.counts) this.work++; // sTLA+
     if (coverage) {cm = cm.get(pred);}
         ExprOrOpArgNode[] args = pred.getArgs();
         int alen = args.length;

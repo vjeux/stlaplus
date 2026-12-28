@@ -47,13 +47,13 @@ final class Store implements States {
   /** For the rows from TLC, the first `roots` ones: where they stand in its files. */
   private long[] rootAt = new long[64]; private int[] rootBy = new int[64]; private int roots;
   /** So many of these are in TLC's files and in its set. The others are initial states that only the store knows. */
-  private int known;
+  private int known; /** So many rows stay as they are: those of the initial states, if code has made them. A trace begins with one of these. */ private int stays;
   /** Rows that are done or in work, all rows, and those among them that count for nothing. */
   private volatile int head, size, ghosts; private int behind;
   /** Levels as pairs: the first row, and the level of all from there on. */
   private int[] levels = new int[16]; private int steps, step;
   /** Places with 32 bits of the hash and the number of a row, from 1; 0 for an empty one. */
-  long[] table = new long[1 << 12]; int shift = 64 - 12;
+  long[] table = new long[1 << 13]; int shift = 64 - 13;
   /**
    * How many states it may have. Half of the places stay empty, as long as there is memory for a larger one: the fuller it is, the more places have to be looked at. If there is none, it goes on until seven eighths are taken. Then some thirty
    * places have to be looked at for a new state, one behind the other, and TLC alone would still take many times as long.
@@ -76,7 +76,7 @@ final class Store implements States {
    * After that, the rows can't get another layout.
    */
   private void slim() {
-    int from = Math.max(thin, known < roots ? roots + PART - 1 >> BITS : 0), to = head - 1 >> BITS; if (moving || live != null || crew != null || crews > 1 && !pack.keyed && !pack.fills() || PROOF || over || compared == width || size == 0 || from >= to) return;
+    int from = Math.max(thin, stays + PART - 1 >> BITS), to = head - 1 >> BITS; if (moving || live != null || crew != null || crews > 1 && !pack.keyed && !pack.fills() || PROOF || over || compared == width || size == 0 || from >= to) return;
     if (!bare) {
       some = new long[engine.words + 2]; pack.unpack(rows[0], 0, some, 1); fat = thin = from; bare = true;
       if (made == pack && loopAt != 0) { Loop l; long a; try { l = loop(false); a = Machine.code(l.code()); } catch (OutOfMemoryError e) { a = 0; l = null; } if (a == 0) { fat = thin = 0; bare = false; return; } Machine.free(loopAt, loop.n); loop = l; loopAt = a; } if (Run.COUNTS) Run.count("thin rows from " + size + " states on: " + compared + " words of " + width);
@@ -113,7 +113,7 @@ final class Store implements States {
   /** The words of a row, from 1 on. For a thin one those of a state that counts as the same one. */
   private void unpack(int k, long[] w) { int p = k >> BITS; if (p < fat || p >= thin) { pack.unpack(rows[p], (k & PART - 1) * width, w, 1); return; } System.arraycopy(some, 1, w, 1, engine.words); pack.known(rows[p], (k & PART - 1) * compared, w, 1); }
   /** For tests: the fingerprints of the states that will be thin soon, before and after that. */
-  private void slims() { int from = Math.max(thin, known < roots ? roots + PART - 1 >> BITS : 0), to = head - 1 >> BITS; if (from >= to) return; boolean two = Run.MACHINE == 2; long[] a = two ? prints(from << BITS, to << BITS) : null; slim(); if (two && !Arrays.equals(a, prints(from << BITS, to << BITS))) throw wrong("other fingerprints from thin rows"); }
+  private void slims() { int from = Math.max(thin, stays + PART - 1 >> BITS), to = head - 1 >> BITS; if (from >= to) return; boolean two = Run.MACHINE == 2; long[] a = two ? prints(from << BITS, to << BITS) : null; slim(); if (two && !Arrays.equals(a, prints(from << BITS, to << BITS))) throw wrong("other fingerprints from thin rows"); }
   /** One more part of the rows. False if there is no memory for it. */
   boolean part() {
     if (!count(parts + 1, width, table.length)) return false;
@@ -749,15 +749,18 @@ final class Store implements States {
   }
   private static Store first1(Run r, Engine e, Worker h, Set s, Queue q, Trace f, Start x) {
     synchronized (q) {
-      int n = x.size(); if (n == 0 || q.wanted() || q.tlc.size() != 0 || s.tlc.size() != 0 || e.terms.full) return null;
+      // TLC can have some of them already, the first ones.
+      int n = x.size(), had = x.known(); if (n == 0 || q.wanted() || q.tlc.size() != had || s.tlc.size() != had || e.terms.full) return null;
       if (r.live != null) Tests.fair(r.live, e); if (e.codes == null && (!e.useful() || Run.MACHINE == 2 && !e.machine())) return null;
       Store t = new Store(r, e, h, s, q, f);
       t.pack = x.pack(); t.width = t.pack.total; t.compared = t.pack.width; t.rows = x.rows(); t.table = x.table(); t.shift = x.shift(); t.parts = n + PART - 1 >> BITS; if (t.inside = t.inside(t.pack)) { t.table = new long[t.table.length]; for (int i = 0; i < n; i++) { long[] y = t.rows[i >> BITS]; int j = i & PART - 1; long c = t.pack.hash(y, j); enter(t.table, t.shift, c, entry(true, y, j, c, i)); } }
       t.most = t.table.length / 2; if (!t.count(t.parts, t.width, t.table.length)) return null;
       t.parents = x.parents();
-      t.levels[0] = 0; t.levels[1] = TLCState.INIT_LEVEL; t.steps = 2; t.roots = t.size = n; t.known = 0; t.rootAt = new long[0]; t.rootBy = new int[0];
-      t.pages = q.disk.pages(); for (int i = 0; i < n; i++) enter(t.pages);
-      if (r.live != null) { if (r.live.inits() != 0 || !t.make() || !t.said.first(t, 0, n)) { t.free(); r.live.forget(0); return null; } r.live.begun(n); if (!r.live.take(t, 0, n)) throw wrong("a behavior graph of other states"); t.asks(); }
+      t.levels[0] = 0; t.levels[1] = TLCState.INIT_LEVEL; t.steps = 2; t.roots = t.size = t.stays = n; t.known = had; t.rootAt = new long[had]; t.rootBy = new int[had]; int[] j = {0};
+      try { q.disk.each(y -> { t.rootAt[j[0]] = y.uid; t.rootBy[j[0]++] = y.workerId; }); } catch (IOException y) { return null; }
+      t.pages = q.disk.pages(); for (int i = had; i < n; i++) enter(t.pages);
+      if (r.live != null) { if (r.live.inits() != had || !t.make() || !t.said.first(t, had, n)) { t.free(); r.live.forget(had); return null; } r.live.begun(n); if (!r.live.take(t, 0, n)) throw wrong("a behavior graph of other states"); t.asks(); }
+      for (int i = 0; i < had; i++) if (q.out() == null) throw new IllegalStateException("the queue has fewer states than it says");
       s.store = t; f.store = t; q.store = t; return t;
     }
   }
@@ -849,7 +852,7 @@ final class Store implements States {
     if (over) return; if (mine == null || !host.ends() || kin != null) { leave(); return; }
     int n = 0; int[] way = new int[64]; for (int k = mineRow; ; k = parent(k)) { if (n == way.length) way = Arrays.copyOf(way, 2 * n); way[n++] = k; if (k < roots) break; }
     long at = 0; int by = host.myGetId();
-    while (n > 0) { int k = way[--n]; if (k < known) { at = rootAt[k]; by = rootBy[k]; continue; } long fp = prints(k, k + 1)[0]; at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); if (k < roots) { TLCState s = state(k, TLCState.INIT_LEVEL, LATER, by); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); } }
+    while (n > 0) { int k = way[--n]; boolean had = k < known; if (had) { at = rootAt[k]; by = rootBy[k]; if (k >= stays) continue; } long fp = prints(k, k + 1)[0]; if (!had) { at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); } if (k < roots) { TLCState s = state(k, TLCState.INIT_LEVEL, LATER, by); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); } }
     mine.uid = at; mine.workerId = (short) by; if (fresh != null) { fresh.uid = host.record(at, by, fresh.fingerPrint()); fresh.workerId = (short) host.myGetId(); }
     if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words");
     over = true; if (live == null) table = null; if (crew != null) crew.close(); Run.count("the end: only the way to the error");

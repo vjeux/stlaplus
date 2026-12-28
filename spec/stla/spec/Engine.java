@@ -408,7 +408,7 @@ public final class Engine {
     if (writing) throw new IllegalStateException("code inside of other code"); writing = true; try { return one(old, inputs, hard, room, p); } finally { writing = false; }
   }
   private Code one(V[] old, int inputs, int hard, int room, Part p) {
-    comp.old = old; comp.shapes = shapes; Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(room, tries))); comp.begin(hard); boolean good = false, late = false;
+    comp.old = old; comp.shapes = shapes; Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(room, tries))); if (old == this.old) single(c, old); comp.begin(hard); boolean good = false, late = false;
     int looks = comp.looks(); long t = System.nanoTime();
     try { p.write(); Run.slips(); c.close(); good = true; }
     catch (Code.Ask e) { try { c.ask(e); c.close(); good = true; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); } }
@@ -418,6 +418,17 @@ public final class Engine {
     catch (RuntimeException | StackOverflowError e) { Run.mine(e); } // also what TLC's own classes throw, for a part that TLC may never look at
     if (Run.COUNTS) Run.count("way " + hard + ": " + (late ? "too long, " : "") + c.size + " instructions, " + (comp.looks() - looks) + " looks, " + (System.nanoTime() - t) / 1000 + " us");
     tries -= c.size + c.wasted / 4; return good ? c : late ? null : none(inputs);
+  }
+  /**
+   * A form with one value only: what stands in its word is known, in the state that the code reads first. The word has no bits in a row, so its value comes from the layout there, also for the initial states, which have no state in front of them. If the variable gets another value, the
+   * form gets wider, and the code is made again.
+   *
+   * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: a part of a state without bits is a known value (`read_part`), from src/code.blood.
+   */
+  private void single(Code c, V[] l) { for (V v : l) single(c, v); }
+  private void single(Code c, V v) {
+    if (v instanceof V.Int && ((V.Int) v).lo == ((V.Int) v).hi) { c.known(((V.Int) v).r, ((V.Int) v).lo); return; } if (v instanceof V.Place && ((V.Place) v).list.length == 1) { c.known(((V.Place) v).r, 0); return; }
+    if (v instanceof V.Fcn) single(c, ((V.Fcn) v).vals); else if (v instanceof V.Set && ((V.Set) v).list.length == 0) for (int r : ((V.Set) v).w) c.known(r, 0);
   }
   /** Why the last run of the interpreter has asked. */
   private String why(Code c) { String s = c.reasons.get(Code.asked); if (!s.startsWith("something that TLC has to do")) return s; s = comp.q.why(terms.no).replace('\n', ' ').replaceAll("[,={}]", ";"); return s.length() > 300 ? s.substring(0, 300) : s; }

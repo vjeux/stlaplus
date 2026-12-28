@@ -36,14 +36,19 @@ public final class Run {
   private static final int FIRST = Integer.getInteger("stla.compile.after", 1);
   /** What several workers count in: there, the first one makes the code while the others go on. */
   private static final int OTHERS = Integer.getInteger("stla.compile.after", 200); private long began;
-  /** Null for one of several workers that does not know yet whether it needs code. */
+  /** Null for one of several workers that does not know yet whether it needs code, and as long as it `waits`: until it is time for code, see {@link Few}. `keyed`: whether the engine will need keys. */
+  private boolean waits, keyed; private Worker worker;
   private Engine engine; private final Tool tool; private final Action[] actions;
   private long seen, next = FIRST;
   /** Parts of all states that came here, and those that were learnt from, together with the instructions made: learning takes many times as long for each as TLC's own work. So when it has
    *  taken more than its share, TLC goes on alone until it has not. Else a value that has another form in each state would cost more than everything else. */
   private long met, taught; private static final long SHARE = 50, ENOUGH = 200000;
   public long compiled, evaluated;
-  private Run(Tool tool) { this.tool = tool; actions = tool.getActions(); if (kind != LATE) engine = new Engine(tool, kind == ONE ? Engine.heap() : Engine.share()); if (engine != null) Deopt.engine(engine); if (kind != ONE || !STORE) done = null; }
+  private Run(Tool tool) { this.tool = tool; actions = tool.getActions(); waits = kind == ONE && Few.on(); if (kind != LATE && !waits) engine = new Engine(tool, kind == ONE ? Engine.heap() : Engine.share()); if (engine != null) Deopt.engine(engine); if (kind != ONE || !STORE) done = null; }
+  /** Whether the store can have states with a view, or up to symmetry. */
+  private boolean keyed() { return engine != null ? engine.keyed() : (keyed = Keys.can(tool)); }
+  /** It is time for code. All that TLC has done until now is in `done`. */
+  private void begin() { waits = false; if (COUNTS) count("code after " + worker.generated() + " states and " + tool.work + " expressions"); try { engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); stop(); } }
   /** While the workers are made, one after the other: one that may get a store; one that works with code of its own; and one that gets this code only when it turns out that there will be no store. */
   private static final int ONE = 0, OWN = 1, LATE = 2; private static int kind;
   /**
@@ -93,14 +98,14 @@ public final class Run {
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live) {
     Run r = of(tool, all);
     // No symmetry and no view: then the fingerprint is that of the values of the variables, one after the other.
-    if (r == null) return r;
+    if (r == null) return r; r.worker = w;
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
-    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.engine.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
+    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
     if (!plain || tool.getViewSpec() != null || Keys.symmetric(tool) || !(TLCState.Empty instanceof TLCStateMut)) {
       // The store can: there, states with the same view, or up to symmetry, have the same key.
-      if (plain && TLCState.Empty instanceof TLCStateMut && r.done != null && r.engine.keyed()) { r.host = w; r.alone = r.constrained; return r; }
+      if (plain && TLCState.Empty instanceof TLCStateMut && r.done != null && r.keyed()) { r.host = w; r.alone = r.constrained; return r; }
       return r.constrained ? null : r;
     }
     r.plain = r.host = w; r.implied = tool.getImpliedActions().length > 0; r.checked = tool.getInvariants().length > 0; r.tested = r.constrained || r.implied || r.checked;
@@ -183,6 +188,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     else if (v instanceof tlc2.value.impl.RecordValue) weigh(((tlc2.value.impl.RecordValue) v).values);
     else if (v instanceof tlc2.value.impl.FcnRcdValue) { tlc2.value.impl.FcnRcdValue f = (tlc2.value.impl.FcnRcdValue) v; weigh(f.values); if (f.domain != null) weigh(f.domain); }
     else if (v instanceof tlc2.value.impl.SetEnumValue) { tlc2.value.impl.ValueVec l = ((tlc2.value.impl.SetEnumValue) v).elems; left -= 32L * l.size(); for (int i = 0; i < l.size() && left > 0; i++) weigh(l.elementAt(i)); }
+    else if (v instanceof tlc2.value.impl.FcnLambdaValue && ((tlc2.value.impl.FcnLambdaValue) v).hasRcd()) weigh(((tlc2.value.impl.FcnLambdaValue) v).getRcd()); // TLC has worked out all of its values, see `Compiler.lists`
     else if (!Engine.listed(v)) left -= Terms.keeps(v) ? 64L * Compiler.bound(v) : left; // TLC has a list of it by now
   }
   private void weigh(tlc2.value.impl.Value[] l) { left -= 32L * l.length; for (int i = 0; i < l.length && left > 0; i++) weigh(l[i]); }
@@ -217,14 +223,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     return b.state.copy();
   }
   /** Whether a store could begin with all initial states. */
-  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && !live.loudNodes && !live.orderedNodes && live.done == 0) && in == null && !off && engine.keys == null && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
+  public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t) { return host != null && !full && (live == null || live.used() && live.possible && !live.keyed && !live.loudNodes && !live.orderedNodes && live.done == 0) && in == null && !off && (engine == null ? !keyed : engine.keys == null) && actions.length > 0 && s instanceof Store.Set && q instanceof Store.Queue && t instanceof Store.Trace; }
   /** For `ModelChecker`: whether the store can have the behavior graph for temporal properties, too. */
   public boolean lives() { return live != null; }
   /** Takes all initial states into the store, with the numbers and forms that they have in `x`. False if that is not possible; then nothing has changed. */
   public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t, Start x) {
     if (!first(s, q, t)) return false; Engine e = x.engine(); e.comp.keys = null;
     try { in = Store.first(this, e, host, (Store.Set) s, (Store.Queue) q, (Store.Trace) t, x); } catch (OutOfMemoryError | Terms.Full y) { in = null; }
-    if (in == null) return false; if (line != null) line.begin(host); if (engine != null) engine.drop(); engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
+    if (in == null) return false; if (line != null) line.begin(host); if (engine != null) engine.drop(); waits = false; engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
   }
   /**
    * The store had no more room, but TLC has all states now, and most of the memory was for states that are done and for values that only stood in those. So an engine begins anew, with no value, and learns from the next states; then there is another store with rows for the states that wait
@@ -387,6 +393,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
+    if (waits) { if (Few.over(tool, worker.generated())) begin(); else { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "few states so far"); } tool.getNextStates(to, s); return; } }
     if (engine == null && !off && !(line.hope && ++hoped < HOPE)) late();
     if (engine == null || off) { if (Deopt.ON) { Deopt.tlc++; if (engine == null) Deopt.add("state", "", "", "another worker makes the code"); } tool.getNextStates(to, s); return; }
     if (engine.terms.full || engine.terms.share.tight()) { if (Deopt.ON) { Deopt.tlc++; Deopt.once("no code", "", "", "no room for more values"); } stop(); tool.getNextStates(to, s); return; }

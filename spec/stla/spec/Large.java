@@ -18,9 +18,10 @@ final class Large {
   private final Tool tool; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); private final Deque<SemanticNode> next = new ArrayDeque<>(); private int n;
   private Large(Tool t) { tool = t; }
 
-  private static Tool last; private static boolean said;
-  static synchronized boolean is(Tool t) {
-    if (t == last) return said; Large l = new Large(t); l.all(); said = l.n > MOST; last = t; Run.count("size\t" + t.getRootName() + "\t" + l.n); return said;
+  private static Tool last; private static int size;
+  static boolean is(Tool t) { return size(t) > MOST; }
+  static synchronized int size(Tool t) {
+    if (t == last) return size; Large l = new Large(t); l.all(); size = l.n; last = t; Run.count("size\t" + t.getRootName() + "\t" + l.n); return size;
   }
 
   private void all() {

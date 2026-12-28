@@ -39,6 +39,8 @@ public abstract class SymbolNode extends LevelNode {
   public boolean bound;
   /** sTLA+: whether this is a definition of a module that needs no name of whoever uses it: 1 if nobody has looked closely yet, 2 yes. See `Tool.scope`. */
   public byte closed;
+  /** sTLA+: whether nothing that it comes to asks for a value in another state, see `tlc2.tool.impl.Stirs`. */
+  public boolean still;
   /** sTLA+: the same definition for `tlc2.tool.impl.Quick`. */
   public volatile Object quick;
 

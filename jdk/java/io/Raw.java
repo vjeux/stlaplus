@@ -6,6 +6,8 @@ public final class Raw {
   @Fx("gc") public static native Object allocate(Class<?> c);
   /** Collects, and does not count that an object is in this array. Elements that nobody else has are null afterwards. */
   @Fx("gc") public static native void collect(Object[] a);
+  /** Puts the next collection off while a specification is read. */
+  @Fx("vm") public static native void reading(boolean on);
   @Fx("vm") public static native int getInt(Object o, int at);
   @Fx("vm") public static native long getLong(Object o, int at);
   @Fx("vm") public static native Object getObject(Object o, int at);

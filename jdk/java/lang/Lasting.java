@@ -30,4 +30,7 @@ public final class Lasting {
     Arrays.fill(all, k, n, null);
     n = before = k;
   }
+
+  /** Whether a specification is being read, see `Raw.reading`. */
+  public static void reading(boolean on) { Raw.reading(on); }
 }

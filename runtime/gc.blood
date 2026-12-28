@@ -97,6 +97,8 @@ pub const G_GONE: u32 = CONTROL + 31 * 16 + 9
 pub const G_WORDS: u32 = CONTROL + 31 * 16 + 10
 /// How many times 512 MiB may be used up before the next collection, see `pace`. 0 stands for 1.
 pub const G_PACE: u32 = CONTROL + 31 * 16 + 12
+/// While SANY reads the first specification: what `G_BUDGET` was before, see `reading`. 0 before that, and `NONE` afterwards.
+pub const G_BEFORE: u32 = CONTROL + 31 * 16 + 13
 
 /// A heap that ends at the word `size`, and `more` blocks of addresses behind it.
 pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool) -> Mem {
@@ -394,6 +396,22 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     vm.stv(G_STOP, 0)
     r
 }
+/// SANY begins to read a specification, or has read it. Nearly all that it makes stays until the end, so a collection in the middle goes through all of that and finds little: for one with 24,000 lines two of them took a fifth of the time. So 2 GiB may be used up meanwhile, but no more than a
+/// third of the heap. Afterwards the next collection comes when it would have come. If that is over, it comes 512 MiB later, or when half of the heap is used up. After a collection in the middle everything is as always. Only the first specification counts: if a program reads many, one after the
+/// other, the ones before are not needed any more.
+@overflow(wrap) pub fn VM.reading(vm: VM, on: bool) {
+    let had = vm.ldv(G_BEFORE)
+    if on && had == 0 {
+        let b = vm.ldv(G_BUDGET)
+        vm.stv(G_BEFORE, b)
+        vm.stv(G_BUDGET, std.num.max<u32>(b, std.num.min<u32>(START_BUDGET * 4, vm.gc.most * LINES / 3)))
+    }
+    if !on && had != 0 && had != NONE {
+        vm.stv(G_BEFORE, NONE)
+        let s = vm.ldv(G_SPENT)
+        vm.stv(G_BUDGET, if s < had { had } else { std.num.min<u32>(s + START_BUDGET, std.num.max<u32>(s, vm.gc.most * LINES / 2)) })
+    }
+}
 /// Each collection goes through all objects that are alive. If there are many of them and most new ones die soon, that takes a large part of the time: 29 % with 600 MB alive and 512 MiB between two collections. So when a collection has taken more than a tenth of
 /// the time since the one before, twice as much memory may be used up until the next one, but no more than a third of the heap, as in Java's collectors for new objects. With less than a fortieth it goes back.
 @overflow(wrap) fn VM.pace(vm: VM, took: i64, since: i64) {
@@ -555,6 +573,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     vm.stv(G_LARGE_AT, vm.gc.first)
     vm.stv(G_ALIVE, alive)
     vm.stv(G_SPENT, 0)
+    if vm.ldv(G_BEFORE) != 0 { vm.stv(G_BEFORE, NONE) }
     let all = vm.gc.most * LINES
     let few = std.num.min<u32>(START_BUDGET, all / 2)
     vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.max<u32>(few, std.num.min<u32>(START_BUDGET * std.num.min<u32>(busy, 32), all / 3))))

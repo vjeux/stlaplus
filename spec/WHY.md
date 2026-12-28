@@ -91,9 +91,24 @@ The S of a `Seq(S)` is no matter either if nobody can make TLC list or sort it. 
 | `=`, `#`, being compared as a member, `Cardinality`, the fingerprint, `permute` | lists it | bits only if nobody can notice the list (`Filled.still`), else a question |
 | the same for `SUBSET S`, `[S -> T]`, `[a : S]`, `S \X T` | does it to `S` and `T` | the same, for the parts |
 | to go through `SUBSET S`: `x' \in`, quantifiers, `\subseteq`, the left side of `\` and `\cap` | counts the members of `S`, and so lists `S` | asks, unless nobody can notice it (`Filled.quiet`) |
-| to go through all others | lists nothing | code |
+| to go through all others | lists nothing | code. Whoever only goes through a set (`\E`, `\A`, `CHOOSE`, a map) takes the members in order, whether TLC has a list or not. So a question about such a set is answered with its members, but only if it is asked for that very expression: what a name stands for can be used for something else, too |
 | `x \in S` for a filter | works out the condition, or compares with the list | only if both come to the same (`Questions.meets`) |
 | `x \in UNION S`, `S \subseteq T`, `ENABLED (x' \in S)` | ends at the first member that decides | only if every member could come first (`Filled.member`, `subset`; `Questions.steady`) |
+
+### Such a set as an argument of an operator that uses itself
+
+A function of code (`Calls`) gets its arguments in registers, so it needs a form for them. A set that TLC keeps as it was written has a bit for each member there, too (`V.Loose`), and what comes out can be such a set again. TLC lists its own object at some time, or never, and that differs from one call to the next. The code does not follow that. It only answers where both come to the same:
+
+- *Values for all that the set is made of* go with it (`from`), also those that never get into it: for a filter over `S` those of `S`, for `A \cup B`, `A \cap B` and `A \ B` those of both, for `S \X T` one tuple for each member of `S` and of `T`. If TLC can compare something with each of them, it can look for that in the set, with a list and without one, and never fails.
+- `x \in X` and `Y \subseteq X` ask if `x`, or a member of `Y`, can't be compared with all of these. So does a set that nobody knows what it is made of, such as `{} \X S`.
+- *To look for something is more than to compare it.* `m1 = {1}` is FALSE for a model value `m1`, but `m1 \in SUBSET S` fails, because TLC wants to go through the members of `m1`. In `S \X T` TLC wants a tuple or a function on numbers, in `[a : S]` a record, also where a function with other arguments could be compared with one. `Compiler.sought` knows these. It counts for `\cap` and `\`, too: there TLC looks for the members of one side in the other one.
+- `\cup`, `\cap`, `\` and `IF` give such a set again if all values of both sides can be compared. Else TLC would fail as soon as it lists the result, and not before.
+- Whoever goes through it takes the bits in order.
+- Everything else asks, because `V.Loose` counts as a set without a list there (`Compiler.open`): it does not get into a state, and nobody compares it, counts it or prints it but by `Compiler.bits`, which has the rules of the table above.
+
+Inside of `ENABLED` there are such functions only for what reads the present state.
+
+Outside of functions of code, such a set stays an expression with parts (`V.Lots`, `V.Filter`), and each question about it writes code for all of them. In `R(X \cap X, k - 1)` each call has twice as many as the one before, so a set with more than 200 parts asks, and then `R` becomes a function of code, with one bit for each member at each level. TLC's evaluator for the compiler looks into each part once for a value, also where the same one stands there twice (`Filled.member`).
 
 ### Functions that TLC keeps as they were written
 
@@ -158,7 +173,7 @@ TLC keeps the rest of a conjunction in a list and goes on with it when a part is
 | `\A x \in S : A` | first binding first, then the others from the last to the second; an expression takes them one after the other | Same, also this order, also where only the number of ways or the truth of a condition counts. With primes in it, the set has to be known. M25 |
 | `IF`, `CASE`, `=>` | only the part that is chosen; not a boolean, or a `CASE` without a true part: error | Same, or asks. |
 | `x' = e` | works out `e` also if `x'` has a value, then compares | Same. |
-| `x' \in S` | the members of `S` as they come. A listed set is sorted first, but not the sets inside of its members. | Listed sets and intervals: same. Others: see section 2. If a set inside of a member would lose something by sorting (section 5, "Equal members"), the code asks. M17, M36 |
+| `x' \in S` | the members of `S` as they come. A listed set is sorted first, but not the sets inside of its members. | Listed sets and intervals: same. Others: see section 2. If a set inside of a member would lose something by sorting (section 5, "Equal members"), the code asks. If `S` is known and made of nothing but lists and intervals, such as `[1..n -> 1..n]` with an `n` that is the same in all states, and has more than 256 members, there is a loop for each part of a member, the last one inside. TLC sorts these lists before it goes through them, so its order is the same, and each member comes once. M17, M36 |
 | `x' \subseteq S` | the subsets in the order of `SUBSET S`, by size | Same. `S` has to be known and listed, below 2^20 members. |
 | `UNCHANGED e` | a variable, a tuple from left to right, a definition, an argument; else compares both values | Same. A changed variable is a warning: asks. |
 | `<<A>>_e`, `[A]_e` | `e` is compared right after `A`; `[A]_e` is `A`, then `UNCHANGED e` | Same. |
@@ -438,3 +453,4 @@ What the matrix does not cover: values that are nested deeper than three levels,
 | M34 | The check whether a constant has a `Seq(S)` in it asked for its text. To write it, TLC sorts the S in its own object, so afterwards TLC looked for a value in a sorted S, and an error had another text than in TLC, where nobody ever sorted it | Section 2, "What a constant hides" |
 | M35 | `S \subseteq {x \in T : P}` with an `S` that TLC does not list: the code looked for the members of `S` among those that pass `P`. TLC looks into `T` first, and fails for a member that it can't compare with what is there. It also takes the members of `S` as they are written, and the code took them sorted, so another one could decide. An error of TLC was missing in both cases | Section 5 |
 | M36 | A value of a state was sorted before the constraints saw it, and lost one of two equal members that were written in two ways. If TLC can't compare just that one with what a constraint looks for, it fails, and the code went on. `x' = {F, T}` was right until the repair of M32 for constants that become a value of a state, which sorted all such values; `x' \in {{F, T}}` was wrong from the start | Section 5, "Equal members that are written in two ways" |
+| M37 | TLC's evaluator made the first 400 initial states and warned for one of them. Then code was to make all of them, stopped at the same warning, and TLC began again from the first state, so the warning came once more. As the first one has a line more, TLC took the second one for another one | If there was a warning, TLC makes all initial states (`Few.stop`) |

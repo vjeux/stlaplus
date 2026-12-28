@@ -1,5 +1,6 @@
 ---- MODULE LateFormThinRows ----
 \* After the rows of the states that are done have lost what is not compared, a value comes that needs another layout: these rows can't be written again.
+\* many states
 \* compiler: -Dstla.compile.piece=7 -Dstla.compile.thin=true -Dstla.compile.after=5 -Dstla.compile.infer=false
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS Node, none

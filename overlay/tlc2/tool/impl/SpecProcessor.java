@@ -148,6 +148,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private ExternalModuleTable moduleTbl; // The external modules reachable from root
     private ModuleNode rootModule; // The root module.
     private Set<OpDefNode> processedDefs;
+    /** sTLA+: the bodies of definitions that `processConstants` has been through with the same `defns`. A module has all definitions of those that it extends, so without this they are gone through once for each module that extends them. A second time gives every node an equal value again. */
+    private Set<SemanticNode> once;
     private SpecObj specObj;
     private Defns snapshot;
     private Defns preConstantSnapshot;
@@ -544,11 +546,13 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
         this.preConstantSnapshot = this.defns.snapshot();
         final ModuleNode[] mods = this.moduleTbl.getModuleNodes();
         final Map<String, ModuleNode> modSet = new HashMap<String, ModuleNode>();
+        this.once = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()); // sTLA+
         for (int i = 0; i < mods.length; i++)
         {
             this.processConstants(mods[i], this.defns);
             modSet.put(mods[i].getName().toString(), mods[i]);
         }
+        this.once = null;
 
         // Collect all the assumptions.
         AssumeNode[] assumes = this.rootModule.getAssumptions();
@@ -2084,6 +2088,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 	this.processedDefs.add((OpDefNode) def);
                     this.processConstants(((OpDefNode) def).getBody(), d);
                 }
+                if (this.once == null || this.once.add(opDefs[i].getBody())) // sTLA+
                 this.processConstants(opDefs[i].getBody(), d);
             }
             // Process all the inner modules:
