@@ -227,4 +227,5 @@ async function turns({ module, bytes, args, heap, processors, files, cwd, host }
   start(my.x.stla_main, [world], end);
 }
 
+port.postMessage({ here: true });
 port.onmessage = ({ data }) => { ({ files: serve, thread, turns })[data.be](data)?.catch?.(e => port.postMessage({ error: explain(e) })); };
