@@ -1,5 +1,7 @@
 # sTLA+
 
+[![BloodPkg](https://bloodpkg.org/badge/vjeux/stlaplus.svg)](https://bloodpkg.org/pkg/vjeux/stlaplus/)
+
 The [TLA+ tools](https://github.com/tlaplus/tlaplus) as one native program, without Java: the model checker TLC, the parser SANY, the PlusCal translator, TLATeX and the others. Every Java file of theirs is ported to [Blood](https://blood-lang.org/) line by line. On top of that, TLC turns your specification into machine code while it runs.
 
 - **The same answers as TLC.** Messages, traces, numbers of states and exit codes are compared with TLC in Java, on tens of thousands of specifications for each version. What is known to differ stands on the page of each [release](https://github.com/vjeux/stlaplus/releases).
