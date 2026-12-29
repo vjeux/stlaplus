@@ -129,13 +129,15 @@ public final class Charset implements Comparable<Charset> {
    * `bad` is for half a surrogate pair, `none` for characters that this set does not have. If one of them ends the work, `at[2]` is
    * the number of its chars, below zero for the second kind.
    */
-  public int encode(char[] c, int from, int to, byte[] b, int[] at, boolean last, int bad, int none) {
+  public int encode(char[] c, int from, int to, byte[] b, int[] at, boolean last, int bad, int none) { return encode(c, from, to, b, at, last, last, bad, none); }
+  /** `closes`: whether the end of the text gets what belongs there. */
+  int encode(char[] c, int from, int to, byte[] b, int[] at, boolean last, boolean closes, int bad, int none) {
     if (plain() && at[1] == 0) {
       int i = from, n = at[0];
       while (i < to && n < b.length && c[i] < 128) b[n++] = (byte) c[i++];
       if (i == to || n == b.length && c[i] < 128) { at[0] = n; at[2] = 0; return i - from; }
     }
-    if (kind >= CESU8) return kind >= TABLE ? table().encode(c, from, to, b, at, last, bad, none) : wide(c, from, to, b, at, last, bad);
+    if (kind >= CESU8) return kind >= TABLE ? table().encode(c, from, to, b, at, last, closes, bad, none) : wide(c, from, to, b, at, last, bad);
     int i = from, n = at[0], end = b.length;
     at[2] = 0;
     if (kind >= MARK16 && at[1] == 0 && from < to) { if (end - n < 2) return 0; b[n++] = (byte) (kind == MARK16 ? 0xfe : 0xff); b[n++] = (byte) (kind == MARK16 ? 0xff : 0xfe); }

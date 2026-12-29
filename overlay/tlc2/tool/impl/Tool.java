@@ -272,6 +272,8 @@ public abstract class Tool
   final Quick.Def quick(final OpDefNode d) {
     if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId) d.quick = q = new Quick.Def(d, this.toolId); return q;
   }
+  /** sTLA+: which definitions can come back to themselves. */
+  private stla.spec.Rings rings; final synchronized stla.spec.Rings rings() { if (this.rings == null) this.rings = new stla.spec.Rings(this); return this.rings; }
   final Value steady(final SymbolNode n) { return this.steadies == null ? null : this.steadies.get(n); }
   private final void close() {
     if (this.getSpecProcessor().getSpecObj() == null) return; final ModuleNode[] all = this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes();

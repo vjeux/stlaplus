@@ -622,6 +622,7 @@ void images() {
    */
   boolean frames(List<Meth> all) {
     boolean changed = false;
+    for (Meth m : all) if (!m.framed && m.apart()) frame(m, changed = true);
     while (true) {
       List<List<Meth>> groups = new ArrayList<>();
       cycles(all, m -> !m.framed, groups);
@@ -631,12 +632,11 @@ void images() {
         Map<Meth, Integer> n = new HashMap<>();
         for (Meth m : g) for (Meth k : m.bare) if (in.contains(k)) { n.merge(m, 1, Integer::sum); n.merge(k, 1, Integer::sum); }
         Meth most = Collections.max(g, Comparator.comparing((Meth m) -> n.get(m)).thenComparing(Meth::toString));
-        most.framed = changed = true;
-        most.fx |= Model.GC | Model.VM | Model.TH | Model.THR;
-        most.bare.clear();
+        frame(most, changed = true);
       }
     }
   }
+  private static void frame(Meth m, boolean b) { m.framed = b; m.fx |= Model.GC | Model.VM | Model.TH | Model.THR; m.bare.clear(); }
 
   /** Finds groups of methods that can call each other by way of the ones in `in`, while none of them has a frame. */
   private void cycles(List<Meth> all, java.util.function.Predicate<Meth> in, List<List<Meth>> groups) {

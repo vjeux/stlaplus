@@ -107,8 +107,8 @@ final class Sure {
       case Code.MOVE: v[(int) i.k] = v[i.a]; break;
       case Code.TRY: { int d = deep; walk(i.yes, v.clone()); back(d); break; }
       case Code.CALL: { Integer f = functions.get(i.f); if (f == null) functions.put(i.f, f = functions.size()); int h = 0; for (int r : i.in) h = id(CALLS, h, v[r], 1, 0); v[i.to] = id(CALLS, h, 0, 0, f); for (int j = 0; j < i.f.results; j++) v[i.a + j] = id(RESULT, v[i.to], 0, 0, j); break; }
-      // A fact about one round is one about each of them, so the same number in another loop with as many rounds has it, too. What is written in the loop can be anything at its start and behind it.
-      case Code.LOOP: { int s = id(INDEX, v[i.a], 0, 0, rounds), d = deep; int[] m = writes(i.yes, null); for (int r : m) v[r] = fresh(); v[i.to] = s; put(id(ROUND, s, 0, 0, 0) * 2 + 1, false, false); rounds++; walk(i.yes, v); rounds--; back(d); for (int r : m) v[r] = fresh(); break; }
+      // A fact about one round is one about each of them, so the same number in another loop with as many rounds has it, too. What is written in the loop can be anything at its start and behind it. If the loop can end early, it says nothing about a round that may not have come: what ends it is a condition that no other loop has.
+      case Code.LOOP: { int s = id(INDEX, v[i.a], 0, 0, rounds), d = deep; int[] m = writes(i.yes, null); for (int r : m) v[r] = fresh(); v[i.to] = s; put(id(ROUND, s, 0, 0, 0) * 2 + 1, false, false); if (i.b > 0) put((v[i.b] = fresh()) * 2, false, false); rounds++; walk(i.yes, v); rounds--; back(d); for (int r : m) v[r] = fresh(); break; }
       case Code.IF: {
         int c = v[i.a], d = deep; int[] r = writes(i.yes, i.no), was = new int[r.length], a = new int[r.length]; for (int j = 0; j < r.length; j++) was[j] = v[r[j]];
         add(c, true, false); boolean p = walk(i.yes, v); back(d); for (int j = 0; j < r.length; j++) { a[j] = v[r[j]]; v[r[j]] = was[j]; }

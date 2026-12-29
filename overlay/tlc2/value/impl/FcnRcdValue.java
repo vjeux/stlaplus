@@ -48,6 +48,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   private volatile boolean isNorm;
   /** sTLA+: see {@link Itself}. */
   transient boolean whole, plain;
+  /** sTLA+: see `Among`. */ transient byte sure;
 //  private int[] indexTbl;  // speed up function application
   public static final Value EmptyFcn = new FcnRcdValue(new Value[0], new Value[0], true);
 
@@ -210,20 +211,20 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
 			}
 		}
 		for (int i = 0; i < this.domain.length; i++) {
-			result = this.values[i].compareTo(fcn.values[i]);
+			result = Among.order(this.values[i], fcn.values[i]); // sTLA+: the same
 			if (result != 0) {
 				return result;
 			}
 		}
 	} else {
 		for (int i = 0; i < this.domain.length; i++) {
-			result = this.domain[i].compareTo(fcn.domain[i]);
+			result = Among.order(this.domain[i], fcn.domain[i]); // sTLA+: the same
 			if (result != 0) {
 				return result;
 			}
 		}
 		for (int i = 0; i < this.domain.length; i++) {
-			result = this.values[i].compareTo(fcn.values[i]);
+			result = Among.order(this.values[i], fcn.values[i]); // sTLA+: the same
 			if (result != 0) {
 				return result;
 			}
@@ -243,7 +244,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   			return result;
   		}
   		for (int i = 0; i < this.values.length; i++) {
-  			result = this.values[i].compareTo(fcn.values[i]);
+  			result = Among.order(this.values[i], fcn.values[i]); // sTLA+: the same
   			if (result != 0) {
   				return result;
   			}
@@ -263,7 +264,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   			}
   		}
   		for (int i = 0; i < fcn.domain.length; i++) {
-  			result = this.values[i].compareTo(fcn.values[i]);
+  			result = Among.order(this.values[i], fcn.values[i]); // sTLA+: the same
   			if (result != 0) {
   				return result;
   			}
@@ -290,7 +291,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
         if (fcn.intv != null) {
           if (!this.intv.equals(fcn.intv)) return false;
           for (int i = 0; i < this.values.length; i++) {
-            if (!this.values[i].equals(fcn.values[i]))
+            if (!Among.equal(this.values[i], fcn.values[i])) // sTLA+: the same
               return false;
           }
         }
@@ -307,7 +308,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
             }
           }
           for (int i = 0; i < fcn.values.length; i++) {
-              if (!this.values[i].equals(fcn.values[i])) {
+              if (!Among.equal(this.values[i], fcn.values[i])) { // sTLA+: the same
                 return false;
               }
           }
@@ -327,19 +328,19 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
             }
           }
           for (int i = 0; i < this.values.length; i++) {
-              if (!this.values[i].equals(fcn.values[i])) {
+              if (!Among.equal(this.values[i], fcn.values[i])) { // sTLA+: the same
                 return false;
               }
           }
         }
         else {
-          for (int i = 0; i < this.domain.length; i++) {
-            if (!this.domain[i].equals(fcn.domain[i])) {
+          if (this.domain != fcn.domain || this.sure != Among.SURE) for (int i = 0; i < this.domain.length; i++) { // sTLA+: a function that an EXCEPT has made has the list of the one before
+            if (!Among.equal(this.domain[i], fcn.domain[i])) {
               return false;
             }
           }
           for (int i = 0; i < this.values.length; i++) {
-              if (!this.values[i].equals(fcn.values[i])) {
+              if (!Among.equal(this.values[i], fcn.values[i])) { // sTLA+: the same
                 return false;
               }
           }
@@ -438,25 +439,37 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
       // domain is represented as an array of values:
       int len = this.domain.length;
       for (int i = 0; i < len; i++) {
-        if (this.domain[i].equals(arg)) {
+        if (Among.equal(this.domain[i], arg)) { // sTLA+: the same
           return this.values[i];
         }
       }
       return null;
   }
 
+  /** sTLA+: the place of this very object among the arguments, or -1, also if somebody could notice that it was not compared with others, see `Among`. */
+  private final int place(final Value arg) {
+    if (!this.isNorm) return -1; final int k = Among.place(this.domain, this.domain.length, arg); return k >= 0 && (this.sure = Among.asked(this.sure, this.domain, this.domain.length)) == Among.SURE ? k : -1;
+  }
+  /** sTLA+: `getDomain().member(x)`, without a set for it. */
+  public final boolean has(final Value x) {
+    if (this.intv != null) return this.intv.member(x); this.normalize(); // an error in there has the place of this function already
+    return this.place(x) >= 0 || ValueVec.search(this.domain, this.domain.length, x, true);
+  }
+
   final Value selectBinarySearch(final Value arg) {
 	  if (Filled.apart) Filled.look(this.domain, this.domain.length, arg); // sTLA+
+	  final int at = this.place(arg); if (at >= 0) return this.values[at]; // sTLA+
 	  // The value 32 has been determined empirically (see FcnRcdBenachmark).
 	  // In older versions of TLC this the threshold was 10.
       if (this.isNorm && this.domain.length >= LINEAR_SEARCH_THRESHOLD) {
         // domain is represented as an array of values:
     	// iff normalized, use binary search to speedup lookups.
-    	int idx = Arrays.binarySearch(this.domain, arg, Value::compareTo);
+    	int idx = -1; // sTLA+: the same as Arrays.binarySearch(this.domain, arg, Value::compareTo)
+    	for (int low = 0, high = this.domain.length - 1; low <= high;) { final int mid = (low + high) >>> 1, cmp = Among.order(this.domain[mid], arg); if (cmp < 0) low = mid + 1; else if (cmp > 0) high = mid - 1; else { idx = mid; break; } }
 		// Arrays.binarySearch returns either a negative value or an index into
 		// domain; the upper bound is retained out of an abundance of caution.
 		if (idx >= 0 && idx < this.domain.length) {
-			if (!this.domain[idx].equals(arg)) {
+			if (!Among.equal(this.domain[idx], arg)) { // sTLA+: the same
 				return null;
 			}
 			// Check equality and cmp here to not introduce subtle bugs should Value#compareTo
@@ -552,12 +565,12 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
       else {
         // domain is represented as an array of values:
         if (Filled.apart) Filled.look(f.domain, flen, arg); // sTLA+
-        for (int i = 0; i < flen; i++) {
-          if (arg.equals(f.domain[i])) {
+        for (int i = Math.max(0, f.place(arg)); i < flen; i++) { // sTLA+: from its place on, if that is known
+          if (Among.equal(arg, f.domain[i])) {
             ex.idx++;
             newValues[i] = newValues[i].takeExcept(ex);
             // An unsorted snapshot's domain is already a private copy.
-            return new FcnRcdValue(f.domain, newValues, f.isNorm);
+            final FcnRcdValue r = new FcnRcdValue(f.domain, newValues, f.isNorm); r.sure = f.sure; return r; // sTLA+: the list is the same one
           }
         }
       }
@@ -592,7 +605,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
         return this.intv;
       }
       this.normalize();
-      return new SetEnumValue(this.domain, true);
+      final SetEnumValue s = new SetEnumValue(this.domain, true); s.sure = this.sure; return s; // sTLA+: the same list
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
@@ -732,8 +745,9 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
         // Assert.check(this.domain != null)
         int dlen = this.domain.length;
         if (Filled.apart) Filled.sorts(this.domain, dlen); // sTLA+
+        if (Among.ordered(this.domain, dlen)) return; // sTLA+
         for (int i = 1; i < dlen; i++) {
-          int cmp = this.domain[0].compareTo(this.domain[i]);
+          int cmp = Among.order(this.domain[0], this.domain[i]); // sTLA+: the same
           if (cmp == 0) {
             Assert.fail("The value\n" + this.domain[i] +
                   "\noccurs multiple times in the function domain.", getSource());
@@ -752,7 +766,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
         	Value v = this.values[i];
           int j = i;
           int cmp = -1;
-          while (j > 0 && (cmp = d.compareTo(this.domain[j-1])) < 0) {
+          while (j > 0 && (cmp = Among.order(d, this.domain[j-1])) < 0) { // sTLA+: the same
             this.domain[j] = this.domain[j-1];
             this.values[j] = this.values[j-1];
             j--;

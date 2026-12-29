@@ -312,6 +312,7 @@ pub const Store.FEW: i32 = 1000
 @inline(always) @overflow(wrap) pub fn Store.begun_set(this: Store, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 129].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Store.bound_(this: Store, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 130].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Store.bound_set(this: Store, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 130].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+pub const Store.SOME: i32 = 1024
 @inline(always) pub fn Store.blank_(this: Store, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ArrayDeque { r: m[this.r.to_u64() + 131].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Store.blank_set(this: Store, v: ArrayDeque, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 131].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Store.others_(this: Store, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 132].load(std.sync.Ordering.Relaxed) } }
@@ -4676,7 +4677,6 @@ pub fn Store.turn(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         this.bound_set(this.begun_(vm) + this.pages_(vm).at(0, 0x0e0fe79, vm)?, vm)
     }
     let most: i32 = this.pages_(vm).at(3, 0x0e0fe79, vm)?
-    let sf = th.enter(2, 2, vm)?
     while (this.bound_(vm) <= this.head_(vm)) && (this.bound_(vm) < this.size_(vm)) {
         th.poll(vm)
         let b: i32 = this.bound_(vm)
@@ -4695,20 +4695,8 @@ pub fn Store.turn(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         }
         // Another state has come behind these before TLC has taken the first one of them.
         if (i < this.size_(vm)) && ((i < this.roots_(vm)) || (Store.parent(this, i, vm)? < b)) {
-            let r: LongArr = LongArr.new(this.width_(vm), vm, mut th)?.keep(sf, 0, vm)
-            {
-                let k: i32 = b
-                while k < i {
-                    th.poll(vm)
-                    if (k >= this.fat_(vm)) && (k < this.thin_(vm)) {
-                        k = k + 1
-                        continue
-                    }
-                    Rows.get(this.rows_(vm).nn(0x5346910)?, k, r, 0, vm)?
-                    { let t1: Pack = this.pack_(vm).keep(sf, 1, vm); let t2: LongArr = r; let t3: Terms = this.engine_(vm).nn(0x691296a)?.terms_(vm); Pack.forms(t1.nn(0x39db4fe)?, t2, 0, 1, t3, vm, mut th)? }
-                    Rows.put(this.rows_(vm).nn(0xf1db61f)?, k, r, 0, vm)?
-                    k = k + 1
-                }
+            if this.pack_(vm).nn(0x1f00f7f)?.body_(vm) < this.pack_(vm).nn(0x8c8af2d)?.total_(vm) {
+                Store.forms(this, b, i, vm, mut th)?
             }
             this.bound_set(i, vm)
             continue
@@ -4736,6 +4724,57 @@ pub fn Store.turn(this: Store, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             }
         }
         this.bound_set(lo, vm)
+    }
+    return ()
+}
+
+// So many rows are read at once there.
+/// The rows from `from` to `to` get the forms that TLC has after its disk. Thin rows have none any more. If the memory for values ends in the middle, what is done by then stays: all of these forms are equal.
+@overflow(wrap)
+pub fn Store.forms(this: Store, from_: i32, to: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let each: i32 = this.pack_(vm).nn(0x8c8af2d)?.total_(vm) - this.pack_(vm).nn(0x9eca183)?.width_(vm)
+    let sf = th.enter(1, 2, vm)?
+    let r: LongArr = LongArr.new(Math.min_int_int(Store.SOME, to - from_) * each, vm, mut th)?.keep(sf, 0, vm)
+    {
+        let k: i32 = from_
+        let e: i32 = 0
+        th.more(sf, 1, 2, vm)
+        while k < to {
+            th.poll(vm)
+            if (k >= this.fat_(vm)) && (k < this.thin_(vm)) {
+                e = Math.min_int_int(to, this.thin_(vm))
+                k = e
+                continue
+            }
+            e = Math.min_int_int(to, k + Store.SOME)
+            if k < this.fat_(vm) {
+                e = Math.min_int_int(e, this.fat_(vm))
+            }
+            Rows.rest_int_int_longs(this.rows_(vm).nn(0x2c316a0)?, k, e - k, r, vm)?
+            let w: bool = true
+            try {
+                {
+                    w = { let t1: Pack = this.pack_(vm).keep(sf, 1, vm); let t2: LongArr = r; let t3: i32 = e - k; let t4: Terms = this.engine_(vm).nn(0x691296a)?.terms_(vm); Pack.forms(t1.nn(0x18e74fc)?, t2, t3, t4, vm, mut th)? }
+                }
+            } catch { ee2 => {
+                th.sp = sf + 2
+                vm.drop(sf + 1, sf + 2)
+                vm.st(sf + 1, ee2.ref())
+                {
+                    if w {
+                        Rows.rest_longs_int_int(this.rows_(vm).nn(0x9e4f338)?, r, k, e - k, vm)?
+                    }
+                }
+                fail ee2
+            } }
+            {
+                if w {
+                    Rows.rest_longs_int_int(this.rows_(vm).nn(0x9e4f338)?, r, k, e - k, vm)?
+                }
+            }
+            k = e
+        }
+        th.sp = sf + 1
     }
     th.sp = sf; return ()
 }

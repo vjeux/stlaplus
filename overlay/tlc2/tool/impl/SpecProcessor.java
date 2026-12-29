@@ -238,6 +238,9 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 	              this.processConstantDefns(mods[i]);
           }
         }
+        // sTLA+: only now all definitions have their values
+        steadies.entrySet().removeIf(e -> !(e.getKey().getToolObject(toolId) instanceof OpDefNode) // with `aggressiveConstantCaching` it is the value itself
+            || !stla.spec.Steady.same(((OpDefNode) e.getKey().getToolObject(toolId)).getBody(), e.getValue(), symbolNodeValueLookupProvider, toolId));
     }
 
     private final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> constantDefns = new HashMap<>();
@@ -246,6 +249,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private IValue evalConstantDefn(final ExprNode body) {
         final IValue val = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
         val.deepNormalize();
+        if (!this.debugged) tlc2.value.impl.Again.constant(val); // sTLA+
         return val;
     }
     
@@ -291,7 +295,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             	final IValue defVal = opDefEvaluator.eval(opDef.getBody(), Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
             	final boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
             	defVal.deepNormalize();
-            	opDef.setToolObject(toolId, defVal);
+            	opDef.setToolObject(toolId, defVal); tlc2.value.impl.Again.valued(); // sTLA+
             	// https://github.com/tlaplus/tlaplus/issues/648
             	//
             	// Without consts[i].setTool... below, TLC re-evaluates CONSTANT definitions on
@@ -331,7 +335,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             		consts[i].setToolObject(toolId, defVal);
             	}
             	// sTLA+: the lookup still finds the definition, but the evaluation of the constant takes this value, see `Tool.evalApplImpl`
-            	if (steady) { steadies.put(consts[i], (tlc2.value.impl.Value) defVal); }
+            	if (steady) { steadies.put(consts[i], (tlc2.value.impl.Value) defVal); } else { steadies.remove(consts[i]); }
 
             	constantDefns.computeIfAbsent(mod, key -> new HashMap<OpDefOrDeclNode, Object>()).put(opDef, defVal);
             } catch (Assert.TLCRuntimeException | EvalException e) {
@@ -376,7 +380,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 }
                 // System.err.println(opName);
                 final Object val = evalConstantDefn(opDef.getBody());
-                opDef.setToolObject(toolId, val);
+                opDef.setToolObject(toolId, val); tlc2.value.impl.Again.valued(); // sTLA+
                 Object def = this.defns.get(opName);
                 if (def == opDef) {
 					this.defns.put(opName, val);

@@ -82,7 +82,7 @@ public class TupleValue extends Value implements FunctionValue, ITupleValue {
 		// tuple is 1..N where N is Len(tuple). Thus, we can compare the values one by
 		// one.
         for (int i = 0; i < len; i++) {
-          cmp = this.elems[i].compareTo(tv.elems[i]);
+          cmp = Among.order(this.elems[i], tv.elems[i]); // sTLA+: the same
           if (cmp != 0) break;
         }
       }
@@ -109,7 +109,7 @@ public class TupleValue extends Value implements FunctionValue, ITupleValue {
 	// tuple is 1..N where N is Len(tuple). Thus, we can check equality of the
 	// values one by one.
       for (int i = 0; i < len; i++) {
-        if (!this.elems[i].equals(tv.elems[i]))
+        if (!Among.equal(this.elems[i], tv.elems[i])) // sTLA+: the same
           return false;
       }
       return true;

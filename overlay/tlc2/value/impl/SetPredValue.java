@@ -57,6 +57,22 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
   }
   /** sTLA+: a filter that has its list already. */
   SetPredValue(SetEnumValue list) { this(new FormalParamNode[0], list, null, null, Context.Empty, TLCState.Empty, null, tlc2.tool.EvalControl.Clear); converted = true; }
+  /**
+   * sTLA+: the members of a constant, in the order in which they come from the set below, once somebody has gone through all of them. A quantifier, a CHOOSE or another filter goes through the whole set below again in TLC, with the same result. `inVal` and `converted` stay as they are: whether TLC
+   * itself has a list can be noticed. See `Again`.
+   */
+  private transient volatile Value[] members;
+  /** sTLA+: whether nobody works out the condition again: there is a list, this one or TLC's. */
+  final boolean kept() { return this.converted || this.members() != null; }
+  /** sTLA+: how many definitions had a value when somebody has seen that `members` can be taken. */
+  transient int looked;
+  /** sTLA+: `members`, if they can still be taken, see `Again.holds`. */
+  private Value[] members() {
+    final Value[] l = this.members; if (l == null) return null; final int n = Again.values(); if (this.looked == n) return l;
+    if (Again.holds(this)) { this.looked = n; return l; } this.constant = false; this.members = null; return null;
+  }
+  /** sTLA+: whether this is a constant, so that somebody may come again, and nothing speaks against such a list so far. */
+  transient boolean constant;
   void forget() { if (converted && was != null) { inVal = was; converted = false; } }
   public final Context con;
   public final TLCState state;
@@ -304,6 +320,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
       if (this.tool instanceof tlc2.tool.impl.QuietTool) this.was = this.inVal;
       this.inVal = val;
       this.converted = true;
+      this.members = null; // sTLA+
       return val;
     }
     return (SetEnumValue) this.inVal;
@@ -372,6 +389,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
       if (this.converted) {
         return ((SetEnumValue)this.inVal).elements();
       }
+      final Value[] l = this.members(); if (l != null) return new Again.Members(l); // sTLA+
       return new Enumerator();
     }
     catch (RuntimeException | OutOfMemoryError e) {
@@ -382,6 +400,8 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
 
   final class Enumerator implements ValueEnumeration {
     ValueEnumeration Enum;
+    private Again had = constant ? new Again() : null; // sTLA+: what has come so far, if it may be kept
+    private Again.Members again; // sTLA+: the list, for whoever begins again and finds one
 
     public Enumerator() {
       if (!(inVal instanceof Enumerable)) {
@@ -392,10 +412,14 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     }
 
     @Override
-    public final void reset() { this.Enum.reset(); }
+    public final void reset() {
+      final Value[] l = members(); if (l != null) { again = new Again.Members(l); return; } // sTLA+
+      this.Enum.reset(); had = constant ? new Again() : null;
+    }
 
     @Override
     public final Value nextElement() {
+    	if (again != null) return again.nextElement(); // sTLA+
     	Value  elem;
       while ((elem = this.Enum.nextElement()) != null) {
     	  if (coverage) { cm.incSecondary(); }
@@ -422,8 +446,9 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
         if (!(res instanceof IBoolValue)) {
           Assert.fail("Evaluating predicate " + pred + " yielded non-Boolean value.", getSource());
         }
-        if (((BoolValue)res).val) return elem;
+        if (((BoolValue)res).val) { if (had != null && !had.add(elem)) { had = null; constant = false; } return elem; } // sTLA+
       }
+      if (had != null) { final Value[] l = had.all(SetPredValue.this); had = null; if (l == null) constant = false; else members = l; } // sTLA+
       return null;
     }
 

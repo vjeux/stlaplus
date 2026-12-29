@@ -15,12 +15,12 @@ import tlc2.value.impl.*;
  * This follows all definitions from one operator on, and keeps the parts in which each one reaches all others (Tarjan's algorithm, without a recursion of its own). An operator that is passed on can be called by whoever gets it. So a definition reaches what it passes on, and one that calls
  * an operator which it has got itself could reach anything: it counts as one that uses itself if it is declared so.
  */
-final class Rings implements ToolGlobals {
-  private final Tool tool; Rings(Tool t) { tool = t; }
+public final class Rings implements ToolGlobals {
+  private final Tool tool; public Rings(Tool t) { tool = t; }
   private final Map<OpDefNode, Boolean> known = new IdentityHashMap<>();
 
   /** Whether an operator that is declared RECURSIVE can use itself. */
-  boolean itself(OpDefNode d) { if (!d.getInRecursive()) return false; Boolean k = known.get(d); if (k == null) { find(d); k = known.get(d); } return k; }
+  public synchronized boolean itself(OpDefNode d) { if (!d.getInRecursive()) return false; Boolean k = known.get(d); if (k == null) { find(d); k = known.get(d); } return k; }
 
   private static final class Place { final OpDefNode of; final List<OpDefNode> to; final int number; int low, next; boolean open = true, self; Place(OpDefNode d, List<OpDefNode> l, int n) { of = d; to = l; number = low = n; } }
   private void find(OpDefNode from) {

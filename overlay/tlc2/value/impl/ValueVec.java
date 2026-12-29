@@ -141,14 +141,17 @@ public class ValueVec implements Serializable {
 
   /* Assume that the elements are sorted. */
   //@ requires 0 <= elementCount && elementCount <= elementData.length;
-  public final boolean search(Value  elem, boolean sorted) {
-    if (Filled.apart) Filled.look(this.elementData, this.elementCount, elem); // sTLA+
+  public final boolean search(Value  elem, boolean sorted) { return search(this.elementData, this.elementCount, elem, sorted); }
+  /** sTLA+: see `Among`. */ final boolean has(final Value x) { return Among.place(this.elementData, this.elementCount, x) >= 0; } final byte asked(final byte known) { return Among.asked(known, this.elementData, this.elementCount); }
+  /** sTLA+: the same for the arguments of a function. */
+  static boolean search(final Value[] elementData, final int elementCount, final Value elem, final boolean sorted) {
+    if (Filled.apart) Filled.look(elementData, elementCount, elem);
     if (sorted) {
-      int cmp = 0, mid = 0, low = 0, high = this.elementCount;
+      int cmp = 0, mid = 0, low = 0, high = elementCount;
       //@ maintaining 0 <= low && high <= elementCount;
       while (low < high) {
 	mid = low + ((high - low) >> 1);
-	cmp = elem.compareTo(this.elementData[mid]);
+	cmp = Among.order(elem, elementData[mid]);
 	if (cmp == 0) return true;
 	if (cmp < 0) {
 	  high = mid;
@@ -160,8 +163,8 @@ public class ValueVec implements Serializable {
     }
     else {
       //@ maintaining 0 <= i;
-      for (int i = 0; i < this.elementCount; i++) {
-	if (this.elementData[i].equals(elem)) {
+      for (int i = 0; i < elementCount; i++) {
+	if (Among.equal(elementData[i], elem)) {
 	  return true;
 	}
       }
@@ -183,7 +186,7 @@ public class ValueVec implements Serializable {
       //@ maintaining 0 <= idx && idx < newCount;
       while (low < high) {
 	idx = low + ((high - low) >> 1);
-	cmp = elem.compareTo(this.elementData[idx]);
+	cmp = Among.order(elem, this.elementData[idx]); // sTLA+: the same
 	if (cmp == 0) break;
 	if (cmp < 0) {
 	  high = idx;

@@ -28,6 +28,8 @@ public final class FileDescriptor {
     if (fd < 0) throw new IOException("Stream Closed");
     if (kind == 0) kind = (byte) (regular(fd) ? 1 : 2);
     int r = Sys.read(fd, b, off, n, kind == 1);
+    // `Sys.read` reads a megabyte at most. Of a file, Java reads all that somebody wants in one call.
+    if (kind == 1) for (int k = r; k == 1 << 20 && r < n && (k = Sys.read(fd, b, off + r, n - r, true)) > 0; ) r += k;
     if (r < 0) throw new IOException(Sys.error(r));
     return r == 0 ? -1 : r;
   }

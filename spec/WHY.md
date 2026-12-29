@@ -151,9 +151,47 @@ With several workers all of them have the same objects, and whoever comes first 
 
 Some sets never get a list, whoever asks for one (`Shared.never`): a set of records or a product with a part that TLC can't go through, such as `[term : Nat, type : {"a", "b"}]`, and `S \cup T` where both are of that kind, or one of them and the other one has a list already. TLC goes through all parts before it keeps anything (`toSetEnum` in `SetOfRcdsValue`, `SetOfTuplesValue` and `SetCupValue`), so it fails, and everything is as before. Three things have to hold for that. No part may be empty: `[a : {}, b : Nat]` is empty, and TLC has a list of that. No other part may be one that TLC could list on the way there. And the S of a `Seq(S)` in it must have a list. All other kinds of sets count as before, also `UNION {S, Nat}`, where TLC lists the outer set first.
 
+### The second evaluator
+
+What the compiler leaves to TLC, and everything before there is code, is done by TLC's own evaluator, and for the bodies of definitions by `Quick`: the same evaluator once more, in which each name has a place in a frame, and nobody looks for it in a chain. It works in TLC's order and with TLC's errors. These are the places where it does something else, and why nobody can notice that.
+
+**A value may stand ready in the frame.** TLC puts each argument off until somebody asks for it (`LazyValue`), and keeps the value for the tool, the two states and the kind of evaluation it was worked out for.
+
+| What is passed on | What `Quick` does | Why nobody can notice it |
+|---|---|---|
+| a number, a string, another constant | everybody gets the value | It is there before the search begins, in TLC as well, so there is nothing to put off, and it is the same object. For `<<1, "a">>`, a sequence of such, TLC makes a new one each time. Here all get the same one, because nothing in it can change (`firm`). |
+| a variable | the value in the state, if the definition that gets it is `still` | Nothing is worked out for a variable, so it makes no difference when, or whether somebody asks. `still` means that nothing in a definition, nor in one that it comes to, asks for a value in another state: no prime, `UNCHANGED`, `ENABLED`, action or temporal operator (`Stirs`), and no name of a theorem or an assumption: that stands for a formula which nobody has looked at here. Otherwise the argument is put off as in TLC, because it can be asked for in the next state. If the variable has no value yet, TLC says so. |
+| a name that has its value already | both have the same value, if the definition that is called and the one that the call stands in are both `still` (`shared`) | In TLC each of the two keeps a value of its own. Only if one of them is asked in another state does it forget what it had, and work it out again, and that can print, count or fail. If nobody can ask like that, all of them have the same value all the time. |
+| a name that has none yet | under the same condition both have the same thing that works it out later | It is worked out once, when the first one asks. In TLC the inner one asks the outer one, so it happens at the same time, too. |
+| a field of a record, an element of a sequence, a sum, difference, quotient or remainder of numbers, `Len`, `Head`, if all that it needs is there (`Node.now`) | the value | Only if nothing can go wrong: the record has that field, the index is inside, the result has 32 bits, the divisor is positive, and what is divided by `\div` isn't negative. Then it prints nothing and can't fail, and nobody can tell when it was worked out, nor whether anybody has asked. If one of that doesn't hold, it is put off, and the error comes at TLC's place. With several workers a record that is not sorted yet is left out, because another one could be sorting it. |
+
+**What a definition asks for first is worked out at the call.** If the first thing that `D(x, y) == x + y` does is to ask for `x`, nothing has happened between the call and that. So `x` can be worked out at the call, also if it prints or fails, and needs no object for later. The same holds for `y`, because it comes directly behind `x`. `Asks` goes through the body once, in the order in which it is worked out, and notes these arguments in that order. It ends as soon as something comes that somebody could notice, or that may be left out:
+
+- *behind a condition* (`IF`, `CASE`, `/\`, `\/`, `=>`, a list of these), because then it depends on it whether the rest is asked for at all;
+- *behind everything that can fail or change a value:* a field, an operator in Java, a comparison, `DOMAIN`, a set operation, and what TLC's evaluator has to do. Their own parts still count, in their order. For `f[x]` that is only `f`: TLC looks whether it is a function before it works out `x`;
+- *in front of a quantifier's body*, a filter, `CHOOSE`, a function: only the set is asked for in any case.
+
+Records, sequences and sets that are written in place `[a |-> x, b |-> y]` only take their parts, so it goes on behind them. A name of a `LET` stands for what it is defined as, and a call for what the other definition asks for first, if that is known by then. If the body applies `x` as a function, `x` is asked for like that, without a list of its values (`KeepLazy`). All of that only holds if both definitions are `still`, as above. Everything else is put off as in TLC: for `D(x, y) == IF x THEN y ELSE 0`, `y` may never be asked for, and then it must not print or fail.
+
+**The name of a LET needs nothing until somebody asks.** TLC makes an object for each name of a `LET` whenever it gets there. Here entering a `LET` only empties the places of its names, in the frame. That is needed: in the body of a quantifier each member has its own values, and an operator that uses itself gets there again. An empty place says: nobody has asked yet, and the definition of the name stands in the program. Whoever asks first works it out with the names around it as they are now. They can't be others than when the `LET` was entered, because its body is done before a quantifier goes on to the next member. There are two exceptions:
+
+- *Somebody asks in another way.* `f[x]` wants `f` as it was written, without a list of its values (`KeepLazy`, see above). TLC keeps a value together with the way it was asked for, so the name gets an object of its own that remembers it, and TLC gets both.
+- *TLC's evaluator gets the name.* That happens for everything that `Quick` doesn't have, and for functions and filters that are kept as they were written, which can live longer than the frame. From then on the name has TLC's own `LazyValue`, made with the names as they are now, and with the value if there is one. Frame and TLC then ask the same object, so nothing is worked out twice, and if TLC forgets the value in another state, the frame has none either.
+
+**EXCEPT may write into its own copy.** `[r EXCEPT !.a = x, !.b = y]` makes two new records in TLC, and only the second one of them can be seen: the first one is there for the part behind it, whose `@` gets one value of it, not the record. So for records with a name as the field, and for sequences with one index, one copy is enough, and each part writes into it. With several workers that only holds for sorted records. For everything else, and once such a part has come, TLC's own method makes a new value, and the next part copies again. What has to hold:
+
+- *The value itself stays as it was.* It can stand in the state, in a constant, or in another name.
+- *`@` is the value from the part before*, not the one at the beginning: `[r EXCEPT !.a = 1, !.a = @ + 1]` gives 2.
+- *Everything in TLC's order:* the index, the old value, a warning if there is none, the new value, and only then the copy. The last one matters: the new value can compare the record itself, `[r EXCEPT !.a = IF r = q THEN 1 ELSE 2]`, and to compare it, TLC sorts it. So the copy has the fields in another order then, and `ToString` shows it. The first version made the copy before that.
+- *The names of the fields.* The list of a sorted record never changes, so both can have the same one. If it isn't sorted, the copy gets a list of its own, because someone may still sort one of the two.
+
+**Conditions and numbers without an object.** What stands in a condition, or between two operators of arithmetic, is a truth value or a number most of the time, and nobody gets to see it as an object. So `test` answers with 0 or 1, and `num` with a number, and both have an answer for "something else". Then the value itself is ready, nothing is worked out a second time, and TLC's own operator gets both sides and says what is wrong. The second side is worked out before that, as in TLC: if both are wrong, the error is TLC's. A result that has no room in 32 bits goes that way, too.
+
+`tests/spec/Given.java` compares all of that with TLC on random definitions, and mistakes that were put in on purpose show what it finds, see `tests/README.md`.
+
 There is no compiler at all
 
-- with `-maxSetSize` below 16,384, because TLC would refuse sets that the code makes. Above that, whoever makes a set out of a filter or of `{e : x \in S}` counts what TLC would put into its list, equal members of the second kind each time, and TLC does the rest if there are too many (`Questions.many`). For `A \cup B` TLC copies A as it was written, with equal members, so a union with more than half as many members is left to TLC, and so is a set that has lost equal ones and had that many (`Compiler.reduce`). No other set that code makes gets that large. M3
+- with `-maxSetSize` below 16,384, because TLC would refuse sets that the code makes. Above that, whoever makes a set out of a filter or of `{e : x \in S}` counts what TLC would put into its list, equal members of the second kind each time, and TLC does the rest if there are too many (`Questions.many`). For `A \cup B` TLC copies A as it was written, with equal members, and in the code these are gone. So a set that has lost equal ones and had more than half as many members as the limit is left to TLC (`Questions.hides`), and so is a union with more than half as many, unless A is an interval or has more than that half itself: such a set has never lost any, and then TLC's own list counts right (`Compiler.reduce`, `found/LimitOfAUnion…`). No other set that code makes gets that large. M3
 - with `-coverage`, `-simulate`, `-dfid` and `-dump dot,constrained`, because there TLC counts or prints the single steps.
 - with constraints, if the code does not make the fingerprints (`VIEW`, `SYMMETRY`, `-dump`, and temporal properties outside of the store). M7
 - with less than 10 MB of heap, or with so many actions that their code would need a large part of the heap. Without a store, that is for each of several workers. M5, M19
@@ -161,6 +199,25 @@ There is no compiler at all
 Constants are sorted before the search begins, in TLC as well: the fields of a record, the arguments of a function, the members of a set. So `ToString(K)` is the same before and after `K # K`. What stays unsorted is only what the domain of a function or a `Seq(S)` hides, section 1, and the arguments of actions, see above.
 
 `-terse` needs no rule of its own: it changes only the texts of functions that were kept without their values and of unlisted sets, and both ask.
+
+### Constants that somebody goes through again
+
+TLC keeps the value of `K == {f \in [S -> T] : P(f)}`, but not its members. `K = L` and `Cardinality(K)` put a list into K. A quantifier over K, a `CHOOSE`, `{e : f \in K}` or a filter over K goes through all of `[S -> T]` each time and works out P for each function. Here the members of such a constant are kept when somebody has gone through all of them, for whoever comes next (`Again`). This is part of the evaluator, so it also works with `-Dstla.compile=false`; `-Dstla.again=false` turns it off. As in blood-tla (`force_closure` in `src/eval.blood` there).
+
+**The list stands beside TLC's object, and nobody sees it there.** Whether TLC has a list of its own shows in errors, in the order of members, and in the number of states. So `inVal` stays as it is until TLC lists the set itself (`found/KeptMembersAreNoList`).
+
+The members are only kept if all of this holds:
+
+| Rule | What goes wrong without it |
+|---|---|
+| Nothing in P prints, stores, draws by chance, or asks for the time or the level (`Pure`), and all constants in P are listed and sorted. | `found/KeptMembersOfAFilterThatDraws` |
+| There was no warning while the members came. | The first warning comes twice in TLC, see section 1: `found/KeptMembersThatWarn` |
+| The set below comes in the same order each time: functions, records, tuples and subsets of sets that are listed and sorted. | `S \cup T` gives a member twice until it has a list: `found/KeptMembersOfAFilterWithAnotherList` |
+| If the set below is a filter, that one has kept its members, or TLC has a list of it. | Its condition is worked out again as well, and can print: `found/KeptMembersOfAFilterThatPrints` |
+| While TLC still works out the definitions, there is no text of a value in P. | A definition that has no value yet is worked out anew at each use, and `ToString` shows it as it was made: `found/KeptMembersBeforeADefinition` |
+| Each member is listed and sorted with all of its parts. | Everybody gets the same objects, and TLC sorts in place. |
+
+All lists together have at most 2^20 values and parts of values, and fewer in a small heap.
 
 ## 3. Actions
 
@@ -209,6 +266,20 @@ Left side first, then the right one, then `left.equals(right)`.
 - Sequences: the lengths, then the elements up to the length. Same.
 - Both sides known: TLC's own method, ahead of time. That is safe because such values are listed and sorted.
 
+### Where a comparison is left out
+
+TLC's classes for values compare with a call for each part. `Among` does the same, in the same order and with the same errors, but two numbers or two strings are compared at once, without a call. Some comparisons are left out altogether, also in what TLC's evaluator does:
+
+- *A value with itself* (`Itself`). TLC goes through all of it, sorts what is not sorted yet, works out functions, and fails at a part that can't be compared. If it only has sorted parts, nothing of that is left to do.
+- *A value that stands in the list* (`Among.place`). To find `x` among the members of a set or in the domain of a function, TLC compares it from the left on, or by halves, and goes through both values each time until something is different. Most of the time the list has the very same object, because `x` came out of it. Then it is enough to see that, if three things hold: everything in the list is sorted, so no comparison changes anything; the list is in order in truth, so TLC finds `x` at this place and at no other one; and no comparison on the way there could fail. The list is looked at once for that, when something was found in it a few times, and the answer stays with it, because what is sorted never changes. Whoever makes a list and only says that it is sorted, as some operators in Java do, gets no such answer.
+- *Why no comparison could fail there:* each two that stand beside each other were compared while the list was looked at. If TLC can compare `a` with `b` and `b` with `c`, it can compare `a` with `c`, but for model values with a type, and for functions of the same size over numbers and over model values. If there is one of these anywhere (`Filled.apart`), everything is done TLC's way. With `-coverage` as well, because TLC counts how often it lists an interval, and comparing one with a set lists it.
+- *The names of two records, and the domains of two functions*, if both have the same list of them. For functions that list has to be known to be in order. For records nothing can happen: their names are strings, and both are sorted before.
+- *Sorting what is in order already:* the fields of a record, and a domain of numbers or strings. TLC makes the same comparisons, and more of them, and moves nothing. Two equal ones are not in order, so its error for that comes as before.
+
+`x \in DOMAIN f` needs no set for the domain (`FcnRcdValue.has`), but `f` is sorted as in TLC: whoever sees `f` afterwards sees it like that.
+
+`tests/spec/Compares.java` runs TLC's classes and these ones side by side on random values, and compares every answer, every error, and how all values stand afterwards.
+
 ### Model values with a type
 
 `T_a` has the type `T`. TLC compares it with model values of its own type and with those that have none; with a model value of another type, and with anything that is no model value, it fails. A model value without a type can be compared with everything. So:
@@ -240,6 +311,7 @@ Left side first, then the right one, then `left.equals(right)`.
 
 - `\E`, `\A`: all bounds first; an unlisted bound fails even if another one is empty. Sorted order, first name fastest. It ends with the first member that decides, so no error behind it. Same. More than 5000 bindings, or 2000 members of one set: asks.
 - `CHOOSE x \in S : P`: sorted order, the first member with `P`. An error in `P` before it comes. No member: asks. More than 64 members: asks, unless all is known.
+- **Loops in place of copies.** Each member of a set has a copy of the condition, because it is known there. Three names with 60 members each would need 216,000 of them. Only if the code has left something to TLC for want of room, it is written once more, and then a long quantifier, filter or `CHOOSE` is a loop (`Compiler.LAST`); it is taken if it leaves less to TLC. The members come in the order that TLC has, the first name fastest, and a loop ends with the round that decides (`Code.LOOP`). So an error or a print behind that member never comes, and one in front of it does: `found/LoopDecidesBeforeItFails`, `LoopFailsBeforeItDecides`, `LoopOverTwoNames`. The list can have members that are not there now, and these are left out (`found/LoopOverSubsets`). If something has to know which member it is, there are copies after all.
 - `/\`, `\/`, `=>`, `IF`, `CASE`: left to right, only what is needed. `<=>` and `~` work out all. Not a boolean: asks. If the left side is a constant that decides, TLC does not look at the right one either.
 
 ## 7. Functions, records, tuples, sequences
@@ -254,7 +326,7 @@ Left side first, then the right one, then `left.equals(right)`.
 ## 8. Numbers and the other modules
 
 - `+`, `-`, `*`, `-x`: worked out with 64 bits; a result outside of 32 bits is an error in TLC: asks.
-- `\div`, `%`: only with a known divisor above 0. Rounding down, and a remainder from 0 on, as in TLC. Else it asks.
+- `\div`, `%`: only with a divisor above 0; if it can be below 1, the code looks first and asks. For `%` that is an error in TLC, and `\div` rounds in another way. A division by 0 would also end the program, so what the code knows about the divisor behind that test belongs to a register of its own, which nobody finds in front of it (`Compiler.quotient`, `found/DivisorFromTheState`, `tests/spec/Divides.java`). Rounding down, and a remainder from 0 on, as in TLC. `\div` of `Naturals` rounds a quotient between -1 and 0 up to 0.
 - `^`: only if all is known, by TLC's own method.
 - `<`, `<=`, `>`, `>=`, `m..n`: two numbers, else it asks. `m..n` makes no error by itself.
 - `Assert(v, out)`: both are worked out first. If `v` is not `TRUE` it asks.
@@ -305,7 +377,7 @@ Code makes all of them before TLC makes any (`Start`). If anything is not certai
 | `IF c`, `CASE`, `c => A` | looks at the condition each time | Where it does not depend on the state, only the way that TLC goes is written. The sets on the other one can be larger than all that TLC ever lists (`found/SetsNeverListed`). |
 | `x = e` | the value of `e` for the state so far | The value in the form that the analysis has found for `x`, or its number where it has found none. If a value has no place in that form, all is dropped. |
 | When all variables have a value | the rest of the predicate is one condition | One test. |
-| A filter: `x \in {y \in S : p}` | takes the members of S one by one and tests each | The same: `p` is tested inside of the loops over S, and the filter is never made as a whole. |
+| A filter: `x \in {y \in S : p}` | takes the members of S one by one and tests each | The same: `p` is tested inside of the loops over S, and the filter is never made as a whole. If S is another filter, its condition is tested first, and `p` never sees a member that it leaves out (`found/InitFromFilters`). Whether TLC has listed one of them before makes no difference, because what lies below all of them has its members in order, each once. |
 | A state that comes again | counts as generated, and nothing else | Same. The code of the search looks for it (`Loop`), so two states are the same one if their rows are. |
 | Constraints, invariants, implied initial predicates | a state outside of the constraints counts as generated; TLC looks at the invariants for it, too; else it looks at them if the state is new | New states and those outside of the constraints are tested. If a test does not hold, everything is dropped, so TLC finds it at its own place, with its own counts (`found/OutsideAndWrong`). |
 | The code stops in the middle | | Its registers and the place where it goes on are kept in memory. So it goes on behind a full array and where an answer was missing. If a test can't be done, everything is dropped. |
@@ -332,6 +404,19 @@ TLC keeps `S \X T`, `[S -> T]`, `[a : S]`, `SUBSET S` and what `\cup`, `\cap`, `
 - **What TLC would write.** With `-terse` TLC writes the condition of a filter, and one that is made here has none. So there is no such code then. Else TLC writes the members.
 - **With a VIEW** the filter may have no list in a state, so there is no code for one that gets into a state.
 - **How often TLC's evaluator goes through the set.** Before a filter gets into a state, somebody has to know that it has at most 16,384 members. The members that are found for that are kept for the list, so the set is gone through once, as in TLC (`SetPredValue.more`, `found/FilterWithManyMembers`).
+
+### When the permutations of a SYMMETRY are complete
+
+TLC multiplies the permutations that it has with the first ones, round by round, until a whole round gives nothing new. That last round is the longest: for `Permutations(S) \cup Permutations(T)` with 6 and 5 model values it makes 72 million products, and each of them is there already. Here it stops when no more are possible (`Symmetries`, part of the evaluator, so also with `-Dstla.compile=false`).
+
+**Why nothing is missing:** each of the first permutations takes every model value to one of its own orbit, and so does each product, so for orbits of n1, n2, ... values there are at most n1! * n2! * ... - 1 permutations that change something; as soon as the list has so many different ones, a further product is one of them or changes nothing, and TLC adds neither. So the list and its order stay as they are.
+
+| Rule | What goes wrong without it |
+|---|---|
+| Each of the first ones changes the same model values that it takes others to, so it is a permutation. | A function that takes two values to one gives products that are not in the count. |
+| If a model value has a type, no two permutations in the list have the same hash. | TLC compares two permutations with the same hash, and fails with a NullPointerException if only one of them changes such a value. It may do so in the last round only: `found/SymmetryOfNamesWithOneHash` |
+
+`tests/spec/Groups.java` compares lists of random functions with those of TLC's own class. If the permutations are fewer than possible, as for a ring, the last round stays.
 
 ### Which states are the same with SYMMETRY or VIEW
 
@@ -476,3 +561,4 @@ What the matrix does not cover: values that are nested deeper than three levels,
 | M40 | With more states than memory and a large heap, the run ended with "Java ran out of memory" where TLC goes on with its disk. The store wanted to hand all states over, and that took an array over all of them, and a copy of the list of pieces that wait. There was enough free memory, but in many places, because objects never move. Version 1.11.0 said "No error has been found" in such a run | No array for that is as long as there are states (`Store.give`), and rows and table stand outside of the heap, where nothing gets in their way (`Blocks`). `Small.java`, `ManyWaitInLittleMemory` |
 | M41 | The code never looked at TLC's limit for the members of a set (`-maxSetSize`, 1,000,000). Where TLC ends with "Attempted to construct a set with too many elements", it went on and could say that there is no error. Since 1.0.0, by default since 1.1.0 | Section 2: whoever makes a set counts, `LimitOfAFilter` and the others with that name |
 | M42 | With 1 GB, a state with 262,144 next states from a filter whose condition calls an operator took a minute, and TLC needs a second. This one state asks more questions than there is room for answers. When the table was full, all answers were forgotten, and the state began again from the start, where the same happened. The store gave up after 129 rounds, and then it did the same once more. The result was right, so no test saw it | A state that has lost all answers twice needs more than there is room for, and the store gives up at once (`Store.go`). When it has given up, nobody makes the lists of that state again. `MoreAnswersThanRoom` |
+| M43 | With the name of a theorem as a formula, `J(a)!Grows` for `THEOREM Grows == v' > v` in an instance, a definition counted as one that asks for nothing in the next state. So it got the value that a variable has now, and compared it with itself. The verdict was wrong, in both directions: a broken invariant was not found | Section "The second evaluator", `found/NameOfATheorem`, `found/NameOfATheoremMissed` |

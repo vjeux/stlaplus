@@ -59,6 +59,11 @@ final class Model {
     int fx; // what the body uses
     boolean nat, ctor, isStatic, absent;
     boolean framed; // it could call itself without any frame between
+    /** `@Apart`: it stays a function of its own, with a frame. So those between two of them, which only pass something on, need none, and can stand in whoever calls them. */
+    boolean apart() { return marked("Apart"); }
+    /** `@Here`: it stands in whoever calls it, however long it is. For a short way that is taken nearly always, in front of a call for the rest. */
+    boolean here() { return marked("Here"); }
+    private boolean marked(String s) { return decl != null && decl.mods.annotations.stream().anyMatch(a -> a.annotationType.type.tsym.getSimpleName().contentEquals(s)); }
     boolean never; // it always ends with an exception
     boolean loose; // what it returns need not be reachable from its arguments
     final Set<Meth> callees = new HashSet<>();

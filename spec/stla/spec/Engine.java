@@ -25,6 +25,8 @@ public final class Engine {
   /** Whether all parts of a value are listed and sorted. */
   /** For `Once`: whether an expression that TLC has evaluated already gives the same again in the same state, and nobody notices it. */
   public static boolean still(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.again = p.still = true; return p.of(e); }
+  /** The same while TLC still works out the definitions: one that has no value yet is worked out anew at each use, and then `ToString` shows it as it was written, not sorted. */
+  public static boolean early(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.still = true; return p.of(e); }
   public static boolean listed(Value v) { return Compiler.plain(v); }
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   public static boolean steady(Value v) { return Questions.steady(v); }
@@ -32,6 +34,8 @@ public final class Engine {
   public static boolean ordered(Value v) { try { return Questions.steady(Compiler.fresh(v)); } catch (IllegalStateException e) { Run.slip(e, "while a value was looked at"); return false; } catch (RuntimeException e) { return false; } }
   /** Whether TLC can compare each two of these values. */
   public static boolean fit(Value[] l, int n) { return Questions.near(l, n); }
+  /** The same for one value after the other: whether TLC can compare it with each one that came before. As soon as one can't be compared, nobody may ask any more. */
+  public static final class Fits { private final Questions.Common all = new Questions.Common(false); public boolean add(Value v) { return all.add(v); } }
   /** Whether TLC can compare a value with everything that may be in a set. */
   public static boolean meets(Value s, Value x) { return Questions.endless(s) || Questions.meets(s, x); }
   /** The registers for a state; null if it has another form. */
@@ -215,11 +219,14 @@ public final class Engine {
     // All actions are written in the same way, and together they have the room of one piece of code.
     //
     // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `ways`, from src/code.blood.
+    Code[] had = null; Group[] with = null; int lost = 0;
     for (int hard = way; ; hard = next(hard)) {
       // Where that is too short even for the last way, TLC would do every state. So this one may take more, and leaves one such piece for the tests.
-      Code[] l = new Code[actions.length]; Group[] g = new Group[l.length]; long most = Math.min(hard == Compiler.HARD ? Math.max(Compiler.ROOM, left - Compiler.ROOM) : Compiler.ROOM, left); comp.effort(); boolean good = write(hard, most, l, g);
-      if (good || hard == Compiler.HARD) {
-        way = hard; codes = l; groups = g; for (int i = 0; i < l.length; i++) if (l[i] != null && (g[i] == null || i < g[i].from + g[i].each)) left -= l[i].size;
+      Code[] l = new Code[actions.length]; Group[] g = new Group[l.length]; long most = Math.min(hard >= Compiler.HARD ? Math.max(Compiler.ROOM, left - Compiler.ROOM) : Compiler.ROOM, left); comp.effort(); boolean good = write(hard, most, l, g);
+      int less = 0; if (hard >= Compiler.HARD) for (Code c : l) less += c == null ? 1000 : c.large(); if (hard == Compiler.HARD && less > 0 && loops) { had = l; with = g; lost = less; continue; }
+      if (good || hard >= Compiler.HARD) {
+        // If loops leave as much to TLC as copies do, copies are better, and nobody tries it again.
+        if (had != null && less >= lost) { l = had; g = with; hard = Compiler.HARD; loops = false; } way = hard; codes = l; groups = g; for (int i = 0; i < l.length; i++) if (l[i] != null && (g[i] == null || i < g[i].from + g[i].each)) left -= l[i].size;
         // What found no room is left to TLC.
         for (int j = 0; j < l.length; j++) if (l[j] == null) l[j] = none(words + 1); break;
       }
@@ -296,7 +303,7 @@ public final class Engine {
     Code[] r = new Code[x.each]; int at = words + 1; long sum = 0, room = Math.min(most, (long) (LITTLE + times * x.one(l))); for (int j = 0; j < x.each; j++) {
       long may = room - sum; // in the last way, code without room asks instead of ending, so there its length is only looked at afterwards
       Context[] n = new Context[x.count]; for (int m = 0; m < n.length; m++) { int i = x.from + m * x.each + j; n[m] = actions[i].con; } int q = j; boolean[] lost = {false};
-      Code c = r[j] = once(old, words + 2, hard, (int) Math.max(0, hard == Compiler.HARD ? most - sum : may), () -> {
+      Code c = r[j] = once(old, words + 2, hard, (int) Math.max(0, hard >= Compiler.HARD ? most - sum : may), () -> {
         for (int m = 0; m < x.count; m++) if (comp.shared(actions, x.from + m * x.each + q, old)) throw Compiler.ask("an argument that several actions share"); comp.code.span(at, 0, x.count - 1); Compiler.Scope s = comp.scope(n, at); if (s == null) { lost[0] = true; throw Compiler.ask("a member that has to be known"); }
         comp.next(actions[x.from + q].pred, null, s, new V[old.length]);
       });
@@ -389,13 +396,18 @@ public final class Engine {
   private Code code(V[] old, int inputs, int which, Part p) { return write(old, inputs, which, p); }
   /** How the actions were written the last time, see `Compiler.HARD`. When a form grows, a way that was too long then is so again. */
   private int way = FIRST; /** `-Dstla.compile.way=N`, for tests: the first way that is tried. Small specifications never need the others. */ private static final int FIRST = Integer.getInteger("stla.compile.way", 0);
+  /** Whether there may be code in the last way, see `Compiler.LAST`. */ private boolean loops = true;
   /** The next way: loops do not help if it takes too long to look at it all. */
-  private int next(int hard) { return hard == 0 && !comp.tired() ? 1 : Compiler.HARD; }
+  private int next(int hard) { return hard >= Compiler.HARD ? Compiler.LAST : hard == 0 && !comp.tired() ? 1 : Compiler.HARD; }
   private Code write(V[] old, int inputs, int which, Part p) {
-    for (int hard = FIRST; ; hard = next(hard)) { comp.effort(); Code c = once(old, inputs, hard, (int) Math.max(0, Math.min(Compiler.ROOM, left)), p); if (c != null) { left -= c.size; return c; } if (hard == Compiler.HARD) return none(inputs); }
+    Code had = null; for (int hard = FIRST; ; hard = next(hard)) {
+      comp.effort(); Code c = once(old, inputs, hard, (int) Math.max(0, Math.min(Compiler.ROOM, left)), p); if (hard == Compiler.HARD && (c == null || c.large() > 0)) { had = c; continue; }
+      if (had != null && (c == null || c.large() >= had.large())) c = had; if (c != null) { left -= c.size; return c; } if (hard == Compiler.LAST) return none(inputs);
+    }
   }
-  /** The code for all initial states, see `Compiler.first`; null if that takes too long. There is only one way to write it. */
-  Code first() { Code c = once(old, words + 1, 0, (int) Math.max(0, Math.min(Compiler.ROOM, left)), () -> comp.first(tool.getInitStateSpec())); if (c != null) left -= c.size; return c; }
+  /** The code for all initial states, see `Compiler.first`; null if that takes too long. Only the first way and the last one can make a difference for it. */
+  Code first() { Code c = initial(0); if (c == null) c = initial(Compiler.LAST); if (c != null) left -= c.size; return c; }
+  private Code initial(int hard) { return once(old, words + 1, hard, (int) Math.max(0, Math.min(Compiler.ROOM, left)), () -> comp.first(tool.getInitStateSpec())); }
   /** Code that leaves everything to TLC. */
   private Code none(int inputs) { Code c = comp.code = code(inputs, 100); c.ask(new Code.Ask("something that can't be compiled")); return c; }
   /** Writes it in one way. Null if that is too long. While that goes on, TLC's evaluator may work something out, and must not begin with code of its own. */

@@ -11,6 +11,9 @@ public final class Itself {
   /** Whether the compiler has found before that it can take this value as it is, see `Compiler.plain`. What consists of sorted lists stays like that, and a specification can have a constant with hundreds of thousands of values that is asked for in every step. */
   public static boolean plain(final Value v) { return v instanceof TupleValue ? ((TupleValue) v).plain : v instanceof RecordValue ? ((RecordValue) v).plain : v instanceof FcnRcdValue ? ((FcnRcdValue) v).plain : v instanceof SetEnumValue && ((SetEnumValue) v).plain; }
   public static void found(final Value v) { if (v instanceof TupleValue) ((TupleValue) v).plain = true; else if (v instanceof RecordValue) ((RecordValue) v).plain = true; else if (v instanceof FcnRcdValue) ((FcnRcdValue) v).plain = true; else if (v instanceof SetEnumValue) ((SetEnumValue) v).plain = true; }
+  /** The same for a record of that kind whose names only have characters with eight bits: nobody has to look at them again. */
+  public static boolean narrow(final RecordValue v) { return v.narrow; }
+  public static void found(final RecordValue v) { v.narrow = true; }
   /** If the answer is no, TLC's comparison goes on with the parts, and each of them asks again. So nobody looks deeper than this at once: else a long list, each part of which has the rest of it in it, would be gone through again from each place. */
   private static final int DEEP = 8;
   static boolean clear(final Value v) { return clear(v, DEEP); }

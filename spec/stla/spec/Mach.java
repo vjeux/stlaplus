@@ -405,8 +405,8 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       case Code.LOOP: {
         // The number of rounds is looked at again before each of them: nothing in the loop writes it.
         put(0x31, 0xc0); save(RAX, i.to); int top = n; load(RAX, i.to); with3b(RAX, i.a); int end = jump(0x80 | L ^ 1);
-        list(i.yes);
-        load(RAX, i.to); put(0x48, 0xff, 0xc0); save(RAX, i.to); back(top); here(end); return;
+        list(i.yes); int early = i.b > 0 ? jump(0x80 | test(i.b)) : 0;
+        load(RAX, i.to); put(0x48, 0xff, 0xc0); save(RAX, i.to); back(top); here(end); if (early > 0) here(early); return;
       }
       case Code.ASK: stub(i).add(jump(0xe9)); return;
       case Code.RESULT: write(any(i.a, RAX), RDI, 0); return;
@@ -434,7 +434,7 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
         int d = target(i.to), x = in(i.a, RAX); boolean left = i.op == Code.SHL; Long c = consts.get(i.b); if (c == null) arm.shift(left, d, x, in(i.b, RCX)); else if (left) arm.shl(d, x, (int) (c & 63)); else arm.shr(d, x, (int) (c & 63)); save(d, i.to); return true;
       }
       case Code.COUNT: { int d = target(i.to); arm.count(d, in(i.a, RAX)); save(d, i.to); return true; }
-      // By 0, the result is 0 here and an end of the program on x86-64. The code never does that: it has looked before.
+      // By 0, the result is 0 here and an end of the program on x86-64. The code never does that: it has looked before, see `Compiler.quotient`.
       case Code.DIV: case Code.REM: { int d = target(i.to), x = in(i.a, RAX), y = in(i.b, RCX); if (i.op == Code.DIV) arm.divide(d, x, y); else { arm.divide(T, x, y); arm.rest(d, x, T, y); } save(d, i.to); return true; }
       case Code.READ: { Long w = consts.get(i.a); if (w != null) arm.number(RCX, Terms.form(w)); else arm.shr(RCX, in(i.a, RCX), 32); arm.load(RAX, TABLE, 8); if (!consts.containsKey(i.b)) arm.op(0, RCX, RCX, in(i.b, RDX)); int d = target(i.to); arm.place(RAX, RCX, 3); arm.load(d, Arm.AT, (int) i.k * 8); save(d, i.to); return true; }
       case Code.AT: { int x = in(i.a, RCX), d = target(i.to); if (arm.far) { later(RAX); tables.add(new int[] {n, (int) i.k}); arm.address(T, 0); arm.op(0, RAX, RAX, T); } else { arm.address(RAX); tables.add(new int[] {n, (int) i.k}); } arm.load8(d, RAX, x); save(d, i.to); return true; }
@@ -447,7 +447,7 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
         for (int k = 0; k < f.results; k++) { int r = target(i.a + k); read(r, RDI, (next + Function.HEAD + f.args + k) * 8); save(r, i.a + k); } return true;
       }
       case Code.LOOP: {
-        arm.number(RAX, 0); save(RAX, i.to); int top = n; alu(7, in(i.to, RAX), i.a); int end = jump(0x80 | L ^ 1); list(i.yes); int r = in(i.to, RAX); arm.opNumber(0, r, r, 1); save(r, i.to); back(top); here(end); return true;
+        arm.number(RAX, 0); save(RAX, i.to); int top = n; alu(7, in(i.to, RAX), i.a); int end = jump(0x80 | L ^ 1); list(i.yes); int early = i.b > 0 ? jump(0x80 | test(i.b)) : 0, r = in(i.to, RAX); arm.opNumber(0, r, r, 1); save(r, i.to); back(top); here(end); if (early > 0) here(early); return true;
       }
       case Code.EMIT: {
         int[] r = i.words(); room(); outs(); if (i.member == 0) { if (i.k != 0) arm.number(RAX, i.k); out(i.k == 0 ? Arm.ZERO : RAX, 0); } else { arm.shl(RAX, in(i.member, RAX), 32); arm.opNumber(1, RAX, RAX, i.k); out(RAX, 0); }

@@ -144,12 +144,17 @@ final class Pack {
    */
   void known(long[] row, int from, long[] w, int to) { for (int j = 0, n = front == null ? bits.length : front.upto; j < n; j++) { int i = front == null ? j : front.order[j]; long x = row[from + word[i] - (front == null || j < front.still ? 0 : moving)] >>> shift[i]; if (bits[i] < 64) x &= (1L << bits[i]) - 1; x += low[i]; if (any[i]) x |= x << 32; w[to + i] = x; } }
   boolean any(int i) { return any[i]; }
-  /** The values in so many rows from `at` on as TLC has them after they were on its disk, see `Terms.unwritten`: they stay equal. Mostly the next row has the same one. */
-  void forms(long[] row, int at, int rows, Terms t) {
+  /**
+   * The values in so many rows as TLC has them after they were on its disk, see `Terms.unwritten`: they stay equal. `rest` has the words of these rows that are not compared, one row behind the other, and all forms stand among them. Mostly the next row has the same one, so it takes much
+   * less time to give many rows at once. Answers whether something has changed.
+   */
+  boolean forms(long[] rest, int rows, Terms t) {
+    boolean r = false; int each = total - width;
     for (int i = 0; i < form.length; i++) if (form[i] >= 0) {
-      int q = at + body + form[i] / 2, s = 32 * (form[i] & 1), f = 0, g = 0; long keep = ~(0xffffffffL << s);
-      for (int k = 0; k < rows; k++, q += total) { long x = row[q]; int y = (int) (x >>> s); if (y != f) { f = y; g = t.unwritten(f); } if (f != g) row[q] = x & keep | (g & 0xffffffffL) << s; }
+      int q = body - width + form[i] / 2, s = 32 * (form[i] & 1), f = 0, g = 0; long keep = ~(0xffffffffL << s);
+      for (int k = 0; k < rows; k++, q += each) { long x = rest[q]; int y = (int) (x >>> s); if (y != f) { f = y; g = t.unwritten(f); } if (f != g) { rest[q] = x & keep | (g & 0xffffffffL) << s; r = true; } }
     }
+    return r;
   }
   /** Whether a row is one word whose highest bit is always 0. */
   boolean small() { if (total != 1 || keyed || front != null) return false; int n = 0; for (int b : bits) n += b; return n < 64; }

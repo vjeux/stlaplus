@@ -21,7 +21,7 @@ public final class LookT {
       case 4: case 5: case 6: have.add(c.look(q[r.nextInt(q.length)], c.op(Code.AND, pick(), c.constant(r.nextInt(4) == 0 ? 0xffff : 31)), r.nextBoolean() ? pick() : c.constant(r.nextInt(4)))); break;
       case 7: if (!cells.isEmpty()) c.set(cells.get(r.nextInt(cells.size())), pick()); break;
       case 8: if (!cells.isEmpty()) have.add(c.get(cells.get(r.nextInt(cells.size())))); else cells.add(c.cell(pick())); break;
-      case 9: case 10: { deep++; int count = c.op(Code.AND, pick(), c.constant(r.nextInt(4) == 0 ? 15 : 3)), size = have.size(), cs = cells.size(); c.loop(count, i -> { have.add(i); write(1 + r.nextInt(5)); }); while (have.size() > size) have.remove(have.size() - 1); while (cells.size() > cs) cells.remove(cells.size() - 1); deep--; break; }
+      case 9: case 10: { deep++; int count = c.op(Code.AND, pick(), c.constant(r.nextInt(4) == 0 ? 15 : 3)), size = have.size(), cs = cells.size(), stop = cs == 0 || r.nextInt(3) == 0 ? 0 : cells.get(r.nextInt(cs)); c.loop(count, stop, i -> { have.add(i); write(1 + r.nextInt(5)); }); while (have.size() > size) have.remove(have.size() - 1); while (cells.size() > cs) cells.remove(cells.size() - 1); deep--; break; }
       case 11: { deep++; int size = have.size(), cs = cells.size(); c.when(c.op(Code.LT, pick(), pick()), () -> write(1 + r.nextInt(5))); while (have.size() > size) have.remove(have.size() - 1); while (cells.size() > cs) cells.remove(cells.size() - 1); deep--; break; }
       default: emit();
     }

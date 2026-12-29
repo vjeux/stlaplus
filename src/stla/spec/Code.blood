@@ -350,9 +350,9 @@ pub fn Code.add(this: Code, i: Code_Ins, vm: VM, mut th: Th) needs { Os } fails 
 }
 
 /// Whether it can also be done where nobody needs its result, so that no branch is necessary around it. The first two cells of a value are always there. Any other one only behind the test that says so: what stands there instead would be taken
-/// for a value, or for a place in memory.
+/// for a value, or for a place in memory. And a division only where TLC divides, too: it takes longer than a branch, and by 0 it would end the program.
 @inline(always) pub fn Code.plain(i: Code_Ins, vm: VM) -> bool fails { Ex } {
-    return (i.nn(0x83a3951)?.op_(vm) < Code.READ) || ((i.nn(0x83a3951)?.op_(vm) == Code.READ) && (i.nn(0x0cdeefc)?.k_(vm) < 2i64))
+    return (((i.nn(0x83a3951)?.op_(vm) < Code.READ) && (i.nn(0x83a3951)?.op_(vm) != Code.DIV)) && (i.nn(0x83a3951)?.op_(vm) != Code.REM)) || ((i.nn(0x83a3951)?.op_(vm) == Code.READ) && (i.nn(0x0cdeefc)?.k_(vm) < 2i64))
 }
 
 /// A next state. It has its number from here, and whoever wants to know something about it finds that by this number. So it does not matter which of them are left out later, as those behind an ASK: nobody counts them once more.
@@ -1618,8 +1618,14 @@ pub fn Code.pair(this: Code, a: i32, b: i32, vm: VM, mut th: Th) -> i32 needs { 
 
 // Who has the answers.
 /// Runs `body` with 0, 1, ... below `count`. What it writes into registers of its own is not there afterwards.
+@inline(always) pub fn Code.loop__int_IntConsumer(this: Code, count: i32, body: IntConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Code.loop__int_int_IntConsumer(this, count, 0, body, vm, mut th)?
+    return ()
+}
+
+/// `stop`: a cell in which 0 stands before the loop, or 0. See `LOOP`.
 @overflow(wrap)
-pub fn Code.loop_(this: Code, count: i32, body: IntConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Code.loop__int_int_IntConsumer(this: Code, count: i32, stop: i32, body: IntConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if Code.is_(this, count, 0i64, vm)? {
         return ()
     }
@@ -1631,7 +1637,7 @@ pub fn Code.loop_(this: Code, count: i32, body: IntConsumer, vm: VM, mut th: Th)
     if Code_Text.isEmpty(l.nn(0x8f03660)?, vm) {
         th.sp = sf; return ()
     }
-    let x: Code_Ins = Code_Ins.new(Code.LOOP, i, count, 0, 0, 0i64, vm, mut th)?
+    let x: Code_Ins = Code_Ins.new(Code.LOOP, i, count, stop, 0, 0i64, vm, mut th)?
     x.nn(0x3f4b599)?.yes_set(l, vm)
     Code.add(this, x, vm, mut th)?
     th.sp = sf; return ()
@@ -1853,6 +1859,9 @@ pub fn Code.verify_Code_Text_Code_Written(l: Code_Text, b: Code_Written, vm: VM,
                         // it may have ended anywhere
                         {
                             Code_Written.read(b.nn(0xfb94f18)?, i.a_(vm), vm, mut th)?
+                            if i.b_(vm) > 0 {
+                                Code_Written.read(b.nn(0xfb94f18)?, i.b_(vm), vm, mut th)?
+                            }
                             let had: i32 = b.nn(0x08046e8)?.n_(vm)
                             Code_Written.set(b.nn(0xdb99449)?, i.to_(vm), vm, mut th)?
                             let _ = Code.verify_Code_Text_Code_Written(i.yes_(vm).keep(sf, 1, vm), b, vm, mut th)?
@@ -1948,6 +1957,29 @@ pub fn Code.asks(l: Code_Text, vm: VM, mut th: Th) -> bool needs { Os } fails { 
         th.sp = sf + 1
     }
     return leave(false, sf, mut th)
+}
+
+/// Places that are left to TLC because there was no more room.
+@inline(always) pub fn Code.large(this: Code, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Code.large_Code_Text(this, this.all__(vm), vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn Code.large_Code_Text(this: Code, l: Code_Text, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let n: i32 = 0
+    if l.r != 0 {
+        {
+            let sf = th.enter(4, 4, vm)?
+            let i: Code_Ins = l.first_(vm).keep(sf, 0, vm)
+            while i.r != 0 {
+                th.poll(vm)
+                n = n + (if i.op_(vm) != Code.ASK { Code.large_Code_Text(this, i.yes_(vm).keep(sf, 1, vm), vm, mut th)? + Code.large_Code_Text(this, i.no_(vm).keep(sf, 2, vm), vm, mut th)? } else { if ({ let t1: Str = Str.cast(List_java.get_v(this.reasons_(vm).nn(0xedb2bb8)?, i.k_(vm).to_i32(), vm, mut th)?.r, vm)?.keep(sf, 3, vm); let t2: Str = Throwable.getMessage_v(Throwable { r: Code.LARGE_(vm).r }.nn(0x26ab348)?, vm, mut th)?; Str.startsWith_Str(t1.nn(0xa3b049f)?, t2, vm)? }) { 1i32 } else { 0 } })
+                i = i.next_(vm).keep(sf, 0, vm)
+            }
+            th.sp = sf
+        }
+    }
+    return n
 }
 
 pub fn Code.simple(l: Code_Text, vm: VM) -> bool fails { Ex } {
@@ -2144,6 +2176,9 @@ pub fn Code.go(c: Code, l: Code_Text, r: LongArr, out: List_java, regs: List_jav
                                 }
                                 if !Code.go(c, i.yes_(vm).keep(sf, 1, vm), r, out, regs, terms, deep, vm, mut th)? {
                                     return leave(false, sf, mut th)
+                                }
+                                if (i.b_(vm) > 0) && (r.at(i.b_(vm), 0xc4811a9, vm)? != 0i64) {
+                                    break
                                 }
                                 k = k + 1i64
                             }
@@ -2390,7 +2425,7 @@ pub fn Code_L5.run(this: Code_L5, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 // READ: `to` gets the cell number `b` + `k` of the value with the word `a`, see `Terms.cells`. The code has to know that there is one, see `read`.
 // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
 // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
-// LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1.
+// LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1. If `b` is not 0, it is a cell, and the loop ends as soon as something else than 0 stands there after a round.
 // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on. In a loop over the members of a group of actions the number is `k` + `each` * `member`.
 // class stla.spec.Code$Ins
 @derive(Copy, Eq) pub struct Code_Ins { pub r: u32 }

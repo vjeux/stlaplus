@@ -57,7 +57,7 @@ public final class ReadsT {
         case Code.CONST: r[i.to] = i.k; break; case Code.ASK: return false; case Code.AT: r[i.to] = Code.table(i.k)[(int) r[i.a]]; break; case Code.READ: r[i.to] = t.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); break; case Code.PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; break; case Code.MOVE: r[(int) i.k] = r[i.a]; break;
         case Code.LOOK: r[i.to] = t.ask(i.k, r[i.a], r[i.b]); break; case Code.RESULT: r[0] = r[i.a]; break; case Code.RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
         case Code.IF: if (!go(r[i.a] != 0 ? i.yes : i.no, r, words, seen, t, deep)) return false; break;
-        case Code.LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, words, seen, t, deep)) return false; } break;
+        case Code.LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, words, seen, t, deep)) return false; if (i.b > 0 && r[i.b] != 0) break; } break;
         case Code.CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (!go(f.code.all, q, 0, seen, t, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); break; }
         case Code.EMIT: case Code.TRY: throw new IllegalStateException("next states in a condition"); default: r[i.to] = Code.work(i.op, r[i.a], r[i.b]);
       }

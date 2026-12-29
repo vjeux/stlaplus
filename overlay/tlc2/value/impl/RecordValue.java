@@ -59,7 +59,7 @@ public class RecordValue extends Value implements FunctionValue {
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain;
+  transient boolean whole, plain, narrow;
   public static final RecordValue EmptyRcd = new RecordValue(new UniqueString[0], new Value[0], true);
 
   /* Constructor */
@@ -330,13 +330,13 @@ public class RecordValue extends Value implements FunctionValue {
       int cmp = len - rcd.names.length;
       if (cmp == 0) {
     	// First, compare the (equicardinal) domains.
-        for (int i = 0; i < len; i++) {
+        if (this.names != rcd.names) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
           cmp = this.names[i].compareTo(rcd.names[i]);
           if (cmp != 0) return cmp;
         }
         // Then, compare values iff domains are equal.
         for (int i = 0; i < len; i++) {
-          cmp = this.values[i].compareTo(rcd.values[i]);
+          cmp = Among.order(this.values[i], rcd.values[i]); // sTLA+: the same
           if (cmp != 0) return cmp;
         }
       }
@@ -368,14 +368,14 @@ public class RecordValue extends Value implements FunctionValue {
       int len = this.names.length;
       if (len != rcd.names.length) return false;
   	  // First, compare the (equicardinal) domains.
-      for (int i = 0; i < len; i++) {
-        if (!(this.names[i].equals(rcd.names[i]))) {
+      if (this.names != rcd.names) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
+        if (this.names[i] != rcd.names[i] && !(this.names[i].equals(rcd.names[i]))) {
         	return false;
         }
       }
       // Then, compare values iff domains are equal.
       for (int i = 0; i < len; i++) {
-        if (!(this.values[i].equals(rcd.values[i]))) {
+        if (!Among.equal(this.values[i], rcd.values[i])) { // sTLA+: the same
         	  return false;
         }
       }
@@ -633,6 +633,7 @@ public class RecordValue extends Value implements FunctionValue {
 
   private final void sort() {
         int len = this.names.length;
+        int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; // sTLA+: they are in order already
         for (int i = 1; i < len; i++) {
           int cmp = this.names[0].compareTo(this.names[i]);
           if (cmp == 0) {

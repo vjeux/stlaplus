@@ -13,18 +13,27 @@ public final class CharsetEncoder {
   public CharsetEncoder onUnmappableCharacter(CodingErrorAction newAction) { if (newAction == null) throw new IllegalArgumentException("Null action"); none = newAction.kind; return this; }
   public float maxBytesPerChar() { return c.utf8() ? 3 : c.most(); }
   public float averageBytesPerChar() { return c.utf8() ? 1.1f : c.most() < 2 ? 1 : c.most() == 4 ? 4 : 2; }
-  private boolean begun;
-  public CharsetEncoder reset() { begun = false; return this; }
-  public CoderResult flush(ByteBuffer out) { return CoderResult.UNDERFLOW; }
+  /** What came before: whether there was something, and for a set with several states which one it is in. */
+  private int state;
+  public CharsetEncoder reset() { state = 0; return this; }
+  /** What the end of the text needs, such as the way back to ASCII. */
+  public CoderResult flush(ByteBuffer out) {
+    byte[] b = new byte[out.remaining()];
+    int[] at = {0, state, 0};
+    c.encode(new char[0], 0, 0, b, at, true, bad, none);
+    out.put(b, 0, at[0]);
+    state = at[1];
+    return c.unfinished(at) ? CoderResult.OVERFLOW : CoderResult.UNDERFLOW;
+  }
   /** Encodes what is there; half of a pair stays in `in`, unless this is the end. */
   public CoderResult encode(CharBuffer in, ByteBuffer out, boolean end) {
     int from = in.position(), room = out.remaining();
     char[] v = new char[in.remaining()];
     in.get(v, 0, v.length);
     byte[] b = new byte[room];
-    int[] at = {0, begun ? 1 : 0, 0};
-    int n = c.encode(v, 0, v.length, b, at, end, bad, none);
-    begun |= at[1] != 0;
+    int[] at = {0, state, 0};
+    int n = c.encode(v, 0, v.length, b, at, end, false, bad, none);
+    state = at[1];
     in.position(from + n);
     out.put(b, 0, at[0]);
     if (at[2] != 0) return at[2] < 0 ? CoderResult.unmappableForLength(-at[2]) : CoderResult.malformedForLength(at[2]);

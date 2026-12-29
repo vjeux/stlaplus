@@ -20,16 +20,16 @@ final class Sorting {
     if (Value.coverage) return 0; if (l[0] instanceof SetOfFcnsValue) return sizes(l, n) ? n : 0;
     if (n < LEAST || Filled.apart || Filled.types() != 1) return 0; for (int i = 0; i < n; i++) if (!Itself.clear(l[i])) return 0;
     try {
-      int i = 1; while (i < n && l[i - 1].compareTo(l[i]) < 0) i++; if (i == n) return n;
+      int i = 1; while (i < n && Among.order(l[i - 1], l[i]) < 0) i++; if (i == n) return n;
       final Value[] a = new Value[n], b = new Value[n]; System.arraycopy(l, 0, a, 0, n); merge(a, 0, n, b);
-      int k = 1; for (i = 1; i < n; i++) if (a[k - 1].compareTo(a[i]) != 0) a[k++] = a[i]; System.arraycopy(a, 0, l, 0, k); return k;
+      int k = 1; for (i = 1; i < n; i++) if (Among.order(a[k - 1], a[i]) != 0) a[k++] = a[i]; System.arraycopy(a, 0, l, 0, k); return k;
     } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { return 0; }
   }
   /** Sorts `n` values from `p` on. Equal ones stay in the order that they have. */
   private static void merge(final Value[] a, final int p, final int n, final Value[] b) {
-    if (n <= 8) { for (int i = p + 1; i < p + n; i++) { final Value x = a[i]; int j = i - 1; while (j >= p && a[j].compareTo(x) > 0) { a[j + 1] = a[j]; j--; } a[j + 1] = x; } return; }
-    final int h = n / 2; merge(a, p, h, b); merge(a, p + h, n - h, b); if (a[p + h - 1].compareTo(a[p + h]) <= 0) return;
-    System.arraycopy(a, p, b, 0, h); int i = 0, j = p + h, k = p; final int end = p + n; while (i < h && j < end) a[k++] = b[i].compareTo(a[j]) <= 0 ? b[i++] : a[j++]; while (i < h) a[k++] = b[i++];
+    if (n <= 8) { for (int i = p + 1; i < p + n; i++) { final Value x = a[i]; int j = i - 1; while (j >= p && Among.order(a[j], x) > 0) { a[j + 1] = a[j]; j--; } a[j + 1] = x; } return; }
+    final int h = n / 2; merge(a, p, h, b); merge(a, p + h, n - h, b); if (Among.order(a[p + h - 1], a[p + h]) <= 0) return;
+    System.arraycopy(a, p, b, 0, h); int i = 0, j = p + h, k = p; final int end = p + n; while (i < h && j < end) a[k++] = Among.order(b[i], a[j]) <= 0 ? b[i++] : a[j++]; while (i < h) a[k++] = b[i++];
   }
   private static final int MOST = 64;
   /**

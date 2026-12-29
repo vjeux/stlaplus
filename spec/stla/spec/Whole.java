@@ -182,7 +182,7 @@ final class Whole {
       case Code.LOOK: map[i.to] = same(Code.LOOK + (i.k << 8), (long) reg(i.a) << 32 | reg(i.b), reg(i.a), reg(i.b), 0); break;
       case Code.LOOP: {
         // What is written in the loop and was there before it: nothing that was worked out from it may be used again. These are only copied, see `Code.get`.
-        boolean m = moved; if (!m) moves(i.yes); moved = true; int a = reg(i.a); map[i.to] = to.regs++; Code.Ins n = new Code.Ins(Code.LOOP, map[i.to], a, 0, 0, 0); n.yes = block(i.yes); moved = m; if (!n.yes.isEmpty()) to.add(n); break;
+        boolean m = moved; if (!m) moves(i.yes); moved = true; int a = reg(i.a); map[i.to] = to.regs++; Code.Ins n = new Code.Ins(Code.LOOP, map[i.to], a, i.b > 0 ? reg(i.b) : 0, 0, 0); n.yes = block(i.yes); moved = m; if (!n.yes.isEmpty()) to.add(n); break;
       }
       default: map[i.to] = op(i.op, reg(i.a), reg(i.b));
     }

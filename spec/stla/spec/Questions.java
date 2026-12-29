@@ -712,7 +712,7 @@ final class Questions {
    * Two tuples are only compared as far as both go, and two records where both have a field, so each place and each field has its own. And two functions of any kind are only compared if they have equally many arguments: without `strict`, there is one of these
    * for each number of them.
    */
-  private static final class Common {
+  static final class Common {
     private static final int NOTHING = 0, NUMBER = 1, STRING = 2, TRUTH = 3, SET = 4, TUPLE = 5, FUNCTION = 6, RECORD = 7;
     private final boolean strict; private int kind; /** Whether there is a model value among them; an interval that is too long to list; a set with a list; a function on numbers that has no list of them. */ private boolean model, wide, listed, numbers; /** The type of the model values that have one. */ private int type;
     /** The members of sets, or what functions give; the arguments of functions. */ private Common of, from; private List<Common> places; private List<TupleValue> tuples; private Map<Integer, Common> fields, sizes; /** Whether all functions here have equally many arguments. */ private boolean one;

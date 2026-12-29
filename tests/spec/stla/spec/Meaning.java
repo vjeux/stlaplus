@@ -44,7 +44,7 @@ final class Meaning {
         case Code.AT: reg(i.a); for (long x : Code.table(i.k)) constant(x); reg(i.to); break;
         case Code.MOVE: reg(i.a); reg((int) i.k); break;
         case Code.TRY: list(i.yes); break;
-        case Code.LOOP: reg(i.a); reg(i.to); list(i.yes); break;
+        case Code.LOOP: reg(i.a); if (i.b > 0) reg(i.b); reg(i.to); list(i.yes); break;
         case Code.IF: reg(i.a); list(i.yes); add(-4); list(i.no); break;
         case Code.ADD: case Code.MUL: case Code.AND: case Code.OR: case Code.XOR: case Code.EQ: both(i.a, i.b); reg(i.to); break;
         case Code.PICK: reg(i.a); reg(i.b); reg(i.c); reg(i.to); break;

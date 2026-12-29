@@ -14,7 +14,7 @@ final class Code {
   // READ: `to` gets the cell number `b` + `k` of the value with the word `a`, see `Terms.cells`. The code has to know that there is one, see `read`.
   // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
   // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
-  // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1.
+  // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1. If `b` is not 0, it is a cell, and the loop ends as soon as something else than 0 stands there after a round.
   // TRY runs `yes`. If that asks, what it has emitted so far is dropped, a mark with the number `k` takes its place, and the code goes on. In a loop over the members of a group of actions the number is `k` + `each` * `member`.
   static final class Ins {
     final int op, to, a, b, c;
@@ -117,9 +117,9 @@ final class Code {
   void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) { if (limit < room || !effort.gives) throw new TooLong(); if (plain(i)) throw LARGE; } if (!plain(i)) { effects++; if (flat) throw new Branch(); } cur.add(i); }
   /**
    * Whether it can also be done where nobody needs its result, so that no branch is necessary around it. The first two cells of a value are always there. Any other one only behind the test that says so: what stands there instead would be taken
-   * for a value, or for a place in memory.
+   * for a value, or for a place in memory. And a division only where TLC divides, too: it takes longer than a branch, and by 0 it would end the program.
    */
-  private static boolean plain(Ins i) { return i.op < READ || i.op == READ && i.k < 2; }
+  private static boolean plain(Ins i) { return i.op < READ && i.op != DIV && i.op != REM || i.op == READ && i.k < 2; }
   /** A next state. It has its number from here, and whoever wants to know something about it finds that by this number. So it does not matter which of them are left out later, as those behind an ASK: nobody counts them once more. */
   Ins emit(V[] state, int key) { Ins i = new Ins(EMIT, 0, 0, 0, 0, emits++); i.state = state; i.key = key; return i; }
   int emits;
@@ -371,11 +371,13 @@ final class Code {
   /** Who has the answers. */
   Terms terms;
   /** Runs `body` with 0, 1, ... below `count`. What it writes into registers of its own is not there afterwards. */
-  void loop(int count, java.util.function.IntConsumer body) {
+  void loop(int count, java.util.function.IntConsumer body) { loop(count, 0, body); }
+  /** `stop`: a cell in which 0 stands before the loop, or 0. See `LOOP`. */
+  void loop(int count, int stop, java.util.function.IntConsumer body) {
     if (is(count, 0)) return;
     int i = regs++; long[] s = span(count); span(i, 0, s != null && s[1] > 0 ? s[1] - 1 : Integer.MAX_VALUE);
     Text l = block(() -> body.accept(i)); if (l.isEmpty()) return;
-    Ins x = new Ins(LOOP, i, count, 0, 0, 0); x.yes = l; add(x);
+    Ins x = new Ins(LOOP, i, count, stop, 0, 0); x.yes = l; add(x);
   }
   /** Something that changes: `set` writes it, `get` gives its present value a register of its own, which stays as it is. */
   int cell(int first) { int r = regs++; add(new Ins(MOVE, 0, first, 0, 0, r)); return r; }
@@ -423,7 +425,7 @@ final class Code {
       case RETURN: for (int r : i.in) b.read(r); break;
       case CALL: for (int r : i.in) b.read(r); b.set(i.to); for (int k = 0; k < i.f.results; k++) b.set(i.a + k); break;
       case TRY: { if (i.member > 0) b.read(i.member); int had = b.n; verify(i.yes, b); b.back(had); break; } // it may have ended anywhere
-      case LOOP: { b.read(i.a); int had = b.n; b.set(i.to); verify(i.yes, b); b.back(had); break; } // it may not run at all
+      case LOOP: { b.read(i.a); if (i.b > 0) b.read(i.b); int had = b.n; b.set(i.to); verify(i.yes, b); b.back(had); break; } // it may not run at all
       case MOVE: b.read(i.a); b.set((int) i.k); break;
       case IF: {
         b.read(i.a); int had = b.n;
@@ -438,6 +440,9 @@ final class Code {
   /** Whether TLC has to do it, whatever the state is; and whether that can happen, also because there is no room for an answer. */
   static boolean always(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
   static boolean asks(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
+  /** Places that are left to TLC because there was no more room. */
+  int large() { return large(all); }
+  private int large(Text l) { int n = 0; if (l != null) for (Ins i = l.first; i != null; i = i.next) n += i.op != ASK ? large(i.yes) + large(i.no) : reasons.get((int) i.k).startsWith(LARGE.getMessage()) ? 1 : 0; return n; }
   static boolean simple(Text l) { for (Ins i = l.first; i != null; i = i.next) if (!plain(i)) return false; return true; }
   String reason(Text l) { return reasons.get((int) l.last.k); }
   static boolean ends(Text l) { return l.last != null && l.last.op == ASK; }
@@ -476,7 +481,7 @@ final class Code {
       case CALL: { Function f = i.f; r[i.to] = 0; if (deep >= Function.DEEP) break; long[] q = new long[f.code.regs]; for (int k = 0; k < f.args; k++) q[Function.HEAD + k] = r[i.in[k]]; if (Run.MACHINE == 2) for (int k = 0; k < f.args; k++) f.code.holds(Function.HEAD + k, q[Function.HEAD + k]); if (!go(f.code, f.code.all, q, null, null, terms, deep + 1)) break; r[i.to] = 1; System.arraycopy(q, Function.HEAD + f.args, r, i.a, f.results); if (Run.MACHINE == 2) for (int k = 0; k < f.results; k++) c.holds(i.a + k, r[i.a + k]); break; }
       case RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
       case LOOK: { int d = terms.dropped; r[i.to] = terms.ask(i.k, r[i.a], r[i.b]); if (terms.dropped != d) throw new Again(); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break; }
-      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (Run.MACHINE == 2) c.holds(i.to, k); if (!go(c, i.yes, r, out, regs, terms, deep)) return false; } break;
+      case LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (Run.MACHINE == 2) c.holds(i.to, k); if (!go(c, i.yes, r, out, regs, terms, deep)) return false; if (i.b > 0 && r[i.b] != 0) break; } break;
       case CONST: r[i.to] = i.k; break;
       case AT: r[i.to] = table(i.k)[(int) r[i.a]]; if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
       case READ: r[i.to] = terms.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;

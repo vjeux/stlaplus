@@ -16,13 +16,13 @@ import tlc2.value.impl.*;
  * - All variables of the state have values that are listed and sorted, so nobody changes them any more. They are compared as objects: TLC uses one state object for several states while it makes them.
  * - So have all constants in the expression (`Pure.still`). A set that is only listed when somebody needs that finds other errors before and after it.
  * - It has no names of whoever stands around it, and nothing in it is drawn by chance, asks for the time or the level, or stores. Nothing prints or warns, so nobody notices that it isn't worked out again.
- * TLC changes values where they stand: it sorts a set when somebody compares it, and from then on `ToString` of a function in it can be another text. So nobody gets the value that is kept, but always a copy: with the parts in the order in which they came, with the same marks, and with one object where it has the same object twice.
+ * TLC changes values where they stand: it sorts a set when somebody compares it, and from then on `ToString` of a function in it can be another text. So nobody gets the value that is kept, but always a copy, see `Plan`: with the parts in the order in which they came, with the same marks, and with one object where it has the same object twice.
  */
 public final class Once {
   static final int ID = FrontEnd.getToolId();
   /** `-Dstla.once.check=true`, for tests: each value that is taken is worked out as well, and compared part for part. */
   static final boolean CHECK = Boolean.getBoolean("stla.once.check");
-  private static final class Entry { final IValue[] state; final Value value; Entry(IValue[] s, Value v) { state = s; value = v; } }
+  private static final class Entry { final IValue[] state; final Plan value; Entry(IValue[] s, Plan v) { state = s; value = v; } }
   private static final java.util.concurrent.atomic.AtomicInteger workers = new java.util.concurrent.atomic.AtomicInteger();
   private static final ThreadLocal<Integer> ME = ThreadLocal.withInitial(() -> workers.getAndIncrement() & 63);
 
@@ -30,30 +30,17 @@ public final class Once {
   /** A copy of the value for this state, if there is one; else null. */
   public Value value(TLCState s) {
     Entry e = kept[ME.get()]; if (e == null) return null; OpDeclNode[] l = s.getVars(); if (l.length != e.state.length) return null;
-    for (int i = 0; i < l.length; i++) if (s.lookup(l[i].getName()) != e.state[i]) return null; return copy(e.value, new IdentityHashMap<>(), new int[] {MOST});
+    for (int i = 0; i < l.length; i++) if (s.lookup(l[i].getName()) != e.state[i]) return null; return e.value.make();
   }
   /** Nobody else has seen the value yet. `warned`: how many warnings there were before it was worked out. */
   public void keep(TLCState s, Value v, long warned) {
     if (MP.warned != warned) return; OpDeclNode[] l = s.getVars(); IValue[] x = new IValue[l.length];
     for (int i = 0; i < l.length; i++) { x[i] = s.lookup(l[i].getName()); if (!(x[i] instanceof Value) || !stla.spec.Engine.listed((Value) x[i])) return; }
-    Value c = copy(v, new IdentityHashMap<>(), new int[] {MOST}); if (c != null) kept[ME.get()] = new Entry(x, c);
+    Plan c = Plan.of(v, MOST); if (c != null) kept[ME.get()] = new Entry(x, c);
   }
 
-  /** So many parts that are not sorted are copied. */
+  /** So many parts that are not sorted are made again. */
   private static final int MOST = 20000;
-  /** What is listed and sorted, with all of its parts, never changes, and stays the same object. Null if there is something else in it, that TLC lists later. */
-  private static Value copy(Value v, Map<Value, Value> had, int[] left) {
-    if (stla.spec.Engine.listed(v)) return v; Value r = had.get(v); if (r != null) return r; if (--left[0] < 0) return null;
-    if (v instanceof TupleValue) { Value[] l = copy(((TupleValue) v).elems, had, left); if (l == null) return null; r = new TupleValue(l); }
-    else if (v instanceof RecordValue) { RecordValue q = (RecordValue) v; Value[] l = copy(q.values, had, left); if (l == null) return null; r = new RecordValue(q.names.clone(), l, q.isNormalized()); }
-    else if (v instanceof SetEnumValue) { Value[] l = copy(((SetEnumValue) v).elems.toArray(), had, left); if (l == null) return null; r = new SetEnumValue(l, v.isNormalized()); }
-    else if (v instanceof FcnRcdValue) {
-      FcnRcdValue f = (FcnRcdValue) v; Value[] l = copy(f.values, had, left), d = f.domain == null ? null : copy(f.domain, had, left); if (l == null || d == null && f.domain != null) return null;
-      r = f.intv != null ? new FcnRcdValue(f.intv, l) : new FcnRcdValue(d, l, f.isNormalized());
-    } else return null;
-    had.put(v, r); return r;
-  }
-  private static Value[] copy(Value[] l, Map<Value, Value> had, int[] left) { Value[] r = new Value[l.length]; for (int i = 0; i < l.length; i++) if ((r[i] = copy(l[i], had, left)) == null) return null; return r; }
 
   /** For tests: whether two values are the same part for part: the order, the marks, and where one object stands in several places. */
   static boolean same(Value a, Value b, Map<Value, Value> to, Map<Value, Value> from) {

@@ -26,7 +26,7 @@ final class Clean {
         case Code.ASK: break;
         case Code.TRY: drop(i.yes); if (i.yes.isEmpty()) continue; if (i.member > 0) uses[i.member]++; break;
         // The next round may read a cell further up than it is written.
-        case Code.LOOP: cells(i.yes); drop(i.yes); if (i.yes.isEmpty()) continue; uses[i.a]++; break;
+        case Code.LOOP: cells(i.yes); if (i.b > 0) uses[i.b]++; drop(i.yes); if (i.yes.isEmpty()) continue; uses[i.a]++; break;
         case Code.EMIT: for (int r : i.words()) uses[r]++; if (i.member > 0) uses[i.member]++; break;
         case Code.RESULT: uses[i.a]++; break;
         case Code.CALL: case Code.RETURN: for (int r : i.in) uses[r]++; break;
@@ -74,7 +74,7 @@ final class Clean {
         case Code.IF: read(i.a); if (i.yes != null) look(i.yes); if (i.no != null) look(i.no); break;
         case Code.MOVE: copy(i.a); write((int) i.k); break;
         case Code.LOOP: {
-          read(i.a); write(i.to); int start = at; BitSet outer = loop; loop = new BitSet(); loop.set(i.a); loop.set(i.to); look(i.yes); at++;
+          read(i.a); write(i.to); int start = at; BitSet outer = loop; loop = new BitSet(); loop.set(i.a); loop.set(i.to); look(i.yes); at++; if (i.b > 0) copy(i.b);
           for (int r = loop.nextSetBit(0); r >= 0; r = loop.nextSetBit(r + 1)) if (from[r] <= start) { to[r] = at; if (outer != null) outer.set(r); }
           loop = outer; break;
         }

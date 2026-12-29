@@ -867,11 +867,20 @@ final class Store implements States {
       int b = bound, i = b, n = 0; if (ghosts == 0) i = (int) Math.min(size, (long) b + most); else for (; i < size && n < most; i++) if (!ghost(i)) n++;
       // Another state has come behind these before TLC has taken the first one of them.
       if (i < size && (i < roots || parent(i) < b)) {
-        long[] r = new long[width]; for (int k = b; k < i; k++) { if (k >= fat && k < thin) continue; rows.get(k, r, 0); pack.forms(r, 0, 1, engine.terms); rows.put(k, r, 0); } bound = i; continue;
+        if (pack.body < pack.total) forms(b, i); bound = i; continue;
       }
       // The first one that comes from a state of this page or a later one: new states stand in the order of those that they come from.
       if (ghosts != 0) { for (i = b; i < size && (i < roots || parent(i) < b); i++) { } bound = i; continue; }
       int lo = Math.max(b, roots), hi = size; while (lo < hi) { int m = lo + hi >>> 1; if (parent(m) < b) lo = m + 1; else hi = m; } bound = lo;
+    }
+  }
+  /** So many rows are read at once there. */ private static final int SOME = 1024;
+  /** The rows from `from` to `to` get the forms that TLC has after its disk. Thin rows have none any more. If the memory for values ends in the middle, what is done by then stays: all of these forms are equal. */
+  private void forms(int from, int to) {
+    int each = pack.total - pack.width; long[] r = new long[Math.min(SOME, to - from) * each];
+    for (int k = from, e; k < to; k = e) {
+      if (k >= fat && k < thin) { e = Math.min(to, thin); continue; } e = Math.min(to, k + SOME); if (k < fat) e = Math.min(e, fat);
+      rows.rest(k, e - k, r); boolean w = true; try { w = pack.forms(r, e - k, engine.terms); } finally { if (w) rows.rest(r, k, e - k); }
     }
   }
   /** What happens to the pages when TLC adds a state, and when it takes one. */

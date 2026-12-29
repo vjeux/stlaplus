@@ -17,8 +17,8 @@ pub const ValueVec.null: ValueVec = ValueVec { r: 0 }
 @inline(always) pub fn ValueVec.elementData_set(this: ValueVec, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn ValueVec.elementCount_(this: ValueVec, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn ValueVec.elementCount_set(this: ValueVec, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn ValueVec.empty_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3395].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn ValueVec.empty_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3395].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ValueVec.empty_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3401].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ValueVec.empty_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3401].store(v.r, std.sync.Ordering.Relaxed) }
 
 // @ spec_public
 // @ spec_public
@@ -242,25 +242,39 @@ pub fn ValueVec.insertElementAt(this: ValueVec, obj: Value, index: i32, vm: VM, 
 
 // Assume that the elements are sorted.
 // @ requires 0 <= elementCount && elementCount <= elementData.length;
+pub fn ValueVec.search_Value_boolean(this: ValueVec, elem: Value, sorted: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(ValueVec.search_Values_int_Value_boolean(this.elementData_(vm).keep(sf, 0, vm), this.elementCount_(vm), elem, sorted, vm, mut th)?, sf, mut th)
+}
+
+/// sTLA+: see `Among`.
+pub fn ValueVec.has(this: ValueVec, x: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(Among.place(this.elementData_(vm).keep(sf, 0, vm), this.elementCount_(vm), x, vm, mut th)? >= 0, sf, mut th)
+}
+
+pub fn ValueVec.asked(this: ValueVec, known: i8, vm: VM, mut th: Th) -> i8 needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(Among.asked(known, this.elementData_(vm).keep(sf, 0, vm), this.elementCount_(vm), vm, mut th)?, sf, mut th)
+}
+
+/// sTLA+: the same for the arguments of a function.
 @overflow(wrap)
-pub fn ValueVec.search(this: ValueVec, elem: Value, sorted: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn ValueVec.search_Values_int_Value_boolean(elementData: Arr, elementCount: i32, elem: Value, sorted: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if Filled.apart_(Filled.on(vm, mut th)?) {
-        let sf = th.enter(1, 1, vm)?
-        Filled.look(this.elementData_(vm).keep(sf, 0, vm), this.elementCount_(vm), elem, Filled.on(vm, mut th)?, mut th)?
-        th.sp = sf
+        Filled.look(elementData, elementCount, elem, Filled.on(vm, mut th)?, mut th)?
     }
-    // sTLA+
     if sorted {
         let cmp: i32 = 0
         let mid: i32 = 0
         let low: i32 = 0
-        let high: i32 = this.elementCount_(vm)
+        let high: i32 = elementCount
         // @ maintaining 0 <= low && high <= elementCount;
         let sf = th.enter(1, 1, vm)?
         while low < high {
             th.poll(vm)
             mid = low + ((high - low) >> 1)
-            cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(mid, 0x33a3363, vm)? }.r }.keep(sf, 0, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
+            cmp = Among.order(elem, Value { r: elementData.at(mid, 0xa6b26d9, vm)? }.keep(sf, 0, vm), vm, mut th)?
             if cmp == 0 {
                 return leave(true, sf, mut th)
             }
@@ -276,9 +290,9 @@ pub fn ValueVec.search(this: ValueVec, elem: Value, sorted: bool, vm: VM, mut th
         {
             let i: i32 = 0
             let sf = th.enter(1, 1, vm)?
-            while i < this.elementCount_(vm) {
+            while i < elementCount {
                 th.poll(vm)
-                if (Object.equals_v(Object { r: Value { r: this.elementData_(vm).at(i, 0x33a3363, vm)? }.r }.keep(sf, 0, vm).nn(0x75e490e)?, Object { r: elem.r }, vm, mut th)?) {
+                if (Among.equal(Value { r: elementData.at(i, 0xa6b26d9, vm)? }.keep(sf, 0, vm), elem, vm, mut th)?) {
                     return leave(true, sf, mut th)
                 }
                 i = i + 1
@@ -326,7 +340,8 @@ pub fn ValueVec.sort(this: ValueVec, noDup: bool, vm: VM, mut th: Th) -> ValueVe
             while low < high {
                 th.poll(vm)
                 idx = low + ((high - low) >> 1)
-                cmp = { let t1: IValue = IValue { r: elem.r }; let t2: Object = Object { r: Value { r: this.elementData_(vm).at(idx, 0x33a3363, vm)? }.r }.keep(sf, 1, vm); IValue.compareTo_v(t1.nn(0x1ebf950)?, t2, vm, mut th)? }
+                cmp = Among.order(elem, Value { r: this.elementData_(vm).at(idx, 0x33a3363, vm)? }.keep(sf, 1, vm), vm, mut th)?
+                // sTLA+: the same
                 if cmp == 0 {
                     break
                 }
@@ -394,11 +409,11 @@ pub fn ValueVec.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     ValueVec.empty_set(Arr.new(0, C_Value, vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn ValueVec.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3394) { return vm }; ValueVec.start(vm, mut th)?; vm }
+@inline(always) pub fn ValueVec.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3400) { return vm }; ValueVec.start(vm, mut th)?; vm }
 @cold pub fn ValueVec.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(3394, C_ValueVec, vm, mut th)? { return () }
+    if !initBegin(3400, C_ValueVec, vm, mut th)? { return () }
     try {
         ValueVec.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(3394, C_ValueVec, e, vm, mut th) } }
-    initEnd(3394, vm)
+    } catch { e => { fail initFailed(3400, C_ValueVec, e, vm, mut th) } }
+    initEnd(3400, vm)
 }

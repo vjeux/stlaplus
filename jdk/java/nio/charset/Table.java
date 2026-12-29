@@ -184,8 +184,8 @@ final class Table {
   }
   boolean has(int x) { int c = code(x); return c != NONE ? kinds[kindOf == null ? 0 : kindOf[x >> 8][x & 255] & 0xff][0] != null : from != null && line(x) >= 0; }
 
-  /** As `Charset.encode`. `at[1]` is the state. With `last` the end of the text gets what belongs there, if there is room for it. */
-  int encode(char[] c, int start, int to, byte[] b, int[] at, boolean last, int bad, int none) {
+  /** As `Charset.encode`. `at[1]` is the state. With `close` the end of the text gets what belongs there, if there is room for it. */
+  int encode(char[] c, int start, int to, byte[] b, int[] at, boolean last, boolean close, int bad, int none) {
     int i = start, n = at[0], state = at[1], end = b.length;
     at[2] = 0;
     while (i < to) {
@@ -223,7 +223,7 @@ final class Table {
       if (how == Charset.REPORT) { at[2] = broken ? k : -k; break; }
       i += k;
     }
-    if (last && i == to && end - n >= closes[state].length) { for (byte y : closes[state]) b[n++] = y; state = 0; }
+    if (close && i == to && end - n >= closes[state].length) { for (byte y : closes[state]) b[n++] = y; state = 0; }
     at[0] = n;
     at[1] = state;
     return i - start;

@@ -927,7 +927,8 @@ final class Body extends Emit {
     if (g.some) fx |= Model.VM | Model.TH | Model.THR | Model.GC;
     StringBuilder s = new StringBuilder();
     if (m.never) s.append("@cold ").append(arith ? "@overflow(wrap) " : "");
-    else if (small && !g.some) s.append("@inline(always) ").append(arith ? "@overflow(wrap) " : "");
+    else if (m.apart()) s.append("@inline(never) ").append(arith ? "@overflow(wrap) " : "");
+    else if (m.here() || small && !g.some) s.append("@inline(always) ").append(arith ? "@overflow(wrap) " : "");
     else if (arith) s.append("@overflow(wrap)\n");
     s.append(signature(m.name, m.ret)).append(" {\n");
     if (usesJump) s.append("    let jmp: i32 = 0\n");

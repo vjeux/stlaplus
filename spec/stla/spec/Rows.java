@@ -49,6 +49,9 @@ final class Rows {
   void get(int k, long[] to, int at) { Machine.load(first.at + 8L * key * k, to, at, key); if (rest != null) Machine.load(rest.at + 8L * (width - key) * k, to, at + key, width - key); }
   void key(int k, long[] to, int at) { Machine.load(first.at + 8L * key * k, to, at, key); }
   void put(int k, long[] w, int at) { Machine.save(w, at, first.at + 8L * key * k, key); if (rest != null) Machine.save(w, at + key, rest.at + 8L * (width - key) * k, width - key); }
+  /** The words of `n` rows that are not compared, one row behind the other: to an array, and from it. There have to be such words. */
+  void rest(int k, int n, long[] to) { Machine.load(rest.at + 8L * (width - key) * k, to, 0, n * (width - key)); }
+  void rest(long[] w, int k, int n) { Machine.save(w, 0, rest.at + 8L * (width - key) * k, n * (width - key)); }
   /** The first word of a row. */ long word(int k) { return Machine.get(first.at + 8L * key * k); }
   /** Whether what is compared is the same as here. */
   boolean same(int k, long[] w, int at) { long a = first.at + 8L * key * k; for (int j = 0; j < key; j++) if (Machine.get(a + 8L * j) != w[at + j]) return false; return true; }

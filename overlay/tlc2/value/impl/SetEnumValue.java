@@ -33,6 +33,9 @@ implements Enumerable, Reducible {
   // must read isNorm before elems, and read elems only once.
   public volatile ValueVec elems;  // the elements of the set
   private volatile boolean isNorm; // normalized?
+  /** sTLA+: see `Among`. */ transient byte sure;
+  /** sTLA+: for whoever looks for many values while nobody has sorted the members, see {@link Sought}. */
+  private transient volatile Sought sought;
   /** sTLA+: see {@link Itself}. */
   transient boolean whole, plain;
 public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), true);
@@ -119,7 +122,7 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
       int cmp = sz - setElems.size();
       if (cmp != 0) return cmp;
       for (int i = 0; i < sz; i++) {
-        cmp = elems.elementAt(i).compareTo(setElems.elementAt(i));
+        cmp = Among.order(elems.elementAt(i), setElems.elementAt(i)); // sTLA+: the same
         if (cmp != 0) return cmp;
       }
       return 0;
@@ -149,7 +152,7 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
         return false;
       }
       for (int i = 0; i < sz; i++) {
-        if (!elems.elementAt(i).equals(setElems.elementAt(i))) {
+        if (!Among.equal(elems.elementAt(i), setElems.elementAt(i))) { // sTLA+: the same
           return false;
         }
       }
@@ -165,7 +168,10 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
   public final boolean member(Value elem) {
     try {
       final boolean isNorm = this.isNorm;
-      return this.elems.search(elem, isNorm);
+      final ValueVec elems = this.elems; // sTLA+: read once, see above
+      if (isNorm) { if (elems.has(elem) && (this.sure = elems.asked(this.sure)) == Among.SURE) return true; } // sTLA+: see `Among`
+      else if (elems.size() >= Sought.SHORT) { Sought t = this.sought; if (t == null) this.sought = t = new Sought(); final int k = t.has(elems, elem); if (k >= 0) return k > 0; } // sTLA+
+      return elems.search(elem, isNorm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }

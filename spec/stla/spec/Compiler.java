@@ -83,11 +83,12 @@ final class Compiler implements ToolGlobals {
   boolean test;
   /**
    * How the code is written. 0: each member of a set has a copy of what is done with it, because it is known there; only in an action one copy stands in a loop if the copies get long. When all of it gets too long, it is written once more. 1: such
-   * a loop is there much earlier. 2: definitions that search for their value are remembered, too, and not written out. What is too long then is left to TLC.
+   * a loop is there much earlier. 2: definitions that search for their value are remembered, too, and not written out. What is too long then is left to TLC, or written with more loops, see `LAST`.
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `LOOPING`, `SHARING` and the limits here, from src/code.blood.
    */
   static final int HARD = 2; private int hard;
+  /** Only if the last of these ways has left something to TLC, because there was no more room: the same, but a long quantifier, filter or CHOOSE is a loop, also in a condition. Three names with 60 members each would need 216,000 copies. Copies are much faster, so no other way does this. */ static final int LAST = 3;
   /** Instructions of all actions together, or of one other piece of code. */ static final int ROOM = 120000;
   /** Instructions of the copies for the members of one set in an action. `-Dstla.compile.copied=N`, for tests: 0 for loops wherever there can be one. */ static final int COPIED = Integer.getInteger("stla.compile.copied", 3000);
   /** Instructions for a quantifier that are done without looking whether the first members decide. */ private static final int FOR_ALL = 40;
@@ -701,7 +702,8 @@ final class Compiler implements ToolGlobals {
   static boolean plain(Value[] l) { for (Value v : l) if (!good(v)) return false; return true; }
   /** Whether it is plain and nothing in it is wide. If it is made of others, these are good already, so only what it has itself can be wide. */
   private static boolean good(Value v) {
-    if (!plain(v)) return false; if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (Shape.wide(s.toString())) return false; return true; }
+    if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; if (tlc2.value.impl.Itself.narrow(r)) return true; if (!plain(v)) return false; for (util.UniqueString s : r.names) if (s.wide()) return false; tlc2.value.impl.Itself.found(r); return true; }
+    if (!plain(v)) return false;
     return !(v instanceof StringValue || v instanceof IntervalValue) || !Shape.wide(v);
   }
   static boolean plain(Value v) {
@@ -1196,7 +1198,10 @@ final class Compiler implements ToolGlobals {
     long n = p.size(); if (p.parts == null || n <= ROUNDS || n > LOTS) return false; if (n * times > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
     near(new V.Other(s, null)); boolean was = apiece; apiece = false; try { rounds(p, shapes == null ? null : shapes[x], v -> alone(() -> { V[] m = now.clone(); m[x] = v; go(rest, m); })); } finally { apiece = was; } return true;
   }
-  /** x \in S for a variable without a value, where S is known and has many members: a loop for each part of a member. A filter is tested in the loops. False if there is none; then nothing is written. */
+  /**
+   * x \in S for a variable without a value, where S is known and has many members: a loop for each part of a member. A filter is tested in the loops, and one over another filter behind that one, as in TLC. The set below all of them has its members in order, each once, so it doesn't matter which of the filters TLC has listed before.
+   * False if there is none; then nothing is written.
+   */
   private boolean through(int x, SemanticNode e, Scope c, V[] now, Consumer<V> then) {
     SemanticNode m = e; Scope k = c; OpApplNode f = null; SetPredValue made = null;
     for (int i = 0; i < 20; i++) {
@@ -1204,12 +1209,17 @@ final class Compiler implements ToolGlobals {
       if (!(m instanceof OpApplNode)) break; OpApplNode a = (OpApplNode) m; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == OPCODE_sso && !a.isBdedQuantATuple()[0]) f = a; if (op != 0) break; Object v = lookup(a.getOperator(), k);
       if (v instanceof Lazy) { use((Lazy) v, false); m = ((Lazy) v).expr; k = ((Lazy) v).scope; } else if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !loops((OpDefNode) v)) { k = call((OpDefNode) v, a.getArgs(), k); m = ((OpDefNode) v).getBody(); } else { if (v instanceof SetPredValue && filter((SetPredValue) v)) made = (SetPredValue) v; break; }
     }
-    OpApplNode g = f; SetPredValue h = made; Scope in = h != null ? scope(h.con) : k; FormalParamNode y0 = h != null ? (FormalParamNode) h.vars : g != null ? g.getBdedQuantSymbolLists()[0][0] : null; SemanticNode test = h != null ? h.pred : g != null ? g.getArgs()[0] : null;
-    Members1 p; Value s; try { s = h != null ? h.inVal : g == null ? q.constant(this, e, c, now, null, STEPS, control()) : q.constant(this, g.getBdedQuantBounds()[0], k, now, null, STEPS, control()); if (s == null || !(s instanceof Enumerable)) return false; p = parts(s); } catch (Code.Ask y) { return false; }
-    long n = p.size(); if (test != null && s instanceof Reducible && Questions.many(n)) return false; // TLC lists such a filter, and may fail
-    boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test != null; if (n > LOTS || few && test == null) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
-    boolean was = apiece; apiece = few; try { rounds(p, shapes == null ? null : shapes[x], v -> { apiece = was; try { if (test == null) then.accept(v); else code.when(truth(test, in.cons(y0, v), h != null ? new V[now.length] : now, null), () -> then.accept(v)); } finally { apiece = few; } }); } finally { apiece = was; } return true;
+    OpApplNode g = f; Scope in = k; List<SetPredValue> below = new ArrayList<>(); List<Scope> of = new ArrayList<>();
+    Members1 p; Value s; try {
+      s = made != null ? made : g == null ? q.constant(this, e, c, now, null, STEPS, control()) : q.constant(this, g.getBdedQuantBounds()[0], k, now, null, STEPS, control());
+      while (s instanceof SetPredValue && filter((SetPredValue) s)) { SetPredValue h = (SetPredValue) s; below.add(h); of.add(scope(h.con)); s = h.inVal; } if (s == null || !(s instanceof Enumerable)) return false; p = parts(s);
+    } catch (Code.Ask y) { return false; }
+    long n = p.size(); boolean test = g != null || !below.isEmpty(); if (test && s instanceof Reducible && Questions.many(n)) return false; // TLC lists such a filter, and may fail
+    boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test; if (n > LOTS || few && !test) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
+    boolean was = apiece; apiece = few; try { rounds(p, shapes == null ? null : shapes[x], v -> { apiece = was; try { tested(below, of, below.size() - 1, v, now.length, () -> { if (g == null) then.accept(v); else code.when(truth(g.getArgs()[0], in.cons(g.getBdedQuantSymbolLists()[0][0], v), now, null), () -> then.accept(v)); }); } finally { apiece = few; } }); } finally { apiece = was; } return true;
   }
+  /** What comes behind the conditions of these filters, from the last one on. */
+  private void tested(List<SetPredValue> l, List<Scope> of, int i, V v, int state, Runnable then) { if (i < 0) then.run(); else code.when(truth(l.get(i).pred, of.get(i).cons((FormalParamNode) l.get(i).vars, v), new V[state], null), () -> tested(l, of, i - 1, v, state, then)); }
   /** Whether a filter that TLC has made already, for a constant definition, depends on nothing but constants. */
   private boolean filter(SetPredValue v) { if (!(v.vars instanceof FormalParamNode)) return false; for (SymbolNode n : uses(v.pred).names.keySet()) if (n.getKind() == ASTConstants.VariableDeclKind) return false; return true; }
 
@@ -1300,7 +1310,7 @@ final class Compiler implements ToolGlobals {
         // Which way is taken first makes no difference, only whether one before it fails. So a set must come in the same order before and after TLC has listed it.
         V v = op == OPCODE_in ? ordered(args[1], c, here, now, null) : subsets(eval(args[1], c, here, now)); Bound b = v instanceof V.Other && value(v) instanceof Enumerable ? new Listed(list(value(v), false).toArray(new Value[0])) : through(v);
         if (!b.loops()) return ways(b.size(), i -> () -> lazily(b.there(i), () -> can(rest, with(now, x, b.value(i))), 0));
-        int r = code.cell(code.constant(0)), n = b.count(); b.start(); code.loop(n, i -> code.when(code.and(b.here(i), open(r, false)), () -> code.set(r, can(rest, with(now, x, b.at(i)))))); return flag(r);
+        int r = code.cell(code.constant(0)), n = b.count(); b.start(); code.loop(n, r, i -> code.when(b.here(i), () -> code.set(r, can(rest, with(now, x, b.at(i)))))); return flag(r);
       }
       case OPCODE_cdot: case OPCODE_te: case OPCODE_tf: case OPCODE_uc: case OPCODE_ue: case OPCODE_uf: case OPCODE_sf: case OPCODE_wf: case OPCODE_box: case OPCODE_diamond: case OPCODE_leadto: case OPCODE_arrow: throw ask("operator " + op + " inside of ENABLED", true);
       default: return lazily(truth(e, c, here, now), () -> can(rest, now), 0);
@@ -1374,7 +1384,7 @@ final class Compiler implements ToolGlobals {
           // Only functions stay unlisted: where none is made, there is nothing to keep.
           V[] r = {null}; boolean k = keep, now = k && makes(e, c); keep = now;
           try {
-          if (hard == HARD && known == null && searches((OpApplNode) e, c)) try { if (code.flat()) throw SEARCH; return recalled((OpApplNode) e, c, s0, s1, asked, SEARCH); } catch (Code.Ask x) { if (x.never || code.flat()) throw x; keep = now; }
+          if (hard >= HARD && known == null && searches((OpApplNode) e, c)) try { if (code.flat()) throw SEARCH; return recalled((OpApplNode) e, c, s0, s1, asked, SEARCH); } catch (Code.Ask x) { if (x.never || code.flat()) throw x; keep = now; }
           Code.Ins from = code.cur.last; int had = code.worked.size();
           if (code.attempt(() -> { aim = g; r[0] = apply((OpApplNode) e, c, s0, s1, want); if (code.worked.size() > had + 1 && once((OpApplNode) e, c, s0, s1, r[0], from)) throw ONCE; })) return r[0];
           if (code.why == ONCE) { keep = now; if (code.hopeful(() -> r[0] = recalled((OpApplNode) e, c, s0, s1, asked, ONCE))) return r[0]; keep = now; unfit.add((OpApplNode) e); if (code.attempt(() -> { aim = g; r[0] = apply((OpApplNode) e, c, s0, s1, want); })) return r[0]; }
@@ -1667,7 +1677,7 @@ final class Compiler implements ToolGlobals {
   /** Before a try to write something. */
   void effort() { effort.begin(WORK); } /** Whether it has looked at too many expressions. */ boolean tired() { return effort.left < 0; }
   /** Before each piece of code. The last one may have ended anywhere. */
-  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard == HARD); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); alike.clear(); }
+  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard >= HARD); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); alike.clear(); }
   private V builtin(int op, OpApplNode e, ExprOrOpArgNode[] args, Scope c, V[] s0, V[] s1, int want, Shape g) {
     switch (op) {
       case OPCODE_cl: case OPCODE_land: return new V.Bool(both(args, 0, c, s0, s1, true));
@@ -2323,14 +2333,16 @@ final class Compiler implements ToolGlobals {
     return r;
   }
   /**
-   * For A \cup B, TLC puts all members of A into a new list as they were written, and then those of B that are not in A. If A is {e : x \in S} and nobody has sorted it yet, equal ones count each time, against the limit of `Questions.many`. Here they are gone. So a set that has lost some and had more than half of what the limit
-   * allows is left to TLC (`Questions.hides`), and so is a union with more than half of it. All others have room for both.
+   * For A \cup B, TLC puts all members of A into a new list as they were written, and then those of B that are not in A. If A is {e : x \in S} and nobody has sorted it yet, equal ones count each time, against the limit of `Questions.many`, and they still do in the next union with the result. Here they are gone, and nobody knows how many there were:
+   * only that it were at most half of what the limit allows, because a set that has lost some and had more is left to TLC (`Questions.hides`). So the result fits for certain if it has no more than that half itself.
+   *
+   * A set with more members than that half has never lost any: such a list is left to TLC, and so is a union that gets that large if its first set could have lost some. So where A is that large, or an interval, the result has as many members in TLC as here, and TLC's own list has counted them.
    */
   static Value reduce(int op, Value a, Value b) {
     if (op == OPCODE_setdiff) return a instanceof Reducible ? ((Reducible) a).diff(b) : new SetDiffValue(a, b);
     if (op == OPCODE_cap) return a instanceof Reducible ? ((Reducible) a).cap(b) : b instanceof Reducible ? ((Reducible) b).cap(a) : new SetCapValue(a, b);
-    Value r = a instanceof Reducible ? ((Reducible) a).cup(b) : b instanceof Reducible ? ((Reducible) b).cup(a) : new SetCupValue(a, b);
-    if (r instanceof SetEnumValue && Questions.many(2L * ((SetEnumValue) r).elems.size())) throw ask("a union close to TLC's limit"); return r;
+    Value first = a instanceof Reducible ? a : b, r = a instanceof Reducible ? ((Reducible) a).cup(b) : b instanceof Reducible ? ((Reducible) b).cup(a) : new SetCupValue(a, b);
+    if (r instanceof SetEnumValue) { int n = ((SetEnumValue) r).elems.size(); if (Questions.many(2L * n) && !(first instanceof IntervalValue || first instanceof SetEnumValue && Questions.many(2L * ((SetEnumValue) first).elems.size()))) throw ask("a union close to TLC's limit"); } return r;
   }
   private static final String SIDE = "a union, and nobody knows into which side TLC looks first";
   V sets(int op, V a0, V b0) { return sets(op, a0, b0, false); }
@@ -2620,8 +2632,9 @@ final class Compiler implements ToolGlobals {
   private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking) { return passing(e, c, s, s0, s1, want, asking, false, Integer.MAX_VALUE); }
   /** `turn`: the condition stands in an action and has a \A in it, see `once`. `most`: without `asking`, instructions that it may take; the answer is null if it takes more. */
   private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking, boolean turn, int most) {
-    Pass r = new Pass(s, want); SemanticNode p = e.getArgs()[0]; int n = s.list.length, from = code.size; boolean seen = perhaps(p, c); 
+    Pass r = new Pass(s, want); SemanticNode p = e.getArgs()[0]; int n = s.list.length, from = code.size; boolean seen = perhaps(p, c); Copies l = hard == LAST && n > 4 ? new Copies(n, COPIED) : null;
     for (int i = 0; i < n; i++) {
+      if (i > 0 && l != null) l.next(i);
       if (!can(s, i)) continue; int j = i / V.EACH; long one = 1L << i % V.EACH; Scope m = bind(e, 0, c, known(s.list[i])); int[] k = {0};
       if (code.flat(() -> perhaps(seen, () -> k[0] = turn ? ways(p, m, s0, s1) : truth(p, m, s0, s1)))) { Long v = code.known(k[0]); if (v != null) { if (v != 0 == want) r.always[j] |= one; } else r.groups.computeIfAbsent((long) k[0] << 8 | j, x -> new long[] {k[0], j, 0})[2] |= one; if (!asking && code.size - from > most) return null; continue; }
       if (!asking) return null; put(r.apart, i, lazily(bit(s, i), () -> { int y = truth(p, m, s0, s1); return want ? y : code.not(y); }, 0));
@@ -2931,24 +2944,29 @@ final class Compiler implements ToolGlobals {
   private void round(List<Name> b, int k, Scope c, Consumer<Scope> then) { Name x = b.get(k); int n = x.bound.count(); x.bound.start(); code.loop(n, i -> way(x.bound.here(i), () -> walk(b, k - 1, bind(c, x, x.bound.at(i)), then))); }
   /** The copies so far tell early when all of them would be far too long. */
   private final class Copies {
-    private final int all, from = code.size, looks = effort.left; Copies(int n) { all = n; }
+    private final long all, may; private final int from = code.size, looks = effort.left; Copies(long n) { this(n, hard > 0 ? COPIED / 8 : COPIED); } Copies(long n, long may) { all = n; this.may = may; }
     /**
      * What the next copy may write before it is certain that `next` gives all of them up. What is tried in it and taken back counts here, too, so it may write several times as much. In the last way a place that finds no more room asks and the others go
      * on: without this, a first copy goes through all that comes behind the quantifier, and each quantifier in there does the same once more.
      */
     int most(int done) { return (int) (TIMES * Math.min(COPIED / 8, 2L * COPIED * done / all)) - (code.size - from); } private static final int TIMES = 8;
-    void next(int done) { if (done < all && (many(code.size - from, done, all, hard) || looks - effort.left > WORK / 8)) throw MANY; }
+    void next(int done) { long seen = looks - effort.left; if (done < all && (many(code.size - from, done, all, may) || seen > WORK / 8 || hard == LAST && seen / done * all > WORK / 8)) throw MANY; }
   }
   /** Whether the copies for all members get too long, if `done` of them have so many instructions together. */
-  static boolean many(long size, int done, int all, int hard) { return size / done * all > 2 * COPIED || size > (hard > 0 ? COPIED / 8 : COPIED); }
+  static boolean many(long size, int done, int all, int hard) { return many(size, done, all, (long) (hard > 0 ? COPIED / 8 : COPIED)); }
+  private static boolean many(long size, int done, long all, long may) { return size / done * all > 2 * COPIED || size > may; }
   private static final Code.Ask MANY = ask("copies that get too long");
+  /** Whether `n` copies of something get too long, by the first one. */
+  private boolean wide(Reg one, long n) { int from = code.size, looks = effort.left; int[] size = {0}; code.attempt(() -> { one.get(); size[0] = code.size - from; throw MANY; }); return many(size[0], 1, n, COPIED) || (looks - effort.left) * n > WORK / 8; }
   /** Whether there is a next state for one of the bindings: 1 or 0. By the same rule. */
-  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then) {
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then) { return possible(b, k, c, then, hard > 0 ? COPIED / 8 : COPIED); }
+  /** `may`: instructions for the copies of all members of one set; with more, there is a loop. */
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may) {
     if (k < 0) return then.applyAsInt(c); Bound x = b.get(k).bound; int[] r = {0};
-    if (!x.loops()) { if (x.ranges() || x.size() <= (hard > 0 ? 1 : 4)) return possible(b, k, c, then, null); if (code.attempt(() -> r[0] = possible(b, k, c, then, new Copies(x.size())))) return r[0]; if (code.why != MANY) throw code.why; }
-    int n = x.count(), found = code.cell(code.constant(0)); x.start(); code.loop(n, i -> code.when(code.and(x.here(i), open(found, false)), () -> code.set(found, possible(b, k - 1, bind(c, b.get(k), x.at(i)), then)))); return flag(found);
+    if (!x.loops()) { if (may == Long.MAX_VALUE || x.ranges() || x.size() <= (hard > 0 ? 1 : 4)) return possible(b, k, c, then, may, null); if (code.attempt(() -> r[0] = possible(b, k, c, then, may, new Copies(x.size(), may)))) return r[0]; if (code.why != MANY) throw code.why; }
+    int n = x.count(), found = code.cell(code.constant(0)); x.start(); code.loop(n, found, i -> code.when(x.here(i), () -> code.set(found, possible(b, k - 1, bind(c, b.get(k), x.at(i)), then, may)))); return flag(found);
   }
-  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, Copies l) { Name x = b.get(k); int r = code.constant(0); for (int i = 0; i < x.bound.size(); i++) { int j = i; r = lazily(code.not(r), () -> lazily(x.bound.there(j), () -> possible(b, k - 1, bind(c, x, x.bound.value(j)), then), 0), 1); if (l != null) l.next(i + 1); } return r; }
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may, Copies l) { Name x = b.get(k); int r = code.constant(0); for (int i = 0; i < x.bound.size(); i++) { int j = i; r = lazily(code.not(r), () -> lazily(x.bound.there(j), () -> possible(b, k - 1, bind(c, x, x.bound.value(j)), then, may), 0), 1); if (l != null) l.next(i + 1); } return r; }
   /** A quantifier in a condition or a value: a copy for each member, and a loop only where there is no list of them. */
   private void walk(OpApplNode e, List<Name> b, Scope c, To then) { int n = b.size(); Integer[] k = new Integer[n]; for (int i = 0; i < n; i++) if (b.get(i).bound.loops()) k[i] = b.get(i).bound.count(); walk(b, n - 1, c, code.constant(1), k, then); }
   private void way(int in, Runnable r) { if (code.is(in, 1)) alone(r); else code.when(in, r); }
@@ -2965,7 +2983,9 @@ final class Compiler implements ToolGlobals {
     List<Name> b = ending(() -> bounds(e, d)); SemanticNode body = e.getArgs()[0]; int[] r = {0}; int first = all ? 1 : 0; V.Set t = bits(e, d);
     if (t != null && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, !all, false, false, FOR_ALL); if (p == null) throw BRANCH; r[0] = all ? code.not(p.some()) : p.some(); })) return new V.Bool(r[0]);
     boolean loop = false; for (Name x : b) loop |= x.bound.loops();
-    if (loop) { int x = code.cell(code.constant(first)); walk(e, b, c, (s, in) -> code.when(code.and(in, open(x, all)), () -> code.set(x, truth(body, s, s0, s1)))); return new V.Bool(flag(x)); }
+    // Whether one of them decides: for \A one for which it does not hold. A copy for each is the fastest, so there are loops only for sets without a list, and in the last way for those that get too long. If something there has to know the member, there are copies after all.
+    java.util.function.LongConsumer some = may -> { int o = possible(b, b.size() - 1, c, s -> { int y = truth(body, s, s0, s1); return all ? code.not(y) : y; }, may); r[0] = all ? code.not(o) : o; };
+    if (loop || hard == LAST) { if (code.hopeful(() -> some.accept(hard == LAST ? COPIED : Long.MAX_VALUE))) return new V.Bool(r[0]); if (loop || code.why != Code.HOPELESS) throw code.why; }
     r[0] = code.constant(first); boolean[] any = {false};
     walk(e, b, c, (s, in) -> {
       Reg one = () -> lazily(in, () -> truth(body, s, s0, s1), first);
@@ -3028,7 +3048,15 @@ final class Compiler implements ToolGlobals {
       int l = code.cell(code.constant(Questions.NIL)), n = b.count(); b.start(); code.loop(n, i -> code.when(b.here(i), () -> { V v = b.at(i); code.when(truth(p, bind(e, 0, c, v), s0, s1), () -> code.set(l, code.pair(code.get(l), box(v)))); })); return new V.Any(q.ordered(code, code.get(l)));
     });
   }
-  private V.Set filter(OpApplNode e, Scope c, V[] s0, V[] s1, V.Set t) { return new V.Set(t.list, passing(e, c, t, s0, s1, true, true).words()); }
+  private V.Set filter(OpApplNode e, Scope c, V[] s0, V[] s1, V.Set t) {
+    if (hard != LAST) return new V.Set(t.list, passing(e, c, t, s0, s1, true, true).words());
+    V.Set[] r = {null}; if (code.attempt(() -> r[0] = new V.Set(t.list, passing(e, c, t, s0, s1, true, true).words()))) return r[0]; if (code.why != MANY) throw code.why;
+    int[] x = new int[t.w.length]; Members b = new Members(t); code.hopeful(() -> {
+      for (int j = 0; j < x.length; j++) x[j] = code.cell(code.constant(0)); int n = b.count(); b.start();
+      code.loop(n, i -> { V v = b.at(i); int in = truth(e.getArgs()[0], bind(e, 0, c, v), s0, s1); for (int j = 0; j < x.length; j++) code.set(x[j], code.op(Code.OR, code.get(x[j]), code.op(Code.SHL, code.and(in, code.op(Code.EQ, b.word, code.constant(j))), b.bit))); });
+      for (int j = 0; j < x.length; j++) { x[j] = code.get(x[j]); code.span(x[j], 0, -1L >>> 64 - V.bits(t.list.length, j)); } r[0] = new V.Set(t.list, x);
+    }); if (r[0] == null) throw code.why; return r[0];
+  }
   /** {e : x \in S} */
   V map(OpApplNode e, Scope c, V[] s0, V[] s1, Shape g) {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = through(e, c, s0, s1); 
@@ -3070,11 +3098,12 @@ final class Compiler implements ToolGlobals {
   V first(OpApplNode e, Scope c, V[] s0, V[] s1) {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = through(e, c, s0, s1); 
     Bound b = ending(() -> through(d[0])); V[] r = {null}; V.Set t = bits(e, d); if (t != null && t.list.length > 0 && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, true, false, false, 4 * t.list.length + 16); if (p == null) throw BRANCH; r[0] = lowest(t.list, p.words()); })) return r[0];
-    return b.loops() ? search(e, c, b, s0, s1) : first(e, c, b, 0, s0, s1);
+    if (b.loops()) return search(e, c, b, s0, s1); if (hard == LAST && b.size() > 4 && wide(() -> truth(e.getArgs()[0], bind(e, 0, c, b.value(0)), s0, s1), b.size()) && code.hopeful(() -> r[0] = search(e, c, b, s0, s1))) return r[0];
+    return first(e, c, b, 0, s0, s1);
   }
   private V search(OpApplNode e, Scope c, Bound b, V[] s0, V[] s1) {
     int n = b.count(), found = code.cell(code.constant(0)), x = code.cell(code.constant(0)); V[] like = {null}; b.start();
-    code.loop(n, i -> code.when(code.and(b.here(i), open(found, false)), () -> { V m = b.at(i); like[0] = m; if (V2.words(m) != 1) throw ask("a member with several words"); int w = V2.registers(m, new ArrayList<>()).get(0); code.when(truth(e.getArgs()[0], bind(e, 0, c, m), s0, s1), () -> { code.set(x, w); code.set(found, code.constant(1)); }); }));
+    code.loop(n, found, i -> code.when(b.here(i), () -> { V m = b.at(i); like[0] = m; if (V2.words(m) != 1) throw ask("a member with several words"); int w = V2.registers(m, new ArrayList<>()).get(0); code.when(truth(e.getArgs()[0], bind(e, 0, c, m), s0, s1), () -> { code.set(x, w); code.set(found, code.constant(1)); }); }));
     code.need(flag(found), "CHOOSE without a value"); if (like[0] == null) throw ask("CHOOSE from an empty set", true); return V2.renumber(like[0], new int[] {code.get(x)});
   }
   private V first(OpApplNode e, Scope c, Bound b, int i, V[] s0, V[] s1) {
@@ -3487,7 +3516,7 @@ final class Compiler implements ToolGlobals {
     }
   }
   /**
-   * `%` and `\div`: for a known divisor by a few instructions, else by a table of all results, as TLC's operator gives them. A pair for which it fails asks. The two modules do not round alike: (0 - 1) \div 3 is 0 in Naturals and -1 in Integers.
+   * `%` and `\div`: for a known divisor by a few instructions, for few numbers by a table of all results, as TLC's operator gives them, else by a division. A pair for which TLC fails asks. The two modules do not round alike: (0 - 1) \div 3 is 0 in Naturals and -1 in Integers.
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `divided` and `tabled`, from src/code.blood.
    */
@@ -3501,11 +3530,25 @@ final class Compiler implements ToolGlobals {
       if (code.known(q) == null) code.span(q, Math.floorDiv(low, k), Math.floorDiv(high, k)); if (rest) { r = code.op(Code.SUB, a, code.op(Code.MUL, q, by)); if (code.known(r) == null) code.span(r, 0, k - 1); return new V.Int(r); }
       if (zero && low < 0) q = code.pick(code.and(code.op(Code.LT, a, none), code.op(Code.LT, code.constant(-k), a)), none, q); return new V.Int(q);
     }
-    if (s == null || s[1] - s[0] >= PAIRS || t[1] - t[0] >= PAIRS || (s[1] - s[0] + 1) * (t[1] - t[0] + 1) > PAIRS) throw ask("a divisor that is not known");
+    if (s == null || s[1] - s[0] >= PAIRS || t[1] - t[0] >= PAIRS || (s[1] - s[0] + 1) * (t[1] - t[0] + 1) > PAIRS) return quotient(rest, zero, a, b);
     int columns = (int) (t[1] - t[0] + 1), n = (int) (s[1] - s[0] + 1) * columns; long[] results = new long[n], good = new long[n]; long some = 0; boolean any = false, all = true;
     for (int i = 0; i < n; i++) try { results[i] = quotient(name, (int) (s[0] + i / columns), (int) (t[0] + i % columns)); good[i] = 1; some = results[i]; any = true; } catch (EvalException e) { all = false; }
     if (!any) throw ask("a divisor", true); for (int i = 0; i < n; i++) if (good[i] == 0) results[i] = some; // nobody looks at that
     int at = code.op(Code.ADD, code.op(Code.MUL, code.op(Code.SUB, a, code.constant(s[0])), code.constant(columns)), code.op(Code.SUB, b, code.constant(t[0]))); if (!all) code.need(code.table(good, at), "a divisor"); return new V.Int(code.table(results, at));
+  }
+  /**
+   * The same with an instruction of the processor. That one ends the program if it divides by 0, so the code asks first if the divisor can be below 1: for `%` that is an error in TLC, and `\div` rounds in another way. Behind that test the divisor has a register
+   * of its own, because what is known there about it is not true in other places (`Code.own`).
+   */
+  private V quotient(boolean rest, boolean zero, int a, int b) {
+    int none = code.constant(0); long[] t = code.span(b); if (t[0] < 1) { code.need(code.op(Code.LT, none, b), "a divisor below 1"); b = code.own(b); code.span(b, 1, t[1]); t = code.span(b); }
+    long[] s = code.span(a); long low = s == null ? Integer.MIN_VALUE : Math.max(s[0], Integer.MIN_VALUE), high = s == null ? Integer.MAX_VALUE : Math.min(s[1], Integer.MAX_VALUE); int r;
+    if (rest && low >= 0) { r = code.op(Code.REM, a, b); if (code.known(r) == null) code.span(r, 0, Math.min(high, t[1] - 1)); return new V.Int(r); }
+    // For a number below 0 the same is done with -1 - a, and -1 - q is then the quotient rounded down.
+    int below = low < 0 ? code.op(Code.SUB, none, code.op(Code.LT, a, none)) : none, q = code.op(Code.XOR, code.op(Code.DIV, code.op(Code.XOR, a, below), b), below);
+    if (code.known(q) == null) code.span(q, low < 0 ? Math.floorDiv(low, t[0]) : low / t[1], high < 0 ? Math.floorDiv(high, t[1]) : high / t[0]);
+    if (rest) { r = code.op(Code.SUB, a, code.op(Code.MUL, q, b)); if (code.known(r) == null) code.span(r, 0, t[1] - 1); return new V.Int(r); }
+    if (zero && low < 0) q = code.pick(code.and(code.op(Code.LT, a, none), code.op(Code.LT, code.op(Code.SUB, none, b), a)), none, q); return new V.Int(q);
   }
   /** Numbers that both together may have, for a table. */ private static final int PAIRS = 512;
   /** What TLC's operator says. */

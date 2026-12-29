@@ -41,10 +41,10 @@ public final class Shape {
   public static boolean long_(Value v) { return v instanceof IntervalValue && (long) ((IntervalValue) v).high - ((IntervalValue) v).low >= 1 << 20; }
   /** TLC's fingerprint takes the low eight bits of each character. So two states that differ only in the others are one state for TLC, and here they would be two. */
   static boolean wide(Value v) {
-    if (v instanceof StringValue) return wide(((StringValue) v).val.toString());
+    if (v instanceof StringValue) return ((StringValue) v).val.wide();
     if (v instanceof IntervalValue) return (long) ((IntervalValue) v).high - ((IntervalValue) v).low > 100000; // its fingerprint takes all members
     if (v instanceof TupleValue) return wide(((TupleValue) v).elems);
-    if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (wide(s.toString())) return true; return wide(((RecordValue) v).values); }
+    if (v instanceof RecordValue) { for (util.UniqueString s : ((RecordValue) v).names) if (s.wide()) return true; return wide(((RecordValue) v).values); }
     if (v instanceof FcnRcdValue) return ((FcnRcdValue) v).domain != null && wide(((FcnRcdValue) v).domain) || wide(((FcnRcdValue) v).values);
     return v instanceof SetEnumValue && wide(((SetEnumValue) v).elems.toArray());
   }

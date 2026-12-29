@@ -28,7 +28,8 @@ final class Stirs implements ToolGlobals {
       OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) used(d.number);
       // A LAMBDA, or an operator of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
       else if (inner.add(d)) { if (d.getBody() == null) bad = true; else look(d.getBody(), 0); }
-    } else if (v instanceof LazyValue || v instanceof EvaluatingValue && !QuietTool.method(v).equals("tlc2.module.TLCEval.tlcEval")) bad = true;
+    } // The name of a theorem or an assumption stands for its formula, with what an instance puts into it, and nobody here has looked at that.
+    else if (v instanceof ThmOrAssumpDefNode || v instanceof LazyValue || v instanceof EvaluatingValue && !QuietTool.method(v).equals("tlc2.module.TLCEval.tlcEval")) bad = true;
   }
   private void op(int k) { bad |= k == OPCODE_prime || k == OPCODE_unchanged || k == OPCODE_enabled || k == OPCODE_sa || k == OPCODE_aa || k == OPCODE_cdot || k > OPCODE_cdot; }
   private void look(SemanticNode e, int d) {

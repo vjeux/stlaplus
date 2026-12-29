@@ -133,6 +133,13 @@ public final class UniqueString implements Serializable
         return tlc2.util.FP64.Extend(fp, this.s);
     }
     private transient stla.spec.Stamp print;
+    /** sTLA+: 2 if one of its characters needs more than eight bits, 1 if none does, 0 if nobody has looked yet. The names of the fields of a record are looked at again and again. */
+    private transient byte wide;
+    public boolean wide()
+    {
+        if (this.wide == 0) { byte w = 1; for (int i = 0; i < this.s.length(); i++) if (this.s.charAt(i) > 255) { w = 2; break; } this.wide = w; }
+        return this.wide == 2;
+    }
 
     /**
      * Private constructor, used on marshaling/un-marshaling
