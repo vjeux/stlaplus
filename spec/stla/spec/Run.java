@@ -401,7 +401,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     }
     if (alone) { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "only the store may have code, because of constraints and temporal properties"); } tool.getNextStates(to, s); return; }
     if (machine && !engine.ready()) try { engine.compile(); machine = engine.machine(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); } if (off) { tool.getNextStates(to, s); return; } // the store has taken other forms
-    engine.terms.again(); long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
+    engine.level = s.getLevel(); engine.terms.again(); long[] in = machine ? engine.read(s, engine.regs) : engine.read(s);
     if (in == null) { // a value of another form: learn from some more states, then compile again
       if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "a value of another form"); }
       engine.learn(s); taught += parts; next = seen + Math.min(seen, 1000);

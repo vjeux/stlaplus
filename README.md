@@ -3,7 +3,7 @@
 The [TLA+ tools](https://github.com/tlaplus/tlaplus) as one native program, without Java: the model checker TLC, the parser SANY, the PlusCal translator, TLATeX and the others. Every Java file of theirs is ported to [Blood](https://blood-lang.org/) line by line. On top of that, TLC turns your specification into machine code while it runs.
 
 - **The same answers as TLC.** Messages, traces, numbers of states and exit codes are compared with TLC in Java, on tens of thousands of specifications for each version. What is known to differ stands on the page of each [release](https://github.com/vjeux/stlaplus/releases).
-- **Faster.** On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,420 seconds and sTLA+ 499, both with one worker on the same machine. [More about speed](#speed)
+- **Faster.** On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,420 seconds and sTLA+ 457, both with one worker on the same machine. [More about speed](#speed)
 - **In place of Java.** Your scripts and the TLA+ extension for VS Code run with it as they are. [How](#in-place-of-java)
 
 **Try it in your browser:** <https://vjeux.github.io/stlaplus/check/>
@@ -69,9 +69,9 @@ Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with t
 
 **The compiler for specifications** turns the actions, invariants and constraints of a specification into machine code while the model checker runs, for x86-64 and for ARM. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is on by default, and `./stla -Dstla.compile=false tlc MySpec` turns it off. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
 
-- **One worker:** 1,336 models take TLC 18,420 seconds and version 1.14.0 499. None of these is slower than with TLC. 77 long models are 82 % of TLC's time; the model in the middle is 34 times as fast as with TLC, and one in ten is less than 12 times as fast.
-- **Eight workers:** 187 models that take TLC more than 5 seconds each with one worker take it 3,576 seconds with eight, and version 1.14.0 315, 11.3 times as fast. Five of them are slower than with TLC, two of these only a little and the worst 3.5 times; [BENCHMARKS.md](BENCHMARKS.md) names them. With SYMMETRY and with temporal properties only one worker searches, so more of them do not help there yet.
-- **Without the compiler** the 1,336 models take 23,148 seconds, 1.26 times as long as with TLC in Java. Those that take TLC less than 5 seconds are almost four times as fast also then, because no Java has to start. The 201 others take 1.31 times as long, because Java's compiler is good at them.
+- **One worker:** 1,336 models take TLC 18,420 seconds and version 1.15.0 457. None of these is slower than with TLC. 77 long models are 82 % of TLC's time; the model in the middle is 37 times as fast as with TLC, and one in ten is less than 13 times as fast.
+- **Eight workers:** 187 models that take TLC more than 5 seconds each with one worker take it 3,576 seconds with eight, and version 1.15.0 302, 11.8 times as fast. Three of them are slower than with TLC, one of these only a little and the worst 3.4 times; [BENCHMARKS.md](BENCHMARKS.md) names them. With SYMMETRY and with temporal properties only one worker searches, so more of them do not help there yet.
+- **Without the compiler** the 1,336 models took 23,148 seconds with version 1.14.0, 1.26 times as long as with TLC in Java. Those that take TLC less than 5 seconds are almost four times as fast also then, because no Java has to start. The 201 others take 1.31 times as long, because Java's compiler is good at them.
 - **Very large specifications,** such as those that [tla-ts](https://github.com/aidenybai/tla-ts) makes from TypeScript, have no code, because it would take longer to make than it saves. 764 of them that people wrote for their own projects take TLC 26,241 seconds and version 1.13.0 3,289; tla-ts's own engine takes 1,798. Another 319 were not done after two minutes, with TLC neither, and that engine has done 311 of them.
 
 [BENCHMARKS.md](BENCHMARKS.md) has the times of each project, and the [page of 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. All of this ran on one machine with nothing else to do: TLC with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings, 4 GB, 8 models at a time (with eight workers one at a time).
@@ -86,7 +86,7 @@ The page at <https://vjeux.github.io/stlaplus/check/> checks a specification wit
 
 - `src/` has one Blood file for each Java file of the TLA+ tools, with the same path, names, order and comments. A translator writes it from the syntax tree of the Java compiler, so to compare a file with its original, open both side by side.
 - `runtime/` is written by hand in Blood: memory and its collector, threads, monitors, files, sockets.
-- `jdk/` and `ext/` replace the parts of the Java library and of other libraries (Gson, LSP4J, JavaMail, prettier4j) that the tools use. They are written for this project, in Java, to behave like the originals. They are not ports of them, except for JLine, which is the original code. `lib/` has the Blood code made from all of them.
+- `jdk/` and `ext/` have the parts of the Java library and of other libraries that the tools use. Those of the Java library, LSP4J and JavaMail are written for this project, in Java, to behave like the originals, and are not ports of them. JLine, Gson and prettier4j are the original code. `lib/` has the Blood code made from all of them.
 - `gen/` has tables that the translator writes: classes, strings, calls that depend on the class, reflection.
 - `web/` has what the version for browsers needs instead of `runtime/native/`, and the page.
 - `translator/` is the translator, `tests/` the comparison with Java ([how to run it](tests/README.md)).
@@ -117,6 +117,8 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Serialization: about 100 kinds of objects give the same bytes.
 - Languages and encodings: a program that prints everything that depends on them (numbers, dates, small and capital letters, names of files, messages of the system) says the same, byte for byte, in all 885 locales of the C library. Of 20,000 random combinations of properties such as `user.language` and `stdout.encoding` one differs: dates of `zh_SG` together with the formats of another region (`u-rg`). All 173 character sets of Java read every sequence of up to three bytes and write every character as they do there.
 
+**`-recover` and temporal properties.** After going on from a checkpoint, TLC can miss the violation of a temporal property ([tlaplus#1527](https://github.com/tlaplus/tlaplus/issues/1527)). The port follows TLC in this, too. Check them in one run.
+
 **A limit on the depth and several workers.** If a specification limits the search with `TLCGet("level")`, TLC can miss states within the limit, and so an error, when more than one worker runs ([tlaplus#1569](https://github.com/tlaplus/tlaplus/issues/1569)). The port follows TLC in this. Use `-workers 1` for such specifications.
 
 ## Build it yourself
@@ -129,7 +131,7 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 
 A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
-`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 4,433 runs for the versions before, and 1,229 for this one: 1,133 of the found cases in `tests/spec/found`, 90 of random models, and 6 of models that were translated from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 5,662 runs for the versions before, and 1,644 for this one, which count three times as much: the 939 found cases in `tests/spec/found`, 465 models of public projects, and 240 random ones. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -164,6 +166,6 @@ They have been compared with the originals one by one, and all together: with on
 
 ## License
 
-MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD), and the Java part of the CommunityModules [theirs](ext/community/LICENSE) (MIT). `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
+MIT, like the TLA+ tools. See [LICENSE](LICENSE). The words and patterns of other languages in `resources/tables` come from the Unicode CLDR project and have [its license](resources/tables/UNICODE-LICENSE.txt). JLine has its [own license](ext/jline/LICENSE) (BSD), the Java part of the CommunityModules [theirs](ext/community/LICENSE) (MIT), and [Gson](ext/gson/LICENSE) and [prettier4j](ext/prettier4j/LICENSE) have the Apache License 2.0. `StrictMath` follows fdlibm (Sun Microsystems), and `IntelMath` comes from Intel's math library as it is in Android; their licenses stand at the top of the two files in `jdk/java/lang`.
 
 The compiler for specifications in `spec/` follows the design of [blood-tla](https://github.com/BeLazy167/blood-tla) by BeLazy167: how a state is kept in few bits, how the search and its table work, that the program writes machine code itself, and that the evaluator works out once what has no code of its own. The files that follow it say so at their top. It has the MIT license, too: [spec/LICENSE-blood-tla](spec/LICENSE-blood-tla).

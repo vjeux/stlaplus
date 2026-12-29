@@ -211,7 +211,7 @@ public abstract class Tool
   public Tool(String specDir, String specFile, String configFile, FilenameToStream resolver, Mode mode, final Map<String, Object> params)
   {
       super(specDir, specFile, configFile, resolver, mode, params);
-      this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies;
+      this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies; this.early = null;
 
       this.toolMode = mode;
       if (mode != Mode.MC_DEBUG) this.close(); // sTLA+: the debugger shows all names
@@ -253,7 +253,7 @@ public abstract class Tool
     final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, cm, toolId)); return c1;
   }
   /** A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, if it is asked for in its own definition. */
-  private static boolean closed(final OpDefNode d) { final boolean k = !loops(d.getBody()); d.closed = (byte) (k ? 2 : 0); return k; }
+  private static boolean closed(final SymbolNode d) { final boolean k = !loops(Quick.text(d)); d.closed = (byte) (k ? 2 : 0); return k; }
   private static boolean loops(final SemanticNode e) {
     if (e == null) return false; if (e instanceof LetInNode) for (final OpDefNode d : ((LetInNode) e).getLets()) if (d.getInRecursive() && d.getArity() == 0 || loops(d.getBody())) return true;
     final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if (!(x instanceof OpDefNode) && loops(x)) return true; return false;
@@ -267,24 +267,39 @@ public abstract class Tool
   }
   /** sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. */
   public long work, most = Long.MAX_VALUE; public final boolean counts = TLCGlobals.getNumWorkers() == 1;
-  /** sTLA+: whether definitions are worked out by `Quick`: when all constants have their values, and nobody wants to see TLC at work. */
+  /** sTLA+: whether definitions are worked out by `Quick`: when nobody wants to see TLC at work. It has no first value here, and neither has `made`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
   private boolean quick;
-  final Quick.Def quick(final OpDefNode d) {
-    if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId) d.quick = q = new Quick.Def(d, this.toolId); return q;
+  /** sTLA+: how often a constant definition has got its value. Whoever asked for its name before that found the definition, so nothing that was made from the answers is good any more. */
+  private int made;
+  /** sTLA+: `SpecProcessor` begins with the constants, if `all`, else one more has its value. Which definitions ask for the next state (`Stirs`) only has to be looked at in the beginning: a value asks for less than its definition. */
+  final void constants(final ModuleNode[] all) { if (all == null) { if (this.quick) this.anew(); } else if (Quick.ON && this instanceof FastTool && !coverage) this.close(all); }
+  private final void anew() { this.made++; this.rings = null; this.needs = null; }
+  final Quick.Def quick(final SymbolNode d) {
+    if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
   }
   /** sTLA+: which definitions can come back to themselves. */
   private stla.spec.Rings rings; final synchronized stla.spec.Rings rings() { if (this.rings == null) this.rings = new stla.spec.Rings(this); return this.rings; }
-  final Value steady(final SymbolNode n) { return this.steadies == null ? null : this.steadies.get(n); }
-  private final void close() {
-    if (this.getSpecProcessor().getSpecObj() == null) return; final ModuleNode[] all = this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes();
+  /** sTLA+: which constants and variables a definition can ask for. */
+  private Quick.Needs needs; final synchronized Quick.Needs needs() { if (this.needs == null) this.needs = new Quick.Needs(this); return this.needs; }
+  /** sTLA+: the value of a constant that a definition stands in place of, if nobody can notice that it is not worked out again. While the definitions get their values, that only holds until the next one has its value, as everything that `Quick` makes then. */
+  final Value steady(final SymbolNode n) { return this.steadies != null ? this.steadies.get(n) : this.early != null ? this.early.early(n) : null; }
+  private final void close() { if (this.getSpecProcessor().getSpecObj() != null) this.close(modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())); }
+  /** All modules, also those that are written inside of another one. */
+  static ModuleNode[] modules(final ModuleNode[] all) { final java.util.LinkedHashSet<ModuleNode> l = new java.util.LinkedHashSet<>(); for (final ModuleNode m : all) with(m, l); return l.toArray(new ModuleNode[0]); }
+  private static void with(final ModuleNode m, final java.util.Set<ModuleNode> l) { if (l.add(m)) for (final ModuleNode i : m.getInnerModules()) with(i, l); }
+  private final void close(final ModuleNode[] all) {
+    this.quick = false; this.anew();
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
     for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
-    for (final ModuleNode m : all) defs: for (final OpDefNode d : m.getOpDefs()) { if (d.getBody() == null || d.getParams() == null) continue; for (final FormalParamNode p : d.getParams()) if (p.getArity() > 0) continue defs; d.closed = 1; }
-    this.quick = Quick.ON && this instanceof FastTool && !coverage; if (this.quick) Stirs.mark(this, all);
+    for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (Quick.text(d) == null || Quick.params(d) == null) continue; for (final FormalParamNode p : Quick.params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
+    this.quick = Quick.ON && this instanceof FastTool && !coverage; if (this.quick) this.quick = Stirs.mark(this, all);
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
   private Map<SymbolNode, Value> steadies;
+  // sTLA+: whoever works out the constants now; null afterwards, and if there are none of these
+  private SpecProcessor early;
+  final void begins(final SpecProcessor p) { if (this instanceof FastTool) this.early = p; }
 
   Tool(Tool other) {
 	  super(other);
@@ -298,7 +313,7 @@ public abstract class Tool
   /** sTLA+: the debugger shows all names of whoever has called a definition, also with `-simulate`, where the mode doesn't say that there is one. */
   private final void open() {
     if (this.getSpecProcessor().getSpecObj() == null) return;
-    for (final ModuleNode m : this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes()) for (final OpDefNode d : m.getOpDefs()) d.closed = 0;
+    for (final ModuleNode m : modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) d.closed = 0; for (final ThmOrAssumpDefNode d : m.getThmOrAssDefs()) d.closed = 0; }
   }
 
   @Override
@@ -1990,6 +2005,9 @@ public abstract class Tool
           if (steadies != null && val instanceof OpDefNode && args.length == 0) {
             final Value kept = steadies.get(opNode);
             if (kept != null) return kept;
+          } else if (early != null && val instanceof OpDefNode && args.length == 0) {
+            final Value kept = early.early(opNode);
+            if (kept != null) return kept;
           }
 
 //          if (val instanceof Supplier) {
@@ -2116,6 +2134,7 @@ public abstract class Tool
                 final Once o = (Once) expr.getToolObject(Once.ID); if (o != null && o.tool == toolId && !EvalControl.isKeepLazy(control)) return this.once(o, opDef, args, c, s0, s1, control, cm);
                 final Quick.Def q = this.quick(opDef); if (q != null) return Quick.call(q, this, args, c, s0, s1, control, cm);
               }
+              else if (this.quick && s1 != null) { final Quick.Def q = this.quick(opDef); final Value v = q == null ? null : Quick.inside(q, this, args, c, s0, s1, control, cm); if (v != null) return v; } // sTLA+: in an instance
               Context c1 = this.scope(opDef, args, c, cm); // sTLA+
               res = this.eval(opDef.getBody(), c1, s0, s1, control, cm);
             }
@@ -2138,6 +2157,8 @@ public abstract class Tool
 //                         + opNode.getName() + "'. \nUse `" + opNode.getName()
 //                         + "!:' instead.\n" +expr);
             ThmOrAssumpDefNode opDef = (ThmOrAssumpDefNode) val ;
+            final Quick.Def q = this.quick && s1 != null ? this.quick(opDef) : null; // sTLA+
+            if (q != null) { if (!c.isOpen()) return Quick.call(q, this, args, c, s0, s1, control, cm); final Value v = Quick.inside(q, this, args, c, s0, s1, control, cm); if (v != null) return v; }
             Context c1 = this.getOpContext(opDef, args, c, true);
             return this.eval(opDef.getBody(), c1, s0, s1, control, cm);
           }

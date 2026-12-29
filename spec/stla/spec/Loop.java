@@ -34,7 +34,7 @@ final class Loop extends Asm {
   /** Whether a predicate has asked for the present state, and the number of the next state in work. */
   private static final int ASKED = 136, NUMBER = 137;
   /** The addresses of the other words of the rows, and of the numbers of the rows that they came from. */
-  static final int REST = 138, FROMS = 139, LENGTH = 140;
+  static final int REST = 138, FROMS = 139; /** The level of the states that get lists. All of them have the same one if some code needs it. */ static final int LEVEL = 140, LENGTH = 141;
   /**
    * Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`; or, with `apart`, where the code for these stands, 0 if there are none. Then comes what
    * {@link Graph} says.
@@ -51,14 +51,15 @@ final class Loop extends Asm {
   /** A state outside of the constraints has this bit in its number. In front of it, from bit 32 on, stands the member of a group of actions, see `Engine.Group`. */
   static final int OUTSIDE = 62;
 
+  /** Which code needs the level of a state, see `Compiler.level`: each of the four tests, and that for the next states. */ private final boolean[] deep; static final int NEXTS = 4;
   private final int row, key, step; private final int[] holds; private final boolean apart; private final Graph graph;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
    * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
    */
-  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph) {
-    this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
+  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean[] deep) {
+    this.deep = deep; this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     words(row); enter(RBX, RBP, R12, R13, R14, R15);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -74,7 +75,7 @@ final class Loop extends Asm {
     here(expand);
     load(RCX, RBX, NEXT * 8); op(CMP, RCX, RBX, COUNT * 8); jump(GE, expanded);
     load(RDX, R12, 0); store(RDX, RBX, RCX, 8, AT * 8);
-    load(RAX, RBX, AHEAD * 8); op(ADD, RAX, RCX); load(RSI, RBX, REGS * 8); take(RSI, 1);
+    load(RAX, RBX, AHEAD * 8); op(ADD, RAX, RCX); load(RSI, RBX, REGS * 8); take(RSI, 1); if (deep[NEXTS]) { load(RAX, RBX, LEVEL * 8); store(RAX, RSI, (row + 1) * 8); }
     if (hold > 0) set(0, RSI, hold * 8);
     here(again);
     load(RDI, RBX, REGS * 8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (!fills) { load(RCX, RBX, SHIFT * 8); move(R8, R13); } call(RBX, CODE * 8);
@@ -237,6 +238,7 @@ final class Loop extends Asm {
     for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, R8, (o + j) * 8); }
     boolean own = i == VALID && apart; int none = label(), end = label();
     if (i == VALID) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); if (own) { test(RAX); jump(E, none); } else store(RAX, R8, (o + row) * 8); }
+    if (deep[i]) { load(RAX, RBX, LEVEL * 8); boolean next = i == STATE || i == VALID; if (next) number(ADD, RAX, 1); store(RAX, R8, (o + row + (i == VALID ? 1 : 0)) * 8); }
     if (holds[i] > 0 && !own) set(0, R8, holds[i] * 8);
     move(RDI, R8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (own) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); call(RBX, RAX, 8, LENGTH * 8); } else call(RBX, (TEST + i) * 8);
     number(CMP, RAX, 1); jump(NE, no); load(RAX, RBX, TREGS * 8); load(RAX, RAX, 0);

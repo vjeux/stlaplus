@@ -18,10 +18,11 @@ final class Whole {
   private int[] map;
   /** Behind the words of the states there may be some that are taken as they are. */
   private final int more;
-  private Whole(Pack p, int rows, int limit) { this(p, rows, 0, limit); }
-  private Whole(Pack p, int rows, int more, int limit) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; places = new int[inputs]; to = new Code(p.total * rows + more + 1, limit); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
+  /** Behind all of these there can be the level of the state, in the code that is copied and in the new one. */ private int from;
+  private Whole(Pack p, int rows, int limit, boolean level) { this(p, rows, 0, limit, level); }
+  private Whole(Pack p, int rows, int more, int limit, boolean level) { pack = p; this.rows = rows; this.more = more; inputs = p.bits.length * rows; places = new int[inputs]; to = new Code(p.total * rows + more + (level ? 2 : 1), limit); if (level) tops(to.level = p.total * rows + more + 1, Integer.MAX_VALUE); to.reasons.add("a value that is too large for its place"); to.reasons.add("a value that has no place in the row"); }
   /** Begins with another piece of code. */
-  private void begin(Code c) { map = new int[c.regs]; base = to.reasons.size(); to.reasons.addAll(c.reasons); writes = new int[c.regs]; writes(c.all, writes); names.clear(); }
+  private void begin(Code c) { from = c.level; map = new int[c.regs]; base = to.reasons.size(); to.reasons.addAll(c.reasons); writes = new int[c.regs]; writes(c.all, writes); names.clear(); }
 
   /** For each EMIT, by its number, the action that it belongs to. */
   final List<Integer> actions = new ArrayList<>(); private int action;
@@ -34,7 +35,7 @@ final class Whole {
    * among the next states of the others. The members of a group have one code, in a loop. `actions`, `of` and `changed` get something for each EMIT: its action, or that of the first member; how many actions each member has, 0 if there is no group; and which words it changes.
    */
   static Code next(Code[] codes, Engine.Group[] groups, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions, List<Integer> of, List<BitSet> changed) {
-    Whole w = new Whole(pack, 1, Engine.MOST); for (Code c : codes) w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; 
+    boolean level = false; for (Code c : codes) level |= c.level > 0; Whole w = new Whole(pack, 1, Engine.MOST, level); for (Code c : codes) w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; 
     // Words that several actions need for certain are taken out once, before all of them.
     int[] n = new int[w.inputs + 1]; for (int j = 0; j < codes.length; j++) { Engine.Group g = groups[j]; if (g != null && j >= g.from + g.each) continue; java.util.Set<Integer> r = new HashSet<>(); uses(codes[j].all, r); for (int i : r) if (i > 0 && i <= w.inputs) n[i] += g == null ? 1 : 2; }
     for (int i = 1; i < n.length; i++) if (n[i] > 1) w.word(i - 1);
@@ -48,7 +49,7 @@ final class Whole {
   /** One action, or one of each member of a group. */
   private void one(Code c, int i) { begin(c); action = i; Code.Ins t = new Code.Ins(Code.TRY, to.regs++, 0, 0, 0, i); t.member = member; t.each = each; t.yes = block(c.all); to.add(t); }
   /** The code for all initial states: rows, too, but there is no state in front of them, and if something asks, all of it ends. */
-  static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.begin(c); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
+  static Code first(Code c, Shape[] shapes, Pack pack, Kept kept, List<Integer> actions) { Whole w = new Whole(pack, 1, Engine.MOST, false); w.to.terms = c.terms; w.shapes = shapes; w.kept = kept; w.begin(c); w.copy(c.all); Code r = w.done(); actions.addAll(w.actions); return r; }
   /** The registers that the code reads whatever happens. */
   private static void uses(Code.Text l, java.util.Set<Integer> r) { for (Code.Ins i = l.first; i != null; i = i.next) switch (i.op) { case Code.CONST: case Code.ASK: case Code.EMIT: case Code.TRY: break; case Code.LOOP: case Code.IF: case Code.MOVE: case Code.RESULT: r.add(i.a); break; case Code.CALL: for (int k : i.in) r.add(k); break; case Code.PICK: r.add(i.c); default: r.add(i.a); r.add(i.b); } }
   /** A test that has the words of one state or of two in its registers. */
@@ -56,7 +57,7 @@ final class Whole {
   static Code test(Code c, Pack pack, int rows, int more) { return test(c, pack, rows, more, null); }
   /** `fixed`: the word behind those of the states always has this value. Then nothing is left of what depends on it. */
   static Code test(Code c, Pack pack, int rows, int more, Long fixed) {
-    Whole w = new Whole(pack, rows, more, Engine.MOST); w.to.terms = c.terms; w.begin(c); w.fixed = fixed;
+    Whole w = new Whole(pack, rows, more, Engine.MOST, c.level > 0); w.to.terms = c.terms; w.begin(c); w.fixed = fixed;
     w.copy(c.all); return w.done();
   }
   private Long fixed;
@@ -155,7 +156,7 @@ final class Whole {
       default: return -1;
     }
   }
-  private int reg(int r) { if (member > 0 && r == inputs + 1) return member; if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
+  private int reg(int r) { if (from > 0 && r == from) { to.leveled = true; return to.level; } if (member > 0 && r == inputs + 1) return member; if (fixed != null && r == inputs + 1) return constant(fixed); if (r <= inputs) { if (r == 0) throw new IllegalStateException("register 0"); return word(r - 1); } if (r <= inputs + more) return pack.total * rows + r - inputs; int n = map[r]; if (n == 0) throw new IllegalStateException("a register that nothing has written"); return n; }
 
   /** The code has asked. So nothing that stands behind it in this list is ever reached, and it can read what nobody has written: see `Code.verify`. `over`: the same for the block that was written last. */
   private boolean ended, over;

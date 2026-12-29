@@ -140,6 +140,16 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private final boolean debugged; // sTLA+: a debugger shows each evaluation
     // sTLA+: the values of constants that would be the same each time, see `stla.spec.Steady`
     final Map<tla2sany.semantic.SymbolNode, tlc2.value.impl.Value> steadies = new java.util.IdentityHashMap<>();
+    // sTLA+: the same while the definitions still get their values. Each value that comes can be one that TLC keeps as it was written, and then working out the constant again lists it. So whoever takes one asks again if there is another value since the last time.
+    private final Map<tla2sany.semantic.SymbolNode, Integer> looked = new java.util.IdentityHashMap<>();
+    final tlc2.value.impl.Value early(final tla2sany.semantic.SymbolNode n) {
+      final tlc2.value.impl.Value v = steadies.get(n); if (v == null) return null; final int k = tlc2.value.impl.Again.values(); final Integer l = looked.get(n); if (l != null && l == k) return v;
+      if (!still(n, v)) return null; looked.put(n, k); return v;
+    }
+    /** sTLA+: whether nobody can notice now that a constant is not worked out again. With `aggressiveConstantCaching` it is the value itself. */
+    private final boolean still(final tla2sany.semantic.SymbolNode n, final tlc2.value.impl.Value v) {
+      final Object o = n.getToolObject(toolId); return o instanceof OpDefNode && stla.spec.Steady.same(((OpDefNode) o).getBody(), v, symbolNodeValueLookupProvider, toolId);
+    }
     private final OpDefEvaluator opDefEvaluator;
     private final SymbolNodeValueLookupProvider symbolNodeValueLookupProvider;
     private final TLAClass tlaClass;
@@ -212,6 +222,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
 		if (opDefEvaluator != null) {
 			specObj.processConstantDefns(this.defns);
+			this.quick(Tool.modules(this.moduleTbl.getModuleNodes())); // sTLA+
 
 			// Pre-evaluate all the definitions in the spec that are constants.
 			processConstantDefns();
@@ -239,12 +250,15 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
           }
         }
         // sTLA+: only now all definitions have their values
-        steadies.entrySet().removeIf(e -> !(e.getKey().getToolObject(toolId) instanceof OpDefNode) // with `aggressiveConstantCaching` it is the value itself
-            || !stla.spec.Steady.same(((OpDefNode) e.getKey().getToolObject(toolId)).getBody(), e.getValue(), symbolNodeValueLookupProvider, toolId));
+        steadies.entrySet().removeIf(e -> !still(e.getKey(), e.getValue()));
     }
 
     private final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> constantDefns = new HashMap<>();
 
+    /** sTLA+: see `Tool.constants`. */
+    private void quick(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all); }
+    /** sTLA+: one more definition has its value: what anybody has found out about it, or about one that uses it, need not hold any more. */
+    private void valued() { tlc2.value.impl.Again.valued(); this.quick(null); }
     // All workers share the value, so it has to be normalized before they read it.
     private IValue evalConstantDefn(final ExprNode body) {
         final IValue val = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
@@ -295,7 +309,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             	final IValue defVal = opDefEvaluator.eval(opDef.getBody(), Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
             	final boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
             	defVal.deepNormalize();
-            	opDef.setToolObject(toolId, defVal); tlc2.value.impl.Again.valued(); // sTLA+
+            	opDef.setToolObject(toolId, defVal);
             	// https://github.com/tlaplus/tlaplus/issues/648
             	//
             	// Without consts[i].setTool... below, TLC re-evaluates CONSTANT definitions on
@@ -335,7 +349,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             		consts[i].setToolObject(toolId, defVal);
             	}
             	// sTLA+: the lookup still finds the definition, but the evaluation of the constant takes this value, see `Tool.evalApplImpl`
-            	if (steady) { steadies.put(consts[i], (tlc2.value.impl.Value) defVal); } else { steadies.remove(consts[i]); }
+            	if (steady) { steadies.put(consts[i], (tlc2.value.impl.Value) defVal); if (opDefEvaluator instanceof Tool) ((Tool) opDefEvaluator).begins(this); } else { steadies.remove(consts[i]); }
+            	this.valued(); // sTLA+
 
             	constantDefns.computeIfAbsent(mod, key -> new HashMap<OpDefOrDeclNode, Object>()).put(opDef, defVal);
             } catch (Assert.TLCRuntimeException | EvalException e) {
@@ -380,7 +395,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 }
                 // System.err.println(opName);
                 final Object val = evalConstantDefn(opDef.getBody());
-                opDef.setToolObject(toolId, val); tlc2.value.impl.Again.valued(); // sTLA+
+                opDef.setToolObject(toolId, val);
+                this.valued(); // sTLA+
                 Object def = this.defns.get(opName);
                 if (def == opDef) {
 					this.defns.put(opName, val);

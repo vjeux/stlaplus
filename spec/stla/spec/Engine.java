@@ -112,7 +112,7 @@ public final class Engine {
   boolean go(int action) {
     gave = false; if (!load(action)) return done = false; int b = base(action); Mach m = machs[b]; int k;
     while (true) {
-      if (groups[action] != null) regs[words + 1] = member(action);
+      if (groups[action] != null) regs[words + 1] = member(action); if (codes[b].leveled) regs[codes[b].level] = level;
       if (out.length < m.most + 2) { out = new long[m.most * 2 + 2]; }
       out[0] = 2; out[1] = out.length - m.most;
       try { k = Machine.go(at[b], regs, out, terms, codes[b]); } catch (Terms.Full e) { k = 0; regs[0] = 0; }
@@ -233,7 +233,12 @@ public final class Engine {
     }
     tests = null;
   }
-  private Code action(int i, int hard, long most) { return once(old, words + 1, hard, (int) Math.max(0, most), () -> { if (comp.shared(actions, i, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[i].pred, null, comp.scope(actions[i].con), new V[old.length]); }); }
+  /** The level of the state that is in work, for code that needs it, see `Compiler.level`. */
+  int level;
+  /** The register that has it in the code that is written now; 0 if there is none. */ private int leveled;
+  /** Code with `n - 1` inputs, and behind them the level, if something in the specification can ask for it. */
+  private Code deep(int n, java.util.function.IntFunction<Code> f) { if (!comp.gets) return f.apply(n); leveled = n; try { return f.apply(n + 1); } finally { leveled = 0; } }
+  private Code action(int i, int hard, long most) { return deep(words + 1, n -> once(old, n, hard, (int) Math.max(0, most), () -> { if (comp.shared(actions, i, old)) throw Compiler.ask("an argument that several actions share"); comp.next(actions[i].pred, null, comp.scope(actions[i].con), new V[old.length]); })); }
 
   /**
    * TLC takes \E apart where it stands in front of everything else in the next-state relation: it makes an action for each member of its set, or several if there is a disjunction behind it. These are `count` members with `each` actions; the ones of the first member stand from `from` on, and those of all others have the same
@@ -254,7 +259,7 @@ public final class Engine {
   /** Which member of its group an action belongs to. */
   private int member(int action) { Group g = groups[action]; return (action - g.from) / g.each; }
   /** The registers for the code of an action, with the words of a state in them. */
-  long[] inputs(int action, long[] in) { long[] r = Arrays.copyOf(in, codes[action].regs); if (groups[action] != null) r[words + 1] = member(action); return r; }
+  long[] inputs(int action, long[] in) { Code c = codes[action]; long[] r = Arrays.copyOf(in, c.regs); if (groups[action] != null) r[words + 1] = member(action); if (c.level > 0) r[c.level] = level; return r; }
   /** The same for all groups that there are; `-Dstla.compile.groups=false`, for tests: none. */
   private Group[] all; private static final boolean GROUPS = !"false".equals(System.getProperty("stla.compile.groups"));
   private Group[] groups() {
@@ -303,10 +308,10 @@ public final class Engine {
     Code[] r = new Code[x.each]; int at = words + 1; long sum = 0, room = Math.min(most, (long) (LITTLE + times * x.one(l))); for (int j = 0; j < x.each; j++) {
       long may = room - sum; // in the last way, code without room asks instead of ending, so there its length is only looked at afterwards
       Context[] n = new Context[x.count]; for (int m = 0; m < n.length; m++) { int i = x.from + m * x.each + j; n[m] = actions[i].con; } int q = j; boolean[] lost = {false};
-      Code c = r[j] = once(old, words + 2, hard, (int) Math.max(0, hard >= Compiler.HARD ? most - sum : may), () -> {
+      long left = hard >= Compiler.HARD ? most - sum : may; Code c = r[j] = deep(words + 2, in -> once(old, in, hard, (int) Math.max(0, left), () -> {
         for (int m = 0; m < x.count; m++) if (comp.shared(actions, x.from + m * x.each + q, old)) throw Compiler.ask("an argument that several actions share"); comp.code.span(at, 0, x.count - 1); Compiler.Scope s = comp.scope(n, at); if (s == null) { lost[0] = true; throw Compiler.ask("a member that has to be known"); }
         comp.next(actions[x.from + q].pred, null, s, new V[old.length]);
-      });
+      }));
       if (c == null || lost[0] || c.size > may) return null; Code own = l[x.from + j]; if (c.hopeless > own.hopeless || Code.always(c.all) && !Code.always(own.all)) return null; sum += c.size;
     }
     return r;
@@ -335,20 +340,23 @@ public final class Engine {
     if (made > 2000) return null;
     t.made = true;
     int[] next = {words + 1}; V[] now = V2.renumber(machs[action].shown.get(emit), next); int n = next[0];
-    ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions();
+    ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions(); comp.then = now; try {
     if (a.length + b.length > 0) t.model = test(n, () -> comp.result(comp.all(comp.all(comp.code.constant(1), a, now, null), b, old, now)));
     if (c.length > 0) t.implied = test(n, () -> comp.result(comp.all(comp.code.constant(1), c, old, now)));
     if (invariants.length > 0) t.valid = test(n, () -> comp.result(comp.all(comp.code.constant(1), invariants, now, null)));
-    return t;
+    return t; } finally { comp.then = null; }
   }
   /** The tests of a next state: the constraints on it, those on the step to it, the implied actions, the invariants. They read the words of the
    *  next state, for a step those of the state in front of them. The one for the invariants has one word more: a bit for each of its conditions that has to be looked at. Null where there is nothing to test. */
   Code[] tests() {
     ExprNode[] a = tool.getModelConstraints(), b = tool.getActionConstraints(); Action[] c = tool.getImpliedActions(); int n = 2 * words + 1; int[] at = {words + 1}; V[] one = old, two = V2.renumber(old, at);
-    int k = actions.length; return new Code[] {a.length == 0 ? null : check(one, words + 1, k, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))),
-        b.length == 0 ? null : check(one, n, k + 1, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))),
-        c.length == 0 ? null : check(one, n, k + 2, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))),
-        invariants.length == 0 ? null : check(one, words + 2, k + 3, () -> comp.result(comp.hold(invariants, one, words + 1)))};
+    int k = actions.length; Code[] r = new Code[4];
+    if (a.length > 0) r[0] = deep(words + 1, in -> check(one, in, k, () -> comp.result(comp.all(comp.code.constant(1), a, one, null))));
+    comp.then = two; try {
+      if (b.length > 0) r[1] = deep(n, in -> check(one, in, k + 1, () -> comp.result(comp.all(comp.code.constant(1), b, one, two))));
+      if (c.length > 0) r[2] = deep(n, in -> check(one, in, k + 2, () -> comp.result(comp.all(comp.code.constant(1), c, one, two))));
+    } finally { comp.then = null; }
+    if (invariants.length > 0) r[3] = deep(words + 2, in -> check(one, in, k + 3, () -> comp.result(comp.hold(invariants, one, words + 1)))); return r;
   }
   /** What TLC says to the same tests. */
   boolean holds(int test, TLCState s, TLCState t) { int o = Hush.mute(); try { return holds1(test, s, t); } finally { Hush.back(o); } }
@@ -365,16 +373,16 @@ public final class Engine {
     for (int j = 0; j < old.length; j++) t.bind(n[j], pool.read(old[j], w, q, kept));
     return t;
   }
-  private Test test(int inputs, Part p) { Code c = check(old, inputs, p); Mach m; try { m = new Mach(c); } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return null; } long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }
+  private Test test(int inputs, Part p) { Code c = deep(inputs, n -> check(old, n, p)); Mach m; try { m = new Mach(c); } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return null; } long at = Machine.code(m.code()); if (at == 0) return null; made++; return new Test(c, m, at); }
   /** 1 or 0: what a test says about the next state at `p`. 2: TLC has to look itself. */
   int look(Test t, int action, int p) {
     if (t == null) return 2;
     if (regs.length < t.code.slots) { long[] n = new long[t.code.slots]; System.arraycopy(regs, 0, n, 0, words + 1); regs = n; }
-    System.arraycopy(out, p + 1, regs, words + 1, machs[base(action)].states.get((int) out[p]).length);
+    System.arraycopy(out, p + 1, regs, words + 1, machs[base(action)].states.get((int) out[p]).length); if (t.code.leveled) regs[t.code.level] = level;
     try { return Machine.go(t.at, regs, out, terms, t.code) == 1 ? (int) regs[0] : 2; } catch (Terms.Full e) { return 2; }
   }
   private long[] work = new long[64];
-  private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[base(action)].states.get((int) out[p]).length); }
+  private void fill(Test t, long[] in, int action, int p) { if (work.length < t.code.regs) work = new long[t.code.regs * 2]; System.arraycopy(in, 0, work, 0, words + 1); System.arraycopy(out, p + 1, work, words + 1, machs[base(action)].states.get((int) out[p]).length); if (t.code.level > 0) work[t.code.level] = level; }
   /** The same by the interpreter. */
   int slow(Test t, long[] in, int action, int p) { if (t == null) return 2; fill(t, in, action, p); return Code.run(t.code, work, new ArrayList<>(), new ArrayList<>(), terms) ? (int) work[0] : 2; }
   interface Part { void write(); }
@@ -415,7 +423,7 @@ public final class Engine {
     if (writing) throw new IllegalStateException("code inside of other code"); writing = true; try { return one(old, inputs, hard, room, p); } finally { writing = false; }
   }
   private Code one(V[] old, int inputs, int hard, int room, Part p) {
-    comp.old = old; comp.shapes = shapes; Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(room, tries))); if (old == this.old) single(c, old); comp.begin(hard); boolean good = false, late = false;
+    comp.old = old; comp.shapes = shapes; Code c = comp.code = code(inputs, (int) Math.max(0, Math.min(room, tries))); if ((c.level = leveled) > 0) c.span(leveled, 0, Integer.MAX_VALUE); if (old == this.old) single(c, old); comp.begin(hard); boolean good = false, late = false;
     int looks = comp.looks(); long t = System.nanoTime();
     try { p.write(); Run.slips(); c.close(); good = true; }
     catch (Code.Ask e) { try { c.ask(e); c.close(); good = true; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); } }
@@ -480,7 +488,7 @@ public final class Engine {
   /** Compares the next states of all actions for one state. */
   public void check(TLCState s) {
     if (codes == null) compile();
-    states++;
+    states++; level = s.getLevel();
     long[] in = new long[words + 1]; int[] at = {1}; kept.clear();
     for (int i = 0; i < shapes.length; i++) if (!shapes[i].write(given(s, i), in, at, kept)) { late++; return; }
     test(s, in);

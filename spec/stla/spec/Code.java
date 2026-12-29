@@ -60,6 +60,8 @@ final class Code {
   int regs, size;
   /** Registers below this one have the words of the state. */
   final int inputs;
+  /** The input that has the level of the state that the code is about, see `Compiler.level`; 0 if there is none. */
+  int level; /** Whether the code needs it. */ boolean leveled;
   int limit;
   final Consts consts = new Consts();
   /** The registers whose value is known. */

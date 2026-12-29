@@ -56,6 +56,9 @@ public final class Context implements Iterator<Context> {
 	 */
 	private final boolean open;
 	public final boolean isOpen() { return open; }
+	/** sTLA+: whether one of these is something else than a constant or a variable. */
+	private final boolean mixed;
+	public final boolean isMixed() { return mixed; }
 	/** sTLA+: what a definition of a module sees instead of the names of whoever uses it. It is not empty, because TLCEval keeps what it has worked out where there is no name at all. */
 	private static Context shut;
 	public final Context shut() {
@@ -72,6 +75,7 @@ public final class Context implements Iterator<Context> {
 		this.next = next;
 		this.names = (next == null ? 0 : next.names) | bit(name);
 		this.open = opens || next != null && next.open;
+		this.mixed = opens && !(name instanceof tla2sany.semantic.OpDeclNode) || next != null && next.mixed;
 		if (name != null && !name.bound) name.bound = true;
 	}
 

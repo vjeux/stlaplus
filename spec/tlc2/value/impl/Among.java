@@ -39,7 +39,8 @@ public final class Among {
   }
   /** What is known about a sorted list after one more question. */
   static byte asked(final byte known, final Value[] l, final int n) { return known >= SURE ? known : known < ASKED ? (byte) (known + 1) : sure(l, n) ? SURE : NOT; }
-  private static boolean sure(final Value[] l, final int n) {
+  /** Whether each of these comes behind the one before, and nobody can notice that they are compared. */
+  static boolean sure(final Value[] l, final int n) {
     if (Filled.types() != 1) return false; for (int i = 0; i < n; i++) if (!Itself.clear(l[i])) return false;
     try { for (int i = 1; i < n; i++) if (order(l[i - 1], l[i]) >= 0) return false; } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { return false; } return true;
   }

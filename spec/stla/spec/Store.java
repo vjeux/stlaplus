@@ -2,6 +2,7 @@ package stla.spec;
 
 import java.io.IOException;
 import java.util.*;
+import tlc2.TLCGlobals;
 import tlc2.tool.*;
 import tlc2.tool.fp.*;
 import tlc2.tool.impl.Tool;
@@ -212,7 +213,7 @@ final class Store implements States {
    *  the number of an action that asks, and why. */
   long[] regs; private long[] out = new long[Integer.getInteger("stla.compile.out", 4096)];
   /** The row of the state that is in work, for the code. */
-  private long[] now;
+  private long[] now; /** Its level. */ private int nowAt;
   /** Tests: constraints on the next state, constraints on the step, implied actions, invariants. */
   static final int STATE = 0, STEP = 1, IMPLIED = 2, VALID = 3;
   /**
@@ -226,7 +227,7 @@ final class Store implements States {
   private static boolean less() { return LESS && !tlc2.TLCGlobals.continuation && !(tlc2.TLCGlobals.mainChecker != null && tlc2.TLCGlobals.mainChecker.isRecovery()); }
   /** Whether every condition is looked at each time, because TLC could print a warning again there, see {@link Hush}; and the places in the invariants. */
   private boolean all; private java.util.Set<String> spots;
-  private boolean spots() { if (about == null || !Hush.again()) return false; if (spots == null) { spots = new HashSet<>(); for (tlc2.tool.Action a : engine.tool.getInvariants()) { Pure p = new Pure(engine.tool); p.places = spots; if (p.of(a.pred)) p.all(a.con); } } return Hush.again(spots); }
+  private boolean spots() { if (about == null || !Hush.again()) return false; if (spots == null) { spots = new HashSet<>(); for (tlc2.tool.Action a : engine.tool.getInvariants()) { Pure p = new Pure(engine.tool); p.places = spots; p.level = true; if (p.of(a.pred)) p.all(a.con); } } return Hush.again(spots); }
   /** Changes that. False if there is no code for the search any more. */
   private boolean all(boolean now) { all = now; forget(); for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] = mask(changed.get(k)); return again(); }
   private boolean again() { end(); try { return begin(); } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
@@ -240,7 +241,7 @@ final class Store implements States {
   private final Code[] plain = new Code[4]; final Code[] test = new Code[4]; final long[] testAt = new long[4]; private final int[] testSize = new int[4]; long[] tregs; private final long[] none = new long[2];
   /** The code of the single actions that belongs to `plain`. */
   private Code[] codes;
-  /** Whether the first test never asks. Then it holds for each state that is there. */
+  /** Whether the first test never asks and needs no level. Then it holds for each state that is there. With a level it doesn't: a state can be there because it was reached in few steps, and be outside when more steps lead to it. TLC then looks at its invariants once more. */
   private boolean sure;
 
   /** For each next state in the code the conditions of the invariants that have to be looked at. */
@@ -281,11 +282,12 @@ final class Store implements States {
       actions.clear(); each.clear(); changed.clear(); whole = Whole.next(engine.codes, engine.groups, engine.shapes, pack, engine.kept, actions, each, changed); mach = new Mach(whole, false, !pack.fills(), false); code = Machine.code(mach.code()); codeSize = mach.n; if (code == 0) return false; Run.slips(); Run.fails();
       int most = 2 * width + 2;
       for (int i = 0; i < 4; i++) if (plain[i] != null) { test[i] = Whole.test(plain[i], pack, i == STEP || i == IMPLIED ? 2 : 1, i == VALID ? 1 : 0); Mach m = new Mach(test[i], false); testSize[i] = m.n; testAt[i] = Machine.code(m.code()); if (testAt[i] == 0) return false; most = Math.max(most, test[i].slots); }
-      regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all);
+      regs = new long[Math.max(mach.slots, whole.inputs)]; now = new long[width + 1]; tregs = new long[most]; sure = test[STATE] == null || !Code.asks(test[STATE].all) && !test[STATE].leveled;
       // The behavior graph has no step outside of the constraints, also if it leads to a state that is known. So there the constraints of steps come first, too.
       before = (test[STATE] != null || test[STEP] != null) && (!sure || test[STEP] != null && (live != null || Code.asks(test[STEP].all)) || test[IMPLIED] != null || test[VALID] != null);
       if (said != null && !said.make(pack)) return false; graph = said != null && GRAPH && !oneByOne && kin == null && Run.MACHINE == 1 && !live.stops() && said.known(this) ? said.graph(Loop.LENGTH + changed.size(), width) : null;
     } catch (Code.TooLong | StackOverflowError | Terms.Full e) { return false; } catch (OutOfMemoryError e) { made = null; whole = null; mach = null; engine.drop(); return false; }
+    leveled = false; for (boolean b : leveled()) leveled |= b;
     if (!begin()) return false; words[Loop.CODE] = code; System.arraycopy(testAt, 0, words, Loop.TEST, 4); words[Loop.LISTS] = 0; cant = null; out[1] = out.length - mach.most; if (pack.fills()) pack.images().make();
     words = graph != null ? graph.make(words, out.length) : Arrays.copyOf(words, Loop.LENGTH + changed.size()); if (graph != null) said.addresses(words, graph); masks = new long[changed.size()]; all = spots(); for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] = mask(changed.get(k)); since = size;
     if (Run.COUNTS) { Run.count("piece loop " + Long.toHexString(loopAt) + " " + loop.n); Run.count("piece next " + Long.toHexString(code) + " " + mach.n); for (int i = 0; i < 4; i++) if (testAt[i] != 0) Run.count("piece " + NAMES[i] + " " + Long.toHexString(testAt[i]) + " " + testSize[i]); }
@@ -298,7 +300,10 @@ final class Store implements States {
   private static final int AHEAD = Math.max(1, Math.min(Loop.MANY, Integer.getInteger("stla.compile.ahead", Loop.MANY)));
   /** The search as machine code, its place, and the array that it works with: see {@link Loop}. */
   private Loop loop; private long loopAt; private int loopSize; long[] words = new long[Loop.LENGTH];
-  private Loop loop(boolean several) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph); }
+  private Loop loop(boolean several) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, leveled()); }
+  /** Which code needs the level of a state. */
+  private boolean[] leveled() { boolean[] r = new boolean[5]; for (int i = 0; i < 4; i++) r[i] = test[i] != null && test[i].leveled; r[Loop.NEXTS] = whole.leveled; return r; }
+  private boolean leveled;
   /**
    * For temporal properties: where the search writes down the behavior graph itself, see {@link Graph}. Null if each state goes into it one by one, after the search has found its next states: with a view or symmetry, where TLC can end the search
    * in the middle, where a predicate has no code, or where there is not enough memory for many states at once. `-Dstla.compile.graph=false`, for tests: always one by one.
@@ -322,6 +327,7 @@ final class Store implements States {
   private int go(int until, boolean one) {
     if (crew == null && bound > head && engine.terms.written) until = Math.min(until, bound); if (graph != null) words = graph.begin(words, out.length); long[] w = words; rows.tell(w); w[Loop.HEAD] = head; w[Loop.SIZE] = w[Loop.START] = size; w[Loop.LIMIT] = until; w[Loop.STOP] = one ? 1 : 0; w[Loop.PHASE] = 0;
     w[Loop.ROOM] = Math.min(Math.min(rows.rooms(), most), Math.min(cap, last()));
+    if (leveled) { w[Loop.LEVEL] = deep > 0 ? deep : level(head); if (deep == 0 && step + 2 < steps) w[Loop.LIMIT] = Math.min(w[Loop.LIMIT], levels[step + 2]); }
     Terms t = engine.terms; t.again();
     // Whatever ends this, also an error: what the code has done is done. Its new states are in the table, so they have to be in the rows, too, or nobody would ever go on from them.
     try { return go(w, t, t.dropped, 0); } finally { size = (int) words[Loop.SIZE]; head = (int) words[Loop.HEAD]; if (FULL && !one && crew == null) compare(words); }
@@ -352,11 +358,13 @@ final class Store implements States {
   /** What a test says about the row at `p`: 1, 0, or 2 if TLC has to look itself. */
   private int look(int i, long[] w, int p) { return look(i, w, p, -1); }
   /** The same for one of the pieces in `own`; 2 also if an answer is missing. */
-  private int piece(long at, long[] w, int p) { long[] t = tregs; for (int j = 0; j < made.total; j++) t[1 + j] = w[p + j]; return Machine.exec(at, t, none, engine.terms.table, engine.terms.cells) == 1 ? (int) t[0] : 2; }
+  private int piece(long at, long[] w, int p) { long[] t = tregs; for (int j = 0; j < made.total; j++) t[1 + j] = w[p + j]; level(VALID, t); return Machine.exec(at, t, none, engine.terms.table, engine.terms.cells) == 1 ? (int) t[0] : 2; }
+  /** Puts the level of the state that a test is about into its registers. */
+  private void level(int i, long[] t) { if (test[i].leveled) t[test[i].level] = i == STATE || i == VALID ? nowAt + 1 : nowAt; }
   private int look(int i, long[] w, int p, long mask) {
     long[] t = tregs; int o = 1, n = made.total;
     if (i == STEP || i == IMPLIED) { for (int j = 1; j <= n; j++) t[j] = now[j]; o += n; }
-    for (int j = 0; j < n; j++) t[o + j] = w[p + j]; if (i == VALID) t[o + n] = mask;
+    for (int j = 0; j < n; j++) t[o + j] = w[p + j]; if (i == VALID) t[o + n] = mask; level(i, t);
     try { return Machine.go(testAt[i], t, none, engine.terms, test[i]) == 1 ? (int) t[0] : 2; } catch (Terms.Full e) { return 2; }
   }
 
@@ -457,7 +465,7 @@ final class Store implements States {
       if (!alone && !listed(me)) { if (!engine.terms.full) go(crew == null ? size : stop, true); if (engine.terms.full) { if (had >= 0) crew.again(me, had); continue; } if (!listed(me)) alone = true; }
       if (!alone && cant != null && cant[me - (int) words[Loop.AHEAD]]) alone = true;
       if (!alone) {
-        rows.get(me, now, 1);
+        rows.get(me, now, 1); nowAt = level;
         p = at(me); end = at(me + 1);
       }
       long[] l = out;
@@ -539,7 +547,7 @@ final class Store implements States {
     if (k == Loop.BEFORE) return done > 0; // the constraints of this one are not certain
     if (k == Loop.TESTS) p = end;
     if (graph != null) { this.from = null; if (hand != null) hand.begin(); int[] q = {from}; live.begun(w, graph, k == Loop.TESTS, hand == null ? null : (state, first) -> { q[0] = entry(q[0], state); if (first) hand.saw(live.n - 1, state, out, q[0] + 1, made, null); q[0] += width + 2; }); refused = false; }
-    rows.get(me, now, 1);
+    rows.get(me, now, 1); nowAt = level;
     head = me + 1; generated = (p - from) / (width + 2); unseen = some;
     while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + width + 1], me, level) == 0) p += width + 2;
     if (p < end || generated == 0 && host.checksDeadlock() || live != null && (refused = !live(me, null))) { if (!wide(me, level)) give(me, level, p, end); return true; }
@@ -660,7 +668,7 @@ final class Store implements States {
   private TLCState judged; private boolean valid, implied;
   private void judge(TLCState s, long[] r, boolean fresh) {
     if (made != pack || test[IMPLIED] == null && (!fresh || test[VALID] == null)) return;
-    rows.get(mineRow, now, 1); judged = s;
+    rows.get(mineRow, now, 1); nowAt = mineLevel; judged = s;
     implied = test[IMPLIED] != null && look(IMPLIED, r, 0) == 1; valid = fresh && test[VALID] != null && look(VALID, r, 0) == 1;
   }
   boolean holds(TLCState s, boolean step) {
@@ -1042,7 +1050,8 @@ final class Store implements States {
   private void check(int me, int level, int p, int end) {
     long[] l = out; int n = width; TLCState s = state(me, 0, 0); if (s.getLevel() != level) throw wrong("another level");
     List<V[]> o = new ArrayList<>(); List<long[]> g = new Code.Small();
-    if (!Code.run(whole, Arrays.copyOf(now, whole.regs), o, g, engine.terms)) throw wrong("the interpreter asks for\n" + s);
+    long[] x0 = Arrays.copyOf(now, whole.regs); if (whole.level > 0) x0[whole.level] = level; engine.level = level;
+    if (!Code.run(whole, x0, o, g, engine.terms)) throw wrong("the interpreter asks for\n" + s);
     long[] w = new long[engine.words + 2]; pack.unpack(now, 1, w, 1); int i = 0;
     for (int a = 0; a < engine.codes.length; a++) {
       System.arraycopy(w, 1, engine.regs, 1, engine.words); boolean ok = engine.go(a); run.verify(a, s, w);
@@ -1073,6 +1082,7 @@ final class Store implements States {
     int a = look(k, w, p), b; long[] r = new long[test[k].regs], u = new long[plain[k].regs]; int o = 1, v = 1;
     if (k == STEP || k == IMPLIED) { System.arraycopy(now, 1, r, 1, width); System.arraycopy(unpacked(now, 1), 1, u, 1, engine.words); o += width; v += engine.words; }
     System.arraycopy(w, p, r, o, width); System.arraycopy(unpacked(w, p), 1, u, v, engine.words); if (k == VALID) { r[o + width] = u[v + engine.words] = -1; int e = (int) w[p - 1], some = look(k, w, p, masks[e]); if (some == 1 && !engine.holds(k, s, t)) throw wrong("an invariant that was not looked at does not hold in\n" + t); if (apart) { long x = words[Loop.LENGTH + e]; int c = masks[e] == 0 ? 1 : piece(x, w, p); if (c != 2 && c != some) throw wrong("the code for some of the invariants says " + c + ", and that for all of them " + some + " for\n" + t); } }
+    if (test[k].leveled) level(k, r); if (plain[k].level > 0) u[plain[k].level] = k == STATE || k == VALID ? nowAt + 1 : nowAt;
     b = Code.run(test[k], r, null, null, engine.terms) ? (int) r[0] : 2; int c = Code.run(plain[k], u, null, null, engine.terms) ? (int) u[0] : 2;
     if (a != b || b != c) throw wrong("test " + k + ": " + a + ", " + b + ", " + c + " for\n" + t);
     if (a != 2 && a != (engine.holds(k, s, t) ? 1 : 0)) throw wrong("test " + k + ": " + a + " for\n" + t);
@@ -1080,12 +1090,12 @@ final class Store implements States {
 
   /** TLC's usual set, and what the rest of TLC sees of it: the table while the store is in use, and at the end. */
   static final class Set extends FPSet {
-    final FPSet tlc; private final int bits; volatile Store store;
-    private Set(FPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); tlc = s; bits = s.getConfiguration().getFpBits(); }
+    /** With one worker TLC's set has a small table in front, see {@link Handful}; with several this is TLC's set itself. */ final FPSet tlc; private final MultiFPSet all; private final int bits; volatile Store store;
+    private Set(MultiFPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); all = s; tlc = TLCGlobals.getNumWorkers() == 1 ? new Handful(s) : s; bits = s.getConfiguration().getFpBits(); }
     static FPSet of(FPSet s) throws java.rmi.RemoteException {
       if (!(s instanceof MultiFPSet)) return s;
       for (FPSet x : ((MultiFPSet) s).getFPSets()) if (!(x instanceof MSBDiskFPSet)) return s;
-      return new Set(s);
+      return new Set((MultiFPSet) s);
     }
     public FPSet init(int n, String dir, String file) throws IOException { tlc.init(n, dir, file); return this; }
     public void incWorkers(int n) { tlc.incWorkers(n); }
@@ -1100,7 +1110,7 @@ final class Store implements States {
     /** Whether the store has found all states itself, or has got them from TLC one by one. */
     boolean exact() { Store s = store; return s != null && s.old == null; }
     /** What TLC's set may still take: it has a quarter of the heap, and each piece of 16 fingerprints is an array of its own. */
-    long later() { long n = Blocks.HEAP / 4; for (FPSet x : ((MultiFPSet) tlc).getFPSets()) n -= ((MSBDiskFPSet) x).getBucketCapacity() * 9; return Math.max(0, n); }
+    long later() { long n = Blocks.HEAP / 4; for (FPSet x : all.getFPSets()) n -= ((MSBDiskFPSet) x).getBucketCapacity() * 9; return Math.max(0, n); }
     public long checkFPs() throws IOException { Store s = store; return s != null ? s.distance(bits) : tlc.checkFPs(); }
     public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }

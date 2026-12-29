@@ -21,7 +21,8 @@ The numbers of mistakes (M1 to M20) are explained at the end. The list belongs t
 | Functions that stay without their values (`KeepLazy`) | `f[x]`, where `f` is made in this place or by a `LET` or an argument | The compiler follows the flag (`keep`, `Lazy.kept`), and asks when such a function gets into a state. A name can have been applied by somebody whom the compiler does not see: the evaluator, a function of code, or a member of a set that may not be there. Then it is not known whether TLC has a list: the code works out all values, asks if one fails, and asks where the function could get into a state. In a test (an invariant, a constraint, an implied action) no function gets out, so there it goes on. `ENABLED` and a prime do not take what TLC remembers of a name, and `ENABLED` replaces it. M11, M29 |
 | The value of an argument or a name (`LazyValue`), and in which state it was worked out | `Apply(F, v)`, where `F` looks at its argument in the next state (`v'`) | One name can be needed in both states, and then it is two different values. Whoever calls an operator that it has got only knows the name. So it is found out once whether any operator that is passed on somewhere looks at an argument in another state than its own (`Compiler.ahead`); if there is one, that is assumed of all. `PassedPrime`, `PassedLambdaPrime`, `PassedInConstant` |
 | The same: how often it is worked out | once, for all who ask | A question for the evaluator has each name once, however many others use it, for each way to look at it (`Questions.Later`): what is known of it in this state is not the one in the next state. With one for each use, a chain of names that use those before them twice gets twice as long with each of them. `NamesInBothStates`, `NamesUseNames` |
-| Registers, random numbers, level, time, configuration | `TLCGet`, `TLCSet`, `RandomElement`, `JavaTime`, ... | Asks: `method` lets only named methods through. |
+| Registers, random numbers, time, configuration | `TLCGet`, `TLCSet`, `RandomElement`, `JavaTime`, ... | Asks: `method` lets only named methods through. |
+| The level of a state | `TLCGet("level")` | A number behind the words of the state, see "The level of a state" in section 9. Asks in the initial predicate, in ENABLED, in views and temporal formulas, and in a name that TLC keeps. |
 | Warnings, exactly four: `EXCEPT` outside of the domain; a wrong kind of field for a tuple; the same for a record; `UNCHANGED` of a changed variable | the first one comes twice, see below | Asks in all four. M26 |
 | Printing | `Print`, `PrintT`, `Assert` | Asks. `Assert(TRUE, ...)` prints nothing and is answered. |
 | Place in the trace file, worker, predecessor, action | nothing in the evaluator; `Trace` of `TLCExt` reads the place | The store keeps the place 0 until the record is written. M9 |
@@ -178,6 +179,45 @@ Records, sequences and sets that are written in place `[a |-> x, b |-> y]` only 
 - *Somebody asks in another way.* `f[x]` wants `f` as it was written, without a list of its values (`KeepLazy`, see above). TLC keeps a value together with the way it was asked for, so the name gets an object of its own that remembers it, and TLC gets both.
 - *TLC's evaluator gets the name.* That happens for everything that `Quick` doesn't have, and for functions and filters that are kept as they were written, which can live longer than the frame. From then on the name has TLC's own `LazyValue`, made with the names as they are now, and with the value if there is one. Frame and TLC then ask the same object, so nothing is worked out twice, and if TLC forgets the value in another state, the frame has none either.
 
+**What an instance puts in place of a name is like an argument.** For `J(p) == INSTANCE M WITH v <- e`, TLC puts `e` in front of its chain, under the name `v`, when it gets to the body of an operator of `J`, and each definition of `M` that comes up behind that finds it there. Here `v` gets a place in the frame. Each definition of `M` that can ask for `v`, itself or in what it comes to (`Needs`), gets it with each call, as if it were an argument more (`Def.with`). What has to hold:
+
+- *`e` is worked out when the first one asks, and then kept.* That is what TLC does for values. In an action and in the initial predicate it keeps nothing of that (`getVal` with `cachable` false), and works `e` out again for each use, which can print. So there TLC goes on by itself, unless `e` is a variable or a constant: nothing is worked out for these (`LazyValue.again`, `known`).
+- *`e` sees the names of whoever has made the instance*, not those that the instance replaces: `WITH x <- y, y <- x` exchanges them.
+- *TLC's chain is never empty in there*, also if nothing in the body needs what is replaced. `TLCEval` keeps the value of a constant expression only if there is no name at all in the chain. So where TLC works a `Print` out again for each use of an instance, it has to be done again here, too.
+- *Inside of `ENABLED` TLC does all of it* (`Instance`). A variable of the instance is a variable of its own there.
+- *Nobody asks for the next state*, neither what stands in place nor a definition behind it: else it is not `still`, and TLC does the instance. `Maker.call` and `inside` both ask for that. The first of the two is only a second lock: a definition that calls one which isn't `still` isn't either.
+- *An operator* in place of a constant, `F <- Op`, or one that is passed into the instance goes to TLC, because TLC looks for its names where it is used. The same if a definition stands in the chain with a value, as for the counterexample of a `POSTCONDITION`.
+
+Each of these was broken on purpose, 22 mistakes in all: 18 of them show in the found cases with `With` in front. The other four change nothing:
+
+- that a call asks for `still` once more, the second lock from above;
+- that an instance looks for an operator that was passed on: the call of such an operator doesn't stand in its caller if an instance defines it, so nobody comes there. With both of these gone, `WithInItself` shows it;
+- that a name which is replaced twice stands in the scope once: the first one counts anyway;
+- that what stands in place counts as something for the same state: it only gets slower without.
+
+**Several names go in TLC's order.** For `\A i, j \in S, <<k, l>> \in T : p`, `\E` and `{e : ...}`, TLC works out `S`, gets ready to go through it once for each of its names, and only then looks at `T` (`Tool.contexts`). A set that can't be listed is an error right there. Then it takes the first member for each name. For each round, the names get their values, where a member that is no tuple or one of another length is an error; the next members are taken, the first name fastest; and then the body is worked out (`ContextEnumerator`). `Several` does the same with places in the frame, and gives a value only to the names whose member has changed. `{<<i, j>> \in S : p}` is another matter (`Tuples`): it leaves a member of another length out, and says of the result that it is sorted if `S` is.
+
+Ten mistakes were made on purpose, and eight of them show in the found cases with `Several` in front. The other two can't be noticed: whether the first members behind an empty set are taken, too, because TLC has listed each set as a whole by then; and whether a filter over tuples says that it is sorted, because only lists are gone through like that, and TLC sorts a list before.
+
+**Modules inside of a module count like all others.** `Tool.modules` gives them all, at any depth. TLC's own table only has the outer ones, and up to version 1.15.0 the definitions of the inner ones were left to TLC, which cost time and nothing else.
+
+**A number can have no value.** TLC gives each number and string in the text its value when it goes through all modules, before anything is worked out (`SpecProcessor.processConstants`). It doesn't come to the ones in `WITH`, if the instance has theorems or assumptions and no definition. Then such a number is `null`, and TLC goes on with that as far as it gets: `<<c, 1>>[2]` is 1, and only `c > 0` is an error. In a frame, `null` is a name that nobody has worked out yet. So if there is such a number anywhere in the specification, TLC works out all definitions (`Stirs.mark`). `NumberThatTLCDidNotReach` and five more found cases have that.
+
+**`x'` and `UNCHANGED` are a look at the next state, if it has a value there.** `Primed` and `Unchanged` are only for variables and tuples of them, also through the name of a list such as `vars`. TLC works out both tuples before it compares them. So a variable that has no value yet is an error, also if one in front of it is different; and then TLC does the expression from the beginning, which nobody can notice: nothing has been worked out before. It compares from the left to the right and stops at the first variable that is different, so a value of another kind behind that one is no error. For everything else, `UNCHANGED (x + y)` or `(x + y)'`, and inside of `ENABLED`, TLC does it.
+
+**`[S -> T]`, `S \X T` and `[a : S, b : T]` are TLC's own objects**, which it keeps as they were written (`Product`). Their parts are worked out from the left to the right. TLC orders the fields of a set of records in place, together with their sets, so each one gets a list of names of its own. In `S \subseteq T` (`Part`), both sides are worked out before TLC looks whether `S` is a set at all.
+
+Fifteen mistakes were made on purpose in these, and eleven of them show in the found cases. The other four can't be noticed: that `ENABLED` goes to TLC, for `x'` and for `UNCHANGED`, is only caution, since the value comes from the same place; an instance that puts something else in the place of a variable is never worked out here if there is a prime in it, because then it isn't `still`; and TLC refuses a configuration that replaces a variable.
+
+**The name of a theorem is one more definition.** TLC takes `THEOREM Safe == ...`, `LEMMA`, `ASSUME` and the like by their names as formulas, also `J(a)!Safe` out of an instance. For an instance, SANY puts something of its own around the formula (`APSubstInNode`), which says the same as the one around a definition (`SubstInNode`): what stands in place of which name. `Stirs`, `Needs`, `Maker` and `Tool` treat both alike. Until version 1.14.0, `Stirs` said of each such name that it may ask for the next state (M43), so whatever had one in it was slow, but right. Now it looks into the formula. An ASSUME/PROVE isn't one, and goes to TLC, which refuses it. Eight mistakes were made on purpose, one for each place, and each shows in one of the found cases with `Theorems` in front, `NameOfATheorem` and `NameOfATheoremMissed`.
+
+**It is there from the first constant on.** When TLC has read a specification, it works out all definitions without arguments that are constants, one after the other, and puts the value in the place of the definition (`SpecProcessor.processConstantDefns`). Some specifications have all of their work there: `ASSUME \A i \in DOMAIN Test : Test[i]` with `Test == <<\A g \in Graphs : ..., ...>>`. `Quick` finds out once what each name in a definition stands for, and while the constants get their values, that changes with each of them. So everything that it has made is only good until the next one (`Tool.made`), and is thrown away then, together with what `Rings` and `Needs` have found. Else a definition that prints or takes a random member would be worked out again where TLC has its value. That costs next to nothing: a definition is only looked through when somebody uses it.
+
+- *A constant with a definition in its place* (`C <- Op`) is taken as it is kept (`SpecProcessor.early`, `Tool.steady`), but only until the next definition has its value. That one can be a set that TLC keeps as it was written, and then `Op` lists it each time that somebody asks for `C`, which others can see. So `early` asks again after each value, and `Quick`, which has put the value of `C` into what it has made, makes that anew. `found/ConstListsAnother`
+- *Which definitions ask for the next state* (`Stirs`) is looked at twice, before the first constant and after the last one. In between, a definition only gives way to a value, and a value asks for nothing.
+- *The debugger, `-coverage`, and all tools but `FastTool`* go without it, as before. For the check that a constant doesn't use a variable (`TLC_CONFIG_SUBSTITUTION_NON_CONSTANT`), the error is the same one from both.
+- *Of the mistakes that were made on purpose*, one for each place that says "one more has its value", all show in the found cases with `Const` in front, and in 70 to 140 of 400 models of `Constants.java`.
+
 **EXCEPT may write into its own copy.** `[r EXCEPT !.a = x, !.b = y]` makes two new records in TLC, and only the second one of them can be seen: the first one is there for the part behind it, whose `@` gets one value of it, not the record. So for records with a name as the field, and for sequences with one index, one copy is enough, and each part writes into it. With several workers that only holds for sorted records. For everything else, and once such a part has come, TLC's own method makes a new value, and the next part copies again. What has to hold:
 
 - *The value itself stays as it was.* It can stand in the state, in a constant, or in another name.
@@ -188,6 +228,27 @@ Records, sequences and sets that are written in place `[a |-> x, b |-> y]` only 
 **Conditions and numbers without an object.** What stands in a condition, or between two operators of arithmetic, is a truth value or a number most of the time, and nobody gets to see it as an object. So `test` answers with 0 or 1, and `num` with a number, and both have an answer for "something else". Then the value itself is ready, nothing is worked out a second time, and TLC's own operator gets both sides and says what is wrong. The second side is worked out before that, as in TLC: if both are wrong, the error is TLC's. A result that has no room in 32 bits goes that way, too.
 
 `tests/spec/Given.java` compares all of that with TLC on random definitions, and mistakes that were put in on purpose show what it finds, see `tests/README.md`.
+
+### Who follows names
+
+Several parts look through an expression and all that its names stand for, to say what can happen in it. All of them have the same rule: **a kind of expression that they don't know, or a name that stands for something they don't know, may do anything.** So whatever is forgotten there costs time and never an answer. Two of them had no such rule for names, five had it only for expressions, and one of these gave a wrong verdict (M43): the name of a theorem stands for its formula, and nobody had looked at that.
+
+| Who | What it says | What it does with something unknown |
+|---|---|---|
+| `Stirs` | whether a definition asks for a value in another state | it does, so its arguments are put off as in TLC |
+| `Pure`, and `Once` through it | whether somebody can notice that an expression is worked out | somebody can: TLC works it out, in its order |
+| `Steady` | whether a constant that is worked out for each use always has the same value | it may not: worked out each time |
+| `Rings` | whether an operator can come back to itself | it can |
+| `Compiler.uses` | which names an expression reads, and in which state | TLC does the expression, and whatever has it inside |
+| `Compiler.once` | whether an action comes through a condition in one way only | there may be several |
+| `Written` | where a function without a list can come out | everywhere |
+| `Shared` | whether TLC lists one of its own objects during a search with several workers | it does: TLC does everything |
+| `Unsorted` | whether there is a value that TLC sorts later | there is: TLC does everything |
+| `Quick` | what it can work out itself | TLC's evaluator does it |
+
+The rule was taken out again in each of them, one at a time, for the name of a theorem. In `Stirs`, `Pure` and `Steady` that gives wrong answers (`found/NameOfATheorem…`, `found/TheoremThatPrints`, `found/ConstantWithATheorem`). (`Stirs` knows these names by now, see section "The second evaluator".) In the others nothing changed in 1,700 models: the compiler has no code for such a name, so TLC does all that has one in it, and they are only asked about what is left. So there the rule is a second lock.
+
+`Large` only counts how long a specification is, and needs no such rule. Today the only thing that any of them meets and doesn't know is the name of a theorem or an assumption: of 1,336 models, one has it.
 
 There is no compiler at all
 
@@ -365,6 +426,19 @@ TLC's classes for values compare with a call for each part. `Among` does the sam
   - Temporal properties need the states in the order of one worker, and the smallest words for SYMMETRY are looked up by one thread. There, only the first worker searches.
   - How the workers begin, wait, wake each other and end is written down in TLA+, too (`tests/spec/model/Crew.tla`), and TLC has looked at all orders for small graphs.
   - It is never much slower than one worker. The first one knows how many states it does in a second when it is alone. If they are not at least a tenth faster together, it goes on alone for a while, and longer each time (`Crew.judge`).
+
+### The level of a state
+
+`TLCGet("level")` is the level of the state `s0` that TLC evaluates about: the present state in an action, in an action constraint and in an implied action; the next state in a constraint and an invariant, which has one more, and so has `TLCGet("level")'`. The code has it in a register behind the words of the state (`Code.level`), and only if something in the specification can ask for it.
+
+- **The search has one level for all states that it does at once** (`Loop.LEVEL`): the store stops at the next level, and a piece of the crew has one level. Several workers find a state at another level than one worker does, in TLC as well.
+- **A state that is known already can be outside of a constraint on a longer way.** Without the level, a constraint that holds once always holds, so for a known state nobody looks at it again (`Store.sure`). With the level it is looked at each time: TLC does that too, and the behavior graph has no step to such a state. `LevelOutsideOnLongWay`
+- **An invariant with the level in it is looked at for each new state.** That a step changes nothing that it reads says nothing about the level: `Compiler.read` counts the register as something that nobody knows.
+- **Names.** TLC keeps the value of an argument, and takes it again if all variables have the values that they had (`TLCState.isSubset`). The level doesn't count for that. So a name that lives as long as TLC runs has the level of an earlier state if the values are the same, and `l'` has the one of `l` in a step that changes nothing. In both cases the code asks. In an action a name is made anew for each state. `LevelInArgument`
+- **Initial states** have level 1. The initial predicate itself is evaluated with level 0, and there the code asks.
+- **Temporal properties.** Without a tableau TLC makes the next states of each state once, so the level is the one of the search. With one it makes them again when the state gets another node, and by then a longer way can have led to it. So with a tableau an action or a constraint with the level is TLC's (`Live.quiet`), and so is a temporal formula in any case.
+- **Questions.** Nobody else may answer something with the level in it: an answer is kept for the values of the variables alone (`Compiler.recalled`).
+- **An error** is made again on the states that TLC has, with their levels (`Exact`).
 
 ### Initial states
 

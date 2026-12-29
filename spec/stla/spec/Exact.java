@@ -90,7 +90,7 @@ public final class Exact {
   /** Whether an error is always made again. If not, a state must not have anything in another way than TLC has it: `Compiler.lists`. */
   static boolean always(Tool tool) { return Run.EXACT && !tlc2.TLCGlobals.continuation && pure(tool) && temporal(tool); }
   private static boolean pure(Tool tool) {
-    Pure p = new Pure(tool); p.again = true; for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
+    Pure p = new Pure(tool); p.again = p.level = true; for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
     for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedActions()}) for (Action a : l) if (!pure(p, a)) return false;
     for (ExprNode[] l : new ExprNode[][] {tool.getModelConstraints(), tool.getActionConstraints()}) for (ExprNode x : l) if (!p.of(x)) return false; return tool.getViewSpec() == null || p.of(tool.getViewSpec());
   }

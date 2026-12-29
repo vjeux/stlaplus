@@ -203,6 +203,8 @@ public class LazyValue extends Value {
     return res;
   }
 
+  /** sTLA+: whether TLC works it out again each time that somebody asks: for what an instance puts in place of a constant or a variable, in an action or the initial predicate. */
+  public final boolean again() { return this.cache == UNCACHABLE; }
   /** sTLA+: somebody else has worked it out, in TLC's order, see `tlc2.tool.impl.Quick`. */
   public final void keep(final Value v, final Tool tool, final TLCState s0, final TLCState s1, final int control) {
     if (this.cache != UNCACHABLE) { this.cache = new Cache(v, tool.getId(), s0 != null ? s0.copy() : null, s1 != null ? s1.copy() : null, control); ++cacheCount; }

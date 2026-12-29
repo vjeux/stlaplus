@@ -10,7 +10,7 @@ import tlc2.util.Context;
 import tlc2.value.impl.*;
 
 /**
- * Whether an expression can be evaluated as often as somebody likes, at any time, and nobody notices: nothing in it prints, stores, draws by chance or asks for the time or the level.
+ * Whether an expression can be evaluated as often as somebody likes, at any time, and nobody notices: nothing in it prints, stores, draws by chance or asks for the time or, unless `level` is set, the level.
  * An error is no reason against it: it comes again. Everything that is not known counts as something that is noticed.
  */
 final class Pure {
@@ -32,6 +32,8 @@ final class Pure {
   boolean ends;
   /** Whether something in what was looked at can warn. */
   boolean warns;
+  /** Whether TLCGet("level") is as good as any other expression: it only depends on the state, but not on its values alone. */
+  boolean level;
 
   /** What has been seen once is not looked at again. That is only right as long as nothing was found: else a second expression with the same operator would be a harmless one. */
   private boolean answer(boolean b) { if (!b) seen.clear(); return b; }
@@ -48,7 +50,7 @@ final class Pure {
     if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
     if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return v instanceof UserValue && (s == null || Compiler.plain(s)); }
-    return v instanceof Value || v instanceof SymbolNode && !(v instanceof ThmOrAssumpDefNode);
+    return v instanceof Value || v instanceof OpDeclNode || v instanceof FormalParamNode; // not the name of a theorem or an assumption, whose formula nobody here has looked at
   }
   private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
   private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.lookup(n, Context.Empty, false)); }
@@ -60,11 +62,12 @@ final class Pure {
   /** The message of such an error. A string that TLC makes for it comes behind all others, so none of these changes its place, and nothing comes after it. What was looked at here is not known for other places: there the same operator can matter. */
   private boolean last(SemanticNode e) { if (again) return of1(e); if (end == null) { end = new Pure(tool); end.again = true; end.prints = prints; end.places = places; } boolean r = end.of(e); warns |= end.warns; return r; }
   private Pure end;
+  private boolean level(OpApplNode a) { return a.getArgs().length == 1 && a.getArgs()[0] instanceof StringNode && ((StringNode) a.getArgs()[0]).getRep().toString().equals("level") && QuietTool.gets(tool.lookup(a.getOperator(), Context.Empty, false)); }
   private boolean of1(SemanticNode e) {
     if (e == null) return true; if (places != null) places.add(e.toString());
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); warns |= op == ToolGlobals.OPCODE_exc || op == ToolGlobals.OPCODE_unchanged; if (!symbol(a.getOperator())) return false; if (ends && fails(a)) return last(a.getArgs()[1]);
+        OpApplNode a = (OpApplNode) e; if (level && level(a)) return true; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); warns |= op == ToolGlobals.OPCODE_exc || op == ToolGlobals.OPCODE_unchanged; if (!symbol(a.getOperator())) return false; if (ends && fails(a)) return last(a.getArgs()[1]);
         for (ExprOrOpArgNode x : a.getArgs()) if (!of1(x)) return false;
         for (ExprNode x : a.getBdedQuantBounds()) if (!of1(x)) return false;
         return true;

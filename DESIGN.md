@@ -241,6 +241,18 @@ For temporal properties and fairness TLC keeps a behavior graph on the disk: eac
 - With the store, TLC has not evaluated anything until it gets the graph, and it may evaluate something again afterwards. So the store only takes models in which nobody can notice how often something is evaluated: nothing in the next-state relation, the constraints and the formulas prints, stores, draws by chance, or asks for the time or the level (`Pure`).
 - While TLC checks in the middle of the search, the worker waits between two states, and the store keeps them.
 
+## What a short run costs
+
+A model with a few states takes 9 ms of processor time, half of it in the system. 2.6 ms go to loading the program and to starting threads, 2.6 to reading and parsing seven standard modules, 1.8 to what SANY then finds out about them, and the rest to TLC. The seven modules are always read, because TLC looks at
+each specification through `_TLCTrace`. This is what the port leaves out:
+
+- **TLC's set of fingerprints gets nothing before there are 16,384 of them** (`Handful`). It has a quarter of the heap, and each fingerprint has its place anywhere in there. Where the system gives memory in pages of 2 MB, 400 states touch 32 of these, and to clear them took 4 ms. Mostly `Store` takes the states over before that. With several workers TLC's set is asked from the first state on: the small table has one lock, and that changed how often a run ended with each of two errors that it can have.
+- **The three threads that write and read pages of the queue** start with the first page, and not with the model checker (`DiskStateQueue`). They only wait until then.
+- **2 to the power of a whole number** needs no tables (`Math.pow`). TLC asks for 2^64 at the end of nearly every run, and to make the tables from their text took 0.4 ms.
+- **Usage statistics** can't be sent without HTTPS, so nobody asks the network for the machine that would get them (`ExecutionStatisticsCollector`).
+
+What SANY makes of the standard modules could be kept in the program, which would save up to 4 ms for each run. That is not done: each place, comment and name in these trees can be printed, and they would have to be the same in a second way that the parser knows nothing of.
+
 ## Threads
 
 Each Java thread is a thread of the system, or a worker of the page in a browser. What differs is in `runtime/native/` and `web/runtime/`. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
@@ -284,7 +296,7 @@ Java takes the language of its messages, the one of its numbers and dates, and t
 
 ### The profile
 
-`stla.profdata` is put together from four: one from 2,131 runs with the sources shortly before version 1.11.0, one from 810 runs with those shortly before version 1.12.0, one from 1,492 runs with those shortly before version 1.13.0, and one from 1,229 runs with those shortly before version 1.14.0, because the center of TLC's evaluator (`Quick`) had changed each time. With the fourth one, Clang says that 127 functions do not fit their counts any more, because two repairs came after it. So Clang has no counts for what is newer or has changed since, nor for what none of the runs needed. Of the 73 files of the compiler for specifications (`spec/stla/spec`), all but `Sieve` occur in it. 487 of the first 2,941 runs had four workers and that compiler together, and 511 had code from the first state on (`-Dstla.compile.first=0`): most of these models are through before there would be code. All runs were on x86-64. The same file is used for ARM, where 86 functions have other code, and so no counts. What is missing can only make the program slower, never wrong. `llvm-profdata show --all-functions stla.profdata` lists what is in it.
+`stla.profdata` is put together from five: one from 2,131 runs with the sources shortly before version 1.11.0, one from 810 runs with those shortly before version 1.12.0, one from 1,492 runs with those shortly before version 1.13.0, one from 1,229 runs with those shortly before version 1.14.0, and one from 1,644 runs with those shortly before version 1.15.0, because the center of TLC's evaluator (`Quick`) had changed each time. The last one counts three times as much as the others together, because it fits these sources best; with it alone, the 131 models of the TLA+ Arena take as long. So Clang has no counts for what is newer or has changed since, nor for what none of the runs needed. Of the 73 files of the compiler for specifications (`spec/stla/spec`), all but `Sieve` occur in it. 487 of the first 2,941 runs had four workers and that compiler together, and 511 had code from the first state on (`-Dstla.compile.first=0`): most of these models are through before there would be code. All runs were on x86-64. The same file is used for ARM, where 86 functions have other code, and so no counts. What is missing can only make the program slower, never wrong. `llvm-profdata show --all-functions stla.profdata` lists what is in it.
 
 **Whoever changes `Quick` needs new counts, also to measure the change.** With those from before, two large specifications took 31 and 76 seconds, and with new ones for the same sources 27 and 54. So counts that are missing cost more than most changes gain. To compare two versions, each one needs its own, from the same models; then the runs of one program differ by less than one percent.
 

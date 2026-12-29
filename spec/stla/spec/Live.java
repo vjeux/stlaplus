@@ -235,7 +235,8 @@ public final class Live implements ILiveCheck {
   private boolean quiet(Parts[][] st, Parts[][] sp, Pure p) {
     for (Side s : sides) { for (Parts x : st[s.number]) if (!pure(x, p)) return no(x); for (Parts x : sp[s.number]) if (!pure(x, p)) return no(x); for (Parts[] y : s.nodeTests) for (Parts x : y) if (!pure(x, p)) return no(x); }
     // An action or a constraint is only evaluated by TLC, and more often there than here. If it fails, it does so the first time.
-    boolean prints = p.prints; p = new Pure(tool); p.prints = prints; p.ends = true;
+    // Without a tableau TLC makes the next states of each state once, so the level of the state is the one that the search has. With one it makes them again when the state gets another node, and by then a longer way has led to it.
+    boolean prints = p.prints, once = !keyed; for (Side s : sides) once &= !s.tableau; p = new Pure(tool); p.prints = prints; p.ends = true; p.level = once;
     for (Action a : tool.getActions()) if (!p.of(a.pred) || !p.all(a.con)) return no("an action that somebody notices: " + a.getName());
     for (tla2sany.semantic.ExprNode e : tool.getModelConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");
     for (tla2sany.semantic.ExprNode e : tool.getActionConstraints()) if (!p.of(e)) return no("a constraint that somebody notices");

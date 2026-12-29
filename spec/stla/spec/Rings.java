@@ -45,6 +45,7 @@ public final class Rings implements ToolGlobals {
     if (n.getKind() == ASTConstants.VariableDeclKind || BuiltInOPs.getOpCode(n.getName()) != 0) return; Object v = tool.lookup(n, Context.Empty, false);
     if (v instanceof OpDefNode) { if (BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) l.add((OpDefNode) v); return; }
     if (n.getArity() > 0 && !(v instanceof Value) || v instanceof LazyValue || v instanceof OpLambdaValue) strange = true; // it gets this operator from whoever calls it
+    if (!(v instanceof Value || v instanceof OpDeclNode || v instanceof FormalParamNode)) strange = true; // the name of a theorem: its formula can use anything
   }
   private void walk(SemanticNode e, Set<OpDefNode> l) {
     if (e == null) return;

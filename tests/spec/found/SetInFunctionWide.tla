@@ -1,4 +1,5 @@
 ---- MODULE SetInFunctionWide ----
+\* many states
 \* A function with sets: what a step puts into one of them has bits for 128 numbers, and the row has some of these. A set of several words has to get the list of the row, or all of these steps are left to TLC.
 EXTENDS Integers, FiniteSets
 VARIABLES n, s

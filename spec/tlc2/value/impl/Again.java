@@ -31,7 +31,7 @@ public final class Again {
   private static boolean ready(final Tool t) { return t.getSpecProcessor() != null; }
 
   /** How many definitions have got a value so far. One thread works them out, before there are any others. */
-  private static volatile int values; static int values() { return values; }
+  private static volatile int values; public static int values() { return values; }
   /** Another definition has its value. */
   public static void valued() { values++; }
 

@@ -99,7 +99,7 @@ final class Shared {
   private void name(SymbolNode n, int use) {
     if (found) return; at = n; Object v = tool.lookup(n, Context.Empty, false);
     if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { if (once(v, use)) look(((OpDefNode) v).getBody(), use); }
-    else if (v instanceof LazyValue || v instanceof OpLambdaValue) found = true; else if (v instanceof Value && !(v instanceof OpValue)) value((Value) v, use);
+    else if (v instanceof LazyValue || v instanceof OpLambdaValue) found = true; else if (v instanceof Value && !(v instanceof OpValue)) value((Value) v, use); else if (!(v instanceof Value || v instanceof OpDefNode || v instanceof OpDeclNode || v instanceof FormalParamNode)) found = true; // the name of a theorem: nobody has looked at its formula
     at = n; Integer u = used.get(n); if (u != null && u >= use) return; used.put(n, use); List<Object> h = held.get(n); if (h != null) for (Object y : h.toArray()) value((Value) y, use); List<SemanticNode> l = given.get(n); if (l != null) for (SemanticNode e : l.toArray(new SemanticNode[0])) look(e, use);
   }
   private void look(SemanticNode e, int use) {
@@ -110,7 +110,8 @@ final class Shared {
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) give(s.getOp(), s.getExpr()); look(((SubstInNode) e).getBody(), use); return;
       case ASTConstants.LabelKind: look(((LabelNode) e).getBody(), use); return;
       case ASTConstants.OpArgKind: name(((OpArgNode) e).getOp(), ANY); return;
-      default:
+      case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: case ASTConstants.AtNodeKind: return;
+      default: found = true;
     }
   }
   /** Whether there is a variable with a prime in it: then x' \in S can go through S. */

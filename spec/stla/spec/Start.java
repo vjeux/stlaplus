@@ -41,6 +41,7 @@ public final class Start {
     if (!ON || !(t instanceof Tool) || !Run.can((Tool) t, w) || ((Tool) t).getViewSpec() != null || Keys.symmetric((Tool) t) || !(TLCState.Empty instanceof TLCStateMut)) return null;
     Tool tool = (Tool) t; Pure p = new Pure(tool); Vect<Action> init = tool.getInitStateSpec(); if (init.size() == 0) return null;
     boolean ok = true; for (int i = 0; i < init.size(); i++) ok &= pure(p, init.elementAt(i));
+    p.level = true; // in the initial predicate it would be 0, and there the code can't do it
     for (ExprNode x : tool.getModelConstraints()) ok &= p.of(x); for (Action x : tool.getInvariants()) ok &= pure(p, x); for (Action x : tool.getImpliedInits()) ok &= pure(p, x);
     if (!ok) { why("somebody could notice how often it is evaluated"); if (Deopt.ON) Deopt.once("initial states", "", "", "somebody could notice how often it is evaluated"); return null; }
     // As soon as TLC lists a constant, it can go through it in another order.
@@ -108,12 +109,14 @@ public final class Start {
     pack = Pack.of(engine.shapes, new Pack.Seen(engine.words), false); if (forms) pack = pack.placed(); List<Integer> emits = new ArrayList<>(); Code all = Whole.first(c, engine.shapes, pack, engine.kept, emits); if (Code.always(all.all)) { if (!forms) return false; throw new Late("" + all.reasons); } Mach m = new Mach(all, false, true, false, true);
     // What TLC looks at only for new states is looked at in the same way here. All conditions count: there is no state in front of them.
     ExprNode[] l = tool.getModelConstraints(); Action[] v = tool.getInvariants(), im = tool.getImpliedInits(), both = Arrays.copyOf(v, v.length + im.length); System.arraycopy(im, 0, both, v.length, im.length); int in = engine.words + 1; V[] old = engine.old;
+    comp.roots = true; try {
     // TLC also looks at the invariants of an initial state outside of the constraints, and `Loop` does not: so where one of them does not hold, the test of the constraints asks.
     if (l.length > 0 && !tested) tests[STATE] = engine.check(old, in, () -> { int k = comp.all(comp.code.constant(1), l, old, null); if (both.length > 0) comp.code.when(comp.code.not(k), () -> comp.code.need(comp.all(comp.code.constant(1), both, old, null), "an invariant outside of the constraints")); comp.result(k); }); if (both.length > 0 && !tested) tests[VALID] = engine.check(old, in, () -> comp.result(comp.all(comp.code.constant(1), both, old, null)));
+    } finally { comp.roots = false; }
     tested = true; int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
     for (int i = 0; i < 4; i++) if (tests[i] != null) { if (Code.always(tests[i].all)) throw new Late("a test that always asks: " + tests[i].reasons); test[i] = Whole.test(tests[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
     rows = Rows.of(pack.total, pack.width, 1 << 13, Store.MOST); if (rows == null) throw new Late("no memory for the states");
-    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
+    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, new boolean[5]); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; rows.tell(words); int k; while ((k = Machine.search(at, words, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }

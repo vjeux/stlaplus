@@ -60,6 +60,7 @@ final class Unsorted {
     if (v instanceof LazyValue) { if (seen.add(v)) { look(((LazyValue) v).expr); look(((LazyValue) v).con); } }
     else if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; if (BuiltInOPs.getOpCode(d.getName()) == 0 && seen.add(d)) look(d.getBody()); }
     else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) { boolean r = Questions.loose((Value) v) || range((Value) v) && noticed((Value) v) || keeps((Value) v, n); found |= r; if (r && what.isEmpty()) what = (n == null ? "a value without a name" : n.getName() + " at " + n.getLocation()) + ", " + v.getClass().getSimpleName(); } // `keeps` can find something behind another name
+    else if (!(v instanceof Value || v instanceof OpDeclNode || v instanceof FormalParamNode)) { found = true; what = n == null ? "a name" : n.getName() + " at " + n.getLocation(); } // the name of a theorem or an assumption: nobody has looked at its formula
   }
   /**
    * Whether somebody compares, counts or prints a constant with a Seq(S) in it. If all of them are only looked into, nobody lists or sorts the S: TLC keeps it as it was written until the end. An S always counts if
@@ -130,7 +131,8 @@ final class Unsorted {
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) look(s.getExpr()); look(((SubstInNode) e).getBody()); return;
       case ASTConstants.LabelKind: look(((LabelNode) e).getBody()); return;
       case ASTConstants.OpArgKind: { Object v = name(((OpArgNode) e).getOp()); if (v instanceof OpValue) { shown |= !QuietTool.pure(v); mixed |= combines((OpValue) v); asks |= domains((OpValue) v); } return; }
-      default:
+      case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: case ASTConstants.AtNodeKind: return;
+      default: found = true; what = "an expression at " + e.getLocation();
     }
   }
   /** An operator in Java: whether it shows something of a state, puts functions together, or keeps something constant that is not sorted. */
@@ -170,7 +172,7 @@ final class Unsorted {
   }
   private boolean made(SymbolNode n, Set<Object> seen) {
     Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode) return BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && seen.add(v) && makes(((OpDefNode) v).getBody(), seen);
-    if (v instanceof OpValue) return !QuietTool.pure(v) || combines((OpValue) v) || QuietTool.method(v).equals("tlc2.module.TLC.MakeFcn"); return v instanceof Value && !plain((Value) v);
+    if (v instanceof OpValue) return !QuietTool.pure(v) || combines((OpValue) v) || QuietTool.method(v).equals("tlc2.module.TLC.MakeFcn"); return v instanceof Value ? !plain((Value) v) : !(v instanceof OpDeclNode || v instanceof FormalParamNode); // nobody here knows what the formula of a theorem makes
   }
   /** Whether there is no function in a constant. */
   private static boolean plain(Value v) { if (v instanceof SetEnumValue) { for (Value x : ((SetEnumValue) v).elems.toArray()) if (!plain(x)) return false; return true; } return atom(v) || v instanceof IntervalValue; }

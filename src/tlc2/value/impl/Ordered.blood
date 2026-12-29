@@ -1,0 +1,310 @@
+namespace stla
+
+// Translated from tlc2/value/impl/Ordered.java
+
+// Goes through a set in the order that a quantifier, a CHOOSE or {e : x \in S} wants, without a list of all members. TLC makes that list first and sorts it, for each time that somebody goes through the set: for `CHOOSE f \in [Nodes -> SUBSET Nodes] : P(f)` with four nodes these are 65,536 functions, and maybe the first one is it.
+//
+// Functions, records and tuples come out of [S -> T], [a : S] and S \X T in order anyway, if the members of these parts do: the last place changes fastest, and TLC compares two of them from the first place on. So do the sets of a UNION of functions, one after the other, if each has more arguments than the one before,
+// as in UNION {[1..n -> S] : n \in 0..3}: TLC compares the numbers of arguments first.
+//
+// Nobody can notice that there is no list, because all of this holds:
+// - All parts are listed and sorted with everything in them (`Itself`), intervals, or sets of that kind themselves. So nothing prints, warns or fails while the members are made, and it doesn't matter when that is.
+// - The order of the parts is looked at, and not only what they say about it: some operators in Java say of a list that it is sorted when nobody has done that. If TLC can compare two neighbors, it can compare all of them, but for the values in `Filled.apart`; so with these, or with model values that have a type, TLC does it.
+// - A list with more than `TLCGlobals.setBound` members is an error in TLC. So then TLC does it as well.
+// - With `-coverage`, TLC counts how long its lists are.
+// - The members have nothing in them that somebody could change, so it doesn't matter that they are other objects when somebody goes through the set once more. From the third time on they come from a list, see `Pass`.
+// class tlc2.value.impl.Ordered
+@derive(Copy, Eq) pub struct Ordered { pub r: u32 }
+pub const Ordered.null: Ordered = Ordered { r: 0 }
+@inline(always) pub fn Ordered.nn(this: Ordered, site: u64) -> Ordered fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Ordered.keep(this: Ordered, sf: u32, k: u64, vm: VM) -> Ordered { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Ordered.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Ordered }
+@inline(always) pub fn Ordered.cast(o: u32, vm: VM) -> Ordered fails { Ex } { if o != 0 && !Ordered.is(o, vm) { fail badCast(o, C_Ordered, vm) }; Ordered { r: o } }
+@inline(always) pub fn Ordered.ON_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3378].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Ordered.ON_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3378].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+pub const Ordered.DEEP: i32 = 4
+pub const Ordered.MOST: i32 = 64
+
+@inline(always) pub fn Ordered.init(this: Ordered) {
+    return ()
+}
+pub fn Ordered.new(vm: VM, mut th: Th) -> Ordered needs { Os } fails { Ex } {
+    let this = Ordered { r: alloc(C_Ordered, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+// `-Dstla.ordered=false`: TLC makes its list each time.
+// So many sets can be parts of each other.
+/// The members in order; null if TLC has to do it, or has its list already.
+pub fn Ordered.of(s: EnumerableValue, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
+    if ((((!Ordered.ON_(vm) || Value.coverage_(Value.on(vm, mut th)?)) || Filled.itself(Value { r: s.r }, Filled.on(vm, mut th)?)) || Filled.apart_(Filled.on(vm, mut th)?)) || (Filled.types(Filled.on(vm, mut th)?, mut th)? != 1)) {
+        return ValueEnumeration.null
+    }
+    if UnionValue.is(s.r, vm) {
+        let sf = th.enter(1, 1, vm)?
+        return leave(if (Ordered.union(UnionValue { r: s.r }, vm, mut th)?) { ValueEnumeration { r: Ordered_Pass.new(Enumerable.elements_v(Enumerable { r: s.r }, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r } } else { ValueEnumeration.null }, sf, mut th)
+    }
+    let n: i64 = Ordered.members_Value_int(Value { r: s.r }, Ordered.DEEP, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    return leave(if (n < 0i64) || (n > TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?).to_i64()) { ValueEnumeration.null } else { ValueEnumeration { r: Ordered_Pass.new(Enumerable.elements_v(Enumerable { r: s.r }.nn(0x1c05c77)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?.r } }, sf, mut th)
+}
+
+/// How many members there are if they come in order, each once, and nobody notices that; -1 if that isn't known.
+@overflow(wrap)
+pub fn Ordered.members_Value_int(s: Value, d: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    if d == 0 {
+        return leave(-1i64, sf, mut th)
+    }
+    if SetEnumValue.is(s.r, vm) {
+        return leave(Ordered.listed(SetEnumValue { r: s.r }, vm, mut th)?, sf, mut th)
+    }
+    if IntervalValue.is(s.r, vm) {
+        return leave(if Itself.clear_Value(s, vm, mut th)? { Math.max_long_long(0i64, (IntervalValue { r: s.r }.high_(vm).to_i64() - IntervalValue { r: s.r }.low_(vm).to_i64()) + 1i64) } else { -1i64 }, sf, mut th)
+    }
+    if SubsetValue.is(s.r, vm) {
+        if KSubsetValue.is(s.r, vm) {
+            return leave(-1i64, sf, mut th)
+        }
+        let p: SubsetValue = SubsetValue { r: s.r }
+        if p.nn(0x32602cb)?.pset_(vm).r != 0 {
+            return leave(Ordered.listed(p.nn(0x32602cb)?.pset_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+        }
+        if !(SetEnumValue.is(p.nn(0x7ac2dfa)?.set_(vm).r, vm) || IntervalValue.is(p.nn(0x7ac2dfa)?.set_(vm).r, vm)) {
+            return leave(-1i64, sf, mut th)
+        }
+        let n: i64 = Ordered.members_Value_int(p.nn(0x7ac2dfa)?.set_(vm), d - 1, vm, mut th)?
+        return leave(if (n < 0i64) || (n > 30i64) { -1i64 } else { 1i64 << n }, sf, mut th)
+    }
+    if SetOfFcnsValue.is(s.r, vm) {
+        let f: SetOfFcnsValue = SetOfFcnsValue { r: s.r }
+        if f.nn(0x424c2fd)?.fcnSet_(vm).r != 0 {
+            return leave(Ordered.listed(f.nn(0x424c2fd)?.fcnSet_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+        }
+        if !(SetEnumValue.is(f.nn(0x1ff28c3)?.domain_(vm).r, vm) || IntervalValue.is(f.nn(0x1ff28c3)?.domain_(vm).r, vm)) {
+            return leave(-1i64, sf, mut th)
+        }
+        let n: i64 = Ordered.members_Value_int(f.nn(0x1ff28c3)?.domain_(vm), d - 1, vm, mut th)?
+        let r: i64 = Ordered.members_Value_int(f.nn(0x7d0e180)?.range_(vm), d - 1, vm, mut th)?
+        if (n < 0i64) || (r < 0i64) {
+            return leave(-1i64, sf, mut th)
+        }
+        if n == 0i64 {
+            return leave(1i64, sf, mut th)
+        }
+        if r < 2i64 {
+            return leave(r, sf, mut th)
+        }
+        let c: i64 = 1i64
+        {
+            let i: i64 = 0i64
+            while i < n {
+                if (({ let t1: i64 = c * r; c = t1; t1 }) > Integer.MAX_VALUE.to_i64()) {
+                    return leave(-1i64, sf, mut th)
+                }
+                i = i + 1i64
+            }
+        }
+        return leave(c, sf, mut th)
+    }
+    if SetOfRcdsValue.is(s.r, vm) {
+        let r: SetOfRcdsValue = SetOfRcdsValue { r: s.r }
+        return leave(if r.nn(0xf04b1b6)?.rcdSet_(vm).r != 0 { Ordered.listed(r.nn(0xf04b1b6)?.rcdSet_(vm).keep(sf, 0, vm), vm, mut th)? } else { Ordered.members_Values_int(r.nn(0x8d63e12)?.values_(vm), d, vm, mut th)? }, sf, mut th)
+    }
+    if SetOfTuplesValue.is(s.r, vm) {
+        let t: SetOfTuplesValue = SetOfTuplesValue { r: s.r }
+        return leave(if t.nn(0x048017e)?.tupleSet_(vm).r != 0 { Ordered.listed(t.nn(0x048017e)?.tupleSet_(vm).keep(sf, 0, vm), vm, mut th)? } else { Ordered.members_Values_int(t.nn(0xa25f432)?.sets_(vm), d, vm, mut th)? }, sf, mut th)
+    }
+    return leave(-1i64, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn Ordered.members_Values_int(l: Arr, d: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let c: i64 = 1i64
+    {
+        let arr_: Arr = l
+        let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+        let i_: i32 = 0
+        let sf = th.open(1, 1, vm)?
+        while i_ < len_ {
+            th.poll(vm)
+            let v: Value = Value { r: arr_.at(i_, 0xb485477, vm)? }
+            {
+                let n: i64 = Ordered.members_Value_int(v.keep(sf, 0, vm), d - 1, vm, mut th)?
+                if ((n < 0i64) || (({ let t1: i64 = c * n; c = t1; t1 }) > Integer.MAX_VALUE.to_i64())) {
+                    return leave(-1i64, sf, mut th)
+                }
+            }
+            i_ = i_ + 1
+        }
+        th.sp = sf
+    }
+    return c
+}
+
+/// A list that is in order in truth. That is looked at once, see `Among`.
+pub fn Ordered.listed(s: SetEnumValue, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    if (!SetEnumValue.isNormalized(s.nn(0x1cb64ba)?, vm) || !Itself.clear_Value(Value { r: s.r }, vm, mut th)?) {
+        return -1i64
+    }
+    let l: ValueVec = s.nn(0xbe5399b)?.elems_(vm)
+    let n: i32 = ValueVec.size(l.nn(0xa4ab308)?, vm)
+    if n < 2 {
+        return n.to_i64()
+    }
+    let k: i8 = s.nn(0xa2bc69b)?.sure_(vm)
+    if k < Among.SURE {
+        let sf = th.open(2, 2, vm)?
+        let t1: SetEnumValue = s; let t2: i8 = { k = if Among.sure(ValueVec.toArray_v(l.keep(sf, 0, vm).nn(0x4c3e426)?, vm, mut th)?.keep(sf, 1, vm), n, vm, mut th)? { Among.SURE } else { Among.NOT }; k }; t1.nn(0x654c108)?.sure_set(t2, vm)
+        th.sp = sf
+    }
+    return (if k == Among.SURE { n } else { -1 }).to_i64()
+}
+
+/// Whether a UNION goes through sets of functions of which each has more arguments than the one before. To begin with it, TLC sorts these sets, and so does this: they can be compared, because their functions differ in the number of arguments at the latest, and nobody notices it. If the order isn't that of the numbers of
+/// arguments, as in UNION {[1..1 -> 0..9], [1..2 -> 0..1]}, whose second set has fewer members, TLC has to do it.
+@overflow(wrap)
+pub fn Ordered.union(u: UnionValue, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if !SetEnumValue.is(u.nn(0xbb4a32d)?.set_(vm).r, vm) {
+        return false
+    }
+    let s: SetEnumValue = SetEnumValue.cast(u.nn(0xbb4a32d)?.set_(vm).r, vm)?
+    let sf = th.open(2, 3, vm)?
+    let l: ValueVec = s.nn(0xbe5399b)?.elems_(vm).keep(sf, 0, vm)
+    let n: i32 = ValueVec.size(l.nn(0xa4ab308)?, vm)
+    if (n == 0) || (n > Ordered.MOST) {
+        return leave(false, sf, mut th)
+    }
+    let args: LongArr = LongArr.new(n, vm, mut th)?.keep(sf, 1, vm)
+    let all_: i64 = 0i64
+    {
+        let i: i32 = 0
+        th.more(sf, 2, 3, vm)
+        while i < n {
+            th.poll(vm)
+            if !SetOfFcnsValue.is(ValueVec.elementAt(l.nn(0xeaa605e)?, i, vm)?.r, vm) {
+                return leave(false, sf, mut th)
+            }
+            let f: SetOfFcnsValue = SetOfFcnsValue.cast(ValueVec.elementAt(l.nn(0xeaa605e)?, i, vm)?.r, vm)?.keep(sf, 2, vm)
+            let m: i64 = Ordered.members_Value_int(Value { r: f.r }, Ordered.DEEP, vm, mut th)?
+            let a: i64 = { let t1: i64 = Ordered.members_Value_int(f.nn(0x1ff28c3)?.domain_(vm), Ordered.DEEP, vm, mut th)?; args.set(i, t1, 0xba0ca39, vm)?; t1 }
+            if (((m < 0i64) || (a < 0i64)) || (({ let t2: i64 = all_ + m; all_ = t2; t2 }) > TLCGlobals.setBound_(TLCGlobals.on(vm, mut th)?).to_i64())) {
+                return leave(false, sf, mut th)
+            }
+            {
+                let j: i32 = 0
+                while j < i {
+                    if args.at(j, 0xbbb5480, vm)? == a {
+                        return leave(false, sf, mut th)
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+        th.sp = sf + 2
+    }
+    if !SetEnumValue.isNormalized(s.nn(0x1cb64ba)?, vm) {
+        let _ = SetEnumValue.normalize(s.nn(0x2638245)?, vm, mut th)?
+    }
+    l = s.nn(0xbe5399b)?.elems_(vm).keep(sf, 0, vm)
+    let last: i64 = -1i64
+    {
+        let i: i32 = 0
+        th.more(sf, 2, 3, vm)
+        while i < n {
+            th.poll(vm)
+            let a: i64 = Ordered.members_Value_int(SetOfFcnsValue.cast(ValueVec.elementAt(l.nn(0xeaa605e)?, i, vm)?.r, vm)?.nn(0xfb4262b)?.domain_(vm).keep(sf, 2, vm), Ordered.DEEP, vm, mut th)?
+            if a <= last {
+                return leave(false, sf, mut th)
+            }
+            last = a
+            i = i + 1
+        }
+        th.sp = sf + 2
+    }
+    return leave(true, sf, mut th)
+}
+
+// Static initializers
+pub fn Ordered.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    Ordered.ON_set(!Str.equals(S_false, Object { r: System.getProperty_Str(S_stla_ordered, System.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn Ordered.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3377) { return vm }; Ordered.start(vm, mut th)?; vm }
+@cold pub fn Ordered.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(3377, C_Ordered, vm, mut th)? { return () }
+    try {
+        Ordered.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(3377, C_Ordered, e, vm, mut th) } }
+    initEnd(3377, vm)
+}
+
+// With several names, a quantifier goes through the members of the first one again for each member of the others. TLC has a list for that. Here the members are made once more the second time, and then they are kept.
+// class tlc2.value.impl.Ordered$Pass implements tlc2.value.impl.ValueEnumeration
+@derive(Copy, Eq) pub struct Ordered_Pass { pub r: u32 }
+pub const Ordered_Pass.null: Ordered_Pass = Ordered_Pass { r: 0 }
+@inline(always) pub fn Ordered_Pass.nn(this: Ordered_Pass, site: u64) -> Ordered_Pass fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Ordered_Pass.keep(this: Ordered_Pass, sf: u32, k: u64, vm: VM) -> Ordered_Pass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Ordered_Pass.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Ordered_Pass }
+@inline(always) pub fn Ordered_Pass.cast(o: u32, vm: VM) -> Ordered_Pass fails { Ex } { if o != 0 && !Ordered_Pass.is(o, vm) { fail badCast(o, C_Ordered_Pass, vm) }; Ordered_Pass { r: o } }
+@inline(always) pub fn Ordered_Pass.e_(this: Ordered_Pass, vm: VM) -> ValueEnumeration { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ValueEnumeration { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Ordered_Pass.e_set(this: Ordered_Pass, v: ValueEnumeration, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Ordered_Pass.l_(this: Ordered_Pass, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Ordered_Pass.l_set(this: Ordered_Pass, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Ordered_Pass.n_(this: Ordered_Pass, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Ordered_Pass.n_set(this: Ordered_Pass, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Ordered_Pass.i_(this: Ordered_Pass, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Ordered_Pass.i_set(this: Ordered_Pass, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Ordered_Pass.all__(this: Ordered_Pass, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Ordered_Pass.all__set(this: Ordered_Pass, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Ordered_Pass.init(this: Ordered_Pass, e: ValueEnumeration, vm: VM) {
+    this.e_set(e, vm)
+    return ()
+}
+pub fn Ordered_Pass.new(a0: ValueEnumeration, vm: VM, mut th: Th) -> Ordered_Pass needs { Os } fails { Ex } {
+    let this = Ordered_Pass { r: alloc(C_Ordered_Pass, 6, vm, mut th)? }
+    this.init(a0, vm)
+    published()
+    return this
+}
+
+pub fn Ordered_Pass.reset(this: Ordered_Pass, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    if this.all__(vm) {
+        this.i_set(0, vm)
+        th.sp = sf; return ()
+    }
+    ValueEnumeration.reset_v(this.e_(vm).nn(0x2d79e82)?, vm, mut th)?
+    this.l_set(Arr.new(16, C_Value, vm, mut th)?, vm)
+    this.n_set(0, vm)
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Ordered_Pass.nextElement(this: Ordered_Pass, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if this.all__(vm) {
+        return if this.i_(vm) < this.n_(vm) { Value { r: this.l_(vm).at({ let t1: i32 = this.i_(vm); this.i_set(t1 + 1, vm); t1 }, 0xa3b15de, vm)? } } else { Value.null }
+    }
+    let sf = th.enter(1, 2, vm)?
+    let v: Value = ValueEnumeration.nextElement_v(this.e_(vm).nn(0x8d554f8)?, vm, mut th)?.keep(sf, 0, vm)
+    if this.l_(vm).r == 0 {
+        return leave(v, sf, mut th)
+    }
+    if v.r == 0 {
+        this.all__set(true, vm)
+        this.i_set(this.n_(vm), vm)
+        return leave(Value.null, sf, mut th)
+    }
+    if this.n_(vm) == this.l_(vm).len(0xc0b4665, vm)? {
+        th.more(sf, 1, 2, vm)
+        this.l_set(Arr.cast(Arrays.copyOf_Objects_int(this.l_(vm).keep(sf, 1, vm), 2 * this.n_(vm), vm, mut th)?.r, C_Value, vm)?, vm)
+        th.sp = sf + 1
+    }
+    this.l_(vm).set({ let t2: i32 = this.n_(vm); this.n_set(t2 + 1, vm); t2 }, v.r, C_Value, 0xa8d0717, vm)?
+    return leave(v, sf, mut th)
+}

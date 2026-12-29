@@ -104,6 +104,8 @@ public final class QuietTool extends Tool {
   public static boolean writes(Object v) { return v instanceof MethodValue && method(v).equals("tlc2.module.TLC.ToString"); }
   /** `Assert` of the module TLC. */
   public static boolean asserts(Object v) { return v instanceof MethodValue && method(v).equals("tlc2.module.TLC.Assert"); }
+  /** `TLCGet` of the module TLC. */
+  public static boolean gets(Object v) { return v != null && v.getClass() == EvaluatingValue.class && method(v).equals("tlc2.module.TLCGetSet.TLCGetEval"); }
   /** The operators in Java that only look at their arguments. */
   public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
   public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }

@@ -62,6 +62,11 @@ public class DiskStateQueue extends StateQueue {
 
 	/* Constructors */
 	public DiskStateQueue(String diskdir) {
+		this(diskdir, false); // sTLA+
+	}
+
+	// sTLA+: `later` says that the three threads start when there is something for them to do, see `start`.
+	DiskStateQueue(String diskdir, boolean later) {
 		this.deqBuf = new TLCState[BufSize];
 		this.enqBuf = new TLCState[BufSize];
 		this.deqIndex = BufSize;
@@ -74,13 +79,26 @@ public class DiskStateQueue extends StateQueue {
 		this.reader = new StatePoolReader(BufSize, rFile);
 		this.reader.setDaemon(true);
 		this.loFile = new File(this.filePrefix + Integer.toString(this.loPool));
-		this.reader.start();
 		this.writer = new StatePoolWriter(BufSize, this.reader);
 		this.writer.setDaemon(true);
-		this.writer.start();
 		this.cleaner = new StatePoolCleaner();
 		this.cleaner.setDaemon(true);
-		this.cleaner.start();
+		if (!later) {
+			this.start(); // sTLA+
+		}
+	}
+
+	// sTLA+: the three threads wait until a page goes to the disk. In most runs that never happens. So those of a model
+	// checker start with the first page, or when a checkpoint is read.
+	private boolean started;
+
+	private void start() {
+		if (!this.started) {
+			this.started = true;
+			this.reader.start();
+			this.writer.start();
+			this.cleaner.start();
+		}
 	}
 
 	final void enqueueInner(TLCState state) {
@@ -90,6 +108,7 @@ public class DiskStateQueue extends StateQueue {
 				String pstr = Integer.toString(this.hiPool);
 				File file = new File(this.filePrefix + pstr);
 				// trace(Action.SpillBegin);
+				this.start(); // sTLA+
 				this.written.put(this.enqBuf[0].uid, this.enqBuf[this.enqBuf.length - 1].uid); // sTLA+
 				this.enqBuf = this.writer.doWork(this.enqBuf, file);
 				this.hiPool++;
@@ -292,6 +311,7 @@ public class DiskStateQueue extends StateQueue {
 		this.written.put(0L, this.enqIndex > 0 ? this.enqBuf[this.enqIndex - 1].uid : Long.MAX_VALUE); // sTLA+: all states that wait come from the disk
 		File file = new File(this.filePrefix + Integer.toString(this.lastLoPool));
 		boolean canRead = (this.lastLoPool < this.hiPool);
+		this.start(); // sTLA+
 		this.reader.restart(file, canRead);
 		String pstr = Integer.toString(this.loPool);
 		this.loFile = new File(this.filePrefix + pstr);

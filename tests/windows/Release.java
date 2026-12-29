@@ -67,7 +67,7 @@ public class Release {
     List<String> there = new ArrayList<>();
     try (var s = Files.walk(program.getParent())) { s.filter(Files::isRegularFile).forEach(p -> there.add(p.getFileName().toString())); }
     Collections.sort(there);
-    say(there.containsAll(List.of("LICENSE", "README.md", "stla.exe")) && there.size() == 12 && new File(program.getParent().toFile(), "licenses").list().length == 9, "what is in the archive: " + there);
+    say(there.containsAll(List.of("LICENSE", "README.md", "stla.exe")) && there.size() == 14 && new File(program.getParent().toFile(), "licenses").list().length == 11, "what is in the archive: " + there);
     String said = run(program.getParent(), 30, code, program.toString(), "--version");
     say(code[0] == 0 && said.contains("elease " + version + " "), "the version: " + said.trim().replaceAll("\\s+", " "));
     // In the place of java, with the words of a script.

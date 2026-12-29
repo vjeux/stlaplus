@@ -138,6 +138,7 @@ final class Written implements ToolGlobals {
     if (v instanceof OpValue) return java((OpValue) v, x, m);
     // TLC has worked it out before the search. The text can be another one than the configuration says, and what it says can fail. So only the value counts, unless that is an object which TLC works on later on.
     if (v instanceof Value) return Compiler.plain((Value) v) ? listed.computeIfAbsent(v, k -> intervals((Value) k)) : of((Value) v, new int[] {2000});
+    if (!(v instanceof OpDeclNode || v instanceof FormalParamNode)) { lost = true; return ALL; } // the name of a theorem or an assumption: nobody has looked at its formula
     if (passed.containsKey(n)) { int r = 0, all = 0; for (ExprOrOpArgNode y : x) if (y instanceof OpArgNode) return ALL; else all |= value(y, m); for (SymbolNode o : new ArrayList<>(passed.get(n))) r |= called(o, x, all, m); return r; }
     Integer r = names.get(m).get(n); if (r != null) { for (ExprOrOpArgNode y : x) if (!(y instanceof OpArgNode)) value(y, m); return r; }
     changed |= !waiting.get(m).contains(n) && waiting.get(m).add(n); return x.length > 0 ? ALL : 0; // nobody has bound it so far
@@ -148,7 +149,7 @@ final class Written implements ToolGlobals {
     int op = BuiltInOPs.getOpCode(o.getName()); Object d = tool.lookup(o, Context.Empty, false); if (op == 0 && d instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) d).getName()); if (op != 0) { lost |= op == OPCODE_domain; if (x != null) for (ExprOrOpArgNode y : x) value(y, m); return some(v); }
     if (d instanceof OpDefNode) { FormalParamNode[] p = ((OpDefNode) d).getParams(); for (int i = 0; i < p.length; i++) if (x != null && i < x.length) bind(p[i], x[i], m); else both(p[i], v); return value(((OpDefNode) d).getBody(), m); }
     if (d instanceof OpValue) return x != null ? java((OpValue) d, x, m) : QuietTool.strange(d) ? ALL : java(QuietTool.method(d), v);
-    if (passed.containsKey(o)) { int r = 0; if (depth > 20) return ALL; depth++; try { for (SymbolNode y : new ArrayList<>(passed.get(o))) r |= called(y, x, v, m); } finally { depth--; } return r; } return ALL;
+    if (passed.containsKey(o)) { int r = 0; if (depth > 20) return ALL; depth++; try { for (SymbolNode y : new ArrayList<>(passed.get(o))) r |= called(y, x, v, m); } finally { depth--; } return r; } lost |= !(d instanceof Value || d instanceof OpDeclNode || d instanceof FormalParamNode); return ALL;
   }
   private int depth;
   private int java(OpValue f, ExprOrOpArgNode[] x, int m) {
@@ -201,7 +202,8 @@ final class Written implements ToolGlobals {
       case ASTConstants.LetInKind: return reaches(((LetInNode) e).getBody(), had);
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) if (reaches(s.getExpr(), had)) return true; return reaches(((SubstInNode) e).getBody(), had);
       case ASTConstants.OpArgKind: return symbol(((OpArgNode) e).getOp(), had);
-      default: return false;
+      case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: case ASTConstants.AtNodeKind: return false;
+      default: return true;
     }
   }
   /** What a function or a filter in a value works out later. */
@@ -214,6 +216,6 @@ final class Written implements ToolGlobals {
   private boolean domain(SymbolNode n) { int op = BuiltInOPs.getOpCode(n.getName()); if (op == 0 && n instanceof OpDefNode) { Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode) op = BuiltInOPs.getOpCode(((OpDefNode) v).getName()); } return op == OPCODE_domain; }
   private boolean symbol(SymbolNode n, Set<Object> had) {
     if (BuiltInOPs.getOpCode(n.getName()) != 0 || n.getKind() == ASTConstants.VariableDeclKind) return false; Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode) return reaches(((OpDefNode) v).getBody(), had); if (v instanceof LazyValue) return true; if (v instanceof Value && !(v instanceof OpValue) && !Compiler.plain((Value) v)) { boolean[] r = {false}; bodies((Value) v, x -> r[0] |= reaches(x, had), 0); return r[0]; }
-    if (passed.containsKey(n) && had.add(n)) for (SymbolNode o : passed.get(n)) if (symbol(o, had)) return true; return false;
+    if (passed.containsKey(n) && had.add(n)) for (SymbolNode o : passed.get(n)) if (symbol(o, had)) return true; return !(v instanceof Value || v instanceof OpDeclNode || v instanceof FormalParamNode);
   }
 }

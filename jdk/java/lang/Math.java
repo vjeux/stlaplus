@@ -83,6 +83,8 @@ public final class Math {
     if (b == 2.0) return a * a;
     if (b == 0.5 && a > 0) return sqrt(a);
     if (b != b || abs(a) == 1 && abs(b) == Double.POSITIVE_INFINITY) return Double.NaN;
+    // Intel's code has the same exact result, but it needs its tables. TLC asks for 2^64 at the end of each run.
+    if (a == 2 && b == (int) b && abs(b) < 1000) return Double.longBitsToDouble((long) (int) b + 1023 << 52);
     return IntelMath.pow(a, b);
   }
   /** The first bits of 1 / x for a float, as the instruction rcpps gives them. They depend on the processor. */

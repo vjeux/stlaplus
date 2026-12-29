@@ -281,7 +281,7 @@ final class Crew {
     }
     /** Does the states of a piece, as far as the code can. */
     private void piece(long p) {
-      Run.fails(); long[] w = this.w; int from = first(p), to = from + Crew.count(p), n = s.width + 2; w[Loop.HEAD] = from;
+      Run.fails(); long[] w = this.w; int from = first(p), to = from + Crew.count(p), n = s.width + 2; w[Loop.HEAD] = from; w[Loop.LEVEL] = Crew.level(p);
       while (w[Loop.HEAD] < to) {
         int head = (int) w[Loop.HEAD]; w[Loop.AHEAD] = head; w[Loop.LISTS] = 0; w[Loop.LIMIT] = to; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; asked = -1;
         boolean ok = lists(head); if (ok) { long k = used() + (out[0] - 2) / n; ok = !ending && (k <= credit || room(this, k)); }
@@ -328,7 +328,7 @@ final class Crew {
     }
     private void look(int i, int p) {
       long[] r = tregs; int n = s.width, o = 1; if (i == Store.STEP || i == Store.IMPLIED) { s.row((int) w[Loop.HEAD], r, 1); o += n; } System.arraycopy(out, p + 1, r, o, n); if (i == Store.VALID) r[o + n] = s.masks[(int) out[p]];
-      Code c = s.test[i]; if (c.hold > 0) r[c.hold] = 0; while (Machine.exec(s.testAt[i], r, none, answers, s.engine.terms.cells) == 3) if (!answer(r, c.ask)) return;
+      Code c = s.test[i]; if (c.leveled) r[c.level] = w[Loop.LEVEL] + (i == Store.STATE || i == Store.VALID ? 1 : 0); if (c.hold > 0) r[c.hold] = 0; while (Machine.exec(s.testAt[i], r, none, answers, s.engine.terms.cells) == 3) if (!answer(r, c.ask)) return;
     }
     /**
      * A slice of the old table goes into the larger one, see {@link Grow}. No other worker writes there: a state stands at its place, or behind it with no empty place in between. So those that belong to this slice are in it, or right behind it. Where the new
