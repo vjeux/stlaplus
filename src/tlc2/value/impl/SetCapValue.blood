@@ -23,18 +23,23 @@ pub const SetCapValue.null: SetCapValue = SetCapValue { r: 0 }
 /// For an object that no other thread can see yet.
 @inline(always) pub fn SetCapValue.capSet_init(this: SetCapValue, v: SetEnumValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Release) }
 @inline(always) pub fn SetCapValue.capSet_set(this: SetCapValue, v: SetEnumValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn SetCapValue.levels_(this: SetCapValue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn SetCapValue.levels_set(this: SetCapValue, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
+// sTLA+: how many such sets stand inside of each other here, see {@link Nested}.
 // Constructor
 pub fn SetCapValue.init(this: SetCapValue, set1: Value, set2: Value, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     EnumerableValue.init(EnumerableValue { r: this.r }, vm, mut th)?
     this.set1_set(set1, vm)
     this.set2_set(set2, vm)
     this.capSet_init(SetEnumValue.null, vm)
+    this.levels_set(Nested.levels_Value_Value(set1, set2, Nested.on(vm, mut th)?), vm)
+    // sTLA+
     return ()
 }
 pub fn SetCapValue.new(a0: Value, a1: Value, vm: VM, mut th: Th) -> SetCapValue needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = SetCapValue { r: alloc(C_SetCapValue, 6, vm, mut th)? }.keep(sf, 0, vm)
+    let this = SetCapValue { r: alloc(C_SetCapValue, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -109,6 +114,10 @@ pub fn SetCapValue.equals(this: SetCapValue, obj: Object, vm: VM, mut th: Th) ->
 pub fn SetCapValue.member(this: SetCapValue, elem: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     try {
+        if this.levels_(vm) >= Nested.ASKED_(Nested.on(vm, mut th)?) {
+            return leave(Nested.member(Value { r: this.r }, elem, Nested.on(vm, mut th)?, mut th)?, sf, mut th)
+        }
+        // sTLA+
         return leave(Value.member_v(this.set1_(vm).nn(0x3ae38a1)?, elem, vm, mut th)? && Value.member_v(this.set2_(vm).nn(0x47cb678)?, elem, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 1
@@ -603,6 +612,10 @@ pub fn SetCapValue.elements(this: SetCapValue, vm: VM, mut th: Th) -> ValueEnume
     try {
         let capSet: SetEnumValue = this.capSet_(vm)
         if capSet.r == 0 {
+            if (this.levels_(vm) >= Nested.LEAST_(Nested.on(vm, mut th)?)) && !Value.coverage_(vm) {
+                return Nested.of(Value { r: this.r }, Nested.on(vm, mut th)?, mut th)?
+            }
+            // sTLA+
             return ValueEnumeration { r: SetCapValue_Enumerator.new(this, vm, mut th)?.r }
         }
         let sf = th.open(1, 1, vm)?

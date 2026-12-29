@@ -33,6 +33,7 @@ import tlc2.value.impl.Value;
 import tlc2.value.impl.ValueVec;
 import util.Assert;
 import util.ToolIO;
+import util.UniqueString;
 
 public class TLC implements ValueConstants
 {
@@ -153,84 +154,37 @@ public class TLC implements ValueConstants
         // Another worker may sort a shared fcn1 or fcn2 while this one reads it.
         fcn1 = fcn1.snapshot();
         fcn2 = fcn2.snapshot();
-        ValueVec dom = new ValueVec();
-        ValueVec vals = new ValueVec();
-        Value [] vals1 = fcn1.values;
-        Value [] vals2 = fcn2.values;
-
-        Value [] dom1 = fcn1.domain;
-        if (dom1 == null)
-        {
-            IntervalValue intv1 = fcn1.intv;
-            final int sz = intv1.size();
-            for (int i = 0; i < sz; i++)
-            {
-                dom.addElement(IntValue.gen(intv1.low + i));
-                vals.addElement(vals1[i]);
-            }
-        } else
-        {
-            for (int i = 0; i < dom1.length; i++)
-            {
-                dom.addElement(dom1[i]);
-                vals.addElement(vals1[i]);
-            }
+        // sTLA+: the same without lists that grow, and names and numbers are compared here: nothing can go wrong with two of one kind.
+        final Value[] vals1 = fcn1.values, vals2 = fcn2.values, dom1 = fcn1.domain, dom2 = fcn2.domain;
+        final int len1 = vals1.length;
+        Value[] domain = new Value[len1 + vals2.length], values = new Value[len1 + vals2.length];
+        System.arraycopy(vals1, 0, values, 0, len1);
+        if (dom1 != null) { System.arraycopy(dom1, 0, domain, 0, len1); }
+        else { for (int i = 0; i < len1; i++) { domain[i] = IntValue.gen(fcn1.intv.low + i); } }
+        int n = len1;
+        for (int i = 0; i < vals2.length; i++) {
+            final Value val = dom2 != null ? dom2[i] : IntValue.gen(fcn2.intv.low + i);
+            final boolean found;
+            if (dom1 == null && val instanceof IntValue) { final int x = ((IntValue) val).val; found = len1 > 0 && x >= fcn1.intv.low && x <= fcn1.intv.high; }
+            else { found = in(val, domain, len1); }
+            if (!found) { domain[n] = val; values[n++] = vals2[i]; }
         }
-
-        int len1 = dom.size();
-        Value [] dom2 = fcn2.domain;
-        if (dom2 == null)
-        {
-            IntervalValue intv2 = fcn2.intv;
-            final int sz = intv2.size();
-            for (int i = 0; i < sz; i++)
-            {
-                Value val = IntValue.gen(intv2.low + i);
-                boolean found = false;
-                for (int j = 0; j < len1; j++)
-                {
-                    if (val.equals(dom.elementAt(j)))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                {
-                    dom.addElement(val);
-                    vals.addElement(vals2[i]);
-                }
-            }
-        } else
-        {
-            for (int i = 0; i < dom2.length; i++)
-            {
-            	Value  val = dom2[i];
-                boolean found = false;
-                for (int j = 0; j < len1; j++)
-                {
-                    if (val.equals(dom.elementAt(j)))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                {
-                    dom.addElement(val);
-                    vals.addElement(vals2[i]);
-                }
-            }
-        }
-
-        Value [] domain = new Value[dom.size()];
-        Value [] values = new Value[dom.size()];
-        for (int i = 0; i < domain.length; i++)
-        {
-            domain[i] = dom.elementAt(i);
-            values[i] = vals.elementAt(i);
-        }
+        if (n < domain.length) { domain = java.util.Arrays.copyOf(domain, n); values = java.util.Arrays.copyOf(values, n); }
         return new FcnRcdValue(domain, values, false);
+    }
+
+    /** sTLA+: whether one of the first <code>n</code> values is equal to <code>val</code>, asked in this order. */
+    private static boolean in(final Value val, final Value[] l, final int n) {
+        if (val instanceof StringValue) {
+            final UniqueString u = ((StringValue) val).val;
+            for (int j = 0; j < n; j++) { final Value x = l[j]; if (x instanceof StringValue ? u.equals(((StringValue) x).val) : val.equals(x)) { return true; } }
+        } else if (val instanceof IntValue) {
+            final int u = ((IntValue) val).val;
+            for (int j = 0; j < n; j++) { final Value x = l[j]; if (x instanceof IntValue ? u == ((IntValue) x).val : val.equals(x)) { return true; } }
+        } else {
+            for (int j = 0; j < n; j++) { if (val.equals(l[j])) { return true; } }
+        }
+        return false;
     }
 
     public static Value SortSeq(Value s, Value cmp)

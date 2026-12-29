@@ -2,31 +2,51 @@ package stla.spec;
 
 import java.util.Arrays;
 
-/** Fingerprints in one array. A place is chosen by the upper bits, so the array is nearly sorted. 0 stands for an empty place. */
+/** Fingerprints in one block outside of the heap, see {@link Blocks}. A place is chosen by the upper bits, so they are nearly sorted. 0 stands for an empty place. */
 final class Table {
-  private final long[] t; private int n; private boolean zero;
+  private final Blocks b; private final long t, places; private long n; private boolean zero;
   /** Bytes for so many fingerprints: a fifth of the places stays empty, so that few have to be looked at. */
   static long bytes(long n) { return 8 * places(n); }
   private static long places(long n) { return n + n / 4 + 16; }
-  /** For so many fingerprints at most. */
-  Table(long n) { t = new long[(int) places(n)]; }
+  private Table(Blocks b, long places) { this.b = b; t = b.at; this.places = places; }
+  /** For so many fingerprints at most; null if there is no memory for them. */
+  static Table of(long n) { long p = places(n); Blocks b = Blocks.of(8 * p); if (b == null) return null; if (!b.upto(8 * p)) { b.leave(); return null; } return new Table(b, p); }
+  void leave() { b.leave(); }
+  private long at(long q) { return Machine.get(t + 8 * q); }
   long size() { return n + (zero ? 1 : 0); }
-  private int place(long fp) { return (int) ((fp >>> 32) * t.length >>> 32); }
-  boolean contains(long fp) { if (fp == 0) return zero; int q = place(fp); long x; while ((x = t[q]) != 0) { if (x == fp) return true; if (++q == t.length) q = 0; } return false; }
+  private long place(long fp) { return Math.unsignedMultiplyHigh(fp, places); }
+  boolean contains(long fp) { if (fp == 0) return zero; long q = place(fp), x; while ((x = at(q)) != 0) { if (x == fp) return true; if (++q == places) q = 0; } return false; }
   /** Whether it is new. */
   boolean add(long fp) {
     if (fp == 0) { if (zero) return false; return zero = true; }
-    int q = place(fp); long x; while ((x = t[q]) != 0) { if (x == fp) return false; if (++q == t.length) q = 0; }
-    t[q] = fp; n++; return true;
+    long q = place(fp), x; while ((x = at(q)) != 0) { if (x == fp) return false; if (++q == places) q = 0; }
+    Machine.put(t + 8 * q, fp); n++; return true;
   }
-  long[] all() { long[] r = new long[n + (zero ? 1 : 0)]; int k = zero ? 1 : 0; for (long fp : t) if (fp != 0) r[k++] = fp; return r; }
+  /** Those whose first `more` bits are `at` go into `to`, from `k` on; if that is null, they are only counted. They stand where they belong or behind it, with no empty place in between. */
+  private int some(int more, long at, long[] to, int k) {
+    if (more == 0) { for (long q = 0; q < places; q++) { long x = at(q); if (x != 0) { if (to != null) to[k] = x; k++; } } }
+    else for (long q = place(at << 64 - more), n = place(at << 64 - more | -1L >>> more) - q; ; n--, q = q + 1 == places ? 0 : q + 1) { long x = at(q); if (x == 0 && n <= 0) break; if (x == 0 || x >>> 64 - more != at) continue; if (to != null) to[k] = x; k++; }
+    if (zero && at == 0) { if (to != null) to[k] = 0; k++; } return k;
+  }
+  /** Fingerprints in lists by their first bits: when many states are there, no array may be as long as all of them. */
+  static final class Lists {
+    /** So many shall be in a list. `-Dstla.compile.list=N`, for tests. */ private static final long EACH = Long.getLong("stla.compile.list", Math.max(1 << 12, Math.min(1 << 20, Blocks.HEAP >> 10)));
+    private static final int BITS = 10, PART = 1 << BITS; private final int more; private final long[][][] l; private final int[] n;
+    Lists(long all) { int m = 0; while (all >> m > EACH && m < 16) m++; more = m; l = new long[1 << m][1][]; n = new int[1 << m]; }
+    void add(long x) { int b = more == 0 ? 0 : (int) (x >>> 64 - more), k = n[b]++, p = k >> BITS; if (p == l[b].length) l[b] = Arrays.copyOf(l[b], 2 * p); if (l[b][p] == null) l[b][p] = new long[PART]; l[b][p][k & PART - 1] = x; }
+    /** One of the lists, with those of `old`, in order and without the first bits: those are the same. The list is empty then. */
+    private long[] take(int b, Table old) {
+      int m = n[b]; long[] a = new long[old == null ? m : old.some(more, b, null, m)]; for (int k = 0; k < m; k += PART) { System.arraycopy(l[b][k >> BITS], 0, a, k, Math.min(PART, m - k)); l[b][k >> BITS] = null; }
+      if (old != null) old.some(more, b, a, m); if (more > 0) for (int i = 0; i < a.length; i++) a[i] <<= more; sort(a); return a;
+    }
+  }
   /**
-   * What `checkFPs` of TLC's sets says: they are told apart by the first `bits` bits, and each has the numbers without the first bit, in order.
+   * What `checkFPs` of TLC's sets says about the fingerprints in both: they are told apart by the first `bits` bits, and each has the numbers without the first bit, in order.
    * The answer is the smallest distance of two neighbors in one of them.
    */
-  static long distance(long[] a, int bits) {
-    sort(a); long d = Long.MAX_VALUE;
-    for (int i = 1; i < a.length; i++) { long x = a[i - 1], y = a[i]; if (x >>> 64 - bits == y >>> 64 - bits) d = Math.min(d, (y & Long.MAX_VALUE) - (x & Long.MAX_VALUE)); }
+  static long distance(Table old, Lists l, int bits) {
+    long d = Long.MAX_VALUE, x = 0; boolean any = false;
+    for (int b = 0; b < l.n.length; b++) for (long z : l.take(b, old)) { long y = l.more == 0 ? z : (long) b << 64 - l.more | z >>> l.more; if (any && x >>> 64 - bits == y >>> 64 - bits) d = Math.min(d, (y & Long.MAX_VALUE) - (x & Long.MAX_VALUE)); x = y; any = true; }
     return d;
   }
   /** Sorts numbers without a sign that are spread evenly: first by the upper bits, so that few of them share a place, and then the neighbors. */

@@ -62,7 +62,7 @@ static int64_t said(int64_t r) { if (r < 0) errno = linux_error(errno); return r
 // ---------------------------------------------------------------- files
 
 static int own_flags(int f) {
-  return (f & 3) | (f & 0x40 ? O_CREAT : 0) | (f & 0x80 ? O_EXCL : 0) | (f & 0x200 ? O_TRUNC : 0) | (f & 0x400 ? O_APPEND : 0) | (f & 0x10000 ? O_DIRECTORY : 0) | (f & 0x80000 ? O_CLOEXEC : 0);
+  return (f & 3) | (f & 0x40 ? O_CREAT : 0) | (f & 0x80 ? O_EXCL : 0) | (f & 0x200 ? O_TRUNC : 0) | (f & 0x400 ? O_APPEND : 0) | (f & 0x10000 ? O_DIRECTORY : 0) | (f & 0x80000 ? O_CLOEXEC : 0) | (f & 0x20000 ? O_NOFOLLOW : 0) | ((f & 0x101000) == 0x101000 ? O_SYNC : f & 0x1000 ? O_DSYNC : 0);
 }
 #if defined(__APPLE__)
 /// A file that holds this text: what is written into a pipe can be read from its other end.
@@ -132,6 +132,9 @@ int stla_unlink(const char *path) {
 int stla_rmdir(const char *path) { return (int) said(rmdir(path)); }
 int stla_mkdir(const char *path, uint32_t mode) { return (int) said(mkdir(path, (mode_t) mode)); }
 int stla_rename(const char *a, const char *b) { return (int) said(rename(a, b)); }
+int stla_replace(const char *a, const char *b) { return stla_rename(a, b); }
+/// Only Windows has these names, see windows.c.
+int64_t stla_named(int what, const char *path, char *b, size_t n) { errno = 38; return -1; }
 int stla_chmod(const char *path, uint32_t mode) { return (int) said(chmod(path, (mode_t) mode)); }
 /// Entries of a folder, each one with its number, a word that nobody reads, its length, its kind and its name.
 int64_t stla_getdents64(int fd, uint8_t *b, size_t n) {
@@ -329,7 +332,8 @@ int stla_pipe2(int *fds, int flags) {
 }
 /// The place for what a program does at its start: 128 bytes, see runtime/sys.blood.
 _Static_assert(sizeof(posix_spawn_file_actions_t) <= 128, "more than runtime/sys.blood has");
-int stla_posix_spawnp(int *pid, const char *path, void *actions, uint64_t attributes, char *const *args, char *const *env) { pid_t p = 0; int e = posix_spawnp(&p, path, actions, 0, args, env); *pid = p; return linux_error(e); }
+/// `variables` is the memory that `env` points into. Nothing here needs it, but `env` is only a list of numbers for Blood, which gives back what nobody uses any more.
+int stla_posix_spawnp(int *pid, const char *path, void *actions, uint64_t attributes, char *const *args, char *const *env, const char *variables) { pid_t p = 0; int e = posix_spawnp(&p, path, actions, 0, args, env); (void) variables; *pid = p; return linux_error(e); }
 int stla_posix_spawn_file_actions_init(void *a) { return posix_spawn_file_actions_init(a); }
 int stla_posix_spawn_file_actions_adddup2(void *a, int from, int to) { return posix_spawn_file_actions_adddup2(a, from, to); }
 #if defined(__APPLE__)

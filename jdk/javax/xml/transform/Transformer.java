@@ -44,7 +44,7 @@ public class Transformer {
     w.write('>');
     for (Node c = e.getFirstChild(); c != null; ) {
       if (c instanceof Element) { line(depth + 1); element(c, depth + 1); c = c.getNextSibling(); continue; }
-      if (c instanceof CDATASection) { String s = c.getNodeValue(); if (!s.isEmpty()) { w.write("<![CDATA["); w.write(s.replace("]]>", "]]]]><![CDATA[>")); w.write("]]>"); } c = c.getNextSibling(); continue; }
+      if (c instanceof CDATASection) { String s = c.getNodeValue(); if (!s.isEmpty()) { w.write("<![CDATA["); w.write(s.replace("]]>", "]]]]><![CDATA[>").replace("\n", System.lineSeparator())); w.write("]]>"); } c = c.getNextSibling(); continue; }
       if (c instanceof Comment) { if (mixed) line(depth + 1); w.write("<!--" + c.getNodeValue() + "-->"); c = c.getNextSibling(); continue; }
       StringBuilder b = new StringBuilder();
       for (; c instanceof Text && !(c instanceof CDATASection); c = c.getNextSibling()) b.append(c.getNodeValue());

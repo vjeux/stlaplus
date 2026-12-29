@@ -420,6 +420,8 @@ public abstract class AbstractChecker
      * Create the partial state space for given starting state up
      * to the given depth or the number of states.
      */
+    /** sTLA+: a worker waits for the first check of temporal properties, see `stla.spec.Live.early`. */
+    volatile boolean asked;
     public final int runTLC(int depth) throws Exception
     {
         if (depth < 2)
@@ -446,7 +448,7 @@ public abstract class AbstractChecker
         // LL 11 October 2009
         synchronized (this)
         {
-            if (!this.done)
+            if (!this.done && !this.asked) // sTLA+
             {
 
                 this.wait(3000);
@@ -468,6 +470,7 @@ public abstract class AbstractChecker
         while (true)
         {
             result = this.doPeriodicWork();
+            this.asked = false; // sTLA+
             if (result != EC.NO_ERROR)
             {
                 return result;

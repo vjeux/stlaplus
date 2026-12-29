@@ -124,8 +124,9 @@ final class Tests {
   private Pack made;
   void free() { made = null; if (stepsAt != 0) Machine.free(stepsAt, stepsSize); stepsAt = 0; for (Batch[] x : List.of(enabled, steps, states, nodes, ones)) free(x); if (exact != null) free(exact); exact = null; }
   private static void free(Batch[] l) { for (Batch b : l) { if (b.at != 0) Machine.free(b.at, b.bytes); b.at = 0; } }
-  /** Makes the code for a layout; false if that is not possible. */
-  boolean make(Pack p) {
+  /** Makes the code for a layout; false if that is not possible. If the memory ends in the middle, some tests still have what belongs to the code that was there before. */
+  boolean make(Pack p) { try { return make1(p); } catch (OutOfMemoryError e) { codes = null; throw e; } }
+  private boolean make1(Pack p) {
     free(); boolean again = codes != engine.codes; codes = engine.codes; if (again) { near = null; if (certain()) { Code c = engine.check(engine.old, engine.words + 1, () -> { engine.comp.near(engine.old); engine.comp.result(engine.comp.code.constant(1)); }); if (certain()) near = c; } }
     Batch[] l = make(enabled, p, again); if (l == null) return false; enabled = l; if ((l = make(steps, p, again)) == null) return false; steps = l; if ((l = make(states, p, again)) == null) return false; states = l; if ((l = make(nodes, p, again)) == null) return false; nodes = l;
     if (lazy && !asks(p, again)) return false;
@@ -218,7 +219,7 @@ final class Tests {
     int w = t.width(), each = live.stepWords, one = 2 * w + 1 + enabled.length; long[] r = new long[n * each]; ready = made == t.layout(); int k = 0; boolean code = ready && Run.MACHINE == 1 && steps.length == each; for (Batch b : steps) { code &= !b.always; if (!b.always) one = Math.max(one, b.code.slots); } for (Batch b : enabled) code &= !b.always;
     if (code) {
       int[] e = new int[enabled.length], s = new int[each]; int slots = one + w + 1; for (int i = 0; i < e.length; i++) { e[i] = enabled[i].code.hold; slots = Math.max(slots, one + enabled[i].code.slots); } for (int i = 0; i < each; i++) s[i] = steps[i].code.hold; if (regs.length < slots) regs = new long[slots];
-      if (stepsAt == 0) { Steps m = new Steps(w, e, s, one, certain()); byte[] c = m.code(); stepsSize = m.n; stepsAt = Machine.code(c); }
+      if (stepsAt == 0) { Steps m = new Steps(w, t.compared(), e, s, one, certain()); byte[] c = m.code(); stepsSize = m.n; stepsAt = Machine.code(c); }
       if (stepsAt != 0) { long[] words = new long[Loop.LENGTH + e.length + each + 1]; int p = Loop.LENGTH; for (Batch b : enabled) words[p++] = b.at; for (Batch b : steps) words[p++] = b.at; for (int i = 0; i < n; i++) r[i * each] = l[i]; words[Loop.LIMIT] = n; while (k < n) { words[Loop.HEAD] = k; t.sweep(stepsAt, words, r, regs); k = (int) words[Loop.HEAD]; if (k < n) { late(t, l[k], r, k * each); k++; } } return r; }
     }
     for (; k < n; k++) late(t, l[k], r, k * each); return r;
@@ -284,7 +285,7 @@ final class Tests {
     long at = 0; int bytes = 0, each = nodes.length; int[] bit = new int[each]; long[] words = new long[Loop.LENGTH + each], said = new long[MANY * each];
     try {
       boolean code = ready && Run.MACHINE == 1; int[] holds = new int[each]; for (int i = 0; i < each; i++) { Batch b = nodes[i]; bit[i] = b.from; code &= !b.always; if (code) { holds[i] = b.code.hold; words[Loop.LENGTH + i] = b.at; } }
-      if (code) { Sweep s = new Sweep(t.width(), holds); byte[] c = s.code(); bytes = s.n; at = Machine.code(c); }
+      if (code) { Sweep s = new Sweep(t.width(), t.compared(), holds); byte[] c = s.code(); bytes = s.n; at = Machine.code(c); }
       for (int k = from; k < n; k++) {
         // As many as possible at once; where a predicate asks, this one is done alone.
         if (at != 0) { int z = Math.min(n, k + MANY); words[Loop.HEAD] = k; words[Loop.LIMIT] = z; t.sweep(at, words, said, regs); int stop = (int) words[Loop.HEAD]; live.begin(k, stop, bit, said); if (stop == z) { k = z - 1; continue; } k = stop; }

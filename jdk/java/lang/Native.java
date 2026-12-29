@@ -59,10 +59,27 @@ final class Native {
       try { c = Class.forName(name, false, ClassLoader.getSystemClassLoader()); }
       catch (NoClassDefFoundError | ClassNotFoundException e) { refuse("Error: Could not find or load main class " + name + "\nCaused by: " + e); }
       catch (LinkageError e) { refuse("Error: LinkageError occurred while loading main class " + name + "\n\t" + e); }
-      main(c, args);
+      main(c, Sys.windows() ? files(args) : args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();
     System.exit(0);
+  }
+  /** Windows leaves `*` and `?` to each program. Java's launcher puts the names of all files there that the last part of the path fits, if it finds any, and forgets `.` and `..` in the path. In quotes these characters mean nothing: `main.blood` knows which words they are. */
+  private static String[] files(String[] args) {
+    java.util.List<String> marked = Sys.all('x'), l = new java.util.ArrayList<>();
+    if (marked.isEmpty()) return args;
+    for (int i = 0; i < args.length; i++) {
+      int before = l.size();
+      if (marked.contains(String.valueOf(i))) try {
+        // Not as a `Path`: that cannot have these characters.
+        java.io.File p = new java.io.File(args[i]);
+        java.nio.file.Path d = java.nio.file.Path.of(p.getParent() == null ? "" : p.getParent());
+        java.nio.file.PathMatcher m = d.getFileSystem().getPathMatcher("glob:" + p.getName());
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> s = java.nio.file.Files.newDirectoryStream(d)) { for (java.nio.file.Path f : s) if (m.matches(f.getFileName())) l.add(f.normalize().toString()); }
+      } catch (java.io.IOException | RuntimeException e) { while (l.size() > before) l.remove(l.size() - 1); }
+      if (l.size() == before) l.add(args[i]);
+    }
+    return l.toArray(new String[0]);
   }
   private static void refuse(String s) { System.err.println(s); System.exit(1); }
   /** The class that the manifest of a jar names. Java's launcher reads the manifest in a way of its own, and then the library reads it again. */
@@ -111,8 +128,29 @@ private static void main(Class<?> c, String[] args) throws Throwable {
   System.exit(1);
 }
 /** Memory for the text of an error that nobody catches, when all the rest is in use. */
-  private static byte[] reserve = new byte[65536];
-  static void uncaught(Throwable e) { if (e instanceof OutOfMemoryError) reserve = null; Thread.currentThread().uncaught(e); }
+  static byte[] reserve = new byte[65536];
+  static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }
+  /** What Java says if an exception came while somebody said something about an exception that nobody catches. It needs no memory: often that is what is missing. */
+  static void last(Throwable x, String thread) {
+    try {
+      synchronized (LINE) {
+        int n = put(put(0, "\nException: "), x.getClass() == OutOfMemoryError.class ? "java.lang.OutOfMemoryError" : x.getClass().getName());
+        Sys.write(2, LINE, 0, put(put(put(n, " thrown from the UncaughtExceptionHandler in thread \""), thread), "\"\n"));
+      }
+    } catch (Throwable y) { }
+  }
+  private static final byte[] LINE = new byte[1024];
+  /** Writes a text into `LINE` from this place on, and says where it ends. What is in it goes out before it is full. Java writes this line in the UTF-8 of class files, whatever the locale is. */
+  private static int put(int n, String s) {
+    for (int i = 0; i < s.length(); i++) {
+      if (n > LINE.length - 3) { Sys.write(2, LINE, 0, n); n = 0; }
+      int c = s.charAt(i);
+      if (c != 0 && c < 0x80) { LINE[n++] = (byte) c; continue; }
+      if (c < 0x800) LINE[n++] = (byte) (0xc0 | c >> 6); else { LINE[n++] = (byte) (0xe0 | c >> 12); LINE[n++] = (byte) (0x80 | c >> 6 & 63); }
+      LINE[n++] = (byte) (0x80 | c & 63);
+    }
+    return n;
+  }
 
   /** Why System.arraycopy did not do it. */
   static RuntimeException badCopy(Object a, int from, Object b, int to, int n) {

@@ -23,14 +23,20 @@ public class Runtime {
   public boolean removeShutdownHook(Thread hook) { synchronized (hooks) { check(); return hooks.remove(hook); } }
   private static void allowed(int code) { SecurityManager s = System.getSecurityManager(); if (s != null) s.checkExit(code); }
   public void exit(int code) { allowed(code); end(code); }
+  /** Where whoever comes second waits. */
+  private final Object never = new Object();
+  /** Whatever goes wrong here, the program ends, as in Java. Often it ends because the memory is full, so nothing that has to work needs any. */
   void end(int code) {
-    List<Thread> l = null;
-    synchronized (hooks) { if (!down) { down = true; l = new ArrayList<>(hooks); } }
+    boolean first;
+    synchronized (hooks) { first = !down; down = true; }
     // As in Java, who comes second waits for ever.
-    if (l == null) { Object o = new Object(); synchronized (o) { while (true) try { o.wait(); } catch (InterruptedException e) { } } }
-    for (Thread t : l) t.start();
-    for (Thread t : l) while (true) try { t.join(); break; } catch (InterruptedException e) { }
-    File.deleteAtExit();
+    if (!first) synchronized (never) { while (true) try { never.wait(); } catch (InterruptedException | OutOfMemoryError e) { } }
+    // What was kept back for the text of an error is for the hooks now. From here on nobody changes the list.
+    Native.reserve = null;
+    int n = hooks.size();
+    for (int i = 0; i < n; i++) try { hooks.get(i).start(); } catch (Throwable e) { }
+    for (int i = 0; i < n; i++) try { while (true) try { hooks.get(i).join(); break; } catch (InterruptedException | OutOfMemoryError e) { } } catch (Throwable e) { }
+    try { File.deleteAtExit(); } catch (Throwable e) { }
     Sys.exit(code);
   }
   public void halt(int code) { allowed(code); Sys.exit(code); }

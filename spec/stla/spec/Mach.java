@@ -109,8 +109,8 @@ final class Mach extends Bytes {
     for (Part x : parts) if (!x.misses.isEmpty()) missing(x, where, saved);
     if ((looks || drains) && !once) {
       // An answer was missing. rax has the place where the code goes on, from its start. Inside of calls, rdi points at the frame of the function that has asked: its distance from the first frame stands there, with the place that brings back its registers.
-      for (Part x : parts) if (calls && !x.misses.isEmpty()) { x.reload = n; reload(x); read(RAX, RDI, x.hold * 8); at(RAX); }
-      for (Object[] r : reloads) fill((Integer) r[0], ((Part) r[1]).reload);
+      for (Part x : parts) if (calls && (!x.misses.isEmpty() || x == top && !emptied.isEmpty())) { x.reload = n; reload(x); read(RAX, RDI, x.hold * 8); at(RAX); }
+      for (Object[] r : reloads) { int at = ((Part) r[1]).reload; if (at == 0) throw new IllegalStateException("nobody brings the registers back"); fill((Integer) r[0], at); } // 0 is the start: all would begin again
       here(again); if (ARM) write(Arm.ZERO, RDI, where * 8); else { put(0x31, 0xc9); write(RCX, RDI, where * 8); } if (calls) { if (ARM) { arm.load(T, RDI, (where + 1) * 8); arm.op(0, RDI, RDI, T); } else mem(0x03, RDI, RDI, (where + 1) * 8); } else reload(top); at(RAX);
     }
     tables(); part = null; consts = c.consts; place = top.place;

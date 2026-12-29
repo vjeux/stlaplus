@@ -36,7 +36,8 @@ public final class Dns {
   /** The addresses in the file. In a line with several of them Java takes all. */
   private static List<InetAddress> servers() {
     List<InetAddress> l = new ArrayList<>();
-    try (BufferedReader r = new BufferedReader(new FileReader("/etc/resolv.conf", java.nio.charset.StandardCharsets.ISO_8859_1))) {
+    if (Sys.windows()) for (String a : NetworkInterface.asked(4)) try { l.add(InetAddress.getByName(a)); } catch (IOException e) { }
+    else try (BufferedReader r = new BufferedReader(new FileReader("/etc/resolv.conf", java.nio.charset.StandardCharsets.ISO_8859_1))) {
       for (String s; (s = r.readLine()) != null; ) {
         StringTokenizer t = new StringTokenizer(s);
         if (!t.hasMoreTokens() || !t.nextToken().equals("nameserver")) continue;
@@ -86,7 +87,7 @@ public final class Dns {
       while (true) {
         long left = (end - System.nanoTime()) / 1000000;
         if (left <= 0 || Sys.poll(f, 1, (int) left) == 0) throw new SocketTimeoutException();
-        int n = Sys.read(f, b, 0, b.length);
+        int n = Sys.read(f, b, 0, b.length, false);
         if (n < 0) throw new PortUnreachableException();
         // Answers to other questions do not count.
         if (b[0] == q[0] && b[1] == q[1]) { check(b); return Arrays.copyOf(b, n); }

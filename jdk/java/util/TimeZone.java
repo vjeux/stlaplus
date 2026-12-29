@@ -2,7 +2,7 @@ package java.util;
 
 import java.io.*;
 
-/** Time zones from the files in /usr/share/zoneinfo, with the names that Java gives them. */
+/** Time zones from the files in /usr/share/zoneinfo, with the names that Java gives them. Where these are missing, as on Windows, there is a copy of the rules that Java 21.0.13 has: resources/tables/zone-data.txt. */
 public class TimeZone implements Cloneable, java.io.Serializable {
   public static final int SHORT = 0, LONG = 1;
   private static final String FILES = "/usr/share/zoneinfo/";
@@ -142,6 +142,24 @@ public class TimeZone implements Cloneable, java.io.Serializable {
 
   private static int be(byte[] b, int i) { return (b[i] & 0xff) << 24 | (b[i + 1] & 0xff) << 16 | (b[i + 2] & 0xff) << 8 | b[i + 3] & 0xff; }
   private static byte[] file(String path) { try (InputStream in = new FileInputStream(path)) { return in.readAllBytes(); } catch (IOException e) { return null; } }
+  /** Reads what a zone does: from the files of the system, or from our own. */
+  private static byte[] rules(String name) { byte[] b = Sys.windows() ? null : file(FILES + name); return b != null ? b : own(name); }
+  /** For each different zone a line with its names, two bytes for the length, and what its file would have. */
+  private static byte[] all;
+  private static synchronized byte[] own(String name) {
+    if (all == null) {
+      all = new byte[0];
+      try (InputStream in = Resources.table("zone-data.txt")) { if (in != null) all = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(Base64.getMimeDecoder().decode(in.readAllBytes()))).readAllBytes(); } catch (IOException e) { }
+    }
+    for (int i = 0; i < all.length; ) {
+      int e = i;
+      while (all[e] != '\n') e++;
+      int n = (all[e + 1] & 0xff) << 8 | all[e + 2] & 0xff;
+      if ((" " + new String(all, i, e - i, java.nio.charset.StandardCharsets.ISO_8859_1) + " ").contains(" " + name + " ")) return Arrays.copyOfRange(all, e + 3, e + 3 + n);
+      i = e + 3 + n;
+    }
+    return null;
+  }
   /** Reads a compiled zone; takes the part with 64-bit times. */
   private boolean read(byte[] b) {
     if (b == null || b.length < 44 || b[0] != 'T' || b[1] != 'Z') return false;
@@ -228,7 +246,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     int k = FORMER.indexOf(" " + id + "=");
     String file = k < 0 ? id : FORMER.substring(k + n + 2, FORMER.indexOf(' ', k + 1));
     // The file of UTC says nothing that is not known.
-    return z.rule != null || z.winterName.equals("UTC") || z.read(file(FILES + file)) || z.winterName.equals("GMT") && z.summerName.equals("GMT") ? z : null;
+    return z.rule != null || z.winterName.equals("UTC") || z.read(rules(file)) || z.winterName.equals("GMT") && z.summerName.equals("GMT") ? z : null;
   }
   private static TimeZone fixed(int seconds) { return fixed(seconds, seconds < 0); }
   private static TimeZone fixed(int seconds, boolean minus) {
@@ -266,6 +284,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
 
   /** The zone of the system: from TZ, or from where /etc/localtime leads. */
   private static String system() {
+    if (Sys.windows()) return ofWindows();
     String s = System.getenv("TZ");
     if (s == null || s.isEmpty()) {
       byte[] b = new byte[4096];
@@ -276,6 +295,19 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     }
     if (s.startsWith(":")) s = s.substring(1);
     return s.startsWith("posix/") ? s.substring(6) : s;
+  }
+  /** The zone that Windows has, by its name there and the user's country. If summer time is switched off, only the hours count. */
+  private static String ofWindows() {
+    byte[] b = new byte[1024];
+    int n = Sys.named(3, new byte[1], b);
+    if (n <= 0) return null;
+    String[] w = Host.text(b, 0, n).split("\t", -1);
+    if (!w[2].isEmpty()) { int m = Integer.parseInt(w[2]); return m == 0 ? "GMT" : fixed(m * 60).id; }
+    String l = null;
+    try (InputStream in = Resources.table("zones-of-windows.txt")) { if (in != null) l = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1); } catch (IOException e) { }
+    if (l == null) return null;
+    for (String country : new String[] {w[1], "001"}) { int i = ("\n" + l).indexOf("\n" + w[0] + "\t" + country + "\t"); if (i >= 0) { i += w[0].length() + country.length() + 2; return l.substring(i, l.indexOf('\n', i)); } }
+    return null;
   }
   /** The zone whose file is the same. */
   private static String same(byte[] b, String dir) {
@@ -308,7 +340,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
     String tz = System.getenv("TZ");
     if (tz != null && tz.startsWith(":")) tz = tz.substring(1);
     if (tz == null) z.read(file("/etc/localtime"));
-    else if (!tz.isEmpty() && !z.read(file(tz.startsWith("/") ? tz : FILES + tz))) z.rule = new Rule(tz);
+    else if (!tz.isEmpty() && !z.read(tz.startsWith("/") ? file(tz) : rules(tz))) z.rule = new Rule(tz);
     long t = System.currentTimeMillis() / 1000;
     int away = z.getOffset(t * 1000) / 1000;
     return (t + away) / 60 % 1440 == t / 60 % 1440 ? "GMT" : "GMT" + DateText.zone(away, ":");

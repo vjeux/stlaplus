@@ -70,7 +70,10 @@ public class Thread implements Runnable {
     try { run(); } catch (Throwable e) { uncaught(e); }
     synchronized (this) { state = 2; this.slot = 0; locals = null; held = null; notifyAll(); }
   }
-  final void uncaught(Throwable e) { try { getUncaughtExceptionHandler().uncaughtException(this, e); } catch (Throwable t) { } }
+  final void uncaught(Throwable e) {
+    if (e instanceof OutOfMemoryError) Native.reserve = null;
+    try { getUncaughtExceptionHandler().uncaughtException(this, e); } catch (Throwable x) { Native.last(x, name); }
+  }
 
   public final void join() throws InterruptedException { join(0); }
   public final synchronized void join(long ms) throws InterruptedException {

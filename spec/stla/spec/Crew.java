@@ -18,14 +18,14 @@ import java.util.*;
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
  */
 final class Crew {
-  private static final int BITS = Store.BITS, PART = 1 << BITS, BLOCK = 64;
+  private static final int BLOCK = 64;
   /** So many pieces a worker takes at most at once, and so many blocks of 64 rows it gets at most. The more there is to do, the less often the workers should have to wait for each other. */
   private static final int MANY = 16;
   /** For tests: the most rows in a piece; how many states have to wait before a phase begins; it ends after so many pieces; and tables with so many places grow by the work of all. */
   static final int LARGE = Integer.getInteger("stla.compile.crew.large", 1 << 16);
   static final int LEAST = Integer.getInteger("stla.compile.crew.least", 4 * BLOCK); private static final int MOST = Math.max(1, Math.min(BLOCK, Integer.getInteger("stla.compile.crew.piece", BLOCK))), END = Integer.getInteger("stla.compile.crew.end", 0);
-  /** What stands in `Store.parents` for a row without a state. */
-  static final int HOLE = -3;
+  /** What stands there for a row without a state instead of the number of the row that it came from. */
+  static final int HOLE = Rows.NONE;
   /** Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone. */
   private static final int LEFT = 0, GROW = 1, TLC = 2, TERMS = 3, STOP = 4, TESTED = 5, SLOW = 6; private static final String[] WHY = {"nothing left", "more room", "TLC", "answers", "stopped", "test", "slow"};
 
@@ -43,17 +43,25 @@ final class Crew {
   static int count(long p) { return (int) p & 255; }
   /** So many states make a piece, which should take about 20 microseconds; and so many pieces have to wait for each worker before another one comes, enough for 100. */
   private int portion = MOST, each = 1;
+  /**
+   * Where many states wait, a piece in the list has as many as it can, and whoever takes some leaves the rest there. With pieces of one state each, the list would take more memory than a word for each state that waits.
+   */
+  private int part() { return waiting > MUCH ? MOST : portion; }
+  /** For tests, `-Dstla.compile.crew.much=N`: from so many states on. */ private static final int MUCH = Integer.getInteger("stla.compile.crew.much", 1 << 12);
+  /** How many shares for a worker wait. */
+  private int shares() { return (int) Math.max(end - next, Math.min(Integer.MAX_VALUE, waiting / portion)); }
   /** How many states have to wait before a phase begins, if the store does so many in so many nanoseconds. */
   static int least(double n, double nanos) { return !FAST || nanos <= 0 ? LEAST : (int) Math.max(Math.min(8, LEAST), Math.min(LEAST, n / nanos * 100000)); }
   /** Rows that come after all others. */
-  void add(int first, int n, int level) { waiting += n; while (n > 0) { int k = Math.min(n, portion); if (end == list.length) room(); list[end++] = piece(first, k, level); first += k; n -= k; } }
+  void add(int first, int n, int level) { waiting += n; while (n > 0) { int k = Math.min(n, part()); if (end == list.length) room(); list[end++] = piece(first, k, level); first += k; n -= k; } }
   /** At most 64 rows that come before all others. */
   void front(int first, int n, int level) { if (n == 0) return; if (next == 0) room(); waiting += n; list[--next] = piece(first, n, level); }
   private void room() { int n = end - next, f = front(); long[] l = 2 * (n + f) > list.length ? new long[2 * (n + f) + 64] : list; System.arraycopy(list, next, l, f, n); list = l; next = f; end = f + n; }
   /** The next piece for the store itself; 0 if there is none. */
   long next() { if (next == end) return 0; long p = list[next++]; waiting -= count(p); return p; }
   long waiting() { return waiting; }
-  long[] all() { return Arrays.copyOfRange(list, next, end); }
+  /** The words that the list takes; how many pieces it has, and one of them. */
+  long words() { return list.length; } int pieces() { return end - next; } long piece(int i) { return list[next + i]; }
 
   /** States that a worker could not do, and how many new states it had already found from each of them. The store does them before the next phase: they come first. */
   private final Map<Integer, Integer> begun = new HashMap<>();
@@ -109,10 +117,7 @@ final class Crew {
     top = rows; most = s.most; states = given = valid; before = done = valid - waiting; tested = 0;
     // All of them together ask for an eighth of the places at once.
     run = (int) Math.max(BLOCK, Math.min(MANY * BLOCK, (most - valid) / (16L * size) & -BLOCK)); credit = (int) Math.max(BLOCK, Math.min(4 * MANY * BLOCK, (most - valid) / (8L * size)));
-    for (long i = rows; i < (long) s.parts << BITS; i = (i >> BITS) + 1 << BITS) Arrays.fill(s.parents[(int) (i >> BITS)], (int) i & PART - 1, PART, HOLE);
-    // Where each part stands has to be written down before anybody can see one of its rows in the table. So there is room for nearly all parts that can come, and `rows` does not go beyond that.
-    int all = (int) (most + (long) size * run >> BITS) + s.parts + 2; if (s.places.length < 2 * all) { s.places = new long[2 * all]; s.placed = 0; } if (s.placed < s.parts) { Machine.places(s.rows, s.parents, s.placed, s.parts, s.places); s.placed = s.parts; }
-    parts = new Parts(s.rows, s.parents, s.parts); s.engine.terms.again();
+    s.engine.terms.again();
     phases++; busy = true; begin = System.nanoTime(); all(false); ends[why]++; judge(System.nanoTime() - begin); vain = why == GROW && done == before ? vain + 1 : 0;
     for (int i = 0; i < joined; i++) hands[i].end(); for (int i = 0; i < joined; i++) hands[i].rest(); for (int i = 0; i < joined; i++) hands[i].stuck(); s.host.done(made, NONE, 0, 0); made = 0;
     if (states - done != waiting) throw new IllegalStateException("of " + states + " states " + done + " are done, but " + waiting + " wait");
@@ -156,24 +161,24 @@ final class Crew {
   // ---------------------------------------------------------------- what the workers share during a phase
 
   /**
-   * The rows as they are now. Whoever sees a row in the table also sees its part here.
-   *
    * What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the answers, see `Mach.look` and `Terms.shared`. The list of pieces, blocks of rows, the numbers of
    * states, and all that is made before a phase begins, code included, go through the monitor of this object. While they fill a larger table (`move`), each one writes only its own slice, and the old one doesn't change; they meet at the monitor when they are done.
    */
-  private static final class Parts { final long[][] rows; final int[][] parents; final int n; Parts(long[][] r, int[][] p, int n) { rows = r; parents = p; this.n = n; } }
-  private volatile Parts parts;
 
   /** The next pieces for a worker whose last ones are done. False if the phase is over. */
   private boolean take(Hand h) { int from, to; boolean r; synchronized (this) { from = joined; r = next(h); to = joined; } if (to > from) call(from, to); return r; }
   private boolean next(Hand h) {
-    h.tally(); if (h.me == 0) look(); if (END > 0 && ++tested > END) finish(TESTED);
+    h.tally(); h.part = part(); if (h.me == 0) look(); if (END > 0 && ++tested > END) finish(TESTED);
     if (idle > 0) h.close(); publish(h);
     while (!ending) {
       if (next < end) {
         // A large share for each of them only as long as enough is left for all.
-        int n = Math.max(1, Math.min(MANY, (end - next) / (2 * joined))); takes++; h.at = h.has = 0;
-        while (n-- > 0) { long p = list[next]; if (level(p) >= Store.DEEP) break; next++; waiting -= count(p); h.mine[h.has++] = p; } pieces += h.has; more((end - next) / each);
+        int n = Math.max(1, Math.min(MANY, shares() / (2 * joined))); takes++; h.at = h.has = 0;
+        while (n-- > 0 && next < end) {
+          long p = list[next]; if (level(p) >= Store.DEEP) break; int c = count(p), k = Math.min(c, portion);
+          if (k == c) next++; else { list[next] = piece(first(p) + k, c - k, level(p)); p = piece(first(p), k, level(p)); } waiting -= k; h.mine[h.has++] = p;
+        }
+        pieces += h.has; more(shares() / each);
         if (h.has > 0) return true; finish(STOP); break;
       }
       // Nothing waits. What this worker has found itself comes first. If all others have nothing to do either, that was all.
@@ -203,17 +208,14 @@ final class Crew {
     given += want; h.credit += want; return true;
   }
   private boolean rows(long n) {
-    if (n > 1 << 30) return false;
-    // Nobody can write down where more parts stand while others read that. Then this phase ends, and the next one begins with more room for it.
-    if (n - 1 >> BITS >= s.places.length / 2) return false;
-    while ((long) s.parts << BITS < n) { if (!s.part()) return false; int k = s.parts - 1; Arrays.fill(s.parents[k], HOLE); Machine.places(s.rows, s.parents, k, k + 1, s.places); s.placed = k + 1; parts = new Parts(s.rows, s.parents, k + 1); }
-    return true;
+    // No row moves when there are more, so the others can go on.
+    return n <= s.rows.rooms() || n <= Rows.MOST && s.more(n);
   }
 
   /** The old table in slices, and the next one that nobody has taken; and what did not fit into its slice of the new one. */
-  private long[] old, larger; private int narrower, times, slices, slice; private final List<Long> late = new ArrayList<>(); private static final int SLICES = Math.max(2, LARGE / 8);
+  private long old, places, larger; private int narrower, times, slices, slice; private final List<Long> late = new ArrayList<>(); private static final int SLICES = Math.max(2, LARGE / 8);
   /** Several workers fill a table that is two or four times as large; `shift` is the one of the new table. Answers those for which there was no room where they should be. */
-  List<Long> move(long[] from, long[] to, int shift) { old = from; larger = to; narrower = shift; times = Integer.numberOfTrailingZeros(to.length / from.length); slices = Math.max(1, from.length / SLICES); slice = 0; late.clear(); all(true); old = larger = null; return late; }
+  List<Long> move(long from, long places, long to, int shift, int by) { old = from; this.places = places; larger = to; narrower = shift; times = by; slices = (int) Math.max(1, places / SLICES); slice = 0; late.clear(); all(true); return late; }
   /** The next slice; -1 if there is none. */
   private int slice() { int from, to, r; synchronized (this) { if (slice == slices || ending) return -1; r = slice++; from = joined; more(slices - r); to = joined; } if (to > from) call(from, to); return r; }
 
@@ -237,11 +239,11 @@ final class Crew {
     /** The words of {@link Loop}, the lists of next states, and the registers of the code: none of it shares a line of the processor's cache with that of another worker. */
     private long[] w, out, regs, tregs, answers; private final long[] none = new long[18];
     /** Its new states that nobody else knows of begin here and have this level. The next free row is in SIZE, and the end of the block in ROOM. */
-    int from, level = -1; /** New states that it may still find. */ long credit;
+    int from, level = -1; /** So many of them make a piece for the list. */ private int part = 1; /** New states that it may still find. */ long credit;
     /** The pieces that it has taken, how many, and the next one of them; and those with its new states that go to the others with the next visit there. */
     final long[] mine = new long[MANY], fresh = new long[4 * MANY]; int has, at, news;
     /** Cuts whole pieces off its new states; `close` also takes what is left of them. */
-    private void cut() { while (open() >= portion) cut(portion); }
+    private void cut() { while (open() >= part) cut(part); }
     void close() { cut(); if (open() > 0) cut(open()); }
     private void cut(int n) { if (news == fresh.length) full(this); fresh[news++] = Crew.piece(from, n, level); from += n; deepest = Math.max(deepest, level); }
     /** New states in blocks that are full, where counting began in the present one, and states that it has done, since the last time that somebody counted; and the highest level of a new state. */
@@ -254,7 +256,7 @@ final class Crew {
     void begin() {
       Store t = s; if (w == null) { w = new long[Loop.LENGTH + 32]; out = new long[4096]; } if (regs == null || regs.length != t.regs.length + 32) regs = new long[t.regs.length + 32]; if (tregs == null || tregs.length != t.tregs.length + 32) tregs = new long[t.tregs.length + 32];
       if (w.length != t.words.length + 32) w = Arrays.copyOf(w, t.words.length + 32); System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, t.words.length - Loop.LENGTH); // which conditions of the invariants have to be looked at
-      w[Loop.SHIFT] = t.shift; w[Loop.MASK] = t.table.length - 1; w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out.length < 2 + 2 * t.mach.most) out = new long[2 + 2 * t.mach.most]; out[1] = out.length - t.mach.most;
+      t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out.length < 2 + 2 * t.mach.most) out = new long[2 + 2 * t.mach.most]; out[1] = out.length - t.mach.most;
       credit = 0; synchronized (t.engine.terms) { answers = t.engine.terms.table; } stuck = -1; left = stop = has = at = news = 0;
     }
     /** What it has done since the last time. */
@@ -264,7 +266,7 @@ final class Crew {
     }
     void block(int k, int n) { long[] w = this.w; close(); filled += (int) w[Loop.ROOM] - base; w[Loop.START] += k - w[Loop.ROOM]; from = base = k; w[Loop.SIZE] = k; w[Loop.ROOM] = k + n; }
     /** After a phase: TLC gets the numbers. A row that another worker was faster with has no state. */
-    void end() { if (w == null) return; s.host.done(0, w, Loop.DEGREE, deepest); deepest = 0; int k = (int) w[Loop.SIZE]; if (k < w[Loop.ROOM]) s.parents[k >> BITS][k & PART - 1] = HOLE; }
+    void end() { if (w == null) return; s.host.done(0, w, Loop.DEGREE, deepest); deepest = 0; int k = (int) w[Loop.SIZE]; if (k < w[Loop.ROOM]) s.rows.from(k, HOLE); }
     void rest() { while (has > at) { long p = mine[--has]; front(first(p), Crew.count(p), Crew.level(p)); } if (stuck < 0) { front(left, stop - left, deep); return; } front(stuck + 1, stop - stuck - 1, deep); front(left, stuck - left, deep); }
     void stuck() { if (stuck < 0) return; front(stuck, 1, deep); begun.put(stuck, found); }
 
@@ -288,7 +290,7 @@ final class Crew {
       }
       did += to - from;
     }
-    private int search() { Parts q = parts; return Machine.search(s.shared, w, s.places, q.rows, q.parents, q.n, s.table, out, regs, tregs, answers, s.engine.terms.cells); }
+    private int search() { return Machine.search(s.shared, w, out, regs, tregs, answers, s.engine.terms.cells); }
     private boolean give(int why) { synchronized (Crew.this) { finish(why); } return false; }
     /** Makes the next states of the states from `head` on, of all or of the first ones. Nobody can see anything of that yet. */
     private boolean lists(int head) {
@@ -329,15 +331,21 @@ final class Crew {
       Code c = s.test[i]; if (c.hold > 0) r[c.hold] = 0; while (Machine.exec(s.testAt[i], r, none, answers, s.engine.terms.cells) == 3) if (!answer(r, c.ask)) return;
     }
     /**
-     * A slice of the old table goes into the larger one. No other worker writes there: a state stands at its place, or behind it with no empty place in between. So those that belong to this slice are in it, or right behind it. Where the new
+     * A slice of the old table goes into the larger one, see {@link Grow}. No other worker writes there: a state stands at its place, or behind it with no empty place in between. So those that belong to this slice are in it, or right behind it. Where the new
      * one has no room for one at the end of its slice, the store does that one afterwards.
      */
-    private void move() { for (int i; (i = slice()) >= 0; ) move((int) ((long) old.length * i / slices), (int) ((long) old.length * (i + 1) / slices)); }
-    private void move(int lo, int hi) {
-      long[] o = old, t = larger; int m = o.length - 1, z = narrower, stop = hi << times; boolean in = s.inside();
-      for (int q = lo; ; q++) {
-        long x = o[q & m]; if (x == 0) { if (q >= hi) return; continue; } long h = in ? Pack.hash(x & Long.MAX_VALUE) : x; int from = (int) (h >>> z + times); if (from < lo || from >= hi) continue;
-        int k = (int) (h >>> z); while (k < stop && t[k] != 0) k++; if (k < stop) t[k] = x; else synchronized (late) { late.add(x); }
+    private void move() { for (int i; (i = slice()) >= 0; ) move(places * i / slices, places * (i + 1) / slices); }
+    private long[] slice;
+    private void move(long lo, long hi) {
+      long code = Grow.part(s.inside());
+      if (code != 0) {
+        if (slice == null) slice = new long[Grow.LATE + 1 + Grow.ROOM]; long[] w = slice; w[Grow.FROM] = lo; w[Grow.TO] = hi; w[Grow.SHIFT] = narrower; w[Grow.MASK] = places - 1; w[Grow.OLD] = old; w[Grow.NEW] = larger; w[Grow.START] = lo << times; w[Grow.STOP] = hi << times; w[Grow.END] = lo + places;
+        do { w[Grow.LATE] = 0; Machine.run(code, w, none, none); if (w[Grow.LATE] > 0) synchronized (late) { for (int i = 0; i < w[Grow.LATE]; i++) late.add(w[Grow.LATE + 1 + i]); } } while (w[Grow.LATE] == Grow.ROOM); return;
+      }
+      long o = old, t = larger, m = places - 1, stop = hi << times; int z = narrower; boolean in = s.inside();
+      for (long q = lo; q < lo + places; q++) {
+        long x = Machine.get(o + 8 * (q & m)); if (x == 0) { if (q >= hi) return; continue; } long h = in ? Pack.hash(x & Long.MAX_VALUE) : x; long from = h >>> z + times; if (from < lo || from >= hi) continue;
+        long k = h >>> z; while (k < stop && Machine.get(t + 8 * k) != 0) k++; if (k < stop) Machine.put(t + 8 * k, x); else synchronized (late) { late.add(x); }
       }
     }
     /** Answers the question that the code has left in `r`. False if there is no room for the answer. */

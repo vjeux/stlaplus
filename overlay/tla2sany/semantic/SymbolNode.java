@@ -2,6 +2,8 @@
 // Portions Copyright (c) 2003 Microsoft Corporation.  All rights reserved.
 package tla2sany.semantic;
 
+import java.util.HashSet;
+
 import java.util.function.BiPredicate;
 
 import org.w3c.dom.Document;
@@ -43,6 +45,13 @@ public abstract class SymbolNode extends LevelNode {
   public boolean still;
   /** sTLA+: only while `Stirs` works: which definition this is. */
   public int number;
+  /** sTLA+: the set with this symbol alone, which each use of its name has. */
+  private Params alone; final Params alone() { if (alone == null) alone = Params.of(this); return alone; }
+  /** sTLA+: what each use of this definition brings in. */
+  private Shut params, all; private SetOfLevelConstraints cons, consShut;
+  final Params params(final HashSet<SymbolNode> s) { if (s.isEmpty()) return Params.NONE; if (params == null) params = new Shut(); return params.of(s); }
+  final Params all(final HashSet<SymbolNode> s) { if (s.isEmpty()) return Params.NONE; if (all == null) all = new Shut(); return all.of(s); }
+  final SetOfLevelConstraints cons(final SetOfLevelConstraints s) { if (s.shut() || s.isEmpty()) return SetOfLevelConstraints.of(s); if (cons != s || consShut.size() != s.size()) { cons = s; consShut = SetOfLevelConstraints.of(s); } return consShut; }
   /** sTLA+: the same definition for `tlc2.tool.impl.Quick`. */
   public volatile Object quick;
 

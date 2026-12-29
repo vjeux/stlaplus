@@ -10,6 +10,8 @@ pub const Base64.null: Base64 = Base64 { r: 0 }
 @inline(always) pub fn Base64.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Base64 || (k >= CLASS_COUNT && vm.isUser(k, C_Base64)) }
 @inline(always) pub fn Base64.cast(o: u32, vm: VM) -> Base64 fails { Ex } { if o != 0 && !Base64.is(o, vm) { fail badCast(o, C_Base64, vm) }; Base64 { r: o } }
 pub const Base64.ABC: Str = S_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl
+@inline(always) pub fn Base64.VALUES_(vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ByteArr { r: m[300].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Base64.VALUES_set(v: ByteArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[300].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Base64.init(this: Base64) {
     return ()
@@ -21,6 +23,7 @@ pub fn Base64.new(vm: VM, mut th: Th) -> Base64 needs { Os } fails { Ex } {
     return this
 }
 
+// What each character stands for, or -1.
 @inline(always) pub fn Base64.getEncoder(vm: VM, mut th: Th) -> Base64_Encoder needs { Os } fails { Ex } {
     return Base64_Encoder.new(0, vm, mut th)?
 }
@@ -35,6 +38,31 @@ pub fn Base64.new(vm: VM, mut th: Th) -> Base64 needs { Os } fails { Ex } {
 
 @inline(always) pub fn Base64.getMimeDecoder(vm: VM, mut th: Th) -> Base64_Decoder needs { Os } fails { Ex } {
     return Base64_Decoder.new(true, vm, mut th)?
+}
+
+// Static initializers
+@overflow(wrap)
+pub fn Base64.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Base64.VALUES_set(ByteArr.new(128, vm, mut th)?, vm)
+    {
+        Arrays.fill_bytes_byte(Base64.VALUES_(vm), -1, vm)?
+        {
+            let i: i32 = 0
+            while i < 64 {
+                Base64.VALUES_(vm).set(Str.charAt(Base64.ABC, i, vm, mut th)?.to_i32(), i.to_i8(), 0xa72496b, vm)?
+                i = i + 1
+            }
+        }
+    }
+    return ()
+}
+@inline(always) pub fn Base64.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(299) { return vm }; Base64.start(vm, mut th)?; vm }
+@cold pub fn Base64.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(299, C_Base64, vm, mut th)? { return () }
+    try {
+        Base64.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(299, C_Base64, e, vm, mut th) } }
+    initEnd(299, vm)
 }
 
 // class java.util.Base64$Encoder
@@ -108,37 +136,43 @@ pub fn Base64_Decoder.new(a0: bool, vm: VM, mut th: Th) -> Base64_Decoder needs 
 
 @overflow(wrap)
 pub fn Base64_Decoder.decode_Str(this: Base64_Decoder, s: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, 1, vm)?
-    let r: ByteArr = ByteArr.new(((Str.length(s.nn(0xe85ccab)?, vm)? * 3) / 4) + 3, vm, mut th)?.keep(sf, 0, vm)
+    let sf = th.enter(2, 3, vm)?
+    let a: CharArr = Str.toCharArray(s.nn(0xf468076)?, vm, mut th)?.keep(sf, 0, vm)
+    let r: ByteArr = ByteArr.new(((a.len(0x3fe6da9, vm)? * 3) / 4) + 3, vm, mut th)?.keep(sf, 1, vm)
     let n: i32 = 0
     let v: i32 = 0
     let k: i32 = 0
     {
-        let i: i32 = 0
-        while i < Str.length(s.nn(0xe85ccab)?, vm)? {
-            th.poll(vm)
-            let c: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
-            if c == '=' {
-                break
-            }
-            let d: i32 = Str.indexOf_int(Base64.ABC, c.to_i32(), vm, mut th)?
-            if d < 0 {
-                if this.loose_(vm) {
-                    i = i + 1
-                    continue
+        th.more(sf, 2, 3, vm)
+        let arr_: CharArr = a.keep(sf, 2, vm)
+        let len_: i32 = arr_.len(0x4d23473, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let c: u16 = arr_.at(i_, 0x4813cc8, vm)?
+            {
+                if c == '=' {
+                    break
                 }
-                Base64_Decoder.decode_Str_x1(c, vm, mut th)?
-                return leave(ByteArr.null, sf, mut th)
+                let d: i32 = (if c < 128u16 { Base64.VALUES_(Base64.on(vm, mut th)?).at(c.to_i32(), 0x20a8ac4, vm)? } else { -1 }).to_i32()
+                if d < 0 {
+                    if this.loose_(vm) {
+                        i_ = i_ + 1
+                        continue
+                    }
+                    Base64_Decoder.decode_Str_x1(c, vm, mut th)?
+                    return leave(ByteArr.null, sf, mut th)
+                }
+                v = (v << 6) | d
+                if (({ let t1: i32 = k + 1; k = t1; t1 }) == 4) {
+                    r.set({ let t2: i32 = n; n = t2 + 1; t2 }, (v >> 16).to_i8(), 0x5a3e79d, vm)?
+                    r.set({ let t3: i32 = n; n = t3 + 1; t3 }, (v >> 8).to_i8(), 0x5a3e79d, vm)?
+                    r.set({ let t4: i32 = n; n = t4 + 1; t4 }, v.to_i8(), 0x5a3e79d, vm)?
+                    k = { v = 0; v }
+                }
             }
-            v = (v << 6) | d
-            if (({ let t1: i32 = k + 1; k = t1; t1 }) == 4) {
-                r.set({ let t2: i32 = n; n = t2 + 1; t2 }, (v >> 16).to_i8(), 0x5a3e79d, vm)?
-                r.set({ let t3: i32 = n; n = t3 + 1; t3 }, (v >> 8).to_i8(), 0x5a3e79d, vm)?
-                r.set({ let t4: i32 = n; n = t4 + 1; t4 }, v.to_i8(), 0x5a3e79d, vm)?
-                k = { v = 0; v }
-            }
-            i = i + 1
+            i_ = i_ + 1
         }
+        th.sp = sf + 2
     }
     if k == 1 {
         Base64_Decoder.decode_Str_x2(vm, mut th)?

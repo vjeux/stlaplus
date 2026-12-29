@@ -16,9 +16,9 @@ public class Process {
   public InputStream getErrorStream() { return err; }
   private synchronized boolean check() {
     if (done) return true;
-    int r = Sys.waitpid(pid, false);
+    long r = Sys.waitpid(pid, false);
     if (r < 0) return false;
-    code = r;
+    code = (int) r;
     return done = true;
   }
   public int waitFor() throws InterruptedException { while (!check()) Thread.sleep(5); return code; }

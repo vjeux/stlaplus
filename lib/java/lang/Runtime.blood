@@ -9,20 +9,23 @@ pub const Runtime.null: Runtime = Runtime { r: 0 }
 @inline(always) pub fn Runtime.keep(this: Runtime, sf: u32, k: u64, vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Runtime.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Runtime || (k >= CLASS_COUNT && vm.isUser(k, C_Runtime)) }
 @inline(always) pub fn Runtime.cast(o: u32, vm: VM) -> Runtime fails { Ex } { if o != 0 && !Runtime.is(o, vm) { fail badCast(o, C_Runtime, vm) }; Runtime { r: o } }
-@inline(always) pub fn Runtime.ONE_(vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Runtime { r: m[88].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Runtime.ONE_set(v: Runtime, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[88].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Runtime.ONE_(vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Runtime { r: m[95].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Runtime.ONE_set(v: Runtime, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[95].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Runtime.hooks_(this: Runtime, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Runtime.hooks_set(this: Runtime, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Runtime.down_(this: Runtime, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn Runtime.down_set(this: Runtime, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Runtime.never_(this: Runtime, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Runtime.never_set(this: Runtime, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Runtime.init(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.hooks_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
+    this.never_set(Object.new(vm, mut th)?, vm)
     return ()
 }
 pub fn Runtime.new(vm: VM, mut th: Th) -> Runtime needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Runtime { r: alloc(C_Runtime, 3, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Runtime { r: alloc(C_Runtime, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -137,94 +140,118 @@ pub fn Runtime.allowed(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } 
     return ()
 }
 
+// Where whoever comes second waits.
+/// Whatever goes wrong here, the program ends, as in Java. Often it ends because the memory is full, so nothing that has to work needs any.
+@overflow(wrap)
 pub fn Runtime.end(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let l: List_java = List_java.null
+    let first: bool = false
     let mm1: Object = Object { r: this.hooks_(vm).r }.nn(0x1029884)?
     mm1.enter(vm, mut th)?
-    let sf = th.open(1, 4, vm)?
-    try {
+    {
         {
-            if !this.down_(vm) {
-                this.down_set(true, vm)
-                l = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_Collection(Collection { r: this.hooks_(vm).r }, vm, mut th)? }).r }.keep(sf, 0, vm)
-            }
+            first = !this.down_(vm)
+            this.down_set(true, vm)
         }
-    } catch { ee3 => {
-        th.sp = sf + 1
-        th.more(sf, 1, 2, vm)
-        vm.st(sf + 1, ee3.ref())
-        mm1.exit(vm, mut th)
-        fail ee3
-    } }
+    }
     mm1.exit(vm, mut th)
     // As in Java, who comes second waits for ever.
-    if l.r == 0 {
-        th.more(sf, 1, 3, vm)
-        let o: Object = Object.new(vm, mut th)?.keep(sf, 1, vm)
-        let mm4: Object = o.nn(0xbf498a5)?.keep(sf, 2, vm)
-        mm4.enter(vm, mut th)?
+    if !first {
+        let mm3: Object = this.never_(vm).nn(0xe69919a)?
+        mm3.enter(vm, mut th)?
+        let base1: u32 = th.sp
         try {
             {
-                th.more(sf, 3, 4, vm)
+                let sf = th.open(1, 1, vm)?
                 while true {
                     try {
-                        Object.wait(o.nn(0xb160508)?, vm, mut th)?
-                    } catch { ee6 => {
-                        th.sp = sf + 4
-                        vm.drop(sf + 3, sf + 4)
-                        let xx6: Throwable = caught(ee6, sf + 3, vm, mut th)
-                        if InterruptedException.is(xx6.r, vm) {
-                            let e: InterruptedException = InterruptedException { r: xx6.r }
-                        } else { fail ee6 }
+                        Object.wait(this.never_(vm).nn(0x9ff3673)?, vm, mut th)?
+                    } catch { ee5 => {
+                        th.sp = sf + 1
+                        vm.drop(sf, sf + 1)
+                        let xx5: Throwable = caught(ee5, sf, vm, mut th)
+                        if InterruptedException.is(xx5.r, vm) || OutOfMemoryError.is(xx5.r, vm) {
+                            let e: Throwable = xx5
+                        } else { fail ee5 }
                     } }
                 }
-                th.sp = sf + 3
+                th.sp = sf
             }
-        } catch { ee7 => {
-            th.sp = sf + 3
-            th.more(sf, 3, 4, vm)
-            vm.st(sf + 3, ee7.ref())
-            mm4.exit(vm, mut th)
-            fail ee7
+        } catch { ee6 => {
+            th.sp = base1
+            let sf = th.begin(1, vm)
+            vm.st(sf, ee6.ref())
+            mm3.exit(vm, mut th)
+            fail ee6
         } }
-        th.sp = sf + 1
+    }
+    // What was kept back for the text of an error is for the hooks now. From here on nobody changes the list.
+    Native.reserve_set(ByteArr.null, Native.on(vm, mut th)?)
+    let n: i32 = Collection.size_v(Collection { r: this.hooks_(vm).r }.nn(0x717a2bb)?, vm, mut th)?
+    {
+        let i: i32 = 0
+        let sf = th.open(1, 1, vm)?
+        while i < n {
+            th.poll(vm)
+            try {
+                Thread.start__v(Thread.cast(List_java.get_v(this.hooks_(vm).nn(0xab1bbab)?, i, vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0x552a66c)?, vm, mut th)?
+            } catch { ee7 => {
+                th.sp = sf + 1
+                vm.drop(sf, sf + 1)
+                let xx7: Throwable = caught(ee7, sf, vm, mut th)
+                if Throwable.is(xx7.r, vm) {
+                    let e: Throwable = xx7
+                } else { fail ee7 }
+            } }
+            i = i + 1
+        }
+        th.sp = sf
     }
     {
-        th.more(sf, 1, 3, vm)
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }, vm, mut th)?.keep(sf, 1, vm)
-        while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+        let i: i32 = 0
+        let sf = th.open(1, 1, vm)?
+        while i < n {
             th.poll(vm)
-            let t: Thread = Thread.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-            Thread.start__v(t.keep(sf, 2, vm).nn(0xd7be53f)?, vm, mut th)?
+            try {
+                loop {
+                    th.poll(vm)
+                    try {
+                        Thread.join(Thread.cast(List_java.get_v(this.hooks_(vm).nn(0xab1bbab)?, i, vm, mut th)?.r, vm)?.keep(sf, 0, vm).nn(0x7a050a5)?, vm, mut th)?
+                        break
+                    } catch { ee8 => {
+                        th.sp = sf + 1
+                        vm.drop(sf, sf + 1)
+                        let xx8: Throwable = caught(ee8, sf, vm, mut th)
+                        if InterruptedException.is(xx8.r, vm) || OutOfMemoryError.is(xx8.r, vm) {
+                            let e: Throwable = xx8
+                        } else { fail ee8 }
+                    } }
+                }
+            } catch { ee9 => {
+                th.sp = sf + 1
+                vm.drop(sf, sf + 1)
+                let xx9: Throwable = caught(ee9, sf, vm, mut th)
+                if Throwable.is(xx9.r, vm) {
+                    let e: Throwable = xx9
+                } else { fail ee9 }
+            } }
+            i = i + 1
         }
-        th.sp = sf + 1
+        th.sp = sf
     }
-    {
-        th.more(sf, 1, 4, vm)
-        let i_: Iterator = Iterable.iterator_v(Iterable { r: l.r }, vm, mut th)?.keep(sf, 1, vm)
-        while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
-            th.poll(vm)
-            let t: Thread = Thread.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
-            loop {
-                th.poll(vm)
-                try {
-                    Thread.join(t.nn(0xb8fe1f0)?, vm, mut th)?
-                    break
-                } catch { ee8 => {
-                    th.sp = sf + 4
-                    vm.drop(sf + 3, sf + 4)
-                    let xx8: Throwable = caught(ee8, sf + 3, vm, mut th)
-                    if InterruptedException.is(xx8.r, vm) {
-                        let e: InterruptedException = InterruptedException { r: xx8.r }
-                    } else { fail ee8 }
-                } }
-            }
-        }
-        th.sp = sf + 1
-    }
-    File.deleteAtExit(File.on(vm, mut th)?, mut th)?
+    let base2: u32 = th.sp
+    try {
+        File.deleteAtExit(File.on(vm, mut th)?, mut th)?
+    } catch { ee10 => {
+        th.sp = base2
+        let sf = th.begin(1, vm)
+        let xx10: Throwable = caught(ee10, sf, vm, mut th)
+        if Throwable.is(xx10.r, vm) {
+            let e: Throwable = xx10
+        } else { fail ee10 }
+        th.sp = sf
+    } }
     Sys.exit_(code, vm)
-    th.sp = sf; return ()
+    return ()
 }
 
 @inline(always) pub fn Runtime.halt(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -300,11 +327,11 @@ pub fn Runtime.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Runtime.ONE_set(Runtime.new(vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn Runtime.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(87) { return vm }; Runtime.start(vm, mut th)?; vm }
+@inline(always) pub fn Runtime.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(94) { return vm }; Runtime.start(vm, mut th)?; vm }
 @cold pub fn Runtime.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(87, C_Runtime, vm, mut th)? { return () }
+    if !initBegin(94, C_Runtime, vm, mut th)? { return () }
     try {
         Runtime.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(87, C_Runtime, e, vm, mut th) } }
-    initEnd(87, vm)
+    } catch { e => { fail initFailed(94, C_Runtime, e, vm, mut th) } }
+    initEnd(94, vm)
 }

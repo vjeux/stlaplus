@@ -12,6 +12,9 @@ import tlc2.value.impl.*;
 import util.Assert;
 import util.UniqueString;
 
+/** For the translator: this method stays a function of its own, with a frame. A virtual call then only jumps to it, and what a large one needs of registers and of the stack is not taken for the small ones, too. */
+@interface Apart { }
+
 /**
  * TLC's evaluator once more, for the bodies of definitions of modules. TLC looks for each name in a chain of all names, whenever it comes to one, and makes a new link for each argument. Here each name has its place in a frame, which is known
  * after a definition has been looked through once. Everything else is as in `Tool.evalApplImpl`, in the same order and with the same errors: an argument is worked out when somebody asks for it for the first time, and then kept; a function that
@@ -74,12 +77,14 @@ final class Quick implements ToolGlobals {
     void later(int i, Node n, Frame f) { Later l = own[i]; if (l == null) own[i] = l = new Later(); l.node = n; l.frame = f; l.value = null; l.lazy = null; at[i] = l; }
     /** TLC's chain with these names. */
     Context context(Scope s) { if (s == null) return base; if (s.name == null) return SHUT; Object v = at[s.at]; Context c = context(s.next); return c.let(s.name, v instanceof Later ? ((Later) v).lazy() : v); }
-    Value value(int i, int control) { Object v = at[i]; return v instanceof Later ? ((Later) v).value(control) : v instanceof LazyValue ? ((LazyValue) v).getValue(env.tool, env.s0, env.s1, control) : (Value) v; }
+    /** The value of the name at `i`. Mostly it is there already. */
+    Value name(int i, int control) { Object v = at[i]; if (v instanceof Later) { Value w = ((Later) v).value; if (w != null) return w; } else if (!(v instanceof LazyValue)) return (Value) v; return value(i, control); }
+    @Apart Value value(int i, int control) { Object v = at[i]; return v instanceof Later ? ((Later) v).value(control) : v instanceof LazyValue ? ((LazyValue) v).getValue(env.tool, env.s0, env.s1, control) : (Value) v; }
   }
   /** An argument that is worked out when somebody asks for it. */
   static final class Later {
     private Node node; private Frame frame; private Value value; private int how; private LazyValue lazy;
-    Value value(int control) {
+    @Apart Value value(int control) {
       if (value != null) return value; Env e = frame.env; if (lazy != null) return lazy.getValue(e.tool, e.s0, e.s1, control); Value v = node.of(frame, control); if (lazy == null) { value = v; how = control; } else lazy.keep(v, e.tool, e.s0, e.s1, control); return v;
     }
     /** The same for TLC. A value that is there stays the one. Without one, it takes the names as they are now: those of quantifiers have other values later. */
@@ -93,11 +98,17 @@ final class Quick implements ToolGlobals {
      * Puts it into the place of an argument: a value that is there already, or something for later. `still`: whoever gets it only asks for it in the same states. `shared`: that also holds for the definition that the call stands in. Then both can have the same one: nobody makes it forget
      * its value.
      */
-    void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.later(i, this, f); }
-    /** The place of a name, or -1; the value of a constant. */ int slot = -1; Value fixed;
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { if (near) { Value v = now(f, still, shared); if (v != null) { g.at[i] = v; return; } } g.later(i, this, f); }
+    /**
+     * Its value if all that it needs is there already and nothing can go wrong, else null. Then nobody can notice when it is worked out, nor whether anybody asks for it, and there is no need to put it off. A value that was worked out in this state is only good for somebody who asks in the same one: `still`.
+     * And a name keeps its value only as long as nobody asks for it in another state. If the definition that the call stands in does that, TLC could work the name out once more before it needs this here, and that can print: so then a name counts as one that has no value yet, `shared`.
+     */
+    Value now(Frame f, boolean still, boolean shared) { return null; }
+    /** Whether that is worth a look: a name or a constant, or a field, an element or a number that is made of such. */ boolean near;
+    /** The place of a name; -2 for a constant, whose value is `fixed`; -1 for everything else. */ int slot = -1; Value fixed;
     /** Whether it is always true or false, or an error. */ boolean truth;
-    /** Its value. Names that have one and constants are nearly half of all nodes that are worked out, so they need no call. */
-    static Value get(Node n, Frame f, int control) { int i = n.slot; if (i >= 0) { Object v = f.at[i]; if (v instanceof Later) { Value w = ((Later) v).value; if (w != null) return w; } else if (!(v instanceof LazyValue)) return (Value) v; return f.value(i, control); } Value v = n.fixed; return v != null ? v : n.of(f, control); }
+    /** Its value. Names and constants are nearly half of all nodes that are worked out, so this is short enough to stand in whoever asks. */
+    static Value get(Node n, Frame f, int control) { int i = n.slot; return i >= 0 ? f.name(i, control) : i == -1 ? n.of(f, control) : n.fixed; }
     /** For a condition, a formula in a list, and so on: 1 if it is true, 0 if it is false. If it is no boolean, `no` says so, in the words of whoever asks. */
     int test(Frame f, int control, Node asks, int part) { Value v = of(f, control); return v == BoolValue.ValTrue ? 1 : v == BoolValue.ValFalse ? 0 : v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); }
     int no(Value v, int part, Node n) { throw new IllegalStateException(); }
@@ -116,21 +127,23 @@ final class Quick implements ToolGlobals {
 
   static final class Other extends Node { Other(SemanticNode e, Scope s) { super(e, s); } Value of(Frame f, int control) { return tlc(f, control); } }
   /** An expression with a label: errors name the place with it. */
-  static final class Same extends Node { final Node a; Same(SemanticNode e, Scope s, Node x) { super(e, s); a = x; } Value of(Frame f, int control) { return get(a, f, control); } int test(Frame f, int control, Node asks, int part) { if (a.truth) return a.test(f, control, asks, part); Value v = get(a, f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } }
-  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; fixed = v; } Value of(Frame f, int control) { return v; } void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.at[i] = v; } }
-  static final class Name extends Node { final int at; Name(SemanticNode e, Scope s, int i) { super(e, s); at = i; slot = i; } Value of(Frame f, int control) { return f.value(at, control); }
+  static final class Same extends Node { final Node a; Same(SemanticNode e, Scope s, Node x) { super(e, s); a = x; } @Apart Value of(Frame f, int control) { return get(a, f, control); } @Apart int test(Frame f, int control, Node asks, int part) { if (a.truth) return a.test(f, control, asks, part); Value v = get(a, f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } }
+  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; fixed = v; slot = -2; near = true; } Value now(Frame f, boolean still, boolean shared) { return v; } Value of(Frame f, int control) { return v; } void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.at[i] = v; } }
+  static final class Name extends Node { final int at; Name(SemanticNode e, Scope s, int i) { super(e, s); at = i; slot = i; near = true; } Value of(Frame f, int control) { return f.value(at, control); }
+    Value now(Frame f, boolean still, boolean shared) { Object v = f.at[at]; return v instanceof Later ? shared ? ((Later) v).value : null : v instanceof LazyValue ? null : (Value) v; }
     /** Each name keeps a value of its own, as in TLC: ENABLED can ask one of them in another state, and then that one forgets what it had. If nobody does that, all of them have the same one. */
     void later(Frame g, int i, Frame f, boolean still, boolean shared) { Object v = f.at[at]; if (shared || v instanceof Value && !(v instanceof LazyValue)) g.at[i] = v; else g.later(i, this, f); }
   }
   static final class Var extends Node {
-    final UniqueString name; Var(SemanticNode e, Scope s, UniqueString n) { super(e, s); name = n; }
-    Value of(Frame f, int control) { Object v = f.env.s0.lookup(name); return v != null ? (Value) v : tlc(f, control); }
+    final UniqueString name; Var(SemanticNode e, Scope s, UniqueString n) { super(e, s); name = n; near = true; }
+    Value now(Frame f, boolean still, boolean shared) { return still ? (Value) f.env.s0.lookup(name) : null; }
+    @Apart Value of(Frame f, int control) { Object v = f.env.s0.lookup(name); return v != null ? (Value) v : tlc(f, control); }
     /** As an argument it is one for later, as in TLC, if whoever gets it can ask for it in the next state. */
     void later(Frame g, int i, Frame f, boolean still, boolean shared) { Object v = still ? f.env.s0.lookup(name) : null; if (v != null) g.at[i] = v; else g.later(i, this, f); }
   }
   static final class Call extends Node {
     final Def d; final Node[] args; final int around; final boolean shared; Call(SemanticNode e, Scope s, Def d, Node[] a, int i, boolean b) { super(e, s); this.d = d; args = a; around = i; shared = b && d.still; }
-    Value of(Frame f, int control) {
+    @Apart Value of(Frame f, int control) {
       Env e = f.env; Node b = d.body(e.tool); Stack k = e.stack; Frame g = k.next(d.size, e, scope == null ? f.base : SHUT, f.deep + around);
       for (int i = 0; i < args.length; i++) args[i].later(g, i, f, d.still, shared); Value v = b.of(g, control); k.top--; return v;
     }
@@ -141,18 +154,29 @@ final class Quick implements ToolGlobals {
   static final class Within extends Node {
     final Def d; final Node[] args; final int[] at; final Node body; final boolean shared; Within(SemanticNode e, Scope s, Def d, Node[] a, int[] i, Node b, boolean c) { super(e, s); this.d = d; args = a; at = i; body = b; shared = c; truth = b.truth; }
     private void enter(Frame f) { f.env.count(); for (int i = 0; i < at.length; i++) args[i].later(f, at[i], f, d.still, shared); }
-    Value of(Frame f, int control) { enter(f); return get(body, f, control); }
-    int test(Frame f, int control, Node asks, int part) { if (!truth) return super.test(f, control, asks, part); enter(f); return body.test(f, control, asks, part); }
+    @Apart Value of(Frame f, int control) { enter(f); return get(body, f, control); }
+    @Apart int test(Frame f, int control, Node asks, int part) { if (!truth) return super.test(f, control, asks, part); enter(f); return body.test(f, control, asks, part); }
   }
   static final class Let extends Node {
-    final int[] at; final Node[] defs; final Node body; Let(SemanticNode e, Scope s, int[] i, Node[] d, Node b) { super(e, s); at = i; defs = d; body = b; }
-    Value of(Frame f, int control) { for (int i = 0; i < at.length; i++) f.later(at[i], defs[i], f); return get(body, f, control); }
-    int test(Frame f, int control, Node asks, int part) { if (!body.truth) return super.test(f, control, asks, part); for (int i = 0; i < at.length; i++) f.later(at[i], defs[i], f); return body.test(f, control, asks, part); }
+    final int[] at; final Node[] defs; final Node body; /** Whether the definition that it stands in asks in one state only. */ final boolean still; Let(SemanticNode e, Scope s, int[] i, Node[] d, Node b, boolean t) { super(e, s); at = i; defs = d; body = b; still = t; }
+    private void enter(Frame f) { for (int i = 0; i < at.length; i++) { Node d = defs[i]; Value v = still && d.near ? d.now(f, true, true) : null; if (v != null) f.at[at[i]] = v; else f.later(at[i], d, f); } }
+    @Apart Value of(Frame f, int control) { enter(f); return get(body, f, control); }
+    @Apart int test(Frame f, int control, Node asks, int part) { if (!body.truth) return super.test(f, control, asks, part); enter(f); return body.test(f, control, asks, part); }
   }
   /** An operator in Java. */
   static final class Java extends Node {
-    final MethodValue v; final Node[] args; final Node a, b; final int kind; Java(SemanticNode e, Scope s, MethodValue v, Node[] l, int k) { super(e, s); this.v = v; args = l; a = l[0]; b = l.length > 1 ? l[1] : null; kind = k; }
-    Value of(Frame f, int control) {
+    final MethodValue v; final Node[] args; final Node a, b; final int kind; Java(SemanticNode e, Scope s, MethodValue v, Node[] l, int k) { super(e, s); this.v = v; args = l; a = l[0]; b = l.length > 1 ? l[1] : null; kind = k; near = a.near && (l.length == 2 ? b.near && (kind == 1 || kind == 2 || kind >= 7 && kind <= 9) : l.length == 1 && (kind == LEN || kind == HEAD)); }
+    Value now(Frame f, boolean still, boolean shared) {
+      Value a = this.a.now(f, still, shared); if (a == null) return null; if (kind > 20) { if (!(a instanceof TupleValue)) return null; Value[] x = ((TupleValue) a).elems; return kind == LEN ? IntValue.gen(x.length) : x.length > 0 ? x[0] : null; }
+      Value b = this.b.now(f, still, shared); if (!(a instanceof IntValue && b instanceof IntValue)) return null; int x = ((IntValue) a).val, y = ((IntValue) b).val;
+      switch (kind) {
+        case 1: { long r = (long) x + y; return r == (int) r ? IntValue.gen((int) r) : null; }
+        case 2: { long r = (long) x - y; return r == (int) r ? IntValue.gen((int) r) : null; }
+        case 8: return y > 0 ? IntValue.gen(Math.floorMod(x, y)) : null;
+        default: return x >= 0 && y > 0 ? IntValue.gen(x / y) : null;
+      }
+    }
+    @Apart Value of(Frame f, int control) {
       if (args.length == 2) {
         Value a = get(this.a, f, control), b = get(this.b, f, control);
         if (kind > 20) { // the same as in `tlc2.module.Sequences`
@@ -183,7 +207,7 @@ final class Quick implements ToolGlobals {
       Value[] l = new Value[args.length]; for (int i = 0; i < l.length; i++) l[i] = get(args[i], f, control); return v.eval(l, control);
     }
     private static final int NEG = 10, LEN = 21, HEAD = 22, TAIL = 23, APPEND = 24, CONCAT = 25;
-    int test(Frame f, int control, Node asks, int part) {
+    @Apart int test(Frame f, int control, Node asks, int part) {
       if (kind >= 3 && kind <= 6) { Value a = get(this.a, f, control), b = get(this.b, f, control); if (a instanceof IntValue && b instanceof IntValue) { int x = ((IntValue) a).val, y = ((IntValue) b).val; return (kind == 3 ? x < y : kind == 4 ? x <= y : kind == 5 ? x > y : x >= y) ? 1 : 0; } Value r = v.eval(new Value[] {a, b}, control); return r instanceof BoolValue ? ((BoolValue) r).val ? 1 : 0 : asks.no(r, part, this); }
       return super.test(f, control, asks, part);
     }
@@ -198,13 +222,13 @@ final class Quick implements ToolGlobals {
   static final class If extends Node {
     final Node a, b, c; If(SemanticNode e, Scope s, Node[] x) { super(e, s); a = x[0]; b = x[1]; c = x[2]; }
     int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as the condition of an IF.\n" + expr, expr, Context.Empty); return 0; }
-    Value of(Frame f, int control) { return a.test(f, control, this, 0) != 0 ? get(b, f, control) : get(c, f, control); }
-    int test(Frame f, int control, Node asks, int part) { Value v; if (asks instanceof Two || asks instanceof If) return a.test(f, control, this, 0) != 0 ? b.test(f, control, asks, part) : c.test(f, control, asks, part); v = of(f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } // the others name the expression that they have asked, and that is this one
+    @Apart Value of(Frame f, int control) { return a.test(f, control, this, 0) != 0 ? get(b, f, control) : get(c, f, control); }
+    @Apart int test(Frame f, int control, Node asks, int part) { Value v; if (asks instanceof Two || asks instanceof If) return a.test(f, control, this, 0) != 0 ? b.test(f, control, asks, part) : c.test(f, control, asks, part); v = of(f, control); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : asks.no(v, part, this); } // the others name the expression that they have asked, and that is this one
   }
   static final class Case extends Node {
     final Node[] when, then; Case(SemanticNode e, Scope s, Node[] a, Node[] b) { super(e, s); when = a; then = b; }
     int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a condition of a CASE. " + n.expr, n.expr, Context.Empty); return 0; }
-    Value of(Frame f, int control) {
+    @Apart Value of(Frame f, int control) {
       Node other = null;
       for (int i = 0; i < when.length; i++) {
         if (when[i] == null) { other = then[i]; continue; }
@@ -217,34 +241,35 @@ final class Quick implements ToolGlobals {
   static final class All extends Node {
     final Node[] l; final boolean and; All(SemanticNode e, Scope s, Node[] x, boolean a) { super(e, s); truth = true; l = x; and = a; }
     int no(Value v, int part, Node n) { Assert.fail("A non-boolean expression (" + v.getKindString() + ") was used as a formula in a " + (and ? "con" : "dis") + "junction.\n" + n.expr, n.expr, Context.Empty); return 0; }
-    int test(Frame f, int control, Node asks, int part) { for (Node n : l) if (n.test(f, control, this, 0) != 0 != and) return and ? 0 : 1; return and ? 1 : 0; }
-    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
+    @Apart int test(Frame f, int control, Node asks, int part) { for (Node n : l) if (n.test(f, control, this, 0) != 0 != and) return and ? 0 : 1; return and ? 1 : 0; }
+    @Apart Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
   }
   /** P /\ Q, P \/ Q, P => Q. */
   static final class Two extends Node {
     final Node a, b; final int op; Two(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); truth = true; a = x[0]; b = x[1]; op = o; }
     int no(Value v, int part, Node n) { Assert.fail("Attempted to evaluate an expression of form P " + (op == OPCODE_land ? "/\\" : op == OPCODE_lor ? "\\/" : "=>") + " Q when " + (part == 0 ? "P" : "Q") + " was\n" + v.getKindString() + ".\n" + expr, expr, Context.Empty); return 0; }
-    int test(Frame f, int control, Node asks, int part) { boolean p = a.test(f, control, this, 0) != 0; if (op == OPCODE_lor ? p : !p) return op != OPCODE_land ? 1 : 0; return b.test(f, control, this, 1); }
-    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
+    @Apart int test(Frame f, int control, Node asks, int part) { boolean p = a.test(f, control, this, 0) != 0; if (op == OPCODE_lor ? p : !p) return op != OPCODE_land ? 1 : 0; return b.test(f, control, this, 1); }
+    @Apart Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
   }
   static final class Not extends Node {
     final Node a; Not(SemanticNode e, Scope s, Node x) { super(e, s); truth = true; a = x; }
     int no(Value v, int part, Node n) { Assert.fail("Attempted to apply the operator ~ to a non-boolean\n(" + v.getKindString() + ")\n" + expr, a.expr, Context.Empty); return 0; }
-    int test(Frame f, int control, Node asks, int part) { return 1 - a.test(f, control, this, 0); }
-    Value of(Frame f, int control) { return bool(a.test(f, control, this, 0) == 0); }
+    @Apart int test(Frame f, int control, Node asks, int part) { return 1 - a.test(f, control, this, 0); }
+    @Apart Value of(Frame f, int control) { return bool(a.test(f, control, this, 0) == 0); }
   }
   static final class Compare extends Node {
     final Node a, b; final int op; Compare(SemanticNode e, Scope s, Node[] x, int o) { super(e, s); truth = true; a = x[0]; b = x[1]; op = o; }
-    Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
-    int test(Frame f, int control, Node asks, int part) {
+    @Apart Value of(Frame f, int control) { return bool(test(f, control, this, 0) != 0); }
+    @Apart int test(Frame f, int control, Node asks, int part) {
       Value x = get(a, f, control), y = get(b, f, control);
       if (op == OPCODE_eq || op == OPCODE_noteq) { boolean r = x instanceof StringValue && y instanceof StringValue ? ((StringValue) x).val.equals(((StringValue) y).val) : x instanceof IntValue && y instanceof IntValue ? ((IntValue) x).val == ((IntValue) y).val : x.equals(y); return r == (op == OPCODE_eq) ? 1 : 0; }
       return y.member(x) == (op == OPCODE_in) ? 1 : 0;
     }
   }
   static final class Apply extends Node {
-    final Node g, a; Apply(SemanticNode e, Scope s, Node[] x) { super(e, s); g = x[0]; a = x[1]; }
-    Value of(Frame f, int control) {
+    final Node g, a; Apply(SemanticNode e, Scope s, Node[] x) { super(e, s); g = x[0]; a = x[1]; near = g.near && a.near; }
+    Value now(Frame f, boolean still, boolean shared) { Value v = g.now(f, still, shared); if (!(v instanceof TupleValue)) return null; Value w = a.now(f, still, shared); if (!(w instanceof IntValue)) return null; Value[] l = ((TupleValue) v).elems; int i = ((IntValue) w).val; return i > 0 && i <= l.length ? l[i - 1] : null; }
+    @Apart Value of(Frame f, int control) {
       Value v = get(g, f, EvalControl.setKeepLazy(control));
       if (v instanceof TupleValue) { Value w = get(a, f, control); Value[] l = ((TupleValue) v).elems; if (w instanceof IntValue) { int i = ((IntValue) w).val; if (i > 0 && i <= l.length) return l[i - 1]; } return ((TupleValue) v).apply(w, control); }
       if (!(v instanceof FcnRcdValue || v instanceof FcnLambdaValue || v instanceof TupleValue || v instanceof RecordValue)) Assert.fail("A non-function (" + v.getKindString() + ") was applied as a function.\n" + expr, expr, Context.Empty);
@@ -252,8 +277,12 @@ final class Quick implements ToolGlobals {
     }
   }
   static final class Field extends Node {
-    final Node r; final Value name; /** Where it was the last time. */ private int last; Field(SemanticNode e, Scope s, Node x, Value n) { super(e, s); r = x; name = n; }
-    Value of(Frame f, int control) {
+    final Node r; final Value name; /** Where it was the last time. */ private int last; Field(SemanticNode e, Scope s, Node x, Value n) { super(e, s); r = x; name = n; near = r.near; }
+    Value now(Frame f, boolean still, boolean shared) {
+      Value v = r.now(f, still, shared); if (!(v instanceof RecordValue)) return null; RecordValue q = (RecordValue) v; if (f.env.several && !q.isNormalized()) return null;
+      UniqueString[] l = q.names; UniqueString u = ((StringValue) name).val; int k = last; if (k >= l.length || !l[k].equals(u)) { k = 0; while (k < l.length && !l[k].equals(u)) k++; if (k == l.length) return null; if (!f.env.several) last = k; } return q.values[k];
+    }
+    @Apart Value of(Frame f, int control) {
       Value v = get(r, f, control);
       if (v instanceof RecordValue) { 
         RecordValue q = (RecordValue) v; Value w;
@@ -268,13 +297,13 @@ final class Quick implements ToolGlobals {
   }
   static final class Rcd extends Node {
     final UniqueString[] names; final Node[] l; /** Then nobody moves them, and all records can have the same list. The record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */ private final boolean sorted; Rcd(SemanticNode e, Scope s, UniqueString[] n, Node[] x) { super(e, s); names = n; l = x; boolean b = true; for (int i = 1; i < n.length; i++) b &= n[i - 1].compareTo(n[i]) < 0; sorted = b; }
-    Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new RecordValue(sorted ? names : names.clone(), v, false, f.env.cm); }
+    @Apart Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new RecordValue(sorted ? names : names.clone(), v, false, f.env.cm); }
   }
-  static final class Tup extends Node { final Node[] l; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new TupleValue(v, f.env.cm); } }
-  static final class Enum extends Node { final Node[] l; Enum(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } Value of(Frame f, int control) { ValueVec v = new ValueVec(l.length); for (Node n : l) v.addElement(get(n, f, control)); return new SetEnumValue(v, false, f.env.cm); } }
+  static final class Tup extends Node { final Node[] l; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } @Apart Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], f, control); return new TupleValue(v, f.env.cm); } }
+  static final class Enum extends Node { final Node[] l; Enum(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; } @Apart Value of(Frame f, int control) { ValueVec v = new ValueVec(l.length); for (Node n : l) v.addElement(get(n, f, control)); return new SetEnumValue(v, false, f.env.cm); } }
   static final class Except extends Node {
     final Node r; final Node[][] path; final Node[] to; final int[] at; Except(SemanticNode e, Scope s, Node x, Node[][] p, Node[] t, int[] i) { super(e, s); r = x; path = p; to = t; at = i; }
-    Value of(Frame f, int control) {
+    @Apart Value of(Frame f, int control) {
       Value v = get(r, f, control);
       for (int i = 0; i < path.length; i++) {
         Value[] l = new Value[path[i].length]; for (int j = 0; j < l.length; j++) l[j] = get(path[i][j], f, control); Value old = v.select(l);
@@ -286,12 +315,12 @@ final class Quick implements ToolGlobals {
   }
   static final class Domain extends Node {
     final Node a; Domain(SemanticNode e, Scope s, Node x) { super(e, s); a = x; }
-    Value of(Frame f, int control) { Value v = get(a, f, control); if (!(v instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + v.getKindString() + ")\n" + expr, expr, Context.Empty); return ((FunctionValue) v).getDomain(); }
+    @Apart Value of(Frame f, int control) { Value v = get(a, f, control); if (!(v instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + v.getKindString() + ")\n" + expr, expr, Context.Empty); return ((FunctionValue) v).getDomain(); }
   }
   /** \E, \A, {e : x \in S} and {x \in S : p} with one name. */
   static final class Each extends Node {
     final Node set, body; final int at, op; final ExprNode bound; int no(Value v, int part, Node n) { Assert.fail(EC.TLC_EXPECTED_VALUE, new String[] {"boolean", expr.toString()}, body.expr, Context.Empty); return 0; } Each(SemanticNode e, Scope s, Node x, Node b, int i, int o, ExprNode d) { super(e, s); set = x; body = b; at = i; op = o; bound = d; }
-    Value of(Frame f, int control) {
+    @Apart Value of(Frame f, int control) {
       Value s = get(set, f, control);
       if (op == OPCODE_sso) {
         if (!(s instanceof Reducible)) return new SetPredValue(((OpApplNode) expr).getBdedQuantSymbolLists()[0][0], s, body.expr, f.env.tool, f.context(scope), f.env.s0, f.env.s1, control, f.env.cm);
@@ -328,7 +357,7 @@ final class Quick implements ToolGlobals {
         case ASTConstants.LetInKind: {
           List<Integer> at = new ArrayList<>(); List<Node> l = new ArrayList<>(); Scope in = s;
           for (OpDefNode d : ((LetInNode) e).getLets()) if (d.getArity() == 0) { l.add(node(d.getBody(), in)); in = add(in, d); at.add(in.at); }
-          int[] a = new int[at.size()]; for (int i = 0; i < a.length; i++) a[i] = at.get(i); return new Let(e, s, a, l.toArray(new Node[0]), node(((LetInNode) e).getBody(), in));
+          int[] a = new int[at.size()]; for (int i = 0; i < a.length; i++) a[i] = at.get(i); return new Let(e, s, a, l.toArray(new Node[0]), node(((LetInNode) e).getBody(), in), still);
         }
         default: return new Other(e, s);
       }

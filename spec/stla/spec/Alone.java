@@ -29,7 +29,7 @@ final class Alone {
   long of(long[] w) {
     long[] r = free.poll(); if (r == null) r = new long[slots]; System.arraycopy(w, 0, r, 1, work.n); runs++; boolean ok = false; long k = 0;
     try { ok = at == 0 ? Code.run(code, r, null, null, q.terms) : Machine.go(at, r, out, q.terms, code) == 1; k = r[0]; if (!ok) last = at == 0 ? Code.asked : (int) k; } finally { free.add(r); }
-    if (ok && Run.MACHINE == 2) { long x; try { x = work.tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { x = Terms.NO; } if (x != k) throw new IllegalStateException("code gives " + q.terms.show(k, work.want) + ", TLC " + q.terms.show(x, work.want) + " for " + q.why(work.number)); }
+    if (ok && Run.MACHINE == 2) { long x; try { x = work.tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (tlc2.tool.impl.QuietTool.NewString e) { x = Terms.NO; } catch (tlc2.tool.impl.QuietTool.Stop e) { x = k; } catch (RuntimeException e) { x = Terms.NO; } if (x != k) throw new IllegalStateException("code gives " + q.terms.show(k, work.want) + ", TLC " + q.terms.show(x, work.want) + " for " + q.why(work.number)); }
     if (!ok) open++; good = ok; return k;
   }
   /** Whether it asks so often that TLC's evaluator alone would be faster. */

@@ -237,12 +237,12 @@ final class Terms {
   private boolean keeping; /** Whether there is any. */ boolean written; /** With a VIEW, TLC only lists what is in the view. So a set may only be here if nobody can notice whether it has a list. */ boolean viewed;
   /** So many members it may have. */ static final int WRITTEN_MOST = 1 << 14;
   private static final int RECORDS = 1, FUNCTIONS = 2, PRODUCT = 3, SUBSETS = 4, CUP = 5, CAP = 6, DIFF = 7, UNION = 8, FILTER = 9;
-  /** Its parts, and in front of them the kind of set; null if it is something else. A filter has none: as soon as it has a list, TLC asks nothing else any more. */
+  /** Its parts, and in front of them the kind of set; null if it is something else. A filter has none: as soon as it has a list, TLC asks nothing else any more. But with `-terse` it writes where the condition of a filter stands, so two equal ones can have different texts, and then none has a number. */
   private static Object[] ways(Value v) {
     if (v instanceof SetOfRcdsValue) { SetOfRcdsValue r = (SetOfRcdsValue) v; Object[] p = new Object[1 + 2 * r.names.length]; p[0] = RECORDS; for (int i = 0; i < r.names.length; i++) { p[1 + 2 * i] = new StringValue(r.names[i]); p[2 + 2 * i] = r.values[i]; } return p; }
     if (v instanceof SetOfFcnsValue) return new Object[] {FUNCTIONS, ((SetOfFcnsValue) v).domain, ((SetOfFcnsValue) v).range}; if (v instanceof SetOfTuplesValue) { Value[] l = ((SetOfTuplesValue) v).sets; Object[] p = new Object[1 + l.length]; p[0] = PRODUCT; System.arraycopy(l, 0, p, 1, l.length); return p; }
     if (v instanceof SubsetValue) return v instanceof KSubsetValue ? null : new Object[] {SUBSETS, ((SubsetValue) v).set}; if (v instanceof SetCupValue) return new Object[] {CUP, ((SetCupValue) v).set1, ((SetCupValue) v).set2}; if (v instanceof SetCapValue) return new Object[] {CAP, ((SetCapValue) v).set1, ((SetCapValue) v).set2};
-    if (v instanceof SetDiffValue) return new Object[] {DIFF, ((SetDiffValue) v).set1, ((SetDiffValue) v).set2}; if (v instanceof UnionValue) return new Object[] {UNION, ((UnionValue) v).set}; return v instanceof SetPredValue ? new Object[] {FILTER} : null;
+    if (v instanceof SetDiffValue) return new Object[] {DIFF, ((SetDiffValue) v).set1, ((SetDiffValue) v).set2}; if (v instanceof UnionValue) return new Object[] {UNION, ((UnionValue) v).set}; return v instanceof SetPredValue && tlc2.TLCGlobals.expand ? new Object[] {FILTER} : null;
   }
   /**
    * Whether it makes a difference for this set when TLC lists it. With a VIEW, TLC may never do that, and then nobody may do it to TLC's own object: so this goes through another one. And it may be a set that TLC can't list at all, such as SUBSET Nat.
@@ -265,7 +265,7 @@ final class Terms {
   private static Value settled(Value v) {
     if (Compiler.plain(v)) return v; if (v instanceof TupleValue) return new TupleValue(settled(((TupleValue) v).elems)); if (v instanceof RecordValue) return new RecordValue(((RecordValue) v).names.clone(), settled(((RecordValue) v).values), false).normalize();
     if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; return f.intv != null ? new FcnRcdValue(f.intv, settled(f.values)) : new FcnRcdValue(settled(f.domain), settled(f.values), false).normalize(); } if (v instanceof SetEnumValue) return new SetEnumValue(settled(((SetEnumValue) v).elems.toArray()), false).normalize();
-    if (v instanceof SetPredValue && tlc2.value.impl.Filled.itself(v)) return settled(((SetPredValue) v).inVal); if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(settled(((SubsetValue) v).set)); if (v instanceof UnionValue) return new UnionValue(settled(((UnionValue) v).set));
+    if (v instanceof SetPredValue && tlc2.TLCGlobals.expand && tlc2.value.impl.Filled.itself(v)) return settled(((SetPredValue) v).inVal); if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(settled(((SubsetValue) v).set)); if (v instanceof UnionValue) return new UnionValue(settled(((UnionValue) v).set));
     if (v instanceof SetCupValue) return new SetCupValue(settled(((SetCupValue) v).set1), settled(((SetCupValue) v).set2)); if (v instanceof SetCapValue) return new SetCapValue(settled(((SetCapValue) v).set1), settled(((SetCapValue) v).set2)); if (v instanceof SetDiffValue) return new SetDiffValue(settled(((SetDiffValue) v).set1), settled(((SetDiffValue) v).set2));
     if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(settled(((SetOfFcnsValue) v).domain), settled(((SetOfFcnsValue) v).range)); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), settled(((SetOfRcdsValue) v).values), true); if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(settled(((SetOfTuplesValue) v).sets)); throw no();
   }
@@ -276,6 +276,12 @@ final class Terms {
     Object[] p = ways(v); if (p == null || !calm(p) || (viewed || opening) && waits(v)) throw no(); try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
     Value l = Questions.list(v); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
     long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; } written = true; return r;
+  }
+  /** The same for a filter whose members are there, as a set with a list. */
+  long filtered(int f) {
+    if (viewed || kind(f) != SET || count(f) > WRITTEN_MOST) throw no(); int r = add(WRITTEN, count(f), new long[] {word(f), FILTER}), i = (int) (cell(r, 0) >>> 32); sizes.put(r, 0);
+    if (values[i] == null) { Value v = tlc2.value.impl.Filled.filter((SetEnumValue) tlc(f)); values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; }
+    written = true; return word(r);
   }
   /** What a value is after TLC has written it to its disk and has read it from there: each set in it that was kept as it was written has a list then, and is one like any other. */
   int unwritten(int f) {

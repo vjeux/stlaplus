@@ -119,7 +119,7 @@ final class Shared {
     ExprOrOpArgNode[] a = e.getArgs(); int op = BuiltInOPs.getOpCode(e.getOperator().getName());
     if (op == 0) {
       SymbolNode n = e.getOperator(); Object v = tool.lookup(n, Context.Empty, false); FormalParamNode[] p = v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 ? ((OpDefNode) v).getParams() : null;
-      for (int i = 0; i < a.length; i++) if (p != null && p.length == a.length && p[i].getArity() == 0) give(p[i], a[i]); else look(a[i], ANY); name(n, use); return;
+      for (int i = 0; i < a.length; i++) if (p != null && p.length == a.length && p[i].getArity() == 0) give(p[i], a[i]); else look(a[i], use == IN && v instanceof MethodValue && QuietTool.method(v).equals("tlc2.module.Sequences.Seq") ? IN : ANY); name(n, use); return; // to look for a sequence in Seq(S), TLC looks for its members in S
     }
     // A filter keeps the set, but only goes through it. A function hands it out as its domain.
     if (e.getBdedQuantBounds() != null) for (ExprNode x : e.getBdedQuantBounds()) look(x, op == ToolGlobals.OPCODE_fc || op == ToolGlobals.OPCODE_nrfs || op == ToolGlobals.OPCODE_rfs ? ANY : op == ToolGlobals.OPCODE_sso && use == IN ? IN : OUT);

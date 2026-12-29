@@ -17,7 +17,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     if !o.ready { return o.code }
     // Before what the command line says, which counts more.
     let system: Vec<Vec<u8>> = Vec.new()
-    for (k, name) in [(0i32, "os.name="), (1i32, "os.version="), (2i32, "os.arch="), (3i32, "java.io.tmpdir=")] {
+    for (k, name) in [(0i32, "os.name="), (1i32, "os.version="), (2i32, "os.arch="), (3i32, "java.io.tmpdir="), (4i32, "user.home="), (5i32, "user.name="), (7i32, "stdout.encoding="), (8i32, "stderr.encoding=")] {
         let t: Vec<u8> = std.Vec.zeroed_u8(1024)
         let n = provide { Os } { Os.about(k, mut t, 1024) }
         if n > 0 { system.push(joined(name, t.view_of()[0..n])) }
@@ -37,6 +37,13 @@ pub fn main() -> u8 needs { std.sys.Env } {
     if o.lone && !o.jar { told.push(joined("n", [])); o.properties.push(joined("java.class.path=", [])) }
     if o.system { told.push(joined("e", [])) }
     if o.collector != 0 { told.push(joined(if o.collector == 1 { "cSerial" } else if o.collector == 2 { "cParallel" } else if o.collector == 4 { "cG1" } else if o.collector == 8 { "cZ" } else if o.collector == 16 { "cShenandoah" } else { "cEpsilon" }, [])) }
+    // Words for which Windows' launcher puts names of files, by their places behind the main class: only words of the command line itself.
+    if std.os.windows() && o.typed > 0 {
+        let t: Vec<u8> = std.Vec.zeroed_u8(args.len() + 1)
+        let n = provide { Os } { try { Os.named(6, "\0", mut t)? } catch { std.os.Errno { .. } => 0i64 } }.to_u64()
+        let i: u64 = 0
+        if n == args.len() { while i < o.typed { if t[n - o.typed + i] == '1' { told.push(joined("x", "${o.rest.len() - 1 - o.typed + i}")) }; i += 1 } }
+    }
     let command: Vec<u8> = joined("sun.java.command=", [])
     let first = true
     for g in o.rest { if !first { command.push(' ') }; append(mut command, g); first = false }
@@ -51,8 +58,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     // Half of the other addresses, at most four times as many as it has memory, are for large objects that find no place in the heap: see `elsewhere` in runtime/gc.blood.
     let more = std.num.min<u64>(4 * (words - HEAP_START.to_u64()), (4294967295 - stacks - words) / 2) / BLOCK.to_u64()
     if provide { Os } { Os.reserve(WHOLE * 4, words * 4) } != 0 || provide { Os } { Os.commit(words * 4) } != 0 { let _ = provide { Os } { try { Os.write(1, "Error occurred during initialization of VM\nCould not reserve enough space for ${heap / 1024}KB object heap\n")? } catch { std.os.Errno { .. } => 0 } }; return 1 }
-    let mem: Vec<std.sync.Atomic<u32>> = Vec.zeroed_atomic_u32(WHOLE)
-    let vm = provide { Os } { boot(move mem, words, Os.fits(physical() / 65536 * 65536) / 8, o.logs, more.to_u32(), o.stress, o.count, o.properties, told, env, deep, Hardware { cores: o.cores, memory: machine, most: std.num.min<u64>(shown(o.collector, heap, o.least), words * 4) }) }
+    let vm = provide { Os, std.Unsafe } { boot(Words.heap(), Pairs.heap(), Pairs.outside(Os.fits(physical() / 65536 * 65536)), words, o.logs, more.to_u32(), o.stress, o.count, o.properties, told, env, deep, Hardware { cores: o.cores, memory: machine, most: shown(o.collector, heap, o.least) }) }
     provide { Os } { Os.stacks(deep + 1500000); Os.pipes() }
     provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } {
         scope {

@@ -22,7 +22,10 @@ public final class Resources {
     return program;
   }
   public static URL home() { return url(program(), null); }
-  private static URL url(File f, String in) { try { String s = "file:" + URL.quote(f.getAbsolutePath()); return new URL(in == null ? s : "jar:" + s + "!/" + URL.quote(in)); } catch (MalformedURLException e) { throw new InternalError(e); } }
+  private static URL url(File f, String in) { try { String s = "file:" + address(f); return new URL(in == null ? s : "jar:" + s + "!/" + URL.quote(in)); } catch (MalformedURLException e) { throw new InternalError(e); } }
+
+  /** The path of a file in an address. */
+  private static String address(File f) { String p = f.getAbsolutePath(); if (Sys.windows()) { p = p.replace('\\', '/'); if (!p.startsWith("/")) p = "/" + p; } return URL.quote(p); }
 
   /** An entry of the class path: a directory, or a file that has to be a jar. `at` is where it stands, also for the program, which may stand for a jar elsewhere. */
   private static final class Entry { final File file, at; final boolean dir; Entry(File file, File at, boolean dir) { this.file = file; this.at = at; this.dir = dir; } }
@@ -37,7 +40,7 @@ public final class Resources {
     String cp = System.getProperty("java.class.path", "");
     boolean self = false;
     // An empty one is the working directory, unless nobody has said anything.
-    if (!cp.isEmpty() || !Sys.says('n')) for (String s : cp.split(":", -1)) {
+    if (!cp.isEmpty() || !Sys.says('n')) for (String s : cp.split(File.pathSeparator, -1)) {
       File f = new File(s.isEmpty() ? "." : s);
       if (!f.getName().matches("tla2tools.*\\.jar")) next.add(given(f)); else if (!self) { next.add(new Entry(program(), given(f).at, false)); self = true; }
     }
@@ -72,7 +75,7 @@ public final class Resources {
       String s = t.nextToken();
       if (s.regionMatches(true, 0, "file:", 0, 5)) { s = s.substring(5); if (s.startsWith("///")) s = s.substring(2); }
       int k = s.indexOf(':');
-      if (s.startsWith("//") || k > 0 && s.substring(0, k).matches("[A-Za-z][A-Za-z0-9+.-]*")) continue;
+      if (s.startsWith("//") || k > 0 && !(Sys.windows() && k == 1) && s.substring(0, k).matches("[A-Za-z][A-Za-z0-9+.-]*")) continue;
       if ((k = s.indexOf('#')) >= 0) s = s.substring(0, k);
       if (s.indexOf('?') >= 0) continue; // Java looks for a file with the question mark in its address, and never finds it
       boolean dir = s.endsWith("/");
@@ -125,7 +128,7 @@ private static void check(File f, ZipFile z) throws IOException {
     if (dir) {
       File f = new File(entry, name);
       if (!f.exists()) return null;
-      try { return new URL(new URL("file:" + URL.quote(entry.getAbsolutePath()) + "/"), URL.quote(name)); } catch (MalformedURLException e) { return null; }
+      try { return new URL(new URL("file:" + address(entry) + "/"), URL.quote(name)); } catch (MalformedURLException e) { return null; }
     }
     ZipFile z = jar(entry);
     return z != null && z.getEntry(name) != null ? url(entry, name) : null;

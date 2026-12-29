@@ -7,6 +7,7 @@
 
 package tlc2.value.impl;
 
+import stla.spec.Stamp;
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -748,16 +749,23 @@ public class RecordValue extends Value implements FunctionValue {
   /* The fingerprint methods.  */
   @Override
   public final long fingerPrint(long fp) {
+    // sTLA+: from the second time on, two numbers do
+    Stamp p = this.print;
+    if (p != null && p.turn == FP64.turn) return p.on(fp);
+    if (!Stamp.ON) return fingerPrint1(fp);
+    if (p == null) { fp = fingerPrint1(fp); this.print = Stamp.ONCE; return fp; }
+    this.print = p = Stamp.of(fingerPrint1(FP64.One), fingerPrint1(0));
+    return p.on(fp);
+  }
+  private transient Stamp print;
+  private final long fingerPrint1(long fp) {
     try {
       this.normalize();
       int rlen = this.names.length;
       fp = FP64.Extend(fp, FCNRCDVALUE);
       fp = FP64.Extend(fp, rlen);
       for (int i = 0; i < rlen; i++) {
-        String str = this.names[i].toString();
-        fp = FP64.Extend(fp, STRINGVALUE);
-        fp = FP64.Extend(fp, str.length());
-        fp = FP64.Extend(fp, str);
+        fp = this.names[i].asValue(fp); // sTLA+: as a string
         fp = this.values[i].fingerPrint(fp);
       }
       return fp;

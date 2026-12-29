@@ -61,9 +61,9 @@ public final class Engine {
   /** Words that the next states of one state may take, and the lists of those that are made ahead. */
   static final int WORDS = lists(heap()); final int lists; private static int lists(long heap) { return (int) Math.max(1 << 14, Math.min(1 << 23, heap / 128)); }
   /** The part of the heap that a worker may count on: each has an engine of its own. */
-  static long share() { return Runtime.getRuntime().maxMemory() / Math.max(1, tlc2.TLCGlobals.getNumWorkers()); }
+  static long share() { return Blocks.HEAP / Math.max(1, tlc2.TLCGlobals.getNumWorkers()); }
   /** The same for the first of several workers: it works for all of them, if there is a store. */
-  static long heap() { return Run.STORE ? Runtime.getRuntime().maxMemory() : share(); }
+  static long heap() { return Run.STORE ? Blocks.HEAP : share(); }
   /** With less than this for each worker, TLC does everything: what an engine needs besides its code would be too much. */
   static final long LEAST = 10L << 20;
   /** While code is made, it needs much more memory than afterwards. So only one worker at a time makes any. */

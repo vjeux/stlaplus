@@ -25,17 +25,22 @@ public final class Files {
   // ---------------------------------------------------------------- opening
 
   private static final int SYNC = 0x101000, DSYNC = 0x1000, NOFOLLOW = 0x20000;
-  private static int open(Path p, int flags) throws IOException { int fd = Sys.open(zero(p), flags, 0666); if (fd < 0) throw error(fd, p); return fd; }
+  /** On Windows, only a file that was opened here can be deleted and renamed while it is open. */
+  private static final int SHARED = Sys.windows() ? 0x1000000 : 0;
+  /** There, the system itself takes a file away when it is closed. Elsewhere its name can go at once. */
+  private static final int AWAY = Sys.windows() ? 0x2000000 : 0;
+  private static int open(Path p, int flags) throws IOException { int fd = Sys.open(zero(p), flags | SHARED, 0666); if (fd == -40 && (flags & NOFOLLOW) != 0) throw new IOException(Sys.error(fd) + " (NOFOLLOW_LINKS specified)"); if (fd < 0) throw error(fd, p); return fd; }
   public static InputStream newInputStream(Path path, OpenOption... options) throws IOException {
     int f = 0;
     for (OpenOption x : options) {
       if (x == null) throw new NullPointerException();
       if (x == StandardOpenOption.APPEND || x == StandardOpenOption.WRITE) throw new UnsupportedOperationException("'" + x + "' not allowed");
       if (x == LinkOption.NOFOLLOW_LINKS) f |= NOFOLLOW;
+      else if (x == StandardOpenOption.DELETE_ON_CLOSE) f |= AWAY;
       else if (!(x instanceof StandardOpenOption)) throw new UnsupportedOperationException(x + " not supported");
     }
     int fd = open(path, f);
-    for (OpenOption x : options) if (x == StandardOpenOption.DELETE_ON_CLOSE) Sys.unlink(zero(path));
+    if (AWAY == 0) for (OpenOption x : options) if (x == StandardOpenOption.DELETE_ON_CLOSE) Sys.unlink(zero(path));
     return new FileInputStream(new FileDescriptor(fd));
   }
   public static OutputStream newOutputStream(Path path, OpenOption... options) throws IOException {
@@ -51,7 +56,7 @@ public final class Files {
       else if (x == StandardOpenOption.TRUNCATE_EXISTING) f |= Sys.O_TRUNC;
       else if (x == StandardOpenOption.SYNC) f |= SYNC;
       else if (x == StandardOpenOption.DSYNC) f |= DSYNC;
-      else if (x == StandardOpenOption.DELETE_ON_CLOSE) away = true;
+      else if (x == StandardOpenOption.DELETE_ON_CLOSE) { away = AWAY == 0; f |= AWAY; }
       else if (x == LinkOption.NOFOLLOW_LINKS) f |= NOFOLLOW;
       else if (!(x instanceof StandardOpenOption)) throw new UnsupportedOperationException(x + " not supported");
     }
@@ -190,7 +195,7 @@ public final class Files {
   public static Path move(Path source, Path target, CopyOption... options) throws IOException {
     boolean replace = has(options, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, "Unsupported option: ");
     if (has(options, StandardCopyOption.ATOMIC_MOVE, null, "")) {
-      int e = Sys.rename(zero(source), zero(target));
+      int e = Sys.replace(zero(source), zero(target));
       if (e == -18) throw new AtomicMoveNotSupportedException(source.toString(), target.toString(), Sys.error(e));
       if (e < 0) throw error(e, source, target);
       return target;
@@ -209,7 +214,7 @@ public final class Files {
   }
   public static boolean isSameFile(Path path, Path path2) throws IOException { if (path.equals(path2)) return true; long[] s = look(path, true), t = look(path2, true); if (s[8] != 0) throw error((int) s[8], path); if (t[8] != 0) throw error((int) t[8], path2); return same(s, t); }
 
-  public static boolean isHidden(Path path) throws IOException { Path n = path.getFileName(); return n != null && n.toString().startsWith("."); }
+  public static boolean isHidden(Path path) throws IOException { if (Sys.windows()) return Drives.hidden(zero(path)); Path n = path.getFileName(); return n != null && n.toString().startsWith("."); }
   public static DirectoryStream<Path> newDirectoryStream(Path dir) throws IOException { return newDirectoryStream(dir, x -> true); }
   public static DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
     List<Path> l = new ArrayList<>();
@@ -222,9 +227,9 @@ public final class Files {
     if (fd < 0) throw error(fd, dir);
     Sys.close(fd);
     List<Path> l = new ArrayList<>();
-    for (String s : Host.names(zero(dir))) l.add(dir.resolve(new Path(s)));
+    for (String s : Host.names(zero(dir))) l.add(dir.resolve(Path.named(s)));
     return l.stream();
   }
-  private static void walk(Path p, List<Path> l) { l.add(p); List<String> a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? Host.names(zero(p)) : null; if (a != null) for (String s : a) walk(p.resolve(new Path(s)), l); }
+  private static void walk(Path p, List<Path> l) { l.add(p); List<String> a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? Host.names(zero(p)) : null; if (a != null) for (String s : a) walk(p.resolve(Path.named(s)), l); }
   public static Stream<Path> walk(Path start, FileVisitOption... options) throws IOException { long[] s = look(start, true); if (s[8] != 0) throw error((int) s[8], start); List<Path> l = new ArrayList<>(); walk(start, l); return l.stream(); }
 }

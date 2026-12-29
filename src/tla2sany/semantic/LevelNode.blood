@@ -39,8 +39,10 @@ namespace stla
 pub const LevelNode.null: LevelNode = LevelNode { r: 0 }
 @inline(always) pub fn LevelNode.nn(this: LevelNode, site: u64) -> LevelNode fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn LevelNode.keep(this: LevelNode, sf: u32, k: u64, vm: VM) -> LevelNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn LevelNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_LevelNode && k <= 3167) || (k >= CLASS_COUNT && vm.isUser(k, C_LevelNode)) }
+@inline(always) pub fn LevelNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_LevelNode && k <= 3202) || (k >= CLASS_COUNT && vm.isUser(k, C_LevelNode)) }
 @inline(always) pub fn LevelNode.cast(o: u32, vm: VM) -> LevelNode fails { Ex } { if o != 0 && !LevelNode.is(o, vm) { fail badCast(o, C_LevelNode, vm) }; LevelNode { r: o } }
+@inline(always) pub fn LevelNode.NO_ARGUMENTS_(vm: VM) -> HashSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; HashSet { r: m[2590].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode.NO_ARGUMENTS_set(v: HashSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2590].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn LevelNode.levelCorrect_(this: LevelNode, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn LevelNode.levelCorrect_set(this: LevelNode, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn LevelNode.level_(this: LevelNode, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -64,13 +66,15 @@ pub fn LevelNode.init(this: LevelNode, kind: i32, stn: TreeNode, vm: VM, mut th:
     SemanticNode.init(SemanticNode { r: this.r }, kind, stn, vm, mut th)?
     this.levelCorrect_set(true, vm)
     this.level_set(LevelConstants.ConstantLevel, vm)
-    this.levelParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }, vm)
-    this.levelConstraints_set(SetOfLevelConstraints.new(vm, mut th)?, vm)
-    this.argLevelConstraints_set(SetOfArgLevelConstraints.new(vm, mut th)?, vm)
-    this.argLevelParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }, vm)
-    this.allParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }, vm)
-    this.nonLeibnizParams_set({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }, vm)
     this.levelChecked_set(0, vm)
+    // sTLA+: there are six sets for each node, and nearly all of them stay empty. Numbers, strings, and applications of operators are nearly all nodes: they begin with these, which nobody can change. OpApplNode makes its own where it needs them.
+    let few: bool = (((kind == ASTConstants.OpApplKind) || (kind == ASTConstants.NumeralKind)) || (kind == ASTConstants.DecimalKind)) || (kind == ASTConstants.StringKind)
+    this.levelParams_set(if few { HashSet { r: LevelNode_Params.NONE_(LevelNode_Params.on(vm, mut th)?).r } } else { { let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? } }, vm)
+    this.levelConstraints_set(if few { SetOfLevelConstraints.NONE_(SetOfLevelConstraints.on(vm, mut th)?) } else { { let _ = SetOfLevelConstraints.on(vm, mut th)?; SetOfLevelConstraints.new(vm, mut th)? } }, vm)
+    this.argLevelConstraints_set(if few { SetOfArgLevelConstraints.NONE_(SetOfArgLevelConstraints.on(vm, mut th)?) } else { { let _ = SetOfArgLevelConstraints.on(vm, mut th)?; SetOfArgLevelConstraints.new(vm, mut th)? } }, vm)
+    this.argLevelParams_set(if few { LevelNode.NO_ARGUMENTS_(vm) } else { { let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? } }, vm)
+    this.allParams_set(if few { HashSet { r: LevelNode_Params.NONE_(LevelNode_Params.on(vm, mut th)?).r } } else { { let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? } }, vm)
+    this.nonLeibnizParams_set(if few { HashSet { r: LevelNode_Params.NONE_(LevelNode_Params.on(vm, mut th)?).r } } else { { let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? } }, vm)
     return ()
 }
 pub fn LevelNode.new(a0: i32, a1: TreeNode, vm: VM, mut th: Th) -> LevelNode needs { Os } fails { Ex } {
@@ -81,6 +85,15 @@ pub fn LevelNode.new(a0: i32, a1: TreeNode, vm: VM, mut th: Th) -> LevelNode nee
     this.init(a0, a1, vm, mut th)?
     published()
     return this
+}
+
+// Each symbol has a number of its own, so two that are equal are one object.
+// A set with one symbol.
+// `a` and `b` together: `a` itself where nothing comes in, or `b` if there is nothing else.
+/// Lets go of the nodes in them.
+@inline(always) pub fn LevelNode.forget(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Arrays.fill_Objects_Object(LevelNode_Two.ALL_(LevelNode_Two.on(vm, mut th)?), Object.null, vm)?
+    return ()
 }
 
 // The level parameters.                                                    *
@@ -429,4 +442,348 @@ pub fn LevelNode.getSemanticElement(this: LevelNode, doc: Document, context: Sym
 @cold pub fn LevelNode.getLevelElement(this: LevelNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
     let sf = th.enter(3, 3, vm)?
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedOperationException.new_Str(cat2(S_xml_export_is_not_yet_supported_for, Str.valueOf_Object(Object { r: Object.getClass(Object { r: this.r }, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)? }).r)
+}
+
+// Static initializers
+pub fn LevelNode.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    LevelNode.NO_ARGUMENTS_set(HashSet { r: ({ let _ = HashSet.on(vm, mut th)?; LevelNode_1.new(vm, mut th)? }).r }, vm)
+    return ()
+}
+@inline(always) pub fn LevelNode.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2589) { return vm }; LevelNode.start(vm, mut th)?; vm }
+@cold pub fn LevelNode.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2589, C_LevelNode, vm, mut th)? { return () }
+    try {
+        let _ = SemanticNode.on(vm, mut th)?
+        LevelNode.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2589, C_LevelNode, e, vm, mut th) } }
+    initEnd(2589, vm)
+}
+
+// sTLA+: a set of parameters that several nodes can have together: nobody can change it. The same few sets come together again and again, and then the answer is the same object, too (`Two`): so most of the time nobody has to look into them.
+// The symbols stand in a list, in the order in which they came. Few of these sets are ever asked for more than that. Whoever goes through one gets the symbols in the order that a HashSet has for them: only then it is filled.
+// class tla2sany.semantic.LevelNode$Params extends java.util.HashSet
+@derive(Copy, Eq) pub struct LevelNode_Params { pub r: u32 }
+pub const LevelNode_Params.null: LevelNode_Params = LevelNode_Params { r: 0 }
+@inline(always) pub fn LevelNode_Params.nn(this: LevelNode_Params, site: u64) -> LevelNode_Params fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn LevelNode_Params.keep(this: LevelNode_Params, sf: u32, k: u64, vm: VM) -> LevelNode_Params { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LevelNode_Params.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LevelNode_Params }
+@inline(always) pub fn LevelNode_Params.cast(o: u32, vm: VM) -> LevelNode_Params fails { Ex } { if o != 0 && !LevelNode_Params.is(o, vm) { fail badCast(o, C_LevelNode_Params, vm) }; LevelNode_Params { r: o } }
+@inline(always) pub fn LevelNode_Params.NONE_(vm: VM) -> LevelNode_Params { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LevelNode_Params { r: m[2592].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Params.NONE_set(v: LevelNode_Params, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2592].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LevelNode_Params.last_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2593].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn LevelNode_Params.last_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2593].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LevelNode_Params.number_(this: LevelNode_Params, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn LevelNode_Params.number_set(this: LevelNode_Params, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Params.l_(this: LevelNode_Params, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Params.l_set(this: LevelNode_Params, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Params.full_(this: LevelNode_Params, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn LevelNode_Params.full_set(this: LevelNode_Params, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+
+@inline(always) @overflow(wrap) pub fn LevelNode_Params.init(this: LevelNode_Params, l: Arr, vm: VM) {
+    HashSet.init(HashSet { r: this.r })
+    this.number_set({ let t1: i32 = LevelNode_Params.last_(vm) + 1; LevelNode_Params.last_set(t1, vm); t1 }, vm)
+    this.l_set(l, vm)
+    return ()
+}
+pub fn LevelNode_Params.new(a0: Arr, vm: VM, mut th: Th) -> LevelNode_Params needs { Os } fails { Ex } {
+    let this = LevelNode_Params { r: alloc(C_LevelNode_Params, 5, vm, mut th)? }
+    this.init(a0, vm)
+    published()
+    return this
+}
+
+@overflow(wrap)
+pub fn LevelNode_Params.fill(this: LevelNode_Params, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !this.full_(vm) {
+        let mm1: Object = Object { r: this.r }
+        mm1.enter(vm, mut th)?
+        let base1: u32 = th.sp
+        try {
+            {
+                if !this.full_(vm) {
+                    {
+                        let arr_: Arr = this.l_(vm)
+                        let len_: i32 = arr_.len(0x7cc0350, vm)?
+                        let i_: i32 = 0
+                        while i_ < len_ {
+                            th.poll(vm)
+                            let n: SymbolNode = SymbolNode { r: arr_.at(i_, 0x945da69, vm)? }
+                            let _ = HashSet.add(HashSet { r: this.r }, Object { r: n.r }, vm, mut th)?
+                            i_ = i_ + 1
+                        }
+                    }
+                    this.full_set(true, vm)
+                }
+            }
+        } catch { ee3 => {
+            th.sp = base1
+            let sf = th.begin(1, vm)
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+        mm1.exit(vm, mut th)
+    }
+    return ()
+}
+
+@inline(always) pub fn LevelNode_Params.shut(vm: VM, mut th: Th) -> IllegalStateException needs { Os } fails { Ex } {
+    return { let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_set_that_several_nodes_have, vm, mut th)? }
+}
+
+@cold pub fn LevelNode_Params.add_SymbolNode(this: LevelNode_Params, n: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    fail thrown(LevelNode_Params.shut(vm, mut th)?.nn(0xb587fb9)?.r)
+}
+
+@cold pub fn LevelNode_Params.remove(this: LevelNode_Params, n: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    fail thrown(LevelNode_Params.shut(vm, mut th)?.nn(0xb587fb9)?.r)
+}
+
+@cold pub fn LevelNode_Params.clear(this: LevelNode_Params, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    fail thrown(LevelNode_Params.shut(vm, mut th)?.nn(0xb587fb9)?.r)
+}
+
+@cold pub fn LevelNode_Params.clone_(this: LevelNode_Params, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    fail thrown(LevelNode_Params.shut(vm, mut th)?.nn(0xb587fb9)?.r)
+}
+
+@inline(always) pub fn LevelNode_Params.size(this: LevelNode_Params, vm: VM) -> i32 fails { Ex } {
+    return this.l_(vm).len(0xc0b4665, vm)?
+}
+
+@inline(always) pub fn LevelNode_Params.isEmpty(this: LevelNode_Params, vm: VM) -> bool fails { Ex } {
+    return this.l_(vm).len(0xc0b4665, vm)? == 0
+}
+
+pub fn LevelNode_Params.contains(this: LevelNode_Params, n: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if this.l_(vm).len(0xc0b4665, vm)? > 8 {
+        LevelNode_Params.fill(this, vm, mut th)?
+        return HashSet.contains(HashSet { r: this.r }, n, vm, mut th)?
+    }
+    return LevelNode_Params.has(this, SymbolNode.cast(n.r, vm)?, vm)?
+}
+
+@inline(always) pub fn LevelNode_Params.iterator(this: LevelNode_Params, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
+    LevelNode_Params.fill(this, vm, mut th)?
+    return HashSet.iterator(HashSet { r: this.r }, vm, mut th)?
+}
+
+@inline(always) pub fn LevelNode_Params.toArray(this: LevelNode_Params, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    LevelNode_Params.fill(this, vm, mut th)?
+    return AbstractCollection.toArray(AbstractCollection { r: HashSet { r: this.r }.r }, vm, mut th)?
+}
+
+@inline(always) pub fn LevelNode_Params.toArray_Objects(this: LevelNode_Params, a: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+    LevelNode_Params.fill(this, vm, mut th)?
+    return AbstractCollection.toArray_Objects(AbstractCollection { r: HashSet { r: this.r }.r }, a, vm, mut th)?
+}
+
+@inline(always) pub fn LevelNode_Params.spliterator(this: LevelNode_Params, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
+    LevelNode_Params.fill(this, vm, mut th)?
+    return Iterable.spliterator(Iterable { r: HashSet { r: this.r }.r }, vm, mut th)?
+}
+
+@overflow(wrap)
+pub fn LevelNode_Params.has(this: LevelNode_Params, n: SymbolNode, vm: VM) -> bool fails { Ex } {
+    {
+        let arr_: Arr = this.l_(vm)
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let m: SymbolNode = SymbolNode { r: arr_.at(i_, 0x945da69, vm)? }
+            if m.r == n.r {
+                return true
+            }
+            i_ = i_ + 1
+        }
+    }
+    return false
+}
+
+pub fn LevelNode_Params.of_SymbolNode(n: SymbolNode, vm: VM, mut th: Th) -> LevelNode_Params needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(LevelNode_Params.new(Arr.from([n.r], C_SymbolNode, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+}
+
+pub fn LevelNode_Params.of_HashSet(s: HashSet, vm: VM, mut th: Th) -> LevelNode_Params needs { Os } fails { Ex } {
+    let sf = th.enter(2, 2, vm)?
+    return leave(if LevelNode_Params.is(s.r, vm) { LevelNode_Params { r: s.r } } else { if HashSet.isEmpty_v(s.nn(0xeac5959)?, vm, mut th)? { LevelNode_Params.NONE_(vm) } else { LevelNode_Params.new(Arr.cast(({ let t1: AbstractCollection = AbstractCollection { r: s.r }; let t2: Arr = Arr.new(0, C_SymbolNode, vm, mut th)?.keep(sf, 0, vm); AbstractCollection.toArray_Objects_v(t1.nn(0xdc13883)?, t2, vm, mut th)? }).r, C_SymbolNode, vm)?.keep(sf, 1, vm), vm, mut th)? } }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn LevelNode_Params.with(a: LevelNode_Params, b: LevelNode_Params, vm: VM, mut th: Th) -> LevelNode_Params needs { Os } fails { Ex } {
+    let m: i32 = b.nn(0x245c10a)?.l_(vm).len(0x7fb3537, vm)?
+    if (a.r == b.r) || (m == 0) {
+        return a
+    }
+    let k: i32 = a.nn(0x1774333)?.l_(vm).len(0x0d4d15c, vm)?
+    if k == 0 {
+        return b
+    }
+    if ((m == 1) && ({ let t1: LevelNode_Params = a; let t2: Object = Object { r: SymbolNode { r: b.nn(0x245c10a)?.l_(vm).at(0, 0xe22b42d, vm)? }.r }; LevelNode_Params.contains(t1.nn(0x75dfb7b)?, t2, vm, mut th)? })) {
+        return a
+    }
+    let at: i32 = { let t3: i32 = a.nn(0x5f0c353)?.number_(vm); let t4: i32 = b.nn(0x6bf4129)?.number_(vm); let _ = LevelNode_Two.on(vm, mut th)?; LevelNode_Two.at(t3, t4, 0) }
+    let t: LevelNode_Two = LevelNode_Two { r: LevelNode_Two.ALL_(LevelNode_Two.on(vm, mut th)?).at(at, 0x477a158, vm)? }
+    if (((t.r != 0) && (t.a_(vm).r == a.r)) && (t.b_(vm).r == b.r)) && (t.level_(vm) == 0) {
+        return LevelNode_Params.cast(t.both_(vm).r, vm)?
+    }
+    let r: Arr = Arr.null
+    let n: i32 = k
+    let sf = th.open(2, 2, vm)?
+    {
+        let arr_: Arr = b.nn(0x245c10a)?.l_(vm)
+        let len_: i32 = arr_.len(0xdd3717a, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            th.poll(vm)
+            let x: SymbolNode = SymbolNode { r: arr_.at(i_, 0xf4d4894, vm)? }
+            if (!LevelNode_Params.contains(a.nn(0x75dfb7b)?, Object { r: x.r }, vm, mut th)?) {
+                if r.r == 0 {
+                    r = Arr.new(k + m, C_SymbolNode, vm, mut th)?.keep(sf, 0, vm)
+                    System.arraycopy(Object { r: a.nn(0x1774333)?.l_(vm).r }, 0, Object { r: r.r }, 0, k, System.on(vm, mut th)?, mut th)?
+                }
+                r.set({ let t5: i32 = n; n = t5 + 1; t5 }, x.r, C_SymbolNode, 0x9cd02ad, vm)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    let both: LevelNode_Params = (if r.r == 0 { a } else { LevelNode_Params.new((if n == r.len(0x1b4c8ef, vm)? { r } else { Arr.cast(Arrays.copyOf_Objects_int(r, n, vm, mut th)?.r, C_SymbolNode, vm)? }).keep(sf, 1, vm), vm, mut th)? }).keep(sf, 1, vm)
+    LevelNode_Two.ALL_(LevelNode_Two.on(vm, mut th)?).set(at, ({ let _ = LevelNode_Two.on(vm, mut th)?; LevelNode_Two.new(Object { r: a.r }, Object { r: b.r }, 0, Object { r: both.r }, vm, mut th)? }).r, C_LevelNode_Two, 0x5c986bf, vm)?
+    return leave(both, sf, mut th)
+}
+
+@inline(always) pub fn LevelNode_Params.add_Object(this: LevelNode_Params, n: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return LevelNode_Params.add_SymbolNode(this, SymbolNode.cast(n.r, vm)?, vm, mut th)?
+}
+
+// Static initializers
+pub fn LevelNode_Params.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    LevelNode_Params.NONE_set(LevelNode_Params.new(Arr.new(0, C_SymbolNode, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn LevelNode_Params.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2591) { return vm }; LevelNode_Params.start(vm, mut th)?; vm }
+@cold pub fn LevelNode_Params.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2591, C_LevelNode_Params, vm, mut th)? { return () }
+    try {
+        let _ = HashSet.on(vm, mut th)?
+        LevelNode_Params.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2591, C_LevelNode_Params, e, vm, mut th) } }
+    initEnd(2591, vm)
+}
+
+// What a definition has, as a set that is shut. While SANY works on definitions that call each other, more can come into it, but nothing goes out.
+// class tla2sany.semantic.LevelNode$Shut
+@derive(Copy, Eq) pub struct LevelNode_Shut { pub r: u32 }
+pub const LevelNode_Shut.null: LevelNode_Shut = LevelNode_Shut { r: 0 }
+@inline(always) pub fn LevelNode_Shut.nn(this: LevelNode_Shut, site: u64) -> LevelNode_Shut fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn LevelNode_Shut.keep(this: LevelNode_Shut, sf: u32, k: u64, vm: VM) -> LevelNode_Shut { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LevelNode_Shut.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LevelNode_Shut }
+@inline(always) pub fn LevelNode_Shut.cast(o: u32, vm: VM) -> LevelNode_Shut fails { Ex } { if o != 0 && !LevelNode_Shut.is(o, vm) { fail badCast(o, C_LevelNode_Shut, vm) }; LevelNode_Shut { r: o } }
+@inline(always) pub fn LevelNode_Shut.of_(this: LevelNode_Shut, vm: VM) -> HashSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; HashSet { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Shut.of_set(this: LevelNode_Shut, v: HashSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Shut.is__(this: LevelNode_Shut, vm: VM) -> LevelNode_Params { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LevelNode_Params { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Shut.is__set(this: LevelNode_Shut, v: LevelNode_Params, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn LevelNode_Shut.init(this: LevelNode_Shut) {
+    return ()
+}
+pub fn LevelNode_Shut.new(vm: VM, mut th: Th) -> LevelNode_Shut needs { Os } fails { Ex } {
+    let this = LevelNode_Shut { r: alloc(C_LevelNode_Shut, 3, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+pub fn LevelNode_Shut.of(this: LevelNode_Shut, s: HashSet, vm: VM, mut th: Th) -> LevelNode_Params needs { Os } fails { Ex } {
+    if HashSet.isEmpty_v(s.nn(0xeac5959)?, vm, mut th)? {
+        return LevelNode_Params.NONE_(LevelNode_Params.on(vm, mut th)?)
+    }
+    if LevelNode_Params.is(s.r, vm) {
+        return LevelNode_Params { r: s.r }
+    }
+    if (this.of_(vm).r != s.r) || (LevelNode_Params.size(this.is__(vm).nn(0x53c3d2d)?, vm)? != HashSet.size_v(s.nn(0x4dd3311)?, vm, mut th)?) {
+        this.of_set(s, vm)
+        this.is__set(LevelNode_Params.of_HashSet(s, LevelNode_Params.on(vm, mut th)?, mut th)?, vm)
+    }
+    return this.is__(vm)
+}
+
+// Two sets, and what they are together. Threads can only take each other's place, and each pair says itself what it is about.
+// class tla2sany.semantic.LevelNode$Two
+@derive(Copy, Eq) pub struct LevelNode_Two { pub r: u32 }
+pub const LevelNode_Two.null: LevelNode_Two = LevelNode_Two { r: 0 }
+@inline(always) pub fn LevelNode_Two.nn(this: LevelNode_Two, site: u64) -> LevelNode_Two fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn LevelNode_Two.keep(this: LevelNode_Two, sf: u32, k: u64, vm: VM) -> LevelNode_Two { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LevelNode_Two.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LevelNode_Two }
+@inline(always) pub fn LevelNode_Two.cast(o: u32, vm: VM) -> LevelNode_Two fails { Ex } { if o != 0 && !LevelNode_Two.is(o, vm) { fail badCast(o, C_LevelNode_Two, vm) }; LevelNode_Two { r: o } }
+@inline(always) pub fn LevelNode_Two.a_(this: LevelNode_Two, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Two.a_set(this: LevelNode_Two, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Two.b_(this: LevelNode_Two, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Two.b_set(this: LevelNode_Two, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Two.both_(this: LevelNode_Two, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Two.both_set(this: LevelNode_Two, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LevelNode_Two.level_(this: LevelNode_Two, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn LevelNode_Two.level_set(this: LevelNode_Two, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn LevelNode_Two.ALL_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[2595].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LevelNode_Two.ALL_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2595].store(v.r, std.sync.Ordering.Relaxed) }
+
+pub fn LevelNode_Two.init(this: LevelNode_Two, x: Object, y: Object, l: i32, r: Object, vm: VM) {
+    this.a_set(x, vm)
+    this.b_set(y, vm)
+    this.level_set(l, vm)
+    this.both_set(r, vm)
+    return ()
+}
+pub fn LevelNode_Two.new(a0: Object, a1: Object, a2: i32, a3: Object, vm: VM, mut th: Th) -> LevelNode_Two needs { Os } fails { Ex } {
+    let this = LevelNode_Two { r: alloc(C_LevelNode_Two, 5, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    published()
+    return this
+}
+
+@inline(always) @overflow(wrap) pub fn LevelNode_Two.at(a: i32, b: i32, level: i32) -> i32 {
+    return ((((((a * 31) + b) * 31) + level) * (-1640531527)).to_u32() >> 19i32.to_u32()).to_i32()
+}
+
+// Static initializers
+pub fn LevelNode_Two.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    LevelNode_Two.ALL_set(Arr.new(8192, C_LevelNode_Two, vm, mut th)?, vm)
+    return ()
+}
+@inline(always) pub fn LevelNode_Two.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2594) { return vm }; LevelNode_Two.start(vm, mut th)?; vm }
+@cold pub fn LevelNode_Two.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2594, C_LevelNode_Two, vm, mut th)? { return () }
+    try {
+        LevelNode_Two.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2594, C_LevelNode_Two, e, vm, mut th) } }
+    initEnd(2594, vm)
+}
+
+// class tla2sany.semantic.LevelNode$1 extends java.util.HashSet
+@derive(Copy, Eq) pub struct LevelNode_1 { pub r: u32 }
+pub const LevelNode_1.null: LevelNode_1 = LevelNode_1 { r: 0 }
+@inline(always) pub fn LevelNode_1.nn(this: LevelNode_1, site: u64) -> LevelNode_1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn LevelNode_1.keep(this: LevelNode_1, sf: u32, k: u64, vm: VM) -> LevelNode_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LevelNode_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LevelNode_1 }
+@inline(always) pub fn LevelNode_1.cast(o: u32, vm: VM) -> LevelNode_1 fails { Ex } { if o != 0 && !LevelNode_1.is(o, vm) { fail badCast(o, C_LevelNode_1, vm) }; LevelNode_1 { r: o } }
+
+@inline(always) pub fn LevelNode_1.init(this: LevelNode_1) {
+    HashSet.init(HashSet { r: this.r })
+    return ()
+}
+pub fn LevelNode_1.new(vm: VM, mut th: Th) -> LevelNode_1 needs { Os } fails { Ex } {
+    let this = LevelNode_1 { r: alloc(C_LevelNode_1, 2, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+@cold pub fn LevelNode_1.add_ArgLevelParam(this: LevelNode_1, p: ArgLevelParam, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_a_set_that_several_nodes_have, vm, mut th)? }).r)
+}
+
+@inline(always) pub fn LevelNode_1.add_Object(this: LevelNode_1, p: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return LevelNode_1.add_ArgLevelParam(this, ArgLevelParam.cast(p.r, vm)?, vm, mut th)?
 }

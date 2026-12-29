@@ -4,7 +4,7 @@ namespace stla
 
 // Moves what stands in the table of {@link Store} into a larger one, as machine code. The places of the old one are in the order of the hashes, so both tables are walked from one end to the other, and hardly anything has to wait for memory.
 //
-// It has three arguments: the words below, the old table, and the new one, which is empty.
+// Its argument has the words below, with the addresses of the old table and of the new one, which is empty.
 //
 // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `grower`, from src/visit.blood.
 // class stla.spec.Grow extends stla.spec.Asm
@@ -18,18 +18,30 @@ pub const Grow.FROM: i32 = 0
 pub const Grow.TO: i32 = 1
 pub const Grow.SHIFT: i32 = 2
 pub const Grow.MASK: i32 = 3
-@inline(always) pub fn Grow.at_(vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[2164].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Grow.at_set(v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2164].store(v.r, std.sync.Ordering.Relaxed) }
+pub const Grow.OLD: i32 = 4
+pub const Grow.NEW: i32 = 5
+pub const Grow.START: i32 = 6
+pub const Grow.STOP: i32 = 7
+pub const Grow.END: i32 = 8
+pub const Grow.LATE: i32 = 9
+pub const Grow.ROOM: i32 = 1000
+@inline(always) pub fn Grow.parts_(vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[2187].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Grow.parts_set(v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2187].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Grow.at_(vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[2188].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Grow.at_set(v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2188].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Grow.SOME: i32 = 262144
 
-// The first place of the old table and the one behind the last; by how much a hash is shifted for its place in the new one, and the bits of a place there.
+// The first place of the old table and the one behind the last; by how much a hash is shifted for its place in the new one, and the bits of a place there; and both tables. For a slice, MASK has the bits of a place in the old one, and behind that stand the first place of its part in the new one, the one behind the last,
+// where it ends in any case, and how many entries there was no room for, with a list of them.
 /// `inside`: the table has the states themselves with the highest bit set, see `Store.inside`; else a hash is in the upper half of each entry.
-pub fn Grow.init(this: Grow, inside: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Grow.init_boolean(this: Grow, inside: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Asm.init(Asm { r: this.r }, vm, mut th)?
     let each: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let probe: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let put: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let done: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RSI_(vm), Asm.RDI_(vm), 32, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RDI_(vm), 40, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R8_(vm), Asm.RDI_(vm), 8, vm, mut th)?
     Asm.lea_v(Asm { r: this.r }, Asm.R8_(vm), Asm.RSI_(vm), Asm.R8_(vm), 8, 0, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RDI_(vm), 0, vm, mut th)?
@@ -47,14 +59,7 @@ pub fn Grow.init(this: Grow, inside: bool, vm: VM, mut th: Th) needs { Os } fail
     Asm.test__v(Asm { r: this.r }, Asm.RAX_(vm), vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, each, vm, mut th)?
     Asm.move__v(Asm { r: this.r }, Asm.R10_(vm), Asm.RAX_(vm), vm, mut th)?
-    if inside {
-        Asm.shl_v(Asm { r: this.r }, Asm.R10_(vm), 1, vm, mut th)?
-        Asm.shr_int_int_v(Asm { r: this.r }, Asm.R10_(vm), 1, vm, mut th)?
-        Asm.move__v(Asm { r: this.r }, Asm.RDI_(vm), Asm.R10_(vm), vm, mut th)?
-        Asm.shr_int_int_v(Asm { r: this.r }, Asm.RDI_(vm), 32, vm, mut th)?
-        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.XOR, Asm.R10_(vm), Asm.RDI_(vm), vm, mut th)?
-        Asm.times_int_int_v(Asm { r: this.r }, Asm.R10_(vm), Asm.R11_(vm), vm, mut th)?
-    }
+    Grow.hash(this, inside, vm, mut th)?
     Asm.shr_int_v(Asm { r: this.r }, Asm.R10_(vm), vm, mut th)?
     Asm.here_v(Asm { r: this.r }, probe, vm, mut th)?
     Asm.small_v(Asm { r: this.r }, Asm.CMP, Asm.RDX, Asm.R10_(vm), 8, 0, 0, vm, mut th)?
@@ -69,19 +74,138 @@ pub fn Grow.init(this: Grow, inside: bool, vm: VM, mut th: Th) needs { Os } fail
     Asm.back_v(Asm { r: this.r }, vm, mut th)?
     return ()
 }
-pub fn Grow.new(a0: bool, vm: VM, mut th: Th) -> Grow needs { Os } fails { Ex } {
+pub fn Grow.new_boolean(a0: bool, vm: VM, mut th: Th) -> Grow needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     let this = Grow { r: alloc(C_Grow, 12, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(a0, vm, mut th)?
+    this.init_boolean(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
+/// r10 = the hash of the entry there. Changes rdi for some of them, so nobody needs its words any more.
+pub fn Grow.hash(this: Grow, inside: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if inside {
+        Asm.shl_v(Asm { r: this.r }, Asm.R10_(vm), 1, vm, mut th)?
+        Asm.shr_int_int_v(Asm { r: this.r }, Asm.R10_(vm), 1, vm, mut th)?
+        Asm.move__v(Asm { r: this.r }, Asm.RDI_(vm), Asm.R10_(vm), vm, mut th)?
+        Asm.shr_int_int_v(Asm { r: this.r }, Asm.RDI_(vm), 32, vm, mut th)?
+        Asm.op_int_int_int_v(Asm { r: this.r }, Asm.XOR, Asm.R10_(vm), Asm.RDI_(vm), vm, mut th)?
+        Asm.times_int_int_v(Asm { r: this.r }, Asm.R10_(vm), Asm.R11_(vm), vm, mut th)?
+    }
+    return ()
+}
+
+/// The same for one slice, while other threads do the others. Nobody else writes to its part of the new table. The entries that belong to it stand in the slice of the old one or right behind it, with no empty place in between; so it goes on up to the first empty place, and leaves out those of its neighbors. It looks at each place only once: in a table that is nearly full there may be no empty place up to where it began. An
+/// entry that finds no place in its part comes into the list, and the store does it afterwards.
+pub fn Grow.init_boolean_int(this: Grow, inside: bool, no: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Asm.init(Asm { r: this.r }, vm, mut th)?
+    let each: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let probe: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let put: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let done: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let empty: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let late: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    Asm.enter__v(Asm { r: this.r }, IntArr.from([Asm.RBX_(vm), Asm.RBP_(vm), Asm.R12_(vm), Asm.R13_(vm), Asm.R14_(vm), Asm.R15_(vm)], vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
+    Asm.move__v(Asm { r: this.r }, Asm.RBX_(vm), Asm.RDI_(vm), vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RSI_(vm), Asm.RBX_(vm), 32, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX_(vm), 40, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R15_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R13_(vm), Asm.RBX_(vm), 8, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R12_(vm), Asm.RBX_(vm), 64, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.RBX_(vm), 16, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R9_(vm), Asm.RBX_(vm), 24, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R14_(vm), Asm.RBX_(vm), 56, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R8_(vm), Asm.RBX_(vm), 48, vm, mut th)?
+    if inside {
+        Asm.number_int_long_v(Asm { r: this.r }, Asm.R11_(vm), Pack.MIX, vm, mut th)?
+    }
+    // r15: the place in the old table, which can go on at its begin; r13: the end of the slice; r12: where it began, once around; r8 and r14: its part of the new one.
+    Asm.here_v(Asm { r: this.r }, each, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R15_(vm), Asm.R12_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, done, vm, mut th)?
+    Asm.move__v(Asm { r: this.r }, Asm.RBP_(vm), Asm.R15_(vm), vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.AND, Asm.RBP_(vm), Asm.R9_(vm), vm, mut th)?
+    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RSI_(vm), Asm.RBP_(vm), 8, 0, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15_(vm), 1i64, vm, mut th)?
+    Asm.test__v(Asm { r: this.r }, Asm.RAX_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, empty, vm, mut th)?
+    Asm.move__v(Asm { r: this.r }, Asm.R10_(vm), Asm.RAX_(vm), vm, mut th)?
+    Grow.hash(this, inside, vm, mut th)?
+    Asm.shr_int_v(Asm { r: this.r }, Asm.R10_(vm), vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R10_(vm), Asm.R8_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, each, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R10_(vm), Asm.R14_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, each, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, probe, vm, mut th)?
+    Asm.small_v(Asm { r: this.r }, Asm.CMP, Asm.RDX, Asm.R10_(vm), 8, 0, 0, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, put, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R10_(vm), 1i64, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R10_(vm), Asm.R14_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, probe, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, late, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDI_(vm), Asm.RBX_(vm), 72, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), Asm.RDI_(vm), 8, 80, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RDI_(vm), 1i64, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RDI_(vm), Asm.RBX_(vm), 72, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RDI_(vm), Grow.ROOM.to_i64(), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, each, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, done, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, put, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RDX, Asm.R10_(vm), 8, 0, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, each, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, empty, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.R15_(vm), Asm.R13_(vm), vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.LE, each, vm, mut th)?
+    // the empty place was still inside of the slice
+    Asm.here_v(Asm { r: this.r }, done, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.R15_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Asm.leave__v(Asm { r: this.r }, IntArr.from([Asm.RBX_(vm), Asm.RBP_(vm), Asm.R12_(vm), Asm.R13_(vm), Asm.R14_(vm), Asm.R15_(vm)], vm, mut th)?.keep(sf, 0, vm), vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn Grow.new_boolean_int(a0: bool, a1: i32, vm: VM, mut th: Th) -> Grow needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Grow { r: alloc(C_Grow, 12, vm, mut th)? }.keep(sf, 0, vm)
+    this.init_boolean_int(a0, a1, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+// So many can come into the list. Then the code comes back, FROM says where it goes on, and somebody makes room.
+// The code for slices, the same for all threads; 0 if there is none.
+pub fn Grow.part(inside: bool, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: classOf(C_Grow).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let base1: u32 = th.sp
+    try {
+        let k: i32 = if inside { 1i32 } else { 0 }
+        if Grow.parts_(vm).at(k, 0xa797f61, vm)? == 0i64 {
+            let sf = th.open(1, 1, vm)?
+            let a: i64 = if Machine.works(vm, mut th)? { Machine.code(Asm.code_v(Asm { r: Grow.new_boolean_int(inside, 0, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm) } else { 0i64 }
+            Grow.parts_(vm).set(k, if a == 0i64 { -1i64 } else { a }, 0xd96631a, vm)?
+            th.sp = sf
+        }
+        let rr3: i64 = Math.max_long_long(0i64, Grow.parts_(vm).at(k, 0xa797f61, vm)?)
+        ff2 = true
+        mm1.exit(vm, mut th)
+        return rr3
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
 // The two kinds of it, as soon as somebody needs them; 0 before that, and -1 where there can be none.
 // So many places at once: whoever wants to stop this thread waits until they are done.
-/// False if there is no code for it, and nothing has happened.
+/// The addresses of both tables, and their places. False if there is no code for it, and nothing has happened.
 @overflow(wrap)
-pub fn Grow.move_(from_: LongArr, to: LongArr, shift: i32, inside: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Grow.move_(from_: i64, places: i64, to: i64, larger: i64, shift: i32, inside: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let mm1: Object = Object { r: classOf(C_Grow).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
@@ -90,7 +214,7 @@ pub fn Grow.move_(from_: LongArr, to: LongArr, shift: i32, inside: bool, vm: VM,
         let k: i32 = if inside { 1i32 } else { 0 }
         if Grow.at_(vm).at(k, 0x3f05e88, vm)? == 0i64 {
             let sf = th.open(1, 1, vm)?
-            let a: i64 = if Machine.works(vm, mut th)? { Machine.code(Asm.code_v(Asm { r: Grow.new(inside, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm) } else { 0i64 }
+            let a: i64 = if Machine.works(vm, mut th)? { Machine.code(Asm.code_v(Asm { r: Grow.new_boolean(inside, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm) } else { 0i64 }
             Grow.at_(vm).set(k, if a == 0i64 { -1i64 } else { a }, 0x697bd6f, vm)?
             th.sp = sf
         }
@@ -99,24 +223,26 @@ pub fn Grow.move_(from_: LongArr, to: LongArr, shift: i32, inside: bool, vm: VM,
             mm1.exit(vm, mut th)
             return false
         }
-        let w: LongArr = LongArr.from([0i64, 0i64, shift.to_i64(), (to.len(0x2da8810, vm)? - 1).to_i64()], vm, mut th)?
+        let sf = th.open(1, 1, vm)?
+        let w: LongArr = LongArr.from([0i64, 0i64, shift.to_i64(), larger - 1i64, from_, to], vm, mut th)?.keep(sf, 0, vm)
+        let no: LongArr = LongArr.new(1, vm, mut th)?
         {
-            let i: i32 = 0
-            while i < from_.len(0x990ca3a, vm)? {
-                w.set(Grow.FROM, i.to_i64(), 0x34893c2, vm)?
-                w.set(Grow.TO, Math.min_int_int(from_.len(0x990ca3a, vm)?, i + Grow.SOME).to_i64(), 0x34893c2, vm)?
-                let _ = Machine.run(Grow.at_(vm).at(k, 0x3f05e88, vm)?, w, from_, to, vm)
-                i = i + Grow.SOME
+            let i: i64 = 0i64
+            while i < places {
+                w.set(Grow.FROM, i, 0x34893c2, vm)?
+                w.set(Grow.TO, Math.min_long_long(places, i + Grow.SOME.to_i64()), 0x34893c2, vm)?
+                let _ = Machine.run(Grow.at_(vm).at(k, 0x3f05e88, vm)?, w, no, no, vm)
+                i = i + Grow.SOME.to_i64()
             }
         }
         ff2 = true
         mm1.exit(vm, mut th)
-        return true
+        return leave(true, sf, mut th)
     } catch { ee3 => {
         if ff2 { fail ee3 }
         th.sp = base1
-        let sf = th.begin(1, vm)
-        vm.st(sf, ee3.ref())
+        let sf = th.begin(2, vm)
+        vm.st(sf + 1, ee3.ref())
         mm1.exit(vm, mut th)
         fail ee3
     } }
@@ -125,15 +251,16 @@ pub fn Grow.move_(from_: LongArr, to: LongArr, shift: i32, inside: bool, vm: VM,
 
 // Static initializers
 pub fn Grow.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Grow.parts_set(LongArr.new(2, vm, mut th)?, vm)
     Grow.at_set(LongArr.new(2, vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn Grow.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2163) { return vm }; Grow.start(vm, mut th)?; vm }
+@inline(always) pub fn Grow.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2186) { return vm }; Grow.start(vm, mut th)?; vm }
 @cold pub fn Grow.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(2163, C_Grow, vm, mut th)? { return () }
+    if !initBegin(2186, C_Grow, vm, mut th)? { return () }
     try {
         let _ = Asm.on(vm, mut th)?
         Grow.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(2163, C_Grow, e, vm, mut th) } }
-    initEnd(2163, vm)
+    } catch { e => { fail initFailed(2186, C_Grow, e, vm, mut th) } }
+    initEnd(2186, vm)
 }

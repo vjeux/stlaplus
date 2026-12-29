@@ -77,25 +77,43 @@ public class Linter {
 
 		// sTLA+: the records by the names of their fields, and for each set of names whether one of them is built from declarations. TLC compares each record
 		// that has the name of a definition in it with all others: 0.2 of 2.9 seconds for a specification with 32,000 records.
-		private final List<OpApplNode> all; private Map<List<UniqueString>, List<OpApplNode>> same; private final Map<List<UniqueString>, Boolean> built = new HashMap<>();
+		private final List<OpApplNode> all; private Map<Names, List<OpApplNode>> same; private final Map<Names, Boolean> built = new HashMap<>();
 		private boolean twice; // Whether a record has two fields with the same name. Then `sameDomain` can say yes for r1, r2 and no for r2, r1, so TLC's own loop answers. SANY never comes here with such a record: it is an error, and one that can't be suppressed.
 
 		Records(final List<OpApplNode> all) { this.all = all; }
 
-		private static List<UniqueString> names(final OpApplNode r) {
-			final UniqueString[] l = new UniqueString[r.getArgs().length];
-			for (int i = 0; i < l.length; i++) { l[i] = ((StringNode) ((OpApplNode) r.getArgs()[i]).getArgs()[0]).getRep(); }
-			if (l.length > 1) { Arrays.sort(l, (a, b) -> Integer.compare(a.getTok(), b.getTok())); }
+		/** The names of a record's fields, sorted by their numbers: each name has one of its own. */
+		private static final class Names {
+			final int[] l; final int hash;
+			Names(final int[] l) { this.l = l; int h = 0; for (int i : l) { h = h * 31 + i; } hash = h; }
+			@Override public int hashCode() { return hash; }
+			@Override public boolean equals(final Object o) { return o instanceof Names && Arrays.equals(l, ((Names) o).l); }
+		}
+		private static Names names(final OpApplNode r) {
+			final ExprOrOpArgNode[] a = r.getArgs(); final int[] l = new int[a.length];
+			for (int i = 0; i < l.length; i++) { l[i] = ((StringNode) ((OpApplNode) a[i]).getArgs()[0]).getRep().getTok(); }
+			if (l.length > 1) { Arrays.sort(l); }
 			for (int i = 1; i < l.length; i++) { if (l[i - 1] == l[i]) { return null; } }
-			return Arrays.asList(l);
+			return new Names(l);
 		}
 
+		/** For the first few questions it goes through all records, as TLC does. Only if there are more, it is worth while to sort them by their names. */
+		private int asked; private static final int FEW = 8;
+
 		boolean isBuiltFromDeclarations(final OpApplNode record) {
+			if (same == null && !twice && asked < FEW) {
+				final Names n = names(record);
+				if (n != null) {
+					final Boolean known = built.get(n); if (known != null) { return known; } asked++;
+					boolean b = false; for (final OpApplNode r : all) { if (sameDomain(r, record) && getFieldPairs(r).stream().anyMatch(Linter::isBuiltFromDeclarations)) { b = true; break; } }
+					built.put(n, b); return b;
+				}
+			}
 			if (same == null) {
 				same = new HashMap<>();
-				for (final OpApplNode r : all) { final List<UniqueString> n = names(r); if (n == null) { twice = true; break; } same.computeIfAbsent(n, k -> new ArrayList<>()).add(r); }
+				for (final OpApplNode r : all) { final Names n = names(r); if (n == null) { twice = true; break; } same.computeIfAbsent(n, k -> new ArrayList<>()).add(r); }
 			}
-			final List<UniqueString> n = twice ? null : names(record); final Boolean known = n == null ? null : built.get(n); if (known != null) { return known; }
+			final Names n = twice ? null : names(record); final Boolean known = n == null ? null : built.get(n); if (known != null) { return known; }
 			final boolean b = (n == null ? all.stream().filter(r -> sameDomain(r, record)) : same.get(n).stream()).flatMap(r -> getFieldPairs(r).stream()).anyMatch(Linter::isBuiltFromDeclarations);
 			if (n != null) { built.put(n, b); } return b;
 		}
@@ -125,19 +143,23 @@ public class Linter {
 	private void lintRecords(ModuleNode m, Errors errors) {
 		final List<OpApplNode> records = Arrays.asList(m.getRecords());
 
-		// All records across all modules.
-		final List<OpApplNode> allRecords = m.getExtendedModuleSet(true).stream()
-				.flatMap(mod -> Arrays.stream(mod.getRecords())).collect(Collectors.toList());
-		allRecords.addAll(records);
-		final Records known = new Records(allRecords); // sTLA+
+		Records known = null; // sTLA+
 
 		for (final OpApplNode record : records) {
+			if (!named(m, record)) { continue; } // sTLA+
 			final List<OpApplNode> fieldPairs = getFieldPairs(record);
 			for (final OpApplNode fp : fieldPairs) {
 				final StringNode lhs = (StringNode) fp.getArgs()[0];
 				final ExprOrOpArgNode rhs = fp.getArgs()[1];
 				final SymbolNode s = m.getContext().getSymbol(lhs.getRep());
 				if (s != null) {
+					if (known == null) { // sTLA+: only now
+						// All records across all modules.
+						final List<OpApplNode> allRecords = m.getExtendedModuleSet(true).stream()
+								.flatMap(mod -> Arrays.stream(mod.getRecords())).collect(Collectors.toList());
+						allRecords.addAll(records);
+						known = new Records(allRecords);
+					}
 					if (!isBuiltFromDeclarations(rhs)
 							// Suppress the warning for the current record component if the right-hand side
 							// of any other component of this record is built from a CONSTANT, VARIABLE, or
@@ -160,6 +182,14 @@ public class Linter {
 				}
 			}
 		}
+	}
+
+	/** sTLA+: whether one of the fields has the name of something in the module. Nothing is done for all others below. */
+	private static boolean named(final ModuleNode m, final OpApplNode record) {
+		for (final ExprOrOpArgNode arg : record.getArgs()) {
+			if (arg instanceof OpApplNode && m.getContext().getSymbol(((StringNode) ((OpApplNode) arg).getArgs()[0]).getRep()) != null) { return true; }
+		}
+		return false;
 	}
 
 	private static List<OpApplNode> getFieldPairs(OpApplNode record) {

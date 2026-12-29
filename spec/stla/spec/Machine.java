@@ -7,6 +7,29 @@ final class Machine {
   /** Memory with this code; 0 where the system does not allow that. */
   @Fx("vm io") static native long code(byte[] code);
   @Fx("io") static native void free(long at, long n);
+  /** A block of memory outside of the heap, for generated code: its address, or 0 if there is none. All of it is 0. It only takes addresses: a page gets memory when somebody uses it first, so a block may be much larger than what is needed. */
+  @Fx("io") static native long room(long bytes);
+  /** Gives such a block back, with the length that it was asked for. */
+  @Fx("io") static native void leave(long at, long bytes);
+  /** Gives the memory of a part of a block back, and keeps the addresses: whoever uses it again finds 0. Both numbers are multiples of 65536. */
+  @Fx("io") static native void drop(long at, long bytes);
+  /** A word of a block, with 64 or 32 bits, by its address. Nobody looks whether there is one. A thread sees what another one has written, but may see it in another order. */
+  @Fx("io") static native long get(long at);
+  @Fx("io") static native void put(long at, long v);
+  @Fx("io") static native int get32(long at);
+  @Fx("io") static native void put32(long at, int v);
+  /** Copies `n` words of 64 bits from an array to a block, from a block to an array, or inside of blocks, where both parts may have words in common. */
+  @Fx("vm io") static native void save(long[] from, int i, long at, int n);
+  @Fx("vm io") static native void load(long at, long[] to, int i, int n);
+  @Fx("io") static native void move(long to, long from, long n);
+  /** The same value for `n` words. */
+  @Fx("io") static native void fill(long at, long n, long v);
+  /** `a` times `b` modulo the polynomial of a fingerprint, with the instruction for that: see `Stamp`. */
+  @Fx("io") static native long times(long a, long b, long p, long m);
+  /** The heap gets along with so many bytes less, because somebody has them outside of it, see {@link Blocks}. False if it has not so many that are free. And back; and the most that the heap can have. In Java there is no such thing. */
+  @Fx("vm th io") static native boolean lend(long bytes);
+  @Fx("vm") static native void unlend(long bytes);
+  @Fx("vm") static native long heap();
   /** The processor that it runs on: 1 for x86-64, 2 for AArch64, 0 for one that there is no code for. */
   @Fx("io") static native int kind(); static final int ARM = 2;
   /** The same, also with a library that was made before there was `kind`, which only tests in Java can have: those are for x86-64. Else the compiler would be off there without a word, and a comparison with TLC would find no difference. */
@@ -22,10 +45,8 @@ final class Machine {
   @Fx("vm io") static native int exec(long at, long[] regs, long[] out, long[] table, long[] cells);
   /** Writes this address into the second word of `table`. */
   @Fx("vm io") static native void cells(long[] table, long[] cells);
-  /** Writes down where the pieces `from` to `to` of these two stand, two numbers for each of them: the code of {@link Loop} finds them there. */
-  @Fx("vm io") static native void places(long[][] rows, int[][] parents, int from, int to, long[] places);
   /** Runs the code of {@link Loop}. The first array has its words, and gets the addresses of the others. */
-  @Fx("vm io") static native int search(long at, long[] words, long[] places, long[][] rows, int[][] parents, int parts, long[] table, long[] out, long[] regs, long[] tregs, long[] terms, long[] cells);
+  @Fx("vm io") static native int search(long at, long[] words, long[] out, long[] regs, long[] tregs, long[] terms, long[] cells);
   /** Writes a small number into an empty place after all that was written before: whoever sees it, in another thread, also sees that. */
   @Fx("vm io") static native void answer(long[] table, int at, long k);
   /** The same, until all questions have an answer. */

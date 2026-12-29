@@ -252,7 +252,10 @@ public class FP64 {
        IrredPoly is its representation. */
 
     // implementation constants
-    private static final long One = 0x8000000000000000L;
+    public static final long One = 0x8000000000000000L;
+    /** sTLA+: how often there was a new polynomial, and x^128 divided by it without the x^64 in it, see {@link stla.spec.Stamp}. */
+    public static int turn;
+    public static long inverse;
     private static final long X63 = 0x1L;
 
     public static final long[] Polys = {
@@ -432,6 +435,9 @@ public class FP64 {
     
     public static void Init(long poly) {
       IrredPoly = poly;
+      long rest = poly, part = 0;
+      for (int i = 0; i < 64; i++) { boolean one = (rest & 1) != 0; rest = rest >>> 1 ^ (one ? poly : 0); if (one) part |= 1L << i; }
+      inverse = part; turn++;
       
       // Maximum power needed == 127-7*8 == 127 - 56 == 71
       int plength = 72;

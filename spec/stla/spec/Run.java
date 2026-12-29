@@ -138,7 +138,7 @@ public final class Run {
   Live live; private Worker host;
   /** With constraints and temporal properties, only the store may use the code: see `of`. */
   private boolean alone;
-  /** `-Dstla.compile.peek=N`: for tests, with and without the compiler: temporal properties are checked after every N-th state, in turns if there are enough new states and in any case. */
+  /** `-Dstla.compile.peek=N`: for tests, with and without the compiler: temporal properties are checked after every N-th state, in turns if there are enough new states and in any case. `-N`: only once, after N states, in any case. */
   public static final int PEEK = Integer.getInteger("stla.compile.peek", 0);
   /** `-Dstla.compile.count=FILE`: what the store has done, one line for each time that it ends. For tests, which want to know whether it did anything. */
   private static final String COUNT = System.getProperty("stla.compile.count"); static final boolean COUNTS = COUNT != null;
@@ -258,31 +258,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return can(tool, all) ? new Run(tool) : null; }
-  /** When this worker has begun with its state in TLC's way. */
-  private long onset;
   /**
-   * With several workers, an error ends TLC in another way than with one: while one worker fails, writes the text and prints the trace, the others go on. One of them can find a violated invariant first, and what they find decides whether TLC fails
-   * again when it evaluates once more for the positions. In the store one state is done after the other. So before an error is reported, the others go on, if they have stood still, and there is no store any more. No worker makes code now: the end
-   * comes soon, and until then all of them should be as fast as in TLC.
-   *
-   * In Java's TLC it takes some milliseconds to fail for the first time. In models where several ways go on side by side, the others do 100 to 300 states meanwhile. So the worker that has failed waits until they have done so many. Another one that
-   * fails meanwhile waits behind it. If something is violated (`e` is null), TLC reports that at once.
-   *
-   * It is different if the state has many next states: in TLC the others take the first ones while this worker still looks for more. If one of them fails, too, TLC always reports that from some 100 to 300 next states on. So with many new states the
-   * others get the time for as many, also if something is violated, and whoever fails among them goes first.
-   *
-   * Nobody waits if there is nothing to do or somebody has reported something (`over`), and if the states take long, only as long as the others would have had in TLC, at most a second.
+   * A state has failed, see {@link Turns}. In the store one state is done after the other, and the other workers have stood still. So before an error is reported, they go on, and there is no store any more. No worker makes code now: the end comes soon, and until then all of them should be as fast as in TLC.
    */
-  public void others(Throwable e, int fresh, java.util.function.BooleanSupplier over) throws java.io.IOException {
-    if (line == null || TLCGlobals.continuation || e instanceof OutOfMemoryError || e instanceof INextStateFunctor.InvariantViolatedException) return;
-    boolean late = fresh >= OVERTAKEN; if (e == null && !late) return;
-    if (first && line.closed()) {
-      line.took = System.nanoTime() - onset; if (stored()) in.leave(); full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
-      count("an error: the others go on"); line.failed = true; line.release(); onset = System.nanoTime();
-    } else if (!line.failed) return;
-    line.turns(e == null ? fresh : fresh + MEANWHILE, onset + Math.min(1000000000L, 10000000L + 2 * line.took), late, over);
+  void release() throws java.io.IOException {
+    if (line == null || !first || !line.closed()) return;
+    if (stored()) in.leave(); full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
+    count("an error: the others go on"); line.release();
   }
-  private static final int MEANWHILE = 150, OVERTAKEN = 64;
   /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. `r`: null if there is no code for the steps; the initial states can come from code all the same. */
   public static Exact exact(Run r, Tool tool, boolean dump, tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
     if (!EXACT || !(e instanceof RuntimeException) || (r == null || r.engine == null && !r.had) && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
@@ -292,7 +275,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));
   /** Whether any code may be made. */
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
-    String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < 64 ? "a small -maxSetSize"
+    String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < Questions.LIMIT ? "a small -maxSetSize"
         : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : null;
     if (s == null) return !Unsorted.in(tool, !all.isNoop()); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
@@ -395,7 +378,6 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     else if (m) try { engine.make(); } catch (OutOfMemoryError | Terms.Full e) { stop(); }
   }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
-    if (line != null) { onset = System.nanoTime(); if (line.failed) line.turn(); }
     if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);

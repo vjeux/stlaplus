@@ -54,11 +54,14 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private final IStateQueue squeue;
 	private final FPSet theFPSet;
 	private final IStateWriter allStateWriter;
-	private final IBucketStatistics outDegree;
+	private IBucketStatistics outDegree; // sTLA+: not final, see `back`
 	private final String filename;
 	private final BufferedRandomAccessFile raf;
 	private final boolean checkDeadlock;
 	private final stla.spec.Run compiled;
+	/** sTLA+: with several workers, whoever fails waits for the others; and when this one has begun with its state. */
+	private final stla.spec.Turns turns;
+	private long onset;
 	/** sTLA+: the behavior graph, if it is not TLC's own. */
 	private final stla.spec.Live live;
 
@@ -83,6 +86,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
 		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck, this.squeue);
+		this.turns = stla.spec.Turns.of(this.squeue);
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -100,6 +104,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		try {
 			while (true) {
 				if (this.compiled != null) this.compiled.store(this, this.theFPSet, this.squeue, this.tlc.trace); // sTLA+: goes on with plain numbers until TLC has to do a state
+				if (this.turns != null) { this.turns.begin(this.myGetId()); } // sTLA+
 				curState = this.squeue.sDequeue();
 				if (curState == null) {
 					synchronized (this.tlc) {
@@ -120,6 +125,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				}
 				
 				final long preNext = this.statesGenerated;
+				if (this.turns != null) { this.onset = System.nanoTime(); } // sTLA+
 				try {
 					if (this.compiled != null) this.compiled.next(this.tool, this, curState); else // sTLA+: the next states come from compiled code, unless `-Dstla.compile=false`
 					this.tool.getNextStates(this, curState);
@@ -155,8 +161,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				
 				this.outDegree.addSample(unseenSuccessorStates);
 				unseenSuccessorStates = 0;
+				if (this.turns != null) { this.turns.end(this.myGetId()); } // sTLA+
 				if (this.compiled != null) { this.compiled.finish(); } // sTLA+: code is made when TLC is through with a state
-				if (stla.spec.Run.PEEK > 0) { this.peek(); } // sTLA+: for tests
+				if (stla.spec.Run.PEEK != 0) { this.peek(); } // sTLA+: for tests
 			}
 		} catch (Throwable e) {
 			// Something bad happened. Quit ...
@@ -570,7 +577,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 
 	/** sTLA+: before an error is reported, or something that is violated (null): if the others have stood still so far, they do some states now, as they would have in TLC meanwhile. */
 	private void others(final Throwable e) throws IOException {
-		if (this.compiled != null && this.tlc.errState == null) { this.compiled.others(e, this.unseenSuccessorStates, () -> this.tlc.errState != null || this.tlc.done); }
+		if (this.turns != null && this.tlc.errState == null) { this.turns.others(this.myGetId(), e, this.unseenSuccessorStates, System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
 	}
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {
@@ -667,13 +674,29 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	public final boolean checksDeadlock() { return this.checkDeadlock; }
 	/** For tests: what {@link ModelChecker#doPeriodicWork()} does for temporal properties, after a certain number of states instead of a certain time. */
 	public final void peek() {
-		if (++this.peeked % stla.spec.Run.PEEK != 0 || !this.checkLiveness || this.tlc.errState != null) { return; }
-		final boolean force = this.peeked / stla.spec.Run.PEEK % 2 == 0;
+		final boolean once = stla.spec.Run.PEEK < 0; this.peeked++;
+		if ((once ? this.peeked != -stla.spec.Run.PEEK : this.peeked % stla.spec.Run.PEEK != 0) || !this.checkLiveness || this.tlc.errState != null) { return; }
+		final boolean force = once || this.peeked / stla.spec.Run.PEEK % 2 == 0;
 		int result = EC.NO_ERROR;
 		try { if (force || this.tlc.liveCheck.doLiveCheck()) { result = this.tlc.liveCheck.check(this.tool.noDebug(), force); } } catch (final Exception e) { throw new IllegalStateException(e); }
-		if (result != EC.NO_ERROR) { System.exit(EC.ExitStatus.errorConstantToExitStatus(result)); }
+		if (result != EC.NO_ERROR) { try { this.tlc.printSummary(false); } catch (final IOException e) { throw new IllegalStateException(e); } System.exit(EC.ExitStatus.errorConstantToExitStatus(result)); }
 	}
 	private int peeked;
+	/** For `Store`: the first check of temporal properties shall come now, and whether it has not come yet. */
+	public final void ask(final boolean on) { synchronized (this.tlc) { this.tlc.asked = on; this.tlc.notifyAll(); } }
+	public final boolean asked() { return this.tlc.asked; }
+	/** Where this worker stands between two states: for how many states it has counted 0, 1, ... new ones, how many next states it has found, and their highest level. */
+	public final long[] here() {
+		final long[] r = new long[34];
+		for (final java.util.Map.Entry<Integer, Long> e : this.outDegree.getSamples().entrySet()) { r[e.getKey()] = e.getValue(); }
+		r[32] = this.statesGenerated; r[33] = this.maxLevel; return r;
+	}
+	/** It never got any farther. */
+	public final void back(final long[] here) {
+		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32);
+		for (int i = 0; i < 32; i++) { for (long k = here[i]; k > 0; k--) { this.outDegree.addSample(i); } }
+		this.statesGenerated = here[32]; this.maxLevel = (int) here[33];
+	}
 	/** How many states were generated so far, the initial ones too. */
 	public final long generated() { return this.tlc.getStatesGenerated(); }
 	/** How many next states all workers have found. */

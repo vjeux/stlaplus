@@ -447,9 +447,51 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   private static void put(SetOfLevelConstraints to, SetOfLevelConstraints from) { if (!from.isEmpty()) to.putAll(from); }
   private static void put(SetOfArgLevelConstraints to, SetOfArgLevelConstraints from) { if (!from.isEmpty()) to.putAll(from); }
 
+  /** sTLA+: whether nothing in it binds a symbol, or hands an operator on. That is so for nearly all of them. */
+  private boolean few(final AnyDefNode opDef) {
+    if (this.ranges.length > 0 || this.unboundedBoundSymbols != null || this.boundedBoundSymbols != null || !this.argLevelConstraints.isEmpty() || !opDef.getArgLevelParams().isEmpty() || !opDef.getArgLevelConstraints().isEmpty()) return false;
+    for (ExprOrOpArgNode opd : this.operands) if (opd != null && (opd instanceof OpArgNode || !opd.getArgLevelConstraints().isEmpty() || !opd.getArgLevelParams().isEmpty())) return false;
+    return true;
+  }
+  /** sTLA+: the last round in which nothing has changed: all that this node knows about its levels is as after the round before. */
+  private int stays;
+  private static boolean stays(final ExprOrOpArgNode[] l, final int itr) {
+    for (ExprOrOpArgNode n : l) if (!(n instanceof OpApplNode ? ((OpApplNode) n).stays == itr : n instanceof NumeralNode || n instanceof StringNode || n instanceof DecimalNode)) return false; return true;
+  }
+  /** sTLA+: what `levelCheck` does below, for these. Often a set is that of one operand, and then it is the same object. */
+  private void few1(final AnyDefNode opDef) {
+    this.level = opDef.getLevel();
+    final boolean[] leibniz = opDef.getIsLeibnizArg(); final boolean one = opDef.getArity() == -1; final int n = this.operands.length;
+    // Mostly all parameters count for the level, too. Then the two sets are one.
+    boolean alike = this.levelParams == this.allParams && opDef.getLevelParams().isEmpty() && opDef.getAllParams().isEmpty();
+    for (int i = 0; alike && i < n; i++) { final ExprOrOpArgNode opd = this.operands[i]; if (opd != null) { final HashSet<SymbolNode> p = opd.getLevelParams(); alike = p == opd.getAllParams() && (p.isEmpty() || opDef.getWeight(i) == 1); } }
+    Params params = Params.with(shut(this.levelParams), this.operator.params(opDef.getLevelParams())), all = alike ? null : Params.with(shut(this.allParams), this.operator.all(opDef.getAllParams())), non = Params.with(shut(this.nonLeibnizParams), shut(opDef.getNonLeibnizParams()));
+    SetOfLevelConstraints cons = shut(this.levelConstraints).with(this.operator.cons(opDef.getLevelConstraints()));
+    for (int i = 0; i < n; i++) {
+      final ExprOrOpArgNode opd = this.operands[i];
+      if (opd != null) {
+        if (opDef.getWeight(i) == 1) { this.level = Math.max(this.level, opd.getLevel()); params = Params.with(params, shut(opd.getLevelParams())); }
+        if (!alike) all = Params.with(all, shut(opd.getAllParams())); non = Params.with(non, shut(opd.getNonLeibnizParams())); cons = cons.with(shut(opd.getLevelConstraints()));
+      }
+      if (!leibniz[one ? 0 : i]) non = Params.with(non, shut(opd.getAllParams()));
+    }
+    for (int i = 0; i < n; i++) if (this.operands[i] != null) cons = cons.with(shut(this.operands[i].getLevelParams()), opDef.getMaxLevel(i));
+    this.levelParams = params; this.allParams = alike ? params : all; this.nonLeibnizParams = non; this.levelConstraints = cons; this.argLevelParams = NO_ARGUMENTS;
+  }
+  private static Params shut(final HashSet<SymbolNode> s) { return Params.of(s); }
+  private static SetOfLevelConstraints shut(final SetOfLevelConstraints s) { return SetOfLevelConstraints.of(s); }
+  /** sTLA+: sets of its own, with what is in them now. */
+  private void own() {
+    if (this.levelParams instanceof Params) this.levelParams = own(this.levelParams); if (this.allParams instanceof Params) this.allParams = own(this.allParams); if (this.nonLeibnizParams instanceof Params) this.nonLeibnizParams = own(this.nonLeibnizParams);
+    if (this.levelConstraints.shut()) { final SetOfLevelConstraints s = new SetOfLevelConstraints(); s.putAll(this.levelConstraints); this.levelConstraints = s; }
+    if (this.argLevelConstraints == SetOfArgLevelConstraints.NONE) this.argLevelConstraints = new SetOfArgLevelConstraints();
+  }
+  private static HashSet<SymbolNode> own(final HashSet<SymbolNode> s) { final HashSet<SymbolNode> r = new HashSet<>(); for (SymbolNode n : s) r.add(n); return r; }
+
   @Override
   public final boolean levelCheck(int itr, Errors errors) {
     if (this.levelChecked >= itr) return this.levelCorrect;
+    final boolean again = itr > 1 && this.levelChecked == itr - 1 && this.levelCorrect; // sTLA+
     this.levelChecked = itr ;
 
 
@@ -516,6 +558,8 @@ public class OpApplNode extends ExprNode implements ExploreNode {
       *********************************************************************/
       AnyDefNode opDef = (AnyDefNode)this.operator;
       boolean opDefLevelCheck = opDef.levelCheck(itr, errors) ;
+      // sTLA+: definitions that call each other are checked twice. In the second round nothing changes for an operator of SANY's own if nothing has changed below it.
+      if (again && this.levelCorrect && this.operator.getKind() == BuiltInKind && stays(this.operands, itr) && stays(this.ranges, itr)) { this.stays = itr; return true; }
         /*******************************************************************
         * Need to call levelCheck before obtaining its level params.       *
         *******************************************************************/
@@ -613,6 +657,10 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         }
       } // for i
 
+      if (few(opDef)) { // sTLA+
+        final int level = this.level; final HashSet<SymbolNode> params = this.levelParams, all = this.allParams, non = this.nonLeibnizParams; final SetOfLevelConstraints cons = this.levelConstraints;
+        few1(opDef); if (again && level == this.level && params == this.levelParams && all == this.allParams && non == this.nonLeibnizParams && cons == this.levelConstraints) this.stays = itr;
+      } else { own(); // sTLA+
       // Calculate level information
       this.level = opDef.getLevel();
       for (int i = 0; i < this.operands.length; i++) {
@@ -942,6 +990,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
           }
         }
       }
+      } // sTLA+
     } // if (this.operator instanceof OpDefNode)
     else {
       // Application of a declared operator
@@ -954,6 +1003,12 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         this.operands[i].levelCheck(itr, errors) ;
         this.level = Math.max(this.level, this.operands[i].getLevel());
       } // for
+
+      if (this.operands.length == 0) { // sTLA+: the name of a variable, a constant or a parameter
+        if (again) this.stays = itr;
+        this.levelParams = this.operator.alone(); this.allParams = Params.with(shut(this.allParams), this.operator.alone());
+        this.levelConstraints = SetOfLevelConstraints.NONE; this.argLevelConstraints = SetOfArgLevelConstraints.NONE; this.argLevelParams = NO_ARGUMENTS;
+      } else { own();
 
       this.levelParams = new HashSet<>();
       /*********************************************************************
@@ -1020,6 +1075,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
         *******************************************************************/
         add(this.argLevelParams, this.operands[i].getArgLevelParams());
        }; // end for
+      } // sTLA+
     }; // end else !(this.operator instanceof OpDefNode)
 
     /***********************************************************************

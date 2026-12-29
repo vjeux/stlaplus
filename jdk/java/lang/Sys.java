@@ -3,9 +3,12 @@ package java.lang;
 /** System calls. A negative result is the error number, negated. */
 public final class Sys {
   public static final int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_APPEND = 0x400;
+  /** Whether this is Windows. Files have names of another kind there, see `java.io.Drives`, and paths are given to the system in UTF-8. */
+  @Fx("") public static native boolean windows();
   @Fx("vm io") public static native int open(byte[] path, int flags, int mode);
   @Fx("vm io") public static native int close(int fd);
-  @Fx("gc") public static native int read(int fd, byte[] b, int off, int n);
+  /** `file`: whether it is a file: then nobody has to wait for it. */
+  @Fx("gc") public static native int read(int fd, byte[] b, int off, int n, boolean file);
   @Fx("gc") public static native int write(int fd, byte[] b, int off, int n);
   @Fx("vm io") public static native long seek(int fd, long at, int whence);
   @Fx("vm io") public static native int truncate(int fd, long n);
@@ -18,6 +21,10 @@ public final class Sys {
   @Fx("vm io") public static native int rmdir(byte[] path);
   @Fx("vm io") public static native int mkdir(byte[] path, int mode);
   @Fx("vm io") public static native int rename(byte[] a, byte[] b);
+  /** The same, but the new name may belong to another file, which is gone then. Only on Windows is that not always so. */
+  @Fx("vm io") public static native int replace(byte[] a, byte[] b);
+  /** What Windows says about a name: the whole path that it means (0), as Java's `getCanonicalPath` has it (1), or where the file really is (2), as text in UTF-8. Answers its length or an error. */
+  @Fx("vm io") public static native int named(int what, byte[] path, byte[] out);
   @Fx("vm io") public static native int chmod(byte[] path, int mode);
   /** Raw directory entries, as many as fit. */
   @Fx("vm io") public static native int getdents(int fd, byte[] b);
@@ -64,7 +71,8 @@ public final class Sys {
   @Fx("vm io") public static native int setsockopt(int fd, int level, int name, int value);
   @Fx("gc") public static native int poll(int fd, int events, int ms);
   @Fx("gc") public static native int spawn(byte[] args, byte[] env, byte[] dir, int[] fds);
-  @Fx("gc") public static native int waitpid(int pid, boolean block);
+  /** The code that a program has ended with, or -1 while it runs. On Windows it has 32 bits. */
+  @Fx("gc") public static native long waitpid(int pid, boolean block);
   @Fx("vm io") public static native int kill(int pid, int signal);
   /** Sets what a signal does: 0 what the system does with it, 1 nothing, 2 `nextSignal` answers it, 3 nothing, but only for this program and not for its children; -1 leaves it. Answers what it was, or below 0 if there are no signals. */
   @Fx("io") public static native int signal(int n, int kind);

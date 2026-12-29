@@ -31,6 +31,13 @@ public final class InternTable implements Serializable
     // SZ 10.04.2009: removed unused variable
     // made token counter to instance variable, since there is only one instance of the InternTable
     private int tokenCnt = 0; // the token counter
+    /** sTLA+: how many names there are, for `stla.spec.Store`. */
+    public int names() { return tokenCnt; }
+    /**
+     * sTLA+: where the strings stand now, for whoever keeps some of them. As long as it is the same one, the same text gives the same string. That can change when the table has grown: a checkpoint brings in all strings that it has, also those that are there already, and which of the two comes
+     * first then depends on the length of the table.
+     */
+    public Object place() { return this.table; }
 
      private InternRMI internSource = null;
 

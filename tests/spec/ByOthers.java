@@ -7,7 +7,7 @@ import java.util.*;
  * After 24 steps with one state each there are 61 at once. Those with an even k look at the object. The one with k = 1 uses it, one level later, so in TLC with four workers there are nearly always some left that look at it afterwards. The code has another timing. So all endings that it has, with the first error
  * and the arguments in the lines above the states of a trace, have to be endings that TLC has, too: they are compared over several runs, see `Unsorted.ordered` and `Shared.never`.
  *
- * With `-Done=true` no model has an invariant that fails: with two errors close to each other, the code often reports the other one than TLC does, see `Run.others`. That still happens where both what the one state does and what the others look at can fail.
+ * With `-Done=true` no model has an invariant that fails: with two errors close to each other, the code can report the other one than TLC does, see `Turns`. That still happens where both what the one state does and what the others look at can fail.
  *
  * `A`: the object is an argument of an action, which TLC only sorts later. `S`: it is a constant that TLC can't list, because a part of it has no end. `P`: the same, but another part has a name and is listed on the way. `list.txt` has a line for each model.
  */

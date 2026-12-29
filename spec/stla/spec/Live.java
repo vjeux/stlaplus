@@ -277,7 +277,7 @@ public final class Live implements ILiveCheck {
    * Words of memory that the graph has taken. It may take a quarter of the heap. If it needs more, TLC goes on with its own graph, which has the steps on the disk. But that one also has a table in memory, with an entry for each state and each side.
    * Where this table would take more than the graph here, to give up would only need more memory. Then the graph may take up to three eighths of the heap. `-Dstla.compile.graph.words=N`, for tests: N words in any case.
    */
-  private long spent; private static final long WORDS = Long.getLong("stla.compile.graph.words", 0), LEAST = WORDS > 0 ? WORDS : Runtime.getRuntime().maxMemory() / 32, MOST = WORDS > 0 ? WORDS : Runtime.getRuntime().maxMemory() / 64 * 3;
+  private long spent; private static final long WORDS = Long.getLong("stla.compile.graph.words", 0), LEAST = WORDS > 0 ? WORDS : Blocks.HEAP / 32, MOST = WORDS > 0 ? WORDS : Blocks.HEAP / 64 * 3;
   /** Words that TLC's table takes for a state, at least: an array of two numbers for each side with a tableau (`TableauNodePtrTable`), two words for each other one (`NodePtrTable`), without the places that are free. */
   private int table;
   private long limit() { return Math.max(LEAST, Math.min(MOST, (long) table * count)); }
@@ -351,7 +351,7 @@ public final class Live implements ILiveCheck {
   /** The steps that somebody has asked for, see `Steps.step`, and where their records stand. */ private static final int ASKS = 1 << 12; private long[] asks = new long[0]; private long[][] asksIn = new long[0][]; private int[] asksAt = new int[0]; private int asking;
   /** What the tests say about the step at `i` of the record `r` of state `k` has to be known soon. */
   void settle(int k, long[] r, int i) {
-    if (stepWords == 0 || (r[i] & Records.SAID) != 0) return; if (asks.length == 0) { asks = new long[ASKS]; asksIn = new long[ASKS][]; asksAt = new int[ASKS]; } if (asking == ASKS) settled();
+    if (stepWords == 0 || (r[i] & Records.SAID) != 0) return; if (asks.length == 0) { asksIn = new long[ASKS][]; asksAt = new int[ASKS]; asks = new long[ASKS]; } if (asking == ASKS) settled();
     asks[asking] = Steps.step(k, (int) r[i], other(k)); asksIn[asking] = r; asksAt[asking++] = i;
   }
   /** All that somebody has asked for is known from here on. */
@@ -494,7 +494,7 @@ public final class Live implements ILiveCheck {
   /** Whether these are the fingerprints of all states. */
   boolean same(long[] fp) { return Arrays.equals(fp, numbers.all()); }
   /** TLC has the states again. `fp`: the fingerprints of all of them, also of the last one, which TLC's worker holds and has not put into its queue. */
-  void back(long[] fp) { states = null; numbers = new Numbers(); for (long x : fp) { spent += numbers.needs(); numbers.add(x); } }
+  void back(long[][] fp) { if (states != null) { states = null; numbers = new Numbers(); } for (long[] p : fp) for (long x : p) { spent += numbers.needs(); numbers.add(x); } }
 
   /** What TLC says to a test about the state `s`, or about the step to `y`. Each part is evaluated once for a state and a step, when it has its turn: `one` and `two` have 0 for a part that has not been evaluated, 1 for false, 2 for true. */
   static boolean say(Parts x, ITool t, TLCState s, TLCState y, byte[] one, byte[] two) {
@@ -684,9 +684,10 @@ public final class Live implements ILiveCheck {
   /** How many states were done at the last check. */
   private int checked;
   /** How many nodes TLC's graph would have now. With a tableau, a state that is not done yet counts as soon as a behavior can get to it. */
-  private long size(Side s) {
+  private long size(Side s) { return size(s, done, count); }
+  private long size(Side s, int done, int count) {
     if (alike != null) return alike[s.number].size(done, count);
-    if (s.nodes == 0 || done == count) return done; if (s.wide != null) return size(s.wide, s.nodes);
+    if (s.nodes == 0 || done == count) return done; if (s.wide != null) return size(s.wide, s.nodes, done, count);
     long[] has = new long[count], todo = new long[count]; int[] open = new int[1024]; int n = 0; long r = done;
     for (int k = 0; k < inits; k++) { if ((has[k] = begins(s, k)) == 0) continue; if (k >= done) { r++; continue; } todo[k] = has[k]; if (n == open.length) open = Arrays.copyOf(open, n * 2); open[n++] = k; }
     while (n > 0) {
@@ -700,7 +701,7 @@ public final class Live implements ILiveCheck {
     return r;
   }
   /** The same for a large tableau, node by node. */
-  private long size(Wide w, int nodes) {
+  private long size(Wide w, int nodes, int done, int count) {
     int each = nodes + 63 >> 6; if ((long) count * each > Integer.MAX_VALUE - 16) throw new OutOfMemoryError(); long[] has = new long[count * each]; long[] open = new long[1024]; int n = 0; long r = done;
     for (int k = 0; k < inits; k++) { boolean some = false; for (int t = 0; t < w.first; t++) { if (w.starts.get(k, t, 1) == 0) continue; some = true; has[k * each + (t >> 6)] |= 1L << t; if (k >= done) continue; if (n == open.length) open = Arrays.copyOf(open, n * 2); open[n++] = (long) k << 32 | t; } if (some && k >= done) r++; }
     while (n > 0) {
@@ -721,18 +722,61 @@ public final class Live implements ILiveCheck {
     try {
       for (Side s : sides) sum += size[s.number] = size(s);
       if (!PROVE) { MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS, new String[] {last ? "complete" : "current", Long.toString(sum), sides.length == 1 ? "" : sides.length + " branches of "}); tlc.told = true; }
-      if (!LOOPS) settle(); boolean[] may = alike == null && LOOPS ? new Loops(this).may() : null; if (may != null && Run.COUNTS) { int n = 0; for (boolean x : may) if (x) n++; Run.count("components: " + (n == 0 ? "enough for all" : n < may.length ? "enough for some" : "not enough")); }
-      for (Side s : sides) if (!bad && (may == null || may[s.number])) bad = new Cycle(this, s, alike == null ? null : alike[s.number]).bad();
+      bad = bad();
     } catch (OutOfMemoryError e) { bad = true; }
     if (PROVE) check(); none = PROVE && !bad; if (bad || PROVE) return -1;
     tlc.told = false; MP.printMessage(EC.TLC_CHECKING_TEMPORAL_PROPS_END, TLC.convertRuntimeToHumanReadable(System.currentTimeMillis() - begin));
     for (Side s : sides) { s.last = size[s.number]; if (alike != null) alike[s.number].check(done); } checked = done; if (Run.COUNTS && settled > 0) Run.count("steps that were worked out late: " + settled); Run.count("checked " + (last ? "at the end" : "on the way") + (states != null ? ", with a store" : "")); return EC.NO_ERROR;
   }
+  /**
+   * TLC checks for the first time after three seconds, on whatever it has found by then. The search here has a hundred times as many states at that moment, or has ended, and a counterexample in such a graph takes TLC minutes. So the search remembers two places on its way, where 2^18 and 2^20 states had been generated.
+   * When there are sixteen times as many, it looks whether the graph had a counterexample at that place. Nobody sees that, and it takes little of the time that the search has taken by then. If there was one, the search goes back there, and TLC makes its first check, as on a machine that has got so far in three
+   * seconds. The same if the check by the clock comes first: so it does not matter for the place which of them does. TLC hardly generates 2^22 states in three seconds (in ten models on one machine it was 3 million at most). A search that ends with fewer has a check of the whole graph, unless the clock has come first: that is how TLC does it, too.
+   * After a check there are no more looks, and there are none if TLC checks only at the end, with several workers, with a view or symmetry, or if something prints. `-Dstla.compile.early=N`: the first place, 0 for none.
+   */
+  private static final long EARLY = Long.getLong("stla.compile.early", 1 << 18);
+  /** `-Dstla.compile.early.any=true`, for tests: every place counts as one with a counterexample. So TLC checks there, may find nothing, and goes on alone from there to the end. */ private static final boolean ANY = Boolean.getBoolean("stla.compile.early.any");
+  /** Places are only between two of these numbers of states that are done, so that they do not depend on how much memory there is; and not before the first state is done. */
+  static final int ROUND = 2048;
+  /** The search and the graph as they were at a place. */
+  private static final class Place { final long[] search; final int done, count, counted, places; Place(Live l, long[] s) { search = s; done = l.done; count = l.count; counted = l.counted; places = l.places; } }
+  private final Place[] marks2 = new Place[2]; /** The place with a counterexample. */ private Place found; /** How many of the two places are there, and then how many of them somebody has looked at; and when the next of these four things comes, 0 for never. */ private int turn; private long next = EARLY;
+  boolean soon() { return next > 0; }
+  /** Between two states. Whether TLC has to check now. */
+  boolean early(long generated) {
+    if (generated < next || done == 0 || EARLY > 2 * ROUND && done % ROUND != 0) return false; // before the first state is done, there is nothing to look at
+    if (!used || checked > 0 || alike != null || Run.PEEK != 0 || TLCGlobals.getNumWorkers() != 1 || !TLCGlobals.doLiveness()) { next = 0; return false; }
+    int t = turn++; next = turn < 4 ? EARLY << 2 * turn : 0; if (t >= 2) { if (looks(marks2[t - 2])) found = marks2[t - 2]; return found != null; }
+    long[] s = states.here(); if (s == null) next = 0; else marks2[t] = new Place(this, s); return false;
+  }
+  /** Whether the graph had a counterexample there, and TLC would have looked for one. */
+  private boolean looks(Place p) {
+    int o = Run.doing(Run.LIVENESS); boolean r = false; try { only = p.done; for (Side s : sides) r |= more(s, size(s, p.done, p.count)); r = r && (ANY || bad()); } catch (OutOfMemoryError e) { r = false; } finally { only = -1; Run.doing(o); }
+    if (Run.COUNTS) Run.count("a look at the first " + p.done + " states: " + (r ? "a counterexample" : "nothing")); return r;
+  }
+  /** How many states count for a look: all that are done, or only the first ones. */
+  private int only = -1; int upto() { return only < 0 ? done : only; }
+  /**
+   * For the first check: goes back to the first place with a counterexample, if there is one and nobody can notice what came after it. If this answers true, TLC has to go on alone, whatever it finds: the table of the search still has all states that came later, so a search that went on from here would take them for known
+   * ones and never do them.
+   */
+  private boolean back() {
+    Place p = found; if (p == null && next > 0) for (int k = Math.min(turn, 2) - 1; k >= Math.max(0, turn - 2) && looks(marks2[k]); k--) p = marks2[k]; // a graph has all counterexamples that it had before
+    next = 0; found = marks2[0] = marks2[1] = null; if (p == null || states == null || !states.back(p.search)) return false; done = p.done; count = p.count; counted = p.counted; places = p.places; return true;
+  }
+  /** Whether TLC would check now: some graph has more than a tenth new nodes since the last time. */
+  private boolean grown() { boolean r = false; for (Side s : sides) r |= more(s, size(s)); return r; }
+  /** Whether some order of solution has a counterexample in the graph of the states that count. */
+  private boolean bad() {
+    if (!LOOPS) settle(); boolean[] may = alike == null && LOOPS ? new Loops(this).may() : null; if (may != null && Run.COUNTS) { int n = 0; for (boolean x : may) if (x) n++; Run.count("components: " + (n == 0 ? "enough for all" : n < may.length ? "enough for some" : "not enough")); }
+    for (Side s : sides) if ((may == null || may[s.number]) && new Cycle(this, s, alike == null ? null : alike[s.number]).bad()) return true; return false;
+  }
   /** Before the workers stop, only bounds are known for it. `check` looks at the exact number. */
   @Override public boolean doLiveCheck() { if (!used) return tlc.doLiveCheck(); for (Side s : sides) if (more(s, s.nodes == 0 ? done : count)) return true; return false; }
   @Override public int check(ITool t, boolean force) throws Exception {
     if (!used) return tlc.check(t, force);
-    if (!force) { if (!TLCGlobals.doLiveness()) return EC.NO_ERROR; boolean grown = false; for (Side s : sides) grown |= more(s, size(s)); if (!grown) return EC.NO_ERROR; }
+    if (back()) { if (Run.COUNTS) Run.count("a check after " + done + " states that are done: gone back"); alone(); return tlc.check(t, true); }
+    if (!force && (!TLCGlobals.doLiveness() || !grown())) return EC.NO_ERROR; if (Run.COUNTS) Run.count("a check after " + done + " states that are done");
     int r = look(false); if (r >= 0) return r;
     alone(); return proved(tlc.check(t, true));
   }

@@ -68,7 +68,7 @@ public final class Start {
     int h = Hush.stop(), o = Run.doing(Run.START);
     try { engine = new Engine(tool); comp = engine.comp; make(); why(made + " by code, " + size + " of them new"); return give(to); }
     catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (e instanceof IllegalStateException && Run.MACHINE == 2) throw e; Run.mine(e); why(e.toString()); if (Deopt.ON) Deopt.once("initial states", "", "", String.valueOf(e.getMessage())); return false; }
-    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { rows = null; table = null; if (expect == null && engine != null) engine.drop(); } }
+    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { if (rows != null) rows.leave(); rows = null; if (expect == null && engine != null) engine.drop(); } }
   }
   private boolean give(To to) {
     if (known > 0 || had > 0) {
@@ -85,8 +85,8 @@ public final class Start {
   }
   /** The store has the rows. */
   private boolean given;
-  Engine engine() { return engine; } Pack pack() { return pack; } long[][] rows() { return rows; } /** They come from no other state. */ int[][] parents() { return parents; } long[] table() { return table; } int shift() { return shift; } int size() { return size; }
-  private void row(int k, long[] u) { pack.unpack(rows[k >> BITS], (k & PART - 1) * pack.total, u, 1); }
+  Engine engine() { return engine; } Pack pack() { return pack; } /** They come from no other state. */ Rows rows() { return rows; } int size() { return size; }
+  private void row(int k, long[] u) { long[] r = new long[pack.total]; rows.get(k, r, 0); pack.unpack(r, 0, u, 1); }
 
   // ---------------------------------------------------------------- the code
 
@@ -94,28 +94,29 @@ public final class Start {
   private static final int ROOM = Integer.getInteger("stla.compile.start.room", 1 << 17);
   /** So many states come first. If a test asks for each state, that shows after these, and hardly anything is lost. */
   private static final int SOME = 1024;
-  private final List<long[]> free = new ArrayList<>(); private Pack pack; private long made; private Code[] test = new Code[4]; private long[] tregs;
+  private final List<long[]> free = new ArrayList<>(); /** The code before there is a layout for the states. */ private Code whole; private final Code[] tests = new Code[4]; /** Whether these are written. The first try can end before that. */ private boolean tested; private Pack pack; private long made; private Code[] test = new Code[4]; private long[] tregs;
   private long code(Mach m) { return code(m.code(), m.n); }
   private long code(byte[] b, int n) { long at = Machine.code(b); if (at == 0) throw new Late("no machine code"); free.add(new long[] {at, n}); return at; }
 
-  /** No form of a value has a place in the row at first, see `Pack`. If one needs it, all of them get one, and everything begins again. */
+  /** No form of a value has a place in the row at first, see `Pack`. If one needs it, all of them get one, and the states begin again. The code is the same, but for the layout. */
   private void make() {
-    if (make(false)) return; for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); made = 0; size = parts = placed = 0; rows = new long[16][]; parents = new int[16][]; table = new long[1 << 13]; shift = 64 - 13; test = new Code[4];
+    if (make(false)) return; for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); made = 0; size = 0; rows.leave(); rows = null; test = new Code[4];
     if (!make(true)) throw new Late("no place for a value");
   }
   private boolean make(boolean forms) {
-    vars = TLCState.Empty.getVars().length; engine.take(engine.first(vars)); Code c = engine.first(); if (c == null) throw new Late("a long predicate"); if (Code.always(c.all)) throw new Late("" + c.reasons);
+    if (!forms) { vars = TLCState.Empty.getVars().length; engine.take(engine.first(vars)); whole = engine.first(); } Code c = whole; if (c == null) throw new Late("a long predicate"); if (Code.always(c.all)) throw new Late("" + c.reasons);
     pack = Pack.of(engine.shapes, new Pack.Seen(engine.words), false); if (forms) pack = pack.placed(); List<Integer> emits = new ArrayList<>(); Code all = Whole.first(c, engine.shapes, pack, engine.kept, emits); if (Code.always(all.all)) { if (!forms) return false; throw new Late("" + all.reasons); } Mach m = new Mach(all, false, true, false, true);
     // What TLC looks at only for new states is looked at in the same way here. All conditions count: there is no state in front of them.
     ExprNode[] l = tool.getModelConstraints(); Action[] v = tool.getInvariants(), im = tool.getImpliedInits(), both = Arrays.copyOf(v, v.length + im.length); System.arraycopy(im, 0, both, v.length, im.length); int in = engine.words + 1; V[] old = engine.old;
     // TLC also looks at the invariants of an initial state outside of the constraints, and `Loop` does not: so where one of them does not hold, the test of the constraints asks.
-    if (l.length > 0) test[STATE] = engine.check(old, in, () -> { int k = comp.all(comp.code.constant(1), l, old, null); if (both.length > 0) comp.code.when(comp.code.not(k), () -> comp.code.need(comp.all(comp.code.constant(1), both, old, null), "an invariant outside of the constraints")); comp.result(k); }); if (both.length > 0) test[VALID] = engine.check(old, in, () -> comp.result(comp.all(comp.code.constant(1), both, old, null)));
-    int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
-    for (int i = 0; i < 4; i++) if (test[i] != null) { if (Code.always(test[i].all)) throw new Late("a test that always asks: " + test[i].reasons); test[i] = Whole.test(test[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
-    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, false); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
+    if (l.length > 0 && !tested) tests[STATE] = engine.check(old, in, () -> { int k = comp.all(comp.code.constant(1), l, old, null); if (both.length > 0) comp.code.when(comp.code.not(k), () -> comp.code.need(comp.all(comp.code.constant(1), both, old, null), "an invariant outside of the constraints")); comp.result(k); }); if (both.length > 0 && !tested) tests[VALID] = engine.check(old, in, () -> comp.result(comp.all(comp.code.constant(1), both, old, null)));
+    tested = true; int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
+    for (int i = 0; i < 4; i++) if (tests[i] != null) { if (Code.always(tests[i].all)) throw new Late("a test that always asks: " + tests[i].reasons); test[i] = Whole.test(tests[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
+    rows = Rows.of(pack.total, pack.width, 1 << 13, Store.MOST); if (rows == null) throw new Late("no memory for the states");
+    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
-      out[0] = 2; words[Loop.SHIFT] = shift; int k; while ((k = Machine.search(at, words, places, rows, parents, parts, table, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
+      out[0] = 2; rows.tell(words); int k; while ((k = Machine.search(at, words, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
       if (k == 0 && regs[0] == Whole.NARROW && !forms) return false; if (k == 0) throw new Late(all.reasons.get((int) regs[0])); int end = (int) out[0]; made += (end - 2) / (pack.total + 2); enter(end); if (k == 1) return true; out[1] = ROOM;
     }
   }
@@ -125,15 +126,13 @@ public final class Start {
 
   // ---------------------------------------------------------------- the states
 
-  private static final int BITS = Store.BITS, PART = 1 << BITS; private long[] out, regs, words, places = new long[32]; private long search; private int placed;
-  private long[][] rows = new long[16][]; private int[][] parents = new int[16][]; private int size, parts; private long[] table = new long[1 << 13]; private int shift = 64 - 13;
+  private static final int PART = Store.PART; private long[] out, regs, words; private long search; private Rows rows; private int size;
   /** Looks for all states in the array, and gives the new ones their places. */
   private void enter(int end) {
     long[] w = words; w[Loop.HEAD] = w[Loop.AHEAD] = -1; w[Loop.LIMIT] = 0; w[Loop.LISTS] = 1; w[Loop.AT] = 2; w[Loop.AT + 1] = end; w[Loop.PHASE] = 0; Terms t = engine.terms;
     while (true) {
-      if (2 * parts > places.length) { places = new long[4 * parts]; placed = 0; } if (placed < parts) { Machine.places(rows, parents, placed, parts, places); placed = parts; }
-      w[Loop.SIZE] = size; w[Loop.ROOM] = Math.min((long) parts << BITS, table.length / 2); w[Loop.SHIFT] = shift; w[Loop.MASK] = table.length - 1;
-      int k = Machine.search(search, w, places, rows, parents, parts, table, out, regs2, tregs, t.table, t.cells); size = (int) w[Loop.SIZE]; if (k == Loop.DONE) return;
+      rows.tell(w); w[Loop.SIZE] = size; w[Loop.ROOM] = Math.min(rows.rooms(), rows.places() / 2);
+      int k = Machine.search(search, w, out, regs2, tregs, t.table, t.cells); size = (int) w[Loop.SIZE]; if (k == Loop.DONE) return;
       if (k == Loop.FULL) room(); else if (k == Loop.HERE) { int p = (int) w[Loop.PLACE]; if ((test[STATE] == null || says(STATE, p) == 1) && test[VALID] != null && says(VALID, p) == 0) throw new Late("an invariant"); } else throw new IllegalStateException("result " + k);
       w[Loop.PHASE] = 4;
     }
@@ -144,7 +143,7 @@ public final class Start {
   /** Room for more rows. The table grows four times, and half of it stays empty. As in blood-tla. */
   private void room() {
     if (size >= 1 << 28) throw new Late("many states");
-    if (size == parts << BITS) { if (parts == rows.length) { rows = Arrays.copyOf(rows, 2 * parts); parents = Arrays.copyOf(parents, 2 * parts); placed = 0; } rows[parts] = new long[PART * pack.total]; Arrays.fill(parents[parts++] = new int[PART], -1); }
-    if (size >= table.length / 2) { long[] a = new long[table.length * 4]; shift -= 2; for (long x : table) if (x != 0) { int q = (int) (x >>> shift); while (a[q] != 0) q = q + 1 & a.length - 1; a[q] = x; } table = a; }
+    if (size == rows.rooms() && !rows.room(size + Math.max(PART, size / 8))) throw new Late("no memory for the states");
+    long n = rows.places() * 4; if (size >= n / 8 && !rows.larger(n, (from, places, to, shift) -> { if (!Grow.move(from, places, to, n, shift, false)) for (long q = 0; q < places; q++) { long x = Machine.get(from + 8 * q); if (x != 0) Rows.enter(to, n, shift, x, x); } })) throw new Late("no memory for the states");
   }
 }

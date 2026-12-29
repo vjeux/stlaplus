@@ -43,6 +43,20 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
   private volatile boolean converted = false;
   private Value was; // sTLA+: the set as it was written, for a copy that has to forget its list
   boolean converted() { return converted; }
+  /** sTLA+: the members that `more` has found, for whoever makes the list. */
+  private volatile SetEnumValue found;
+  /** sTLA+: only one thread gets them: two would sort the same list at the same time. */
+  private synchronized SetEnumValue found() { final SetEnumValue l = this.found; this.found = null; return l; }
+  /** sTLA+: whether it has more than n members. If not, it keeps them: nobody has to go through the set below once more to list them. */
+  final boolean more(long n) {
+    if (this.converted) return ((SetEnumValue) this.inVal).elems.size() > n;
+    final boolean isNorm = this.isNormalized(); // before, as in `toSetEnum`: somebody can sort the set below at any time, and what is found here stays in the old order
+    ValueVec l = new ValueVec(); ValueEnumeration e = this.elements(); Value v;
+    while ((v = e.nextElement()) != null) { if (l.size() >= n) return true; l.addElement(v); }
+    this.found = new SetEnumValue(l, isNorm, cm); return false;
+  }
+  /** sTLA+: a filter that has its list already. */
+  SetPredValue(SetEnumValue list) { this(new FormalParamNode[0], list, null, null, Context.Empty, TLCState.Empty, null, tlc2.tool.EvalControl.Clear); converted = true; }
   void forget() { if (converted && was != null) { inVal = was; converted = false; } }
   public final Context con;
   public final TLCState state;
@@ -300,6 +314,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
       if (this.converted) {
     	  return (SetEnumValue) this.inVal;
       }
+      final SetEnumValue known = this.found == null ? null : this.found(); if (known != null) return known; // sTLA+
       // Read before enumerating, because another worker may concurrently replace
       // inVal with its (normalized) enumeration.
       final boolean isNorm = this.isNormalized();

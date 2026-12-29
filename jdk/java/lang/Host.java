@@ -19,7 +19,7 @@ public final class Host {
     messages = s[0];
     letters = s[1];
     String c = s[2].equals("EUC-JP") ? "EUC-JP-LINUX" : s[2];
-    names = Charset.early(c);
+    names = Sys.windows() ? StandardCharsets.UTF_8 : Charset.early(c); // on Windows, `windows.c` turns names into the characters of the system
     if (names == null) { names = StandardCharsets.UTF_8; missing = c; }
     code = c;
   }
@@ -101,7 +101,7 @@ public final class Host {
       String k = i == 0 ? "user.language" : i == 1 ? "user.script" : i == 2 ? "user.country" : "user.variant";
       // One that is given stands for both kinds.
       if (p.getProperty(k) != null) continue;
-      if (a[i] != null) p.setProperty(k, a[i]);
+      if (a[i] != null) p.setProperty(k, a[i]); else if (Sys.windows()) p.setProperty(k, "");
       if (b[i] != null && !b[i].equals(a[i]) && p.getProperty(k + ".format") == null) p.setProperty(k + ".format", b[i]);
     }
   }
@@ -124,8 +124,20 @@ public final class Host {
       + " pt=PT ro=RO ru=RU se=NO sk=SK sl=SI sq=AL sr=CS sv=SE th=TH tr=TR uk=UA vi=VN wa=BE zh=CN ";
   private static final String SCRIPTS = " latin=Latn iqtelif=Latn cyrillic=Cyrl devanagari=Deva Arab=Arab Cyrl=Cyrl Deva=Deva Ethi=Ethi Hans=Hans Hant=Hant Latn=Latn Sund=Sund Syrc=Syrc Tfng=Tfng ";
   private static String find(String list, String k) { int i = list.indexOf(" " + k + "="); if (k.isEmpty() || i < 0) return null; i += k.length() + 2; return list.substring(i, list.indexOf(' ', i)); }
+  /** The same for a name of Windows, such as `sr_Latn_RS`. For Java, both kinds of Norwegian are `no` there, and what stands behind the country does not count. */
+  private static String[] own(String s) {
+    String[] p = s.split("_"), r = new String[4];
+    int i = 0;
+    r[0] = p[i++];
+    if (i < p.length && p[i].length() == 4) r[1] = p[i++];
+    if (i < p.length) r[2] = p[i];
+    if (r[0].equals("nn")) r[3] = "NY";
+    if (r[0].equals("nn") || r[0].equals("nb")) r[0] = "no";
+    return r;
+  }
   /** Language, script, country and variant of a name like `sr_RS.utf8@latin`; null for what it does not say. */
   static String[] parts(String s) {
+    if (Sys.windows()) return own(s);
     if (s.equals("C") || s.equals("POSIX")) s = "en_US";
     String mod = null, c = null;
     int i = s.indexOf('@');

@@ -1,6 +1,6 @@
 ---- MODULE FailsBesideOthers ----
 \* Four ways side by side. At n = 3 the first one fails, and one step later another one violates the invariant. While one worker of TLC fails, the others go on, so TLC always reports the invariant. One worker alone would report the error.
-\* Without a store each worker has code of its own, and then the error can come first. TLC only ends like that if its workers are held up.
+\* Without a store each worker has code of its own, or none, and then the error came first until 1.12.0: this program fails at once, and Java needs some milliseconds for that.
 \* with a store
 \* workers: 4
 EXTENDS Integers

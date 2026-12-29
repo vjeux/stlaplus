@@ -11,6 +11,10 @@ pub const SetOfArgLevelConstraints.null: SetOfArgLevelConstraints = SetOfArgLeve
 @inline(always) pub fn SetOfArgLevelConstraints.keep(this: SetOfArgLevelConstraints, sf: u32, k: u64, vm: VM) -> SetOfArgLevelConstraints { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SetOfArgLevelConstraints.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_SetOfArgLevelConstraints || (k >= CLASS_COUNT && vm.isUser(k, C_SetOfArgLevelConstraints)) }
 @inline(always) pub fn SetOfArgLevelConstraints.cast(o: u32, vm: VM) -> SetOfArgLevelConstraints fails { Ex } { if o != 0 && !SetOfArgLevelConstraints.is(o, vm) { fail badCast(o, C_SetOfArgLevelConstraints, vm) }; SetOfArgLevelConstraints { r: o } }
+@inline(always) pub fn SetOfArgLevelConstraints.shut_(this: SetOfArgLevelConstraints, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn SetOfArgLevelConstraints.shut_set(this: SetOfArgLevelConstraints, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn SetOfArgLevelConstraints.NONE_(vm: VM) -> SetOfArgLevelConstraints { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SetOfArgLevelConstraints { r: m[2601].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SetOfArgLevelConstraints.NONE_set(v: SetOfArgLevelConstraints, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2601].store(v.r, std.sync.Ordering.Relaxed) }
 
 // Implements a map mapping arg-level parameters (ParamAndPosition)
 // to levels (Integer). An entry <pap,x> means that the argument
@@ -25,10 +29,31 @@ pub const SetOfArgLevelConstraints.null: SetOfArgLevelConstraints = SetOfArgLeve
     return ()
 }
 pub fn SetOfArgLevelConstraints.new(vm: VM, mut th: Th) -> SetOfArgLevelConstraints needs { Os } fails { Ex } {
-    let this = SetOfArgLevelConstraints { r: alloc(C_SetOfArgLevelConstraints, 6, vm, mut th)? }
+    let this = SetOfArgLevelConstraints { r: alloc(C_SetOfArgLevelConstraints, 7, vm, mut th)? }
     this.init(vm)
     published()
     return this
+}
+
+// sTLA+: if this is set, several nodes can have it, and nobody can change it any more. See LevelNode.Params.
+pub fn SetOfArgLevelConstraints.open(this: SetOfArgLevelConstraints, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.shut_(vm) {
+        SetOfArgLevelConstraints.open_x1(vm, mut th)?
+        return ()
+    }
+    return ()
+}
+
+// A part of open that ends with an exception.
+@cold fn SetOfArgLevelConstraints.open_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalStateException.new_Str(S_constraints_that_several_nodes_have, vm, mut th)? }).r)
+}
+
+@inline(always) pub fn SetOfArgLevelConstraints.remove_Object(this: SetOfArgLevelConstraints, pap: Object, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
+    SetOfArgLevelConstraints.open(this, vm, mut th)?
+    return Integer.cast(HashMap.remove_Object(HashMap { r: this.r }, pap, vm, mut th)?.r, vm)?
 }
 
 @inline(always) pub fn SetOfArgLevelConstraints.init_Map(this: SetOfArgLevelConstraints, m: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -37,7 +62,7 @@ pub fn SetOfArgLevelConstraints.new(vm: VM, mut th: Th) -> SetOfArgLevelConstrai
 }
 pub fn SetOfArgLevelConstraints.new_Map(a0: Map, vm: VM, mut th: Th) -> SetOfArgLevelConstraints needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = SetOfArgLevelConstraints { r: alloc(C_SetOfArgLevelConstraints, 6, vm, mut th)? }.keep(sf, 0, vm)
+    let this = SetOfArgLevelConstraints { r: alloc(C_SetOfArgLevelConstraints, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init_Map(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -47,6 +72,7 @@ pub fn SetOfArgLevelConstraints.new_Map(a0: Map, vm: VM, mut th: Th) -> SetOfArg
 /// it with another one for the same parameter if one is there, or
 /// ignoring the constraint if it is vacuous.
 pub fn SetOfArgLevelConstraints.put_ParamAndPosition_Integer(this: SetOfArgLevelConstraints, pap: ParamAndPosition, level: Integer, vm: VM, mut th: Th) -> Integer needs { Os } fails { Ex } {
+    SetOfArgLevelConstraints.open(this, vm, mut th)?
     let newLevel: i32 = Integer.intValue(level.nn(0xf2304b3)?, vm)
     let sf = th.enter(2, 2, vm)?
     let old: Integer = Integer.cast(HashMap.get_v(HashMap { r: this.r }, Object { r: pap.r }, vm, mut th)?.r, vm)?.keep(sf, 0, vm)
@@ -98,6 +124,27 @@ pub fn SetOfArgLevelConstraints.toString(this: SetOfArgLevelConstraints, vm: VM,
     return leave(StringBuffer.toString(sb.nn(0x28a51b3)?, vm, mut th)?, sf, mut th)
 }
 
+@inline(always) pub fn SetOfArgLevelConstraints.remove_Object_(this: SetOfArgLevelConstraints, pap: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: SetOfArgLevelConstraints.remove_Object_v(this, pap, vm, mut th)?.r }
+}
+
 @inline(always) pub fn SetOfArgLevelConstraints.put_Object_Object(this: SetOfArgLevelConstraints, pap: Object, level: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     return Object { r: SetOfArgLevelConstraints.put_ParamAndPosition_Integer(this, ParamAndPosition.cast(pap.r, vm)?, Integer.cast(level.r, vm)?, vm, mut th)?.r }
+}
+
+// Static initializers
+pub fn SetOfArgLevelConstraints.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    SetOfArgLevelConstraints.NONE_set(SetOfArgLevelConstraints.new(vm, mut th)?, vm)
+    {
+        SetOfArgLevelConstraints.NONE_(vm).nn(0x36905cf)?.shut_set(true, vm)
+    }
+    return ()
+}
+@inline(always) pub fn SetOfArgLevelConstraints.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2600) { return vm }; SetOfArgLevelConstraints.start(vm, mut th)?; vm }
+@cold pub fn SetOfArgLevelConstraints.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(2600, C_SetOfArgLevelConstraints, vm, mut th)? { return () }
+    try {
+        SetOfArgLevelConstraints.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(2600, C_SetOfArgLevelConstraints, e, vm, mut th) } }
+    initEnd(2600, vm)
 }

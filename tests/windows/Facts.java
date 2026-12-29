@@ -1,0 +1,26 @@
+import java.io.*;
+import java.nio.charset.*;
+import java.util.*;
+
+/** What Java says about the machine: properties, character sets, the console, time zones, signals, processes. */
+public class Facts {
+  interface Act { Object run() throws Exception; }
+  static void t(String what, Act a) { String r; try { r = String.valueOf(a.run()); } catch (Throwable e) { r = "!! " + e; for (Throwable c = e.getCause(); c != null; c = c.getCause()) r += " <- " + c; } StringBuilder b = new StringBuilder(); for (char c : r.toCharArray()) if (c >= ' ' && c < 127) b.append(c); else b.append(String.format("{%04x}", (int) c)); System.out.println(what + ": " + b); }
+  static String run(String... c) throws Exception { Process p = new ProcessBuilder(c).redirectErrorStream(true).start(); String s = new String(p.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1); return p.waitFor() + " " + s; }
+  public static void main(String[] x) throws Exception {
+    if (x.length > 0 && x[0].equals("args")) { for (int i = 1; i < x.length; i++) System.out.print("[" + x[i] + "]"); System.out.println(); return; }
+    if (x.length > 0 && x[0].equals("exit")) System.exit(Integer.parseInt(x[1]));
+    for (String k : new TreeSet<>(System.getProperties().stringPropertyNames())) if (!k.matches("java\\.(class\\.path|library.*|vm\\.(info|version|compressed.*)|runtime.*|version.*|vendor.*)|sun\\.(boot.*|management.*)|jdk.*")) t("property " + k, () -> System.getProperty(k));
+    t("default charset", Charset::defaultCharset); t("console", System::console); t("locale", Locale::getDefault); t("zone", () -> TimeZone.getDefault().getID()); t("zone name", () -> TimeZone.getDefault().getDisplayName()); t("processors", () -> Runtime.getRuntime().availableProcessors() > 0); t("line", () -> System.lineSeparator()); t("env case", () -> System.getenv("path") != null && System.getenv("PATH") != null); t("env map case", () -> System.getenv().containsKey("path") + " " + System.getenv().containsKey("PATH") + " " + System.getenv().containsKey("Path")); t("env sorted", () -> { List<String> l = new ArrayList<>(System.getenv().keySet()); return l.size() > 5; }); t("env odd", () -> System.getenv("=C:")); t("env none", () -> System.getenv("no such"));
+    t("host", () -> java.net.InetAddress.getLocalHost().getHostName().length() > 0); t("pid", () -> ProcessHandle.current().pid() > 0);
+    for (String s : new String[] {"HUP", "INT", "QUIT", "TERM", "KILL", "BREAK", "ABRT", "SEGV", "FPE", "ILL", "USR1", "USR2", "ALRM", "CHLD", "PIPE", "WINCH", "NOPE"}) { t("signal " + s, () -> new sun.misc.Signal(s).getNumber() + " " + new sun.misc.Signal(s)); t("handle " + s, () -> sun.misc.Signal.handle(new sun.misc.Signal(s), y -> { })); }
+    t("printf %n", () -> String.format("a%nb")); ByteArrayOutputStream b = new ByteArrayOutputStream(); PrintStream p = new PrintStream(b); p.println("a"); p.print("b\nc"); p.printf("d%n"); p.flush(); t("println bytes", () -> Arrays.toString(b.toByteArray()));
+    for (String c : new String[] {"windows-1252", "Cp1252", "IBM437", "Cp437", "Cp850", "windows-1250", "windows-1251", "windows-31j", "GBK", "Big5", "UTF-16LE", "MS932", "x-windows-874", "cp65001"}) t("charset " + c, () -> Charset.forName(c) + " " + Charset.forName(c).aliases().size());
+    for (String c : new String[] {"windows-1252", "IBM437", "IBM850"}) t("bytes of " + c, () -> { StringBuilder s = new StringBuilder(); byte[] all = new byte[256]; for (int i = 0; i < 256; i++) all[i] = (byte) i; String u = new String(all, c); for (int i = 128; i < 256; i++) s.append(Integer.toHexString(u.charAt(i))).append(' '); return s + "| " + Arrays.toString("\u20ac\u4e2d\u00e9\ud83d\ude00".getBytes(c)); });
+    String java = System.getProperty("self", System.getProperty("java.home") + "\\bin\\java"), cp = System.getProperty("java.class.path");
+    for (String[] a : new String[][] {{"a"}, {""}, {"a b"}, {"a\"b"}, {"\"a\""}, {"\"a b\""}, {"a\\"}, {"a b\\"}, {"a\\\\"}, {"a\\\"b"}, {"a\tb"}, {"*"}, {"%PATH%x"}, {"^a&b|c"}, {"a", "", "b c"}, {"\u00e9\u20ac"}, {"a'b'"}, {"C:\\Program Files\\"}, {"<>"}, {"a=b,c;d"}, {"\"", "\"\""}}) t("args " + Arrays.toString(a), () -> { List<String> l = new ArrayList<>(List.of(java, "-cp", cp, "Facts", "args")); l.addAll(List.of(a)); return run(l.toArray(new String[0])); });
+    t("exit 3", () -> run(java, "-cp", cp, "Facts", "exit", "3")); t("exit -1", () -> run(java, "-cp", cp, "Facts", "exit", "-1")); t("exit 300", () -> run(java, "-cp", cp, "Facts", "exit", "300"));
+    t("none", () -> run("no-such-program")); t("none with path", () -> run("C:\\no\\such.exe")); t("a text", () -> { try (FileWriter w = new FileWriter("t.txt")) { w.write("x"); } return run("t.txt"); }); t("cmd", () -> run("cmd", "/c", "echo hi")); t("cmd.exe", () -> run("cmd.exe", "/c", "exit 7")); t("bat", () -> { try (FileWriter w = new FileWriter("t.bat")) { w.write("@echo bat %1\r\n"); } return run("t.bat", "a b"); }); t("bat without end", () -> run("t", "x")); t("dir", () -> new ProcessBuilder("cmd", "/c", "cd").directory(new File("nope")).start()); t("destroy", () -> { Process q = new ProcessBuilder("cmd", "/c", "pause").start(); q.destroy(); return q.waitFor(); });
+    t("stdin available", () -> System.in.available()); t("stdin read", () -> System.in.read());
+  }
+}

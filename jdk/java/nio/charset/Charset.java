@@ -30,6 +30,8 @@ public final class Charset implements Comparable<Charset> {
     int k = (" x-UTF-16LE-BOM CESU-8 UTF-32BE UTF-32LE UTF-32 X-UTF-32BE-BOM X-UTF-32LE-BOM ").indexOf(" " + name + " ");
     kind = k >= 0 ? k == 0 ? LITTLE_MARK16 : k == 15 ? CESU8 : k == 22 ? BIG32 : k == 31 ? LITTLE32 : k == 40 ? ANY32 : k == 47 ? BIG_MARK32 : LITTLE_MARK32 : name.equals("x-ISCII91") ? ISCII : name.equals("x-JISAutoDetect") ? JAPANESE : TABLE;
   }
+  /** Whether a text in ASCII is written as it is. Then it needs no table, and unpacking that takes longer than all of a small run. All sets of the inner part that have one are so, but for these two. */
+  private boolean plain() { return kind == TABLE && early && table == null && !name.equals("x-JIS0208") && !name.equals("JIS_X0212-1990"); }
   private synchronized Table table() { if (table == null) table = new Table(name, bytes(mark)); return table; }
   private static byte[] bytes(String s) { byte[] b = new byte[s.length() / 2]; for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16); return b; }
 
@@ -119,7 +121,7 @@ public final class Charset implements Comparable<Charset> {
   /** The most bytes that one character takes. */
   public int most() { return most; }
   /** Whether the end of a text needs more bytes. */
-  public boolean unfinished(int[] at) { return kind >= TABLE && table().unfinished(at[1]); }
+  public boolean unfinished(int[] at) { return kind >= TABLE && at[1] != 0 && table().unfinished(at[1]); }
 
   /**
    * Encodes characters until the end, or until the next one does not fit. `at[0]` is the place in `b`, and `at[1]` says whether
@@ -128,6 +130,11 @@ public final class Charset implements Comparable<Charset> {
    * the number of its chars, below zero for the second kind.
    */
   public int encode(char[] c, int from, int to, byte[] b, int[] at, boolean last, int bad, int none) {
+    if (plain() && at[1] == 0) {
+      int i = from, n = at[0];
+      while (i < to && n < b.length && c[i] < 128) b[n++] = (byte) c[i++];
+      if (i == to || n == b.length && c[i] < 128) { at[0] = n; at[2] = 0; return i - from; }
+    }
     if (kind >= CESU8) return kind >= TABLE ? table().encode(c, from, to, b, at, last, bad, none) : wide(c, from, to, b, at, last, bad);
     int i = from, n = at[0], end = b.length;
     at[2] = 0;

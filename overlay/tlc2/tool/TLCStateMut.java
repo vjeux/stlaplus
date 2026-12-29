@@ -38,6 +38,11 @@ import util.WrongInvocationException;
  */
 public final class TLCStateMut extends TLCState implements Serializable {
   private IValue values[];
+  /**
+   * sTLA+: the fingerprint, or 0 if nobody has asked for it yet. To check temporal properties, TLC asks each next state for it once for each node of the tableau, and for a state with large values that takes longer than anything else. It
+   * is always the same one as long as no variable gets another value. Only with a VIEW it is worked out each time: that evaluates an expression, and it can print something.
+   */
+  private volatile long print;
   private static ITool mytool = null;
 
   /**
@@ -105,7 +110,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
   public final TLCState bind(UniqueString name, IValue value) {
 	  // Note, tla2sany.semantic.OpApplNode.toString(Value) relies on this ordering.
     int loc = name.getVarLoc();
-    this.values[loc] = value;
+    this.values[loc] = value; this.print = 0;
     return this;
   }
 
@@ -115,7 +120,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
   
   public final TLCState unbind(UniqueString name) {
     int loc = name.getVarLoc();
-    this.values[loc] = null;
+    this.values[loc] = null; this.print = 0;
     return this;
   }
 
@@ -194,6 +199,12 @@ public final class TLCStateMut extends TLCState implements Serializable {
    * the state queue.  We do that here.
    */
 	public final long fingerPrint() {
+		if (viewMap != null) return fingerPrint1();
+		long p = this.print;
+		if (p == 0) this.print = p = fingerPrint1();
+		return p;
+	}
+	private long fingerPrint1() {
 		int sz = this.values.length;
 
 		// TLC supports symmetry reduction. Symmetry reduction works by defining classes
@@ -335,7 +346,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
 
   public final void read(IValueInputStream vis) throws IOException {
     super.read(vis);
-    int len = this.values.length;
+    int len = this.values.length; this.print = 0;
     for (int i = 0; i < len; i++) {
       this.values[i] = vis.read();
     }

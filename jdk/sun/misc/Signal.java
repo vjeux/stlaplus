@@ -5,6 +5,8 @@ public final class Signal {
   // By number, from 1 on.
   private static final String[] NAMES = {"HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP",
       "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"};
+  /** Those that Windows has, and their numbers there. */
+  private static final String OF_WINDOWS = " INT=2 ILL=4 FPE=8 SEGV=11 TERM=15 BREAK=21 ABRT=22 ";
   private static final int DEFAULT = 0, IGNORE = 1, HEAR = 2, ASK = -1;
   private static final SignalHandler[] handlers = new SignalHandler[32];
   private static final Signal[] signals = new Signal[32];
@@ -32,6 +34,7 @@ public final class Signal {
     this.name = name;
     int n = name.equals("CLD") ? 17 : name.equals("POLL") ? 29 : 0;
     for (int i = 0; i < NAMES.length; i++) if (NAMES[i].equals(name)) n = i + 1;
+    if (Sys.windows()) { int i = OF_WINDOWS.indexOf(" " + name + "="); n = i < 0 ? 0 : Integer.parseInt(OF_WINDOWS.substring(i + name.length() + 2, OF_WINDOWS.indexOf(' ', i + 1))); }
     if (n == 0) throw new IllegalArgumentException("Unknown signal: " + name);
     number = n;
   }
@@ -44,11 +47,11 @@ public final class Signal {
   /** At the start: these three run what is to be done at the end of the program, unless the one that started us ignores them. `-Xrs` says that Java leaves them alone. */
   public static synchronized void begin(java.util.function.IntConsumer end) {
     if (Sys.all('g').contains("-Xrs")) { hearing = true; return; }
-    for (String s : new String[] {"HUP", "INT", "TERM"}) { Signal x = new Signal(s); if (Sys.signal(x.number, ASK) == DEFAULT) hear(x, new SunMiscHandler(end)); }
+    for (String s : Sys.windows() ? new String[] {"INT", "TERM"} : new String[] {"HUP", "INT", "TERM"}) { Signal x = new Signal(s); if (Sys.signal(x.number, ASK) == DEFAULT) hear(x, new SunMiscHandler(end)); }
     // Java writes down what all threads do. Here nobody knows that, but the program goes on, too.
-    hear(new Signal("QUIT"), y -> System.out.println(String.format("%1$tF %1$tT", new java.util.Date()) + "\nFull thread dump sTLA+: there are no stack traces\n"));
+    hear(new Signal(Sys.windows() ? "BREAK" : "QUIT"), y -> System.out.println(String.format("%1$tF %1$tT", new java.util.Date()) + "\nFull thread dump sTLA+: there are no stack traces\n"));
     // Java uses this one for itself.
-    if (Sys.signal(12, ASK) == DEFAULT) Sys.signal(12, 3);
+    if (!Sys.windows() && Sys.signal(12, ASK) == DEFAULT) Sys.signal(12, 3);
   }
   private static void hear(Signal s, SignalHandler h) {
     if (!hearing) { hearing = true; Thread t = new Thread(null, Signal::listen, "Signal Dispatcher"); t.setDaemon(true); t.start(); }
@@ -62,15 +65,20 @@ public final class Signal {
       Signal s;
       synchronized (Signal.class) { h = handlers[n]; s = signals[n]; }
       if (h == null) continue;
-      Thread t = new Thread(null, () -> h.handle(s), s + " handler");
-      t.setDaemon(true);
-      t.start();
+      try {
+        Thread t = new Thread(null, () -> h.handle(s), s + " handler");
+        t.setDaemon(true);
+        t.start();
+      } catch (OutOfMemoryError e) {
+        // Java says here that the program may have to be killed. If the signal ends it, that needs no thread of its own.
+        if (h instanceof SunMiscHandler) h.handle(s);
+      }
     }
   }
   public static synchronized SignalHandler handle(Signal s, SignalHandler h) {
     int n = s.number;
     boolean quiet = Sys.all('g').contains("-Xrs");
-    if (n == 3 || n == 4 || n == 8 || n == 9 || n == 11 || n == 19 || quiet && (n == 1 || n == 2 || n == 15)) throw new IllegalArgumentException("Signal already used by VM or OS: " + s);
+    if (Sys.windows() ? n == 8 || n == 21 || quiet && (n == 2 || n == 15) : n == 3 || n == 4 || n == 8 || n == 9 || n == 11 || n == 19 || quiet && (n == 1 || n == 2 || n == 15)) throw new IllegalArgumentException("Signal already used by VM or OS: " + s);
     java.util.Objects.requireNonNull(h);
     SignalHandler old = handlers[n];
     // Java leaves these three alone if they are ignored, also when the program itself has said so.

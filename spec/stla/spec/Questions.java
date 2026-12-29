@@ -286,7 +286,7 @@ final class Questions {
       long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(w), ((Single) parts[1]).of.form(w))) : quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
       check(d, w); return d;
     }
-    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
+    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (QuietTool.Stop e) { terms.soon = s; terms.anew = m; return; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
     /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
     int sets;
     private boolean part(long[] w) { int x = parts[0].form(w); if (sets == 1) return parts[1].has(terms, w, x); if (!terms.set(x) || terms.count(x) > 10000) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!parts[1].has(terms, w, terms.member(x, i))) return false; return true; }
@@ -375,6 +375,18 @@ final class Questions {
   int ask(Compiler comp, String name, int want, Does does, V... l) {
     Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want, p)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; return x; }, want);
   }
+  /** The same for a filter: after some answers there is code for it, see `Compiler.sieve`. */
+  int sieve(Compiler comp, String name, int want, Does does, V.Filter f) {
+    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Plan p = (Plan) k.part(f); boolean test = comp.test;
+    for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
+    return ask(comp, k, () -> { Work x = new Work(new Part[] {p}, k.regs.size(), want, does, null); if (k.alone && !p.unsure && !(want == KEPT && terms.viewed)) { x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.sieve(f.expr, p.names.scope, p.reader.own[0], p.reader.own[1], want); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x; }, want);
+  }
+  /** The members of a set that a chain of words says, see `Compiler.sieve`: 32 bits, and in front of them the number of the first of these members, divided by 32. */
+  int chosen(Code code, int set, int chain) { return direct(code, "chosen", new Terms.Question() { @Override long answer(long a, long b) {
+    int f = Terms.form(a), n = 0; for (long p = b; p != NIL; p = terms.pair.first(p)) n += Integer.bitCount((int) terms.pair.second(p)); int[] m = new int[n];
+    for (long p = b; p != NIL; p = terms.pair.first(p)) { long w = terms.pair.second(p); int from = (int) (w >>> 32) << 5; for (int i = 31; i >= 0; i--) if ((w >>> i & 1) != 0) m[--n] = terms.member(f, from + i); } return terms.word(terms.tuple(Terms.SET, m, m.length)); } }, set, chain); }
+  /** The number for a filter with these members, as it stands in a state. */
+  int filtered(Code code, int list) { return direct(code, "filtered", new Terms.Question() { @Override long answer(long a, long b) { return terms.filtered(Terms.form(a)); } }, list, code.constant(0)); }
   private boolean later;
   private int ask(Compiler comp, Words k, java.util.function.Supplier<Terms.Question> make, int want) {
     Code code = comp.code; int n = k.regs.size(); Pressed p = n > 2 && !later && PRESS ? new Pressed(code, k) : null; String s = p == null ? k.key.toString() : k.key + p.toString(); Terms.Question q = made.get(s); if (q == null) { made.put(s, q = make.get()); if (p != null) ((Work) q).pressed = p; terms.number(q); }
@@ -511,11 +523,17 @@ final class Questions {
   /** Values that were put together in a chain of pairs, from `NIL` on. */
   static final long NIL = -1;
   private Value[] chain(long p) { ArrayDeque<Value> l = new ArrayDeque<>(); for (; p != NIL; p = terms.pair.first(p)) l.addFirst(terms.value(terms.pair.second(p))); return l.toArray(new Value[0]); }
+  /**
+   * TLC lists at most `-maxSetSize` members for a filter or for {e : x \in S}, and fails with one more (`ValueVec`). For {e : x \in S} equal ones count each time. Whoever makes such a set out of a chain counts here, and if there are more, TLC does it and says so. All other sets that code makes have at most some thousand members, and a filter over a set that TLC doesn't list goes through a list of that one, which one of TLC's own classes has made.
+   * With a smaller limit than this, TLC does everything.
+   */
+  static final int LIMIT = 1 << 14; static boolean many(long n) { return n > tlc2.TLCGlobals.setBound; }
   /** The set of all in a chain. */
-  int set(Code code, int chain) { return direct(code, "set", new Terms.Question() { @Override long answer(long a, long b) { return terms.of(whole(new SetEnumValue(chain(a), false))); } }, chain, code.constant(0)); }
+  int set(Code code, int chain) { return direct(code, "set", new Terms.Question() { @Override long answer(long a, long b) { Value[] l = chain(a); return many(l.length) ? Terms.NO : terms.of(whole(new SetEnumValue(l, false))); } }, chain, code.constant(0)); }
   /** The same if they are in TLC's order already. */
-  int ordered(Code code, int chain) { return direct(code, "ordered", new Terms.Question() { @Override long answer(long a, long b) { int n = 0; for (long p = a; p != NIL; p = terms.pair.first(p)) n++; int[] f = new int[n]; for (long p = a; p != NIL; p = terms.pair.first(p)) f[--n] = Terms.form(terms.pair.second(p)); return terms.word(terms.tuple(Terms.SET, f, f.length)); } }, chain, code.constant(0)); }
-  int tuple(Code code, int chain) { return direct(code, "tuple", new Terms.Question() { @Override long answer(long a, long b) { return terms.of(new TupleValue(chain(a))); } }, chain, code.constant(0)); }
+  int ordered(Code code, int chain) { return direct(code, "ordered", new Terms.Question() { @Override long answer(long a, long b) { int n = 0; for (long p = a; p != NIL; p = terms.pair.first(p)) n++; if (many(n)) return Terms.NO; int[] f = new int[n]; for (long p = a; p != NIL; p = terms.pair.first(p)) f[--n] = Terms.form(terms.pair.second(p)); return terms.word(terms.tuple(Terms.SET, f, f.length)); } }, chain, code.constant(0)); }
+  /** The same for `SelectSeq`, which has the same limit in TLC. */
+  int tuple(Code code, int chain) { return direct(code, "tuple", new Terms.Question() { @Override long answer(long a, long b) { Value[] l = chain(a); return many(l.length) ? Terms.NO : terms.of(new TupleValue(l)); } }, chain, code.constant(0)); }
   /** The function with a domain that is listed, and with the values in a chain, in the order of the domain. */
   int function(Code code, int domain, int chain) { return direct(code, "function", new Terms.Question() { @Override long answer(long a, long b) {
     Value[] v = chain(b); Value d = terms.value(a); return terms.of(whole(d instanceof IntervalValue ? new FcnRcdValue((IntervalValue) d, v) : new FcnRcdValue(((SetEnumValue) d).elems.toArray(), v, true))); } }, domain, chain); }
@@ -529,10 +547,16 @@ final class Questions {
     private final Map<Integer, Map<Compiler.Lazy, Compiler.Lazy>> lazies = new HashMap<>();
     Reader(Words k, V[] s0, V[] s1) { this.comp = k.comp; this.k = k; states = new V[][] {s0, s1}; int n = TLCState.Empty.getVars().length; read = new Part[][] {new Part[n], new Part[n]}; own = new V[][] {new V[n], s1 == null ? null : new V[n]}; }
     private void variable(int state, SymbolNode n) {
-      int i = n.getName().getVarLoc(); V[] s = states[state]; if (i < 0 || s != null && s.length > read[state].length) throw new Code.Ask("a variable that is not known");
+      int i = n.getName().getVarLoc(); V[] s = states[state]; if (i < 0) throw new Code.Ask("a variable that is not known"); if (looked(state) && s[i] == null) throw new Code.Ask("a variable without a value");
       if (read[state][i] != null) return; if (s == null || s[i] == null) { k.key.append('u').append(state).append(',').append(i).append(' '); return; } // TLC fails if it gets there
       k.key.append('v').append(state).append(',').append(i).append('='); read[state][i] = k.part(s[i]); own[state][i] = k.own(s[i]);
     }
+    /**
+     * Whether this is the next state that an ENABLED around this looks for; under a prime it stands in the first place. A variable of an instance is one of its own there under a prime, whatever the instance puts in its place, and TLC's evaluator only knows that if it comes from an ENABLED itself. Without a prime it is what the instance puts in.
+     *
+     * The rule is the one of blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: inside of ENABLED an expression is remembered unless it, a definition that it uses, or a name in it reads such a variable under a prime (docs/engine.md, "`ENABLED` in an instance").
+     */
+    private boolean looked(int state) { return states[state] != null && states[state].length > read[state].length; }
     /** `at`: in which states it is looked at. */
     Names names(Compiler.Uses u, Compiler.Scope c, int at) {
       enables |= u.enables; Names n = names(comp.needs(u, c), at);
@@ -544,7 +568,7 @@ final class Questions {
       enables |= u.enables;
       for (int i = 0; i < u.vars.length; i++) { int m = Compiler.in(at, u.in[i]); if ((m & Compiler.NOW) != 0) variable(0, u.vars[i]); if ((m & Compiler.THEN) != 0) variable(1, u.vars[i]); }
       SymbolNode[] name = new SymbolNode[u.bound.length]; Object[] what = new Object[name.length], mine = new Object[name.length];
-      for (int i = 0; i < name.length; i++) { Compiler.Scope s = u.bound[i]; name[i] = s.name; k.key.append('n').append(number(s.name)).append('='); what[i] = value(s.value, Compiler.in(at, u.at[i])); mine[i] = same; }
+      for (int i = 0; i < name.length; i++) { Compiler.Scope s = u.bound[i]; name[i] = s.name; int m = Compiler.in(at, u.at[i]); if (s.name.getKind() == ASTConstants.VariableDeclKind && ((m & Compiler.NOW) != 0 && looked(0) || (m & Compiler.THEN) != 0 && looked(1))) throw new Code.Ask("a variable of an instance in the next state, inside of ENABLED"); k.key.append('n').append(number(s.name)).append('='); what[i] = value(s.value, Compiler.in(at, u.at[i])); mine[i] = same; }
       Compiler.Scope t = Compiler.Scope.Empty; for (int i = name.length - 1; i >= 0; i--) t = t.cons(name[i], mine[i]); boolean[] own = new boolean[name.length]; for (int i = 0; i < own.length; i++) own[i] = name[i] == ToolGlobals.EXCEPT_AT || let(u.bound[i]); return new Names(name, what, t, own);
     }
     /** Whether a name was defined in a LET: it stands for its own text. */
@@ -597,7 +621,7 @@ final class Questions {
     for (int i = 0; i < m; i++) { Long x = code.known(k.regs.get(i)); can[i] = x != null ? new long[] {x, 1} : k.can.get(k.regs.get(i)); if (can[i] == null || can[i][1] * all > WORKED) throw new Code.Ask("names with many values"); all *= (int) can[i][1]; }
     Each a = new Each(all); int at = code.constant(0); for (int i = 0; i < m; i++) if (can[i][1] > 1) at = code.op(Code.ADD, code.op(Code.MUL, at, code.constant(can[i][1])), code.op(Code.SUB, k.regs.get(i), code.constant(can[i][0]))); a.at = at;
     for (int j = 0; j < all; j++) {
-      long[] w = new long[m]; int left = j; for (int i = m - 1; i >= 0; i--) { w[i] = can[i][0] + left % can[i][1]; left /= can[i][1]; } if (comp.steps <= 0) throw new Code.Ask("a value that takes long"); int steps = Math.min(Compiler.STEPS, comp.steps);
+      long[] w = new long[m]; int left = j; for (int i = m - 1; i >= 0; i--) { w[i] = can[i][0] + left % can[i][1]; left /= can[i][1]; } if (comp.steps <= 0) throw new Code.Ask("a value that takes long"); int steps = Math.min(Compiler.STEPS, comp.may());
       try { a.all[j] = new Plan(e, n, r, steps, control, null, null).make(w); }
       catch (QuietTool.NewString x) { quiet.filled(); throw new Code.Ask("a new string"); }
       catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() < 0) { comp.steps -= steps; throw new Code.Ask("a value that takes long"); } }
@@ -611,15 +635,16 @@ final class Questions {
     comp.domains(e);
     if (!comp.fixed(e, c, s0, s1)) return null;
     Words k = new Words(comp); k.key.append(control).append(',').append(number(e)).append(' '); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e), c, Compiler.NOW); if (!constant(comp, k)) return null;
-    for (int x : k.regs) k.key.append(' ').append(comp.code.known(x)); String s = k.key.toString(); Value v = constants.get(s); if (v != null) return v; String bad = failed.get(s); if (bad != null) throw new Failed(bad); if (comp.steps <= 0) return null;
+    for (int x : k.regs) k.key.append(' ').append(comp.code.known(x)); String s = k.key.toString(); Value v = constants.get(s); if (v != null) return v; String bad = failed.get(s); if (bad != null) throw new Failed(bad); int may = Math.min(steps, comp.may()); if (may <= 0) return null; Integer had = late.get(s); if (had != null && may <= had) return null;
     long[] w = new long[k.regs.size()]; for (int i = 0; i < w.length; i++) w[i] = comp.code.known(k.regs.get(i));
-    try { v = new Plan(e, n, r, Math.min(steps, comp.steps), control, null, null).make(w); } 
+    try { v = new Plan(e, n, r, may, control, null, null).make(w); }
     catch (QuietTool.NewString x) { quiet.filled(); return null; } // it is asked for when the code runs
-    catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() >= 0) { failed.put(s, "" + x.getMessage()); throw x; } comp.steps -= steps; return null; }
+    catch (QuietTool.Stop x) { quiet.filled(); if (quiet.left() >= 0) { failed.put(s, "" + x.getMessage()); throw x; } comp.steps -= may; late.put(s, may); return null; }
     catch (Code.Ask | Terms.Full | IllegalStateException x) { quiet.filled(); throw x; } catch (RuntimeException | StackOverflowError x) { quiet.filled(); failed.put(s, "" + x.getMessage()); throw x; }
     if (quiet.filled()) throw new Code.Ask("a constant that TLC lists now", true);
-    comp.steps -= Math.max(1000, steps - quiet.left()); quiet.allow(steps); constants.put(s, v); if (settle(v) | !Compiler.plain(v)) { Plan again = new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); anew(v, () -> again.make(w)); } return v;
+    comp.steps -= Math.max(1000, may - quiet.left()); quiet.allow(steps); constants.put(s, v); if (settle(v) | !Compiler.plain(v)) { Plan again = new Plan(e, n, r, Integer.MAX_VALUE, control, null, null); anew(v, () -> again.make(w)); } return v;
   }
+  /** Constants that took more steps than they may, with that number: with no more than that nobody tries them again. */ private final Map<String, Integer> late = new HashMap<>();
   /** The same for the parts of it: the code can go on with one of them alone. */
   private void anew(Value v, java.util.function.Supplier<Value> s) {
     if (Compiler.plain(v) || renew.putIfAbsent(v, s) != null) return; Value[] l = tlc2.value.impl.Filled.parts(v);
@@ -788,7 +813,7 @@ final class Questions {
    * is an interval, and what is in it twice counts twice. A set with a number is sorted. So there is none for a set that loses something by that which was written in another way than the member that stays.
    */
   static boolean hides(Value[] l, SetEnumValue s) {
-    int n = s.elems.size(); if (n == l.length) return false;
+    int n = s.elems.size(); if (n == l.length) return false; if (many(2L * l.length)) return true; // see `Compiler.reduce`
     for (Value x : l) { if (x instanceof IntValue || x instanceof StringValue || x instanceof ModelValue || x instanceof BoolValue) continue; int lo = 0, hi = n - 1; while (lo < hi) { int i = lo + hi >>> 1; if (s.elems.elementAt(i).compareTo(x) < 0) lo = i + 1; else hi = i; } if (!written(x, s.elems.elementAt(lo))) return true; }
     return false;
   }

@@ -219,9 +219,21 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
   }
 
 
+  /**
+   * sTLA+: the same words come again and again, so each thread that parses keeps some of them: that is faster than to look them up in the table that all threads have. A thread only takes what it has put there itself, and nothing after the table has grown or TLC has begun with a new one (`InternTable.place`).
+   */
+  private static final class Words { final Thread of = Thread.currentThread(); final Object place = UniqueString.internTbl.place(); final UniqueString[] l = new UniqueString[4096]; }
+  private static volatile Words words;
+  private static UniqueString image(final String s) {
+    Words w = words; final Thread t = Thread.currentThread();
+    if (w == null || w.of != t || w.place != UniqueString.internTbl.place()) { if (w != null && w.of != t && w.of.isAlive()) return UniqueString.uniqueStringOf(s); words = w = new Words(); }
+    final int h = s.hashCode(), i = (h ^ h >>> 12) & 4095; final UniqueString u = w.l[i]; if (u != null && u.toString().equals(s)) return u;
+    return w.l[i] = UniqueString.uniqueStringOf(s);
+  }
+
   public SyntaxTreeNode(UniqueString fn, Token t) {
     this.kind = t.kind; 
-    this.image = UniqueString.uniqueStringOf( t.image );
+    this.image = image( t.image );
     zero = nullArray; 
     one = nullArray;
     beginLine = t.beginLine;
@@ -239,7 +251,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     /***********************************************************************
     * I have no idea why this was commented out, or by whom.               *
     ***********************************************************************/
-    this.image = UniqueString.uniqueStringOf( t.image );
+    this.image = image( t.image );
     zero = nullArray;
     one = nullArray;
     beginLine = t.beginLine;

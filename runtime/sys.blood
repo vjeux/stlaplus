@@ -24,6 +24,7 @@ namespace stla
 
 fn VM.path(vm: VM, b: ByteArr) -> Vec<u8> { vm.bytes(b.r, 0, vm.ld(b.r + 1)) }
 
+pub fn Sys.windows() -> bool { std.os.windows() }
 pub fn Sys.open(path: ByteArr, flags: i32, mode: i32, vm: VM) -> i32 needs { Os } { try { Os.open(vm.path(path), flags | 0x80000, mode.to_u32())? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.close(fd: i32, vm: VM) -> i32 needs { Os } { try { Os.close(fd)? } catch { std.os.Errno { code } => -code } }
 /// Waits until a descriptor is ready. Tasks that wait in C would keep a processor from other threads, so this one looks and sleeps.
@@ -37,11 +38,21 @@ pub fn Sys.close(fd: i32, vm: VM) -> i32 needs { Os } { try { Os.close(fd)? } ca
         if pause < 2000 { pause *= 2 }
     }
 }
-/// The buffer lies outside of the heap, since the heap is not plain memory for C.
-pub fn Sys.read(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let t: Vec<u8> = std.Vec.zeroed_u8(std.num.min<u64>(n.to_u64(), 1048576))
+/// Where the bytes of an array begin, for C.
+@inline(always) @overflow(wrap) fn inHeap(b: ByteArr, off: i32) -> u64 { (b.r.to_u64() + 2) * 4 + off.to_u32().to_u64() }
+/// `file`: it is a file, so nobody ever waits for it. In browsers the heap is no plain memory for others, so there the buffer lies outside of it.
+pub fn Sys.read(fd: i32, b: ByteArr, off: i32, n: i32, file: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let most = std.num.min<u64>(n.to_u64(), 1048576)
+    if WHOLE != 0 {
+        th.outside(vm)
+        // A terminal can be told to give up after a while. Whoever does that wants to hear that nothing came.
+        if !file && Os.isatty(fd) == 0 { vm.ready(fd, 1) }
+        let r = try { Os.read_in(fd, inHeap(b, off), most)? } catch { std.os.Errno { code } => (-code).to_i64() }
+        th.inside(vm)
+        return r.to_i32()
+    }
+    let t: Vec<u8> = std.Vec.zeroed_u8(most)
     th.outside(vm)
-    // A terminal can be told to give up after a while. Whoever does that wants to hear that nothing came.
     if Os.isatty(fd) == 0 { vm.ready(fd, 1) }
     let k = try { Os.read(fd, mut t)? } catch { std.os.Errno { code } => (-code).to_i64() }
     th.inside(vm)
@@ -49,6 +60,12 @@ pub fn Sys.read(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i3
     k.to_i32()
 }
 pub fn Sys.write(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    if WHOLE != 0 {
+        th.outside(vm)
+        let r = try { Os.write_from(fd, inHeap(b, off), n.to_u64())? } catch { std.os.Errno { code } => (-code).to_i64() }
+        th.inside(vm)
+        return r.to_i32()
+    }
     let t = vm.bytes(b.r, off.to_u32(), n.to_u32())
     th.outside(vm)
     let k = try { Os.write(fd, t)? } catch { std.os.Errno { code } => (-code).to_i64() }
@@ -60,7 +77,7 @@ pub fn Sys.truncate(fd: i32, n: i64, vm: VM) -> i32 needs { Os } { try { Os.ftru
 pub fn Sys.sync(fd: i32, vm: VM) -> i32 needs { Os } { try { Os.fsync(fd)? } catch { std.os.Errno { code } => -code } }
 fn emptyStat() -> StatBuf { let z = TimeSpec { s: 0, n: 0 }; StatBuf { dev: 0, ino: 0, nlink: 0, mode: 0, uid: 0, gid: 0, pad: 0, rdev: 0, size: 0, blksize: 0, blocks: 0, atime: z, mtime: z, ctime: z, rest: [0; 3] } }
 @overflow(wrap) fn VM.putStat(vm: VM, r: u32, s: StatBuf) {
-    let v = [s.mode.to_i64(), s.size, s.mtime.s * 1000 + s.mtime.n / 1000000, s.ino.to_i64(), s.dev.to_i64(), s.nlink.to_i64(), s.uid.to_i64()]
+    let v = [s.mode.to_i64(), s.size, s.mtime.s * 1000 + s.mtime.n / 1000000, s.ino.to_i64(), s.dev.to_i64(), s.nlink.to_i64(), s.uid.to_i64(), s.rest[0]] // the last one only says something on Windows: the attributes of the file
     let i: u32 = 0
     for x in v { vm.st64(r + 2 + 2 * i, x.to_u64()); i += 1 }
 }
@@ -82,6 +99,13 @@ pub fn Sys.unlink(path: ByteArr, vm: VM) -> i32 needs { Os } { try { Os.unlink(v
 pub fn Sys.rmdir(path: ByteArr, vm: VM) -> i32 needs { Os } { try { Os.rmdir(vm.path(path))? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.mkdir(path: ByteArr, mode: i32, vm: VM) -> i32 needs { Os } { try { Os.mkdir(vm.path(path), mode.to_u32())? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.rename(a: ByteArr, b: ByteArr, vm: VM) -> i32 needs { Os } { try { Os.rename(vm.path(a), vm.path(b))? } catch { std.os.Errno { code } => -code } }
+pub fn Sys.replace(a: ByteArr, b: ByteArr, vm: VM) -> i32 needs { Os } { try { Os.replace(vm.path(a), vm.path(b))? } catch { std.os.Errno { code } => -code } }
+pub fn Sys.named(what: i32, path: ByteArr, out: ByteArr, vm: VM) -> i32 needs { Os } {
+    let t: Vec<u8> = std.Vec.zeroed_u8(vm.ld(out.r + 1).to_u64())
+    let k = try { Os.named(what, vm.path(path), mut t)? } catch { std.os.Errno { code } => (-code).to_i64() }
+    if k > 0 { vm.fillBytes(out.r, 0, t.view_of()[0..k.to_u64()]) }
+    k.to_i32()
+}
 pub fn Sys.chmod(path: ByteArr, mode: i32, vm: VM) -> i32 needs { Os } { try { Os.chmod(vm.path(path), mode.to_u32())? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.getdents(fd: i32, b: ByteArr, vm: VM) -> i32 needs { Os } {
     let t: Vec<u8> = std.Vec.zeroed_u8(vm.ld(b.r + 1).to_u64())
@@ -119,8 +143,27 @@ pub fn Sys.random(b: ByteArr, vm: VM) -> i32 needs { Os } {
 /// Generated code. Its place is a multiple of 4096, so 0 is free for "not possible here".
 pub fn Machine.code(b: ByteArr, vm: VM) -> i64 needs { Os } { let t = vm.bytes(b.r, 0, vm.ld(b.r + 1)); Os.codeMemory(t, t.len()).to_i64() }
 pub fn Machine.free(at: i64, n: i64) needs { Os } { Os.codeFree(at.to_u64(), n.to_u64()) }
+/// Memory outside of the heap: see `spec/stla/spec/Machine.java`.
+pub fn Machine.room(bytes: i64) -> i64 needs { Os } { Os.block(bytes.to_u64()).to_i64() }
+pub fn Machine.leave_(at: i64, bytes: i64) needs { Os } { Os.leave(at.to_u64(), bytes.to_u64()) }
+pub fn Machine.drop(at: i64, bytes: i64) needs { Os } { Os.drop(at.to_u64(), bytes.to_u64()) }
+@inline(always) pub fn Machine.get(at: i64) -> i64 needs { Os } { Os.get64(at.to_u64()).to_i64() }
+@inline(always) pub fn Machine.put(at: i64, v: i64) needs { Os } { Os.put64(at.to_u64(), v.to_u64()) }
+@inline(always) pub fn Machine.get32(at: i64) -> i32 needs { Os } { Os.get32(at.to_u64()).to_i32() }
+@inline(always) pub fn Machine.put32(at: i64, v: i32) needs { Os } { Os.put32(at.to_u64(), v.to_u32()) }
+@overflow(wrap) pub fn Machine.save(from_: LongArr, i: i32, at: i64, n: i32, vm: VM) needs { Os } { Os.move_(at.to_u64(), Os.heapAt() + (from_.r.to_u64() + 2) * 4 + i.to_u64() * 8, n.to_u64()) }
+@overflow(wrap) pub fn Machine.load(at: i64, to: LongArr, i: i32, n: i32, vm: VM) needs { Os } { Os.move_(Os.heapAt() + (to.r.to_u64() + 2) * 4 + i.to_u64() * 8, at.to_u64(), n.to_u64()) }
+pub fn Machine.move_(to: i64, from_: i64, n: i64) needs { Os } { Os.move_(to.to_u64(), from_.to_u64(), n.to_u64()) }
+pub fn Machine.fill(at: i64, n: i64, v: i64) needs { Os } { Os.fill(at.to_u64(), n.to_u64(), v.to_u64()) }
+/// Memory of the heap for blocks outside of it, in bytes; false if so much of it is not free. And back again.
+pub fn Machine.lend(bytes: i64, vm: VM, mut th: Th) -> bool needs { Os } { th.lend(blocksFor(bytes), vm) }
+pub fn Machine.unlend(bytes: i64, vm: VM) { vm.unlend(blocksFor(bytes)) }
+@overflow(wrap) fn blocksFor(bytes: i64) -> u32 { (bytes.to_u64() / (BLOCK.to_u64() * 4)).to_u32() }
+/// The most that the heap can have, in bytes.
+pub fn Machine.heap(vm: VM) -> i64 { (vm.gc.most.to_u64() * BLOCK.to_u64() * 4).to_i64() }
 /// The processor that generated code is for: 1 for x86-64, 2 for AArch64, 0 where there is none.
 pub fn Machine.kind() -> i32 needs { Os } { Os.processor() }
+pub fn Machine.times(a: i64, b: i64, p: i64, m: i64) -> i64 needs { Os } { Os.times(a.to_u64(), b.to_u64(), p.to_u64(), m.to_u64()).to_i64() }
 /// What the last collection has found alive, in bytes, and how many collections there were.
 pub fn Machine.alive(vm: VM) -> i64 { vm.ld64(G_WORDS).to_i64() * 4 }
 pub fn Machine.rounds(vm: VM) -> i32 { vm.ldv(G_ROUNDS).to_i32() }
@@ -129,21 +172,11 @@ pub fn Machine.run(at: i64, regs: LongArr, out: LongArr, table: LongArr, vm: VM)
 /// The same for code that also reads from an array whose address `Machine.cells` has written into the second word of `table`.
 pub fn Machine.exec(at: i64, regs: LongArr, out: LongArr, table: LongArr, cells: LongArr, vm: VM) -> i32 needs { Os } { Machine.run(at, regs, out, table, vm) }
 @overflow(wrap) pub fn Machine.cells(table: LongArr, cells: LongArr, vm: VM) needs { Os } { vm.st64(table.r + 4, Os.heapAt() + (cells.r.to_u64() + 2) * 4) }
-/// Where the pieces of two arrays of arrays stand: two numbers for each.
-@overflow(wrap) pub fn Machine.places(rows: Arr, parents: Arr, from_: i32, to: i32, places: LongArr, vm: VM) needs { Os } {
-    let h = Os.heapAt()
-    let i = from_.to_u32()
-    while i < to.to_u32() {
-        vm.st64(places.r + 2 + 4 * i, h + (vm.ld(rows.r + 3 + i).to_u64() + 2) * 4)
-        vm.st64(places.r + 4 + 4 * i, h + (vm.ld(parents.r + 3 + i).to_u64() + 2) * 4)
-        i += 1
-    }
-}
-/// Runs the search of `Loop.java`: its words get the addresses of its arrays, from word 18 on.
-@overflow(wrap) pub fn Machine.search(at: i64, words: LongArr, places: LongArr, rows: Arr, parents: Arr, parts: i32, table: LongArr, out: LongArr, regs: LongArr, tregs: LongArr, terms: LongArr, cells: LongArr, vm: VM) -> i32 needs { Os } {
+/// Runs the search of `Loop.java`: its words get the addresses of four arrays, from word 20 on. Those of the blocks outside of the heap stand there already.
+@overflow(wrap) pub fn Machine.search(at: i64, words: LongArr, out: LongArr, regs: LongArr, tregs: LongArr, terms: LongArr, cells: LongArr, vm: VM) -> i32 needs { Os } {
     let h = Os.heapAt()
     let i: u32 = 0
-    for r in [table.r, places.r, out.r, regs.r, tregs.r, terms.r] { vm.st64(words.r + 38 + 2 * i, h + (r.to_u64() + 2) * 4); i += 1 }
+    for r in [out.r, regs.r, tregs.r, terms.r] { vm.st64(words.r + 42 + 2 * i, h + (r.to_u64() + 2) * 4); i += 1 }
     Os.enter(at.to_u64(), h + (words.r.to_u64() + 2) * 4, 0, 0).to_i32()
 }
 /// Writes a small number into an empty place of an array, after all that was written before. The other half of the place is 0 already.
@@ -226,16 +259,17 @@ fn VM.shell(vm: VM, b: [u8]) needs { Os } {
         c.push(b[i])
         i += if next == '%' { 2 } else { 1 }
     }
-    say("#   Executing /bin/sh -c \""); say(c); say("\"...\n")
+    if std.os.windows() { say("#   Executing \""); say(c); say("\"...\n") } else { say("#   Executing /bin/sh -c \""); say(c); say("\"...\n") }
     let a: Vec<u8> = Vec.new()
-    let sh: [u8] = "/bin/sh\0-c\0"
+    // Windows takes the whole line.
+    let sh: [u8] = if std.os.windows() { "cmd.exe /C " } else { "/bin/sh\0-c\0" }
     for x in sh { a.push(x) }
     for x in c { a.push(x) }
     a.push(0)
     let actions: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let _ = Os.actions(mut actions)
     let pid: i32 = 0
-    if Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(vm.env)) != 0 { return () }
+    if Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(vm.env), vm.env) != 0 { return () }
     let s: i32 = 0
     loop { let r = try { Os.waitpid(pid, mut s, 0)? } catch { std.os.Errno { code } => if code == 4 { 0 } else { -1 } }; if r != 0 { break } }
 }
@@ -368,7 +402,7 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
         let _ = Os.addDup(mut actions, if merge { pipes[3] } else { pipes[5] }, 2)
     } else if merge { let _ = Os.addDup(mut actions, 1, 2) }
     let pid: i32 = 0
-    let r = Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(e))
+    let r = Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(e), e)
     if !inherit {
         for k in [0u64, 3, 5] { let _ = try { Os.close(pipes[k])? } catch { std.os.Errno { .. } => 0 } }
         if r == 0 && input { let _ = try { Os.close(pipes[1])? } catch { std.os.Errno { .. } => 0 } }
@@ -382,12 +416,12 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     pid
 }
 /// The exit code of a program, or -1 while it runs.
-@overflow(wrap) pub fn Sys.waitpid(pid: i32, block: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+@overflow(wrap) pub fn Sys.waitpid(pid: i32, block: bool, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     let s: i32 = 0
     th.outside(vm)
     let r = try { Os.waitpid(pid, mut s, if block { 0 } else { 1 })? } catch { std.os.Errno { code } => -code }
     th.inside(vm)
-    if r <= 0 { -1 } else if (s & 0x7f) != 0 { 128 + (s & 0x7f) } else { (s >> 8) & 0xff }
+    if r <= 0 { -1 } else if std.os.windows() { s.to_u32().to_i64() } else if (s & 0x7f) != 0 { (128 + (s & 0x7f)).to_i64() } else { ((s >> 8) & 0xff).to_i64() }
 }
 pub fn Sys.kill(pid: i32, signal: i32, vm: VM) -> i32 needs { Os } { try { Os.kill(pid, signal)? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.signal(n: i32, kind: i32) -> i32 needs { Os } { Os.signalSet(n, kind) }

@@ -6,9 +6,11 @@ package stla.spec;
  *
  * Several workers can run it at the same time (`shared`), each with words, lists and registers of its own. Then a row gets its place in the table by one instruction that no other processor can interrupt, and only if the place is still
  * empty. The row itself is written before. So whoever finds a number in the table also finds the row, and nobody has to wait for anybody. x86-64 shows the writes of one processor to the others in their order. ARM doesn't, so there the number is written with a release and read with an acquire: whoever
- * reads it sees all that its writer had written or seen before. That is the row, and also where its piece stands, because the writer has got its rows from the monitor of `Crew` after somebody had written that down. The release is needed for that. The acquire is there so that nothing depends on a finer point: ARM keeps a read behind another one that its address comes from.
+ * reads it sees all that its writer had written before, and that is the row. The release is needed for that. The acquire is there so that nothing depends on a finer point: ARM keeps a read behind another one that its address comes from.
  *
- * It has one argument, an array of numbers: the words below. rbx has its address, r12 that of the lists of next states, r13 that of the table, r14 that of the addresses of the rows; r15 is the number of rows, rbp the place in the lists.
+ * It has one argument, an array of numbers: the words below. rbx has its address, r12 that of the lists of next states, r13 that of the table, r14 that of the rows; r15 is the number of rows, rbp the place in the lists.
+ *
+ * The rows, their sources and the table stand in blocks outside of the heap, see {@link Blocks}. A row can be in two parts: the words that are compared in one block, and those behind them in another one, because nobody needs these any more when the state is done.
  *
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the search itself is machine code, it comes back where something else has to happen, and a state of one word stands in the table itself; up to symmetry, the words that are compared are made for all next states between making them and looking for them.
  */
@@ -21,8 +23,8 @@ final class Loop extends Asm {
   static final int COUNT = 9, NEXT = 10, PHASE = 11, STOP = 12;
   /** The place in the lists, the end of this one, and the number of rows when the state began. */
   static final int PLACE = 13, END = 14, START = 15; private static final int SLOT = 16, HASH = 17;
-  /** Addresses, which the runtime writes before each call. */
-  static final int ADDRESSES = 18; static final int TABLE = 18, ROWS = 19, OUT = 20, REGS = 21, TREGS = 22, TERMS = 23;
+  /** Addresses: the table and the words of the rows that are compared, and arrays, which the runtime writes there before each call. */
+  static final int TABLE = 18, ROWS = 19, OUT = 20, REGS = 21, TREGS = 22, TERMS = 23;
   /** The code for all next states, and that of the four tests. */
   static final int CODE = 24, TEST = 25;
   /** Where the list of each state begins; how many states had 0, 1, ... new next states, the last one for all from 31 on. */
@@ -30,7 +32,9 @@ final class Loop extends Asm {
   /** For the behavior graph: the next free word for records, and where the record of the present state begins; the next free word for what is said about the nodes of new states; and the last place for a record at which there is room for the next lists. */
   static final int EDGE = 132, FROM = 133, NEWS = 134, LAST = 135;
   /** Whether a predicate has asked for the present state, and the number of the next state in work. */
-  private static final int ASKED = 136, NUMBER = 137; static final int LENGTH = 138;
+  private static final int ASKED = 136, NUMBER = 137;
+  /** The addresses of the other words of the rows, and of the numbers of the rows that they came from. */
+  static final int REST = 138, FROMS = 139, LENGTH = 140;
   /**
    * Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`; or, with `apart`, where the code for these stands, 0 if there are none. Then comes what
    * {@link Graph} says.
@@ -47,14 +51,14 @@ final class Loop extends Asm {
   /** A state outside of the constraints has this bit in its number. In front of it, from bit 32 on, stands the member of a group of actions, see `Engine.Group`. */
   static final int OUTSIDE = 62;
 
-  private final int row, key, step; private final int[] holds; private final boolean apart, thin; private final Graph graph;
+  private final int row, key, step; private final int[] holds; private final boolean apart; private final Graph graph;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
-   * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`. `thin`: there can be pieces with rows that only have the words that are compared, see `known`.
+   * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
    */
-  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean thin) {
-    this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; this.thin = thin; step = row + 2;
+  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph) {
+    this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     words(row); enter(RBX, RBP, R12, R13, R14, R15);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -70,8 +74,7 @@ final class Loop extends Asm {
     here(expand);
     load(RCX, RBX, NEXT * 8); op(CMP, RCX, RBX, COUNT * 8); jump(GE, expanded);
     load(RDX, R12, 0); store(RDX, RBX, RCX, 8, AT * 8);
-    load(RAX, RBX, AHEAD * 8); op(ADD, RAX, RCX); place(); load(RSI, RBX, REGS * 8);
-    for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RSI, (1 + j) * 8); }
+    load(RAX, RBX, AHEAD * 8); op(ADD, RAX, RCX); load(RSI, RBX, REGS * 8); take(RSI, 1);
     if (hold > 0) set(0, RSI, hold * 8);
     here(again);
     load(RDI, RBX, REGS * 8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (!fills) { load(RCX, RBX, SHIFT * 8); move(R8, R13); } call(RBX, CODE * 8);
@@ -94,7 +97,7 @@ final class Loop extends Asm {
       int each = label(), mark = label(), skip = label(), end = label(); number(RBP, 2);
       here(each); op(CMP, RBP, R9); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
       load(RSI, R12, RBP, 8, (row + 1) * 8); move(RAX, RSI); shr(RAX);
-      load(RAX, R13, RAX, 8, 0); test(RAX); jump(E, skip); move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, skip); move32(RAX, RAX); number(SUB, RAX, 1); known(); fetch(RDX, -1, 1, 0);
+      load(RAX, R13, RAX, 8, 0); test(RAX); jump(E, skip); move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, skip); move32(RAX, RAX); number(SUB, RAX, 1); known(RDX); fetch(RDX, -1, 1, 0);
       here(skip); number(ADD, RBP, step); jump(each);
       here(mark); number(ADD, RBP, 2); jump(each);
       here(end);
@@ -120,7 +123,7 @@ final class Loop extends Asm {
     }
     if (graph != null) {
       load(RAX, RBX, FROM * 8); number(ADD, RAX, 1); store(RAX, RBX, EDGE * 8); set(0, RBX, ASKED * 8);
-      load(RAX, RBX, HEAD * 8); place(); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, RBX, (graph.two + 1 + j) * 8); if (graph.enabled > 0) store(RAX, RBX, (graph.one + 1 + j) * 8); }
+      load(RAX, RBX, HEAD * 8); take(RBX, graph.two + 1); if (graph.enabled > 0) copy(graph.two, graph.one);
       for (int i = 0; i < graph.enabled; i++) { says(graph.asks + i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); }
     }
     if (deadlock) { op(CMP, RBP, RBX, END * 8); jump(GE, here); }
@@ -139,7 +142,7 @@ final class Loop extends Asm {
     here(seen);
     if (inside) { op(CMP, RAX, RSI); jump(NE, behind); }
     else { move(RDX, RAX); op(XOR, RDX, RSI); shr(RDX, 32); jump(NE, behind);
-    move32(RAX, RAX); number(SUB, RAX, 1); if (graph != null) move(R9, RAX); known();
+    move32(RAX, RAX); number(SUB, RAX, 1); if (graph != null) move(R9, RAX); known(RDX);
     for (int j = 0; j < key; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); op(CMP, RAX, RDX, j * 8); jump(NE, behind); } }
     if (graph != null) { here(edge); edge(); }
     here(next); number(ADD, RBP, step); jump(entry); // it is known, or counts for nothing
@@ -155,8 +158,9 @@ final class Loop extends Asm {
       load(RDI, RBX, SLOT * 8); load(RSI, RBX, HASH * 8);
     }
     here(enter); op(CMP, R15, RBX, ROOM * 8); jump(GE, shared ? full : here);
-    move(RAX, R15); place(); for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RDX, j * 8); }
-    move(RDX, R15); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 8); move(RAX, R15); number(AND, RAX, Store.PART - 1); load(RCX, RBX, HEAD * 8); store32(RCX, RDX, RAX, 4, 0);
+    move(RAX, R15); known(RDX); for (int j = 0; j < key; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RDX, j * 8); }
+    if (row > key) { move(RAX, R15); rest(RDX); for (int j = key; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RDX, (j - key) * 8); } }
+    load(RDX, RBX, FROMS * 8); load(RCX, RBX, HEAD * 8); number(SUB, RCX, Rows.NONE); store32(RCX, RDX, R15, 4, 0);
     if (shared) {
       // Another worker can have been faster. Then its state stands there now, which can be the same one; this row counts for nothing, and the next one takes its place.
       if (!inside) { shr(RSI, 32); shl(RSI, 32); lea(RAX, R15, -1, 1, 1); op(OR, RSI, RAX); } number(RAX, 0); swap(RSI, R13, RDI, 8); jump(NE, seen); number(ADD, R15, 1);
@@ -217,18 +221,19 @@ final class Loop extends Asm {
   private void note(int at) { load(RCX, RBX, at * 8); store(RAX, RBX, RCX, 8, 0); number(ADD, RCX, 1); store(RCX, RBX, at * 8); }
   /** rbp = where the list of the state in work begins. Changes rcx. */
   private void start() { load(RCX, RBX, HEAD * 8); op(SUB, RCX, RBX, AHEAD * 8); load(RBP, RBX, RCX, 8, AT * 8); }
-  /** The same for a row that is only compared. If its piece has nothing but the words for that, the lowest bit of its address is set, and the rows stand closer together. Changes r10, too. */
-  private void known() {
-    if (!thin) { place(); return; } move(RDX, RAX); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, Store.PART - 1);
-    // rdx + rax * row * 8 - (0 or 1) * (1 + rax * (row - key) * 8): no jump, because nobody can guess in which piece the next row stands.
-    move(R10, RDX); number(AND, R10, 1); op(SUB, RDX, R10); times(R10, RAX); times(R10, R10, (row - key) * 8); times(RAX, RAX, row * 8); op(ADD, RDX, RAX); op(SUB, RDX, R10);
+  /** `to` = the address of the words of row rax that are compared; of the others. Changes nothing else, but for rax in the second one. */
+  private void known(int to) { if (key == 1) lea(to, R14, RAX, 8, 0); else { times(to, RAX, key * 8); op(ADD, to, R14); } }
+  private void rest(int to) { times(RAX, RAX, (row - key) * 8); load(to, RBX, REST * 8); op(ADD, to, RAX); }
+  /** Copies row rax to the registers whose address is in `to`, from the word `at` on. Changes rax and rdx. */
+  private void take(int to, int at) { take(this, to, at, row, key); }
+  static void take(Asm a, int to, int at, int row, int key) {
+    if (key == 1) a.lea(RDX, R14, RAX, 8, 0); else { a.times(RDX, RAX, key * 8); a.op(ADD, RDX, R14); } if (row > key) a.move(R11, RAX); for (int j = 0; j < key; j++) { a.load(RAX, RDX, j * 8); a.store(RAX, to, (at + j) * 8); }
+    if (row > key) { a.times(RDX, R11, (row - key) * 8); a.op(ADD, RDX, RBX, REST * 8); for (int j = key; j < row; j++) { a.load(RAX, RDX, (j - key) * 8); a.store(RAX, to, (at + j) * 8); } }
   }
-  /** rdx = the address of row rax. Changes rax. A piece has `Store.PART` rows; its address and that of the parents stand side by side. */
-  private void place() { move(RDX, RAX); shr(RDX, Store.BITS - 4); number(AND, RDX, -16); load(RDX, R14, RDX, 1, 0); number(AND, RAX, Store.PART - 1); if (row == 1) lea(RDX, RDX, RAX, 8, 0); else { times(RAX, RAX, row * 8); op(ADD, RDX, RAX); } }
   /** What a test says about the next state at rbp: rax is 1 or 0. If TLC or somebody else has to look, the code goes to `no`. Only rbx, rbp and r12 to r15 stay as they were. */
   private void test(int i, int no) {
     load(R8, RBX, TREGS * 8); int o = 1;
-    if (i == STEP || i == IMPLIED) { load(RAX, RBX, HEAD * 8); place(); for (int j = 0; j < row; j++) { load(RAX, RDX, j * 8); store(RAX, R8, (o + j) * 8); } o += row; }
+    if (i == STEP || i == IMPLIED) { load(RAX, RBX, HEAD * 8); take(R8, o); o += row; }
     for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, R8, (o + j) * 8); }
     boolean own = i == VALID && apart; int none = label(), end = label();
     if (i == VALID) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); if (own) { test(RAX); jump(E, none); } else store(RAX, R8, (o + row) * 8); }

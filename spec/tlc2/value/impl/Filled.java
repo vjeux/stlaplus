@@ -218,6 +218,10 @@ public final class Filled {
   private static boolean domain(FcnRcdValue f, Value d) { return f.intv != null ? f.intv.equals(d) : d.equals(new SetEnumValue(((FcnRcdValue) f.normalize()).domain, true)); }
   private static boolean there(Value v) { return v != null; }
   private static boolean any(Value[] l) { for (Value v : l) if (in(v)) return true; return false; }
+  /** Whether a filter has more than n members. If not, it keeps them for whoever lists it. */
+  public static boolean more(SetPredValue v, long n) { return v.more(n); }
+  /** A filter with this list of members: TLC asks nothing else any more. */
+  public static Value filter(SetEnumValue list) { return new SetPredValue(list); }
   /** Whether that has happened to a value, or to a part of it. */
   public static boolean in(Value v) {
     if (v instanceof FcnLambdaValue) return ((FcnLambdaValue) v).fcnRcd != null || in(((FcnLambdaValue) v).getDomain());

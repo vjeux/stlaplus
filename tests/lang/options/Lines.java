@@ -35,12 +35,12 @@ public class Lines {
     } finally { try (Stream<Path> s = Files.walk(dir)) { s.sorted(Comparator.reverseOrder()).forEach(p -> { p.toFile().setReadable(true); p.toFile().delete(); }); } }
   }
 
-  /** What each program calls by its own name, and the memory that Java can use beyond the 16 GiB of the port. */
+  /** What each program calls by its own name. */
   static String clean(String s) {
     return s.replaceAll("(?s)[Uu]sage: (java|stla) \\[options\\].*?(?=\\nerr: |$)", "USAGE").replaceAll("(?s)\\s+-Xbatch .*?(?=\\nerr: |$)", " USAGE")
         .replaceAll("(openjdk|sTLA\\+) full version \"[^\"]*\"", "FULL").replaceAll("(?s)(openjdk|sTLA\\+) version \"[^\"]*\"( [^\n]*\nOpenJDK Runtime[^\n]*\nOpenJDK 64-Bit[^\n]*|\nRelease [^\n]*)?", "VERSION")
         .replaceAll("openjdk 21[^\n]*\nOpenJDK Runtime[^\n]*\nOpenJDK 64-Bit[^\n]*|openjdk 21[^\n]*LTS|sTLA\\+ 21\\.0\\.13(\nRelease [^\n]*)?", "SHORT")
-        .replaceAll("heap=\\d+", "heap=N").replaceAll("\n\\s+at [\\w.$/]+[^\n]*", "").replaceAll("[A-Z][a-z]{2} \\d+, \\d{4} [\\d:]+ [AP]M", "DATE").replaceAll("(?m)^(\\d{9,})$", "$1 bytes").replaceAll("(1[2-9]|[2-9]\\d|\\d{3,})\\d{9}\\b( bytes)?", "MORE THAN 12 GB");
+        .replaceAll("heap=\\d+", "heap=N").replaceAll("\n\\s+at [\\w.$/]+[^\n]*", "").replaceAll("[A-Z][a-z]{2} \\d+, \\d{4} [\\d:]+ [AP]M", "DATE");
   }
 
   static List<String> words(String l) {

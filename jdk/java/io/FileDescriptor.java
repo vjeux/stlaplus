@@ -3,6 +3,9 @@ package java.io;
 public final class FileDescriptor {
   public static final FileDescriptor in = new FileDescriptor(0), out = new FileDescriptor(1), err = new FileDescriptor(2);
   int fd;
+  /** 1 for a file, 2 for something that one may have to wait for; 0 if nobody has asked yet. */
+  private byte kind;
+  private static boolean regular(int fd) { long[] s = new long[8]; return Sys.fstat(fd, s) == 0 && (s[0] & 0170000) == 0100000; }
   public FileDescriptor() { fd = -1; }
   public FileDescriptor(int fd) { this.fd = fd; }
   public boolean valid() { return fd >= 0; }
@@ -23,7 +26,8 @@ public final class FileDescriptor {
     if (off < 0 || n < 0 || n > b.length - off) throw new IndexOutOfBoundsException();
     if (n == 0) return 0;
     if (fd < 0) throw new IOException("Stream Closed");
-    int r = Sys.read(fd, b, off, n);
+    if (kind == 0) kind = (byte) (regular(fd) ? 1 : 2);
+    int r = Sys.read(fd, b, off, n, kind == 1);
     if (r < 0) throw new IOException(Sys.error(r));
     return r == 0 ? -1 : r;
   }

@@ -41,8 +41,8 @@ public class InetAddress implements Serializable {
   public static InetAddress getByAddress(String host, byte[] addr) throws UnknownHostException { if (addr.length != 4 && addr.length != 16) throw new UnknownHostException("addr is of illegal length"); return make(host, addr.clone()); }
   public static InetAddress getLocalHost() throws UnknownHostException {
     String h;
-    try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).trim(); } catch (IOException e) { h = "localhost"; }
-    if (h.equals("localhost")) return getLoopbackAddress();
+    if (Sys.windows()) h = System.getenv("COMPUTERNAME"); else try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1).trim(); } catch (IOException e) { h = "localhost"; }
+    if (h == null || h.equals("localhost")) return getLoopbackAddress();
     try { return getAllByName(h)[0]; } catch (UnknownHostException e) { throw new UnknownHostException(h + ": " + e.getMessage()); }
   }
   public static InetAddress getByName(String host) throws UnknownHostException { return getAllByName(host)[0]; }

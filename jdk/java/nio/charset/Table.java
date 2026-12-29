@@ -39,16 +39,24 @@ final class Table {
   private static byte[] hex(String s) { byte[] b = new byte[s.length() / 2]; for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16); return b; }
 
   /** The lines about all sets, or none in a program without this file. */
-  static String[] names() { String s = file(); return s == null ? new String[0] : s.substring(s.indexOf('\n') + 1, s.indexOf("\n\n")).split("\n"); }
-  private static String file() { try (InputStream in = Resources.table("charsets.txt")) { return in == null ? null : new String(in.readAllBytes(), StandardCharsets.ISO_8859_1); } catch (IOException e) { return null; } }
+  static String[] names() {
+    byte[] b = file();
+    if (b == null) return new String[0];
+    int from = 0, to = 0;
+    while (b[from++] != '\n');
+    while (b[to] != '\n' || b[to + 1] != '\n') to++;
+    return new String(b, from, to - from, StandardCharsets.ISO_8859_1).split("\n");
+  }
+  private static byte[] file() { try (InputStream in = Resources.table("charsets.txt")) { return in == null ? null : in.readAllBytes(); } catch (IOException e) { return null; } }
   private static byte[] unpack(String s) throws IOException { return new java.util.zip.GZIPInputStream(new ByteArrayInputStream(Base64.getMimeDecoder().decode(s))).readAllBytes(); }
 
   Table(String name, byte[] mark) {
-    String s = file();
+    String s = new String(file(), StandardCharsets.ISO_8859_1);
     int r = s.indexOf("\nrules\n"), n = s.indexOf("\nnodes\n");
     try {
-      String[] parts = new String(unpack(s.substring(r + 7, n)), StandardCharsets.ISO_8859_1).split("\n\n");
-      String[] rs = parts[0].split("\n"), line = null;
+      String t = new String(unpack(s.substring(r + 7, n)), StandardCharsets.ISO_8859_1);
+      int second = t.indexOf("\n\n"), third = t.indexOf("\n\n", second + 2);
+      String[] rs = t.substring(0, second).split("\n"), line = null;
       rules = new Rule[rs.length];
       for (int i = 0; i < rs.length; i++) {
         String[] p = rs[i].split(":"), c = p[0].isEmpty() ? new String[0] : p[0].split(",");
@@ -58,9 +66,10 @@ final class Table {
         rules[i].next = Integer.parseInt(p[1]);
         if (p.length > 2) rules[i].broken = Integer.parseInt(p[2]);
       }
-      for (String l : parts[2].split("\n")) if (l.startsWith(name + "\t")) line = l.split("\t", -1);
+      int at = t.indexOf("\n" + name + "\t", third) + 1, end = t.indexOf('\n', at);
+      line = t.substring(at, end < 0 ? t.length() : end).split("\t", -1);
       room = Integer.parseInt(line[1]);
-      reading(line[2].split(" "), unpack(s.substring(n + 7)), parts[1]);
+      reading(line[2].split(" "), unpack(s.substring(n + 7)), t.substring(second + 2, third));
       if (line.length > 3) writing(line, mark.length);
     } catch (IOException e) { throw new InternalError(e); }
   }

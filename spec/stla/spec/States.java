@@ -10,4 +10,8 @@ interface States {
   void leave() throws java.io.IOException;
   /** The number of a state that TLC has made, or -1 if it is not known. With a view or symmetry, that of the first one that is alike. */
   int number(tlc2.tool.TLCState s);
+  /** Where the search stands between two states; null if nobody can go back there. */
+  long[] here();
+  /** Goes back there, and then somebody calls `leave`. False if what came after it can be noticed; then nothing has changed. */
+  boolean back(long[] here);
 }

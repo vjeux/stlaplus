@@ -99,6 +99,8 @@ pub const G_GONE: u32 = CONTROL + 31 * 16 + 9
 pub const G_WORDS: u32 = CONTROL + 31 * 16 + 10
 /// How many times 512 MiB may be used up before the next collection, see `pace`. 0 stands for 1.
 pub const G_PACE: u32 = CONTROL + 31 * 16 + 12
+/// How many blocks' memory somebody has outside of the heap: see `lend`.
+pub const G_LENT: u32 = CONTROL + 31 * 16 + 14
 /// While SANY reads the first specification: what `G_BUDGET` was before, see `reading`. 0 before that, and `NONE` afterwards.
 pub const G_BEFORE: u32 = CONTROL + 31 * 16 + 13
 
@@ -385,14 +387,14 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     // Like Java's collector: after five collections in a row that took over 98 % of the time and left less than 2 % of the heap free, it
     // is the end of the memory too.
     let ended = clockNanos(1)
-    let lines = vm.gc.most * LINES
+    let lines = vm.own() * LINES
     let alive = vm.ld(G_ALIVE)
     let tight = (alive >= lines || lines - alive < lines / 50) && (ended - began) / 98 > (ended - vm.ld64(G_ENDED).to_i64()) / 100
     if n != 0 { vm.st(G_TIGHT, if tight { vm.ld(G_TIGHT) + 1 } else { 0 }) }
     vm.pace(ended - began, began - vm.ld64(G_ENDED).to_i64())
     vm.st64(G_ENDED, ended.to_u64())
     // Blocks that it has beyond that are only for the gaps between objects, not for more of them.
-    let full = vm.ld(G_MOST) > vm.gc.most && !vm.enough(n)
+    let full = vm.ld(G_MOST) > vm.own() && !vm.enough(n)
     if n != 0 && kind != B_STACK && (full || vm.ld(G_TIGHT) >= 5) {
         vm.st(G_TIGHT, 0)
         // The block that it got has no object yet.
@@ -404,19 +406,19 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     r
 }
 /// SANY begins to read a specification, or has read it. Nearly all that it makes stays until the end, so a collection in the middle goes through all of that and finds little: for one with 24,000 lines two of them took a fifth of the time. So 2 GiB may be used up meanwhile, but no more than a
-/// third of the heap. Afterwards the next collection comes when it would have come. If that is over, it comes 512 MiB later, or when half of the heap is used up. After a collection in the middle everything is as always. Only the first specification counts: if a program reads many, one after the
+/// third of the heap. Afterwards the next collection comes 512 MiB later, or when half of the heap is used up, but not before it would have come. After a collection in the middle everything is as always. Only the first specification counts: if a program reads many, one after the
 /// other, the ones before are not needed any more.
 @overflow(wrap) pub fn VM.reading(vm: VM, on: bool) {
     let had = vm.ldv(G_BEFORE)
     if on && had == 0 {
         let b = vm.ldv(G_BUDGET)
         vm.stv(G_BEFORE, b)
-        vm.stv(G_BUDGET, std.num.max<u32>(b, std.num.min<u32>(START_BUDGET * 4, vm.gc.most * LINES / 3)))
+        vm.stv(G_BUDGET, std.num.max<u32>(b, std.num.min<u32>(START_BUDGET * 4, vm.own() * LINES / 3)))
     }
     if !on && had != 0 && had != NONE {
         vm.stv(G_BEFORE, NONE)
         let s = vm.ldv(G_SPENT)
-        vm.stv(G_BUDGET, if s < had { had } else { std.num.min<u32>(s + START_BUDGET, std.num.max<u32>(s, vm.gc.most * LINES / 2)) })
+        vm.stv(G_BUDGET, std.num.max<u32>(had, std.num.min<u32>(s + START_BUDGET, std.num.max<u32>(s, vm.own() * LINES / 2))))
     }
 }
 /// Each collection goes through all objects that are alive. If there are many of them and most new ones die soon, that takes a large part of the time: 29 % with 600 MB alive and 512 MiB between two collections. So when a collection has taken more than a tenth of
@@ -425,7 +427,7 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     let had = std.num.max<u32>(vm.ld(G_PACE), 1)
     let now = if took > since / 10 { std.num.min<u32>(had * 2, 64) } else if took < since / 40 { std.num.max<u32>(had / 2, 1) } else { had }
     vm.st(G_PACE, now)
-    vm.stv(G_BUDGET, std.num.max<u32>(vm.ld(G_BUDGET), std.num.min<u32>(START_BUDGET * now, vm.gc.most * LINES / 3)))
+    vm.stv(G_BUDGET, std.num.max<u32>(vm.ld(G_BUDGET), std.num.min<u32>(START_BUDGET * now, vm.own() * LINES / 3)))
 }
 /// Takes room for `n` words after a collection, if there is any.
 @overflow(wrap) fn Th.place(mut th: Th, n: u32, kind: u32, vm: VM) -> u32 needs { Os } {
@@ -546,7 +548,9 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let alive: u32 = 0
     let gone: u32 = 0
     // Some of those without memory get it again, for small objects: else these would use up the addresses behind the others, which large ones need.
-    let back = std.num.min<u32>(vm.ld(G_GONE), (vm.ld(G_LIMIT) - top) / 2)
+    // And as many as the heap has got back from somebody who had their memory: see `unlend`.
+    let more = std.num.min<u32>(vm.ld(G_GONE), if vm.own() > vm.ld(G_MOST) { vm.own() - vm.ld(G_MOST) } else { 0 })
+    let back = more + std.num.min<u32>(vm.ld(G_GONE) - more, (vm.ld(G_LIMIT) - top) / 2)
     let b = vm.gc.first
     while b < top {
         let s = at(vm.gc.blocks, b)
@@ -581,9 +585,10 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     vm.stv(G_ALIVE, alive)
     vm.stv(G_SPENT, 0)
     if vm.ldv(G_BEFORE) != 0 { vm.stv(G_BEFORE, NONE) }
-    let all = vm.gc.most * LINES
+    let all = vm.own() * LINES
     let few = std.num.min<u32>(START_BUDGET, all / 2)
     vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.max<u32>(few, std.num.min<u32>(START_BUDGET * std.num.min<u32>(busy, 32), all / 3))))
+    if vm.own() > vm.ld(G_MOST) { vm.stv(G_MOST, std.num.max<u32>(vm.ld(G_MOST), std.num.min<u32>(vm.own(), vm.gc.max - vm.gc.first - gone))) }
     gone
 }
 /// Says up to where blocks can be used, if `gone` of them have no memory: so many more can lie behind the others. There are never more of them than addresses for that, see `elsewhere`.
@@ -600,8 +605,49 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     vm.stv(G_REACH, end)
     true
 }
+/// How many blocks may have memory: all, but for those that somebody has outside of the heap.
+@inline(always) @overflow(wrap) fn VM.own(vm: VM) -> u32 { vm.gc.most - vm.ld(G_LENT) }
 /// Whether all objects would fit into the memory that the heap should have, together with `n` words more, if they lay one after the other.
-@overflow(wrap) fn VM.enough(vm: VM, n: u32) -> bool { vm.ld64(G_WORDS) + n.to_u64() <= vm.gc.most.to_u64() * BLOCK.to_u64() }
+@overflow(wrap) fn VM.enough(vm: VM, n: u32) -> bool { vm.ld64(G_WORDS) + n.to_u64() <= vm.own().to_u64() * BLOCK.to_u64() }
+/// The heap gets along with `n` blocks less, and somebody has their memory outside of it: see `spec/stla/spec/Blocks.java`. Free blocks give theirs back for that, or those behind the others that were never used, as for a large object in `elsewhere`. False if there
+/// are not so many. Whoever calls this has no other place in the heap in mind: all threads stand still, as for a collection.
+@cold @overflow(wrap) pub fn Th.lend(mut th: Th, n: u32, vm: VM) -> bool needs { Os } {
+    while !vm.cas(G_STOP, 0, th.id) { th.stopped(vm) }
+    vm.setT(th.id, T_SP, th.sp)
+    let id: u32 = 1
+    while id < THREADS { let spins: u32 = 0; while id != th.id && vm.t(id, T_STATE) == RUNNING { spins += 1; if spins > 2000 { vm.nap(20) } }; id += 1 }
+    let ok = vm.lent(n)
+    vm.stv(G_STOP, 0)
+    ok
+}
+@overflow(wrap) fn VM.lent(vm: VM, n: u32) -> bool needs { Os } {
+    let top = vm.ldv(G_TOP)
+    let most = vm.ld(G_MOST)
+    // Those behind the others have no memory yet.
+    let never = vm.ld(G_LIMIT) - top
+    let frees: u32 = 0
+    let b = vm.gc.first
+    while b < top && never + frees < n { if at(vm.gc.blocks, b) == B_FREE { frees += 1 }; b += 1 }
+    // The heap keeps a part for itself in any case: 1 MB, or a sixteenth of a small one.
+    if never + frees < n || n + std.num.min<u32>(32, vm.gc.most / 16) >= most { return false }
+    let gone = vm.ld(G_GONE)
+    let need = if n > never { n - never } else { 0 }
+    b = top
+    while need > 0 {
+        b -= 1
+        if at(vm.gc.blocks, b) != B_FREE { continue }
+        let last = b + 1
+        while need > 0 && b >= vm.gc.first && at(vm.gc.blocks, b) == B_FREE { setAt(vm.gc.blocks, b, B_GONE); need -= 1; gone += 1; b -= 1 }
+        b += 1
+        Os.giveBack((b * BLOCK).to_u64() * 4, ((last - b) * BLOCK).to_u64() * 4)
+    }
+    vm.stv(G_MOST, most - n)
+    let _ = vm.add(G_LENT, n)
+    vm.settle(gone)
+    true
+}
+/// Gives so many of them back. The heap can use them from its next collection on.
+@overflow(wrap) pub fn VM.unlend(vm: VM, n: u32) { let _ = vm.add(G_LENT, 0 - n) }
 /// Lets the heap have more blocks if there is no room for `n` words although there is enough memory: objects never move, so a block with some of them can have only gaps that are too small. A collector that moves objects, as Java's do,
 /// goes on here. False if it is the end of the memory for these, too. It never has more than twice as many blocks as it should.
 @cold @overflow(wrap) fn VM.wider(vm: VM, n: u32) -> bool needs { Os } {
@@ -609,7 +655,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let gone = vm.ld(G_GONE)
     let had = vm.ld(G_MOST)
     // Not one by one: each time took a collection.
-    let most = std.num.min<u32>(std.num.min<u32>(had + std.num.max<u32>(blocksOf(n), vm.gc.most / 64), 2 * vm.gc.most), vm.gc.max - vm.gc.first - gone)
+    let most = std.num.min<u32>(std.num.min<u32>(had + std.num.max<u32>(blocksOf(n), vm.own() / 64), 2 * vm.own()), vm.gc.max - vm.gc.first - gone)
     if most <= had { return false }
     vm.stv(G_MOST, most)
     vm.settle(gone)

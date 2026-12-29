@@ -24,7 +24,7 @@ final class Cycle {
   private int[] part = new int[0]; private int parts;
   private final Search outer, inner;
 
-  Cycle(Live l, Live.Side s, Alike a) { live = l; this.s = s; alike = a; done = a == null ? l.done : a.nodes(); tableau = a == null && s.nodes > 0; wide = s.wide; nodes = tableau ? s.nodes : 1; graph = l.graph; succ = a == null ? null : a.succ; start = a == null ? null : a.start; each = a == null ? graph.each : 1; outer = new Search(); inner = new Search(); }
+  Cycle(Live l, Live.Side s, Alike a) { live = l; this.s = s; alike = a; done = a == null ? l.upto() : a.nodes(); tableau = a == null && s.nodes > 0; wide = s.wide; nodes = tableau ? s.nodes : 1; graph = l.graph; succ = a == null ? null : a.succ; start = a == null ? null : a.start; each = a == null ? graph.each : 1; outer = new Search(); inner = new Search(); }
 
   /** Whether there is one in the graph of the states that are done. */
   boolean bad() {

@@ -40,7 +40,7 @@ public final class System {
     Properties p = new Properties();
     String home = getenv("HOME"), user = getenv("USER");
     String[] fixed = {"java.version", "21.0.13", "java.specification.version", "21", "java.vendor", "sTLA+", "java.vm.name", "Blood", "sun.java.launcher", "SUN_STANDARD", "java.io.tmpdir", "/tmp", "java.class.path", "",
-        "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", "/", "path.separator", ":", "line.separator", "\n"};
+        "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", Sys.windows() ? "\\" : "/", "path.separator", Sys.windows() ? ";" : ":", "line.separator", Sys.windows() ? "\r\n" : "\n"};
     for (int i = 0; i < fixed.length; i += 2) p.setProperty(fixed[i], fixed[i + 1]);
     p.setProperty("os.version", release());
     p.setProperty("user.dir", directory());
@@ -60,7 +60,7 @@ public final class System {
     byte[] b = new byte[256];
     int fd = Sys.open(Host.bytes("/proc/sys/kernel/osrelease\0"), 0, 0);
     if (fd < 0) return "";
-    int n = Sys.read(fd, b, 0, b.length);
+    int n = Sys.read(fd, b, 0, b.length, false);
     Sys.close(fd);
     return n <= 0 ? "" : Host.text(b, 0, n).trim();
   }
@@ -102,6 +102,8 @@ public final class System {
   public static String getenv(String name) {
     byte[] b = null;
     synchronized (System.class) { if (env == null && Host.simple(name)) b = Sys.environment(); }
+    // On Windows, `path` and `Path` are the same variable. The table of all of them has the name as it was written.
+    if (Sys.windows()) { for (Map.Entry<String, String> e : getenv().entrySet()) if (e.getKey().equalsIgnoreCase(name)) return e.getValue(); return null; }
     if (b == null) return getenv().get(name);
     int n = name.length();
     // The `=` in the first place belongs to the name.

@@ -1,6 +1,7 @@
 // The runtime's three functions for machine code, for tests of the compiler in Java: gcc -shared -fPIC -I$JAVA_HOME/include -I$JAVA_HOME/include/linux
 #include <jni.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,19 @@ JNIEXPORT jlong JNICALL Java_stla_spec_Machine_code(JNIEnv *e, jclass c, jbyteAr
   __builtin___clear_cache(p, p + n); if (mprotect(p, n, PROT_READ | PROT_EXEC)) return 0; there((jlong) p, n); return (jlong) p;
 }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_free(JNIEnv *e, jclass c, jlong at, jlong n) { gone(at, n); munmap((void *) at, n); }
+JNIEXPORT jlong JNICALL Java_stla_spec_Machine_room(JNIEnv *e, jclass c, jlong n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) return 0; there((jlong) p, n); return (jlong) p; }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_leave(JNIEnv *e, jclass c, jlong at, jlong n) { gone(at, n); munmap((void *) at, n); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_drop(JNIEnv *e, jclass c, jlong at, jlong n) { if ((at | n) & 65535) { fprintf(stderr, "NOT WHOLE PIECES OF 65536\n"); abort(); } madvise((void *) at, n, MADV_DONTNEED); }
+#include "../../runtime/native/times.h"
+JNIEXPORT jlong JNICALL Java_stla_spec_Machine_times(JNIEnv *e, jclass c, jlong a, jlong b, jlong p, jlong m) { return stla_times(a, b, p, m); }
+JNIEXPORT jlong JNICALL Java_stla_spec_Machine_get(JNIEnv *e, jclass c, jlong at) { return __atomic_load_n((jlong *) at, __ATOMIC_RELAXED); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_put(JNIEnv *e, jclass c, jlong at, jlong v) { __atomic_store_n((jlong *) at, v, __ATOMIC_RELAXED); }
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_get32(JNIEnv *e, jclass c, jlong at) { return __atomic_load_n((jint *) at, __ATOMIC_RELAXED); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_put32(JNIEnv *e, jclass c, jlong at, jint v) { __atomic_store_n((jint *) at, v, __ATOMIC_RELAXED); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_save(JNIEnv *e, jclass c, jlongArray a, jint i, jlong at, jint n) { (*e)->GetLongArrayRegion(e, a, i, n, (jlong *) at); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_load(JNIEnv *e, jclass c, jlong at, jlongArray a, jint i, jint n) { (*e)->SetLongArrayRegion(e, a, i, n, (const jlong *) at); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_move(JNIEnv *e, jclass c, jlong to, jlong from, jlong n) { memmove((void *) to, (const void *) from, n * 8); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_fill(JNIEnv *e, jclass c, jlong at, jlong n, jlong v) { for (jlong i = 0; i < n; i++) ((jlong *) at)[i] = v; }
 JNIEXPORT jint JNICALL Java_stla_spec_Machine_run__J_3J_3J_3J(JNIEnv *e, jclass c, jlong at, jlongArray regs, jlongArray out, jlongArray table) {
   jlong *r = (*e)->GetPrimitiveArrayCritical(e, regs, 0), *o = (*e)->GetPrimitiveArrayCritical(e, out, 0), *t = (*e)->GetPrimitiveArrayCritical(e, table, 0);
   jint k = ENTER(at, r, o, t);
@@ -42,21 +56,20 @@ JNIEXPORT jint JNICALL Java_stla_spec_Machine_exec(JNIEnv *e, jclass c, jlong at
   (*e)->ReleasePrimitiveArrayCritical(e, cells, q, 0); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0); (*e)->ReleasePrimitiveArrayCritical(e, out, o, 0); (*e)->ReleasePrimitiveArrayCritical(e, regs, r, 0); return k;
 }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_cells(JNIEnv *e, jclass c, jlongArray table, jlongArray cells) {}
-// Here arrays can move between two calls, so their addresses are only written down for one of them.
-JNIEXPORT void JNICALL Java_stla_spec_Machine_places(JNIEnv *e, jclass c, jobjectArray rows, jobjectArray parents, jint from, jint to, jlongArray places) {}
-JNIEXPORT jint JNICALL Java_stla_spec_Machine_search(JNIEnv *e, jclass c, jlong at, jlongArray words, jlongArray places, jobjectArray rows, jobjectArray parents, jint parts, jlongArray table, jlongArray out, jlongArray regs, jlongArray tregs, jlongArray terms, jlongArray cells) {
-  int z = 2 * parts + 7, n = z + 1; if ((*e)->PushLocalFrame(e, n + 8)) return -1;
-  jarray *a = malloc(n * sizeof *a), first[7] = {table, places, out, regs, tregs, terms, words}; void **p = malloc(n * sizeof *p); memcpy(a, first, sizeof first);
-  for (int i = 0; i < parts; i++) { a[7 + 2 * i] = (*e)->GetObjectArrayElement(e, rows, i); a[8 + 2 * i] = (*e)->GetObjectArrayElement(e, parents, i); }
-  a[z] = cells;
-  for (int i = 0; i < n; i++) p[i] = (*e)->GetPrimitiveArrayCritical(e, a[i], 0);
-  jlong *w = p[6], *q = p[1]; for (int i = 0; i < 6; i++) w[18 + i] = (jlong) p[i];
-  for (int i = 0; i < 2 * parts; i++) q[i] = (jlong) p[7 + i] | (q[i] & 1); // for a piece with thin rows, see Store.places
-  ((jlong *) p[5])[1] = (jlong) p[z];
-  jint k = ENTER(at, w, 0, 0);
-  for (int i = n - 1; i >= 0; i--) (*e)->ReleasePrimitiveArrayCritical(e, a[i], p[i], 0);
-  free(p); free(a); (*e)->PopLocalFrame(e, 0); return k;
+// Arrays can move between two calls, so their addresses are only written down for one of them.
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_search(JNIEnv *e, jclass c, jlong at, jlongArray words, jlongArray out, jlongArray regs, jlongArray tregs, jlongArray terms, jlongArray cells) {
+  enum { N = 6 }; jlongArray a[N] = {out, regs, tregs, terms, words, cells}; jlong *p[N]; for (int i = 0; i < N; i++) p[i] = (*e)->GetPrimitiveArrayCritical(e, a[i], 0);
+  for (int i = 0; i < 4; i++) p[4][20 + i] = (jlong) p[i]; p[3][1] = (jlong) p[5];
+  jint k = ENTER(at, p[4], 0, 0);
+  for (int i = N - 1; i >= 0; i--) (*e)->ReleasePrimitiveArrayCritical(e, a[i], p[i], 0);
+  return k;
 }
+// The heap of Java is none of these: nobody lends anything here. With STLA_LEND=N in the environment, only N bytes can be had, so that a test sees what happens then.
+static jlong most(void) { static jlong n = -1; if (n < 0) { char *s = getenv("STLA_LEND"); n = s ? atoll(s) : INT64_MAX; } return n; }
+static jlong lent;
+JNIEXPORT jboolean JNICALL Java_stla_spec_Machine_lend(JNIEnv *e, jclass c, jlong n) { pthread_mutex_lock(&lock); jboolean ok = n <= most() - lent; if (ok) lent += n; pthread_mutex_unlock(&lock); return ok; }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_unlend(JNIEnv *e, jclass c, jlong n) { pthread_mutex_lock(&lock); lent -= n; if (lent < 0) { fprintf(stderr, "MORE MEMORY GIVEN BACK THAN THERE WAS\n"); fflush(stderr); abort(); } pthread_mutex_unlock(&lock); }
+JNIEXPORT jlong JNICALL Java_stla_spec_Machine_heap(JNIEnv *e, jclass c) { return INT64_MAX; }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_answer(JNIEnv *e, jclass c, jlongArray table, jint at, jlong k) {
   jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0); ANSWERS(t, at); __atomic_store_n(t + at, k, __ATOMIC_RELEASE); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0);
 }

@@ -9,14 +9,16 @@ pub const Path.null: Path = Path { r: 0 }
 @inline(always) pub fn Path.keep(this: Path, sf: u32, k: u64, vm: VM) -> Path { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Path.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Path }
 @inline(always) pub fn Path.cast(o: u32, vm: VM) -> Path fails { Ex } { if o != 0 && !Path.is(o, vm) { fail badCast(o, C_Path, vm) }; Path { r: o } }
+@inline(always) pub fn Path.DRIVES_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[239].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Path.DRIVES_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[239].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Path.b_(this: Path, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Path.b_set(this: Path, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Path.s_(this: Path, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Path.s_set(this: Path, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Path.elsewhere_(vm: VM) -> Boolean { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Boolean { r: m[229].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Path.elsewhere_set(v: Boolean, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[229].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Path.elsewhere_(vm: VM) -> Boolean { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Boolean { r: m[240].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Path.elsewhere_set(v: Boolean, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[240].store(v.r, std.sync.Ordering.Relaxed) }
 
-// A path consists of bytes: each character stands for one of them. So a file has the right name even if its bytes are no text in the user's encoding.
+// A path consists of bytes: each character stands for one of them. So a file has the right name even if its bytes are no text in the user's encoding. On Windows it is the text itself, as `Drives.path` writes it.
 // the text
 @inline(always) pub fn Path.init(this: Path, b: Str, vm: VM) {
     this.b_set(b, vm)
@@ -27,6 +29,12 @@ pub fn Path.new(a0: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
     this.init(a0, vm)
     published()
     return this
+}
+
+/// The path for a name that the system has given, of which each character is a byte.
+pub fn Path.named(b: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(Path.new((if Path.DRIVES_(vm) { Host.textOf(b, vm, mut th)? } else { b }).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -42,12 +50,15 @@ pub fn Path.of_Str_Strs(first: Str, more: Arr, vm: VM, mut th: Th) -> Path needs
             let m: Str = Str { r: arr_.at(i_, 0x2471770, vm)? }.keep(sf, 1, vm)
             if !Str.isEmpty(m.nn(0x6359e5f)?, vm)? {
                 if (AbstractStringBuilder.length_v(AbstractStringBuilder { r: b.r }.nn(0x18c703e)?, vm, mut th)? > 0) {
-                    let _ = StringBuilder.append_char(b.nn(0x030dbde)?, '/', vm, mut th)?
+                    let _ = { let t1: StringBuilder = b; let t2: u16 = File.separatorChar_(File.on(vm, mut th)?); StringBuilder.append_char(t1.nn(0x030dbde)?, t2, vm, mut th)? }
                 }
                 let _ = StringBuilder.append_Str(b.nn(0xbd466e4)?, m, vm, mut th)?
             }
             i_ = i_ + 1
         }
+    }
+    if Path.DRIVES_(vm) {
+        return leave(Path.new(Drives.path(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
     }
     if (AbstractStringBuilder.indexOf_Str_v(AbstractStringBuilder { r: b.r }.nn(0x4c64ea4)?, S__00000, vm, mut th)? >= 0) {
         Path.of_Str_Strs_x1(b, vm, mut th)?
@@ -98,7 +109,7 @@ pub fn Path.of_URI(uri: URI, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex
         Path.of_URI_x3(vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
-    if URI.getRawAuthority(uri.nn(0x03c6b16)?, vm).r != 0 {
+    if (URI.getRawAuthority(uri.nn(0x03c6b16)?, vm).r != 0) && !Path.DRIVES_(vm) {
         Path.of_URI_x4(vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
@@ -109,6 +120,9 @@ pub fn Path.of_URI(uri: URI, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex
     if URI.getRawQuery(uri.nn(0x9b45220)?, vm).r != 0 {
         Path.of_URI_x6(vm, mut th)?
         return leave(Path.null, sf, mut th)
+    }
+    if Path.DRIVES_(vm) {
+        return leave(Path.of_Str_Strs(Drives.of(uri, vm, mut th)?.keep(sf, 1, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
     }
     // Only this form says which bytes the path has.
     if !Str.startsWith_Str(URI.toString(uri.nn(0x2b21b46)?, vm).nn(0xbd46952)?, S_file__65ed, vm)? {
@@ -207,6 +221,7 @@ pub fn Path.of_URI(uri: URI, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Bad_escape, vm, mut th)? }).r)
 }
 
+/// The names, without the root.
 @overflow(wrap)
 pub fn Path.parts(this: Path, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
     let sf = th.enter(1, 3, vm)?
@@ -216,7 +231,7 @@ pub fn Path.parts(this: Path, vm: VM, mut th: Th) -> List_java needs { Os } fail
     } else {
         {
             th.more(sf, 1, 3, vm)
-            let arr_: Arr = Str.split_Str(this.b_(vm).nn(0x5a3d95d)?, S__0c2f, vm, mut th)?.keep(sf, 1, vm)
+            let arr_: Arr = (if Path.DRIVES_(vm) { Str.split_Str(({ let t1: Str = this.b_(vm); let t2: i32 = Drives.root(this.b_(vm), vm, mut th)?; Str.substring_int(t1.nn(0xded4833)?, t2, vm, mut th)? }).keep(sf, 1, vm).nn(0x6e704dd)?, S__7df7, vm, mut th)? } else { Str.split_Str(this.b_(vm).nn(0x5a3d95d)?, S__0c2f, vm, mut th)? }).keep(sf, 1, vm)
             let len_: i32 = arr_.len(0x7cc0350, vm)?
             let i_: i32 = 0
             while i_ < len_ {
@@ -233,21 +248,33 @@ pub fn Path.parts(this: Path, vm: VM, mut th: Th) -> List_java needs { Os } fail
     return leave(l, sf, mut th)
 }
 
-@inline(always) pub fn Path.isAbsolute(this: Path, vm: VM) -> bool fails { Ex } {
-    return Str.startsWith_Str(this.b_(vm).nn(0x2c61d1f)?, S__0c2f, vm)?
+@inline(always) pub fn Path.isAbsolute(this: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return if Path.DRIVES_(vm) { Drives.kind(this.b_(vm), vm, mut th)? >= 3 } else { Str.startsWith_Str(this.b_(vm).nn(0x2c61d1f)?, S__0c2f, vm)? }
 }
 
-@inline(always) pub fn Path.getRoot(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    return if Path.isAbsolute(this, vm)? { Path.new(S__0c2f, vm, mut th)? } else { Path.null }
+pub fn Path.getRoot(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    return leave(if Path.DRIVES_(vm) { if Drives.root(this.b_(vm), vm, mut th)? == 0 { Path.null } else { Path.new(({ let t1: Str = this.b_(vm); let t2: i32 = Drives.root(this.b_(vm), vm, mut th)?; Str.substring_int_int(t1.nn(0x2d915cb)?, 0, t2, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)? } } else { if Path.isAbsolute(this, vm, mut th)? { Path.new(S__0c2f, vm, mut th)? } else { Path.null } }, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Path.getFileName(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    if Path.DRIVES_(vm) {
+        let k: i32 = Drives.root(this.b_(vm), vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        return leave(if (k > 0) && (k == Str.length(this.b_(vm).nn(0x41b8713)?, vm)?) { Path.null } else { Path.new(({ let t1: Str = this.b_(vm); let t2: i32 = Math.max_int_int(k, Str.lastIndexOf_int(this.b_(vm).nn(0x39d7899)?, 92, vm, mut th)? + 1); Str.substring_int(t1.nn(0xded4833)?, t2, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
+    }
     let sf = th.enter(1, 1, vm)?
-    return leave(if (Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)?) { Path.null } else { Path.new(({ let t1: Str = this.b_(vm); let t2: i32 = Str.lastIndexOf_int(this.b_(vm).nn(0x39d7899)?, 47, vm, mut th)? + 1; Str.substring_int(t1.nn(0xded4833)?, t2, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
+    return leave(if (Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)?) { Path.null } else { Path.new(({ let t3: Str = this.b_(vm); let t4: i32 = Str.lastIndexOf_int(this.b_(vm).nn(0x39d7899)?, 47, vm, mut th)? + 1; Str.substring_int(t3.nn(0xded4833)?, t4, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)? }, sf, mut th)
 }
 
 pub fn Path.getParent(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    if Path.DRIVES_(vm) {
+        let k: i32 = Drives.root(this.b_(vm), vm, mut th)?
+        let j: i32 = Str.lastIndexOf_int(this.b_(vm).nn(0x39d7899)?, 92, vm, mut th)?
+        let sf = th.enter(1, 1, vm)?
+        return leave(if (j >= k) && (j > 0) { Path.new(Str.substring_int_int(this.b_(vm).nn(0x2d915cb)?, 0, j, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? } else { if (k > 0) && (k < Str.length(this.b_(vm).nn(0x41b8713)?, vm)?) { Path.getRoot(this, vm, mut th)? } else { Path.null } }, sf, mut th)
+    }
     let i: i32 = Str.lastIndexOf_int(this.b_(vm).nn(0x39d7899)?, 47, vm, mut th)?
     let sf = th.enter(1, 1, vm)?
     return leave(if i > 0 { Path.new(Str.substring_int_int(this.b_(vm).nn(0x2d915cb)?, 0, i, vm, mut th)?.keep(sf, 0, vm), vm, mut th)? } else { if (i == 0) && (Str.length(this.b_(vm).nn(0x41b8713)?, vm)? > 1) { Path.new(S__0c2f, vm, mut th)? } else { Path.null } }, sf, mut th)
@@ -255,7 +282,7 @@ pub fn Path.getParent(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails
 
 pub fn Path.getNameCount(this: Path, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave(if (Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)?) { 0 } else { Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x67634c9)?, vm, mut th)? }, sf, mut th)
+    return leave(if (if Path.DRIVES_(vm) { !Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? && (Drives.root(this.b_(vm), vm, mut th)? == Str.length(this.b_(vm).nn(0x41b8713)?, vm)?) } else { Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)? }) { 0 } else { Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x67634c9)?, vm, mut th)? }, sf, mut th)
 }
 
 pub fn Path.getName(this: Path, i: i32, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
@@ -285,8 +312,8 @@ pub fn Path.resolve_Str(this: Path, other: Str, vm: VM, mut th: Th) -> Path need
 }
 
 pub fn Path.resolve_Path(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, 1, vm)?
-    return leave(if Path.isAbsolute(o.nn(0xf8864ad)?, vm)? || Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? { o } else { if Str.isEmpty(o.nn(0x59d879f)?.b_(vm).nn(0x83e89a6)?, vm)? { this } else { Path.new((if (Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)?) { cat2(S__0c2f, o.nn(0x59d879f)?.b_(vm), vm, mut th)? } else { cat3(this.b_(vm), S__0c2f, o.nn(0x59d879f)?.b_(vm), vm, mut th)? }).keep(sf, 0, vm), vm, mut th)? } }, sf, mut th)
+    let sf = th.enter(2, 2, vm)?
+    return leave(if Path.DRIVES_(vm) { Path.new(Drives.resolve(this.b_(vm), o.nn(0x59d879f)?.b_(vm), vm, mut th)?.keep(sf, 0, vm), vm, mut th)? } else { if Path.isAbsolute(o.nn(0xf8864ad)?, vm, mut th)? || Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? { o } else { if Str.isEmpty(o.nn(0x59d879f)?.b_(vm).nn(0x83e89a6)?, vm)? { this } else { Path.new((if (Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: S__0c2f.r }, vm, mut th)?) { cat2(S__0c2f, o.nn(0x59d879f)?.b_(vm), vm, mut th)? } else { cat3(this.b_(vm), S__0c2f, o.nn(0x59d879f)?.b_(vm), vm, mut th)? }).keep(sf, 1, vm), vm, mut th)? } } }, sf, mut th)
 }
 
 pub fn Path.resolveSibling_Str(this: Path, other: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
@@ -321,16 +348,20 @@ pub fn Path.relativize(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { 
     if (Path.equals(o.nn(0xd383fea)?, Object { r: this.r }, vm, mut th)?) {
         return Path.new(S__0000, vm, mut th)?
     }
-    if Path.isAbsolute(this, vm)? != Path.isAbsolute(o.nn(0xf8864ad)?, vm)? {
+    if (if Path.DRIVES_(vm) { Drives.kind(this.b_(vm), vm, mut th)? != Drives.kind(o.nn(0x59d879f)?.b_(vm), vm, mut th)? } else { Path.isAbsolute(this, vm, mut th)? != Path.isAbsolute(o.nn(0xf8864ad)?, vm, mut th)? }) {
         Path.relativize_x1(vm, mut th)?
         return Path.null
     }
+    let sf = th.enter(8, 8, vm)?
+    if (Path.DRIVES_(vm) && !({ let t1: Str = Path.root(this, vm, mut th)?.keep(sf, 1, vm); let t2: Str = Path.root(o.nn(0x4c5fbf6)?, vm, mut th)?.keep(sf, 0, vm); Str.equalsIgnoreCase(t1.nn(0x08c426a)?, t2, vm, mut th)? })) {
+        Path.relativize_x2(vm, mut th)?
+        return leave(Path.null, sf, mut th)
+    }
     if Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? {
-        return o
+        return leave(o, sf, mut th)
     }
     let from_: Path = this
     let to: Path = o
-    let sf = th.open(6, 6, vm)?
     if Path.dots(this, vm, mut th)? || Path.dots(o.nn(0xa9d4d77)?, vm, mut th)? {
         from_ = Path.normalize(this, vm, mut th)?.keep(sf, 0, vm)
         to = Path.normalize(o.nn(0x753ae3d)?, vm, mut th)?.keep(sf, 1, vm)
@@ -338,15 +369,15 @@ pub fn Path.relativize(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { 
     let x: List_java = (if Str.isEmpty(from_.nn(0xc496129)?.b_(vm).nn(0x483c03e)?, vm)? { List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r } } else { Path.parts(from_.nn(0x9842060)?, vm, mut th)? }).keep(sf, 2, vm)
     let y: List_java = (if Str.isEmpty(to.nn(0x70d5667)?.b_(vm).nn(0x1c76aec)?, vm)? { List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r } } else { Path.parts(to.nn(0x163713e)?, vm, mut th)? }).keep(sf, 3, vm)
     let i: i32 = 0
-    while (((i < Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?) && (i < Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?)) && ({ let t1: Str = Str.cast(List_java.get_v(x.nn(0xdb19c4a)?, i, vm, mut th)?.r, vm)?.keep(sf, 5, vm); let t2: Object = List_java.get_v(y.nn(0xe801a21)?, i, vm, mut th)?.keep(sf, 4, vm); Str.equals(t1.nn(0x62aece3)?, t2, vm, mut th)? })) {
+    while (((i < Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?) && (i < Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?)) && (if Path.DRIVES_(vm) { { let t3: Str = Str.cast(List_java.get_v(x.nn(0xdb19c4a)?, i, vm, mut th)?.r, vm)?.keep(sf, 5, vm); let t4: Str = Str.cast(List_java.get_v(y.nn(0xe801a21)?, i, vm, mut th)?.r, vm)?.keep(sf, 4, vm); Str.equalsIgnoreCase(t3.nn(0x98da51c)?, t4, vm, mut th)? } } else { { let t5: Str = Str.cast(List_java.get_v(x.nn(0xdb19c4a)?, i, vm, mut th)?.r, vm)?.keep(sf, 7, vm); let t6: Object = List_java.get_v(y.nn(0xe801a21)?, i, vm, mut th)?.keep(sf, 6, vm); Str.equals(t5.nn(0x62aece3)?, t6, vm, mut th)? } })) {
         th.poll(vm)
         i = i + 1
     }
-    if (Collection.contains_v(Collection { r: ({ let t3: List_java = x; let t4: i32 = i; let t5: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?; List_java.subList_v(t3.nn(0x368e000)?, t4, t5, vm, mut th)? }).r }.keep(sf, 4, vm).nn(0x410bf4d)?, Object { r: S__befb.r }, vm, mut th)?) {
-        Path.relativize_x2(this, o, vm, mut th)?
+    if (Collection.contains_v(Collection { r: ({ let t7: List_java = x; let t8: i32 = i; let t9: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?; List_java.subList_v(t7.nn(0x368e000)?, t8, t9, vm, mut th)? }).r }.keep(sf, 4, vm).nn(0x410bf4d)?, Object { r: S__befb.r }, vm, mut th)?) {
+        Path.relativize_x3(this, o, vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
-    let j: StringJoiner = StringJoiner.new_CharSequence(CharSequence { r: S__0c2f.r }, vm, mut th)?.keep(sf, 4, vm)
+    let j: StringJoiner = StringJoiner.new_CharSequence(CharSequence { r: File.separator_(File.on(vm, mut th)?).r }, vm, mut th)?.keep(sf, 4, vm)
     {
         let k: i32 = i
         while (k < Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?) {
@@ -359,7 +390,7 @@ pub fn Path.relativize(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { 
         let k: i32 = i
         while (k < Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?) {
             th.poll(vm)
-            let _ = { let t6: StringJoiner = j; let t7: CharSequence = CharSequence.cast(List_java.get_v(y.nn(0xe801a21)?, k, vm, mut th)?.r, vm)?.keep(sf, 5, vm); StringJoiner.add(t6.nn(0x61ea10c)?, t7, vm, mut th)? }
+            let _ = { let t10: StringJoiner = j; let t11: CharSequence = CharSequence.cast(List_java.get_v(y.nn(0xe801a21)?, k, vm, mut th)?.r, vm)?.keep(sf, 5, vm); StringJoiner.add(t10.nn(0x61ea10c)?, t11, vm, mut th)? }
             k = k + 1
         }
     }
@@ -374,7 +405,14 @@ pub fn Path.relativize(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { 
 }
 
 // A part of relativize that ends with an exception.
-@cold fn Path.relativize_x2(this: Path, o: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold fn Path.relativize_x2(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_other_has_different_root, vm, mut th)? }).r)
+}
+
+// A part of relativize that ends with an exception.
+@cold fn Path.relativize_x3(this: Path, o: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.begin(5, vm)
     vm.st(sf, this.r)
     vm.st(sf + 1, o.r)
@@ -384,11 +422,10 @@ pub fn Path.relativize(this: Path, o: Path, vm: VM, mut th: Th) -> Path needs { 
 
 @overflow(wrap)
 pub fn Path.normalize(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(3, 4, vm)?
+    let sf = th.enter(4, 4, vm)?
     let r: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, 0, vm)
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 1, vm).nn(0xa97739f)?, vm, mut th)?.keep(sf, 1, vm)
-        th.more(sf, 3, 4, vm)
         while Iterator.hasNext_v(i_.nn(0x7ea9d8e)?, vm, mut th)? {
             th.poll(vm)
             let p: Str = Str.cast(Iterator.next_v(i_.nn(0xd084626)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
@@ -398,19 +435,50 @@ pub fn Path.normalize(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails
                 }
                 if ((Str.equals(p.nn(0xcea6f57)?, Object { r: S__befb.r }, vm, mut th)? && !Collection.isEmpty_v(Collection { r: r.r }.nn(0xc8745a6)?, vm, mut th)?) && !Str.equals(Str.cast(({ let t1: List_java = r; let t2: i32 = Collection.size_v(Collection { r: r.r }.nn(0x1fb9165)?, vm, mut th)? - 1; List_java.get_v(t1.nn(0x8daa941)?, t2, vm, mut th)? }).r, vm)?.keep(sf, 3, vm).nn(0x62aece3)?, Object { r: S__befb.r }, vm, mut th)?) {
                     let _ = { let t3: List_java = r; let t4: i32 = Collection.size_v(Collection { r: r.r }.nn(0x1fb9165)?, vm, mut th)? - 1; List_java.remove_int_v(t3.nn(0x6ff4dcd)?, t4, vm, mut th)? }
-                } else if (!Str.equals(p.nn(0xcea6f57)?, Object { r: S__befb.r }, vm, mut th)? || !Path.isAbsolute(this, vm)?) {
+                } else if (!Str.equals(p.nn(0xcea6f57)?, Object { r: S__befb.r }, vm, mut th)? || !Path.fixed(this, vm, mut th)?) {
                     let _ = List_java.add_Object_v(r.nn(0x56115e9)?, Object { r: p.r }, vm, mut th)?
                 }
             }
         }
-        th.sp = sf + 3
     }
-    return leave(Path.new(cat2(if Path.isAbsolute(this, vm)? { S__0c2f } else { S__0000 }, Str.join_CharSequence_Iterable(CharSequence { r: S__0c2f.r }, Iterable { r: r.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
+    return leave(Path.new(cat2(Path.root(this, vm, mut th)?.keep(sf, 2, vm), Str.join_CharSequence_Iterable(CharSequence { r: File.separator_(File.on(vm, mut th)?).r }, Iterable { r: r.r }, Str.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?, sf, mut th)
+}
+
+/// The text of the root, or nothing.
+@inline(always) pub fn Path.root(this: Path, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return if Path.DRIVES_(vm) { { let t1: Str = this.b_(vm); let t2: i32 = Drives.root(this.b_(vm), vm, mut th)?; Str.substring_int_int(t1.nn(0x2d915cb)?, 0, t2, vm, mut th)? } } else { if Path.isAbsolute(this, vm, mut th)? { S__0c2f } else { S__0000 } }
+}
+
+/// Whether nothing lies above the first name.
+@inline(always) pub fn Path.fixed(this: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return if Path.DRIVES_(vm) { (Drives.kind(this.b_(vm), vm, mut th)? != 0) && (Drives.kind(this.b_(vm), vm, mut th)? != 2) } else { Path.isAbsolute(this, vm, mut th)? }
+}
+
+/// Whether the names from place `i` on are those of the other one.
+@overflow(wrap)
+pub fn Path.same(x: List_java, i: i32, y: List_java, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    {
+        let k: i32 = 0
+        let sf = th.enter(2, 2, vm)?
+        while (k < Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?) {
+            th.poll(vm)
+            if (!({ let t1: Str = Str.cast(List_java.get_v(x.nn(0xdb19c4a)?, i + k, vm, mut th)?.r, vm)?.keep(sf, 1, vm); let t2: Str = Str.cast(List_java.get_v(y.nn(0xe801a21)?, k, vm, mut th)?.r, vm)?.keep(sf, 0, vm); Str.equalsIgnoreCase(t1.nn(0x98da51c)?, t2, vm, mut th)? })) {
+                return leave(false, sf, mut th)
+            }
+            k = k + 1
+        }
+        th.sp = sf
+    }
+    return true
 }
 
 pub fn Path.startsWith_Path(this: Path, o: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if Path.DRIVES_(vm) {
+        let sf = th.enter(6, 6, vm)?
+        return leave(((({ let t1: Str = Path.root(this, vm, mut th)?.keep(sf, 1, vm); let t2: Str = Path.root(o.nn(0x4c5fbf6)?, vm, mut th)?.keep(sf, 0, vm); Str.equalsIgnoreCase(t1.nn(0x08c426a)?, t2, vm, mut th)? }) && (Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? == Str.isEmpty(o.nn(0x59d879f)?.b_(vm).nn(0x83e89a6)?, vm)?)) && (Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 2, vm).nn(0x67634c9)?, vm, mut th)? >= Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 3, vm).nn(0x67634c9)?, vm, mut th)?)) && Path.same(Path.parts(this, vm, mut th)?.keep(sf, 5, vm), 0, Path.parts(o.nn(0x04577f8)?, vm, mut th)?.keep(sf, 4, vm), vm, mut th)?, sf, mut th)
+    }
     let sf = th.enter(6, 6, vm)?
-    return leave(((Path.isAbsolute(this, vm)? == Path.isAbsolute(o.nn(0xf8864ad)?, vm)?) && (Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x67634c9)?, vm, mut th)? >= Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x67634c9)?, vm, mut th)?)) && ({ let t3: Collection = Collection { r: ({ let t1: List_java = Path.parts(this, vm, mut th)?.keep(sf, 3, vm); let t2: i32 = Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0x67634c9)?, vm, mut th)?; List_java.subList_v(t1.nn(0xd4669b2)?, 0, t2, vm, mut th)? }).r }.keep(sf, 5, vm); let t4: Object = Object { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 4, vm); Collection.equals_v(t3.nn(0x1adc2ab)?, t4, vm, mut th)? }), sf, mut th)
+    return leave(((Path.isAbsolute(this, vm, mut th)? == Path.isAbsolute(o.nn(0xf8864ad)?, vm, mut th)?) && (Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x67634c9)?, vm, mut th)? >= Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x67634c9)?, vm, mut th)?)) && ({ let t5: Collection = Collection { r: ({ let t3: List_java = Path.parts(this, vm, mut th)?.keep(sf, 3, vm); let t4: i32 = Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 2, vm).nn(0x67634c9)?, vm, mut th)?; List_java.subList_v(t3.nn(0xd4669b2)?, 0, t4, vm, mut th)? }).r }.keep(sf, 5, vm); let t6: Object = Object { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 4, vm); Collection.equals_v(t5.nn(0x1adc2ab)?, t6, vm, mut th)? }), sf, mut th)
 }
 
 pub fn Path.startsWith_Str(this: Path, other: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -425,30 +493,39 @@ pub fn Path.endsWith_Str(this: Path, other: Str, vm: VM, mut th: Th) -> bool nee
 
 @overflow(wrap)
 pub fn Path.endsWith_Path(this: Path, o: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    if Path.isAbsolute(o.nn(0xf8864ad)?, vm)? {
+    if Path.DRIVES_(vm) {
+        let sf = th.enter(4, 4, vm)?
+        let k: i32 = Collection.size_v(Collection { r: Path.parts(this, vm, mut th)?.r }.keep(sf, 0, vm).nn(0x67634c9)?, vm, mut th)? - Collection.size_v(Collection { r: Path.parts(o.nn(0x04577f8)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x67634c9)?, vm, mut th)?
+        return leave((((Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? == Str.isEmpty(o.nn(0x59d879f)?.b_(vm).nn(0x83e89a6)?, vm)?) && (k >= 0)) && Path.same(Path.parts(this, vm, mut th)?.keep(sf, 1, vm), k, Path.parts(o.nn(0x04577f8)?, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?) && (Str.isEmpty(Path.root(o.nn(0x4c5fbf6)?, vm, mut th)?.nn(0xed6eae7)?, vm)? || ((k == 0) && ({ let t1: Str = Path.root(this, vm, mut th)?.keep(sf, 3, vm); let t2: Str = Path.root(o.nn(0x4c5fbf6)?, vm, mut th)?.keep(sf, 2, vm); Str.equalsIgnoreCase(t1.nn(0x08c426a)?, t2, vm, mut th)? }))), sf, mut th)
+    }
+    if Path.isAbsolute(o.nn(0xf8864ad)?, vm, mut th)? {
         return Path.equals(this, Object { r: o.r }, vm, mut th)?
     }
     let sf = th.enter(3, 3, vm)?
     let x: List_java = Path.parts(this, vm, mut th)?.keep(sf, 0, vm)
     let y: List_java = Path.parts(o.nn(0x04577f8)?, vm, mut th)?.keep(sf, 1, vm)
-    return leave((Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)? >= Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?) && Collection.equals_v(Collection { r: ({ let t1: List_java = x; let t2: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)? - Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?; let t3: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?; List_java.subList_v(t1.nn(0x368e000)?, t2, t3, vm, mut th)? }).r }.keep(sf, 2, vm).nn(0x1adc2ab)?, Object { r: y.r }, vm, mut th)?, sf, mut th)
+    return leave((Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)? >= Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?) && Collection.equals_v(Collection { r: ({ let t3: List_java = x; let t4: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)? - Collection.size_v(Collection { r: y.r }.nn(0x7a10246)?, vm, mut th)?; let t5: i32 = Collection.size_v(Collection { r: x.r }.nn(0x6d2846f)?, vm, mut th)?; List_java.subList_v(t3.nn(0x368e000)?, t4, t5, vm, mut th)? }).r }.keep(sf, 2, vm).nn(0x1adc2ab)?, Object { r: y.r }, vm, mut th)?, sf, mut th)
 }
 
 /// The directory where the program started, as far as its text says it.
 pub fn Path.here(vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
+    if Path.DRIVES_(vm) {
+        let sf = th.enter(2, 2, vm)?
+        return leave(Path.of_Str_Strs(System.dir(System.on(vm, mut th)?, mut th)?.keep(sf, 1, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+    }
     let sf = th.enter(3, 3, vm)?
     return leave(Path.clean(Host.raw(Host.bytes(System.dir(System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn Path.toAbsolutePath(this: Path, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(1, 1, vm)?
-    return leave(if Path.isAbsolute(this, vm)? { this } else { Path.resolve_Path(Path.here(vm, mut th)?.keep(sf, 0, vm).nn(0xd90c042)?, this, vm, mut th)? }, sf, mut th)
+    let sf = th.enter(3, 3, vm)?
+    return leave(if Path.isAbsolute(this, vm, mut th)? { this } else { if Path.DRIVES_(vm) { Path.new(Drives.absolute_Str_Str(this.b_(vm), Path.here(vm, mut th)?.nn(0x2b25eb9)?.b_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { Path.resolve_Path(Path.here(vm, mut th)?.keep(sf, 2, vm).nn(0xd90c042)?, this, vm, mut th)? } }, sf, mut th)
 }
 
 pub fn Path.toRealPath(this: Path, o: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    Files.check(this, Files.on(vm, mut th)?, mut th)?
-    let sf = th.enter(2, 2, vm)?
-    return leave(Path.new(Host.real(Path.toAbsolutePath(this, vm, mut th)?.nn(0x02cf97c)?.b_(vm).keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(5, 5, vm)?
+    Files.check((if Path.DRIVES_(vm) { Path.toAbsolutePath(this, vm, mut th)? } else { this }).keep(sf, 0, vm), Files.on(vm, mut th)?, mut th)?
+    return leave(if Path.DRIVES_(vm) { Path.of_Str_Strs(Drives.real(Path.toString(this, vm, mut th)?.keep(sf, 0, vm), o.len(0xf494f6b, vm)? > 0, vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? } else { Path.new(Host.real(Path.toAbsolutePath(this, vm, mut th)?.nn(0x02cf97c)?.b_(vm).keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn Path.getFileSystem(this: Path, vm: VM, mut th: Th) -> FileSystem needs { Os } fails { Ex } {
@@ -464,6 +541,9 @@ pub fn Path.toFile(this: Path, vm: VM, mut th: Th) -> File needs { Os } fails { 
 pub fn Path.toUri(this: Path, vm: VM, mut th: Th) -> URI needs { Os } fails { Ex } {
     let sf = th.enter(3, 3, vm)?
     let p: Path = Path.toAbsolutePath(this, vm, mut th)?.keep(sf, 0, vm)
+    if Path.DRIVES_(vm) {
+        return leave(Drives.uri(p.nn(0x66c0576)?.b_(vm), Files.isDirectory(p, Arr.new(0, C_LinkOption, vm, mut th)?.keep(sf, 1, vm), Files.on(vm, mut th)?, mut th)?, vm, mut th)?, sf, mut th)
+    }
     let r: StringBuilder = StringBuilder.new_Str(S_file__5579, vm, mut th)?.keep(sf, 1, vm)
     {
         let arr_: CharArr = Str.toCharArray(p.nn(0x66c0576)?.b_(vm).nn(0xcdf4c22)?, vm, mut th)?.keep(sf, 2, vm)
@@ -486,27 +566,31 @@ pub fn Path.toUri(this: Path, vm: VM, mut th: Th) -> URI needs { Os } fails { Ex
     return leave(URI.create(StringBuilder.toString(r.nn(0xef7f5a2)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn Path.compareTo_Path(this: Path, o: Path, vm: VM) -> i32 fails { Ex } {
-    return { let t1: Str = this.b_(vm); let t2: Str = o.nn(0x59d879f)?.b_(vm); Str.compareTo_Str(t1.nn(0x448a3e9)?, t2, vm)? }
+@inline(always) pub fn Path.compareTo_Path(this: Path, o: Path, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return if Path.DRIVES_(vm) { Drives.compare(this.b_(vm), o.nn(0x59d879f)?.b_(vm), vm, mut th)? } else { { let t1: Str = this.b_(vm); let t2: Str = o.nn(0x59d879f)?.b_(vm); Str.compareTo_Str(t1.nn(0x448a3e9)?, t2, vm)? } }
 }
 
 @inline(always) pub fn Path.equals(this: Path, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return Path.is(o.r, vm) && Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: Path { r: o.r }.b_(vm).r }, vm, mut th)?
+    return Path.is(o.r, vm) && (if Path.DRIVES_(vm) { Drives.compare(this.b_(vm), Path { r: o.r }.b_(vm), vm, mut th)? == 0 } else { Str.equals(this.b_(vm).nn(0xf895a1e)?, Object { r: Path { r: o.r }.b_(vm).r }, vm, mut th)? })
 }
 
 @inline(always) pub fn Path.hashCode(this: Path, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return Str.hashCode(this.b_(vm).nn(0xebbc20d)?, vm, mut th)?
+    return if Path.DRIVES_(vm) { Drives.hash(this.b_(vm), vm, mut th)? } else { Str.hashCode(this.b_(vm).nn(0xebbc20d)?, vm, mut th)? }
 }
 
 @inline(always) pub fn Path.toString(this: Path, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     if this.s_(vm).r == 0 {
-        this.s_set(Host.textOf(this.b_(vm), vm, mut th)?, vm)
+        this.s_set(if Path.DRIVES_(vm) { this.b_(vm) } else { Host.textOf(this.b_(vm), vm, mut th)? }, vm)
     }
     return this.s_(vm)
 }
 
 /// The bytes for a system call. The path of nothing is the current directory. Java adds the directory of the start itself if its text does not lead there.
 pub fn Path.zero(this: Path, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    if Path.DRIVES_(vm) {
+        let sf = th.enter(1, 1, vm)?
+        return leave(Host.zero(Host.bytes(if Str.isEmpty(this.b_(vm).nn(0x54cbb8b)?, vm)? { S__6df7 } else { this.b_(vm) }, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+    }
     if Path.elsewhere_(vm).r == 0 {
         let d: ByteArr = Host.directory(vm, mut th)?
         let sf = th.open(2, 2, vm)?
@@ -517,6 +601,18 @@ pub fn Path.zero(this: Path, vm: VM, mut th: Th) -> ByteArr needs { Os } fails {
     return leave(Host.zero(Host.bytesOf((if (Str.isEmpty((if Boolean.booleanValue(Path.elsewhere_(vm).nn(0xcf66d20)?, vm) { Path.toAbsolutePath(this, vm, mut th)? } else { this }).nn(0xe6151f5)?.b_(vm).nn(0xd563623)?, vm)?) { S__6df7 } else { (if Boolean.booleanValue(Path.elsewhere_(vm).nn(0xcf66d20)?, vm) { Path.toAbsolutePath(this, vm, mut th)? } else { this }).nn(0xe6151f5)?.b_(vm) }).keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn Path.compareTo_Object(this: Path, o: Object, vm: VM) -> i32 fails { Ex } {
-    return Path.compareTo_Path(this, Path.cast(o.r, vm)?, vm)?
+@inline(always) pub fn Path.compareTo_Object(this: Path, o: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Path.compareTo_Path(this, Path.cast(o.r, vm)?, vm, mut th)?
+}
+
+// Static initializers
+pub fn Path.clinit(vm: VM) {
+    Path.DRIVES_set(Sys.windows(), vm)
+    return ()
+}
+@inline(always) pub fn Path.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(238) { return vm }; Path.start(vm, mut th)?; vm }
+@cold pub fn Path.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(238, C_Path, vm, mut th)? { return () }
+    Path.clinit(vm)
+    initEnd(238, vm)
 }

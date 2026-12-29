@@ -59,6 +59,10 @@ final class Compiler implements ToolGlobals {
 
   final Tool tool; final QuietTool quiet; final int id; final Terms terms; final Forms forms; final Questions q;
   /** Steps that constants may take for one piece of code, and one of them. More is left for the time when it is needed. */
+  /**
+   * So many steps a constant may take now. For few initial states it is not worth more, because the code runs only once: what takes longer is asked for there, also once. The number is the one of blood-tla (`PATIENCE` in src/link.blood).
+   */
+  int may() { return initial && !many ? Math.min(steps, FEW_STEPS) : steps; } private static final int FEW_STEPS = Integer.getInteger("stla.compile.few", 20000);
   int steps; static final int STEPS = (int) Math.min(300000, Runtime.getRuntime().maxMemory() / 500);
   Code code;
   V[] old;
@@ -590,7 +594,7 @@ final class Compiler implements ToolGlobals {
   private static int arguments(V.Lam f) { FormalParamNode[][] p = f.expr.getBdedQuantSymbolLists(); boolean[] split = f.expr.isBdedQuantATuple(); int n = 0; for (int i = 0; i < p.length; i++) n += split[i] ? 1 : p[i].length; return n; }
   /** A value for a state in which TLC keeps something as it was written: that gets its number here, see `Terms.kept`. */
   private V stored(V v, Shape s) {
-    if (plain(v)) return v; if (s != null && s.kind == Shape.ANY) return new V.Any(q.ask(this, "kept", Questions.KEPT, l -> apart(l[0]), v));
+    if (plain(v)) return v; if (s != null && s.kind == Shape.ANY) return new V.Any(sieved(v) ? q.sieve(this, "kept", Questions.KEPT, l -> apart(l[0]), (V.Filter) v) : q.ask(this, "kept", Questions.KEPT, l -> apart(l[0]), v));
     if (v instanceof V.Fcn && s != null && s.kind == Shape.FCN && ((V.Fcn) v).kind == s.form && V2.same(((V.Fcn) v).dom, s.list)) { V.Fcn f = (V.Fcn) v; V[] l = f.vals.clone(); for (int i = 0; i < l.length; i++) l[i] = stored(l[i], s.parts[i]); return new V.Fcn(f.kind, f.dom, l); }
     throw ask("a value that TLC does not list", true);
   }
@@ -1202,7 +1206,8 @@ final class Compiler implements ToolGlobals {
     }
     OpApplNode g = f; SetPredValue h = made; Scope in = h != null ? scope(h.con) : k; FormalParamNode y0 = h != null ? (FormalParamNode) h.vars : g != null ? g.getBdedQuantSymbolLists()[0][0] : null; SemanticNode test = h != null ? h.pred : g != null ? g.getArgs()[0] : null;
     Members1 p; Value s; try { s = h != null ? h.inVal : g == null ? q.constant(this, e, c, now, null, STEPS, control()) : q.constant(this, g.getBdedQuantBounds()[0], k, now, null, STEPS, control()); if (s == null || !(s instanceof Enumerable)) return false; p = parts(s); } catch (Code.Ask y) { return false; }
-    long n = p.size(); boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test != null; if (n > LOTS || few && test == null) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
+    long n = p.size(); if (test != null && s instanceof Reducible && Questions.many(n)) return false; // TLC lists such a filter, and may fail
+    boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test != null; if (n > LOTS || few && test == null) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
     boolean was = apiece; apiece = few; try { rounds(p, shapes == null ? null : shapes[x], v -> { apiece = was; try { if (test == null) then.accept(v); else code.when(truth(test, in.cons(y0, v), h != null ? new V[now.length] : now, null), () -> then.accept(v)); } finally { apiece = few; } }); } finally { apiece = was; } return true;
   }
   /** Whether a filter that TLC has made already, for a constant definition, depends on nothing but constants. */
@@ -2317,10 +2322,15 @@ final class Compiler implements ToolGlobals {
     for (int i = 0; i < s.list.length; i++) { int j = i, q = r; Reg one = () -> lazily(bit(s, j), () -> member(known(s.list[j]), b), 1); r = every ? code.and(q, one.get()) : lazily(q, one, 0); }
     return r;
   }
+  /**
+   * For A \cup B, TLC puts all members of A into a new list as they were written, and then those of B that are not in A. If A is {e : x \in S} and nobody has sorted it yet, equal ones count each time, against the limit of `Questions.many`. Here they are gone. So a set that has lost some and had more than half of what the limit
+   * allows is left to TLC (`Questions.hides`), and so is a union with more than half of it. All others have room for both.
+   */
   static Value reduce(int op, Value a, Value b) {
     if (op == OPCODE_setdiff) return a instanceof Reducible ? ((Reducible) a).diff(b) : new SetDiffValue(a, b);
     if (op == OPCODE_cap) return a instanceof Reducible ? ((Reducible) a).cap(b) : b instanceof Reducible ? ((Reducible) b).cap(a) : new SetCapValue(a, b);
-    return a instanceof Reducible ? ((Reducible) a).cup(b) : b instanceof Reducible ? ((Reducible) b).cup(a) : new SetCupValue(a, b);
+    Value r = a instanceof Reducible ? ((Reducible) a).cup(b) : b instanceof Reducible ? ((Reducible) b).cup(a) : new SetCupValue(a, b);
+    if (r instanceof SetEnumValue && Questions.many(2L * ((SetEnumValue) r).elems.size())) throw ask("a union close to TLC's limit"); return r;
   }
   private static final String SIDE = "a union, and nobody knows into which side TLC looks first";
   V sets(int op, V a0, V b0) { return sets(op, a0, b0, false); }
@@ -2371,7 +2381,7 @@ final class Compiler implements ToolGlobals {
       try {
         Value x = ((V.Known) a).v, y = ((V.Known) b).v;
         comparable(members(x), members(y));
-        if (x instanceof Reducible && y instanceof Reducible) { Value r = op == OPCODE_cup ? ((Reducible) x).cup(y) : op == OPCODE_cap ? ((Reducible) x).cap(y) : ((Reducible) x).diff(y); r.normalize(); return known(r); }
+        if (x instanceof Reducible && y instanceof Reducible) { Value r = reduce(op, x, y); r.normalize(); return known(r); }
       } catch (RuntimeException e) { }
       throw ask("sets that can't be joined");
     }
@@ -2812,7 +2822,7 @@ final class Compiler implements ToolGlobals {
    * Whether a set has more than `n` members, or at least comes to more if equal ones count each time. For the fingerprint of a state TLC goes through a set, and so may this. But it must not count what the set is made of, as `size` does for sets of records, of tuples and of functions:
    * in [a : S \cup T], S \cup T would get a list of its own by that. If it belongs to TLC, because a constant has it as well, x' \in S \cup T would take each member only once from then on, while in TLC they still come as they were written.
    */
-  static boolean more(Value v, long n) { if (bound(v) <= n) return false; ValueEnumeration e = ((Enumerable) v).elements(); long k = 0; while (k <= n && e.nextElement() != null) k++; return k > n; }
+  static boolean more(Value v, long n) { if (bound(v) <= n) return false; if (v instanceof SetPredValue) return tlc2.value.impl.Filled.more((SetPredValue) v, n); ValueEnumeration e = ((Enumerable) v).elements(); long k = 0; while (k <= n && e.nextElement() != null) k++; return k > n; }
   /** Whether a set is empty, without a trace in it. */
   private static boolean none(Value v) { if (bound(v) == 0) return true; if (v instanceof SetEnumValue || v instanceof IntervalValue || v instanceof SubsetValue) return false; Value w = tlc2.value.impl.Filled.copy(v); return ((Enumerable) (w == null ? v : w)).elements().nextElement() == null; }
   /** Like `most`; and a filter has at most as many members as what it filters. */
@@ -2840,7 +2850,7 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Known) { Value v = ((V.Known) s).v; if (v instanceof IntervalValue) return new Numbers(range(s)); return new Listed(((SetEnumValue) v).elems.toArray()); }
     if (s instanceof V.Lots && ((V.Lots) s).kind == V.Lots.SUBSETS) { V p = ((V.Lots) s).parts[0]; V.Set t = p instanceof V.Set || p instanceof V.Range ? set(p) : null; if (t != null && (t = left(t)).list.length <= 8) return new Subsets(t); }
     if (s instanceof V.Other && value(s) instanceof UserValue) throw ask("a set that can't be listed", true); V.Set[] t = {null}; if ((s instanceof V.Lots || s instanceof V.Filter) && code.attempt(() -> t[0] = bits(s))) return new Members(t[0]);
-    V l = of(ends ? q.ask(this, "first", Questions.LIST, v -> { if (Questions.many(v[0])) throw ask("a large set of which few members may be needed"); return v[0]; }, s) : q.ask(this, "list", Questions.LIST, v -> v[0], s), Questions.ANY); if (l instanceof V.Any) return new Places(((V.Any) l).r);
+    V l = of(sieved(s) ? q.sieve(this, "list", Questions.LIST, v -> v[0], (V.Filter) s) : ends ? q.ask(this, "first", Questions.LIST, v -> { if (Questions.many(v[0])) throw ask("a large set of which few members may be needed"); return v[0]; }, s) : q.ask(this, "list", Questions.LIST, v -> v[0], s), Questions.ANY); if (l instanceof V.Any) return new Places(((V.Any) l).r);
     Value v = ((V.Known) l).v; return v instanceof IntervalValue ? new Numbers(range(l)) : new Listed(((SetEnumValue) v).elems.toArray());
   }
   /** All subsets of a small set: those of the whole list that have no member which is not there. */
@@ -2965,6 +2975,45 @@ final class Compiler implements ToolGlobals {
   }
   private int flag(int cell) { int r = code.get(cell); code.span(r, 0, 1); return r; }
   private int open(int cell, boolean all) { return all ? flag(cell) : code.not(flag(cell)); }
+  /**
+   * The code of a question for a filter that TLC keeps as it was written, as {<<u, v>> \in S \X S : u * v = n}: a loop over all members of the set. TLC goes through them for the fingerprint of the state, to count them, or for a quantifier. Its evaluator takes a call for each member, and for
+   * a large set and many states that is all that the run does. With `KEPT` the answer is the set as it stands in a state, with `LIST` the set with a list, else how many members there are.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the set below is worked out once if it is known (`closed` in src/code.blood), and the filter goes through that list (`list_filter` in src/eval.blood).
+   */
+  void sieve(OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
+    keep = false; V s = domains(e, c, s0, s1)[0]; if (!single(s)) throw ask("a set with equal members that are not the same"); SemanticNode p = e.getArgs()[0]; Bound b = through(s); boolean set = want != Questions.INT;
+    Value[] l = b instanceof Listed && !(b instanceof Members) ? ((Listed) b).list : null; Shape g = l == null ? null : common(l); int all = code.cell(code.constant(set ? Questions.NIL : 0)), n = b.count(), r; b.start();
+    if (!set || l == null && !(b instanceof Places)) {
+      code.loop(n, i -> code.when(b.here(i), () -> { V v = l == null ? b.at(i) : member(l, g, i); code.when(truth(p, bind(e, 0, c, v), s0, s1), () -> code.set(all, set ? code.pair(code.get(all), box(v)) : code.op(Code.ADD, code.get(all), code.constant(1)))); }));
+      r = set ? q.ordered(code, code.get(all)) : code.get(all);
+    } else {
+      // The numbers of the members that pass: 32 of them in one word, and in front of these bits where they begin.
+      int bits = code.cell(code.constant(0)), last = code.op(Code.SUB, n, code.constant(1));
+      code.loop(n, i -> {
+        int k = code.op(Code.AND, i, code.constant(31)); code.when(b.here(i), () -> { V v = l == null ? b.at(i) : member(l, g, i); code.when(truth(p, bind(e, 0, c, v), s0, s1), () -> code.set(bits, code.op(Code.OR, code.get(bits), code.op(Code.SHL, code.constant(1), k)))); });
+        code.when(code.or(code.op(Code.EQ, k, code.constant(31)), code.op(Code.EQ, i, last)), () -> { int w = code.get(bits); code.when(code.not(code.op(Code.EQ, w, code.constant(0))), () -> { code.set(all, code.pair(code.get(all), code.op(Code.OR, code.op(Code.SHL, code.op(Code.SHR, i, code.constant(5)), code.constant(32)), w))); code.set(bits, code.constant(0)); }); });
+      });
+      r = q.chosen(code, l == null ? ((Places) b).set : code.constant(terms.of(new SetEnumValue(l, true))), code.get(all));
+    }
+    result(want == Questions.KEPT ? q.filtered(code, r) : r);
+  }
+  /** The form that all of these values have; null if some of them need TLC's own value, or if it is long. */
+  private static Shape common(Value[] l) { if (l.length == 0 || l.length > 1 << 16) return null; Shape r = null; for (Value v : l) { Shape s = Shape.of(v); r = r == null ? s : Shape.join(r, s); if (r.holds() || r.words() > 16) return null; } return r; }
+  /** Whether that is a filter for certain. Over a set that has a list at times, as in {x \in IF p THEN S \X S ELSE {} : ...}, TLC makes a list at once, and that is another value. With `-terse`, TLC writes the condition of a filter, and one that is made here has none. */
+  private static boolean sieved(V v) { return v instanceof V.Filter && tlc2.TLCGlobals.expand && reduced(((V.Filter) v).set) == 0; }
+  /**
+   * Whether TLC finds each member of a set only once, or at least always written in the same way. To list a filter, it looks at every member that it finds below, equal ones too, and the condition can fail for one and not for the other, or print something else. Here only one of them is left.
+   */
+  private boolean single(V s) {
+    if (!open(s)) return true; if (s instanceof V.Filter) return single(((V.Filter) s).set); if (s instanceof V.Other) return onces.computeIfAbsent(value(s), Compiler::single); if (!(s instanceof V.Lots)) return false; V.Lots w = (V.Lots) s;
+    switch (w.kind) { case V.Lots.CAP: case V.Lots.DIFF: return single(w.parts[0]); case V.Lots.PRODUCT: case V.Lots.RECORDS: case V.Lots.FUNCTIONS: case V.Lots.SUBSETS: for (V x : w.parts) if (!single(x)) return false; return true; default: return false; }
+  }
+  private final Map<Value, Boolean> onces = new IdentityHashMap<>();
+  private static boolean single(Value v) {
+    if (v instanceof SetPredValue) return single(((SetPredValue) v).inVal); // a list, or the set below, from which each member comes as often as from the filter
+    try { if (!(v instanceof Enumerable) || Questions.loses(v)) return false; if (Questions.steady(fresh(v, true))) return true; Value[] l = take(fresh(v, true), false).toArray(new Value[0]); return !Questions.hides(l, (SetEnumValue) new SetEnumValue(l.clone(), false).normalize()); } catch (Code.Ask x) { return false; } catch (RuntimeException | StackOverflowError x) { Run.mine(x); return false; }
+  }
   V filter(OpApplNode e, Scope c, V[] s0, V[] s1) {
     V k = tried(e, c, s0, s1); if (k != null) return k;
     V[] d = domains(e, c, s0, s1); V s = d[0]; if (s instanceof V.Loose) return new V.Loose(filter(e, c, s0, s1, ((V.Loose) s).set), ((V.Loose) s).from); if (open(s)) return soon(new V.Filter(e, c, s0, s1, s));
@@ -3371,7 +3420,7 @@ final class Compiler implements ToolGlobals {
     if (std && number && code.attempt(() -> r[0] = method(n.substring(n.lastIndexOf('.') + 1), n, a))) return r[0];
     if (n.equals("tlc2.module.Sequences.Seq")) return new V.Lots(V.Lots.SEQUENCES, a, null);
     if (n.equals("tlc2.module.TLC.Assert")) { code.need(bool(a[0]), "an assertion that fails"); return known(BoolValue.ValTrue); }
-    java.util.function.Supplier<V> ask = () -> made("java " + n, want == Questions.BOOL ? want : n.equals("tlc2.module.FiniteSets.Cardinality") || n.equals("tlc2.module.Sequences.Len") ? Questions.INT : Questions.ANY, v -> quiet.called(m, v), a);
+    java.util.function.Supplier<V> ask = () -> n.equals("tlc2.module.FiniteSets.Cardinality") && sieved(a[0]) ? of(q.sieve(this, "java " + n, Questions.INT, v -> quiet.called(m, v), (V.Filter) a[0]), Questions.INT) : made("java " + n, want == Questions.BOOL ? want : n.equals("tlc2.module.FiniteSets.Cardinality") || n.equals("tlc2.module.Sequences.Len") ? Questions.INT : Questions.ANY, v -> quiet.called(m, v), a);
     // Most sequences are tuples, but TLC takes any function over 1..n for one, and a string, too: these are asked for as before.
     if (Terms.READS && a.length == 1 && a[0] instanceof V.Any) { int w = ((V.Any) a[0]).r; switch (n) {
       case "tlc2.module.FiniteSets.Cardinality": return new V.Int(q.count(code, q.listed(code, w)));

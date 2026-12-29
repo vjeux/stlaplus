@@ -54,10 +54,10 @@ public class Throwable implements java.io.Serializable {
   public final synchronized Throwable[] getSuppressed() { return suppressedExceptions == null ? new Throwable[0] : suppressedExceptions.toArray(new Throwable[0]); }
 
   private void text(StringBuilder b, String indent, String caption, List<Throwable> seen) {
-    if (seen.contains(this)) { b.append(indent).append(caption).append("[CIRCULAR REFERENCE: ").append(this).append("]\n"); return; }
+    if (seen.contains(this)) { b.append(indent).append(caption).append("[CIRCULAR REFERENCE: ").append(this).append("]").append(System.lineSeparator()); return; }
     seen.add(this);
-    b.append(indent).append(caption).append(this).append('\n');
-    for (StackTraceElement e : stackTrace) b.append(indent).append("\tat ").append(e).append('\n');
+    b.append(indent).append(caption).append(this).append(System.lineSeparator());
+    for (StackTraceElement e : stackTrace) b.append(indent).append("\tat ").append(e).append(System.lineSeparator());
     if (suppressedExceptions != null) for (Throwable s : suppressedExceptions) s.text(b, indent + "\t", "Suppressed: ", seen);
     Throwable c = getCause();
     if (c != null) c.text(b, indent, "Caused by: ", seen);

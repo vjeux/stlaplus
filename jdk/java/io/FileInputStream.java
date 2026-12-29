@@ -13,6 +13,8 @@ public class FileInputStream extends InputStream {
     if (fd.fd < 0) throw new IOException("Stream Closed");
     long[] s = new long[8];
     long at = Sys.seek(fd.fd, 0, 1);
+    // Windows says how much is in a pipe, and knows no answer for some other things.
+    if (Sys.windows() && at < 0) { if (at != -29) throw new IOException(Sys.error((int) at)); return Sys.fstat(fd.fd, s) < 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, s[1]); }
     if (at < 0 || Sys.fstat(fd.fd, s) < 0) return Sys.poll(fd.fd, 1, 0) > 0 ? 1 : 0;
     return (int) Math.max(0, Math.min(Integer.MAX_VALUE, s[1] - at));
   }

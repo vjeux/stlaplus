@@ -1039,6 +1039,7 @@ public class ModelChecker extends AbstractChecker
             // {
             // count--;
             // }
+            if (!this.asked) // sTLA+
             this.wait(TLCGlobals.progressInterval);
         }
     }

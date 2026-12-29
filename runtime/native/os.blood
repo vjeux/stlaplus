@@ -12,6 +12,10 @@ pub shareable extern service Os {
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "stla_close";
     fn read(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_read";
     fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "stla_write";
+    /// The same with a place in the heap, in bytes: see memory.c. In browsers nobody calls these three.
+    fn read_in(fd: i32, at: u64, n: u64) -> i64 fails { std.os.Errno } = "stla_read_in";
+    fn write_from(fd: i32, at: u64, n: u64) -> i64 fails { std.os.Errno } = "stla_write_from";
+    fn put_bytes(at: u64, b: [u8]) -> () = "stla_put_bytes";
     fn lseek(fd: i32, at: i64, whence: i32) -> i64 fails { std.os.Errno } = "stla_lseek";
     fn ftruncate(fd: i32, n: i64) -> i32 fails { std.os.Errno } = "stla_ftruncate";
     fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "stla_fsync";
@@ -23,6 +27,8 @@ pub shareable extern service Os {
     fn rmdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "stla_rmdir";
     fn mkdir(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "stla_mkdir";
     fn rename(@ptr a: [u8], @ptr b: [u8]) -> i32 fails { std.os.Errno } = "stla_rename";
+    fn replace(@ptr a: [u8], @ptr b: [u8]) -> i32 fails { std.os.Errno } = "stla_replace";
+    fn named(what: i32, @ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_named";
     fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "stla_chmod";
     fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_getdents64";
     fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_readlink";
@@ -53,7 +59,7 @@ pub shareable extern service Os {
     /// Copies memory of C.
     fn fetch(@ptr mut to: [u8], from_: u64, n: u64) -> u64 = "stla_memcpy";
     fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "stla_pipe2";
-    fn spawn(mut pid: i32, @ptr path: [u8], @ptr actions: [u64], attributes: u64, @ptr args: [u64], @ptr env: [u64]) -> i32 = "stla_posix_spawnp";
+    fn spawn(mut pid: i32, @ptr path: [u8], @ptr actions: [u64], attributes: u64, @ptr args: [u64], @ptr env: [u64], @ptr variables: [u8]) -> i32 = "stla_posix_spawnp";
     fn actions(@ptr mut a: [u64]) -> i32 = "stla_posix_spawn_file_actions_init";
     fn addDup(@ptr mut a: [u64], from: i32, to: i32) -> i32 = "stla_posix_spawn_file_actions_adddup2";
     fn addDir(@ptr mut a: [u64], @ptr path: [u8]) -> i32 = "stla_posix_spawn_file_actions_addchdir_np";
@@ -67,6 +73,18 @@ pub shareable extern service Os {
     fn strerror(e: i32, l: u64) -> u64 = "stla_strerror_l";
     fn gaiStrerror(e: i32) -> u64 = "stla_gai_strerror";
     fn length(at: u64) -> u64 = "stla_strlen";
+    /// A block of memory outside of the heap, which gets its pages when they are used; 0 if there is none. And its end.
+    fn block(bytes: u64) -> u64 = "stla_block";
+    fn leave(at: u64, bytes: u64) -> () = "stla_leave";
+    fn drop(at: u64, bytes: u64) -> () = "stla_drop";
+    fn get64(at: u64) -> u64 = "stla_get64";
+    fn put64(at: u64, v: u64) -> () = "stla_put64";
+    fn get32(at: u64) -> u32 = "stla_get32";
+    fn put32(at: u64, v: u32) -> () = "stla_put32";
+    fn move_(to: u64, from_: u64, n: u64) -> () = "stla_move";
+    fn fill(at: u64, n: u64, v: u64) -> () = "stla_fill";
+    /// The address of a place with an address and a length: those of the heap with `n` elements if `bytes` is 0, else those of a new block of so many bytes, as numbers with 64 bits.
+    fn view(bytes: u64, n: u64) -> u64 = "stla_view";
     /// Gives the first bytes of the heap memory.
     fn commit(bytes: u64) -> i32 = "stla_commit";
     /// How much of so many bytes the system gives in one block.
@@ -90,6 +108,7 @@ pub shareable extern service Os {
     fn enter(at: u64, regs: u64, out: u64, table: u64) -> u64 = "stla_enter";
     /// The first bits of 1 / x, both as the bits of a float.
     fn reciprocal(x: u32) -> u32 = "stla_reciprocal";
+    fn times(a: u64, b: u64, p: u64, m: u64) -> u64 = "stla_times";
     /// See memory.blood.
     fn clear(at: u64, n: u64) -> () = "stla_clear";
     fn put8(at: u64, v: u32) -> () = "stla_put8";
@@ -104,6 +123,7 @@ pub shareable extern service Os {
 /// The name of the user's locale, if the variables name the same one for everything, it has UTF-8 and all of its files are there; else nothing. Then its name and encoding are known, and the C library needs
 /// not load twelve files, which takes longer than all that TLC does with a small model until it reads it.
 pub fn VM.plainLocale(vm: VM) -> Vec<u8> needs { Os } {
+    if std.os.windows() { return Vec.new() } // there, Java does not look at LANG, which other programs like to set
     let e = vm.env.view_of()
     let all: Vec<u8> = Vec.new()
     let lang: Vec<u8> = Vec.new()

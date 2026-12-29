@@ -9,11 +9,15 @@ pub const Files.null: Files = Files { r: 0 }
 @inline(always) pub fn Files.keep(this: Files, sf: u32, k: u64, vm: VM) -> Files { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Files.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Files }
 @inline(always) pub fn Files.cast(o: u32, vm: VM) -> Files fails { Ex } { if o != 0 && !Files.is(o, vm) { fail badCast(o, C_Files, vm) }; Files { r: o } }
-@inline(always) pub fn Files.RANDOM_(vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Random { r: m[225].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Files.RANDOM_set(v: Random, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[225].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Files.RANDOM_(vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Random { r: m[232].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Files.RANDOM_set(v: Random, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[232].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Files.SYNC: i32 = 1052672
 pub const Files.DSYNC: i32 = 4096
 pub const Files.NOFOLLOW: i32 = 131072
+@inline(always) @overflow(wrap) pub fn Files.SHARED_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[233].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Files.SHARED_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[233].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Files.AWAY_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[234].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Files.AWAY_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[234].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Files.init(this: Files) {
     return ()
@@ -79,17 +83,31 @@ pub fn Files.error_int_Path_Path(e: i32, p: Path, other: Path, vm: VM, mut th: T
 }
 
 // ---------------------------------------------------------------- opening
+// On Windows, only a file that was opened here can be deleted and renamed while it is open.
+// There, the system itself takes a file away when it is closed. Elsewhere its name can go at once.
+@overflow(wrap)
 pub fn Files.open(p: Path, flags: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let fd: i32 = Sys.open(Files.zero(p, vm, mut th)?, flags, 438, vm)
+    let fd: i32 = Sys.open(Files.zero(p, vm, mut th)?, flags | Files.SHARED_(vm), 438, vm)
+    if (fd == (-40)) && ((flags & Files.NOFOLLOW) != 0) {
+        Files.open_x1(fd, vm, mut th)?
+        return 0
+    }
     if fd < 0 {
-        Files.open_x1(fd, p, vm, mut th)?
+        Files.open_x2(fd, p, vm, mut th)?
         return 0
     }
     return fd
 }
 
 // A part of open that ends with an exception.
-@cold fn Files.open_x1(fd: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold fn Files.open_x1(fd: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(2, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(Sys.error(fd, vm, mut th)?.keep(sf, 0, vm), S_NOFOLLOW_LINKS_specified, vm, mut th)?.keep(sf, 1, vm), vm, mut th)? }).r)
+}
+
+// A part of open that ends with an exception.
+@cold fn Files.open_x2(fd: i32, p: Path, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.begin(1, vm)
     vm.st(sf, p.r)
     th.begun(sf, vm)?
@@ -117,6 +135,8 @@ pub fn Files.newInputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> Inp
                 }
                 if x.r == LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r {
                     f = f | Files.NOFOLLOW
+                } else if x.r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
+                    f = f | Files.AWAY_(vm)
                 } else if !StandardOpenOption.is(x.r, vm) {
                     Files.newInputStream_x3(x, vm, mut th)?
                     return leave(InputStream.null, sf, mut th)
@@ -127,20 +147,22 @@ pub fn Files.newInputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> Inp
         th.sp = sf
     }
     let fd: i32 = Files.open(path, f, vm, mut th)?
-    {
-        let arr_: Arr = options
-        let len_: i32 = arr_.len(0x9ce7d5e, vm)?
-        let i_: i32 = 0
-        let sf = th.open(1, 1, vm)?
-        while i_ < len_ {
-            th.poll(vm)
-            let x: OpenOption = OpenOption { r: arr_.at(i_, 0xb485477, vm)? }
-            if x.keep(sf, 0, vm).r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
-                let _ = Sys.unlink(Files.zero(path, vm, mut th)?, vm)
+    if Files.AWAY_(vm) == 0 {
+        {
+            let arr_: Arr = options
+            let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+            let i_: i32 = 0
+            let sf = th.open(1, 1, vm)?
+            while i_ < len_ {
+                th.poll(vm)
+                let x: OpenOption = OpenOption { r: arr_.at(i_, 0xb485477, vm)? }
+                if x.keep(sf, 0, vm).r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
+                    let _ = Sys.unlink(Files.zero(path, vm, mut th)?, vm)
+                }
+                i_ = i_ + 1
             }
-            i_ = i_ + 1
+            th.sp = sf
         }
-        th.sp = sf
     }
     let sf = th.open(1, 1, vm)?
     return leave(InputStream { r: FileInputStream.new_FileDescriptor(({ let _ = FileDescriptor.on(vm, mut th)?; FileDescriptor.new_int(fd, vm, mut th)? }).keep(sf, 0, vm), vm, mut th)?.r }, sf, mut th)
@@ -207,7 +229,8 @@ pub fn Files.newOutputStream(path: Path, options: Arr, vm: VM, mut th: Th) -> Ou
                 } else if x.r == StandardOpenOption.DSYNC_(StandardOpenOption.on(vm, mut th)?).r {
                     f = f | Files.DSYNC
                 } else if x.r == StandardOpenOption.DELETE_ON_CLOSE_(StandardOpenOption.on(vm, mut th)?).r {
-                    away = true
+                    away = Files.AWAY_(vm) == 0
+                    f = f | Files.AWAY_(vm)
                 } else if x.r == LinkOption.NOFOLLOW_LINKS_(LinkOption.on(vm, mut th)?).r {
                     f = f | Files.NOFOLLOW
                 } else if !StandardOpenOption.is(x.r, vm) {
@@ -778,12 +801,12 @@ pub fn Files.unique(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
 
 pub fn Files.unique_Path_Str_Str(dir: Path, prefix: Str, suffix: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
     let sf = th.enter(4, 4, vm)?
-    let name: Path = Path.of_Str_Strs(cat3(if prefix.r == 0 { S__0000 } else { prefix }, Files.unique(vm, mut th)?.keep(sf, 0, vm), suffix, vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm)
+    let name: Path = Path.of_Str_Strs(cat3(if prefix.r == 0 { S__0000 } else { prefix }, Files.unique(vm, mut th)?.keep(sf, 0, vm), suffix, vm, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), Path.on(vm, mut th)?, mut th)?.keep(sf, 0, vm)
     if Path.getParent(name.nn(0x66c74a5)?, vm, mut th)?.r != 0 {
         Files.unique_Path_Str_Str_x1(vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
-    return leave(if dir.r == 0 { Path.resolve_Path(Path.of_Str_Strs(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm).nn(0x85b755c)?, name, vm, mut th)? } else { Path.resolve_Path(dir, name, vm, mut th)? }, sf, mut th)
+    return leave(if dir.r == 0 { Path.resolve_Path(Path.of_Str_Strs(System.temp(System.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf, 1, vm), Path.on(vm, mut th)?, mut th)?.keep(sf, 3, vm).nn(0x85b755c)?, name, vm, mut th)? } else { Path.resolve_Path(dir, name, vm, mut th)? }, sf, mut th)
 }
 
 // A part of unique_Path_Str_Str that ends with an exception.
@@ -1283,7 +1306,7 @@ pub fn Files.move_(source: Path, target: Path, options: Arr, vm: VM, mut th: Th)
     let replace: bool = Files.has(options, CopyOption { r: StandardCopyOption.REPLACE_EXISTING_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption { r: StandardCopyOption.COPY_ATTRIBUTES_(StandardCopyOption.on(vm, mut th)?).r }, S_Unsupported_option, vm, mut th)?
     if (Files.has(options, CopyOption { r: StandardCopyOption.ATOMIC_MOVE_(StandardCopyOption.on(vm, mut th)?).r }, CopyOption.null, S__0000, vm, mut th)?) {
         let sf = th.enter(1, 1, vm)?
-        let e: i32 = Sys.rename(Files.zero(source, vm, mut th)?.keep(sf, 0, vm), Files.zero(target, vm, mut th)?, vm)
+        let e: i32 = Sys.replace(Files.zero(source, vm, mut th)?.keep(sf, 0, vm), Files.zero(target, vm, mut th)?, vm)
         if e == (-18) {
             Files.move__x1(source, target, e, vm, mut th)?
             return leave(Path.null, sf, mut th)
@@ -1405,6 +1428,10 @@ pub fn Files.isSameFile(path: Path, path2: Path, vm: VM, mut th: Th) -> bool nee
 }
 
 pub fn Files.isHidden(path: Path, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if Sys.windows() {
+        let sf = th.enter(1, 1, vm)?
+        return leave(Drives.hidden(Files.zero(path, vm, mut th)?.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+    }
     let n: Path = Path.getFileName(path.nn(0x3a2e044)?, vm, mut th)?
     let sf = th.open(1, 1, vm)?
     return leave((n.r != 0) && Str.startsWith_Str(Path.toString(n.keep(sf, 0, vm), vm, mut th)?.nn(0xff1bd82)?, S__6df7, vm)?, sf, mut th)
@@ -1451,8 +1478,8 @@ pub fn Files.list(dir: Path, vm: VM, mut th: Th) -> Stream needs { Os } fails { 
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Host.names(Files.zero(dir, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.r }.keep(sf, 2, vm).nn(0xd7213db)?, vm, mut th)?.keep(sf, 1, vm)
         while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
             th.poll(vm)
-            let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-            let _ = { let t3: List_java = l; let t4: Object = Object { r: ({ let t1: Path = dir; let t2: Path = Path.new(s.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm); Path.resolve_Path(t1.nn(0x2ef23c0)?, t2, vm, mut th)? }).r }.keep(sf, 4, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
+            let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf, 2, vm)
+            let _ = { let t3: List_java = l; let t4: Object = Object { r: ({ let t1: Path = dir; let t2: Path = Path.named(s, Path.on(vm, mut th)?, mut th)?.keep(sf, 3, vm); Path.resolve_Path(t1.nn(0x2ef23c0)?, t2, vm, mut th)? }).r }.keep(sf, 4, vm); List_java.add_Object_v(t3.nn(0x08a22e0)?, t4, vm, mut th)? }
         }
         th.sp = sf + 1
     }
@@ -1485,8 +1512,8 @@ pub fn Files.walk_Path_List_java(p: Path, l: List_java, vm: VM, mut th: Th) need
             th.more(sf, 2, 4, vm)
             while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
                 th.poll(vm)
-                let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
-                Files.walk_Path_List_java(({ let t1: Path = p; let t2: Path = Path.new(s.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm); Path.resolve_Path(t1.nn(0x17f08f7)?, t2, vm, mut th)? }).keep(sf, 3, vm), l, vm, mut th)?
+                let s: Str = Str.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+                Files.walk_Path_List_java(({ let t1: Path = p; let t2: Path = Path.named(s, Path.on(vm, mut th)?, mut th)?.keep(sf, 2, vm); Path.resolve_Path(t1.nn(0x17f08f7)?, t2, vm, mut th)? }).keep(sf, 3, vm), l, vm, mut th)?
             }
             th.sp = sf + 2
         }
@@ -1522,15 +1549,17 @@ pub fn Files.walk_Path_FileVisitOptions(start: Path, options: Arr, vm: VM, mut t
 // Static initializers
 pub fn Files.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Files.RANDOM_set(Random.new(vm, mut th)?, vm)
+    Files.SHARED_set(if Sys.windows() { 16777216i32 } else { 0 }, vm)
+    Files.AWAY_set(if Sys.windows() { 33554432i32 } else { 0 }, vm)
     return ()
 }
-@inline(always) pub fn Files.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(224) { return vm }; Files.start(vm, mut th)?; vm }
+@inline(always) pub fn Files.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(231) { return vm }; Files.start(vm, mut th)?; vm }
 @cold pub fn Files.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(224, C_Files, vm, mut th)? { return () }
+    if !initBegin(231, C_Files, vm, mut th)? { return () }
     try {
         Files.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(224, C_Files, e, vm, mut th) } }
-    initEnd(224, vm)
+    } catch { e => { fail initFailed(231, C_Files, e, vm, mut th) } }
+    initEnd(231, vm)
 }
 
 // java.nio.file.DirectoryStream$Filter for java.nio.file.Files.lambda$newDirectoryStream$0(Ljava.nio.file.Path;)Z

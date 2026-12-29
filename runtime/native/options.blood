@@ -26,6 +26,8 @@ pub struct Options {
     pub least: u64
     pub stack: u64
     pub ram: u64
+    /// How many words behind the class stand on the command line itself, and not in a file.
+    pub typed: u64
     /// `-XX:-UseContainerSupport` was there.
     pub alone: bool
     /// The collector that somebody chose, as a bit, or 0.
@@ -36,6 +38,8 @@ pub struct Options {
     pub start: f64
     /// One of the options for such parts was there.
     pub free: bool
+    /// `-XX:+UseCompressedOops` was there: 1, or 2 with a minus.
+    pub short: u32
     pub processors: u32
     /// What the program may use: processors, and the machine's memory in bytes.
     pub cores: u32
@@ -60,7 +64,7 @@ struct Quit {}
 const FATAL: str = "Error: Could not create the Java Virtual Machine.\nError: A fatal exception has occurred. Program will exit.\n"
 const VERSION: str = "sTLA+ version \"21.0.13\"\n"
 /// The line below it. The first line has the number of the Java that this program stands for, because scripts read it.
-const RELEASE: str = "Release 1.12.0 of sTLA+: tlaplus 7c00e6c4f (TLC 2026.12.16), in place of Java 21.0.13\n"
+const RELEASE: str = "Release 1.13.0 of sTLA+: tlaplus 7c00e6c4f (TLC 2026.12.16), in place of Java 21.0.13\n"
 
 pub fn add(mut v: Vec<u8>, s: str) { append(mut v, s) }
 pub fn append(mut v: Vec<u8>, s: [u8]) { for c in s { v.push(c) } }
@@ -288,6 +292,7 @@ fn Options.tune(mut o: Options, s: [u8], mut t: Tuning) fails { Quit } {
         if equal(name, "UnlockExperimentalVMOptions") { t.experimental = on }
         if equal(name, "ExitOnOutOfMemoryError") { o.last = on }
         if equal(name, "UseContainerSupport") { o.alone = !on }
+        if equal(name, "UseCompressedOops") { o.short = if on { 1 } else { 2 } }
         let k: u32 = if equal(name, "UseSerialGC") { 1 } else if equal(name, "UseParallelGC") { 2 } else if equal(name, "UseG1GC") { 4 } else if equal(name, "UseZGC") { 8 } else if equal(name, "UseShenandoahGC") { 16 } else if equal(name, "UseEpsilonGC") { 32 } else { 0 }
         if k != 0 { t.collectors = if on { t.collectors | k } else { t.collectors & ~k } }
         if k == 4 { t.first = on }
@@ -486,6 +491,7 @@ fn listed(l: [u8], w: str) -> bool { let i: u64 = 0; while i <= l.len() { let e 
 
 /// Limits of containers: fewer processors, less memory.
 fn contained(mut cores: u32, mut memory: u64, mut warn: Vec<u8>) needs { Os } {
+    if std.os.windows() { return () }
     let c = small("/sys/fs/cgroup/cgroup.controllers")
     let two = there("/sys/fs/cgroup/cgroup.controllers")
     let list: Vec<u8> = Vec.new()
@@ -582,6 +588,7 @@ fn Options.gather(mut o: Options, given: Vec<Vec<u8>>, from: str, mut to: Vec<Ve
         let a = given[i].view_of()
         i += 1
         // Behind the main class nothing has a meaning.
+        if state == 2 && from.len() == 0 { o.typed += 1 }
         if state == 2 || !files || a.len() < 2 || a[0] != '@' { o.one(a, from, [], mut to, mut files, mut state)?; continue }
         if a[1] == '@' { o.one(a[1..a.len()], from, [], mut to, mut files, mut state)?; continue }
         let name = a[1..a.len()]
@@ -687,16 +694,18 @@ fn expanded(p: [u8]) -> Vec<u8> needs { Os } {
     let r: Vec<u8> = Vec.new()
     let i: u64 = 0
     loop {
-        let e = std.bytes.find_byte(p, i, p.len(), ':')
+        let e = std.bytes.find_byte(p, i, p.len(), BETWEEN)
         let x = p[i..e]
         let l: Vec<u8> = Vec.new()
-        if x.len() > 0 && x[x.len() - 1] == '*' && (x.len() == 1 || x[x.len() - 2] == '/') && !there(x) { l = jars(x[0..x.len() - 1]) }
+        if x.len() > 0 && x[x.len() - 1] == '*' && (x.len() == 1 || x[x.len() - 2] == '/' || std.os.windows() && x[x.len() - 2] == '\\') && !there(x) { l = jars(x[0..x.len() - 1]) }
         append(mut r, if l.len() > 0 { l.view_of() } else { x })
         if e == p.len() { return r }
-        r.push(':')
+        r.push(BETWEEN)
         i = e + 1
     }
 }
+/// What stands between two parts of a class path.
+const BETWEEN: u8 = if std.os.windows() { ';' } else { ':' }
 /// The jars of a directory in the order of the system, with `:` between them.
 fn jars(d: [u8]) -> Vec<u8> needs { Os } {
     let r: Vec<u8> = Vec.new()
@@ -712,7 +721,7 @@ fn jars(d: [u8]) -> Vec<u8> needs { Os } {
             let all = b.view_of()[i + 19..n.to_u64()]
             let name = all[0..find(all, 0)]
             let k = name.len()
-            if k >= 4 && (equal(name[k - 4..k], ".jar") || equal(name[k - 4..k], ".JAR")) && find(name, ':') == k { if r.len() > 0 { r.push(':') }; append(mut r, d); append(mut r, name) }
+            if k >= 4 && (equal(name[k - 4..k], ".jar") || equal(name[k - 4..k], ".JAR")) && find(name, BETWEEN) == k { if r.len() > 0 { r.push(BETWEEN) }; append(mut r, d); append(mut r, name) }
             i += u16At(b, i + 16)
         }
     }
@@ -732,12 +741,14 @@ fn Options.part(o: Options, ram: u64) -> u64 needs { Os } {
     // Half of the addresses at most.
     let limit = Os.limit()
     if limit != 0 && limit / 2 < h { h = limit / 2 }
+    // A reference in Java has 32 bits as long as the heap ends below 32 GB, and it begins at 2 GB. So Java takes no more than that by itself, less one unit of its collector, unless somebody says how much memory counts. If nobody has chosen a collector, this program says what Java does with the parallel one, see `shown`.
+    if o.short == 1 || o.short == 0 && !o.free && o.ram == 0 { h = std.num.min<u64>(h, 32212254720 - (if o.collector == 4 || o.collector == 16 { 33554432 } else { 2097152 })) }
     std.num.max<u64>(h, o.least)
 }
 
 /// Reads all of it: the variables, which are `name=value` with a zero behind each, the arguments, files.
 pub fn options(args: Vec<std.bytes.Bytes>, env: [u8]) -> Options needs { Os } {
-    let o = Options { properties: Vec.new(), given: Vec.new(), rest: Vec.new(), jar: false, lone: true, dry: false, switches: Vec.new(), system: false, heap: 0, least: 0, stack: 0, ram: 0, alone: false, collector: 0, percent: -1.0, small: -1.0, start: -1.0, free: false, processors: 0, cores: 0, physical: 0, last: false, hook: Vec.new(), logs: false, count: false, stress: 0, first: Vec.new(), out: Vec.new(), err: Vec.new(), ready: false, code: 0 }
+    let o = Options { properties: Vec.new(), given: Vec.new(), rest: Vec.new(), jar: false, lone: true, dry: false, switches: Vec.new(), system: false, heap: 0, least: 0, stack: 0, ram: 0, typed: 0, alone: false, short: 0, collector: 0, percent: -1.0, small: -1.0, start: -1.0, free: false, processors: 0, cores: 0, physical: 0, last: false, hook: Vec.new(), logs: false, count: false, stress: 0, first: Vec.new(), out: Vec.new(), err: Vec.new(), ready: false, code: 0 }
     o.ready = try { o.all(args, env)?; true } catch { Quit {} => false }
     o
 }

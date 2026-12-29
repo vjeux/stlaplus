@@ -19,7 +19,7 @@ final class Loops {
 
   /** All of this for the states that are done. Those that are not have no steps, so they are in no component. */
   Loops(Live l) {
-    live = l; graph = l.graph; each = graph.each; done = l.done; if (done >= 1 << 30) throw new OutOfMemoryError(); words = graph.nodes + graph.states + graph.steps; alone = new long[64 * (words + 1)]; num = new int[done]; for (int r = 0; r < done && r < l.inits; r++) if (num[r] == 0) from(r); first[many] = size; kinds();
+    live = l; graph = l.graph; each = graph.each; done = l.upto(); if (done >= 1 << 30) throw new OutOfMemoryError(); words = graph.nodes + graph.states + graph.steps; alone = new long[64 * (words + 1)]; any = new long[graph.steps]; Arrays.fill(any, -1); num = new int[done]; for (int r = 0; r < done && r < l.inits; r++) if (num[r] == 0) from(r); first[many] = size; kinds();
   }
   /** Tarjan's search. For each state in work: the piece with its record, the next step, the end of its steps, and the lowest number that it can reach. */
   private int[] open = new int[256], key = new int[64], edge = new int[64], stop = new int[64], low = new int[64]; private long[][] in = new long[64][]; private int opened, count;
@@ -125,15 +125,24 @@ final class Loops {
   }
   /** All of them, before {@link Cycle} looks. */ private void steps() { for (int c = 0; c < many; c++) steps(c); }
   private static boolean enough(Live.Side s, long[] state, long[] step) { return s.may(state, step); }
-  /** What all states of a component have together, and all steps between them; only those states count that go with a node of the tableau in which a behavior can stay. */
+  /** As if all tests of steps would hold somewhere. */ private final long[] any;
+  /**
+   * What all states of a component have together, and all steps between them; only those states count that go with a node of the tableau in which a behavior can stay. What the states say is there already, and what the steps say has to be worked out, see `settle`. So the states come first: if no step
+   * could help them, nobody looks at the steps. In one model with 25 million states and <>P that was so for all of them, and 169 million steps were tested for nothing.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: whether a step is one of an action is worked out only where the check needs it (docs/engine.md, "Errors come at TLC's time").
+   */
   private boolean may(Live.Side s, int c, long[] state, long[] step) {
-    steps(c);
     Arrays.fill(state, 0); Arrays.fill(step, 0); long kept = 0; int mark = SEVERAL + c;
     for (int i = first[c]; i < first[c + 1]; i++) {
-      int k = states[i]; if (s.nodes > 0) { long m = nodes(s, k); if (m == 0) continue; kept |= m; } long p = graph.at(k); long[] r = graph.part(p); int e = (int) p + 1, z = e + (int) r[e - 1];
+      int k = states[i]; if (s.nodes > 0) { long m = nodes(s, k); if (m == 0) continue; kept |= m; } if (state.length == 0) continue; long p = graph.at(k); long[] r = graph.part(p); int z = (int) p + 1 + (int) r[(int) p];
       for (int w = 0; w < state.length; w++) state[w] |= r[z + each + w];
+    }
+    boolean no = s.nodes > 0 && (kept == 0 || !s.keeps(kept)) || !enough(s, state, any); if (no && Run.MACHINE != 2) return false; steps(c);
+    for (int i = first[c]; i < first[c + 1]; i++) {
+      int k = states[i]; if (s.nodes > 0 && nodes(s, k) == 0) continue; long p = graph.at(k); long[] r = graph.part(p); int e = (int) p + 1, z = e + (int) r[e - 1];
       for (; e <= z; e += each) { int to = (int) r[e]; if (to >= done || num[to] != mark || s.nodes > 0 && nodes(s, to) == 0) continue; for (int w = 0; w < step.length; w++) step[w] |= graph.step(r, e, w); }
     }
-    return (s.nodes == 0 || kept != 0 && s.keeps(kept)) && enough(s, state, step);
+    boolean yes = (s.nodes == 0 || kept != 0 && s.keeps(kept)) && enough(s, state, step); if (no && yes) throw new IllegalStateException("a component is enough, although its states are not"); return yes;
   }
 }

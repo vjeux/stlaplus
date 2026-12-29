@@ -1,76 +1,61 @@
 // The memory of the heap, and what Blood cannot say about it: large pieces at once, and parts of words. All numbers are
 // positions in the heap. The Blood side is in memory.blood.
 #define _GNU_SOURCE
-#include <dlfcn.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <unistd.h>
 #if defined(__x86_64__)
 #include <xmmintrin.h>
 #endif
 
 enum { PAGE = 65536 }; // at least a page, on all machines
+/// The heap: addresses for more than the program uses, and memory for a part of them.
+static char *heap;
+static size_t whole;
+/// An address and a length, as Blood has them in a view of memory. The caller reads it at once.
+typedef struct { void *at; size_t n; } View;
+
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #if defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
 extern int stla_linux_signal(int s), stla_own_signal(int s); // system.c
-#else
-extern void *__libc_calloc(size_t n, size_t size);
-extern void __libc_free(void *p);
 #endif
-static char *heap;
-static int given; // how often the program got the heap
-static size_t whole; // addresses that belong to it
 
 /// A block of addresses. The system gives memory for a part of it when that is used first, and does not compare its size with the
 /// memory that there is: without this, Linux refuses blocks as large as the machine's memory if there is no swap space.
 static char *block(size_t bytes, int access) {
   char *p = mmap(0, bytes + PAGE, access, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED || mprotect(p, PAGE, PROT_READ | PROT_WRITE)) return 0;
-  p += PAGE;
-#if !defined(__APPLE__)
-  // What the C library has before a large block, so that it can free this one.
-  ((size_t *) p)[-2] = PAGE - 16;
-  ((size_t *) p)[-1] = (bytes + 16) | 2;
-#endif
-  return p;
+  return p + PAGE;
 }
 
-// The heap's array has room for any index that the program can compute, so that no access needs a check, and gets memory only for the part that is used. The program asks for it twice, as
-// numbers with 32 and with 64 bits (`mem` and `wide` in runtime/heap.blood), and gets the same memory. These are the first two requests that are so long.
+/// Takes the memory of a part away, but not its addresses.
+static void forget(char *p, size_t bytes) {
 #if defined(__APPLE__)
-// These two stand in front of those of the C library for the program itself. The library goes on with its own, and gives large blocks no memory before they are used either.
-void *calloc(size_t n, size_t size) {
-  static void *(*real)(size_t, size_t);
-  size_t bytes;
-  if (heap && given < 2 && !__builtin_mul_overflow(n, size, &bytes) && bytes >= (size_t) 1 << 36) { given++; return heap; }
-  if (!real) real = (void *(*)(size_t, size_t)) dlsym(RTLD_NEXT, "calloc");
-  return real(n, size);
-}
-void free(void *p) {
-  static void (*real)(void *);
-  if (!p || p == heap) return;
-  if (!real) real = (void (*)(void *)) dlsym(RTLD_NEXT, "free");
-  real(p);
-}
+  // There, `madvise` leaves the old words where they are. New memory in the same place has zeros.
+  mmap(p, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 #else
-void *calloc(size_t n, size_t size) {
-  size_t bytes;
-  if (__builtin_mul_overflow(n, size, &bytes) || bytes < (size_t) 1 << 28 || bytes >> 47) return __libc_calloc(n, size);
-  bytes = (bytes + PAGE - 1) & -(size_t) PAGE;
-  if (given == 2 || !heap || bytes < (size_t) 1 << 36) return block(bytes, PROT_READ | PROT_WRITE);
-  given++;
-  return heap;
-}
-// The heap stays until the program ends.
-void free(void *p) { if (p != heap || !p) __libc_free(p); }
+  madvise(p, bytes, MADV_DONTNEED);
 #endif
+}
+
+// The heap's array has room for any index that the program can compute, so that no access needs a check, and gets memory only for the part that is used. The program looks at the same memory as numbers with 32 and with 64 bits (`mem` and `wide` in
+// runtime/heap.blood).
+
+/// A block of addresses outside of the heap; 0 if there is none. A page of it gets memory, with zeros, when somebody uses it first.
+size_t stla_block(size_t bytes) { void *p = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? 0 : (size_t) p; }
+/// Gives a whole block back.
+void stla_leave(size_t at, size_t bytes) { munmap((void *) at, bytes); }
+/// Gives the memory of a part of a block back, and keeps its addresses: whoever uses it again finds zeros. Both numbers are multiples of 65536.
+void stla_drop(size_t at, size_t bytes) { forget((char *) at, bytes); }
 
 // The remainders of numbers with a point. The C library has a new version of these two since 2.38, which leaves `errno` alone; the results are the same, because they are always exact. With the old ones the program also runs where the C library is
 // older, from 2.34 on.
@@ -92,14 +77,7 @@ int stla_reserve(size_t most, size_t bytes) {
 /// Gives memory behind the part that the program uses. Both numbers are multiples of a page.
 int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect(heap + at, bytes, PROT_READ | PROT_WRITE) : -1; }
 /// Takes memory back that the program does not need. If the system refuses, the program has more than it should, and nothing else changes.
-void stla_give_back(size_t at, size_t bytes) {
-#if defined(__APPLE__)
-  // There, `madvise` leaves the old words where they are. New memory in the same place has zeros.
-  mmap(heap + at, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-#else
-  madvise(heap + at, bytes, MADV_DONTNEED);
-#endif
-}
+void stla_give_back(size_t at, size_t bytes) { forget(heap + at, bytes); }
 
 /// The native stack of threads that start from now on. Blood asks for 8 MiB for each, and it asks this function, which stands in front of the one of the
 /// C library.
@@ -215,13 +193,148 @@ size_t stla_code(const uint8_t *code, size_t n) {
 #endif
 }
 void stla_code_free(size_t at, size_t n) { munmap((void *) at, n); }
-size_t stla_heap(void) { return (size_t) heap; }
 /// Runs generated code. Another thread can have written it. On ARM this one may have read what stood there before, long ago, and only forgets that when it is told: the caller has got the address after the code was complete, and `isb` comes after that.
 uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) {
 #if defined(__aarch64__)
   __asm__ volatile("isb" : : : "memory");
 #endif
   return ((uint64_t (*)(uint64_t *, uint64_t *, uint64_t *)) at)(regs, out, table);
+}
+
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Windows counts memory as soon as somebody may use it, and gives no more than there is, together with its page file. So nothing has memory at the start. A thread that touches a place without it gets here (`touched`), and goes on when it has some:
+// that is what Linux and macOS do by themselves. Places that nobody may use, because `stla_commit` and `stla_extend` have not named them, stay an error, as there.
+enum { PIECE = 1 << 20, UNIT = 1 << 15 }; // how much comes at once, and the unit of `named`: a block of the collector
+static size_t rounded(size_t n, size_t to) { return (n + to - 1) & -to; }
+static unsigned char *named; // a bit for each unit of the heap
+/// The blocks outside of the heap, in no order; a place with the address 0 is free. Whoever looks for one while others come and go only has to find those that are there all the time.
+static struct Blocks { struct { size_t at, n; } of[500]; struct Blocks *next; } blocks;
+static SRWLOCK coming = SRWLOCK_INIT;
+static size_t least(size_t a, size_t b) { return a < b ? a : b; }
+static int may(size_t at) { return __atomic_load_n(&named[at / UNIT / 8], __ATOMIC_ACQUIRE) >> (at / UNIT % 8) & 1; }
+static void lost(size_t n) {
+  char m[] = "#\n# There is insufficient memory to continue.\n# Windows did not give           more bytes.\n", *p = strstr(m, "           more") + 10;
+  for (; n > 0; n /= 10) *--p = (char) ('0' + n % 10);
+  DWORD w;
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), m, sizeof m - 1, &w, 0);
+  TerminateProcess(GetCurrentProcess(), 1);
+}
+static LONG CALLBACK touched(EXCEPTION_POINTERS *e) {
+  const EXCEPTION_RECORD *r = e->ExceptionRecord;
+  if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2 || r->ExceptionInformation[0] > 1) return EXCEPTION_CONTINUE_SEARCH;
+  size_t a = r->ExceptionInformation[1], at = a - (size_t) heap, from, n;
+  if (at < whole) {
+    if (!may(at)) return EXCEPTION_CONTINUE_SEARCH;
+    // The part of the piece around this place that may be used.
+    for (from = at & -(size_t) UNIT; from % PIECE != 0 && may(from - UNIT); from -= UNIT);
+    for (n = UNIT; (from + n) % PIECE != 0 && from + n < whole && may(from + n); n += UNIT);
+    from += (size_t) heap;
+  } else {
+    size_t b = 0;
+    from = n = 0;
+    for (struct Blocks *l = &blocks; l && !b; l = __atomic_load_n(&l->next, __ATOMIC_ACQUIRE))
+      for (int i = 0; i < 500 && !b; i++) { from = __atomic_load_n(&l->of[i].at, __ATOMIC_ACQUIRE); n = l->of[i].n; if (from && a - from < n) b = from; }
+    if (!b) return EXCEPTION_CONTINUE_SEARCH;
+    from = a - (a - b) % PIECE;
+    n = least(PIECE, b + n - from);
+  }
+  if (!VirtualAlloc((void *) from, n, MEM_COMMIT, PAGE_READWRITE)) lost(n);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+int stla_reserve(size_t most, size_t bytes) {
+  heap = VirtualAlloc(0, whole = most, MEM_RESERVE, PAGE_READWRITE);
+  if (!heap) heap = VirtualAlloc(0, whole = rounded(bytes, PAGE), MEM_RESERVE, PAGE_READWRITE);
+  named = heap ? VirtualAlloc(0, whole / UNIT / 8 + 1, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : 0;
+  return named && AddVectoredExceptionHandler(1, touched) ? 0 : -1;
+}
+/// Names a part of the heap that may be used from now on.
+int stla_extend(size_t at, size_t bytes) {
+  if (at + bytes > whole) return -1;
+  for (size_t u = at / UNIT, z = rounded(at + bytes, UNIT) / UNIT; u < z; u++) __atomic_fetch_or(&named[u / 8], (unsigned char) (1 << u % 8), __ATOMIC_RELEASE);
+  return 0;
+}
+int stla_commit(size_t bytes) { return stla_extend(0, bytes); }
+/// The next one who touches it gets new memory, with zeros.
+void stla_give_back(size_t at, size_t bytes) { VirtualFree(heap + at, bytes, MEM_DECOMMIT); }
+size_t stla_block(size_t bytes) {
+  size_t p = (size_t) VirtualAlloc(0, bytes, MEM_RESERVE, PAGE_READWRITE);
+  if (!p) return 0;
+  AcquireSRWLockExclusive(&coming);
+  struct Blocks *l = &blocks;
+  int i = 0;
+  while (l->of[i].at) {
+    if (++i < 500) continue;
+    i = 0;
+    if (!l->next) __atomic_store_n(&l->next, VirtualAlloc(0, sizeof *l, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE), __ATOMIC_RELEASE);
+    l = l->next;
+    if (!l) break;
+  }
+  if (l) { l->of[i].n = bytes; __atomic_store_n(&l->of[i].at, p, __ATOMIC_RELEASE); }
+  ReleaseSRWLockExclusive(&coming);
+  if (!l) { VirtualFree((void *) p, 0, MEM_RELEASE); return 0; }
+  return p;
+}
+void stla_leave(size_t at, size_t bytes) {
+  AcquireSRWLockExclusive(&coming);
+  for (struct Blocks *l = &blocks; l; l = l->next) for (int i = 0; i < 500; i++) if (l->of[i].at == at) __atomic_store_n(&l->of[i].at, 0, __ATOMIC_RELEASE);
+  ReleaseSRWLockExclusive(&coming);
+  VirtualFree((void *) at, 0, MEM_RELEASE);
+}
+void stla_drop(size_t at, size_t bytes) { VirtualFree((void *) at, bytes, MEM_DECOMMIT); }
+size_t stla_limit(void) { return 0; }
+size_t stla_fits(size_t bytes) {
+  for (size_t n = bytes; n > PAGE; n /= 2) { void *p = VirtualAlloc(0, n, MEM_RESERVE, PAGE_READWRITE); if (p) { VirtualFree(p, 0, MEM_RELEASE); return n == bytes ? n : n / 2; } }
+  return PAGE;
+}
+
+/// The native stack of threads that start from now on: addresses, which get memory when the stack grows. Blood asks this function for 8 MiB for each, because it stands in front of the one of the system.
+static size_t stacks;
+void stla_stacks(size_t bytes) { stacks = bytes; }
+HANDLE started(SECURITY_ATTRIBUTES *a, SIZE_T stack, LPTHREAD_START_ROUTINE f, void *x, DWORD flags, DWORD *id) __asm__("CreateThread");
+HANDLE started(SECURITY_ATTRIBUTES *a, SIZE_T stack, LPTHREAD_START_ROUTINE f, void *x, DWORD flags, DWORD *id) {
+  return CreateRemoteThread(GetCurrentProcess(), a, stack < stacks ? rounded(stacks, PAGE) : stack, f, x, flags | STACK_SIZE_PARAM_IS_A_RESERVATION, id);
+}
+
+int32_t stla_processor(void) {
+#if defined(__x86_64__)
+  return 1;
+#else
+  return 0;
+#endif
+}
+size_t stla_code(const uint8_t *code, size_t n) {
+  DWORD old;
+  char *p = VirtualAlloc(0, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!p) return 0;
+  memcpy(p, code, n);
+  if (!VirtualProtect(p, n, PAGE_EXECUTE_READ, &old)) { VirtualFree(p, 0, MEM_RELEASE); return 0; }
+  FlushInstructionCache(GetCurrentProcess(), p, n);
+  return (size_t) p;
+}
+void stla_code_free(size_t at, size_t n) { (void) n; VirtualFree((void *) at, 0, MEM_RELEASE); }
+#if defined(__x86_64__)
+/// Runs generated code, which is written for the calls of Linux: the three arguments come in rdi, rsi and rdx. Windows has them in other registers, and wants rdi, rsi and xmm6 to xmm15 back as they were. The code uses no vector registers, so
+/// two are enough.
+__attribute__((naked)) uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) {
+  __asm__(".seh_proc stla_enter\n pushq %rdi\n .seh_pushreg %rdi\n pushq %rsi\n .seh_pushreg %rsi\n subq $8, %rsp\n .seh_stackalloc 8\n .seh_endprologue\n"
+          " movq %rdx, %rdi\n movq %r8, %rsi\n movq %r9, %rdx\n callq *%rcx\n addq $8, %rsp\n popq %rsi\n popq %rdi\n retq\n .seh_endproc");
+}
+#else
+uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) { return 0; }
+#endif
+#endif
+
+size_t stla_heap(void) { return (size_t) heap; }
+/// A view of memory, as Blood has it: the address and `n` elements. That of the heap, or of a new block outside of it with so many bytes, as numbers with 64 bits.
+const View *stla_view(size_t bytes, size_t n) {
+  static View v;
+  v.at = bytes ? (void *) stla_block(bytes) : heap;
+  v.n = !v.at ? 0 : bytes ? bytes / 8 : n;
+  return &v;
 }
 
 /// The first 12 bits of 1 / x. Java's functions begin with this instruction, and some of their results depend on what the processor makes of it.
@@ -236,8 +349,24 @@ uint32_t stla_reciprocal(uint32_t x) {
   return u.i;
 }
 
+#include "times.h"
+
 /// Sets words to 0 that no other thread knows.
 void stla_clear(size_t at, size_t n) { memset((uint32_t *) heap + at, 0, n * 4); }
+
+/// The system reads a file right into the heap, or writes from it: `at` counts bytes. The array is alive as long as somebody waits for that, and nothing in the heap ever moves.
+int64_t stla_read(int fd, void *b, size_t n), stla_write(int fd, const void *b, size_t n); // system.c, windows.c
+static void *room_at(size_t at, size_t n) {
+#if defined(_WIN32)
+  // Windows does not ask `touched` for a page without memory, the call would fail.
+  for (size_t i = at & ~(size_t) 4095; i < at + n; i += 4096) (void) *(volatile char *) (heap + i);
+#endif
+  return heap + at;
+}
+int64_t stla_read_in(int fd, size_t at, size_t n) { return stla_read(fd, room_at(at, n), n); }
+int64_t stla_write_from(int fd, size_t at, size_t n) { return stla_write(fd, room_at(at, n), n); }
+/// Bytes from outside of the heap.
+void stla_put_bytes(size_t at, const void *b, size_t n) { memcpy(room_at(at, n), b, n); }
 
 // Java promises that an element of an array is read and written as a whole, and that its neighbors stay as they are, whatever
 // other threads do at the same time. So a byte or a char is written on its own, and copies never split a char or a word. The C
@@ -276,19 +405,34 @@ MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy32)
 MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy16)
 void stla_copy8(size_t to, size_t from, size_t n) { memmove(heap + to, heap + from, n); }
 
+// The same for blocks outside of the heap, by their addresses. Two threads may use one word at the same time: each of them sees it as somebody has written it, and nothing in between.
+uint64_t stla_get64(size_t at) { return __atomic_load_n((uint64_t *) at, __ATOMIC_RELAXED); }
+void stla_put64(size_t at, uint64_t v) { __atomic_store_n((uint64_t *) at, v, __ATOMIC_RELAXED); }
+uint32_t stla_get32(size_t at) { return __atomic_load_n((uint32_t *) at, __ATOMIC_RELAXED); }
+void stla_put32(size_t at, uint32_t v) { __atomic_store_n((uint32_t *) at, v, __ATOMIC_RELAXED); }
+/// Copies words of 64 bits that nobody else writes at the same time, and gives many of them one value.
+void stla_move(size_t to, size_t from, size_t n) { memmove((void *) to, (const void *) from, n * 8); }
+void stla_fill(size_t at, size_t n, uint64_t v) { uint64_t *p = (uint64_t *) at; for (size_t i = 0; i < n; i++) p[i] = v; }
+
 /// Copies words of the program into the heap.
 void stla_words(size_t to, const uint32_t *from, size_t n) { memcpy((uint32_t *) heap + to, from, n * 4); }
 
 // ---------------------------------------------------------------- the processor
 
 // Blood lets Clang use what most processors have: AVX2 for x86-64, and for ARM the atomic instructions and dot products of ARMv8.2. On an older one the program would end with "Illegal instruction" before it says anything. So this runs before all else, and must not use any of that itself.
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__)
 __attribute__((constructor(101), target("arch=x86-64"), noinline)) static void old(void) {
   __builtin_cpu_init();
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("fma")) return;
   static const char m[] = "sTLA+ needs a processor with AVX2 (Intel since 2013, AMD since 2015), and this one does not have it.\n";
+#if defined(_WIN32)
+  DWORD w;
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), m, sizeof m - 1, &w, 0);
+  TerminateProcess(GetCurrentProcess(), 1);
+#else
   if (write(2, m, sizeof m - 1)) {}
   _exit(1);
+#endif
 }
 #elif defined(__linux__) && defined(__aarch64__)
 #include <sys/auxv.h>

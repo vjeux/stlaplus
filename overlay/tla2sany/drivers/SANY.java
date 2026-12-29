@@ -220,7 +220,7 @@ public class SANY {
       out.log(LogLevel.ERROR, e.toString());
       throw new FrontEndException(e);
     }
-    finally { stla.Memory.reading(false); } // sTLA+
+    finally { stla.Memory.reading(false); tla2sany.semantic.LevelNode.forget(); } // sTLA+
 
     return settings.doStrictErrorCodes
         ? SanyExitCode.fromCode(spec.getErrorLevel())

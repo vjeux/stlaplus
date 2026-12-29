@@ -21,7 +21,15 @@ For a Mac with an Intel processor it is `stla-macos-x86_64.tar.gz`.
 
 For **Linux** it is `stla-linux-x86_64.tar.gz` or `stla-linux-arm64.tar.gz`. It needs the GNU C library 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9), and a processor with AVX2 (nearly all since 2013) or ARMv8.2 (Raspberry Pi 5, AWS Graviton2). The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
-For **Windows** there is no program yet, but the one for Linux works in WSL 2: open Ubuntu there and use `stla-linux-x86_64.tar.gz`.
+For **Windows** on x86-64, type this into PowerShell or the command prompt:
+
+```
+curl.exe -LO https://github.com/vjeux/stlaplus/releases/latest/download/stla-windows-x86_64.zip
+tar -xf stla-windows-x86_64.zip
+.\stla\stla tlc MySpec
+```
+
+It needs a processor with AVX2, and was tested on Windows Server 2025. The program has no signature. So if you download it with a browser, Windows warns you when you start it, and Windows 11 can refuse it if "Smart App Control" is on. The program for Linux in WSL 2 works in either case.
 
 If you download the file for the Mac with a browser instead of `curl`, macOS says that it can't check who made it. `xattr -d com.apple.quarantine stla/stla` tells it that you know.
 
@@ -45,13 +53,15 @@ With a link to it that is called `java`, the program does what `java` does with 
 
 A class name works too: `./stla tlc2.TLC MySpec`. The options of `java` go before it, and mean the same: `-Xmx4g`, `-Xss16m`, `-Dname=value`, `-ea:tlc2...`, `-cp lib/*`, `-jar FILE`, `@FILE`, the variables `JDK_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS` and `CLASSPATH`, and so on. Options that only tune Java's machine, such as `-XX:+UseParallelGC`, are read and checked, but do nothing.
 
+On Windows, a copy with the name `java.exe` does the same, and `;` stands between two jars as in Java.
+
 **In VS Code,** the TLA+ extension runs with it if the setting `tlaplus.java.home` names a folder where `bin/java` is such a link:
 
 ```
 mkdir -p ~/stla-java/bin && ln -s "$PWD/stla/stla" ~/stla-java/bin/java
 ```
 
-Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with the whole path. Checking a model, the trace of an error and the debugger were tried with version 2026.12.270157 of the extension.
+Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with the whole path. Checking a model, the trace of an error and the debugger were tried with version 2026.12.270157 of the extension, but not on Windows. There, copy `stla\stla.exe` to `stla-java\bin\java.exe` and name the folder `stla-java`.
 
 **Your own Java classes** work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. The Java part of the CommunityModules is compiled into the program, and stands in for the classes of `CommunityModules-deps.jar` if they are the ones of December 2026. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
@@ -59,10 +69,10 @@ Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with t
 
 **The compiler for specifications** turns the actions, invariants and constraints of a specification into machine code while the model checker runs, for x86-64 and for ARM. What it can't do goes to TLC's evaluator, so messages, traces and counts are TLC's. It is on by default, and `./stla -Dstla.compile=false tlc MySpec` turns it off. `-Dstla.compile.deopt=true` says where TLC's evaluator still has to do something, and why.
 
-- **One worker:** 1,336 models take TLC 15,678 seconds and version 1.12.0 408. No model is slower than with TLC. 72 long models are 80 % of TLC's time; the model in the middle is 34 times as fast as with TLC, and one in ten is less than 12 times as fast.
-- **Eight workers:** the 187 models that take TLC more than 5 seconds take it 3,118 seconds, and version 1.12.0 273, 11 times as fast. Five of them are slower than with TLC, the worst 2.5 times; [BENCHMARKS.md](BENCHMARKS.md) names them. With SYMMETRY and with temporal properties only one worker searches, so more of them do not help there yet.
-- **Without the compiler** the 1,336 models take 22,148 seconds, 1.4 times as long as with TLC in Java (measured with 1.11.0). Models that take TLC less than a second are much faster also then, because no Java has to start. Those over a minute typically take 1.6 times as long, because Java's compiler is good at them.
-- **Very large specifications,** such as those that [tla-ts](https://github.com/aidenybai/tla-ts) makes from TypeScript, have no code, because it would take longer to make than it saves. One with 3,200 definitions takes TLC 857 seconds, sTLA+ 38, and tla-ts itself 12.
+- **One worker:** 1,336 models take TLC 18,420 seconds and version 1.13.0 515. None of these is slower than with TLC. 77 long models are 82 % of TLC's time; the model in the middle is 34 times as fast as with TLC, and one in ten is less than 12 times as fast.
+- **Eight workers:** 187 models that take TLC more than 5 seconds each with one worker take it 3,576 seconds with eight, and version 1.13.0 319, 11 times as fast. Four of them are slower than with TLC, the worst 3.5 times; [BENCHMARKS.md](BENCHMARKS.md) names them. With SYMMETRY and with temporal properties only one worker searches, so more of them do not help there yet.
+- **Without the compiler** the 1,336 models take 23,385 seconds, 1.27 times as long as with TLC in Java. Models that take TLC less than a second are much faster also then, because no Java has to start. The 163 that take TLC ten seconds or more take 1.33 times as long, because Java's compiler is good at them.
+- **Very large specifications,** such as those that [tla-ts](https://github.com/aidenybai/tla-ts) makes from TypeScript, have no code, because it would take longer to make than it saves. 764 of them that people wrote for their own projects take TLC 26,241 seconds and version 1.13.0 3,289; tla-ts's own engine takes 1,798. Another 319 were not done after two minutes, with TLC neither, and that engine has done 311 of them.
 
 [BENCHMARKS.md](BENCHMARKS.md) has the times of each project, and the [page of 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. All of this ran on one machine with nothing else to do: TLC with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings, 4 GB, 8 models at a time (with eight workers one at a time).
 
@@ -119,11 +129,11 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 
 A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
-`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 2,941 runs: 1,155 of TLC's own test models, 1,774 of random ones, and 12 of two that were translated from TypeScript; 625 of them without the compiler for specifications. 810 of the runs are new in version 1.12.0, for what has changed. With them, models that were not among them take 3 % less time than with the profile of version 1.11.0, and 1 % less without that compiler (95 and 78 models, one worker). An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 2,941 runs for the versions before, and 1,492 for this one: 1,178 of the found cases in `tests/spec/found`, 299 of random models, and 15 of models that were translated from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
-The programs for Macs and for Linux on ARM are made on Linux, with `--target macos-arm64`, `macos-x64` and `linux-arm64`. That needs LLVM's own linkers, the headers of a Mac or the C library of an ARM Linux, and a `BLOOD_CC` that knows where they are.
+The programs for Macs, for Linux on ARM and for Windows are made on Linux, with `--target macos-arm64`, `macos-x64`, `linux-arm64` and `windows-x64`. That needs LLVM's own linkers, the headers of a Mac, the C library of an ARM Linux or the headers and libraries of LLVM-MinGW, and a `BLOOD_CC` that knows where they are.
 
 ## The proof manager and its provers
 
@@ -141,7 +151,7 @@ They have been compared with the originals one by one, and all together: with on
 - REPL: the editor that opens with Ctrl-X Ctrl-E.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
 - Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
-- Memory: objects and the stacks of threads share 16 GiB of addresses, so `-Xmx` gives at most 15 GiB. The states are there, too, so that is enough for about 100 million different ones. After that the search goes on as TLC does it, or ends with "Java ran out of memory". With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on. With very little memory, such as `-Xmx64m`, a run can end with "Java heap space" where it doesn't in Java.
+- Memory: objects and the stacks of threads share 16 GiB of addresses, so there can be at most 15 GiB of objects, whatever `-Xmx` says. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on. Only the states that the compiler for specifications has found can use more: they get what `-Xmx` gives beyond that, up to 1,073,741,824 states. The values in them are objects and count to the 15 GiB. Without the compiler, TLC gets along with 15 GiB and has what doesn't fit on the disk. With very little memory, such as `-Xmx64m`, a run can end with "Java heap space" where it doesn't in Java.
 - Options of `java` that need a Java virtual machine: agents and modules are refused, and `-Xlog`, `-XX:+HeapDumpOnOutOfMemoryError` and `-XX:+PrintFlagsFinal` do nothing.
 - Started without `-XX:+UseParallelGC`, TLC says in Java that this would be faster. There is only one collector here, so that warning does not come, unless you name another one, such as `-XX:+UseSerialGC`.
 - TLC's usage statistics are not sent: they need HTTPS.

@@ -172,6 +172,7 @@ public class ValueVec implements Serializable {
   //@ requires 0 <= elementCount && elementCount <= elementData.length;
   public final ValueVec sort(boolean noDup) {
     if (Filled.apart) Filled.sorts(this.elementData, this.elementCount); // sTLA+
+    if (noDup && this.elementCount > 1) { final int k = Sorting.sort(this.elementData, this.elementCount); if (k > 0) { this.elementCount = k; return this; } } // sTLA+
     int newCount = (this.elementCount == 0) ? 0 : 1;
     //@ maintaining 1 <= i;
     //@ maintaining 0 < elementCount ==> 1 <= newCount && newCount <= i;
