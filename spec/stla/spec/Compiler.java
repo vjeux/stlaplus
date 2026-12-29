@@ -34,6 +34,10 @@ final class Compiler implements ToolGlobals {
     Object lookup(SymbolNode n, long b) { if ((all & b) == 0) return null; for (Scope s = this; s != Empty; ) { if ((s.some & b) == 0) { s = s.far; continue; } if (s.name == n) return s.value; s = s.next; } return null; }
     /** The same, but not beyond the innermost ENABLED, which stands in the list without a name. */
     Object near(SymbolNode n) { for (Scope s = this; s != Empty && s.name != null; s = s.next) if (s.name == n) return s.value; return null; }
+    /** Whether an instance has put something in place of a variable. */
+    boolean replaces() { for (Scope s = this; s != Empty; s = s.next) if (s.name != null && s.name.getKind() == ASTConstants.VariableDeclKind) return true; return false; }
+    /** The innermost ENABLED, or the end of the list. */
+    Scope base() { Scope s = this; while (s != Empty && s.name != null) s = s.next; return s; }
   }
   /** An argument or definition that TLC works out when it is needed. */
   static final class Lazy {
@@ -1240,8 +1244,51 @@ final class Compiler implements ToolGlobals {
    */
   int enabled(SemanticNode pred, SemanticNode sub, Scope c, V[] s0) {
     if (s0 == null || s0.length != old.length) throw ask("ENABLED inside of ENABLED");
+    Scope b = new Scope(null, null, c); if (c.replaces()) { boolean fits = simple(pred, b, b, 0) && (sub == null || all(sub, b, b, 0)); if (Run.COUNTS) Run.count("ENABLED in an instance that puts something in place of a variable: " + (fits ? "code" : "TLC")); if (!fits) throw ask("a variable of an instance in ENABLED"); }
     V[] h = here; here = s0;
-    try { Scope b = new Scope(null, null, c); return can(pred, sub == null ? null : new Rest(sub, b, null, CHANGED), b, new V[old.length + MORE]); } catch (Whole x) { throw ask("ENABLED"); } finally { here = h; }
+    try { return can(pred, sub == null ? null : new Rest(sub, b, null, CHANGED), b, new V[old.length + MORE]); } catch (Whole x) { throw ask("ENABLED"); } finally { here = h; }
+  }
+  /**
+   * Whether an ENABLED has code although an instance has put something in place of a variable v. There, v has two meanings: what the instance puts in its place, and a variable of the instance's own in the next state. TLC doesn't decide that by the expression, but by where it is in its evaluator: it looks
+   * for v up to the branch of its chain only while it knows that it works for the next state, and it forgets that in some places. So the code has only shapes in which nobody can ask twice: conditions of the present state, `v' = e`, `v' \in e` and `v' \subseteq e` with such an e, and UNCHANGED v or a list of
+   * variables, with everything that puts actions together. TLC does all of the ENABLED for all others. `b`: the ENABLED. A name is only followed if it was bound inside of it.
+   */
+  private boolean simple(SemanticNode e, Scope c, Scope b, int d) {
+    if (d > 100) return false; if (!steps(e, c)) return true;
+    switch (e.getKind()) {
+      case ASTConstants.LabelKind: return simple(((LabelNode) e).getBody(), c, b, d + 1);
+      case ASTConstants.LetInKind: return simple(((LetInNode) e).getBody(), lets((LetInNode) e, c), b, d + 1);
+      case ASTConstants.SubstInKind: return simple(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), b, d + 1);
+      case ASTConstants.OpApplKind: break;
+      default: return false;
+    }
+    OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+    if (op == 0) {
+      Object v = lookup(a.getOperator(), c); if (v instanceof Lazy) return ((Lazy) v).scope.base() == b && simple(((Lazy) v).expr, ((Lazy) v).scope, b, d + 1); if (!(v instanceof OpDefNode)) return false;
+      OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return !loops(f) && simple(f.getBody(), call(f, args, c), b, d + 1);
+    }
+    switch (op) {
+      case OPCODE_cl: case OPCODE_land: case OPCODE_dl: case OPCODE_lor: case OPCODE_nop: for (ExprOrOpArgNode y : args) if (!simple(y, c, b, d + 1)) return false; return true;
+      case OPCODE_ite: return !steps(args[0], c) && simple(args[1], c, b, d + 1) && simple(args[2], c, b, d + 1);
+      case OPCODE_implies: return !steps(args[0], c) && simple(args[1], c, b, d + 1);
+      case OPCODE_case: for (ExprOrOpArgNode y : args) { ExprOrOpArgNode[] q = ((OpApplNode) y).getArgs(); if (q[0] != null && steps(q[0], c) || !simple(q[1], c, b, d + 1)) return false; } return true;
+      case OPCODE_be: case OPCODE_bf: for (ExprNode y : a.getBdedQuantBounds()) if (steps(y, c)) return false; return simple(args[0], c, b, d + 1);
+      case OPCODE_eq: case OPCODE_in: case OPCODE_subseteq: { if (!(args[0] instanceof OpApplNode) || steps(args[1], c)) return false; OpApplNode l = (OpApplNode) args[0]; return BuiltInOPs.getOpCode(l.getOperator().getName()) == OPCODE_prime && own(l.getArgs()[0], c, b); }
+      case OPCODE_unchanged: return all(args[0], c, b, d + 1);
+      case OPCODE_sa: case OPCODE_aa: return simple(args[0], c, b, d + 1) && all(args[1], c, b, d + 1);
+      default: return false;
+    }
+  }
+  /** A variable, or a list of them, also behind the name of a definition such as `vars`. */
+  private boolean all(SemanticNode e, Scope c, Scope b, int d) {
+    if (d > 100) return false; if (own(e, c, b)) return true; if (e instanceof LabelNode) return all(((LabelNode) e).getBody(), c, b, d + 1); if (e instanceof SubstInNode) return all(((SubstInNode) e).getBody(), subst(((SubstInNode) e).getSubsts(), c), b, d + 1); if (!(e instanceof OpApplNode)) return false; OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+    if (op == OPCODE_tup) { for (ExprOrOpArgNode y : a.getArgs()) if (!all(y, c, b, d + 1)) return false; return true; } if (op != 0 || a.getArgs().length > 0) return false;
+    Object v = lookup(a.getOperator(), c); return v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && !loops((OpDefNode) v) && all(((OpDefNode) v).getBody(), c, b, d + 1);
+  }
+  /** The name of a variable for which nothing stands inside of the ENABLED, or something of this kind again: that of an instance in there. */
+  private boolean own(SemanticNode e, Scope c, Scope b) {
+    if (!(e instanceof OpApplNode)) return false; SymbolNode n = ((OpApplNode) e).getOperator(); if (n.getKind() != ASTConstants.VariableDeclKind || c.base() != b) return false;
+    Object v = c.near(n); return v == null || v instanceof Lazy && own(((Lazy) v).expr, ((Lazy) v).scope, b);
   }
   private int can(SemanticNode e, Rest rest, Scope c, V[] now) {
     if (deep >= 400) throw ask("too deep"); deep++;
