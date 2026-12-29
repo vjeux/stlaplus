@@ -41,6 +41,7 @@ final class Meaning {
         case Code.CALL: { Integer n = functions.get(i.f); if (n == null) { functions.put(i.f, n = functions.size()); open.add(i.f); } add(n); for (int r : i.in) reg(r); reg(i.to); for (int k = 0; k < i.f.results; k++) reg(i.a + k); break; }
         case Code.LOOK: reg(i.a); reg(i.b); question(i.k); reg(i.to); break;
         case Code.READ: reg(i.a); reg(i.b); constant(i.k); reg(i.to); break;
+        case Code.FIELD: reg(i.a); constant(i.k); reg(i.to); break;
         case Code.AT: reg(i.a); for (long x : Code.table(i.k)) constant(x); reg(i.to); break;
         case Code.MOVE: reg(i.a); reg((int) i.k); break;
         case Code.TRY: list(i.yes); break;

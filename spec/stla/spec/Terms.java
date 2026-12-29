@@ -81,6 +81,8 @@ final class Terms {
   /** What a function gives for its argument number i, in TLC's order. */
   int entry(int f, int i) { return form(cell(f, 3 + i)); }
   int argument(int f, int i) { return member(domain(f), i); }
+  /** The word of what a record has in the field whose name has this class; 0 if there is none, which is no word of a value. */
+  long field(int f, int name) { if (kind(f) != RECORD) throw new IllegalStateException("a field of something else"); int d = domain(f); for (int i = 0, m = count(f); i < m; i++) if ((int) cell(d, 2 + i) == name) return cell(f, 3 + i); return 0; }
   /** The form of a value from its words, for a description with registers that follow each other from `at` on. */
   int form(V v, long[] w, int[] at) {
     if (v instanceof V.Known) return form(of(((V.Known) v).v)); if (v instanceof V.Place) return form(lists.of(((V.Place) v).list).words[(int) w[at[0]++]]); if (v instanceof V.Any) return form(w[at[0]++]); if (v instanceof V.Int) return atom(INT, (int) w[at[0]++]); if (v instanceof V.Bool) return atom(BOOL, (int) w[at[0]++]); if (v instanceof V.Str) return atom(STR, (int) w[at[0]++]); if (v instanceof V.Mod) return atom(MOD, (int) w[at[0]++]);

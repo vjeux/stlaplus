@@ -25,7 +25,7 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 
 ## Build
 
-You need Linux on x86-64, Clang, LLD and Blood 0.0.22.
+You need Linux on x86-64, Clang, LLD and Blood 0.0.22. The programs for Linux on ARM and for Macs are made there, too, with `--target linux-arm64`, `macos-arm64` or `macos-x64`.
 
 ```
 cd cpp/ls4      # or cpp/z3, with z3 for ls4

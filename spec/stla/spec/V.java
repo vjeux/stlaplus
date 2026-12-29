@@ -10,7 +10,12 @@ import tlc2.value.impl.*;
  */
 abstract class V {
   /** Whether all of it is listed and sorted, as far as somebody has asked: 1 yes, 2 no. */
-  byte plain;
+  byte plain; /** Whether there is something in it that TLC does not list, see `Compiler.opens`: 1 yes, 2 no. The same part can stand in a value a million times, as in <<a, a>> for an `a` that is made like that itself. */ byte opens;
+  /**
+   * How many parts there are in it, each counted as often as it stands there. What is made of others can only have so many: definitions that use the one before twice, 24 of them, make a value with 16 million parts, and whoever looks at them goes through all. TLC works out such a value once, and compares it only where somebody asks.
+   */
+  int size = 1; private static final int MOST_PARTS = 1 << 18;
+  final void of(V[] l) { if (l == null) return; long n = 1; for (V v : l) n += v == null ? 1 : v.size; if (n > MOST_PARTS) throw new Code.Ask("a value with too many parts"); size = (int) n; }
   /** A value that is known when the code is made. */
   static final class Known extends V { /** Whether it is plain and nothing in it is wide: 1 yes, 2 no, 0 as long as nobody has asked. */ byte good; final Value v; /** The same as bits, for the code with this number. */ Set set; int in; Known(Value v) { this.v = v; } /** TLC's own object for the same value, which TLC has not sorted yet; null for all others. As long as it is like that, the code has to ask wherever it uses this, see `Compiler.sorted`. */ Value own; /** A list with nothing else, always the same one: see `Lists.of`. */ private Value[] alone; Value[] alone() { return alone != null ? alone : (alone = new Value[] {v}); } }
   /** A value of TLC with a part that is not listed or not sorted. TLC fills in such parts when it needs them, and what it does afterwards can be another
@@ -24,7 +29,7 @@ abstract class V {
   /** An untyped model value: its index. */
   /** `type`: which model values it can be, see `Shape.atom`. */ static final class Mod extends V { final int r, type; Mod(int r, int type) { this.r = r; this.type = type; } }
   /** Tuple, record or function with a domain that is known, in TLC's order. */
-  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; int words = -1, held; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; } }
+  static final class Fcn extends V { final int kind; final Value[] dom; final V[] vals; util.UniqueString[] names; IntervalValue interval; int words = -1, held; Fcn(int kind, Value[] dom, V[] vals) { this.kind = kind; this.dom = dom; this.vals = vals; of(vals); } }
   static final int TUPLE = 0, RECORD = 1, FUNCTION = 2, INTERVAL = 3;
   /** An enumerated set: one bit for each value of a list that is in TLC's order, 63 of them in a register: none is the number that stands for no answer. `r` is the first register, for lists with one. */
   static final class Set extends V { final Value[] list; final int r; final int[] w; /** If it was written out with only one member: that member. */ V one; Set(Value[] list, int r) { this(list, new int[] {r}); } Set(Value[] list, int[] w) { if (w.length != words(list.length)) throw new IllegalStateException("words of a set"); this.list = list; this.w = w; r = w[0]; } }
@@ -37,9 +42,9 @@ abstract class V {
   /** The place of a member in one number: its word, and behind that six bits for its bit. */
   static int place(int i) { return i / EACH << 6 | i % EACH; }
   /** A set with one member, which is only known later. */
-  static final class One extends V { final V of; One(V of) { this.of = of; } }
+  static final class One extends V { final V of; One(V of) { this.of = of; size = of == null ? 1 : of.size + 1; } }
   /** A sequence whose length changes: the length, and as many elements as it can have. Those behind its end are all zeros. */
-  static final class Seq extends V { final int len; final V[] vals; int words = -1, held; Seq(int len, V[] vals) { this.len = len; this.vals = vals; } }
+  static final class Seq extends V { final int len; final V[] vals; int words = -1, held; Seq(int len, V[] vals) { this.len = len; this.vals = vals; of(vals); } }
   /**
    * A set whose members can't have a bit each, such as a set of sets: some places, each with a member or without one. In a state it is a row: `len` says how many members there are, they stand in TLC's order, and all words behind the
    * last one are 0. Else `len` is -1, `there` says for each place whether its member is there, and `run` has a number: the places with the same number stand in TLC's order and have different members. Places with other numbers can stand in any order and
@@ -51,7 +56,7 @@ abstract class V {
     static final int SLOTS = 32, MOST = SLOTS; final int len; final int[] there, run; final V[] vals; final int holes;
     Few(int len, V[] vals) { this(len, null, vals, null, 0); }
     Few(int[] there, V[] vals, int[] run, int holes) { this(-1, there, vals, run, holes); }
-    private Few(int len, int[] there, V[] vals, int[] run, int holes) { this.len = len; this.there = there; this.vals = vals; this.run = run; this.holes = holes; }
+    private Few(int len, int[] there, V[] vals, int[] run, int holes) { this.len = len; this.there = there; this.vals = vals; this.run = run; this.holes = holes; of(vals); }
     boolean row() { return there == null; }
     /** The registers in front of those of the members. */
     int[] head() { return there == null ? new int[] {len} : there; }

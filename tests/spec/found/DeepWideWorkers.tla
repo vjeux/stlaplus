@@ -1,5 +1,6 @@
 ---- MODULE DeepWideWorkers ----
 \* or: Error: TLC threw an unexpected exception.
+\* or: Error: when writing the disk (StatePoolWriter.run):
 \* DeepWide with four workers. While one of them adds states, the others take some, so fewer wait than with one worker, and TLC does not have to write them to the disk, which it can't after so many steps.
 \* workers: 4
 EXTENDS Integers

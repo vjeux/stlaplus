@@ -28,16 +28,19 @@ final class Stirs implements ToolGlobals {
     for (int i = 1; i <= n; i++) { SymbolNode d = l.get(i - 1); d.still = !stirs[i]; d.number = 0; }
     return !s.blank;
   }
+  /** The same for an expression that stands in no definition, when the definitions have been looked at. */
+  static boolean still(Tool t, SemanticNode e) { Stirs s = new Stirs(t); s.marked = true; try { s.look(e, 0); } catch (StackOverflowError x) { return false; } return !s.bad; }
+  private boolean marked;
   private void used(int i) { if (now == 0) return; int[] u = users[i]; int n = count[i]; if (n > 0 && u[n - 1] == now) return; if (u == null) users[i] = u = new int[4]; else if (n == u.length) users[i] = u = Arrays.copyOf(u, 2 * n); u[n] = now; count[i] = n + 1; }
   private void name(SymbolNode n) {
     if (n.getKind() == ASTConstants.FormalParamKind || n.getKind() == ASTConstants.VariableDeclKind) return; Object v = tool.lookup(n, Context.Empty, false);
     if (v instanceof OpDefNode) {
-      OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) used(d.number);
+      OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) used(d.number); else if (marked && d.still) return;
       // A LAMBDA, or an operator of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
       else if (inner.add(d)) { if (d.getBody() == null) bad = true; else look(d.getBody(), 0); }
     }
     // The name of a theorem or an assumption stands for its formula, with what an instance puts into it: one more definition.
-    else if (v instanceof ThmOrAssumpDefNode) { SymbolNode d = (SymbolNode) v; if (d.number != 0) used(d.number); else if (inner.add(d)) { if (Quick.text(d) == null) bad = true; else look(Quick.text(d), 0); } }
+    else if (v instanceof ThmOrAssumpDefNode) { SymbolNode d = (SymbolNode) v; if (d.number != 0) used(d.number); else if (marked && d.still) return; else if (inner.add(d)) { if (Quick.text(d) == null) bad = true; else look(Quick.text(d), 0); } }
     // Everything else counts as something that does.
     else bad |= !(v instanceof OpDeclNode || v instanceof Value && !(v instanceof LazyValue || v instanceof OpLambdaValue || v instanceof EvaluatingValue && !QuietTool.method(v).equals("tlc2.module.TLCEval.tlcEval")));
   }

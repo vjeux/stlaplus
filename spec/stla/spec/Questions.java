@@ -453,26 +453,19 @@ final class Questions {
    */
   int own(Code code, int f, V x) { int[] m = Terms.READS && x instanceof V.Any ? code.members.get(((V.Any) x).r) : null; Integer of = m == null ? null : code.domains.get(m[0]); return of != null && of == f ? m[1] : -1; }
   /**
-   * What a function gives for an argument. For a number, a tuple has the value at that place, and a function over an interval at the place that is so far from its first one. For a name that is known, a record has it at one of its first places.
+   * What a function gives for an argument. For a number, a tuple has the value at that place, and a function over an interval at the place that is so far from its first one. For a name that is known, a record has it at one of its places (`Code.FIELD`).
    * What is none of these, or outside of the domain, is asked for as before: `other`.
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `held_at`, `indexed` and `field_in`, from src/seqs.blood.
    */
   int at(Compiler c, int f, V x, Compiler.Reg other) {
     Code code = c.code; boolean number = Compiler.kind(x) == 1; Long name = x instanceof V.Known && Compiler.kind(x) == 2 ? (long) terms.of(((V.Known) x).v) : null; if (!number && name == null) return other.get();
-    int kind = code.kind(f), zero = code.constant(0); if (!number) return c.lazily(code.op(Code.EQ, kind, code.constant(Terms.RECORD)), () -> field(c, f, code.op(Code.AND, code.constant(name), code.constant(0xffffffffL)), 0, other), other);
+    int kind = code.kind(f), zero = code.constant(0); if (!number) { int v = c.lazily(code.op(Code.EQ, kind, code.constant(Terms.RECORD)), () -> code.field(f, (int) (long) name), 0); return c.lazily(code.not(code.op(Code.EQ, v, zero)), () -> v, other); }
     int n = c.num(x); return c.lazily(code.and(code.op(Code.LT, code.constant(Terms.TUPLE - 1), kind), code.op(Code.LT, kind, code.constant(Terms.INTERVAL + 1))), () -> {
       // Two cells of the domain are its ends. A tuple begins with 1.
       int i = code.op(Code.SUB, n, code.pick(code.op(Code.EQ, kind, code.constant(Terms.TUPLE)), code.constant(1), code.read(code.read(f, zero, 2), zero, 2)));
       return c.lazily(code.and(code.not(code.op(Code.LT, i, zero)), code.op(Code.LT, i, code.parts(f))), () -> code.read(f, i, 3), other);
     }, other);
-  }
-  private static final int FIELDS = 6;
-  /** The value of a field of a record, from its field number i on: the names are the members of the domain. A record has at least one. */
-  private int field(Compiler c, int f, int name, int i, Compiler.Reg other) {
-    if (i == FIELDS) return other.get(); Code code = c.code; int zero = code.constant(0);
-    Compiler.Reg there = () -> c.lazily(code.op(Code.EQ, code.op(Code.AND, code.read(code.read(f, zero, 2), zero, 2 + i), code.constant(0xffffffffL)), name), () -> code.read(f, zero, 3 + i), () -> field(c, f, name, i + 1, other));
-    return i == 0 ? there.get() : c.lazily(code.op(Code.LT, code.constant(i), code.parts(f)), there, other);
   }
   /** The members of a set whose bits are 1, in a set of up to 63. */
   int some(Code code, int set, int bits) { return direct(code, "some", new Terms.Question() { @Override long answer(long a, long b) {

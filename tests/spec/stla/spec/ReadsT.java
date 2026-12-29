@@ -54,7 +54,7 @@ public final class ReadsT {
       int[] in; switch (i.op) { case Code.CONST: case Code.ASK: in = new int[0]; break; case Code.CALL: case Code.RETURN: in = i.in; break; case Code.PICK: in = new int[] {i.a, i.b, i.c}; break; case Code.MOVE: case Code.IF: case Code.LOOP: case Code.RESULT: case Code.COUNT: case Code.AT: in = new int[] {i.a}; break; default: in = new int[] {i.a, i.b}; }
       for (int x : in) if (x > 0 && x <= words) seen.set(x);
       switch (i.op) {
-        case Code.CONST: r[i.to] = i.k; break; case Code.ASK: return false; case Code.AT: r[i.to] = Code.table(i.k)[(int) r[i.a]]; break; case Code.READ: r[i.to] = t.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); break; case Code.PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; break; case Code.MOVE: r[(int) i.k] = r[i.a]; break;
+        case Code.CONST: r[i.to] = i.k; break; case Code.ASK: return false; case Code.AT: r[i.to] = Code.table(i.k)[(int) r[i.a]]; break; case Code.READ: r[i.to] = t.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); break; case Code.FIELD: r[i.to] = t.field(Terms.form(r[i.a]), (int) i.k); break; case Code.PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; break; case Code.MOVE: r[(int) i.k] = r[i.a]; break;
         case Code.LOOK: r[i.to] = t.ask(i.k, r[i.a], r[i.b]); break; case Code.RESULT: r[0] = r[i.a]; break; case Code.RETURN: for (int k = 0; k < i.in.length; k++) r[i.a + k] = r[i.in[k]]; break;
         case Code.IF: if (!go(r[i.a] != 0 ? i.yes : i.no, r, words, seen, t, deep)) return false; break;
         case Code.LOOP: for (long k = 0, n = r[i.a]; k < n; k++) { r[i.to] = k; if (!go(i.yes, r, words, seen, t, deep)) return false; if (i.b > 0 && r[i.b] != 0) break; } break;

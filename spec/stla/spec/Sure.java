@@ -119,7 +119,7 @@ final class Sure {
       case Code.PICK: v[i.to] = id(EITHER, v[i.a], v[i.b], v[i.c], 0); break;
       case Code.COUNT: v[i.to] = id(Code.COUNT, v[i.a], 0, 0, 0); break;
       case Code.AT: v[i.to] = id(Code.AT, v[i.a], 0, 0, i.k); break;
-      default: v[i.to] = id(i.op, v[i.a], v[i.b], 0, i.op == Code.LOOK || i.op == Code.READ ? i.k : 0);
+      default: v[i.to] = id(i.op, v[i.a], v[i.b], 0, i.op == Code.LOOK || i.op == Code.READ || i.op == Code.FIELD ? i.k : 0);
     }
     return true;
   }

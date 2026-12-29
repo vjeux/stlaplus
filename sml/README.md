@@ -27,8 +27,8 @@ Not here: the other logics, the parts in Scala, the editor, the network, C funct
 There is one Blood file for each ML file, with the same names, the same order and the comments. They are made by the translator
 in `translator`, which is written in Standard ML. It does not read ML itself: a Poly/ML with a small change writes the typed
 syntax tree of everything that it compiles, so the translator knows the type of every expression and what every name stands for.
-The only C is `runtime/stacks.c`: one function gives threads larger stacks than Blood does, the other says how much of its stack a
-thread has left.
+The only C is `runtime/system.c`: the functions of the system for Linux and for Macs, with the same numbers on both, and two about
+stacks. One gives threads larger stacks than Blood does, the other says how much of its stack a thread has left.
 
 ## Use
 

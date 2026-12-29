@@ -7,11 +7,12 @@ import java.util.*;
  * it did counts, and TLC's evaluator does the state again.
  */
 final class Code {
-  static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, AT = 15, READ = 16, MOVE = 17,
+  static final int CONST = 0, ADD = 1, SUB = 2, MUL = 3, AND = 4, OR = 5, XOR = 6, EQ = 7, LT = 8, SHL = 9, SHR = 10, COUNT = 11, PICK = 12, DIV = 13, REM = 14, AT = 15, READ = 16, MOVE = 17, FIELD = 18,
       IF = 20, ASK = 21, EMIT = 22, RESULT = 23, TRY = 24, LOOK = 25, LOOP = 26, CALL = 27, RETURN = 28;
 
   // AT: `to` gets the number at the place `a` of the table `k`, see `table`.
   // READ: `to` gets the cell number `b` + `k` of the value with the word `a`, see `Terms.cells`. The code has to know that there is one, see `read`.
+  // FIELD: `to` gets the word of what the record with the word `a` has in the field whose name has the class `k`, or 0 if it has no such field. The code has to know that it is a record.
   // LOOK: `to` gets the answer to question `k` about the words `a` and `b`. If nobody has worked it out yet, the code stops with a miss, and runs again from its start when the answer is there.
   // CALL runs a function with the words `in`. `to` is 1 if it has come to its end, and then its results stand in the registers from `a` on. RETURN ends a function: `in` are its results.
   // LOOP runs `yes` with `to` = 0, 1, ... up to `a` - 1. If `b` is not 0, it is a cell, and the loop ends as soon as something else than 0 stands there after a round.
@@ -86,9 +87,29 @@ final class Code {
   static final class Effort {
     /** Expressions that may still be looked at; and how many are left when an operator that uses itself has got as much as it may take. */
     int left = Integer.MAX_VALUE, stop = 0; /** Whether a place that finds no more room asks there. Else nothing of the code is left. */ private boolean gives;
-    void begin(int n) { left = n; stop = 0; } void begin(boolean gives) { this.gives = gives; stop = 0; }
+    /** What was looked at for something that is given up, and may be given back altogether: so all tries together never look at more than twice as much. */ private int spare;
+    /**
+     * Copies were given up, and something shorter takes their place: it doesn't pay for them. `had`: what was left before.
+     *
+     * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `LOOKS = looks` in `step_bounds`, from src/code.blood.
+     */
+    void back(int had) { int n = Math.min(spare, had - left); if (n > 0) { spare -= n; left += n; } }
+    void begin(int n) { left = n; spare = n; stop = 0; small = STEPS; } void begin(boolean gives, Terms t) { this.gives = gives; stop = 0; terms = t; had = t.looked; }
     /** One more expression. */
-    void look() { if (--left < stop) throw left >= 0 || !gives ? new TooLong(true) : LARGE; }
+    void look() { if (terms != null) { long n = terms.looked - had; if (n > 0) { small -= (int) Math.min(n, 1 << 28); had += n; } } left--; if (spent(stop)) throw over(); }
+    private RuntimeException over() { return left >= 0 && small >= 0 || !gives ? new TooLong(true) : LARGE; }
+    /** Whether there is less left than `stop` says, or nothing at all. */
+    boolean spent(int stop) { return left < stop || small < 0; }
+    /**
+     * Something smaller than an expression: an instruction, whether it has to be written or not, an attempt, a list of instructions, the next member of a set, a part of a value. Nearly all expressions need three to five of them, so they come to an end by the number of expressions, and this limit is far away. But some need any
+     * number: a quantifier over four names that its first member decides has a million bindings, and nobody looks at an expression for the others.
+     *
+     * Where a place that finds no more room asks, what is written already still has to be brought to its end, so that may take `REST` more.
+     */
+    void steps(int n) { small -= n; step(); }
+    void step() { if (--small < 0 && (!gives || small < -REST)) throw over(); }
+    /** 16 for each expression. The most that any of 1,493 specifications which people have written needs for one piece of code is a third of that. */ static final int STEPS = 16 * Compiler.WORK; private static final int REST = STEPS / 20; private int small = Integer.MAX_VALUE;
+    /** Where the parts of values are counted, and how many of them this knows of. */ private Terms terms; private long had;
   }
   Effort effort = new Effort();
 
@@ -116,7 +137,11 @@ final class Code {
   static final Ask LARGE = new Ask("too many operations", true); private final int room;
   /** One more expression. When there is no room for another instruction, nothing that comes can have a result: TLC does it, whatever it is, and nobody has to look at it. An attempt that is given up can make room again. */
   void look() { if (size > room && effort.gives) throw LARGE; effort.look(); }
-  void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : 1) > limit) { if (limit < room || !effort.gives) throw new TooLong(); if (plain(i)) throw LARGE; } if (!plain(i)) { effects++; if (flat) throw new Branch(); } cur.add(i); }
+  /** Whoever goes from one member of a set to the next one asks here. If nothing can be written for it any more, that ends here for all of them: else each one would only be found to be too much at its first expression. */
+  /** Whoever goes through the parts of two values together, and writes nothing. */ void step() { effort.step(); }
+  void member() { if (size > room && effort.gives || effort.spent(effort.stop)) look(); else effort.step(); }
+  /** What an instruction counts: most become one or two of the processor, a FIELD so many. */ private static final int LONG_ONE = 16;
+  void add(Ins i) { if ((size += i.op == EMIT ? 10 + i.state.length : i.op == FIELD ? LONG_ONE : 1) > limit) { if (limit < room || !effort.gives) throw new TooLong(); if (plain(i)) throw LARGE; } if (!plain(i)) { effects++; if (flat) throw new Branch(); } cur.add(i); }
   /**
    * Whether it can also be done where nobody needs its result, so that no branch is necessary around it. The first two cells of a value are always there. Any other one only behind the test that says so: what stands there instead would be taken
    * for a value, or for a place in memory. And a division only where TLC divides, too: it takes longer than a branch, and by 0 it would end the program.
@@ -153,6 +178,7 @@ final class Code {
   void known(int r, long k) { if (r < 1 || r >= inputs) throw new IllegalStateException("not an input"); consts.put(r, k); span(r, k, k); }
   boolean is(int r, long k) { return consts.containsKey(r) && consts.v[r] == k; }
   int op(int op, int a, int b) {
+    effort.step();
     boolean x = consts.containsKey(a), y = consts.containsKey(b);
     if (x && y) return constant(work(op, consts.v[a], consts.v[b]));
     if (op == AND) { if (is(a, 0)) return a; if (is(b, 0)) return b; if (is(a, -1)) return b; if (is(b, -1)) return a; }
@@ -266,7 +292,7 @@ final class Code {
   /** Goes on only if `c` is 1. */
   void need(int c, String why) { Long k = known(c); if (k != null) { if (k == 0) throw new Ask(why); return; } Text l = block(() -> { throw new Ask(why); }); branch(c, null, l); }
   /** Writes the code of `r` into a list of its own. */
-  Text block(Runnable r) { Text old = cur, l = new Text(); int n = enter(l); try { r.run(); } catch (Ask e) { ask(e); } finally { leave(old, n); } return l; }
+  Text block(Runnable r) { effort.step(); Text old = cur, l = new Text(); int n = enter(l); try { r.run(); } catch (Ask e) { ask(e); } finally { leave(old, n); } return l; }
   /** Why the last attempt was given up; `LONG`: there was no room for it. */
   Ask why; static final Ask LONG = new Ask("code that gets too long");
   /** Places that ask in every case, although what stands there was to be remembered. */
@@ -281,7 +307,7 @@ final class Code {
   /** The same as `attempt` for something that is of no use if there is such a place in it. It ends right there: nobody looks at what stands behind it. */
   boolean hopeful(Runnable r) { int o = only, h = before; try { return attempt(() -> { only = tries; before = hopeless; r.run(); }); } catch (Hopeless e) { why = HOPELESS; return false; } finally { only = o; before = h; } }
   /** Writes the code of `r`, up to `most` instructions. If it asks or gets too long, nothing of it is left, and the answer is false. */
-  boolean attempt(int most, Runnable r) { tries++; boolean good; try { good = attempt1(most, r); } finally { tries--; } if (good) firm(); return good; }
+  boolean attempt(int most, Runnable r) { effort.step(); tries++; boolean good; try { good = attempt1(most, r); } finally { tries--; } if (good) firm(); return good; }
   private boolean attempt1(int most, Runnable r) {
     Text l = cur; Ins at = l.last; int had = size, did = effects, old = list, mine, end = limit, vague = hopeless, next = regs; boolean less = most < limit - size, good = false; if (less) limit = size + most; list = mine = next(); open[mine] = true;
     try { r.run(); good = true; into[mine] = old + 1; return true; }
@@ -347,6 +373,8 @@ final class Code {
     Long x = known(word), y = known(i); long at = k; if (y != null && y != 0) { at += y; i = constant(0); }
     if (x != null && y != null) return constant(terms.part(Terms.form(x), at)); if (at < 2 || at > Integer.MAX_VALUE) throw new IllegalStateException("not a part of a value"); return put(READ, word, i, 0, at);
   }
+  /** The word of the field of a record, 0 if it has none with this name: no value has that word. As for a cell, whoever reads it has looked at the kind before. `name`: the class of the name. */
+  int field(int word, int name) { Long x = known(word); return x != null ? constant(terms.field(Terms.form(x), name)) : put(FIELD, word, constant(0), 0, name & 0xffffffffL); }
   /** Registers with a member of a set: the set, and the number of the member in TLC's order. Registers with the domain of a function: the function. */
   final Map<Integer, int[]> members = new HashMap<>(); final Map<Integer, Integer> domains = new HashMap<>();
   /** What stands in the second cell: the type and the kind, and how many members or arguments there are. Values never change, so this is the same wherever it is read. */
@@ -489,6 +517,7 @@ final class Code {
       case CONST: r[i.to] = i.k; break;
       case AT: r[i.to] = table(i.k)[(int) r[i.a]]; if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
       case READ: r[i.to] = terms.cell(Terms.form(r[i.a]), (int) (r[i.b] + i.k)); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
+      case FIELD: r[i.to] = terms.field(Terms.form(r[i.a]), (int) i.k); if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
       case PICK: r[i.to] = r[i.a] != 0 ? r[i.b] : r[i.c]; if (Run.MACHINE == 2) c.holds(i.to, r[i.to]); break;
       case MOVE: r[(int) i.k] = r[i.a]; if (Run.MACHINE == 2) c.holds((int) i.k, r[i.a]); break;
       case IF: { Text n = r[i.a] != 0 ? i.yes : i.no; if (n != null && !go(c, n, r, out, regs, terms, deep)) return false; break; }

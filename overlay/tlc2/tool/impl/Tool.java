@@ -271,12 +271,20 @@ public abstract class Tool
   private boolean quick;
   /** sTLA+: how often a constant definition has got its value. Whoever asked for its name before that found the definition, so nothing that was made from the answers is good any more. */
   private int made;
+  /** sTLA+: how many definitions keep their answers, see `Quick.Kept`. */
+  int kept;
   /** sTLA+: `SpecProcessor` begins with the constants, if `all`, else one more has its value. Which definitions ask for the next state (`Stirs`) only has to be looked at in the beginning: a value asks for less than its definition. */
   final void constants(final ModuleNode[] all) { if (all == null) { if (this.quick) this.anew(); } else if (Quick.ON && this instanceof FastTool && !coverage) this.close(all); }
-  private final void anew() { this.made++; this.rings = null; this.needs = null; }
+  private final void anew() { this.made++; this.kept = 0; this.rings = null; this.needs = null; }
   final Quick.Def quick(final SymbolNode d) {
     if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
   }
+  /** sTLA+: the value of an expression with no name around it, which is worked out once: a constant definition, or an assumption. */
+  final Value whole(final ExprNode e, final int control) {
+    final Quick.Def q = this.quick ? Quick.whole(e, this) : null;
+    return q == null ? this.eval(e, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD) : Quick.call(q, this, NO_ARGS, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD);
+  }
+  private static final ExprOrOpArgNode[] NO_ARGS = new ExprOrOpArgNode[0];
   /** sTLA+: which definitions can come back to themselves. */
   private stla.spec.Rings rings; final synchronized stla.spec.Rings rings() { if (this.rings == null) this.rings = new stla.spec.Rings(this); return this.rings; }
   /** sTLA+: which constants and variables a definition can ask for. */
@@ -3755,7 +3763,7 @@ public abstract class Tool
 
     @Override
 	public boolean isValid(ExprNode expr, Context ctxt) {
-	    IValue val = this.eval(expr, ctxt, TLCState.Empty, TLCState.Empty, 
+	    IValue val = ctxt == Context.Empty ? this.whole(expr, EvalControl.Const) : this.eval(expr, ctxt, TLCState.Empty, TLCState.Empty, // sTLA+
 	    		EvalControl.Const, CostModel.DO_NOT_RECORD);
 	    if (!(val instanceof BoolValue)) {
 	      Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, expr);

@@ -1,5 +1,6 @@
 ---- MODULE DeepWide ----
 \* or: Error: TLC threw an unexpected exception.
+\* or: Error: when writing the disk (StatePoolWriter.run):
 \* long states
 (* Which error comes first: the thread that writes the queue and the worker that waits for it can both find the state that is too deep. And the file of -dump ends wherever TLC was when the other thread has ended the program. *)
 (* More than 32,767 steps, and then so many states wait that TLC has to write some of them to the disk: it can't, and says so. *)

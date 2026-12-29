@@ -83,15 +83,16 @@ final class Compiler implements ToolGlobals {
   /** Whether this is a constraint, an implied action or an invariant: its only result is true or false. */
   boolean test;
   /**
-   * How the code is written. 0: each member of a set has a copy of what is done with it, because it is known there; only in an action one copy stands in a loop if the copies get long. When all of it gets too long, it is written once more. 1: such
-   * a loop is there much earlier. 2: definitions that search for their value are remembered, too, and not written out. What is too long then is left to TLC, or written with more loops, see `LAST`.
+   * How the code is written. 0: each member of a set has a copy of what is done with it, because it is known there; if the copies get long, one of them stands in a loop. When all of it gets too long, it is written once more. 1: in an action
+   * such a loop is there much earlier. 2: definitions that search for their value are remembered, too, and not written out. What is too long then is left to TLC, or written with more loops, see `LAST`.
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `LOOPING`, `SHARING` and the limits here, from src/code.blood.
    */
   static final int HARD = 2; private int hard;
-  /** Only if the last of these ways has left something to TLC, because there was no more room: the same, but a long quantifier, filter or CHOOSE is a loop, also in a condition. Three names with 60 members each would need 216,000 copies. Copies are much faster, so no other way does this. */ static final int LAST = 3;
+  /** Only if the last of these ways has left something to TLC, because there was no more room: the same, but in a condition there is a loop as soon as there is one in an action. Three names with 60 members each would need 216,000 copies. */ static final int LAST = 3;
   /** Instructions of all actions together, or of one other piece of code. */ static final int ROOM = 120000;
   /** Instructions of the copies for the members of one set in an action. `-Dstla.compile.copied=N`, for tests: 0 for loops wherever there can be one. */ static final int COPIED = Integer.getInteger("stla.compile.copied", 3000);
+  /** The same in a condition, where copies are worth more. `-Dstla.compile.spread=N`, for tests. */ private static final int SPREAD = Integer.getInteger("stla.compile.spread", 12000); private int spread() { return hard == LAST ? COPIED : SPREAD; }
   /** Instructions for a quantifier that are done without looking whether the first members decide. */ private static final int FOR_ALL = 40;
   /** Members of a list that each have a copy; and numbers of a range whose ends are only known later. */ private static final int LISTED = 256, NUMBERS = 16;
   /** Expressions that are looked at to write out a call of something that uses itself. */ private static final int WRITTEN_OUT = 30000;
@@ -548,7 +549,7 @@ final class Compiler implements ToolGlobals {
   /** The same for the values of the present state. */
   void near(V[] s) { for (int i = 0; i < s.length && unsure == null; i++) near(s[i], null, shapes[i], "" + i); }
   void next(SemanticNode pred, Rest rest, Scope c, V[] now) {
-    if (++deep > 400) throw ask("too deep"); code.look();
+    if (deep >= 400) throw ask("too deep"); code.look(); deep++; // whoever gives up here must not count: with the next thing it goes on
     try {
       switch (pred.getKind()) {
         case ASTConstants.OpApplKind: appl((OpApplNode) pred, rest, c, now); return;
@@ -1243,7 +1244,7 @@ final class Compiler implements ToolGlobals {
     try { Scope b = new Scope(null, null, c); return can(pred, sub == null ? null : new Rest(sub, b, null, CHANGED), b, new V[old.length + MORE]); } catch (Whole x) { throw ask("ENABLED"); } finally { here = h; }
   }
   private int can(SemanticNode e, Rest rest, Scope c, V[] now) {
-    if (++deep > 400) throw ask("too deep");
+    if (deep >= 400) throw ask("too deep"); deep++;
     try {
       switch (e.getKind()) {
         case ASTConstants.OpApplKind: return can((OpApplNode) e, rest, c, now);
@@ -1310,7 +1311,7 @@ final class Compiler implements ToolGlobals {
         if (now[x] != null) { V v = eval(args[1], c, here, now); return lazily(op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v), () -> can(rest, now), 0); }
         if (op == OPCODE_eq) return can(rest, with(now, x, eval(args[1], c, here, now)));
         // Which way is taken first makes no difference, only whether one before it fails. So a set must come in the same order before and after TLC has listed it.
-        V v = op == OPCODE_in ? ordered(args[1], c, here, now, null) : subsets(eval(args[1], c, here, now)); Bound b = v instanceof V.Other && value(v) instanceof Enumerable ? new Listed(list(value(v), false).toArray(new Value[0])) : through(v);
+        V v = op == OPCODE_in ? ordered(args[1], c, here, now, null) : subsets(eval(args[1], c, here, now)); Bound b = v instanceof V.Other && value(v) instanceof Enumerable ? new Listed(written(value(v))) : through(v);
         if (!b.loops()) return ways(b.size(), i -> () -> lazily(b.there(i), () -> can(rest, with(now, x, b.value(i))), 0));
         int r = code.cell(code.constant(0)), n = b.count(); b.start(); code.loop(n, r, i -> code.when(b.here(i), () -> code.set(r, can(rest, with(now, x, b.at(i)))))); return flag(r);
       }
@@ -1378,7 +1379,7 @@ final class Compiler implements ToolGlobals {
   V eval(SemanticNode e, Scope c, V[] s0, V[] s1, int want0) {
     // Only a question about this very expression may be answered with a list: whatever a name stands for can be used for something else, too, where it counts whether TLC has a list.
     int want = want0 == Questions.LIST && e instanceof OpApplNode ? Questions.ANY : want0, asked = want0;
-    Shape g = goal; goal = null; if (++deep > 400) throw ask("too deep"); code.look(); SemanticNode at = Deopt.now; if (Deopt.ON) Deopt.now = e;
+    Shape g = goal; goal = null; if (deep >= 400) throw ask("too deep"); code.look(); deep++; SemanticNode at = Deopt.now; if (Deopt.ON) Deopt.now = e;
     try {
       switch (e.getKind()) {
         case ASTConstants.OpApplKind: {
@@ -1534,7 +1535,8 @@ final class Compiler implements ToolGlobals {
   /** What TLC works out at once can fail, also if nobody asks for it afterwards. */
   private V soon(V v) { if (reduced(v) != 0) fine(v); return v; }
   private void fine(V v) { q.ask(this, "fine", Questions.BOOL, l -> BoolValue.ValTrue, v); }
-  private static boolean opens(V v) { if (open(v)) return true; if (v instanceof V.One) return opens(((V.One) v).of); V[] l = v instanceof V.Fcn ? ((V.Fcn) v).vals : v instanceof V.Seq ? ((V.Seq) v).vals : null; if (l != null) for (V x : l) if (opens(x)) return true; return false; }
+  private static boolean opens(V v) { if (v.opens == 0) v.opens = (byte) (opens1(v) ? 1 : 2); return v.opens == 1; }
+  private static boolean opens1(V v) { if (open(v)) return true; if (v instanceof V.One) return opens(((V.One) v).of); V[] l = v instanceof V.Fcn ? ((V.Fcn) v).vals : v instanceof V.Seq ? ((V.Seq) v).vals : null; if (l != null) for (V x : l) if (opens(x)) return true; return false; }
 
   private Map<V, int[]> boxes = new IdentityHashMap<>();
   /** The word of a value, whatever its form is. */
@@ -1618,7 +1620,7 @@ final class Compiler implements ToolGlobals {
    */
   private V self(OpDefNode d, OpApplNode e, Scope c, V[] s0, V[] s1, int want, Supplier<V> r) {
     if (known != null) { Known k = known(d, e, c, s0, s1); if (k == null) throw new Whole(); return with(k, r); }
-    V[] v = {null}; if (!tooDeep.contains(source(d))) { Known k = known(d, e, c, s0, s1); if (k != null) { int stop = effort.stop; effort.stop = Math.max(stop, effort.left - WRITTEN_OUT); try { if (code.attempt(() -> v[0] = with(k, r))) return v[0]; if (code.why == Code.LARGE) throw code.why; } catch (Whole x) { } catch (Code.TooLong x) { if (!x.looks || effort.left < stop) throw x; } finally { effort.stop = stop; } if (!code.flat()) tooDeep.add(source(d)); } }
+    V[] v = {null}; if (!tooDeep.contains(source(d))) { Known k = known(d, e, c, s0, s1); if (k != null) { int stop = effort.stop; effort.stop = Math.max(stop, effort.left - WRITTEN_OUT); try { if (code.attempt(() -> v[0] = with(k, r))) return v[0]; if (code.why == Code.LARGE) throw code.why; } catch (Whole x) { } catch (Code.TooLong x) { if (!x.looks || effort.spent(stop)) throw x; } finally { effort.stop = stop; } if (!code.flat()) tooDeep.add(source(d)); } }
     if (CALLS && (here == null || s0 == here) && !keep && calls.can(d)) { if (calls.open(d)) return calls.call(d, e, c, s0, s1, want); if (code.attempt(() -> v[0] = calls.call(d, e, c, s0, s1, want))) return v[0]; if (code.why == Code.LARGE) throw code.why; calls.no(d, code.why); }
     if (e != top || c != topIn) try { return recalled(e, c, s0, s1, want, ask("something that uses itself")); } catch (Code.Ask x) { if (x.never) throw x; }
     return again(d, r);
@@ -1677,9 +1679,9 @@ final class Compiler implements ToolGlobals {
   private V with(Known k, Supplier<V> r) { Known o = known; known = k; try { return r.get(); } finally { known = o; } }
   /** Expressions that were looked at in this try so far. */ int looks() { return WORK - effort.left; }
   /** Before a try to write something. */
-  void effort() { effort.begin(WORK); } /** Whether it has looked at too many expressions. */ boolean tired() { return effort.left < 0; }
+  void effort() { effort.begin(WORK); } /** Whether it has looked at too many expressions. */ boolean tired() { return effort.spent(0); }
   /** Before each piece of code. The last one may have ended anywhere. */
-  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard >= HARD); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); alike.clear(); }
+  void begin(int hard) { deep = 0; apart = 0; code.effort = effort; known = null; effort.begin(hard >= HARD, terms); this.hard = hard; for (Lazy z : lazies.values()) z.fat = 0; given_.clear(); keep = false; goal = aim = null; made = 0; steps = 1000000; here = null; depth.clear(); boxes.clear(); names.clear(); alike.clear(); }
   private V builtin(int op, OpApplNode e, ExprOrOpArgNode[] args, Scope c, V[] s0, V[] s1, int want, Shape g) {
     switch (op) {
       case OPCODE_cl: case OPCODE_land: return new V.Bool(both(args, 0, c, s0, s1, true));
@@ -1852,6 +1854,7 @@ final class Compiler implements ToolGlobals {
   }
   /** The same for elements of a sequence: all parts have to fit, too. */
   private boolean alike(V a, V b) {
+    code.step();
     if (!merges(a, b)) return false; if (a instanceof V.Place || b instanceof V.Place || kind(a) != 6 || a instanceof V.Any) return true; // a list has room for all of it if (a instanceof V.Seq || b instanceof V.Seq) return true;
     V.Fcn g = functions(a), h = functions(b); if (g == null || h == null || g.vals.length != h.vals.length) return true; for (int i = 0; i < g.vals.length; i++) if (!alike(g.vals[i], h.vals[i])) return false; return true;
   }
@@ -2441,6 +2444,7 @@ final class Compiler implements ToolGlobals {
   }
   /** Whether TLC can compare two values, whatever they are, and equal ones are written in the same way. Writes nothing. */
   private boolean agree(V a, V b) {
+    code.step();
     if (a instanceof V.Any || b instanceof V.Any || a instanceof V.Held || b instanceof V.Held || a instanceof V.One || b instanceof V.One || open(a) || open(b) || interval(a) || interval(b)) return false;
     if (a instanceof V.Set && b instanceof V.Set && ((V.Set) a).list == ((V.Set) b).list) return true; if (a instanceof V.Place || b instanceof V.Place) return joint(a, b) != null; if (a instanceof V.Known && b instanceof V.Known) return Shape.fits(((V.Known) a).v, ((V.Known) b).v);
     int k = kind(a); if (k != kind(b) || k == 0) return false; if (k < 5) return true;
@@ -2525,6 +2529,7 @@ final class Compiler implements ToolGlobals {
   }
   /** Whether `before` knows the order of two values that agree. Writes nothing. */
   private boolean ranks(V a, V b) {
+    code.step();
     if (a instanceof V.Known && b instanceof V.Known || a instanceof V.Place || b instanceof V.Place) return true; int k = kind(a); if (k != kind(b)) return false; if (k == 1 || k == 4) return true;
     if (k == 5) { if (interval(a) || interval(b)) return false; if (a instanceof V.Few || b instanceof V.Few) { V[] x = inner(a), y = inner(b); return x != null && y != null && list(x, y) != null; } V.Set s = set(a), t = set(b); Value[] l = s == null || t == null ? null : terms.lists.join(s.list, t.list); return l != null && l.length <= V.EACH; }
     V.Fcn f = k == 6 ? functions(a) : null, g = k == 6 ? functions(b) : null; if (f == null || g == null || f.kind != g.kind || !V2.same(f.dom, g.dom)) return false; for (int i = 0; i < f.vals.length; i++) if (!ranks(f.vals[i], g.vals[i])) return false; return true;
@@ -2636,12 +2641,13 @@ final class Compiler implements ToolGlobals {
     }
   }
   /** The first name of `e` goes through the members of `s`. With `asking`, a member whose condition needs a branch or can ask is tested alone. Else the answer is null then. */
-  private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking) { return passing(e, c, s, s0, s1, want, asking, false, Integer.MAX_VALUE); }
-  /** `turn`: the condition stands in an action and has a \A in it, see `once`. `most`: without `asking`, instructions that it may take; the answer is null if it takes more. */
-  private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking, boolean turn, int most) {
-    Pass r = new Pass(s, want); SemanticNode p = e.getArgs()[0]; int n = s.list.length, from = code.size; boolean seen = perhaps(p, c); Copies l = hard == LAST && n > 4 ? new Copies(n, COPIED) : null;
+  private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking, boolean all) { return passing(e, c, s, s0, s1, want, asking, false, Integer.MAX_VALUE, all); }
+  private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking, boolean turn, int most) { return passing(e, c, s, s0, s1, want, asking, turn, most, false); }
+  /** `turn`: the condition stands in an action and has a \A in it, see `once`. `most`: without `asking`, instructions that it may take; the answer is null if it takes more. `all`: copies for all members, however long they get. */
+  private Pass passing(OpApplNode e, Scope c, V.Set s, V[] s0, V[] s1, boolean want, boolean asking, boolean turn, int most, boolean all) {
+    Pass r = new Pass(s, want); SemanticNode p = e.getArgs()[0]; int n = s.list.length, from = code.size; boolean seen = perhaps(p, c); Copies l = n > 4 && !all ? new Copies(n, spread(), false) : null;
     for (int i = 0; i < n; i++) {
-      if (i > 0 && l != null) l.next(i);
+      code.member(); if (i > 0 && l != null) l.next(i);
       if (!can(s, i)) continue; int j = i / V.EACH; long one = 1L << i % V.EACH; Scope m = bind(e, 0, c, known(s.list[i])); int[] k = {0};
       if (code.flat(() -> perhaps(seen, () -> k[0] = turn ? ways(p, m, s0, s1) : truth(p, m, s0, s1)))) { Long v = code.known(k[0]); if (v != null) { if (v != 0 == want) r.always[j] |= one; } else r.groups.computeIfAbsent((long) k[0] << 8 | j, x -> new long[] {k[0], j, 0})[2] |= one; if (!asking && code.size - from > most) return null; continue; }
       if (!asking) return null; put(r.apart, i, lazily(bit(s, i), () -> { int y = truth(p, m, s0, s1); return want ? y : code.not(y); }, 0));
@@ -2920,7 +2926,7 @@ final class Compiler implements ToolGlobals {
   }
   /** How many bindings there are if all sets are lists that are known; else a large number. */
   private static long size(List<Name> l) { long n = 1; for (Name x : l) { int k = x.bound.size(); if (k < 0) return Long.MAX_VALUE; n *= k; if (n > 1 << 20) return Long.MAX_VALUE; } return n; }
-  private interface To { void at(Scope s, int in); }
+  private interface To { void at(Scope s, int in); /** Whether what comes behind can't change anything any more. */ default boolean over() { return false; } }
   /**
    * Goes through all bindings as TLC does: the first name fastest. Where `count` has no register for a name, each value gets code of its own; else there is a loop. `in`: whether a binding is
    * there.
@@ -2928,7 +2934,7 @@ final class Compiler implements ToolGlobals {
   private void walk(List<Name> b, int k, Scope c, int in, Integer[] count, To then) {
     if (k < 0) { then.at(c, in); return; }
     Name x = b.get(k);
-    if (count[k] == null) { for (int i = 0; i < x.bound.size(); i++) { int t = code.and(in, x.bound.there(i)); if (!code.is(t, 0)) walk(b, k - 1, bind(c, x, x.bound.value(i)), t, count, then); } return; }
+    if (count[k] == null) { for (int i = 0; i < x.bound.size() && !then.over(); i++) { code.member(); int t = code.and(in, x.bound.there(i)); if (!code.is(t, 0)) walk(b, k - 1, bind(c, x, x.bound.value(i)), t, count, then); } return; }
     x.bound.start(); code.loop(count[k], i -> code.when(code.and(in, x.bound.here(i)), () -> walk(b, k - 1, bind(c, x, x.bound.at(i)), code.constant(1), count, then)));
   }
   /**
@@ -2944,36 +2950,49 @@ final class Compiler implements ToolGlobals {
   }
   private void copies(List<Name> b, int k, Scope c, Consumer<Scope> then, Copies l) {
     Name x = b.get(k); int n = x.bound.size(); for (int i = 0; i < n; i++) {
-      int j = i; Runnable one = () -> way(x.bound.there(j), () -> walk(b, k - 1, bind(c, x, x.bound.value(j)), then));
+      code.member(); int j = i; Runnable one = () -> way(x.bound.there(j), () -> walk(b, k - 1, bind(c, x, x.bound.value(j)), then));
       if (l == null || hard < HARD || i == n - 1) one.run(); else if (!code.attempt(l.most(i + 1), one)) throw code.why == Code.LONG ? MANY : code.why; if (l != null) l.next(i + 1);
     }
   }
   private void round(List<Name> b, int k, Scope c, Consumer<Scope> then) { Name x = b.get(k); int n = x.bound.count(); x.bound.start(); code.loop(n, i -> way(x.bound.here(i), () -> walk(b, k - 1, bind(c, x, x.bound.at(i)), then))); }
   /** The copies so far tell early when all of them would be far too long. */
   private final class Copies {
-    private final long all, may; private final int from = code.size, looks = effort.left; Copies(long n) { this(n, hard > 0 ? COPIED / 8 : COPIED); } Copies(long n, long may) { all = n; this.may = may; }
+    private final long all, may; private final int from = code.size, looks = effort.left; private final boolean acts; Copies(long n) { this(n, hard > 0 ? COPIED / 8 : COPIED, true); }
+    /**
+     * `acts`: whether the copies stand in an action. In a condition only the instructions count that are there, and before the last way nobody asks how many expressions were looked at: the members of a set of messages can be of different kinds, so the first ones say nothing about the others, and what takes long to look at can be short in the end.
+     */
+    Copies(long n, long may, boolean acts) { all = n; this.may = may; this.acts = acts || hard == LAST; }
     /**
      * What the next copy may write before it is certain that `next` gives all of them up. What is tried in it and taken back counts here, too, so it may write several times as much. In the last way a place that finds no more room asks and the others go
      * on: without this, a first copy goes through all that comes behind the quantifier, and each quantifier in there does the same once more.
      */
     int most(int done) { return (int) (TIMES * Math.min(COPIED / 8, 2L * COPIED * done / all)) - (code.size - from); } private static final int TIMES = 8;
-    void next(int done) { long seen = looks - effort.left; if (done < all && (many(code.size - from, done, all, may) || seen > WORK / 8 || hard == LAST && seen / done * all > WORK / 8)) throw MANY; }
+    /** Whether they were given up: each copy of a CHOOSE stands in the block of the one before, which goes on with a question then. */ boolean over;
+    void next(int done) { long seen = looks - effort.left; if (done < all && (code.size - from > may || acts && (many(code.size - from, done, all, may) || seen > WORK / 8) || hard == LAST && seen / done * all > WORK / 8)) { over = true; throw MANY; } }
   }
   /** Whether the copies for all members get too long, if `done` of them have so many instructions together. */
   static boolean many(long size, int done, int all, int hard) { return many(size, done, all, (long) (hard > 0 ? COPIED / 8 : COPIED)); }
   private static boolean many(long size, int done, long all, long may) { return size / done * all > 2 * COPIED || size > may; }
   private static final Code.Ask MANY = ask("copies that get too long");
-  /** Whether `n` copies of something get too long, by the first one. */
-  private boolean wide(Reg one, long n) { int from = code.size, looks = effort.left; int[] size = {0}; code.attempt(() -> { one.get(); size[0] = code.size - from; throw MANY; }); return many(size[0], 1, n, COPIED) || (looks - effort.left) * n > WORK / 8; }
+  /**
+   * How often the copies for the members of a set were given up in this piece of code, by the name that goes through it, or by the expression for all names of a quantifier together; and the number of the name that has to get a loop then. The same condition stands in many places, one for each member of the sets around it, and what was
+   * written there and taken back counts for none of them: so after `GIVEN` times there is a loop at once.
+   */
+  private final Map<Object, int[]> given_ = new IdentityHashMap<>(); private int[] given(Object o) { return given_.computeIfAbsent(o, x -> new int[2]); } private static final int GIVEN = Integer.getInteger("stla.compile.given", 2);
+  /** The first name whose copies were too long, if so many bindings were written until then: all of those for the names in front of it were among them. */
+  private static int far(List<Name> b, int done) { long n = 1; for (int i = 0; i < b.size(); i++) { n *= b.get(i).bound.size(); if (n > done) return i; } return b.size() - 1; }
   /** Whether there is a next state for one of the bindings: 1 or 0. By the same rule. */
-  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then) { return possible(b, k, c, then, hard > 0 ? COPIED / 8 : COPIED); }
-  /** `may`: instructions for the copies of all members of one set; with more, there is a loop. */
-  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may) {
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then) { return possible(b, k, c, then, hard > 0 ? COPIED / 8 : COPIED, true, -1); }
+  /** `may`: instructions for the copies of all members of one set; with more, there is a loop. `acts`: see `Copies`. `far`: the name whose copies are known to be too long, or -1. */
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may, boolean acts, int far) {
     if (k < 0) return then.applyAsInt(c); Bound x = b.get(k).bound; int[] r = {0};
-    if (!x.loops()) { if (may == Long.MAX_VALUE || x.ranges() || x.size() <= (hard > 0 ? 1 : 4)) return possible(b, k, c, then, may, null); if (code.attempt(() -> r[0] = possible(b, k, c, then, may, new Copies(x.size(), may)))) return r[0]; if (code.why != MANY) throw code.why; }
-    int n = x.count(), found = code.cell(code.constant(0)); x.start(); code.loop(n, found, i -> code.when(x.here(i), () -> code.set(found, possible(b, k - 1, bind(c, b.get(k), x.at(i)), then, may)))); return flag(found);
+    if (!x.loops() && k != far) {
+      if (may == Long.MAX_VALUE || x.ranges() || x.size() <= (hard > 0 ? 1 : 4)) return possible(b, k, c, then, may, acts, far, null);
+      int[] g = given(b.get(k).names[0]); if (acts || g[0] < GIVEN) { if (code.attempt(() -> r[0] = possible(b, k, c, then, may, acts, far, new Copies(x.size(), may, acts)))) return r[0]; if (code.why != MANY) throw code.why; g[0]++; }
+    }
+    int n = x.count(), found = code.cell(code.constant(0)); x.start(); code.loop(n, found, i -> code.when(x.here(i), () -> code.set(found, possible(b, k - 1, bind(c, b.get(k), x.at(i)), then, may, acts, far)))); return flag(found);
   }
-  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may, Copies l) { Name x = b.get(k); int r = code.constant(0); for (int i = 0; i < x.bound.size(); i++) { int j = i; r = lazily(code.not(r), () -> lazily(x.bound.there(j), () -> possible(b, k - 1, bind(c, x, x.bound.value(j)), then, may), 0), 1); if (l != null) l.next(i + 1); } return r; }
+  private int possible(List<Name> b, int k, Scope c, ToIntFunction<Scope> then, long may, boolean acts, int far, Copies l) { Name x = b.get(k); int r = code.constant(0); for (int i = 0; i < x.bound.size() && !code.is(r, 1); i++) { code.member(); int j = i; r = lazily(code.not(r), () -> lazily(x.bound.there(j), () -> possible(b, k - 1, bind(c, x, x.bound.value(j)), then, may, acts, far), 0), 1); if (l != null) l.next(i + 1); } return r; }
   /** A quantifier in a condition or a value: a copy for each member, and a loop only where there is no list of them. */
   private void walk(OpApplNode e, List<Name> b, Scope c, To then) { int n = b.size(); Integer[] k = new Integer[n]; for (int i = 0; i < n; i++) if (b.get(i).bound.loops()) k[i] = b.get(i).bound.count(); walk(b, n - 1, c, code.constant(1), k, then); }
   private void way(int in, Runnable r) { if (code.is(in, 1)) alone(r); else code.when(in, r); }
@@ -2989,16 +3008,25 @@ final class Compiler implements ToolGlobals {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = through(e, c, s0, s1);
     List<Name> b = ending(() -> bounds(e, d)); SemanticNode body = e.getArgs()[0]; int[] r = {0}; int first = all ? 1 : 0; V.Set t = bits(e, d);
     if (t != null && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, !all, false, false, FOR_ALL); if (p == null) throw BRANCH; r[0] = all ? code.not(p.some()) : p.some(); })) return new V.Bool(r[0]);
-    boolean loop = false; for (Name x : b) loop |= x.bound.loops();
-    // Whether one of them decides: for \A one for which it does not hold. A copy for each is the fastest, so there are loops only for sets without a list, and in the last way for those that get too long. If something there has to know the member, there are copies after all.
-    java.util.function.LongConsumer some = may -> { int o = possible(b, b.size() - 1, c, s -> { int y = truth(body, s, s0, s1); return all ? code.not(y) : y; }, may); r[0] = all ? code.not(o) : o; };
-    if (loop || hard == LAST) { if (code.hopeful(() -> some.accept(hard == LAST ? COPIED : Long.MAX_VALUE))) return new V.Bool(r[0]); if (loop || code.why != Code.HOPELESS) throw code.why; }
-    r[0] = code.constant(first); boolean[] any = {false};
-    walk(e, b, c, (s, in) -> {
-      Reg one = () -> lazily(in, () -> truth(body, s, s0, s1), first);
-      if (!any[0]) { any[0] = true; r[0] = one.get(); return; } int q = r[0]; r[0] = lazily(all ? q : code.not(q), one, 1 - first);
-    });
-    return new V.Bool(r[0]);
+    boolean loop = b.stream().anyMatch(x -> x.bound.loops());
+    // Whether one of them decides: for \A one for which it does not hold. A copy for each is the fastest, so there are loops only for sets without a list, and for those whose copies get too long. If something there has to know the member, there are copies after all.
+    int[] g = given(e), n = {0};
+    java.util.function.LongConsumer some = may -> { int o = possible(b, b.size() - 1, c, s -> { int y = truth(body, s, s0, s1); return all ? code.not(y) : y; }, may, false, loop || hard == LAST ? -1 : g[1]); r[0] = all ? code.not(o) : o; };
+    java.util.function.Consumer<Copies> copies = l -> {
+      r[0] = code.constant(first); n[0] = 0;
+      walk(e, b, c, new To() {
+        // A member that decides in any case: neither TLC nor the code gets to those behind it.
+        @Override public boolean over() { return code.is(r[0], 1 - first); }
+        @Override public void at(Scope s, int in) {
+          Reg one = () -> lazily(in, () -> truth(body, s, s0, s1), first);
+          if (n[0]++ == 0) r[0] = one.get(); else { int q = r[0]; r[0] = lazily(all ? q : code.not(q), one, 1 - first); } if (l != null) l.next(n[0]);
+        }
+      });
+    };
+    long m = size(b); int had = effort.left; if (!loop && hard != LAST && (m <= 4 || g[0] < GIVEN)) { if (code.attempt(() -> copies.accept(m > 4 ? new Copies(m, spread(), false) : null))) return new V.Bool(r[0]); if (code.why != MANY) throw code.why; effort.back(had); g[0]++; g[1] = far(b, n[0]); }
+    if (code.hopeful(() -> some.accept(spread()))) return new V.Bool(r[0]); if (hard == LAST && (loop || code.why != Code.HOPELESS)) throw code.why; effort.back(had);
+    // A loop has less to go by than a copy. So there are copies after all, however long they get, where there is a list.
+    if (loop) { if (b.size() > 1 && code.hopeful(() -> some.accept(Long.MAX_VALUE))) return new V.Bool(r[0]); throw code.why; } copies.accept(null); return new V.Bool(r[0]);
   }
   private int flag(int cell) { int r = code.get(cell); code.span(r, 0, 1); return r; }
   private int open(int cell, boolean all) { return all ? flag(cell) : code.not(flag(cell)); }
@@ -3056,13 +3084,12 @@ final class Compiler implements ToolGlobals {
     });
   }
   private V.Set filter(OpApplNode e, Scope c, V[] s0, V[] s1, V.Set t) {
-    if (hard != LAST) return new V.Set(t.list, passing(e, c, t, s0, s1, true, true).words());
-    V.Set[] r = {null}; if (code.attempt(() -> r[0] = new V.Set(t.list, passing(e, c, t, s0, s1, true, true).words()))) return r[0]; if (code.why != MANY) throw code.why;
+    V.Set[] r = {null}; int had = effort.left; int[] g = given(e); if (t.list.length <= 4 || g[0] < GIVEN) { if (code.attempt(() -> r[0] = new V.Set(t.list, passing(e, c, t, s0, s1, true, true, false).words()))) return r[0]; if (code.why != MANY) throw code.why; effort.back(had); g[0]++; }
     int[] x = new int[t.w.length]; Members b = new Members(t); code.hopeful(() -> {
       for (int j = 0; j < x.length; j++) x[j] = code.cell(code.constant(0)); int n = b.count(); b.start();
       code.loop(n, i -> { V v = b.at(i); int in = truth(e.getArgs()[0], bind(e, 0, c, v), s0, s1); for (int j = 0; j < x.length; j++) code.set(x[j], code.op(Code.OR, code.get(x[j]), code.op(Code.SHL, code.and(in, code.op(Code.EQ, b.word, code.constant(j))), b.bit))); });
       for (int j = 0; j < x.length; j++) { x[j] = code.get(x[j]); code.span(x[j], 0, -1L >>> 64 - V.bits(t.list.length, j)); } r[0] = new V.Set(t.list, x);
-    }); if (r[0] == null) throw code.why; return r[0];
+    }); if (r[0] != null) return r[0]; if (hard == LAST) throw code.why; return new V.Set(t.list, passing(e, c, t, s0, s1, true, true, true).words());
   }
   /** {e : x \in S} */
   V map(OpApplNode e, Scope c, V[] s0, V[] s1, Shape g) {
@@ -3105,19 +3132,20 @@ final class Compiler implements ToolGlobals {
   V first(OpApplNode e, Scope c, V[] s0, V[] s1) {
     V k = tried(e, c, s0, s1); if (k != null) return k; V[] d = through(e, c, s0, s1); 
     Bound b = ending(() -> through(d[0])); V[] r = {null}; V.Set t = bits(e, d); if (t != null && t.list.length > 0 && code.attempt(() -> { Pass p = passing(e, c, t, s0, s1, true, false, false, 4 * t.list.length + 16); if (p == null) throw BRANCH; r[0] = lowest(t.list, p.words()); })) return r[0];
-    if (b.loops()) return search(e, c, b, s0, s1); if (hard == LAST && b.size() > 4 && wide(() -> truth(e.getArgs()[0], bind(e, 0, c, b.value(0)), s0, s1), b.size()) && code.hopeful(() -> r[0] = search(e, c, b, s0, s1))) return r[0];
-    return first(e, c, b, 0, s0, s1);
+    if (b.loops()) return search(e, c, b, s0, s1); if (b.size() <= 4) return first(e, c, b, 0, s0, s1, null);
+    int had = effort.left; int[] g = given(e); if (g[0] < GIVEN) { Copies l = new Copies(b.size(), spread(), false); if (code.attempt(() -> { r[0] = first(e, c, b, 0, s0, s1, l); if (l.over) throw MANY; })) return r[0]; if (code.why != MANY) throw code.why; effort.back(had); g[0]++; }
+    if (code.hopeful(() -> r[0] = search(e, c, b, s0, s1))) return r[0]; return first(e, c, b, 0, s0, s1, null);
   }
   private V search(OpApplNode e, Scope c, Bound b, V[] s0, V[] s1) {
     int n = b.count(), found = code.cell(code.constant(0)), x = code.cell(code.constant(0)); V[] like = {null}; b.start();
     code.loop(n, found, i -> code.when(b.here(i), () -> { V m = b.at(i); like[0] = m; if (V2.words(m) != 1) throw ask("a member with several words"); int w = V2.registers(m, new ArrayList<>()).get(0); code.when(truth(e.getArgs()[0], bind(e, 0, c, m), s0, s1), () -> { code.set(x, w); code.set(found, code.constant(1)); }); }));
     code.need(flag(found), "CHOOSE without a value"); if (like[0] == null) throw ask("CHOOSE from an empty set", true); return V2.renumber(like[0], new int[] {code.get(x)});
   }
-  private V first(OpApplNode e, Scope c, Bound b, int i, V[] s0, V[] s1) {
+  private V first(OpApplNode e, Scope c, Bound b, int i, V[] s0, V[] s1, Copies l) {
     if (i == b.size()) throw ask("CHOOSE without a value", true);
-    V m = b.value(i); Scope t = bind(e, 0, c, m); int in = b.there(i); if (code.is(in, 0)) return first(e, c, b, i + 1, s0, s1);
-    int k = lazily(in, () -> truth(e.getArgs()[0], t, s0, s1), 0);
-    return choose(k, () -> m, () -> first(e, c, b, i + 1, s0, s1));
+    code.member(); V m = b.value(i); Scope t = bind(e, 0, c, m); int in = b.there(i); if (code.is(in, 0)) return first(e, c, b, i + 1, s0, s1, l);
+    int k = lazily(in, () -> truth(e.getArgs()[0], t, s0, s1), 0); if (l != null) l.next(i + 1);
+    return choose(k, () -> m, () -> first(e, c, b, i + 1, s0, s1, l));
   }
 
   /** The set on the right of x' \in S. TLC takes its members as they come, so it has to be listed already, or TLC finds them in the same order. */
@@ -3128,9 +3156,9 @@ final class Compiler implements ToolGlobals {
   /** The members of a set for x' \in S, one next state for each. */
   void elements(V s, Consumer<V> then) {
     if (s instanceof V.Other && !(value(s) instanceof Enumerable)) throw ask("a set that can't be listed", true);
-    Bound b; if (s instanceof V.Other) { List<Value> l = list(value(s), false); b = new Listed(l.toArray(new Value[0])); } else b = through(s);
+    Bound b = s instanceof V.Other ? new Listed(written(value(s))) : through(s);
     if (b.size() == 1 && code.is(b.there(0), 1)) { then.accept(b.value(0)); return; }
-    if (!b.loops()) { long o = copies; copies = Math.min(copies * b.size(), LOTS); for (int i = 0; i < b.size(); i++) { V v = b.value(i); way(b.there(i), () -> then.accept(v)); } copies = o; return; }
+    if (!b.loops()) { long o = copies; copies = Math.min(copies * b.size(), LOTS); for (int i = 0; i < b.size(); i++) { code.member(); V v = b.value(i); way(b.there(i), () -> then.accept(v)); } copies = o; return; }
     int n = b.count(); b.start(); code.loop(n, i -> code.when(b.here(i), () -> alone(() -> then.accept(b.at(i)))));
   }
   /** A new object for the same set, without anything that TLC may have filled in or not. */
@@ -3152,6 +3180,15 @@ final class Compiler implements ToolGlobals {
     if (v instanceof SetPredValue && tlc2.value.impl.Filled.itself(v)) return v; throw ask("a set that TLC may have listed or not");
   }
   private static Value[] fresh(Value[] l, boolean loose) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = fresh(l[i], loose); return r; }
+  /**
+   * The members of a set that TLC keeps as it was written, in the order in which it takes them. Each action that goes through the same constant asks for them, also for each way of writing it, and there can be 65,536 of them: so they are kept, and the array is always the same one, which `Lists` knows by itself. What could make another list
+   * of it, or another order, has to be looked at each time: whether TLC has listed or sorted something in it meanwhile.
+   */
+  private Value[] written(Value v) {
+    Value[] l = listed.get(v); if (l != null) { if (!tlc2.value.impl.Filled.quiet(v)) throw ask("a set for which TLC lists another one"); return l; }
+    l = list(v, false).toArray(new Value[0]); effort.steps(l.length); if (l.length > LISTED) listed.put(v, l); return l;
+  }
+  private final Map<Value, Value[]> listed = new IdentityHashMap<>();
   static List<Value> list(Value v, boolean sorted) {
     if (!plain(v)) {
       if (!tlc2.value.impl.Filled.quiet(v)) throw ask("a set for which TLC lists another one"); List<Value> l = take(fresh(v, true), sorted);

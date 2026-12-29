@@ -8,7 +8,8 @@ import java.util.*;
  * compiled code is many times faster. So the program has classes that were compiled from the sources of the CommunityModules, and one of them takes the place of the user's class if that one and all classes of its package that it uses are byte for byte class files
  * that came from the same sources. In all other cases the program behaves as if it did not have these classes.
  *
- * `resources/stand-ins.txt` has a line for each of them: its name without the package, the classes that it uses with commas between them (`-` for none), and the SHA-256 of each class file that is as good. translator/tools/StandIns.java writes it.
+ * `resources/stand-ins.txt` has a line for each of them: its name without the package, the classes that it uses with commas between them (`-` for none), and the SHA-256 of each class file that is as good. translator/tools/StandIns.java writes it. With `=` in place of the classes, the program does not have it:
+ * it is there because another one uses it, and the user's own class runs.
  * `-Dstla.standins=false` leaves them out, for tests.
  */
 final class StandIns {
@@ -23,7 +24,7 @@ final class StandIns {
   static boolean has(String name) { return line(name) != null; }
   /** Whether it takes the place of the user's class. `b`: what the user's class file holds. */
   static synchronized boolean fits(String name, byte[] b) {
-    String[] w = line(name); if (w == null || !All.ON || !same(name, w, b)) return false;
+    String[] w = line(name); if (w == null || w[0].equals("=") || !All.ON || !same(name, w, b)) return false;
     if (!w[0].equals("-")) for (String s : w[0].split(",")) if (!same(PACKAGE + s, line(PACKAGE + s), null)) return false; return true;
   }
   private static boolean same(String name, String[] w, byte[] b) {

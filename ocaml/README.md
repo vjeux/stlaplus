@@ -25,6 +25,8 @@ channels, structured output, signals, effects, the automata for ocamllex and oca
 OCaml's, it copies what survives next to each other, except what local variables refer to, since it cannot change those. The
 heap can take half of the memory, or half of what `ulimit -v` allows. The stack can take a quarter of it, between 1 and 4 GB; when
 it is full, `Stack_overflow` is raised, as in OCaml.
+The functions of the system are the only C (`runtime/system.c`): for Linux and for Macs, always with the numbers that Linux has for
+flags, errors and signals. A Mac has no `signalfd`, so there a thread waits for the signals and writes them into a pipe.
 When the collector goes through everything, it marks what is alive in small steps, each after a collection of what is new, as OCaml
 does it. So the program never stands still for long, see below under Speed. Until all is marked, no memory is given back, so the
 port needs more of it than before.
@@ -465,11 +467,47 @@ with `llvm-profdata merge -sparse -o ocaml.profdata *.profraw`. For that build, 
 The program to run is the name under which the file is called, or else the first argument. So one file can be `tlapm`,
 `tlapm_lsp`, `zenon` and `ptl_to_trp`.
 
+For Linux on ARM and for Macs it is made on Linux with `--target linux-arm64`, `macos-arm64` or `macos-x64`, like the main program.
+
 ## A proof manager with all of its provers
 
-The proof manager looks for its library and its provers beside its own directory. These commands, from the root of a checkout,
-make a complete one in `$D`: `tlapm` and its language server, Zenon and `ptl_to_trp` from this directory, Z3 and LS4 from
-`cpp`, Isabelle from `sml`. Nothing of the original is in it.
+Each release of this repository has it ready, for Linux (`tlapm-linux-x86_64.tar.gz`, `tlapm-linux-arm64.tar.gz`) and for Macs
+(`tlapm-macos-arm64.tar.gz`, `tlapm-macos-x86_64.tar.gz`). It is laid out like tlapm's own archives: `./tlapm/bin/tlapm MySpec.tla`.
+There is none for Windows, and tlapm has none either. The TLA+ extension for VS Code uses the language server in it with these settings:
+
+```
+"tlaplus.tlaps.enabled": true,
+"tlaplus.tlaps.lspServerCommand": ["/path/to/tlapm/bin/tlapm_lsp"]
+```
+
+What was compared for these archives, on December 29, 2026: all 583 modules of tlapm's `test`, `examples` and `library`, each with the
+provers in the archive, against tlapm's own archive for Linux on x86-64 (version 1.6.0-pre of that day). What is printed has to be the
+same, in any order, apart from traces of the stack:
+
+| Machine | Modules | The same | The others |
+|---|---:|---:|---|
+| Linux on x86-64, 174 processors | 583 | 583 | |
+| GitHub's machine, Ubuntu 22.04 on x86-64, 4 processors | 582 | 581 | `AtomicBakery`: a proof was not found in time |
+| GitHub's machine, Ubuntu 24.04 on ARM, 4 processors | 582 | 582 | |
+| GitHub's machine, macOS 15 on an M1, 3 processors | 582 | 582 | |
+| GitHub's machine, macOS 26 on an M1, 3 processors | 582 | 581 | `Bakery`: a proof was not found in time |
+| GitHub's machine, macOS 15 on an Intel processor, 4 processors | 582 | 579 | `Bakery`, `AtomicBakery` and `VoteProof`: a proof was not found in time |
+
+The language server gave the same on all of these machines, in sessions with everything that the extension for VS Code asks it:
+open a module, let it prove everything, get the state of all steps, and the details of the steps at twelve places. There were
+seven modules. On the Intel Mac a proof in `Peterson` was not found in time once, and in six more sessions it was; it takes up
+to 8.6 of its 10 seconds there. The extension itself was not tried with it yet. On Linux the two programs also did the same when
+they were interrupted, when the Toolbox stopped them or one proof, and with expressions that are 3,000 sums or 1,000,000
+parentheses deep.
+
+`BPConProof` needs five minutes and was left out on GitHub's machines. The provers get their time by the clock, so on a slower machine a
+proof can come too late, with the original, too; `--stretch 2` gives them twice the time. On the two M1 the original finds all
+proofs in `Bakery`, and in `AtomicBakery` it misses the same ones as the port.
+
+To build it yourself: the proof manager looks for its library and its provers beside its own directory. These commands, from the
+root of a checkout, make a complete one in `$D`: `tlapm` and its language server, Zenon and `ptl_to_trp` from this directory, Z3
+and LS4 from `cpp`, Isabelle from `sml`. Nothing of the original is in it. The archives also have the two jars of tlapm's own
+ones, `tla2tools.jar` for `--parser sany` and `CommunityModules.jar`.
 
 ```
 D=$HOME/stla; B=$D/lib/tlapm/backends; I=$B/Isabelle-install

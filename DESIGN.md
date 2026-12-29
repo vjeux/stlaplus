@@ -169,6 +169,10 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Repaired in 1.17.0:**
+
+- Wrong in 1.15.0 and 1.16.0, with and without the compiler: an instance puts something in place of a variable, `INSTANCE M WITH v <- x`, and has `ENABLED (v' = 2 /\ UNCHANGED S(n))` in it, where the definition `S` asks for `v`. For `UNCHANGED e` in `ENABLED`, TLC works `e` out in both states, and for the next one it only says that it is primed, no longer that it is in `ENABLED`. There, `v` is a variable of the instance. `Quick` asked only for `ENABLED` and took `x`. So the value of that `ENABLED` could be wrong in both directions, or fail where it does not with TLC. Now `Quick` leaves such a definition to TLC, as it does in the rest of `ENABLED`.
+
 **Repaired in 1.16.0:**
 
 - Wrong in 1.1.0 to 1.15.0, with the compiler: `-recover` with another `-fp` than before the checkpoint, or with fewer workers. TLC does not know some of the states of its own checkpoint then: their fingerprints are others now, or stand in the files of workers that are not there any more. It finds them again, does them twice and counts them twice. `Store` takes each state only once, so a run ended with "a state that is there twice" and exit code 255, or it counted fewer states than TLC. Without `-fp`, TLC picks one at random in each run, so a plain `-recover` could do that, too. Now the store looks after `-recover` whether TLC knows each state that waits, and if not, TLC's evaluator does the whole run.

@@ -1921,9 +1921,12 @@ public class MP
      */
     /** sTLA+: how many warnings there were, also of those that nobody sees. */
     public static volatile long warned;
+    /** Two workers at once count two: whoever has warned sees it. */
+    private static final Object ONE = new Object();
+    private static void oneMore() { synchronized (ONE) { warned++; } }
     public static void printWarning(int errorCode, String... parameters)
     {
-        warned++;
+        oneMore();
     	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, parameters);
     	}
@@ -1955,7 +1958,7 @@ public class MP
      */
     public static void printWarning(int errorCode, String parameters, Throwable e)
     {
-        warned++;
+        oneMore();
     	if (Boolean.getBoolean(MP.class.getName() + ".warning2error") || isTlcMessageAsError(errorCode)) {
     		Assert.fail(errorCode, e);
     	}

@@ -6,6 +6,7 @@ The [TLA+ tools](https://github.com/tlaplus/tlaplus) as one native program, with
 - **Faster.** On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,420 seconds and sTLA+ 457, both with one worker on the same machine. [More about speed](#speed)
 - **In place of Java.** Your scripts and the TLA+ extension for VS Code run with it as they are. [How](#in-place-of-java)
 - **Apalache, too.** The model checker that uses a solver is a second program here, also without Java. [More](#apalache)
+- **And the proof manager.** `tlapm` with its provers Zenon, Z3, LS4 and Isabelle is a third download. [More](#the-proof-manager-and-its-provers)
 
 **Try it in your browser:** <https://vjeux.github.io/stlaplus/check/>
 
@@ -64,7 +65,7 @@ mkdir -p ~/stla-java/bin && ln -s "$PWD/stla/stla" ~/stla-java/bin/java
 
 Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with the whole path. Checking a model, the trace of an error and the debugger were tried with version 2026.12.270157 of the extension, but not on Windows. There, copy `stla\stla.exe` to `stla-java\bin\java.exe` and name the folder `stla-java`.
 
-**Your own Java classes** work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. The Java part of the CommunityModules is compiled into the program, and stands in for the classes of `CommunityModules-deps.jar` if they are the ones of December 2026. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
+**Your own Java classes** work, as long as they need only a small part of the Java library: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. The Java part of the CommunityModules is compiled into the program, all but `Statistics` and the part of `SVG` that lays out graphs. It stands in for the classes of `CommunityModules-deps.jar` if they are the ones of December 2026, or older ones that have not changed since. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; that is about a third of the library, see [below](#what-is-missing). For anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
 ## Speed
 
@@ -151,6 +152,15 @@ Without `--lto=thin` you do not need LLD, and the program needs about 40% more t
 The programs for Macs, for Linux on ARM and for Windows are made on Linux, with `--target macos-arm64`, `macos-x64`, `linux-arm64` and `windows-x64`. That needs LLVM's own linkers, the headers of a Mac, the C library of an ARM Linux or the headers and libraries of LLVM-MinGW, and a `BLOOD_CC` that knows where they are.
 
 ## The proof manager and its provers
+
+For Linux and for Macs, each release has all of them together, ready to run. For a Mac with Apple Silicon:
+
+```
+curl -L https://github.com/vjeux/stlaplus/releases/latest/download/tlapm-macos-arm64.tar.gz | tar xz
+./tlapm/bin/tlapm MySpec.tla
+```
+
+The others are `tlapm-macos-x86_64.tar.gz`, `tlapm-linux-x86_64.tar.gz` and `tlapm-linux-arm64.tar.gz`. They are laid out like tlapm's own archives, with the language server for VS Code in `tlapm/bin/tlapm_lsp`. [Their page](ocaml/README.md#a-proof-manager-with-all-of-its-provers) says how they were checked. There is none for Windows, and tlapm has none either.
 
 Each is a program of its own, translated from its original sources in the same way:
 

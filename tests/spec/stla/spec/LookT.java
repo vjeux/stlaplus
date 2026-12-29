@@ -3,7 +3,7 @@ package stla.spec;
 import java.util.*;
 import tlc2.value.impl.*;
 
-/** LookT LIBRARY SEED COUNT: random code with questions, loops and cells, by the machine and by the interpreter. Everything that comes out has to be the same, also when the tables run full and start again. */
+/** LookT LIBRARY SEED COUNT: random code with questions, loops, cells and fields of records, by the machine and by the interpreter. Everything that comes out has to be the same, also when the tables run full and start again. */
 public final class LookT {
   static Random r; static Code c; static List<Integer> have; static List<Integer> cells; static int deep, inputs; static Terms t; static Terms.Question[] q;
   static int pick() { return have.get(r.nextInt(have.size())); }
@@ -12,9 +12,17 @@ public final class LookT {
   static long[] values(Terms t, Random r) {
     long[] w = new long[8]; for (int i = 0; i < w.length; i++) { int m = i < 2 ? 70000 : 6 + r.nextInt(30); if (i < 2 && r.nextInt(10) > 0) m = 20; int[] p = new int[m]; int x = r.nextInt(100) - 50; for (int k = 0; k < m; k++) p[k] = t.atom(Terms.INT, x += 1 + r.nextInt(3)); w[i] = t.word(t.tuple(i % 2 == 0 ? Terms.SET : Terms.TUPLE, p, m)); } return w;
   }
+  /** Records with one to twelve fields, and the classes of all names, of which some are in no record. The first record has a name that is less than 0 as a number of 32 bits, if there is one. */
+  static long[] records; static int[] names;
+  static long[] records(Terms t, Random r) {
+    int[] all = new int[16]; for (int i = 0; i < all.length; i++) all[i] = i * 7 + r.nextInt(7); long[] w = new long[6]; names = new int[all.length];
+    for (int i = 0; i < w.length; i++) { int m = 1 + r.nextInt(12); int[] p = new int[m], v = new int[m]; int at = r.nextInt(3); for (int k = 0; k < m; k++) { p[k] = all[at]; at += 1 + (at + m - k < 13 ? r.nextInt(2) : 0); v[k] = t.atom(Terms.INT, r.nextInt(1000) - 500); } w[i] = t.word(t.function(Terms.RECORD, p, v)); }
+    for (int i = 0; i < all.length; i++) names[i] = t.cls(t.atom(Terms.STR, all[i])); return w;
+  }
+  static int record() { int a = c.constant(records[r.nextInt(records.length)]); return r.nextInt(3) == 0 ? a : c.pick(c.op(Code.LT, pick(), pick()), a, record()); }
   static void write(int n) {
     int mark = have.size();
-    for (int k = 0; k < n; k++) if (words != null && r.nextInt(5) == 0) { int w = word(); have.add(r.nextBoolean() ? c.read(w, c.op(Code.AND, pick(), c.constant(3)), 2 + r.nextInt(3)) : r.nextBoolean() ? c.kind(w) : c.parts(w)); } else switch (r.nextInt(deep > 2 ? 9 : 13)) {
+    for (int k = 0; k < n; k++) if (words != null && r.nextInt(6) == 0) have.add(c.field(record(), names[r.nextInt(names.length)])); else if (words != null && r.nextInt(5) == 0) { int w = word(); have.add(r.nextBoolean() ? c.read(w, c.op(Code.AND, pick(), c.constant(3)), 2 + r.nextInt(3)) : r.nextBoolean() ? c.kind(w) : c.parts(w)); } else switch (r.nextInt(deep > 2 ? 9 : 13)) {
       case 0: have.add(c.constant(r.nextInt(3) == 0 ? r.nextLong() : r.nextInt(20) - 5)); break;
       case 1: case 2: { int[] ops = {Code.ADD, Code.SUB, Code.MUL, Code.AND, Code.OR, Code.XOR, Code.EQ, Code.LT}; have.add(c.op(ops[r.nextInt(ops.length)], pick(), pick())); break; }
       case 3: have.add(c.pick(c.op(Code.LT, pick(), pick()), pick(), pick())); break;
@@ -35,7 +43,7 @@ public final class LookT {
       r = new Random(seed * 1000003 + k); r.nextInt(); Kept kept = new Kept(); long room = r.nextInt(3) == 0 ? 30000 : 100000000; t = new Terms(kept, room); kept.terms = t; Terms other = new Terms(new Kept(), room);
       q = new Terms.Question[3]; Terms.Question[] p = new Terms.Question[3];
       for (int i = 0; i < 3; i++) { int x = i; q[i] = question(x); p[i] = question(x); if (x == 2) q[i].sure = p[i].sure = true; t.number(q[i]); other.number(p[i]); }
-      long o1 = r.nextLong(); words = null; if (room > 1000000) { words = values(t, new Random(o1)); if (!Arrays.equals(words, values(other, new Random(o1)))) throw new RuntimeException("other numbers for the same values"); }
+      long o1 = r.nextLong(); words = null; if (room > 1000000) { words = values(t, new Random(o1)); if (!Arrays.equals(words, values(other, new Random(o1)))) throw new RuntimeException("other numbers for the same values"); records = records(t, new Random(o1)); int[] n = names; if (!Arrays.equals(records, records(other, new Random(o1))) || !Arrays.equals(n, names)) throw new RuntimeException("other numbers for the same records"); }
       inputs = 1 + 1 + r.nextInt(5); c = new Code(inputs, 5000); c.terms = t; have = new ArrayList<>(); cells = new ArrayList<>(); for (int i = 1; i < inputs; i++) have.add(i); deep = 0;
       try { write(4 + r.nextInt(25)); emit(); } catch (Code.Ask e) { c.ask(e); } catch (Code.TooLong e) { late++; continue; }
       c.verify(inputs); if (r.nextBoolean()) { Clean.drop(c); c.verify(inputs); }

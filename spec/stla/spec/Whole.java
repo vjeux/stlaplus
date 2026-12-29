@@ -128,7 +128,7 @@ final class Whole {
   private int not(int a) { return op(Code.XOR, a, constant(1)); }
   private int same(long kind, long args, int a, int b, int c) {
     int q = find(kind, args); if (regs[q] > 0) return regs[q] - 1;
-    int o = (int) (kind & 255), n = to.regs++; to.add(new Code.Ins(o, n, a, b, c, o == Code.LOOK || o == Code.AT || o == Code.READ ? kind >>> 8 : 0)); keep(q, kind, args, n); long t = o == Code.AT ? largest(Code.table(kind >>> 8)) : most(o, a, b, c); if (t >= 0) tops(n, t);
+    int o = (int) (kind & 255), n = to.regs++; to.add(new Code.Ins(o, n, a, b, c, o == Code.LOOK || o == Code.AT || o == Code.READ || o == Code.FIELD ? kind >>> 8 : 0)); keep(q, kind, args, n); long t = o == Code.AT ? largest(Code.table(kind >>> 8)) : most(o, a, b, c); if (t >= 0) tops(n, t);
     if (o == Code.ADD) { Long x = to.known(a), y = to.known(b); if (y != null) adds(n, a, y); else if (x != null) adds(n, b, x); }
     return n;
   }
@@ -180,6 +180,7 @@ final class Whole {
       case Code.COUNT: map[i.to] = op(Code.COUNT, reg(i.a), reg(i.a)); break;
       case Code.CALL: { Code.Ins n = new Code.Ins(Code.CALL, to.regs++, to.regs, 0, 0, 0); to.regs += i.f.results; n.f = i.f; n.in = new int[i.in.length]; for (int k = 0; k < n.in.length; k++) n.in[k] = reg(i.in[k]); map[i.to] = n.to; for (int k = 0; k < i.f.results; k++) map[i.a + k] = n.a + k; to.add(n); break; }
       case Code.READ: { int a = reg(i.a), k = reg(i.b); Long x = to.known(a), y = to.known(k); map[i.to] = x != null && y != null ? constant(to.terms.part(Terms.form(x), y + i.k)) : y != null ? same(Code.READ + (y + i.k << 8), (long) a << 32 | constant(0), a, constant(0), 0) : same(Code.READ + (i.k << 8), (long) a << 32 | k, a, k, 0); break; }
+      case Code.FIELD: { int a = reg(i.a); Long x = to.known(a); map[i.to] = x != null ? constant(to.terms.field(Terms.form(x), (int) i.k)) : same(Code.FIELD + (i.k << 8), (long) a << 32 | constant(0), a, constant(0), 0); break; }
       case Code.LOOK: map[i.to] = same(Code.LOOK + (i.k << 8), (long) reg(i.a) << 32 | reg(i.b), reg(i.a), reg(i.b), 0); break;
       case Code.LOOP: {
         // What is written in the loop and was there before it: nothing that was worked out from it may be used again. These are only copied, see `Code.get`.

@@ -132,7 +132,7 @@ private void start(int r) { if (ARM) arm.address(r, 0); else { put(0x48 | (r >> 
 /** Goes on at a place that is counted from the start of all. */
 private void at(int r) { start(RCX); if (ARM) { arm.op(0, r, r, RCX); arm.go(r); return; } rr(0x03, r, RCX); put(0xff, 0xe0 | r); }
 private boolean[] none;
-private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.LOOK || i.op == Code.READ || looks(i.yes) || looks(i.no)) return true; return false; }
+private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.first; i != null; i = i.next) if (i.op == Code.LOOK || i.op == Code.READ || i.op == Code.FIELD || looks(i.yes) || looks(i.no)) return true; return false; }
   /** Made when it is needed first. */
   Print print(int i) { Print p = prints[i]; if (p == null && !none[i]) try { p = prints[i] = new Print(shown.get(i)); } catch (Code.Ask x) { none[i] = true; } return p; }
   /** How long the longest next state is. Answers whether there is anything that writes to the second array. */
@@ -381,11 +381,11 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       }
       case Code.LOOK: look(i); return;
       case Code.READ: {
-        // rcx = the place of the value, from the upper half of its word; rax = where all cells stand; mov d, [rax + rcx * 8 + k * 8]
-        Long w = consts.get(i.a); if (w != null) number(RCX, Terms.form(w)); else if (place[i.a] >= WORDS) { int m = (place[i.a] - WORDS) * 8 + 4; put(0x8b); if (m == (byte) m) put(0x4f, m); else { put(0x8f); word(m); } } else { load(RCX, i.a); put(0x48, 0xc1, 0xe9, 32); } // mov ecx, [rdi + m]; shr rcx, 32
-        put(0x49, 0x8b, 0x46, 8); // mov rax, [r14 + 8]
+        // mov d, [rax + rcx * 8 + k * 8]
+        form(i.a);
         if (!consts.containsKey(i.b)) with(0x03, RCX, i.b); int d = target(i.to), disp = (int) i.k * 8; put(0x48 | (d >> 3) << 2, 0x8b); if (disp == (byte) disp) put(0x44 | (d & 7) << 3, 0xc8, disp); else { put(0x84 | (d & 7) << 3, 0xc8); word(disp); } save(d, i.to); return;
       }
+      case Code.FIELD: field(i); return;
       // lea rax, [rip + the table]; mov d, [rax + rcx * 8]
       case Code.AT: { load(RCX, i.a); put(0x48, 0x8d, 0x05); word(0); tables.add(new int[] {n, (int) i.k}); int d = target(i.to); put(0x48 | (d >> 3) << 2, 0x8b, 0x04 | (d & 7) << 3, 0xc8); save(d, i.to); return; }
       case Code.CALL: {
@@ -422,6 +422,25 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       default: throw new IllegalStateException("instruction " + i.op);
     }
   }
+  /** rcx = the place of a value, from the upper half of its word; rax = where all cells stand. */
+  private void form(int v) {
+    Long w = consts.get(v); if (ARM) { if (w != null) arm.number(RCX, Terms.form(w)); else arm.shr(RCX, in(v, RCX), 32); arm.load(RAX, TABLE, 8); return; }
+    if (w != null) number(RCX, Terms.form(w)); else if (place[v] >= WORDS) { int m = (place[v] - WORDS) * 8 + 4; put(0x8b); if (m == (byte) m) put(0x4f, m); else { put(0x8f); word(m); } } else { load(RCX, v); put(0x48, 0xc1, 0xe9, 32); } // mov ecx, [rdi + m]; shr rcx, 32
+    put(0x49, 0x8b, 0x46, 8); // mov rax, [r14 + 8]
+  }
+  /** Looks for a name among those of a record, from the last one on. rcx has the address of the record, rdx that of its domain, rax the number of the field. */
+  private void field(Code.Ins i) {
+    form(i.a); int top, none, next;
+    if (ARM) {
+      arm.op(0, false, RCX, RAX, RCX, 3); arm.load32(RDX, RCX, 20); arm.op(0, false, RDX, RAX, RDX, 3); arm.load32(RAX, RCX, 8); arm.number(T, i.k); tested = -1;
+      top = n; arm.opNumber(5, true, RAX, RAX, 1); none = jump(0x80 | Asm.NEG); arm.place(RDX, RAX, 3); arm.load32(Arm.AT, Arm.AT, 16); arm.compare(Arm.AT, T); next = jump(0x80 | NE);
+    } else {
+      put(0x48, 0x8d, 0x0c, 0xc8, 0x8b, 0x51, 20, 0x48, 0x8d, 0x14, 0xd0, 0x8b, 0x41, 8); // lea rcx, [rax + rcx * 8]; mov edx, [rcx + 20]; lea rdx, [rax + rdx * 8]; mov eax, [rcx + 8]
+      top = n; put(0x48, 0xff, 0xc8); none = jump(0x80 | Asm.NEG); put(0x81, 0x7c, 0xc2, 16); word((int) i.k); next = jump(0x80 | NE); // dec rax; cmp dword [rdx + rax * 8 + 16], k
+    }
+    aim(next, top); if (ARM) { arm.place(RCX, RAX, 3); arm.load(RAX, Arm.AT, 24); } else put(0x48, 0x8b, 0x44, 0xc1, 24); // mov rax, [rcx + rax * 8 + 24]
+    int end = jump(0xe9); here(none); if (ARM) arm.number(RAX, 0); else put(0x31, 0xc0); here(end); save(RAX, i.to); // xor eax, eax
+  }
   /** The instructions that are others on ARM. False if it is none of them. */
   private boolean other(Code.Ins i) {
     switch (i.op) {
@@ -436,7 +455,8 @@ private static boolean looks(Code.Text l) { if (l != null) for (Code.Ins i = l.f
       case Code.COUNT: { int d = target(i.to); arm.count(d, in(i.a, RAX)); save(d, i.to); return true; }
       // By 0, the result is 0 here and an end of the program on x86-64. The code never does that: it has looked before, see `Compiler.quotient`.
       case Code.DIV: case Code.REM: { int d = target(i.to), x = in(i.a, RAX), y = in(i.b, RCX); if (i.op == Code.DIV) arm.divide(d, x, y); else { arm.divide(T, x, y); arm.rest(d, x, T, y); } save(d, i.to); return true; }
-      case Code.READ: { Long w = consts.get(i.a); if (w != null) arm.number(RCX, Terms.form(w)); else arm.shr(RCX, in(i.a, RCX), 32); arm.load(RAX, TABLE, 8); if (!consts.containsKey(i.b)) arm.op(0, RCX, RCX, in(i.b, RDX)); int d = target(i.to); arm.place(RAX, RCX, 3); arm.load(d, Arm.AT, (int) i.k * 8); save(d, i.to); return true; }
+      case Code.READ: { form(i.a); if (!consts.containsKey(i.b)) arm.op(0, RCX, RCX, in(i.b, RDX)); int d = target(i.to); arm.place(RAX, RCX, 3); arm.load(d, Arm.AT, (int) i.k * 8); save(d, i.to); return true; }
+      case Code.FIELD: field(i); return true;
       case Code.AT: { int x = in(i.a, RCX), d = target(i.to); if (arm.far) { later(RAX); tables.add(new int[] {n, (int) i.k}); arm.address(T, 0); arm.op(0, RAX, RAX, T); } else { arm.address(RAX); tables.add(new int[] {n, (int) i.k}); } arm.load8(d, RAX, x); save(d, i.to); return true; }
       case Code.CALL: {
         int to = 0; while (parts.get(to).f != i.f) to++; int next = part.frame, late = 0; Function f = i.f;

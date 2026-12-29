@@ -163,17 +163,21 @@ fn plain(b: [u8]) -> Vec<u8> { let r: Vec<u8> = Vec.new(); for c in b { r.push(c
 fn ended(b: [u8]) -> Vec<u8> { let r = plain(b); r.push(0); r }
 fn is_program(name: [u8]) -> bool { for n in PROGRAMS { let b: [u8] = n; if b == name { return true } }; false }
 
-pub fn main() -> u8 needs { std.sys.Env } { provide { Os, std.tasks.PoolTasks } { launch() } }
+/// The program runs on a stack of its own: the one that the system gives has 8 megabytes, and only a part of the systems can be asked for more.
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide { Os, std.tasks.PoolTasks } {
+        let size = stack_size()
+        let at = Os.stack(size)
+        while at == 0 && size > 8388608 { size = pages(size / 2); at = Os.stack(size) }
+        if at == 0 { let _ = try { Os.write(2, "Fatal error: no memory for the stack\n")? } catch { std.os.Errno { .. } => 0 }; return 2 }
+        Os.on_stack({ c => launch(size).to_i32() }, at + size, std.ffi.Ctx.null()).to_u8()
+    }
+}
 
-fn launch() -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
+fn launch(stack: u64) -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
     let all = std.os.args_bytes()
     let env = std.os.environ_bytes()
     let own: Vec<u8> = if std.os.argv0_bytes() is .Some(n) { plain(n.view_of()) } else { Vec.new() }
-    let words: Vec<Vec<u8>> = [ended(own)]
-    for a in all { words.push(ended(a.view_of())) }
-    let names: Vec<Vec<u8>> = Vec.new()
-    for e in env { names.push(ended(e.view_of())) }
-    deep_stack(words, names)
     // Settings of the runtime, for tests: STLA_OCAML=stress=N,minimum=N (words between collections, at first), least=N (the same,
     // whatever the program asks for), room=N (free lines of a memory block that is used again), stats=1 (numbers of the collector
     // at the end)
@@ -210,6 +214,7 @@ fn launch() -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
     for e in env { vars.push(plain(e.view_of())) }
     let fibers = uses_fibers(name)
     let vm = boot(memory(), if fibers { FIBERS } else { 0 }, stress, minimum, least, room, stats, args, vars)
+    vm.st(G_STACK, stack)
     for e in env { vm.settings(e.view_of()) }
     let sp = vm.gc.first
     if fibers { with_fibers(vm, name, sp) } else if stats > 1 { with_clock(vm, name, sp) } else { run(vm, name, sp) }
@@ -254,14 +259,6 @@ fn with_fibers(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os, std.tasks.Tasks
 }
 const USAGE: str = "usage: stla_ocaml <program> [arguments]\n"
 
-/// Asks for a large stack. The system decides where it lies when a program starts, so this starts the program again.
-@inline(never) fn deep_stack(args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) needs { Os } {
-    let l = Limit { soft: 0, hard: 0 }
-    if Os.getrlimit(3, mut l) != 0 || l.soft >= stack_size() || l.soft >= l.hard { return }
-    let want = std.num.min<u64>(l.hard, stack_size())
-    if Os.setrlimit(3, Limit { soft: want, hard: l.hard }) != 0 { return }
-    let _ = Os.execve("/proc/self/exe\0", addresses(args), addresses(env))
-}
 /// Texts for the system: the address of each, which ends in a zero, and a zero at the end.
 fn addresses(l: Vec<Vec<u8>>) -> Vec<u64> needs { Os } { let r: Vec<u64> = Vec.new(); for t in l { r.push(Os.find(t, t[0].to_i32(), 1)) }; r.push(0); r }
 

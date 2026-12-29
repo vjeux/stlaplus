@@ -3,12 +3,20 @@ import java.io.*; import java.nio.file.*; import java.security.MessageDigest; im
  * StandIns REPOSITORY SOURCES OUT JAR...: writes resources/stand-ins.txt, the list of the classes that stand for some on the class path (jdk/java/lang/StandIns.java).
  *
  * REPOSITORY is a checkout of the CommunityModules with all tags, SOURCES the folder with the sources that are translated, JAR a release (its file has the name of its tag). A class file of a release counts for a class if the sources of the class and of all
- * classes that it uses are the same at that tag as in SOURCES. What a class uses is read from the class files of the first JAR, which has to be the release that SOURCES come from.
+ * classes that it uses are the same at that tag as in SOURCES, or one of OLDER. What a class uses is read from the class files of the first JAR, which has to be the release that SOURCES come from.
  */
 public class StandIns {
+  /** Classes that need other libraries. They are not translated, so the user's own ones run: `stla.Graph` calls this one. They have a line in the list with `=`, because a class that uses them only counts if they come from the same sources, too. */
+  static final Set<String> THEIRS = Set.of("SVG$JUngraph");
+  /** Sources of older releases that count, too, by their number in Git: what is different in them is done by the class in overlay/. IOUtils: a stack overflow, see `stla.Release`. */
+  static final Map<String, String> OLDER = Map.of("IOUtils", "ea2df0271b");
   static final String AT = "tlc2/overrides/"; static final Map<String, byte[]> asked = new HashMap<>();
   static byte[] run(String... c) throws Exception { Process p = new ProcessBuilder(c).redirectError(ProcessBuilder.Redirect.DISCARD).start(); byte[] b = p.getInputStream().readAllBytes(); return p.waitFor() == 0 ? b : null; }
   static byte[] source(String repo, String tag, String c) throws Exception { String k = tag + ":modules/" + AT + c.replaceAll("\\$.*", "") + ".java"; if (!asked.containsKey(k)) asked.put(k, run("git", "-C", repo, "show", k)); return asked.get(k); }
+  static boolean same(String repo, String tag, String sources, String c) throws Exception {
+    byte[] b = source(repo, tag, c); if (b == null) return false; if (Arrays.equals(b, Files.readAllBytes(Path.of(sources, AT, c.replaceAll("\\$.*", "") + ".java")))) return true;
+    MessageDigest d = MessageDigest.getInstance("SHA-1"); d.update(("blob " + b.length + "\0").getBytes()); return OLDER.containsKey(c) && HexFormat.of().formatHex(d.digest(b)).startsWith(OLDER.get(c));
+  }
   static Map<String, byte[]> classes(Path jar) throws IOException { Map<String, byte[]> m = new TreeMap<>(); try (ZipFile z = new ZipFile(jar.toFile())) { for (ZipEntry e : (Iterable<ZipEntry>) z.stream().map(x -> (ZipEntry) x)::iterator) if (e.getName().startsWith(AT) && e.getName().endsWith(".class")) m.put(e.getName().substring(AT.length(), e.getName().length() - 6), z.getInputStream(e).readAllBytes()); } return m; }
   /** The classes that its constant pool names: what the interpreter would ask the class loader for. */
   static Set<String> uses(byte[] b, Set<String> all) throws IOException {
@@ -23,9 +31,9 @@ public class StandIns {
     Map<String, Set<String>> good = new TreeMap<>(); for (String c : all) good.put(c, new LinkedHashSet<>());
     for (int i = 3; i < a.length; i++) {
       String tag = Path.of(a[i]).getFileName().toString().replace(".jar", ""); Map<String, byte[]> z = classes(Path.of(a[i]));
-      for (String c : all) if (z.containsKey(c)) { boolean ok = true; for (String x : Stream.concat(Stream.of(c), uses.get(c).stream()).toList()) ok &= Arrays.equals(source(a[0], tag, x), Files.readAllBytes(Path.of(a[1], AT, x.replaceAll("\\$.*", "") + ".java"))); if (ok) good.get(c).add(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(z.get(c)))); }
+      for (String c : all) if (z.containsKey(c)) { boolean ok = true; for (String x : Stream.concat(Stream.of(c), uses.get(c).stream()).toList()) ok &= same(a[0], tag, a[1], x); if (ok) good.get(c).add(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(z.get(c)))); }
       if (i == 3) for (String c : all) if (good.get(c).isEmpty()) throw new IllegalStateException(c + " of " + tag + " does not come from these sources");
     }
-    StringBuilder s = new StringBuilder(); for (String c : all) s.append(c).append(' ').append(uses.get(c).isEmpty() ? "-" : String.join(",", uses.get(c))).append(' ').append(String.join(" ", good.get(c))).append('\n'); Files.writeString(Path.of(a[2]), s); System.out.println(all.size() + " classes, " + good.values().stream().mapToInt(Set::size).sum() + " class files");
+    StringBuilder s = new StringBuilder(); for (String c : all) s.append(c).append(' ').append(THEIRS.contains(c) ? "=" : uses.get(c).isEmpty() ? "-" : String.join(",", uses.get(c))).append(' ').append(String.join(" ", good.get(c))).append('\n'); Files.writeString(Path.of(a[2]), s); System.out.println(all.size() + " classes, " + good.values().stream().mapToInt(Set::size).sum() + " class files");
   }
 }

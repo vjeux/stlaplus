@@ -257,11 +257,13 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
     /** sTLA+: see `Tool.constants`. */
     private void quick(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all); }
+    /** sTLA+: the value of a definition without arguments. */
+    private IValue whole(final ExprNode e) { return this.debugged || !(this.opDefEvaluator instanceof Tool) ? opDefEvaluator.eval(e, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD) : ((Tool) this.opDefEvaluator).whole(e, tlc2.tool.EvalControl.Clear); }
     /** sTLA+: one more definition has its value: what anybody has found out about it, or about one that uses it, need not hold any more. */
     private void valued() { tlc2.value.impl.Again.valued(); this.quick(null); }
     // All workers share the value, so it has to be normalized before they read it.
     private IValue evalConstantDefn(final ExprNode body) {
-        final IValue val = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
+        final IValue val = this.whole(body); // sTLA+
         val.deepNormalize();
         if (!this.debugged) tlc2.value.impl.Again.constant(val); // sTLA+
         return val;
@@ -306,7 +308,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
           if (opDef.getArity() == 0) {
             try {
             	// sTLA+: as `evalConstantDefn`, with a look at the value before it is normalized: each use of the constant gets it like that
-            	final IValue defVal = opDefEvaluator.eval(opDef.getBody(), Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
+            	final IValue defVal = this.whole(opDef.getBody()); // sTLA+
             	final boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
             	defVal.deepNormalize();
             	opDef.setToolObject(toolId, defVal);
