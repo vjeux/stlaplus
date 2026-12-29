@@ -1,0 +1,983 @@
+namespace z3
+
+// Translated from ast/sls/sls_arith_clausal.cpp
+
+// ++
+// Copyright (c) 2025 Microsoft Corporation
+//
+// Module Name:
+//
+//    sls_arith_clausal
+//
+// Abstract:
+//
+//    Theory plugin for arithmetic local search
+//    based on clausal search as used in HybridSMT (nia_ls)
+//
+//    In contrast to HybridSMT/nia_ls we reuse ddfw
+//    for everything Boolean. It requiers exposing the following:
+//
+//    - unsat_vars - Boolean variables that are in unsat clauses.
+//    - num_external_vars_in_unsat - External variables in unsat clauses
+//    - shift_weights - allow plugin to invoke shift-weights
+//
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2025-01-16
+//
+// --
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.ctor(this: u64, a: u64, move mem: [u8]) {
+    mem.set_u64(this, sls.arith_clausal_checked_int64_true.ctx, mem.u64(a, sls.plugin.ctx))
+    mem.set_u64(this, sls.arith_clausal_checked_int64_true.a, a)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve, 0)
+    mem.set_bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode, true)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_arith, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_restart, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost, 0)
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value, checked_int64_true.ctor())
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_delta, checked_int64_true.ctor())
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_var, 4294967295)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_last_step, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_num_lookaheads, 0)
+    mem.set_f64(this, sls.arith_clausal_checked_int64_true.m_best_score, 0.0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_last_var, 4294967295)
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_last_delta, checked_int64_true.ctor())
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.ctor(this: u64, a: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, sls.arith_clausal_rational.ctx, mem.u64(a, sls.plugin.ctx))
+    mem.set_u64(this, sls.arith_clausal_rational.a, a)
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_arith, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve, 0)
+    mem.set_bool(this, sls.arith_clausal_rational.m_bool_mode, true)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_arith, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_restart, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost, 0)
+    rational.ctor(this + sls.arith_clausal_rational.m_best_abs_value, mem)
+    rational.ctor(this + sls.arith_clausal_rational.m_best_delta, mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_var, 4294967295)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_last_step, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_num_lookaheads, 0)
+    mem.set_f64(this, sls.arith_clausal_rational.m_best_score, 0.0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_num_clauses, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_last_var, 4294967295)
+    rational.ctor(this + sls.arith_clausal_rational.m_last_delta, mem)
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.search(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sls.arith_clausal_checked_int64_true.initialize(this, mem, sp)?
+    mem.set_u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.max_moves, mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps) + mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.max_moves_base))
+    while reslimit.inc(sls.context.rlimit(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem, sp) && mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps) < mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.max_moves) && !indexed_uint_set.empty(sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) {
+        let t1: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps
+        mem.set_u32(t1, 0, mem.u32(t1) + 1)
+        sls.arith_clausal_checked_int64_true.check_restart(this, mem, sp)?
+        let vars_in_unsat: u32 = indexed_uint_set.size(sls.context.unsat_vars(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem)
+        let ext_in_unsat: u32 = sls.context.num_external_in_unsat_vars(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+        let bool_in_unsat_: u32 = vars_in_unsat - ext_in_unsat
+        let bv: u32 = sat.null_bool_var
+        let v: u32 = sls.null_arith_var
+        let time_up_bool: bool = mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool) * vars_in_unsat > 5 * bool_in_unsat_
+        let time_up_arith: bool = mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith) * vars_in_unsat > 20 * ext_in_unsat
+        if mem.bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode) && bool_in_unsat_ < vars_in_unsat && time_up_bool || bool_in_unsat_ == 0 {
+            sls.arith_clausal_checked_int64_true.enter_arith_mode(this, mem)
+        } else if !mem.bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode) && bool_in_unsat_ > 0 && time_up_arith || vars_in_unsat == bool_in_unsat_ {
+            sls.arith_clausal_checked_int64_true.enter_bool_mode(this, mem)
+        }
+        if mem.bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode) {
+            bv = sls.context.bool_flip(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem, sp)?
+            { let v = if sls.arith_clausal_checked_int64_true.update_outer_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool) + 1 }; mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool, v) }
+        } else {
+            v = sls.arith_clausal_checked_int64_true.move_arith_variable(this, mem, sp)?
+            { let v = if sls.arith_clausal_checked_int64_true.update_inner_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith) + 1 }; mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith, v) }
+        }
+        { let v = if sls.arith_clausal_checked_int64_true.update_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve) + 1 }; mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve, v) }
+    }
+    if mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps) >= mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.max_moves) {
+        let t2: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.max_moves_base
+        mem.set_u32(t2, 0, mem.u32(t2) + 100)
+    }
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.search(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sls.arith_clausal_rational.initialize(this, mem, sp)?
+    mem.set_u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.max_moves, mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps) + mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.max_moves_base))
+    while reslimit.inc(sls.context.rlimit(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem, sp) && mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps) < mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.max_moves) && !indexed_uint_set.empty(sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) {
+        let t1: u64 = mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps
+        mem.set_u32(t1, 0, mem.u32(t1) + 1)
+        sls.arith_clausal_rational.check_restart(this, mem, sp)?
+        let vars_in_unsat: u32 = indexed_uint_set.size(sls.context.unsat_vars(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem)
+        let ext_in_unsat: u32 = sls.context.num_external_in_unsat_vars(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+        let bool_in_unsat_: u32 = vars_in_unsat - ext_in_unsat
+        let bv: u32 = sat.null_bool_var
+        let v: u32 = sls.null_arith_var
+        let time_up_bool: bool = mem.u32(this, sls.arith_clausal_rational.m_no_improve_bool) * vars_in_unsat > 5 * bool_in_unsat_
+        let time_up_arith: bool = mem.u32(this, sls.arith_clausal_rational.m_no_improve_arith) * vars_in_unsat > 20 * ext_in_unsat
+        if mem.bool(this, sls.arith_clausal_rational.m_bool_mode) && bool_in_unsat_ < vars_in_unsat && time_up_bool || bool_in_unsat_ == 0 {
+            sls.arith_clausal_rational.enter_arith_mode(this, mem)
+        } else if !mem.bool(this, sls.arith_clausal_rational.m_bool_mode) && bool_in_unsat_ > 0 && time_up_arith || vars_in_unsat == bool_in_unsat_ {
+            sls.arith_clausal_rational.enter_bool_mode(this, mem)
+        }
+        if mem.bool(this, sls.arith_clausal_rational.m_bool_mode) {
+            bv = sls.context.bool_flip(mem.u64(this, sls.arith_clausal_rational.ctx), mem, sp)?
+            { let v = if sls.arith_clausal_rational.update_outer_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_rational.m_no_improve_bool) + 1 }; mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_bool, v) }
+        } else {
+            v = sls.arith_clausal_rational.move_arith_variable(this, mem, sp)?
+            { let v = if sls.arith_clausal_rational.update_inner_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_rational.m_no_improve_arith) + 1 }; mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_arith, v) }
+        }
+        { let v = if sls.arith_clausal_rational.update_best_solution(this, mem) { 0u32 } else { mem.u32(this, sls.arith_clausal_rational.m_no_improve) + 1 }; mem.set_u32(this, sls.arith_clausal_rational.m_no_improve, v) }
+    }
+    if mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps) >= mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.max_moves) {
+        let t2: u64 = mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_config + sls.arith_base_rational.config.max_moves_base
+        mem.set_u32(t2, 0, mem.u32(t2) + 100)
+    }
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.move_arith_variable(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let v: u32 = sls.null_arith_var
+    {
+        mem.set_f64(this, sls.arith_clausal_checked_int64_true.m_best_score, 1.0)
+        let _use_tabu = fp
+        mem.set_bool(fp, 16, true)
+        flet_bool.ctor(_use_tabu, mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_use_tabu, fp + 16, mem)
+        defer flet_bool.dtor(_use_tabu, mem)
+        if v == sls.null_arith_var {
+            sls.arith_clausal_checked_int64_true.add_lookahead_on_unsat_vars(this, mem, fp)?
+            v = sls.arith_clausal_checked_int64_true.critical_move_on_updates(this, sls.arith_clausal_checked_int64_true.unsat_var_move, mem, fp)?
+        }
+        if v == sls.null_arith_var {
+            sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals(this, mem, fp)?
+            v = sls.arith_clausal_checked_int64_true.critical_move_on_updates(this, sls.arith_clausal_checked_int64_true.false_literal_move, mem, fp)?
+        }
+    }
+    // tabu flips were not possible
+    if v == sls.null_arith_var {
+        sls.context.shift_weights(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem, fp)?
+    }
+    if v == sls.null_arith_var {
+        mem.set_f64(this, sls.arith_clausal_checked_int64_true.m_best_score, -1.0)
+        let _use_tabu = fp
+        mem.set_bool(fp, 16, false)
+        flet_bool.ctor(_use_tabu, mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_use_tabu, fp + 16, mem)
+        defer flet_bool.dtor(_use_tabu, mem)
+        sls.arith_clausal_checked_int64_true.add_lookahead_on_unsat_vars(this, mem, fp)?
+        v = sls.arith_clausal_checked_int64_true.random_move_on_updates(this, mem, fp)?
+    }
+    return v
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.move_arith_variable(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let v: u32 = sls.null_arith_var
+    {
+        mem.set_f64(this, sls.arith_clausal_rational.m_best_score, 1.0)
+        let _use_tabu = fp
+        mem.set_bool(fp, 16, true)
+        flet_bool.ctor(_use_tabu, mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_use_tabu, fp + 16, mem)
+        defer flet_bool.dtor(_use_tabu, mem)
+        if v == sls.null_arith_var {
+            sls.arith_clausal_rational.add_lookahead_on_unsat_vars(this, mem, fp)?
+            v = sls.arith_clausal_rational.critical_move_on_updates(this, sls.arith_clausal_rational.unsat_var_move, mem, fp)?
+        }
+        if v == sls.null_arith_var {
+            sls.arith_clausal_rational.add_lookahead_on_false_literals(this, mem, fp)?
+            v = sls.arith_clausal_rational.critical_move_on_updates(this, sls.arith_clausal_rational.false_literal_move, mem, fp)?
+        }
+    }
+    // tabu flips were not possible
+    if v == sls.null_arith_var {
+        sls.context.shift_weights(mem.u64(this, sls.arith_clausal_rational.ctx), mem, fp)?
+    }
+    if v == sls.null_arith_var {
+        mem.set_f64(this, sls.arith_clausal_rational.m_best_score, -1.0)
+        let _use_tabu = fp
+        mem.set_bool(fp, 16, false)
+        flet_bool.ctor(_use_tabu, mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_use_tabu, fp + 16, mem)
+        defer flet_bool.dtor(_use_tabu, mem)
+        sls.arith_clausal_rational.add_lookahead_on_unsat_vars(this, mem, fp)?
+        v = sls.arith_clausal_rational.random_move_on_updates(this, mem, fp)?
+    }
+    return v
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.add_lookahead_on_unsat_vars(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    vector_arith_base_checked_int64_var_change.reset(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem)
+    {
+        let __range2: u64 = sls.context.unsat_vars(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+        let __begin2: u64 = indexed_uint_set.begin(__range2, mem)
+        let __end2: u64 = indexed_uint_set.end(__range2, mem)
+        while __begin2 != __end2 {
+            let v: u32 = mem.u32(__begin2)
+            sls.arith_clausal_checked_int64_true.add_lookahead(this, v, mem, sp)?
+            __begin2 += 4
+        }
+    }
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.add_lookahead_on_unsat_vars(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    vector_arith_base_var_change.reset(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem, sp)
+    {
+        let __range2: u64 = sls.context.unsat_vars(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+        let __begin2: u64 = indexed_uint_set.begin(__range2, mem)
+        let __end2: u64 = indexed_uint_set.end(__range2, mem)
+        while __begin2 != __end2 {
+            let v: u32 = mem.u32(__begin2)
+            sls.arith_clausal_rational.add_lookahead(this, v, mem, sp)?
+            __begin2 += 4
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.add_lookahead(this: u64, bv: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let ineq: u64 = sls.arith_base_checked_int64_true.get_ineq(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem)
+    if !(ineq != 0) {
+        return
+    }
+    let na = fp
+    mem.set_i64(na, 0, checked_int64_true.ctor())
+    let nb = fp + 8
+    mem.set_i64(nb, 0, checked_int64_true.ctor())
+    let _allow_recursive_delta = fp + 16
+    mem.set_bool(fp, 32, true)
+    flet_bool.ctor(_allow_recursive_delta, mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_allow_recursive_delta, fp + 32, mem)
+    defer flet_bool.dtor(_allow_recursive_delta, mem)
+    {
+        let __range2: u64 = ineq + sls.arith_base_checked_int64_true.ineq.m_nonlinear
+        let __begin0: u64 = vector_pair_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff.begin(__range2, mem)
+        let __end0: u64 = vector_pair_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff.end(__range2, mem)
+        while __begin0 != __end0 {
+            let d1_: u64 = __begin0
+            let x: u64 = cxx.get_0_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff_pair_unsigned_int_vec_098896a7(d1_)
+            let nl: u64 = cxx.get_1_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff_pair_unsigned_int_vec_5be117d8(d1_)
+            if sls.arith_base_checked_int64_true.is_fixed_var_t(mem.u64(this, sls.arith_clausal_checked_int64_true.a), mem.u32(x), mem, fp) {
+                __begin0 += cxx.pair_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff.sizeof
+                continue
+            }
+            if sls.arith_base_checked_int64_true.is_linear(mem.u64(this, sls.arith_clausal_checked_int64_true.a), mem.u32(x), nl, nb, mem, fp)? {
+                sls.arith_base_checked_int64_true.find_linear_moves(mem.u64(this, sls.arith_clausal_checked_int64_true.a), ineq, mem.u32(x), nb, mem, fp)?
+            } else if sls.arith_base_checked_int64_true.is_quadratic(mem.u64(this, sls.arith_clausal_checked_int64_true.a), mem.u32(x), nl, na, nb, mem, fp)? {
+                sls.arith_base_checked_int64_true.find_quadratic_moves(mem.u64(this, sls.arith_clausal_checked_int64_true.a), ineq, mem.u32(x), na, nb, ineq + sls.arith_base_checked_int64_true.ineq.m_args_value, mem, fp)?
+            }
+            __begin0 += cxx.pair_unsigned_int_vector_arith_base_checked_int64_nonlinear_coeff.sizeof
+        }
+    }
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.add_lookahead(this: u64, bv: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let ineq: u64 = sls.arith_base_rational.get_ineq(mem.u64(this, sls.arith_clausal_rational.a), bv, mem)
+    if !(ineq != 0) {
+        return
+    }
+    let na = fp
+    rational.ctor(na, mem)
+    defer rational.dtor(na, mem, fp)
+    let nb = fp + 32
+    rational.ctor(nb, mem)
+    defer rational.dtor(nb, mem, fp)
+    let _allow_recursive_delta = fp + 64
+    mem.set_bool(fp, 80, true)
+    flet_bool.ctor(_allow_recursive_delta, mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_allow_recursive_delta, fp + 80, mem)
+    defer flet_bool.dtor(_allow_recursive_delta, mem)
+    {
+        let __range2: u64 = ineq + sls.arith_base_rational.ineq.m_nonlinear
+        let __begin0: u64 = vector_pair_unsigned_int_vector_arith_base_nonlinear_coeff.begin(__range2, mem)
+        let __end0: u64 = vector_pair_unsigned_int_vector_arith_base_nonlinear_coeff.end(__range2, mem)
+        while __begin0 != __end0 {
+            let d1_: u64 = __begin0
+            let x: u64 = cxx.get_0_unsigned_int_vector_arith_base_nonlinear_coeff_pair_unsigned_int_vector_arith_base_491c1b29(d1_)
+            let nl: u64 = cxx.get_1_unsigned_int_vector_arith_base_nonlinear_coeff_pair_unsigned_int_vector_arith_base_d7b44c22(d1_)
+            if sls.arith_base_rational.is_fixed_var_t(mem.u64(this, sls.arith_clausal_rational.a), mem.u32(x), mem, fp)? {
+                __begin0 += cxx.pair_unsigned_int_vector_arith_base_nonlinear_coeff.sizeof
+                continue
+            }
+            if sls.arith_base_rational.is_linear(mem.u64(this, sls.arith_clausal_rational.a), mem.u32(x), nl, nb, mem, fp)? {
+                sls.arith_base_rational.find_linear_moves(mem.u64(this, sls.arith_clausal_rational.a), ineq, mem.u32(x), nb, mem, fp)?
+            } else if sls.arith_base_rational.is_quadratic(mem.u64(this, sls.arith_clausal_rational.a), mem.u32(x), nl, na, nb, mem, fp)? {
+                sls.arith_base_rational.find_quadratic_moves(mem.u64(this, sls.arith_clausal_rational.a), ineq, mem.u32(x), na, nb, ineq + sls.arith_base_rational.ineq.m_args_value, mem, fp)?
+            }
+            __begin0 += cxx.pair_unsigned_int_vector_arith_base_nonlinear_coeff.sizeof
+        }
+    }
+}
+
+// \brief walk over literals that are false in some clause.
+// Try to determine if flipping them to true improves the overall score.
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_arith_base_checked_int64_var_change.reset(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem)
+    let sz: u32 = indexed_uint_set.size(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_bool_var_atoms, mem)
+    let is_big: bool = sz > 45
+    let bv: u32 = 0
+    let occurs_negative = fp
+    mem.set_u64(occurs_negative, sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168._1, this)
+    let idx: u32 = 0
+    if is_big {
+        {
+            let i: u32 = 45
+            let j: u32 = 90
+            while ({ let t1: u32 = j; j = t1 - 1; t1 > 0 && ({ let t2: u32 = i; i = t2 - 1; t2 > 0 }) && sz > 0 }) {
+                idx = sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), sz, mem)
+                bv = indexed_uint_set.op_index(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_bool_var_atoms, idx, mem)
+                sz -= 1
+                indexed_uint_set.swap_elems(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_bool_var_atoms, idx, sz, mem)
+                if sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168.op_call(occurs_negative, bv, mem, fp)? {
+                    sls.arith_clausal_checked_int64_true.add_lookahead(this, bv, mem, fp)?
+                } else {
+                    i += 1
+                }
+            }
+        }
+    } else {
+        {
+            let i: u32 = 0
+            while i < sz {
+                bv = indexed_uint_set.op_index(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_bool_var_atoms, i, mem)
+                if sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168.op_call(occurs_negative, bv, mem, fp)? {
+                    sls.arith_clausal_checked_int64_true.add_lookahead(this, bv, mem, fp)?
+                }
+                i += 1
+            }
+        }
+    }
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.add_lookahead_on_false_literals(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_arith_base_var_change.reset(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem, fp)
+    let sz: u32 = indexed_uint_set.size(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_bool_var_atoms, mem)
+    let is_big: bool = sz > 45
+    let bv: u32 = 0
+    let occurs_negative = fp
+    mem.set_u64(occurs_negative, sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168._1, this)
+    let idx: u32 = 0
+    if is_big {
+        {
+            let i: u32 = 45
+            let j: u32 = 90
+            while ({ let t1: u32 = j; j = t1 - 1; t1 > 0 && ({ let t2: u32 = i; i = t2 - 1; t2 > 0 }) && sz > 0 }) {
+                idx = sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_rational.ctx), sz, mem)
+                bv = indexed_uint_set.op_index(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_bool_var_atoms, idx, mem)
+                sz -= 1
+                indexed_uint_set.swap_elems(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_bool_var_atoms, idx, sz, mem)
+                if sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168.op_call(occurs_negative, bv, mem, fp)? {
+                    sls.arith_clausal_rational.add_lookahead(this, bv, mem, fp)?
+                } else {
+                    i += 1
+                }
+            }
+        }
+    } else {
+        {
+            let i: u32 = 0
+            while i < sz {
+                bv = indexed_uint_set.op_index(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_bool_var_atoms, i, mem)
+                if sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168.op_call(occurs_negative, bv, mem, fp)? {
+                    sls.arith_clausal_rational.add_lookahead(this, bv, mem, fp)?
+                }
+                i += 1
+            }
+        }
+    }
+}
+
+// class sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168
+pub const sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168.sizeof: u64 = 8
+pub const sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168._1: u64 = 0  // u64
+// class sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168
+pub const sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168.sizeof: u64 = 8
+pub const sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168.op_call(this: u64, bv: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if indexed_uint_set.contains(sls.context.unsat_vars(mem.u64(mem.u64(this, sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_checked_int64_true.ctx), mem), bv, mem) {
+        return false
+    }
+    let ineq: u64 = sls.arith_base_checked_int64_true.get_ineq(mem.u64(mem.u64(this, sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_checked_int64_true.a), bv, mem)
+    if !(ineq != 0) {
+        return false
+    }
+    let lit: u32 = sat.literal.ctor_bool_var_bool(bv, !sls.arith_base_checked_int64_true.ineq.is_true(ineq, mem, fp))
+    ptr_iterator_unsigned_int.st(fp, sls.context.get_use_list(mem.u64(mem.u64(this, sls.arith_clausal_checked_int64_true.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_checked_int64_true.ctx), sat.op_compl(lit), mem, fp)?, mem)
+    let ul: u64 = fp
+    return ptr_iterator_unsigned_int.begin(ptr_iterator_unsigned_int.ld(ul, mem)) != ptr_iterator_unsigned_int.end(ptr_iterator_unsigned_int.ld(ul, mem))
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168.op_call(this: u64, bv: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if indexed_uint_set.contains(sls.context.unsat_vars(mem.u64(mem.u64(this, sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_rational.ctx), mem), bv, mem) {
+        return false
+    }
+    let ineq: u64 = sls.arith_base_rational.get_ineq(mem.u64(mem.u64(this, sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_rational.a), bv, mem)
+    if !(ineq != 0) {
+        return false
+    }
+    let lit: u32 = sat.literal.ctor_bool_var_bool(bv, !sls.arith_base_rational.ineq.is_true(ineq, mem, fp)?)
+    ptr_iterator_unsigned_int.st(fp, sls.context.get_use_list(mem.u64(mem.u64(this, sls.arith_clausal_rational.add_lookahead_on_false_literals.lambda168._1), sls.arith_clausal_rational.ctx), sat.op_compl(lit), mem, fp)?, mem)
+    let ul: u64 = fp
+    return ptr_iterator_unsigned_int.begin(ptr_iterator_unsigned_int.ld(ul, mem)) != ptr_iterator_unsigned_int.end(ptr_iterator_unsigned_int.ld(ul, mem))
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.critical_move_on_updates(this: u64, mt: u32, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if vector_arith_base_checked_int64_var_change.empty(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem) {
+        return sls.null_arith_var
+    }
+    cxx.stable_sort_arith_base_checked_int64_var_change_p_lambda_sls.arith_base_checked_int64_tr_bc1750d3(vector_arith_base_checked_int64_var_change.begin(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem), vector_arith_base_checked_int64_var_change.end(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem), fp, mem, fp)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_last_var, sls.null_arith_var)
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_last_delta, checked_int64_true.ctor_int64_t(0))
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_var, sls.null_arith_var)
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_delta, checked_int64_true.ctor_int64_t(0))
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value, checked_int64_true.ctor_int64_t(-1))
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_last_step, 4294967295)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_num_lookaheads, 0)
+    {
+        let __range2: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates
+        let __begin0: u64 = vector_arith_base_checked_int64_var_change.begin(__range2, mem)
+        let __end0: u64 = vector_arith_base_checked_int64_var_change.end(__range2, mem)
+        while __begin0 != __end0 {
+            let u: u64 = __begin0
+            sls.arith_clausal_checked_int64_true.lookahead(this, mem.u32(u, sls.arith_base_checked_int64_true.var_change.m_var), u + sls.arith_base_checked_int64_true.var_change.m_delta, mem, fp)?
+            __begin0 += sls.arith_base_checked_int64_true.var_change.sizeof
+        }
+    }
+    // verbose_stream() << a.m_updates.size() << " " << m_num_lookaheads << " lookaheads\n";
+    let _ = reslimit.inc_unsigned_int(sls.context.rlimit(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), 1 + mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_lookaheads), mem, fp)
+    sls.arith_clausal_checked_int64_true.critical_move(this, mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_var), this + sls.arith_clausal_checked_int64_true.m_best_delta, mt, mem, fp)?
+    return mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_var)
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.critical_move_on_updates(this: u64, mt: u32, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if vector_arith_base_var_change.empty(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem) {
+        return sls.null_arith_var
+    }
+    cxx.stable_sort_arith_base_var_change_p_lambda_sls.arith_base_rational.var_change_p_sls.arit_fc150314(vector_arith_base_var_change.begin(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem), vector_arith_base_var_change.end(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem), fp, mem, fp)?
+    mem.set_u32(this, sls.arith_clausal_rational.m_last_var, sls.null_arith_var)
+    let _ = rational.op_assign_int(this + sls.arith_clausal_rational.m_last_delta, 0, mem, fp)?
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_var, sls.null_arith_var)
+    let _ = rational.op_assign_int(this + sls.arith_clausal_rational.m_best_delta, 0, mem, fp)?
+    {
+        rational.ctor_int(fp, -1, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        let _ = rational.op_assign_rational_r(this + sls.arith_clausal_rational.m_best_abs_value, fp, mem)
+    }
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_last_step, 4294967295)
+    mem.set_u32(this, sls.arith_clausal_rational.m_num_lookaheads, 0)
+    {
+        let __range2: u64 = mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates
+        let __begin0: u64 = vector_arith_base_var_change.begin(__range2, mem)
+        let __end0: u64 = vector_arith_base_var_change.end(__range2, mem)
+        while __begin0 != __end0 {
+            let u: u64 = __begin0
+            sls.arith_clausal_rational.lookahead(this, mem.u32(u, sls.arith_base_rational.var_change.m_var), u + sls.arith_base_rational.var_change.m_delta, mem, fp)?
+            __begin0 += sls.arith_base_rational.var_change.sizeof
+        }
+    }
+    // verbose_stream() << a.m_updates.size() << " " << m_num_lookaheads << " lookaheads\n";
+    let _ = reslimit.inc_unsigned_int(sls.context.rlimit(mem.u64(this, sls.arith_clausal_rational.ctx), mem), 1 + mem.u32(this, sls.arith_clausal_rational.m_num_lookaheads), mem, fp)
+    sls.arith_clausal_rational.critical_move(this, mem.u32(this, sls.arith_clausal_rational.m_best_var), this + sls.arith_clausal_rational.m_best_delta, mt, mem, fp)?
+    return mem.u32(this, sls.arith_clausal_rational.m_best_var)
+}
+
+@inline(always) @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.critical_move_on_updates.lambda205.op_call_arith_base_c_f0c551a7(a: sls.arith_base_checked_int64_true.var_change, b: sls.arith_base_checked_int64_true.var_change) -> bool {
+    return a.m_var < b.m_var || a.m_var == b.m_var && op_lt_checked_int64_true_r_checked_int64_true_r(a.m_delta, b.m_delta)
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.critical_move_on_updates.lambda205.op_call_arith_base_var_change__b94a9ad0(this: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return mem.u32(a, sls.arith_base_rational.var_change.m_var) < mem.u32(b, sls.arith_base_rational.var_change.m_var) || mem.u32(a, sls.arith_base_rational.var_change.m_var) == mem.u32(b, sls.arith_base_rational.var_change.m_var) && op_lt_rational_r_rational_r(a + sls.arith_base_rational.var_change.m_delta, b + sls.arith_base_rational.var_change.m_delta, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.random_move_on_updates(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    if vector_arith_base_checked_int64_var_change.empty(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem) {
+        return sls.null_arith_var
+    }
+    let idx: u32 = sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), vector_arith_base_checked_int64_var_change.size(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, mem), mem)
+    let d1_: u64 = vector_arith_base_checked_int64_var_change.op_index(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_updates, idx, mem)
+    if !sls.arith_base_checked_int64_true.can_update_num(mem.u64(this, sls.arith_clausal_checked_int64_true.a), mem.u32(d1_, sls.arith_base_checked_int64_true.var_change.m_var), d1_ + sls.arith_base_checked_int64_true.var_change.m_delta, mem, sp)? {
+        return sls.null_arith_var
+    }
+    sls.arith_clausal_checked_int64_true.critical_move(this, mem.u32(d1_, sls.arith_base_checked_int64_true.var_change.m_var), d1_ + sls.arith_base_checked_int64_true.var_change.m_delta, sls.arith_clausal_checked_int64_true.random_move, mem, sp)?
+    return mem.u32(d1_, sls.arith_base_checked_int64_true.var_change.m_var)
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.random_move_on_updates(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    if vector_arith_base_var_change.empty(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem) {
+        return sls.null_arith_var
+    }
+    let idx: u32 = sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_rational.ctx), vector_arith_base_var_change.size(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, mem), mem)
+    let d1_: u64 = vector_arith_base_var_change.op_index(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_updates, idx, mem)
+    if !sls.arith_base_rational.can_update_num(mem.u64(this, sls.arith_clausal_rational.a), mem.u32(d1_, sls.arith_base_rational.var_change.m_var), d1_ + sls.arith_base_rational.var_change.m_delta, mem, sp)? {
+        return sls.null_arith_var
+    }
+    sls.arith_clausal_rational.critical_move(this, mem.u32(d1_, sls.arith_base_rational.var_change.m_var), d1_ + sls.arith_base_rational.var_change.m_delta, sls.arith_clausal_rational.random_move, mem, sp)?
+    return mem.u32(d1_, sls.arith_base_rational.var_change.m_var)
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.lookahead(this: u64, v: u32, delta: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if v == mem.u32(this, sls.arith_clausal_checked_int64_true.m_last_var) && op_eq_checked_int64_true_r_checked_int64_true_r(mem.i64(delta), mem.i64(this, sls.arith_clausal_checked_int64_true.m_last_delta)) {
+        return
+    }
+    mem.set_i64(fp, 0, checked_int64_true.ctor_int64_t(0))
+    if op_eq_checked_int64_true_r_checked_int64_true_r(mem.i64(delta), mem.i64(fp)) {
+        return
+    }
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_last_var, v)
+    mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_last_delta, mem.i64(delta))
+    if !sls.arith_base_checked_int64_true.can_update_num(mem.u64(this, sls.arith_clausal_checked_int64_true.a), v, delta, mem, fp)? {
+        return
+    }
+    let score: f64 = sls.arith_clausal_checked_int64_true.get_score(this, v, delta, mem, fp)?
+    let vi: u64 = vector_arith_base_checked_int64_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_vars, v, mem)
+    { let v = op_add_true_checked_int64_true_r_checked_int64_true_r(sls.arith_base_checked_int64_true.var_info.value(vi), delta, mem, fp)?; mem.set_i64(fp, 0, v) }
+    let abs_value: i64 = abs_checked_int64_true_r(fp, mem)?
+    let last_step: u32 = sls.arith_base_checked_int64_true.var_info.last_step(vi, delta, mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_num_lookaheads, mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_lookaheads) + 1)
+    if score < mem.f64(this, sls.arith_clausal_checked_int64_true.m_best_score) {
+        return
+    }
+    if (score > mem.f64(this, sls.arith_clausal_checked_int64_true.m_best_score) || ({ mem.set_i64(fp, 0, checked_int64_true.ctor_int64_t(-1)); op_eq_checked_int64_true_r_checked_int64_true_r(mem.i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value), mem.i64(fp)) }) || op_lt_checked_int64_true_r_checked_int64_true_r(abs_value, mem.i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value)) || op_eq_checked_int64_true_r_checked_int64_true_r(abs_value, mem.i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value)) && last_step < mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_last_step)) {
+        mem.set_f64(this, sls.arith_clausal_checked_int64_true.m_best_score, score)
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_var, v)
+        mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_delta, mem.i64(delta))
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_last_step, last_step)
+        mem.set_i64(this, sls.arith_clausal_checked_int64_true.m_best_abs_value, abs_value)
+    }
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.lookahead(this: u64, v: u32, delta: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if v == mem.u32(this, sls.arith_clausal_rational.m_last_var) && op_eq_rational_r_rational_r(delta, this + sls.arith_clausal_rational.m_last_delta, mem, fp) {
+        return
+    }
+    if op_eq_rational_r_int(delta, 0, mem, fp)? {
+        return
+    }
+    mem.set_u32(this, sls.arith_clausal_rational.m_last_var, v)
+    let _ = rational.op_assign_rational_r_2(this + sls.arith_clausal_rational.m_last_delta, delta, mem, fp)?
+    if !sls.arith_base_rational.can_update_num(mem.u64(this, sls.arith_clausal_rational.a), v, delta, mem, fp)? {
+        return
+    }
+    let score: f64 = sls.arith_clausal_rational.get_score(this, v, delta, mem, fp)?
+    let vi: u64 = vector_arith_base_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_vars, v, mem)
+    let abs_value = fp
+    {
+        op_add_rational_r_rational_r(fp + 32, sls.arith_base_rational.var_info.value(vi), delta, mem, fp)?
+        defer rational.dtor(fp + 32, mem, fp)
+        abs_rational_r(abs_value, fp + 32, mem, fp)?
+    }
+    defer rational.dtor(abs_value, mem, fp)
+    let last_step: u32 = sls.arith_base_rational.var_info.last_step(vi, delta, mem, fp)?
+    mem.set_u32(this, sls.arith_clausal_rational.m_num_lookaheads, mem.u32(this, sls.arith_clausal_rational.m_num_lookaheads) + 1)
+    if score < mem.f64(this, sls.arith_clausal_rational.m_best_score) {
+        return
+    }
+    if score > mem.f64(this, sls.arith_clausal_rational.m_best_score) || op_eq_rational_r_int(this + sls.arith_clausal_rational.m_best_abs_value, -1, mem, fp)? || op_lt_rational_r_rational_r(abs_value, this + sls.arith_clausal_rational.m_best_abs_value, mem, fp)? || op_eq_rational_r_rational_r(abs_value, this + sls.arith_clausal_rational.m_best_abs_value, mem, fp) && last_step < mem.u32(this, sls.arith_clausal_rational.m_best_last_step) {
+        mem.set_f64(this, sls.arith_clausal_rational.m_best_score, score)
+        mem.set_u32(this, sls.arith_clausal_rational.m_best_var, v)
+        let _ = rational.op_assign_rational_r_2(this + sls.arith_clausal_rational.m_best_delta, delta, mem, fp)?
+        mem.set_u32(this, sls.arith_clausal_rational.m_best_last_step, last_step)
+        let _ = rational.op_assign_rational_r_2(this + sls.arith_clausal_rational.m_best_abs_value, abs_value, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.critical_move(this: u64, v: u32, delta: u64, mt: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if v == sls.null_arith_var {
+        return
+    }
+    let t1: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_last_delta
+    mem.set_i64(t1, 0, mem.i64(delta))
+    mem.set_u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_last_var, v)
+    let t2: u64 = vector_arith_base_checked_int64_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_vars, v, mem)
+    let t3: u32 = mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps) + 3 + sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), 10, mem)
+    sls.arith_base_checked_int64_true.var_info.set_step(t2, mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_stats + sls.arith_base_checked_int64_true.stats.m_steps), t3, delta, mem)
+    if !sls.arith_base_checked_int64_true.update_num(mem.u64(this, sls.arith_clausal_checked_int64_true.a), v, delta, mem, sp)? {
+        notify_assertion_violation(S_src_ast_sls_sls_arith_clausal_cpp_0c8b, 273, S_Failed_to_verify_a_update_num_v_d_8c7c, mem, sp)
+        invoke_exit_action(114, mem, sp)?
+    }
+    {
+        let __range2: u64 = vector_arith_base_checked_int64_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_vars, v, mem) + sls.arith_base_checked_int64_true.var_info.m_bool_vars_of
+        let __begin0: u64 = vector_unsigned_int_false.begin(__range2, mem)
+        let __end0: u64 = vector_unsigned_int_false.end(__range2, mem)
+        while __begin0 != __end0 {
+            let bv: u32 = mem.u32(__begin0)
+            if sls.arith_base_checked_int64_true.get_ineq(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem) != 0 && bool_i32(sls.arith_base_checked_int64_true.ineq.is_true(sls.arith_base_checked_int64_true.get_ineq(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem), mem, sp)) != bool_i32(sls.context.is_true_sat.bool_var_c(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), bv, mem)) {
+                sls.context.flip(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), bv, mem, sp)?
+            }
+            __begin0 += 4
+        }
+    }
+    // VERIFY(!a.get_ineq(bv) || a.get_ineq(bv)->is_true() == ctx.is_true(bv));
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.critical_move(this: u64, v: u32, delta: u64, mt: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if v == sls.null_arith_var {
+        return
+    }
+    let _ = rational.op_assign_rational_r_2(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_last_delta, delta, mem, sp)?
+    mem.set_u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_last_var, v)
+    let t1: u64 = vector_arith_base_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_vars, v, mem)
+    let t2: u32 = mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps) + 3 + sls.context.rand_unsigned_int(mem.u64(this, sls.arith_clausal_rational.ctx), 10, mem)
+    sls.arith_base_rational.var_info.set_step(t1, mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_stats + sls.arith_base_rational.stats.m_steps), t2, delta, mem, sp)?
+    if !sls.arith_base_rational.update_num(mem.u64(this, sls.arith_clausal_rational.a), v, delta, mem, sp)? {
+        notify_assertion_violation(S_src_ast_sls_sls_arith_clausal_cpp_0c8b, 273, S_Failed_to_verify_a_update_num_v_d_8c7c, mem, sp)
+        invoke_exit_action(114, mem, sp)?
+    }
+    {
+        let __range2: u64 = vector_arith_base_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_vars, v, mem) + sls.arith_base_rational.var_info.m_bool_vars_of
+        let __begin0: u64 = vector_unsigned_int_false.begin(__range2, mem)
+        let __end0: u64 = vector_unsigned_int_false.end(__range2, mem)
+        while __begin0 != __end0 {
+            let bv: u32 = mem.u32(__begin0)
+            if sls.arith_base_rational.get_ineq(mem.u64(this, sls.arith_clausal_rational.a), bv, mem) != 0 && bool_i32(sls.arith_base_rational.ineq.is_true(sls.arith_base_rational.get_ineq(mem.u64(this, sls.arith_clausal_rational.a), bv, mem), mem, sp)?) != bool_i32(sls.context.is_true_sat.bool_var_c(mem.u64(this, sls.arith_clausal_rational.ctx), bv, mem)) {
+                sls.context.flip(mem.u64(this, sls.arith_clausal_rational.ctx), bv, mem, sp)?
+            }
+            __begin0 += 4
+        }
+    }
+    // VERIFY(!a.get_ineq(bv) || a.get_ineq(bv)->is_true() == ctx.is_true(bv));
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.get_score(this: u64, v: u32, delta: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let vi: u64 = vector_arith_base_checked_int64_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_vars, v, mem)
+    if !sls.arith_base_checked_int64_true.update_num(mem.u64(this, sls.arith_clausal_checked_int64_true.a), v, delta, mem, fp)? {
+        return -1.0
+    }
+    let score: f64 = 0.0
+    {
+        let __range2: u64 = vi + sls.arith_base_checked_int64_true.var_info.m_clauses_of
+        let __begin0: u64 = vector_unsigned_int_false.begin(__range2, mem)
+        let __end0: u64 = vector_unsigned_int_false.end(__range2, mem)
+        while __begin0 != __end0 {
+            let ci: u32 = mem.u32(__begin0)
+            let c_: u64 = sls.context.get_clause(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), ci, mem)
+            let num_true: u32 = 0
+            {
+                let __range3: u64 = c_
+                let __begin0: u64 = sat.clause_info.begin(__range3, mem)
+                let __end0: u64 = sat.clause_info.end(__range3, mem)
+                while __begin0 != __end0 {
+                    let lit: u32 = mem.u32(__begin0)
+                    let bv: u32 = sat.literal.var(lit)
+                    let ineq: u64 = sls.arith_base_checked_int64_true.get_ineq(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem)
+                    if ineq != 0 {
+                        if bool_i32(sls.arith_base_checked_int64_true.ineq.is_true(ineq, mem, fp)) != bool_i32(sat.literal.sign(lit)) {
+                            num_true += 1
+                        }
+                    } else if sls.context.is_true_sat.literal(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), lit, mem) {
+                        num_true += 1
+                    }
+                    __begin0 += sat.literal.sizeof
+                }
+            }
+            if mem.u32(c_, sat.clause_info.m_num_trues) > 0 && num_true == 0 {
+                score -= mem.f64(c_, sat.clause_info.m_weight)
+            } else if mem.u32(c_, sat.clause_info.m_num_trues) == 0 && num_true > 0 {
+                score += mem.f64(c_, sat.clause_info.m_weight)
+            }
+            __begin0 += 4
+        }
+    }
+    // verbose_stream() << num_clauses << " " << num_dup << "\n";
+    // revert the update
+    let t1: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a)
+    { let v = op_sub_true_checked_int64_true_r_checked_int64_true_r(sls.arith_base_checked_int64_true.var_info.value(vi), delta, mem, fp)?; mem.set_i64(fp, 0, v) }
+    sls.arith_base_checked_int64_true.update_unchecked(t1, v, fp, mem, fp)?
+    return score
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.get_score(this: u64, v: u32, delta: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let vi: u64 = vector_arith_base_var_info.op_index_unsigned_int(mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_vars, v, mem)
+    if !sls.arith_base_rational.update_num(mem.u64(this, sls.arith_clausal_rational.a), v, delta, mem, fp)? {
+        return -1.0
+    }
+    let score: f64 = 0.0
+    {
+        let __range2: u64 = vi + sls.arith_base_rational.var_info.m_clauses_of
+        let __begin0: u64 = vector_unsigned_int_false.begin(__range2, mem)
+        let __end0: u64 = vector_unsigned_int_false.end(__range2, mem)
+        while __begin0 != __end0 {
+            let ci: u32 = mem.u32(__begin0)
+            let c_: u64 = sls.context.get_clause(mem.u64(this, sls.arith_clausal_rational.ctx), ci, mem)
+            let num_true: u32 = 0
+            {
+                let __range3: u64 = c_
+                let __begin0: u64 = sat.clause_info.begin(__range3, mem)
+                let __end0: u64 = sat.clause_info.end(__range3, mem)
+                while __begin0 != __end0 {
+                    let lit: u32 = mem.u32(__begin0)
+                    let bv: u32 = sat.literal.var(lit)
+                    let ineq: u64 = sls.arith_base_rational.get_ineq(mem.u64(this, sls.arith_clausal_rational.a), bv, mem)
+                    if ineq != 0 {
+                        if bool_i32(sls.arith_base_rational.ineq.is_true(ineq, mem, fp)?) != bool_i32(sat.literal.sign(lit)) {
+                            num_true += 1
+                        }
+                    } else if sls.context.is_true_sat.literal(mem.u64(this, sls.arith_clausal_rational.ctx), lit, mem) {
+                        num_true += 1
+                    }
+                    __begin0 += sat.literal.sizeof
+                }
+            }
+            if mem.u32(c_, sat.clause_info.m_num_trues) > 0 && num_true == 0 {
+                score -= mem.f64(c_, sat.clause_info.m_weight)
+            } else if mem.u32(c_, sat.clause_info.m_num_trues) == 0 && num_true > 0 {
+                score += mem.f64(c_, sat.clause_info.m_weight)
+            }
+            __begin0 += 4
+        }
+    }
+    // verbose_stream() << num_clauses << " " << num_dup << "\n";
+    // revert the update
+    {
+        let t1: u64 = mem.u64(this, sls.arith_clausal_rational.a)
+        op_sub_rational_r_rational_r(fp, sls.arith_base_rational.var_info.value(vi), delta, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        sls.arith_base_rational.update_unchecked(t1, v, fp, mem, fp)?
+    }
+    return score
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.check_restart(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.u32(this, sls.arith_clausal_checked_int64_true.m_no_improve) <= 500000 {
+        return
+    }
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_restart_sls_arith_b25b, mem), mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.restart_next), mem, fp), S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_restart_sls_arith_b25b, mem), mem.u32(mem.u64(this, sls.arith_clausal_checked_int64_true.a), sls.arith_base_checked_int64_true.m_config + sls.arith_base_checked_int64_true.config.restart_next), mem, fp), S_x_5f27, mem)
+            }
+        }
+    }
+    // reset values of (arithmetical) variables at bounds.
+    {
+        let __range2: u64 = mem.u64(this, sls.arith_clausal_checked_int64_true.a) + sls.arith_base_checked_int64_true.m_vars
+        let __begin0: u64 = vector_arith_base_checked_int64_var_info.begin(__range2, mem)
+        let __end0: u64 = vector_arith_base_checked_int64_var_info.end(__range2, mem)
+        while __begin0 != __end0 {
+            let vi: u64 = __begin0
+            if optional_arith_base_checked_int64_bound.to_bool(vi + sls.arith_base_checked_int64_true.var_info.m_lo, mem) && !mem.bool(optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_lo, mem), sls.arith_base_checked_int64_true.bound.is_strict) && op_gt_true_checked_int64_true_r_int64_t(mem.i64(optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_lo, mem), sls.arith_base_checked_int64_true.bound.value), 0) {
+                sls.arith_base_checked_int64_true.var_info.set_value(vi, optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_lo, mem) + sls.arith_base_checked_int64_true.bound.value, mem)
+            } else if (optional_arith_base_checked_int64_bound.to_bool(vi + sls.arith_base_checked_int64_true.var_info.m_hi, mem) && !mem.bool(optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_hi, mem), sls.arith_base_checked_int64_true.bound.is_strict) && ({ mem.set_i64(fp, 0, checked_int64_true.ctor_int64_t(0)); op_lt_checked_int64_true_r_checked_int64_true_r(mem.i64(optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_hi, mem), sls.arith_base_checked_int64_true.bound.value), mem.i64(fp)) })) {
+                sls.arith_base_checked_int64_true.var_info.set_value(vi, optional_arith_base_checked_int64_bound.op_arrow(vi + sls.arith_base_checked_int64_true.var_info.m_hi, mem) + sls.arith_base_checked_int64_true.bound.value, mem)
+            } else {
+                mem.set_i64(fp, 0, checked_int64_true.ctor_int64_t(0))
+                sls.arith_base_checked_int64_true.var_info.set_value(vi, fp, mem)
+            }
+            __begin0 += sls.arith_base_checked_int64_true.var_info.sizeof
+        }
+    }
+    sls.arith_clausal_checked_int64_true.initialize(this, mem, fp)?
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.check_restart(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if mem.u32(this, sls.arith_clausal_rational.m_no_improve) <= 500000 {
+        return
+    }
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_restart_sls_arith_b25b, mem), mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.restart_next), mem, fp), S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_restart_sls_arith_b25b, mem), mem.u32(mem.u64(this, sls.arith_clausal_rational.a), sls.arith_base_rational.m_config + sls.arith_base_rational.config.restart_next), mem, fp), S_x_5f27, mem)
+            }
+        }
+    }
+    // reset values of (arithmetical) variables at bounds.
+    {
+        let __range2: u64 = mem.u64(this, sls.arith_clausal_rational.a) + sls.arith_base_rational.m_vars
+        let __begin0: u64 = vector_arith_base_var_info.begin(__range2, mem)
+        let __end0: u64 = vector_arith_base_var_info.end(__range2, mem)
+        while __begin0 != __end0 {
+            let vi: u64 = __begin0
+            if optional_arith_base_bound.to_bool(vi + sls.arith_base_rational.var_info.m_lo, mem) && !mem.bool(optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_lo, mem), sls.arith_base_rational.bound.is_strict) && op_gt_rational_r_int(optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_lo, mem) + sls.arith_base_rational.bound.value, 0, mem, fp)? {
+                sls.arith_base_rational.var_info.set_value(vi, optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_lo, mem) + sls.arith_base_rational.bound.value, mem, fp)?
+            } else if optional_arith_base_bound.to_bool(vi + sls.arith_base_rational.var_info.m_hi, mem) && !mem.bool(optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_hi, mem), sls.arith_base_rational.bound.is_strict) && op_lt_rational_r_int(optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_hi, mem) + sls.arith_base_rational.bound.value, 0, mem, fp)? {
+                sls.arith_base_rational.var_info.set_value(vi, optional_arith_base_bound.op_arrow(vi + sls.arith_base_rational.var_info.m_hi, mem) + sls.arith_base_rational.bound.value, mem, fp)?
+            } else {
+                {
+                    rational.ctor_int(fp, 0, mem, fp)?
+                    defer rational.dtor(fp, mem, fp)
+                    sls.arith_base_rational.var_info.set_value(vi, fp, mem, fp)?
+                }
+            }
+            __begin0 += sls.arith_base_rational.var_info.sizeof
+        }
+    }
+    sls.arith_clausal_rational.initialize(this, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.initialize(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let v: u32 = 0
+        while v < sls.context.num_bool_vars(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem) {
+            sls.arith_base_checked_int64_true.init_bool_var_assignment(mem.u64(this, sls.arith_clausal_checked_int64_true.a), v, mem, sp)?
+            v += 1
+        }
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    let t2: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_arith, indexed_uint_set.size(t2, mem))
+    let t3: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_restart, indexed_uint_set.size(t3, mem))
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith, 0)
+    while mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses) < vector_clause_info.size(sls.context.clauses(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) {
+        let c_: u64 = sls.context.get_clause(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses), mem)
+        {
+            let __range3: u64 = c_
+            let __begin3: u64 = sat.clause_info.begin(__range3, mem)
+            let __end3: u64 = sat.clause_info.end(__range3, mem)
+            while __begin3 != __end3 {
+                let lit: u32 = mem.u32(__begin3)
+                let bv: u32 = sat.literal.var(lit)
+                if sls.arith_base_checked_int64_true.get_ineq(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem) != 0 {
+                    sls.arith_base_checked_int64_true.initialize_clauses_of(mem.u64(this, sls.arith_clausal_checked_int64_true.a), bv, mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses), mem, sp)?
+                }
+                __begin3 += sat.literal.sizeof
+            }
+        }
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses, mem.u32(this, sls.arith_clausal_checked_int64_true.m_num_clauses) + 1)
+    }
+}
+@overflow(wrap) pub fn sls.arith_clausal_rational.initialize(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let v: u32 = 0
+        while v < sls.context.num_bool_vars(mem.u64(this, sls.arith_clausal_rational.ctx), mem) {
+            sls.arith_base_rational.init_bool_var_assignment(mem.u64(this, sls.arith_clausal_rational.a), v, mem, sp)?
+            v += 1
+        }
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    let t2: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_arith, indexed_uint_set.size(t2, mem))
+    let t3: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_restart, indexed_uint_set.size(t3, mem))
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_bool, 0)
+    mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_arith, 0)
+    while mem.u32(this, sls.arith_clausal_rational.m_num_clauses) < vector_clause_info.size(sls.context.clauses(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) {
+        let c_: u64 = sls.context.get_clause(mem.u64(this, sls.arith_clausal_rational.ctx), mem.u32(this, sls.arith_clausal_rational.m_num_clauses), mem)
+        {
+            let __range3: u64 = c_
+            let __begin3: u64 = sat.clause_info.begin(__range3, mem)
+            let __end3: u64 = sat.clause_info.end(__range3, mem)
+            while __begin3 != __end3 {
+                let lit: u32 = mem.u32(__begin3)
+                let bv: u32 = sat.literal.var(lit)
+                if sls.arith_base_rational.get_ineq(mem.u64(this, sls.arith_clausal_rational.a), bv, mem) != 0 {
+                    sls.arith_base_rational.initialize_clauses_of(mem.u64(this, sls.arith_clausal_rational.a), bv, mem.u32(this, sls.arith_clausal_rational.m_num_clauses), mem, sp)?
+                }
+                __begin3 += sat.literal.sizeof
+            }
+        }
+        mem.set_u32(this, sls.arith_clausal_rational.m_num_clauses, mem.u32(this, sls.arith_clausal_rational.m_num_clauses) + 1)
+    }
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.update_outer_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) >= mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_bool) {
+        return false
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    return true
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.update_outer_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) >= mem.u32(this, sls.arith_clausal_rational.m_best_found_cost_bool) {
+        return false
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    return true
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.enter_bool_mode(this: u64, move mem: [u8]) needs { Os } {
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    if !mem.bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode) {
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_bool, 0)
+    }
+    mem.set_bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode, true)
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.enter_bool_mode(this: u64, move mem: [u8]) needs { Os } {
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_bool, indexed_uint_set.size(t1, mem))
+    if !mem.bool(this, sls.arith_clausal_rational.m_bool_mode) {
+        mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_bool, 0)
+    }
+    mem.set_bool(this, sls.arith_clausal_rational.m_bool_mode, true)
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.update_inner_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) >= mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_arith) {
+        return false
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_arith, indexed_uint_set.size(t1, mem))
+    return true
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.update_inner_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) >= mem.u32(this, sls.arith_clausal_rational.m_best_found_cost_arith) {
+        return false
+    }
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_arith, indexed_uint_set.size(t1, mem))
+    return true
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.enter_arith_mode(this: u64, move mem: [u8]) needs { Os } {
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_arith, indexed_uint_set.size(t1, mem))
+    if mem.bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode) {
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_no_improve_arith, 0)
+    }
+    mem.set_bool(this, sls.arith_clausal_checked_int64_true.m_bool_mode, false)
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.enter_arith_mode(this: u64, move mem: [u8]) needs { Os } {
+    let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+    mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_arith, indexed_uint_set.size(t1, mem))
+    if mem.bool(this, sls.arith_clausal_rational.m_bool_mode) {
+        mem.set_u32(this, sls.arith_clausal_rational.m_no_improve_arith, 0)
+    }
+    mem.set_bool(this, sls.arith_clausal_rational.m_bool_mode, false)
+}
+
+@inline @overflow(wrap) pub fn sls.arith_clausal_checked_int64_true.update_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    let improved: bool = false
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) < mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_restart) {
+        improved = true
+        let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost_restart, indexed_uint_set.size(t1, mem))
+    }
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem), mem) < mem.u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost) {
+        improved = true
+        let t2: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_checked_int64_true.ctx), mem)
+        mem.set_u32(this, sls.arith_clausal_checked_int64_true.m_best_found_cost, indexed_uint_set.size(t2, mem))
+    }
+    return improved
+}
+@inline @overflow(wrap) pub fn sls.arith_clausal_rational.update_best_solution(this: u64, move mem: [u8]) -> bool needs { Os } {
+    let improved: bool = false
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) < mem.u32(this, sls.arith_clausal_rational.m_best_found_cost_restart) {
+        improved = true
+        let t1: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+        mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost_restart, indexed_uint_set.size(t1, mem))
+    }
+    if indexed_uint_set.size(sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem), mem) < mem.u32(this, sls.arith_clausal_rational.m_best_found_cost) {
+        improved = true
+        let t2: u64 = sls.context.unsat(mem.u64(this, sls.arith_clausal_rational.ctx), mem)
+        mem.set_u32(this, sls.arith_clausal_rational.m_best_found_cost, indexed_uint_set.size(t2, mem))
+    }
+    return improved
+}

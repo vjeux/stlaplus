@@ -73,7 +73,7 @@ struct Linker {
   set<int> usedStrings, usedConsts, usedRecs, stubs;
   map<int, set<int>> usedFields;
   map<int, uint64_t> strAt, varAt, tableAt;
-  uint64_t top = 4096;
+  uint64_t top = 20480; // see runtime/mem.blood
 
   [[noreturn]] void die(const string &s) { std::cerr << "link: " << s << std::endl; exit(1); }
 
@@ -544,7 +544,7 @@ struct Linker {
     for (int c : liveTables) { tableAt[c] = top; top += 8 * recs[c].vtable.size(); }
     align(16);
     // Variables without a definition: the C library's, or ones that are not ported.
-    static const map<string, uint64_t> c = {{"stdin", 16}, {"stdout", 24}, {"stderr", 32}, {"environ", 40}};
+    static const map<string, uint64_t> c = {{"stdin", 16400}, {"stdout", 16408}, {"stderr", 16416}, {"environ", 16424}};
     std::set<int> need;
     for (auto &f : funcs) walk(f.body, [&](const Node &n) { if (n.k == 'G' && !varOf.count(n.a)) need.insert(n.a); });
     for (auto &v : vars) for (auto &r : v.relocs) if (r.kind == 'G' && !varOf.count(r.target)) need.insert(r.target);
@@ -905,6 +905,7 @@ struct Linker {
     writeFile("gen/dispatch.blood", dispatchText());
     writeFile("gen/static.blood", staticText());
     writeFile("gen/absent.blood", stubText());
+    if (!exported.empty()) writeFile("runtime/exports.blood", exportText());
     // The runtime, in the namespace of this program.
     for (auto &r : runtimeFiles) {
       std::ifstream in(r);
@@ -912,6 +913,7 @@ struct Linker {
       ss << in.rdbuf();
       string t = ss.str();
       for (auto &q : {std::make_pair(string("namespace NAMESPACE"), "namespace " + ns), std::make_pair(string("\"PROGRAM\\0\""), "\"" + program + "\\0\"")}) for (size_t at; (at = t.find(q.first)) != string::npos;) t.replace(at, q.first.size(), q.second);
+      if (fs::path(r).filename() == "os.blood") for (auto &l : system) t.insert(t.rfind('}'), "    " + l + "\n");
       writeFile("runtime/" + fs::path(r).filename().string(), t);
     }
   }
@@ -1002,6 +1004,41 @@ struct Linker {
     return s;
   }
 
+  /// Functions that other programs call, each with its name there: `exports` in the configuration. And the function that is asked what to do with an exception that has come out of one of them.
+  vector<std::pair<string, string>> exported;
+  string escaped;
+  /// Functions of the system that only this program needs: `system` in the configuration.
+  vector<string> system;
+
+  string exportText() {
+    string s = "namespace " + ns + "\n\n// What other programs can call. They hand over the memory with its length first, and each call begins with an empty stack.\n\n";
+    map<string, int> at;
+    for (auto &f : funcs) at[syms[f.f.sym].key] = f.f.sym;
+    auto find = [&](const string &n) { auto it = at.find(n); if (it == at.end()) die("no function " + n + " to export"); return it->second; };
+    // Generated code hands the memory on by value, so it does not say how.
+    auto rest = [&](const Need &n, bool first) { return string(n.mem ? string(first ? "" : ", ") + "mem" : "") + (n.sp ? string(first && !n.mem ? "" : ", ") + "sp" : ""); };
+    int h = find(escaped);
+    Need c = callee(h);
+    s += "/// An exception that has come out of a function.\npub fn rt.escaped(e: u64, move mem: [u8], sp: u64) needs { Os } {\n    rt.begin_catch(e, mem)\n    ";
+    s += (c.fail ? "try { " : "") + symName.at(h) + "(" + rest(c, true) + ")" + (c.fail ? "? } catch { Ex { v } => { rt.terminate(v, mem) } }" : "") + "\n    rt.end_catch(e, mem, sp)\n}\n\n";
+    for (auto &e : exported) {
+      if (e.first == "-") {
+        if (startFails) die("the variables of a library must not throw when they are set up");
+        s += "/// Sets new memory up, with so many bytes for the stack.\n@export(\"" + e.second + "\") pub fn rt.out_" + e.second + "(mut mem: [u8], stack: u64) needs { Os } { rt.run_" + e.second + "(stack, move mem) }\n";
+        s += "fn rt.run_" + e.second + "(stack: u64, move mem: [u8]) needs { Os } { let sp = rt.library(stack, mem); rt.start(mem, sp) }\n";
+        continue;
+      }
+      int i = find(e.first);
+      Need n = callee(i);
+      string ps, as, r = ty(syms[i].rtype), z = syms[i].rtype.empty() ? "()" : zero(syms[i].rtype);
+      for (size_t k = 0; k < syms[i].ptypes.size(); k++) { string a = "a" + to_string(k); ps += ", " + a + ": " + ty(syms[i].ptypes[k]); as += (k ? ", " : "") + a; }
+      string ret = (r.empty() ? "" : " -> " + r) + " needs { Os }", call = symName.at(i) + "(" + as + rest(n, as.empty()) + ")";
+      s += "@export(\"" + e.second + "\") pub fn rt.out_" + e.second + "(mut mem: [u8]" + ps + ")" + ret + " { rt.run_" + e.second + "(" + as + (as.empty() ? "" : ", ") + "move mem) }\n";
+      s += "@inline fn rt.run_" + e.second + "(" + (ps.empty() ? "" : ps.substr(2) + ", ") + "move mem: [u8])" + ret + " { let sp = rt.stackTop(mem); " + (n.fail ? "try { " + call + "? } catch { Ex { v } => { rt.escaped(v, mem, sp); " + z + " } }" : call) + " }\n";
+    }
+    return s;
+  }
+
   string staticText() {
     string s = "namespace " + ns + "\n\n// What memory holds when the program starts: strings, tables of virtual functions, variables with an initial value.\n\n";
     s += "pub const rt.STATIC_END: u64 = " + to_string(top) + "\n\n";
@@ -1085,6 +1122,9 @@ struct Linker {
       else if (a == "--stops") stops.insert(args[++i]);
       else if (a == "--instead") instead.insert(args[++i]);
       else if (a == "--absent") absentFile = args[++i];
+      else if (a == "--export") { string n = args[++i]; exported.push_back({n, args[++i]}); }
+      else if (a == "--escaped") escaped = args[++i];
+      else if (a == "--system") system.push_back(args[++i]);
       else if (a == "--names") namesFile = args[++i];
       else if (a == "--source") { string d = args[++i]; size_t e = d.find('='); sources.push_back({d.substr(0, e), d.substr(e + 1)}); }
       else if (a[0] == '@') { std::ifstream in(a.substr(1)); string l; while (in >> l) unitFiles.push_back(l); }

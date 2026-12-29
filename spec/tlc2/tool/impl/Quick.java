@@ -132,19 +132,23 @@ final class Quick implements ToolGlobals {
     void set(int i, Value v) { val[i] = v; lat[i] = null; }
     void wait(int i, Later l) { val[i] = null; lat[i] = l; }
     /** Something for later, for the name at `i`. What this place had before is done. */
-    Later later(int i, Node n, Frame f) { Later l = own[i]; if (l == null) own[i] = l = new Later(); mine |= 1L << Math.min(i, 63); l.node = n; l.frame = f; l.value = null; l.lazy = null; val[i] = null; lat[i] = l; return l; }
+    Later later(int i, Node n, Frame f) { Later l = own[i]; if (l == null) own[i] = l = new Later(); mine |= 1L << Math.min(i, 63); l.node = n; l.frame = f; l.value = null; l.lazy = null; l.given = false; val[i] = null; lat[i] = l; return l; }
+    /**
+     * A value that is there already, for the argument `n` of a call in `f`. A definition that isn't `still` can have ENABLED in it, where TLC looks at the expression that stands at the call, and names its place if it isn't a condition. So the chain for TLC needs that one, and not only the value.
+     */
+    void known(int i, Node n, Frame f, Value v, boolean still) { if (still) { set(i, v); return; } Later l = later(i, n, f); l.value = v; l.how = f.control; l.given = true; val[i] = v; }
     /** What TLC has for an argument. */
     void take(int i, Object v) { if (v instanceof LazyValue) later(i, null, this).lazy = (LazyValue) v; else set(i, (Value) v); }
     /** TLC's chain with these names. From now on, TLC's own object has the value of each one that is not there yet, or that can be another one in the next state. */
     Context context(Scope s) {
       if (s == null) return base; if (s.name == null) return SHUT; Context c = context(s.next); if (s.op != null) return c.let(s.name, s.value); int i = s.at; Value v = val[i]; Later l = lat[i]; boolean outer = s.name instanceof OpDeclNode;
       if (l == null) { if (s.def == null) return outer ? c.cons(s.name, v) : c.let(s.name, v); l = later(i, s.def, this); l.value = v; l.how = control; }
-      val[i] = null; return outer ? c.cons(s.name, l.lazy()) : c.let(s.name, l.lazy());
+      if (!l.given) val[i] = null; return outer ? c.cons(s.name, l.lazy()) : c.let(s.name, l.lazy());
     }
   }
   /** An argument, or the name of a LET, that is worked out when somebody asks for it. */
   static final class Later {
-    private Node node; private Frame frame; private Value value; private int how; private LazyValue lazy;
+    private Node node; private Frame frame; private Value value; private int how; private LazyValue lazy; /** The value was there at the call, and is the same in each state: see `Frame.known`. */ private boolean given;
     @Apart Value value(int control) {
       if (value != null) return value; Env e = frame.env; if (lazy != null) return lazy.getValue(e.tool, e.s0, e.s1, control); Value v = Node.get(node, frame, control); keep(v, control); return v;
     }
@@ -161,7 +165,7 @@ final class Quick implements ToolGlobals {
      * Puts it into the place of an argument: a value that is there already, or something for later. `still`: whoever gets it only asks for it in the same states. `shared`: that also holds for the definition that the call stands in. Then both can have the same one: nobody makes it forget
      * its value.
      */
-    void later(Frame g, int i, Frame f, boolean still, boolean shared) { if (near) { Value v = now(f, still, shared); if (v != null) { g.set(i, v); return; } } g.later(i, this, f); }
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { if (near) { Value v = now(f, still, shared); if (v != null) { g.known(i, this, f, v, still); return; } } g.later(i, this, f); }
     /**
      * Its value if all that it needs is there already and nothing can go wrong, else null. Then nobody can notice when it is worked out, nor whether anybody asks for it, and there is no need to put it off. A value that was worked out in this state is only good for somebody who asks in the same one: `still`.
      * And a name keeps its value only as long as nobody asks for it in another state. If the definition that the call stands in does that, TLC could work the name out once more before it needs this here, and that can print: so then a name counts as one that has no value yet, `shared`.
@@ -190,8 +194,8 @@ final class Quick implements ToolGlobals {
     /** Whether it is one that stands there. */ final boolean numeral() { return fixed instanceof IntValue; }
     final Value tlc(Frame f, int control) { Env e = f.env; return e.tool.eval(expr, f.context(scope), e.s0, e.s1, control, e.cm); }
   }
-  /** For the arguments of a call: where a name that both can share stands in the caller; -2 for a constant; -1 for everything else. */
-  private static int[] places(Node[] l, boolean shared) { int[] r = new int[l.length]; for (int i = 0; i < r.length; i++) r[i] = l[i].slot >= 0 && !shared ? -1 : l[i].slot; return r; }
+  /** For the arguments of a call: where a name that both can share stands in the caller; -2 for a constant; -1 for everything else, and for all of them if the definition isn't `still`, see `Frame.known`. */
+  private static int[] places(Node[] l, boolean shared, boolean still) { int[] r = new int[l.length]; for (int i = 0; i < r.length; i++) r[i] = l[i].slot >= 0 && !shared || !still ? -1 : l[i].slot; return r; }
 
   /** TLC calls the body of `d`. */
   static Value call(Def d, Tool t, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
@@ -227,7 +231,7 @@ final class Quick implements ToolGlobals {
   static final class Other extends Node { Other(SemanticNode e, Scope s) { super(e, s); } Value of(Frame f, int control) { return tlc(f, control); } }
   /** An expression with a label: errors name the place with it. */
   static final class Same extends Node { final Node a; Same(SemanticNode e, Scope s, Node x) { super(e, s); a = x; } @Apart Value of(Frame f, int control) { return get(a, f, control); } @Apart int test(Frame f, int control) { return a.test(f, control); } }
-  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; fixed = v; slot = -2; near = true; number = v instanceof IntValue; } Value now(Frame f, boolean still, boolean shared) { return v; } Value of(Frame f, int control) { return v; } void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.set(i, v); } }
+  static final class Const extends Node { final Value v; Const(SemanticNode e, Scope s, Value v) { super(e, s); this.v = v; fixed = v; slot = -2; near = true; number = v instanceof IntValue; } Value now(Frame f, boolean still, boolean shared) { return v; } Value of(Frame f, int control) { return v; } void later(Frame g, int i, Frame f, boolean still, boolean shared) { g.known(i, this, f, v, still); } }
   /** Whether nobody can ever change something in it, so that all can have the same one. */
   private static boolean firm(Value v) {
     if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue) return true; if (!(v instanceof TupleValue)) return false; for (Value x : ((TupleValue) v).elems) if (!firm(x)) return false; return true;
@@ -243,11 +247,11 @@ final class Quick implements ToolGlobals {
       v = l.value(control); if (l.lazy == null) f.val[at] = v; return v;
     }
     Value now(Frame f, boolean still, boolean shared) {
-      Value v = f.val[at]; Later l = f.lat[at]; if (!shared) return l == null && def == null ? v : null; if (v != null) return v; if (l != null) return l.value;
+      Value v = f.val[at]; Later l = f.lat[at]; if (!shared) return l == null && def == null || l != null && l.given ? v : null; if (v != null) return v; if (l != null) return l.value;
       if (def.near) { v = def.now(f, true, true); if (v != null) f.val[at] = v; } return v;
     }
     /** Each name keeps a value of its own, as in TLC: ENABLED can ask one of them in another state, and then that one forgets what it had. If nobody does that, all of them have the same one. */
-    void later(Frame g, int i, Frame f, boolean still, boolean shared) { Value v = now(f, still, shared); if (v != null) g.set(i, v); else if (!shared) g.later(i, this, f); else { Later l = f.lat[at]; g.wait(i, l != null ? l : f.later(at, def, f)); } }
+    void later(Frame g, int i, Frame f, boolean still, boolean shared) { Value v = now(f, still, shared); if (v != null) g.known(i, this, f, v, still); else if (!shared) g.later(i, this, f); else { Later l = f.lat[at]; g.wait(i, l != null ? l : f.later(at, def, f)); } }
   }
   static final class Var extends Node {
     final UniqueString name; Var(SemanticNode e, Scope s, UniqueString n) { super(e, s); name = n; near = true; }
@@ -286,7 +290,7 @@ final class Quick implements ToolGlobals {
     }
   }
   static final class Call extends Node {
-    final Def d; final Node[] args; final int around; final boolean shared; private final int[] from; Call(SemanticNode e, Scope s, Def d, Node[] a, int i, boolean b) { super(e, s); this.d = d; args = a; around = i; shared = b && d.still; from = places(a, shared); }
+    final Def d; final Node[] args; final int around; final boolean shared; private final int[] from; Call(SemanticNode e, Scope s, Def d, Node[] a, int i, boolean b) { super(e, s); this.d = d; args = a; around = i; shared = b && d.still; from = places(a, shared, d.still); }
     /** The frame for it, with all arguments. */
     @Here private Frame enter(Frame f, Stack k, int control) {
       Frame g = k.next(d.size, f.env, scope == null ? f.base : SHUT, f.deep + around, control); Node[] l = args; int[] p = from; Value[] val = g.val; Later[] lat = g.lat;
@@ -302,7 +306,7 @@ final class Quick implements ToolGlobals {
    * The call of a small definition, whose body stands here and has its names in the frame of whoever calls it. An argument that is a name of the caller, too, has no place of its own if both can have the same one.
    */
   static final class Within extends Node {
-    final Node[] args; final int[] at; final Node body; private final int inner; final boolean still, shared; private final int[] from; Within(SemanticNode e, Scope s, boolean d, Node[] a, int[] i, Node b, boolean c) { super(e, s); inner = b.slot; still = d; args = a; at = i; body = b; shared = c; number = b.number; from = places(a, c); first = c ? Asks.of(b, i) : NONE_FIRST; rest = Asks.others(first, a.length); }
+    final Node[] args; final int[] at; final Node body; private final int inner; final boolean still, shared; private final int[] from; Within(SemanticNode e, Scope s, boolean d, Node[] a, int[] i, Node b, boolean c) { super(e, s); inner = b.slot; still = d; args = a; at = i; body = b; shared = c; number = b.number; from = places(a, c, d); first = c ? Asks.of(b, i) : NONE_FIRST; rest = Asks.others(first, a.length); }
     /** See `Asks`. */ final int[] first, rest;
     @Here private void enter(Frame f, int control) {
       Env e = f.env; if (e.counts) e.count(); Node[] l = args; int[] p = from, at = this.at; Value[] val = f.val; Later[] lat = f.lat;
@@ -544,10 +548,10 @@ final class Quick implements ToolGlobals {
     }
   }
   static final class Rcd extends Node {
-    final UniqueString[] names; final Node[] l; /** Then nobody moves them, and all records can have the same list. The record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */ private final boolean sorted; private final int[] places; Rcd(SemanticNode e, Scope s, UniqueString[] n, Node[] x) { super(e, s); names = n; l = x; places = places(x, true); boolean b = true; for (int i = 1; i < n.length; i++) b &= n[i - 1].compareTo(n[i]) < 0; sorted = b; }
+    final UniqueString[] names; final Node[] l; /** Then nobody moves them, and all records can have the same list. The record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */ private final boolean sorted; private final int[] places; Rcd(SemanticNode e, Scope s, UniqueString[] n, Node[] x) { super(e, s); names = n; l = x; places = places(x, true, true); boolean b = true; for (int i = 1; i < n.length; i++) b &= n[i - 1].compareTo(n[i]) < 0; sorted = b; }
     @Apart Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], places[i], f, control); return new RecordValue(sorted ? names : names.clone(), v, false, f.env.cm); }
   }
-  static final class Tup extends Node { final Node[] l; private final int[] places; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; places = places(x, true); } @Apart Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], places[i], f, control); return new TupleValue(v, f.env.cm); } }
+  static final class Tup extends Node { final Node[] l; private final int[] places; Tup(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; places = places(x, true, true); } @Apart Value of(Frame f, int control) { Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], places[i], f, control); return new TupleValue(v, f.env.cm); } }
   static final class Enum extends Node { final Node[] l; /** Its members if they are constants that nobody can change. */ final Value[] all; Enum(SemanticNode e, Scope s, Node[] x) { super(e, s); l = x; all = Maker.fixed(x); } @Apart Value of(Frame f, int control) { ValueVec v = new ValueVec(l.length); for (Node n : l) v.addElement(get(n, f, control)); return new SetEnumValue(v, false, f.env.cm); } }
   static final class Except extends Node {
     final Node r; final Node[][] path; final Node[] to; final int[] at; Except(SemanticNode e, Scope s, Node x, Node[][] p, Node[] t, int[] i) { super(e, s); r = x; path = p; to = t; at = i; }
@@ -597,7 +601,7 @@ final class Quick implements ToolGlobals {
   }
   /** [S -> T], S \X T and [a : S, b : T]: TLC keeps them as they were written. The names of the fields are a list of their own for each value: whoever sorts it moves them. */
   static final class Product extends Node {
-    final Node[] l; final int op; private final UniqueString[] names; private final int[] places; Product(SemanticNode e, Scope s, Node[] x, int o, UniqueString[] n) { super(e, s); l = x; op = o; names = n; places = places(x, true); }
+    final Node[] l; final int op; private final UniqueString[] names; private final int[] places; Product(SemanticNode e, Scope s, Node[] x, int o, UniqueString[] n) { super(e, s); l = x; op = o; names = n; places = places(x, true, true); }
     @Apart Value of(Frame f, int control) {
       if (op == OPCODE_sof) { Value a = get(l[0], places[0], f, control); return new SetOfFcnsValue(a, get(l[1], places[1], f, control), f.env.cm); }
       Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) v[i] = get(l[i], places[i], f, control); return op == OPCODE_cp ? new SetOfTuplesValue(v, f.env.cm) : new SetOfRcdsValue(names.clone(), v, false, f.env.cm);
@@ -742,7 +746,6 @@ final class Quick implements ToolGlobals {
         default: return new Other(e, s);
       }
     }
-    /** What a definition sees of the names at a place where it is used: only the constants and variables that instances around it have replaced. Null where it doesn't matter. */
     /** An instance with WITH, for a definition or for a theorem: what stands in place of a constant or a variable is like an argument, for the body and for all that it comes to. */
     private Node instance(SemanticNode e, Scope s, Subst[] l, SemanticNode body) {
       if (!still || within >= 8) return new Other(e, s); for (Scope i = s; i != null; i = i.next) if (i.op != null) return new Other(e, s); // TLC would look for the names of such an operator in here
@@ -754,6 +757,7 @@ final class Quick implements ToolGlobals {
       if (in == null && l.length > 0) in = new Scope(null, -1, null, null); // TLC's chain has names in here, also if nobody needs them, and TLCEval looks whether there are any
       int[] at = new int[to.size()]; for (int i = 0; i < at.length; i++) at[i] = to.get(i); within++; Node b = node(body, in); within--; b = within(e, s, true, own, at, b, true); return b instanceof Const ? b : new Instance(e, s, b);
     }
+    /** What a definition sees of the names at a place where it is used: only the constants and variables that instances around it have replaced. Null where it doesn't matter. */
     private static Scope outer(Scope s) { return s == null ? null : outer(s, null); }
     private static Scope outer(Scope s, Set<SymbolNode> had) {
       for (; s != null; s = s.next) if (s.name instanceof OpDeclNode) { if (had == null) had = Collections.newSetFromMap(new IdentityHashMap<>()); if (had.add(s.name)) return new Scope(s.name, s.at, outer(s.next, had), s.def); } return new Scope(null, -1, null, null);

@@ -1,0 +1,3063 @@
+namespace z3
+
+// Translated from ast/sls/sls_bv_eval.cpp
+
+// ++
+// Copyright (c) 2024 Microsoft Corporation
+//
+// Module Name:
+//
+//    sls_bv_eval.cpp
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2024-02-07
+//
+// --
+@overflow(wrap) pub fn sls.bv_eval.ctor(this: u64, terms: u64, ctx: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, sls.bv_eval.m, sls.context.get_manager(ctx, mem))
+    mem.set_u64(this, sls.bv_eval.ctx, ctx)
+    mem.set_u64(this, sls.bv_eval.terms, terms)
+    sls.bv_lookahead.ctor(this + sls.bv_eval.m_lookahead, this, mem, sp)?
+    errdefer sls.bv_lookahead.dtor(this + sls.bv_eval.m_lookahead, mem, sp)
+    bv_util.ctor(this + sls.bv_eval.bv, mem.u64(this, sls.bv_eval.m), mem, sp)?
+    sls.bv_fixed.ctor(this + sls.bv_eval.m_fix, this, terms, ctx, mem)
+    ptr_vector_expr.ctor(this + sls.bv_eval.m_todo, mem, sp)
+    errdefer ptr_vector_expr.dtor(this + sls.bv_eval.m_todo, mem, sp)
+    mem.set_u32(this, sls.bv_eval.m_rand, random_gen.ctor(0))
+    mem.set_u32(this, sls.bv_eval.m_config, sls.bv_eval.config.ctor())
+    svector_bool.ctor(this + sls.bv_eval.m_is_fixed, mem, sp)
+    errdefer svector_bool.dtor(this + sls.bv_eval.m_is_fixed, mem, sp)
+    mem.set_u32(this, sls.bv_eval.m_lookahead_steps, 0)
+    mem.set_u32(this, sls.bv_eval.m_lookahead_phase_size, 10)
+    svector_lbool.ctor(this + sls.bv_eval.m_tmp_bool_values, mem, sp)
+    errdefer svector_lbool.dtor(this + sls.bv_eval.m_tmp_bool_values, mem, sp)
+    svector_pair_unsigned_int_lbool.ctor(this + sls.bv_eval.m_tmp_bool_value_updates, mem, sp)
+    errdefer svector_pair_unsigned_int_lbool.dtor(this + sls.bv_eval.m_tmp_bool_value_updates, mem, sp)
+    scoped_ptr_vector_bv_valuation.ctor(this + sls.bv_eval.m_values, mem, sp)
+    errdefer scoped_ptr_vector_bv_valuation.dtor(this + sls.bv_eval.m_values, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_tmp, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_tmp, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_tmp2, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_tmp2, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_tmp3, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_tmp3, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_tmp4, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_tmp4, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_mul_tmp, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_mul_tmp, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_zero, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_zero, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_one, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_one, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_minus_one, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_minus_one, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_a, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_a, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_b, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_b, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_nextb, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_nextb, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_nexta, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_nexta, mem, sp)
+    sls.bvect.ctor(this + sls.bv_eval.m_aux, mem, sp)
+    errdefer sls.bvect.dtor(this + sls.bv_eval.m_aux, mem, sp)
+    mem.set_bool(this, sls.bv_eval.m_use_tmp_bool_value, false)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.register_term(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !is_app(e, mem) {
+        return
+    }
+    let a: u64 = to_app_ast_p(e)
+    sls.bv_eval.add_bit_vector(this, a, mem, sp)?
+    if app.get_family_id(a, mem) == bv_recognizers.get_family_id(mem.i32(this, sls.bv_eval.bv)) {
+        sls.bv_eval.init_eval_bv(this, a, mem, sp)?
+    } else if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        let v: u64 = sls.bv_eval.wval_expr_p_c(this, e, mem)
+        {
+            let i: u32 = 0
+            while i < mem.u32(v, sls.bv_valuation.bw) {
+                sls.bvect.set(this + sls.bv_eval.m_tmp, i, false, mem)
+                i += 1
+            }
+        }
+        let _ = sls.bv_valuation.set_repair(v, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+    }
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        let v: u64 = sls.bv_eval.wval_expr_p_c(this, e, mem)
+        sls.bvect.copy_to(sls.bv_valuation.bits_c(v), mem.u32(v, sls.bv_valuation.nw), v + sls.bv_valuation.eval, mem)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.start_propagation(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sls.bv_lookahead.start_propagation(this + sls.bv_eval.m_lookahead, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.add_bit_vector(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, fp)? {
+        return
+    }
+    scoped_ptr_vector_bv_valuation.reserve(this + sls.bv_eval.m_values, ast.get_id(e, mem) + 1, mem, fp)?
+    if scoped_ptr_vector_bv_valuation.get(this + sls.bv_eval.m_values, ast.get_id(e, mem), 0, mem) != 0 {
+        return
+    }
+    let v: u64 = sls.bv_eval.alloc_valuation(this, e, mem, fp)?
+    scoped_ptr_vector_bv_valuation.set(this + sls.bv_eval.m_values, ast.get_id(e, mem), v, mem, fp)?
+    let x = fp
+    let y = fp + 8
+    let val = fp + 16
+    rational.ctor(val, mem)
+    defer rational.dtor(val, mem, fp)
+    if bv_recognizers.is_sign_ext(this + sls.bv_eval.bv, e, mem) {
+        sls.bv_valuation.set_signed(v, parameter.get_int(app.get_parameter(e, 0, mem), mem).to_u32(), mem)
+    } else if bv_recognizers.is_bv_ashr_expr_p_expr_p_r_expr_p_r_c(this + sls.bv_eval.bv, e, x, y, mem) && bv_recognizers.is_numeral_expr_p_rational_r_c(this + sls.bv_eval.bv, mem.u64(y), val, mem, fp)? && rational.is_unsigned(val, mem) && rational.get_unsigned(val, mem) <= bv_util.get_bv_size_expr_p_c(this + sls.bv_eval.bv, e, mem, fp)? {
+        sls.bv_valuation.set_signed(v, rational.get_unsigned(val, mem), mem)
+    }
+    return
+}
+
+@overflow(wrap) pub fn sls.bv_eval.alloc_valuation(this: u64, e: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let bit_width: u32 = bv_util.get_bv_size_expr_p_c(this + sls.bv_eval.bv, e, mem, fp)?
+    let t1: u64 = memory.allocate(184, mem, fp)?
+    sls.bv_valuation.ctor_unsigned_int(t1, bit_width, mem, fp)?
+    let r: u64 = t1
+    while vector_unsigned_int_false.size(this + sls.bv_eval.m_tmp, mem) < 2 * mem.u32(r, sls.bv_valuation.nw) {
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_tmp, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_tmp2, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_tmp3, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_tmp4, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_mul_tmp, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_zero, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_one, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_a, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_b, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_nexta, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_nextb, fp, mem, fp)?
+        mem.set_u32(fp, 0, 0)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_aux, fp, mem, fp)?
+        mem.set_u32(fp, 0, 4294967295)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + sls.bv_eval.m_minus_one, fp, mem, fp)?
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_one, 0, mem), 0, 1)
+    }
+    return r
+}
+
+@overflow(wrap) pub fn sls.bv_eval.init_eval_bv(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        let _ = sls.bv_valuation.commit_eval_check_tabu(sls.bv_eval.eval_app_p_c(this, e, mem, sp)?, mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.can_eval1(this: u64, t: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let x = fp
+    let y = fp + 8
+    if !is_app(t, mem) {
+        return false
+    }
+    let e: u64 = to_app_ast_p(t)
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.bv_eval.m), e, x, y, mem) {
+        return bv_recognizers.is_bv(this + sls.bv_eval.bv, mem.u64(x), mem, fp)?
+    }
+    if ast_manager.is_ite_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem) {
+        return bv_recognizers.is_bv(this + sls.bv_eval.bv, app.get_arg(e, 1, mem), mem, fp)?
+    }
+    if app.get_family_id(e, mem) == bv_recognizers.get_fid(mem.i32(this, sls.bv_eval.bv)) {
+        match app.get_decl_kind(e, mem) {
+            58 | 60 | 57 | 53 | 54 | 56 => {
+                return false
+            }
+            _ => {
+                return true
+            }
+        }
+    }
+    if is_uninterp_const(e, mem) {
+        return bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, fp)?
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.bval1_bv(this: u64, e0: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let e = fp
+    mem.set_u64(e, 0, e0)
+    let ucompare = fp + 8
+    mem.set_u64(ucompare, sls.bv_eval.bval1_bv.lambda131._1, this)
+    mem.set_u64(ucompare, sls.bv_eval.bval1_bv.lambda131._2, e)
+    // x <s y <=> x + 2^{bw-1} <u y + 2^{bw-1}
+    let scompare = fp + 24
+    mem.set_u64(scompare, sls.bv_eval.bval1_bv.lambda138._1, this)
+    mem.set_u64(scompare, sls.bv_eval.bval1_bv.lambda138._2, e)
+    let umul_overflow = fp + 40
+    mem.set_u64(umul_overflow, sls.bv_eval.bval1_bv.lambda146._1, this)
+    mem.set_u64(umul_overflow, sls.bv_eval.bval1_bv.lambda146._2, e)
+    match app.get_decl_kind(mem.u64(e), mem) {
+        22 => {
+            cxx.function_bool_int.ctor_lambda__r(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda131.op_call(ucompare, fp + 56, mem, fp)
+        }
+        26 => {
+            cxx.function_bool_int.ctor_lambda__r_2(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda131.op_call(ucompare, fp + 56, mem, fp)
+        }
+        28 => {
+            cxx.function_bool_int.ctor_lambda__r_3(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda131.op_call(ucompare, fp + 56, mem, fp)
+        }
+        24 => {
+            cxx.function_bool_int.ctor_lambda__r_4(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda131.op_call(ucompare, fp + 56, mem, fp)
+        }
+        23 => {
+            cxx.function_bool_int.ctor_lambda__r_5(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda138.op_call(scompare, fp + 56, mem, fp)
+        }
+        27 => {
+            cxx.function_bool_int.ctor_lambda__r_6(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda138.op_call(scompare, fp + 56, mem, fp)
+        }
+        29 => {
+            cxx.function_bool_int.ctor_lambda__r_7(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda138.op_call(scompare, fp + 56, mem, fp)
+        }
+        25 => {
+            cxx.function_bool_int.ctor_lambda__r_8(fp + 56, fp + 88, mem)
+            defer cxx.function_bool_int.dtor(fp + 56, mem)
+            return sls.bv_eval.bval1_bv.lambda138.op_call(scompare, fp + 56, mem, fp)
+        }
+        63 => {
+            {
+                let child = fp + 56
+                let idx = fp + 64
+                if !bv_recognizers.is_bit2bool_expr_p_expr_p_r_unsigned_int_r_c(this + sls.bv_eval.bv, mem.u64(e), child, idx, mem) {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 173, S_Failed_to_verify_bv_is_bit2bool_e_e5df, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, mem.u64(child), mem)
+                return sls.bvect.get(sls.bv_valuation.bits_c(a), mem.u32(idx), mem)
+            }
+        }
+        52 => {
+            return !sls.bv_eval.bval1_bv.lambda146.op_call(umul_overflow, mem, fp)?
+        }
+        55 => {
+            return sls.bv_eval.bval1_bv.lambda146.op_call(umul_overflow, mem, fp)?
+        }
+        59 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                return sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem, fp)
+            }
+        }
+        58 | 60 | 57 | 53 | 54 | 56 => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 193, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+                invoke_exit_action(107, mem, fp)?
+            }
+        }
+        _ => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 196, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        }
+    }
+    return false
+}
+
+// class sls.bv_eval.bval1_bv.lambda131
+pub const sls.bv_eval.bval1_bv.lambda131.sizeof: u64 = 16
+pub const sls.bv_eval.bval1_bv.lambda131._1: u64 = 0  // u64
+pub const sls.bv_eval.bval1_bv.lambda131._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda131.op_call(this: u64, f: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    let a: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda131._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda131._2)), 0, mem), mem)
+    let b: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda131._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda131._2)), 1, mem), mem)
+    return cxx.function_bool_int.op_call(f, mpn_manager.compare(mem.u64(this, sls.bv_eval.bval1_bv.lambda131._1) + sls.bv_eval.mpn, vector_unsigned_int_false.data(sls.bv_valuation.bits_c(a), mem), mem.u32(a, sls.bv_valuation.nw), vector_unsigned_int_false.data(sls.bv_valuation.bits_c(b), mem), mem.u32(b, sls.bv_valuation.nw), mem, sp), mem, sp)
+}
+
+// class sls.bv_eval.bval1_bv.lambda138
+pub const sls.bv_eval.bval1_bv.lambda138.sizeof: u64 = 16
+pub const sls.bv_eval.bval1_bv.lambda138._1: u64 = 0  // u64
+pub const sls.bv_eval.bval1_bv.lambda138._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda138.op_call(this: u64, f: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    let a: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._2)), 0, mem), mem)
+    let b: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._2)), 1, mem), mem)
+    sls.bv_eval.add_p2_1(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1), a, mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1) + sls.bv_eval.m_tmp, mem, sp)
+    sls.bv_eval.add_p2_1(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1), b, mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1) + sls.bv_eval.m_tmp2, mem, sp)
+    return cxx.function_bool_int.op_call(f, mpn_manager.compare(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1) + sls.bv_eval.mpn, vector_unsigned_int_false.data(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1) + sls.bv_eval.m_tmp, mem), mem.u32(a, sls.bv_valuation.nw), vector_unsigned_int_false.data(mem.u64(this, sls.bv_eval.bval1_bv.lambda138._1) + sls.bv_eval.m_tmp2, mem), mem.u32(b, sls.bv_valuation.nw), mem, sp), mem, sp)
+}
+
+// class sls.bv_eval.bval1_bv.lambda146
+pub const sls.bv_eval.bval1_bv.lambda146.sizeof: u64 = 16
+pub const sls.bv_eval.bval1_bv.lambda146._1: u64 = 0  // u64
+pub const sls.bv_eval.bval1_bv.lambda146._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda146.op_call(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let a: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda146._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda146._2)), 0, mem), mem)
+    let b: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.bval1_bv.lambda146._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.bval1_bv.lambda146._2)), 1, mem), mem)
+    return sls.bv_valuation.set_mul(a, mem.u64(this, sls.bv_eval.bval1_bv.lambda146._1) + sls.bv_eval.m_tmp2, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), true, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda155.op_call(i: i32) -> bool {
+    return i <= 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda157.op_call(i: i32) -> bool {
+    return i < 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda159.op_call(i: i32) -> bool {
+    return i > 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda161.op_call(i: i32) -> bool {
+    return i >= 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda163.op_call(i: i32) -> bool {
+    return i <= 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda165.op_call(i: i32) -> bool {
+    return i < 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda167.op_call(i: i32) -> bool {
+    return i > 0
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bv.lambda169.op_call(i: i32) -> bool {
+    return i >= 0
+}
+
+@overflow(wrap) pub fn sls.bv_eval.set_bool_value_log(this: u64, e: u64, val: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let id = fp
+    mem.set_u32(id, 0, ast.get_id(e, mem))
+    let old_val = fp + 4
+    mem.set_i32(fp, 8, l_undef)
+    mem.set_i32(old_val, 0, mem.i32(vector_lbool_false.get(this + sls.bv_eval.m_tmp_bool_values, mem.u32(id), fp + 8, mem)))
+    mem.set_i32(fp, 8, l_undef)
+    mem.set_i32(fp, 12, to_lbool(val))
+    vector_lbool_false.setx(this + sls.bv_eval.m_tmp_bool_values, mem.u32(id), fp + 12, fp + 8, mem, fp)?
+    cxx.pair_unsigned_int_lbool.ctor_unsigned_int_r_lbool_r(fp + 8, id, old_val, mem)
+    cxx.pair_unsigned_int_lbool.st(fp + 16, cxx.pair_unsigned_int_lbool.ld(fp + 8, mem), mem)
+    let _ = vector_pair_unsigned_int_lbool_false.push_back(this + sls.bv_eval.m_tmp_bool_value_updates, fp + 16, mem, fp)?
+    // TRACE("bv", tout << mk_bounded_pp(e, m) << " := " << val << " old: " << old_val << "\n");
+}
+
+@overflow(wrap) pub fn sls.bv_eval.set_bool_value_no_log(this: u64, e: u64, val: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let id: u32 = ast.get_id(e, mem)
+    mem.set_i32(fp, 0, l_undef)
+    mem.set_i32(fp, 4, to_lbool(val))
+    vector_lbool_false.setx(this + sls.bv_eval.m_tmp_bool_values, id, fp + 4, fp, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.get_bool_value(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let id = fp
+    mem.set_u32(id, 0, ast.get_id(e, mem))
+    mem.set_i32(fp, 4, l_undef)
+    let val: i32 = mem.i32(vector_lbool_false.get(this + sls.bv_eval.m_tmp_bool_values, mem.u32(id), fp + 4, mem))
+    // TRACE("bv", tout << mk_bounded_pp(e, m) << " == " << val << "\n");
+    if val != l_undef {
+        return val == l_true
+    }
+    let b: bool = false
+    let v: u32 = sls.context.atom2bool_var(mem.u64(this, sls.bv_eval.ctx), e, mem)
+    if v != sat.null_bool_var {
+        b = sls.context.is_true_sat.bool_var_c(mem.u64(this, sls.bv_eval.ctx), v, mem)
+    } else {
+        b = sls.bv_eval.bval1(this, e, mem, fp)?
+    }
+    mem.set_i32(fp, 4, l_undef)
+    mem.set_i32(fp, 8, to_lbool(b))
+    vector_lbool_false.setx(this + sls.bv_eval.m_tmp_bool_values, mem.u32(id), fp + 8, fp + 4, mem, fp)?
+    mem.set_i32(fp, 12, l_undef)
+    cxx.pair_unsigned_int_lbool.ctor_unsigned_int_r_lbool_r_2(fp + 4, id, fp + 12, mem)
+    cxx.pair_unsigned_int_lbool.st(fp + 16, cxx.pair_unsigned_int_lbool.ld(fp + 4, mem), mem)
+    let _ = vector_pair_unsigned_int_lbool_false.push_back(this + sls.bv_eval.m_tmp_bool_value_updates, fp + 16, mem, fp)?
+    // TRACE("bv", tout << mk_bounded_pp(e, m) << " := " << b << " old: " << val << "\n");
+    return b
+}
+
+@overflow(wrap) pub fn sls.bv_eval.restore_bool_values(this: u64, r: u32, move mem: [u8]) {
+    // TRACE("bv", tout << "restore " << m_tmp_bool_value_updates.size() - r << "\n";);
+    {
+        let i: u32 = vector_pair_unsigned_int_lbool_false.size(this + sls.bv_eval.m_tmp_bool_value_updates, mem)
+        while ({ let t1: u32 = i; i = t1 - 1; t1 > r }) {
+            let d2_: u64 = vector_pair_unsigned_int_lbool_false.op_index(this + sls.bv_eval.m_tmp_bool_value_updates, i, mem)
+            let id: u64 = cxx.get_0_unsigned_int_lbool(d2_)
+            let val: u64 = cxx.get_1_unsigned_int_lbool(d2_)
+            vector_lbool_false.set(this + sls.bv_eval.m_tmp_bool_values, mem.u32(id), val, mem)
+        }
+    }
+    vector_pair_unsigned_int_lbool_false.shrink(this + sls.bv_eval.m_tmp_bool_value_updates, r, mem)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.bval1_bool(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    match app.get_decl_kind(e, mem) {
+        5 => {
+            mem.set_u64(fp, sls.bv_eval.bval1_bool.lambda247._1, this)
+            return all_of_app_lambda_app_r_lambda__r_5(e, fp, mem, fp)?
+        }
+        6 => {
+            mem.set_u64(fp, sls.bv_eval.bval1_bool.lambda249._1, this)
+            return any_of_app_lambda_app_r_lambda__r_8(e, fp, mem, fp)?
+        }
+        8 => {
+            return !sls.bv_eval.get_bool_value(this, app.get_arg(e, 0, mem), mem, fp)?
+        }
+        2 => {
+            if ast_manager.is_iff_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem, fp)? {
+                return bool_i32(sls.bv_eval.get_bool_value(this, app.get_arg(e, 0, mem), mem, fp)?) == bool_i32(sls.bv_eval.get_bool_value(this, app.get_arg(e, 1, mem), mem, fp)?)
+            }
+            sls.context.get_value(fp, mem.u64(this, sls.bv_eval.ctx), app.get_arg(e, 1, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp, mem, fp)
+            sls.context.get_value(fp + 16, mem.u64(this, sls.bv_eval.ctx), app.get_arg(e, 0, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 16, mem, fp)
+            return op_eq_expr_ast_manager(fp + 16, fp, mem)
+        }
+        9 => {
+            return !sls.bv_eval.get_bool_value(this, app.get_arg(e, 0, mem), mem, fp)? || sls.bv_eval.get_bool_value(this, app.get_arg(e, 1, mem), mem, fp)?
+        }
+        4 => {
+            return if sls.bv_eval.get_bool_value(this, app.get_arg(e, 0, mem), mem, fp)? { sls.bv_eval.get_bool_value(this, app.get_arg(e, 1, mem), mem, fp)? } else { sls.bv_eval.get_bool_value(this, app.get_arg(e, 2, mem), mem, fp)? }
+        }
+        7 => {
+            mem.set_u64(fp, sls.bv_eval.bval1_bool.lambda261._1, this)
+            return xor_of_app_lambda_app_r_lambda__r_3(e, fp, mem, fp)?
+        }
+        0 => {
+            return true
+        }
+        1 => {
+            return false
+        }
+        3 => {
+            {
+                let i: u32 = 0
+                while i < app.get_num_args(e, mem) {
+                    {
+                        let j: u32 = i + 1
+                        while j < app.get_num_args(e, mem) {
+                            let c1: bool = { sls.context.get_value(fp, mem.u64(this, sls.bv_eval.ctx), app.get_arg(e, j, mem), mem, fp)?; defer obj_ref_expr_ast_manager.dtor(fp, mem, fp); sls.context.get_value(fp + 16, mem.u64(this, sls.bv_eval.ctx), app.get_arg(e, i, mem), mem, fp)?; defer obj_ref_expr_ast_manager.dtor(fp + 16, mem, fp); op_eq_expr_ast_manager(fp + 16, fp, mem) }
+                            if c1 {
+                                return false
+                            }
+                            j += 1
+                        }
+                    }
+                    i += 1
+                }
+            }
+            return true
+        }
+        _ => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 273, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        }
+    }
+    return false
+}
+
+// class sls.bv_eval.bval1_bool.lambda247
+pub const sls.bv_eval.bval1_bool.lambda247.sizeof: u64 = 8
+pub const sls.bv_eval.bval1_bool.lambda247._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bool.lambda247.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.bv_eval.get_bool_value(mem.u64(this, sls.bv_eval.bval1_bool.lambda247._1), arg, mem, sp)?
+}
+
+// class sls.bv_eval.bval1_bool.lambda249
+pub const sls.bv_eval.bval1_bool.lambda249.sizeof: u64 = 8
+pub const sls.bv_eval.bval1_bool.lambda249._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bool.lambda249.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.bv_eval.get_bool_value(mem.u64(this, sls.bv_eval.bval1_bool.lambda249._1), arg, mem, sp)?
+}
+
+// class sls.bv_eval.bval1_bool.lambda261
+pub const sls.bv_eval.bval1_bool.lambda261.sizeof: u64 = 8
+pub const sls.bv_eval.bval1_bool.lambda261._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.bval1_bool.lambda261.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.bv_eval.get_bool_value(mem.u64(this, sls.bv_eval.bval1_bool.lambda261._1), arg, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.bval1(this: u64, t: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let e: u64 = to_app_ast_p(t)
+    if app.get_family_id(e, mem) == bv_recognizers.get_fid(mem.i32(this, sls.bv_eval.bv)) {
+        return sls.bv_eval.bval1_bv(this, e, mem, fp)?
+    }
+    let x = fp
+    let y = fp + 8
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.bv_eval.m), e, x, y, mem) && bv_recognizers.is_bv(this + sls.bv_eval.bv, mem.u64(x), mem, fp)? {
+        return sls.op_eq(sls.bv_valuation.bits_c(sls.bv_eval.wval_expr_p_c(this, mem.u64(x), mem)), sls.bv_valuation.bits_c(sls.bv_eval.wval_expr_p_c(this, mem.u64(y), mem)), mem)
+    }
+    if app.get_family_id(e, mem) == basic_family_id {
+        return sls.bv_eval.bval1_bool(this, e, mem, fp)?
+    }
+    return sls.context.is_true_expr_p(mem.u64(this, sls.bv_eval.ctx), e, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.eval_app_p_c(this: u64, e: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let val: u64 = scoped_ptr_vector_bv_valuation.op_index(this + sls.bv_eval.m_values, ast.get_id(e, mem), mem)
+    sls.bv_eval.eval_expr_p_sls.bv_valuation_r_c(this, e, val, mem, sp)?
+    return val
+}
+
+@overflow(wrap) pub fn sls.bv_eval.set(this: u64, e: u64, val: u64, move mem: [u8]) {
+    sls.bv_valuation.set_bvect_r(scoped_ptr_vector_bv_valuation.op_index(this + sls.bv_eval.m_values, ast.get_id(e, mem), mem), sls.bv_valuation.bits_c(val), mem)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.eval_expr_p_sls.bv_valuation_r_c(this: u64, t: u64, val: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let e = fp
+    mem.set_u64(e, 0, to_app_ast_p(t))
+    if ast_manager.is_ite_expr_p_c(mem.u64(this, sls.bv_eval.m), mem.u64(e), mem) {
+        let val_th: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+        let val_el: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 2, mem), mem)
+        let b: bool = if mem.bool(this, sls.bv_eval.m_use_tmp_bool_value) { sls.bv_eval.get_bool_value(this, app.get_arg(mem.u64(e), 0, mem), mem, fp)? } else { sls.bv_eval.bval0(this, app.get_arg(mem.u64(e), 0, mem), mem, fp)? }
+        if b {
+            sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(val_th), mem)
+        } else {
+            sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(val_el), mem)
+        }
+        return
+    }
+    if app.get_family_id(mem.u64(e), mem) != bv_recognizers.get_fid(mem.i32(this, sls.bv_eval.bv)) {
+        sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(sls.bv_eval.wval_expr_p_c(this, mem.u64(e), mem)), mem)
+        return
+    }
+    let set_sdiv = fp + 8
+    mem.set_u64(set_sdiv, sls.bv_eval.eval.lambda322._1, this)
+    mem.set_u64(set_sdiv, sls.bv_eval.eval.lambda322._2, e)
+    mem.set_u64(set_sdiv, sls.bv_eval.eval.lambda322._3, val)
+    // d = udiv(abs(x), abs(y))
+    // y = 0, x >= 0 -> -1
+    // y = 0, x < 0 -> 1
+    // x = 0, y != 0 -> 0
+    // x > 0, y < 0 -> -d
+    // x < 0, y > 0 -> -d
+    // x > 0, y > 0 -> d
+    // x < 0, y < 0 -> d
+    let mk_rotate_left = fp + 32
+    mem.set_u64(mk_rotate_left, sls.bv_eval.eval.lambda362._1, this)
+    mem.set_u64(mk_rotate_left, sls.bv_eval.eval.lambda362._2, e)
+    mem.set_u64(mk_rotate_left, sls.bv_eval.eval.lambda362._3, val)
+    match app.get_decl_kind(mem.u64(e), mem) {
+        0 => {
+            {
+                let n = fp + 56
+                rational.ctor(n, mem)
+                defer rational.dtor(n, mem, fp)
+                if !bv_recognizers.is_numeral_expr_p_rational_r_c(this + sls.bv_eval.bv, mem.u64(e), n, mem, fp)? {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 371, S_Failed_to_verify_bv_is_numeral_e_8aa4, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                sls.bv_valuation.set_value(val, this + sls.bv_eval.m_tmp, n, mem)
+                sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+            }
+        }
+        30 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)) & mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)))
+                        i += 1
+                    }
+                }
+                {
+                    let j: u32 = 2
+                    while j < app.get_num_args(mem.u64(e), mem) {
+                        let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), j, mem), mem)
+                        {
+                            let i: u32 = 0
+                            while i < mem.u32(a, sls.bv_valuation.nw) {
+                                let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem)
+                                let t2: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), i, mem))
+                                mem.set_u32(t1, 0, mem.u32(t1) & t2)
+                                i += 1
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        31 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)) | mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)))
+                        i += 1
+                    }
+                }
+                {
+                    let j: u32 = 2
+                    while j < app.get_num_args(mem.u64(e), mem) {
+                        let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), j, mem), mem)
+                        {
+                            let i: u32 = 0
+                            while i < mem.u32(a, sls.bv_valuation.nw) {
+                                let t3: u64 = vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem)
+                                let t4: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), i, mem))
+                                mem.set_u32(t3, 0, mem.u32(t3) | t4)
+                                i += 1
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        33 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)) ^ mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)))
+                        i += 1
+                    }
+                }
+                {
+                    let j: u32 = 2
+                    while j < app.get_num_args(mem.u64(e), mem) {
+                        let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), j, mem), mem)
+                        {
+                            let i: u32 = 0
+                            while i < mem.u32(a, sls.bv_valuation.nw) {
+                                let t5: u64 = vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem)
+                                let t6: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), i, mem))
+                                mem.set_u32(t5, 0, mem.u32(t5) ^ t6)
+                                i += 1
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        34 => {
+            {
+                if !(app.get_num_args(mem.u64(e), mem) == 2) {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 416, S_Failed_to_verify_e_get_num_args_2_6896, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem), 0, ~(mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)) & mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem))))
+                        i += 1
+                    }
+                }
+            }
+        }
+        4 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        let _ = sls.bv_valuation.set_add(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem, fp)
+                        i += 1
+                    }
+                }
+                {
+                    let j: u32 = 2
+                    while j < app.get_num_args(mem.u64(e), mem) {
+                        let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), j, mem), mem)
+                        let _ = sls.bv_valuation.set_add(val, val + sls.bv_valuation.eval, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(c_), mem, fp)
+                        j += 1
+                    }
+                }
+            }
+        }
+        5 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                sls.bv_valuation.set_sub(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem, fp)
+            }
+        }
+        6 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let _ = sls.bv_valuation.set_mul(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), false, mem, fp)?
+                {
+                    let j: u32 = 2
+                    while j < app.get_num_args(mem.u64(e), mem) {
+                        let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), j, mem), mem)
+                        let _ = sls.bv_valuation.set_mul(val, val + sls.bv_valuation.eval, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(c_), false, mem, fp)?
+                        j += 1
+                    }
+                }
+            }
+        }
+        37 => {
+            {
+                let bw: u32 = 0
+                {
+                    let i: u32 = app.get_num_args(mem.u64(e), mem)
+                    while ({ let t7: u32 = i; i = t7 - 1; t7 > 0 }) {
+                        let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), i, mem), mem)
+                        {
+                            let j: u32 = 0
+                            while j < mem.u32(a, sls.bv_valuation.bw) {
+                                sls.bvect.set(val + sls.bv_valuation.eval, j + bw, sls.bv_valuation.get_bit(a, j, mem), mem)
+                                j += 1
+                            }
+                        }
+                        bw += mem.u32(a, sls.bv_valuation.bw)
+                    }
+                }
+            }
+        }
+        40 => {
+            {
+                let child = fp + 56
+                let lo = fp + 64
+                let hi = fp + 68
+                if !bv_recognizers.is_extract_expr_p_unsigned_int_r_unsigned_int_r_expr_p_r_c(this + sls.bv_eval.bv, mem.u64(e), lo, hi, child, mem) {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 466, S_Failed_to_verify_bv_is_extract_e_5f79, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, mem.u64(child), mem)
+                {
+                    let i: u32 = mem.u32(lo)
+                    while i <= mem.u32(hi) {
+                        sls.bvect.set(val + sls.bv_valuation.eval, i - mem.u32(lo), sls.bv_valuation.get_bit(a, i, mem), mem)
+                        i += 1
+                    }
+                }
+            }
+        }
+        32 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                {
+                    let i: u32 = 0
+                    while i < mem.u32(a, sls.bv_valuation.nw) {
+                        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(val + sls.bv_valuation.eval, i, mem), 0, ~mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)))
+                        i += 1
+                    }
+                }
+            }
+        }
+        3 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                sls.bv_valuation.set_sub(val, val + sls.bv_valuation.eval, this + sls.bv_eval.m_zero, sls.bv_valuation.bits_c(a), mem, fp)
+            }
+        }
+        2 => {
+            sls.bvect.set(val + sls.bv_valuation.eval, 0, false, mem)
+        }
+        1 => {
+            sls.bvect.set(val + sls.bv_valuation.eval, 0, true, mem)
+        }
+        45 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let sh: u32 = sls.bv_valuation.to_nat(b, mem.u32(b, sls.bv_valuation.bw), mem)
+                if sh == 0 {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else if sh >= mem.u32(b, sls.bv_valuation.bw) {
+                    sls.bv_valuation.set_zero(val, mem)
+                } else {
+                    {
+                        let i: u32 = 0
+                        while i < mem.u32(a, sls.bv_valuation.bw) {
+                            sls.bvect.set(val + sls.bv_valuation.eval, i, i >= sh && sls.bv_valuation.get_bit(a, i - sh, mem), mem)
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+        46 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let sh: u32 = sls.bv_valuation.to_nat(b, mem.u32(b, sls.bv_valuation.bw), mem)
+                if sh == 0 {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else if sh >= mem.u32(b, sls.bv_valuation.bw) {
+                    sls.bv_valuation.set_zero(val, mem)
+                } else {
+                    {
+                        let i: u32 = 0
+                        while i < mem.u32(a, sls.bv_valuation.bw) {
+                            sls.bvect.set(val + sls.bv_valuation.eval, i, i + sh < mem.u32(a, sls.bv_valuation.bw) && sls.bv_valuation.get_bit(a, i + sh, mem), mem)
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+        47 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let sh: u32 = sls.bv_valuation.to_nat(b, mem.u32(b, sls.bv_valuation.bw), mem)
+                let sign: bool = sls.bv_valuation.sign(a, mem)
+                if sh == 0 {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else if sh >= mem.u32(b, sls.bv_valuation.bw) {
+                    {
+                        let i: u32 = 0
+                        while i < mem.u32(a, sls.bv_valuation.nw) {
+                            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, (if sign { (-1i32) } else { 0i32 }).to_u32())
+                            i += 1
+                        }
+                    }
+                    sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+                } else {
+                    sls.bv_valuation.set_zero_bvect_r_c(a, this + sls.bv_eval.m_tmp, mem)
+                    {
+                        let i: u32 = 0
+                        while i < mem.u32(a, sls.bv_valuation.bw) {
+                            sls.bvect.set(this + sls.bv_eval.m_tmp, i, i + sh < mem.u32(a, sls.bv_valuation.bw) && sls.bv_valuation.get_bit(a, i + sh, mem), mem)
+                            i += 1
+                        }
+                    }
+                    if sign {
+                        sls.bv_valuation.set_range(val, this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw) - sh, mem.u32(a, sls.bv_valuation.bw), true, mem)
+                    }
+                    sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+                }
+            }
+        }
+        38 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                sls.bv_valuation.get(a, this + sls.bv_eval.m_tmp, mem)
+                let sign: bool = sls.bv_valuation.sign(a, mem)
+                sls.bv_valuation.set_range(val, this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem.u32(val, sls.bv_valuation.bw), sign, mem)
+                sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+            }
+        }
+        39 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                sls.bv_valuation.get(a, this + sls.bv_eval.m_tmp, mem)
+                sls.bv_valuation.set_range(val, this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem.u32(val, sls.bv_valuation.bw), false, mem)
+                sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+            }
+        }
+        10 | 20 | 15 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                if sls.bv_valuation.is_zero_c(b, mem) {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else {
+                    sls.bv_eval.set_div(this, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem.u32(b, sls.bv_valuation.bw), this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_tmp2, mem, fp)?
+                    sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp2, mem)
+                }
+            }
+        }
+        11 | 21 | 16 => {
+            {
+                // u = mod(abs(x),abs(y))
+                // u = 0 ->  0
+                // y = 0 ->  x
+                // x < 0, y < 0 ->  -u
+                // x < 0, y >= 0 ->  y - u
+                // x >= 0, y < 0 ->  y + u
+                // x >= 0, y >= 0 ->  u
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                if sls.bv_valuation.is_zero_c(b, mem) {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else {
+                    if sls.bv_valuation.sign(a, mem) {
+                        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_zero, sls.bv_valuation.bits_c(a), mem, fp)
+                    } else {
+                        sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp3, sls.bv_valuation.bits_c(a), mem)
+                    }
+                    if sls.bv_valuation.sign(b, mem) {
+                        sls.bv_valuation.set_sub(b, this + sls.bv_eval.m_tmp4, this + sls.bv_eval.m_zero, sls.bv_valuation.bits_c(b), mem, fp)
+                    } else {
+                        sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp4, sls.bv_valuation.bits_c(b), mem)
+                    }
+                    sls.bv_eval.set_div(this, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_tmp4, mem.u32(a, sls.bv_valuation.bw), this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_tmp2, mem, fp)?
+                    if sls.bv_valuation.is_zero_bvect_r_c(val, this + sls.bv_eval.m_tmp2, mem) {
+                        sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp2, mem)
+                    } else if sls.bv_valuation.sign(a, mem) && sls.bv_valuation.sign(b, mem) {
+                        sls.bv_valuation.set_sub(val, val + sls.bv_valuation.eval, this + sls.bv_eval.m_zero, this + sls.bv_eval.m_tmp2, mem, fp)
+                    } else if sls.bv_valuation.sign(a, mem) {
+                        sls.bv_valuation.set_sub(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_tmp2, mem, fp)
+                    } else if sls.bv_valuation.sign(b, mem) {
+                        let _ = sls.bv_valuation.set_add(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_tmp2, mem, fp)
+                    } else {
+                        sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp2, mem)
+                    }
+                }
+            }
+        }
+        8 | 18 | 13 => {
+            {
+                // x div 0 = -1
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                if sls.bv_valuation.is_zero_c(b, mem) {
+                    sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_minus_one, mem)
+                } else {
+                    sls.bv_eval.set_div(this, sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem.u32(a, sls.bv_valuation.bw), this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_tmp2, mem, fp)?
+                    sls.bv_valuation.set_bvect_r(val, this + sls.bv_eval.m_tmp, mem)
+                }
+            }
+        }
+        7 | 17 | 12 => {
+            {
+                sls.bv_eval.eval.lambda322.op_call(set_sdiv, mem, fp)?
+            }
+        }
+        9 | 14 | 19 => {
+            {
+                // b = 0 -> a
+                // else a - sdiv(a, b) * b
+                //
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                if sls.bv_valuation.is_zero_c(b, mem) {
+                    sls.bv_valuation.set_bvect_r(val, sls.bv_valuation.bits_c(a), mem)
+                } else {
+                    sls.bv_eval.eval.lambda322.op_call(set_sdiv, mem, fp)?
+                    let _ = sls.bv_valuation.set_mul(val, this + sls.bv_eval.m_tmp, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(b), true, mem, fp)?
+                    sls.bv_valuation.set_sub(val, val + sls.bv_valuation.eval, sls.bv_valuation.bits_c(a), this + sls.bv_eval.m_tmp, mem, fp)
+                }
+            }
+        }
+        48 => {
+            {
+                let n: u32 = parameter.get_int(app.get_parameter(mem.u64(e), 0, mem), mem).to_u32() % mem.u32(val, sls.bv_valuation.bw)
+                sls.bv_eval.eval.lambda362.op_call(mk_rotate_left, n, mem, fp)?
+            }
+        }
+        49 => {
+            {
+                let n: u32 = parameter.get_int(app.get_parameter(mem.u64(e), 0, mem), mem).to_u32() % mem.u32(val, sls.bv_valuation.bw)
+                sls.bv_eval.eval.lambda362.op_call(mk_rotate_left, mem.u32(val, sls.bv_valuation.bw) - n, mem, fp)?
+            }
+        }
+        50 => {
+            {
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let n = fp + 56
+                sls.bv_valuation.get_value(n, b, mem, fp)?
+                defer rational.dtor(n, mem, fp)
+                {
+                    rational.ctor_unsigned_int(fp + 120, mem.u32(val, sls.bv_valuation.bw), mem, fp)?
+                    defer rational.dtor(fp + 120, mem, fp)
+                    mod_rational_r_rational_r(fp + 88, n, fp + 120, mem, fp)?
+                    defer rational.dtor(fp + 88, mem, fp)
+                    let _ = rational.op_assign_rational_r(n, fp + 88, mem)
+                }
+                sls.bv_eval.eval.lambda362.op_call(mk_rotate_left, rational.get_unsigned(n, mem), mem, fp)?
+            }
+        }
+        51 => {
+            {
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                let n = fp + 56
+                sls.bv_valuation.get_value(n, b, mem, fp)?
+                defer rational.dtor(n, mem, fp)
+                {
+                    rational.ctor_unsigned_int(fp + 120, mem.u32(val, sls.bv_valuation.bw), mem, fp)?
+                    defer rational.dtor(fp + 120, mem, fp)
+                    mod_rational_r_rational_r(fp + 88, n, fp + 120, mem, fp)?
+                    defer rational.dtor(fp + 88, mem, fp)
+                    let _ = rational.op_assign_rational_r(n, fp + 88, mem)
+                }
+                sls.bv_eval.eval.lambda362.op_call(mk_rotate_left, mem.u32(val, sls.bv_valuation.bw) - rational.get_unsigned(n, mem), mem, fp)?
+            }
+        }
+        44 => {
+            {
+                let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 0, mem), mem)
+                let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(mem.u64(e), 1, mem), mem)
+                if sls.op_eq(sls.bv_valuation.bits_c(a), sls.bv_valuation.bits_c(b), mem) {
+                    sls.bv_valuation.set_bvect_r_unsigned_int_c(val, val + sls.bv_valuation.eval, 1, mem)
+                } else {
+                    sls.bv_valuation.set_bvect_r_unsigned_int_c(val, val + sls.bv_valuation.eval, 0, mem)
+                }
+            }
+        }
+        65 => {
+            {
+                let v = fp + 56
+                sls.context.get_value(v, mem.u64(this, sls.bv_eval.ctx), app.get_arg(mem.u64(e), 0, mem), mem, fp)?
+                defer obj_ref_expr_ast_manager.dtor(v, mem, fp)
+                let rw = fp + 72
+                {
+                    mem.zero(fp + 88, params_ref.sizeof)
+                    params_ref.ctor(fp + 88, mem)
+                    defer params_ref.dtor(fp + 88, mem, fp)
+                    th_rewriter.ctor(rw, mem.u64(this, sls.bv_eval.m), fp + 88, mem, fp)?
+                }
+                defer th_rewriter.dtor(rw, mem, fp)
+                let t8: u64 = obj_ref_expr_ast_manager.to_expr_p(v, mem)
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(v, bv_util.mk_int2bv(this + sls.bv_eval.bv, bv_util.get_bv_size_expr_p_c(this + sls.bv_eval.bv, mem.u64(e), mem, fp)?, t8, mem, fp)?, mem, fp)?
+                th_rewriter.op_call_expr_ref_r(rw, v, mem, fp)?
+                let r = fp + 88
+                rational.ctor(r, mem)
+                defer rational.dtor(r, mem, fp)
+                if !bv_recognizers.is_numeral_expr_p_rational_r_c(this + sls.bv_eval.bv, obj_ref_expr_ast_manager.to_expr_p(v, mem), r, mem, fp)? {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 685, S_Failed_to_verify_bv_is_numeral_v_471d, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                sls.bv_valuation.set_value(val, val + sls.bv_valuation.eval, r, mem)
+            }
+        }
+        43 | 42 | 36 => {
+            let t9: u64 = verbose_stream(mem)
+            mk_bounded_pp.ctor(fp + 56, mem.u64(e), mem.u64(this, sls.bv_eval.m), 3, mem)
+            mk_bounded_pp.st(fp + 80, mk_bounded_pp.ld(fp + 56, mem), mem)
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t9, fp + 80, mem, fp)?, S_x_5f27, mem)
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 693, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+                invoke_exit_action(107, mem, fp)?
+            }
+        }
+        63 | 66 | 67 | 58 | 60 | 59 | 57 | 53 | 54 | 56 | 52 | 55 | 22 | 24 | 28 | 26 | 23 | 25 | 29 | 27 => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 715, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        }
+        _ => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 718, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        }
+    }
+    sls.bv_valuation.clear_overflow_bits(val, val + sls.bv_valuation.eval, mem)
+}
+
+// class sls.bv_eval.eval.lambda322
+pub const sls.bv_eval.eval.lambda322.sizeof: u64 = 24
+pub const sls.bv_eval.eval.lambda322._1: u64 = 0  // u64
+pub const sls.bv_eval.eval.lambda322._2: u64 = 8  // u64
+pub const sls.bv_eval.eval.lambda322._3: u64 = 16  // u64
+@overflow(wrap) pub fn sls.bv_eval.eval.lambda322.op_call(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    // d = udiv(abs(x), abs(y))
+    // y = 0, x >= 0 -> -1
+    // y = 0, x < 0 -> 1
+    // x = 0, y != 0 -> 0
+    // x > 0, y < 0 -> -d
+    // x < 0, y > 0 -> -d
+    // x > 0, y > 0 -> d
+    // x < 0, y < 0 -> d
+    let a: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.eval.lambda322._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.eval.lambda322._2)), 0, mem), mem)
+    let b: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.eval.lambda322._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.eval.lambda322._2)), 1, mem), mem)
+    let sign_a: bool = sls.bv_valuation.sign(a, mem)
+    let sign_b: bool = sls.bv_valuation.sign(b, mem)
+    if sls.bv_valuation.is_zero_c(b, mem) {
+        if sign_a {
+            sls.bv_valuation.set_bvect_r(mem.u64(this, sls.bv_eval.eval.lambda322._3), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_one, mem)
+        } else {
+            sls.bv_valuation.set_bvect_r(mem.u64(this, sls.bv_eval.eval.lambda322._3), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_minus_one, mem)
+        }
+    } else if sls.bv_valuation.is_zero_c(a, mem) {
+        sls.bv_valuation.set_bvect_r(mem.u64(this, sls.bv_eval.eval.lambda322._3), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_zero, mem)
+    } else {
+        if sign_a {
+            sls.bv_valuation.set_sub(a, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_zero, sls.bv_valuation.bits_c(a), mem, sp)
+        } else {
+            sls.bv_valuation.get(a, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp, mem)
+        }
+        if sign_b {
+            sls.bv_valuation.set_sub(b, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp2, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_zero, sls.bv_valuation.bits_c(b), mem, sp)
+        } else {
+            sls.bv_valuation.get(b, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp2, mem)
+        }
+        sls.bv_eval.set_div(mem.u64(this, sls.bv_eval.eval.lambda322._1), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp2, mem.u32(a, sls.bv_valuation.bw), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp3, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp4, mem, sp)?
+        if bool_i32(sign_a) == bool_i32(sign_b) {
+            sls.bv_valuation.set_bvect_r(mem.u64(this, sls.bv_eval.eval.lambda322._3), mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp3, mem)
+        } else {
+            sls.bv_valuation.set_sub(mem.u64(this, sls.bv_eval.eval.lambda322._3), mem.u64(this, sls.bv_eval.eval.lambda322._3) + sls.bv_valuation.eval, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_zero, mem.u64(this, sls.bv_eval.eval.lambda322._1) + sls.bv_eval.m_tmp3, mem, sp)
+        }
+    }
+}
+
+// class sls.bv_eval.eval.lambda362
+pub const sls.bv_eval.eval.lambda362.sizeof: u64 = 24
+pub const sls.bv_eval.eval.lambda362._1: u64 = 0  // u64
+pub const sls.bv_eval.eval.lambda362._2: u64 = 8  // u64
+pub const sls.bv_eval.eval.lambda362._3: u64 = 16  // u64
+@inline @overflow(wrap) pub fn sls.bv_eval.eval.lambda362.op_call(this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let a: u64 = sls.bv_eval.wval_expr_p_c(mem.u64(this, sls.bv_eval.eval.lambda362._1), app.get_arg(mem.u64(mem.u64(this, sls.bv_eval.eval.lambda362._2)), 0, mem), mem)
+    if !sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(mem.u64(this, sls.bv_eval.eval.lambda362._1), sls.bv_valuation.bits_c(a), mem.u64(this, sls.bv_eval.eval.lambda362._3), mem.u32(a, sls.bv_valuation.bw) - n, mem, sp)? {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 364, S_Failed_to_verify_try_repair_rotat_d4b7, mem, sp)
+        invoke_exit_action(114, mem, sp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.random_bits(this: u64, move mem: [u8]) -> u32 {
+    return sls.bv_valuation.random_bits(this + sls.bv_eval.m_rand, mem)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.is_uninterpreted(this: u64, e: u64, mem: [u8]) -> bool {
+    if is_uninterp_expr_p(e, mem) {
+        return true
+    }
+    if app.get_family_id(e, mem) != bv_recognizers.get_family_id(mem.i32(this, sls.bv_eval.bv)) {
+        return false
+    }
+    match app.get_decl_kind(e, mem) {
+        9 | 19 | 14 | 11 | 21 | 16 => {
+            return true
+        }
+        _ => {
+            return false
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.is_lookahead_phase(this: u64, move mem: [u8]) -> bool {
+    mem.set_u32(this, sls.bv_eval.m_lookahead_steps, mem.u32(this, sls.bv_eval.m_lookahead_steps) + 1)
+    if mem.u32(this, sls.bv_eval.m_lookahead_steps) < mem.u32(this, sls.bv_eval.m_lookahead_phase_size) {
+        return true
+    }
+    if mem.u32(this, sls.bv_eval.m_lookahead_steps) > 10 * mem.u32(this, sls.bv_eval.m_lookahead_phase_size) {
+        mem.set_u32(this, sls.bv_eval.m_lookahead_steps, 0)
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.repair_down(this: u64, e: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let arg: u64 = app.get_arg(e, i, mem)
+    if ast_manager.is_value(mem.u64(this, sls.bv_eval.m), arg, mem, fp)? {
+        return false
+    }
+    if app.get_family_id(e, mem) == bv_recognizers.get_family_id(mem.i32(this, sls.bv_eval.bv)) && sls.bv_eval.try_repair_bv(this, e, i, mem, fp)? {
+        sls.bv_eval.commit_eval(this, e, to_app_ast_p(arg), mem, fp)?
+        {
+            if get_verbosity_level(mem) >= 11 {
+                if is_threaded(mem) {
+                    {
+                        verbose_lock()
+                        let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_repair_6536, mem)
+                        mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.bv_eval.m), 3, mem)
+                        mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t1, fp + 24, mem, fp)?, S_x_1990, mem)
+                        mk_bounded_pp.ctor(fp + 48, arg, mem.u64(this, sls.bv_eval.m), 3, mem)
+                        mk_bounded_pp.st(fp + 72, mk_bounded_pp.ld(fp + 48, mem), mem)
+                        let _ = cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bv_valuation_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t2, fp + 72, mem, fp)?, S_x_dff0, mem), sls.bv_eval.wval_expr_p_c(this, arg, mem), mem, fp), S_x_5f27, mem)
+                        verbose_unlock()
+                    }
+                } else {
+                    let t3: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_repair_6536, mem)
+                    mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.bv_eval.m), 3, mem)
+                    mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                    let t4: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t3, fp + 24, mem, fp)?, S_x_1990, mem)
+                    mk_bounded_pp.ctor(fp + 48, arg, mem.u64(this, sls.bv_eval.m), 3, mem)
+                    mk_bounded_pp.st(fp + 72, mk_bounded_pp.ld(fp + 48, mem), mem)
+                    let _ = cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bv_valuation_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t4, fp + 72, mem, fp)?, S_x_dff0, mem), sls.bv_eval.wval_expr_p_c(this, arg, mem), mem, fp), S_x_5f27, mem)
+                }
+            }
+        }
+        sls.context.new_value_eh(mem.u64(this, sls.bv_eval.ctx), arg, mem, fp)?
+        return true
+    }
+    if ast_manager.is_eq_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem) && bv_recognizers.is_bv(this + sls.bv_eval.bv, arg, mem, fp)? && sls.bv_eval.try_repair_eq_app_p_unsigned_int(this, e, i, mem, fp)? {
+        sls.bv_eval.commit_eval(this, e, to_app_ast_p(arg), mem, fp)?
+        {
+            if get_verbosity_level(mem) >= 11 {
+                if is_threaded(mem) {
+                    {
+                        verbose_lock()
+                        let t5: u64 = verbose_stream(mem)
+                        mk_bounded_pp.ctor(fp, arg, mem.u64(this, sls.bv_eval.m), 3, mem)
+                        mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                        let _ = cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bv_valuation_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t5, fp + 24, mem, fp)?, S_x_dff0, mem), sls.bv_eval.wval_expr_p_c(this, arg, mem), mem, fp), S_x_5f27, mem)
+                        verbose_unlock()
+                    }
+                } else {
+                    let t6: u64 = verbose_stream(mem)
+                    mk_bounded_pp.ctor(fp, arg, mem.u64(this, sls.bv_eval.m), 3, mem)
+                    mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                    let _ = cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bv_valuation_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t6, fp + 24, mem, fp)?, S_x_dff0, mem), sls.bv_eval.wval_expr_p_c(this, arg, mem), mem, fp), S_x_5f27, mem)
+                }
+            }
+        }
+        sls.context.new_value_eh(mem.u64(this, sls.bv_eval.ctx), arg, mem, fp)?
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bv(this: u64, e: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    match app.get_decl_kind(e, mem) {
+        30 => {
+            if app.get_num_args(e, mem) == 2 {
+                return sls.bv_eval.try_repair_band_bvect_r_bvval_r_bvval_r(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem), mem, fp)?
+            } else {
+                return sls.bv_eval.try_repair_band_app_p_unsigned_int(this, e, i, mem, fp)?
+            }
+        }
+        31 => {
+            if app.get_num_args(e, mem) == 2 {
+                return sls.bv_eval.try_repair_bor_bvect_r_bvval_r_bvval_r(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem), mem, fp)?
+            } else {
+                return sls.bv_eval.try_repair_bor_app_p_unsigned_int(this, e, i, mem, fp)?
+            }
+        }
+        33 => {
+            if app.get_num_args(e, mem) == 2 {
+                return sls.bv_eval.try_repair_bxor_bvect_r_bvval_r_bvval_r(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem), mem, fp)?
+            } else {
+                return sls.bv_eval.try_repair_bxor_app_p_unsigned_int(this, e, i, mem, fp)?
+            }
+        }
+        4 => {
+            if app.get_num_args(e, mem) == 2 {
+                return sls.bv_eval.try_repair_add_bvect_r_bvval_r_bvval_r(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem), mem, fp)?
+            } else {
+                return sls.bv_eval.try_repair_add_app_p_unsigned_int(this, e, i, mem, fp)?
+            }
+        }
+        5 => {
+            return sls.bv_eval.try_repair_sub(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)
+        }
+        6 => {
+            if app.get_num_args(e, mem) == 2 {
+                return sls.bv_eval.try_repair_mul(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), sls.bv_eval.assign_value(this, to_app_ast_p(app.get_arg(e, 1 - i, mem)), mem), mem, fp)?
+            } else {
+                let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem)
+                let f = fp
+                mem.set_u64(f, sls.bv_eval.try_repair_bv.lambda813._1, a)
+                {
+                    cxx.function_void_bvect_r_bv_valuation_r.ctor_lambda__r(fp + 8, f, mem)
+                    defer cxx.function_void_bvect_r_bv_valuation_r.dtor(fp + 8, mem)
+                    sls.bv_eval.fold_oper(this, this + sls.bv_eval.m_mul_tmp, e, i, fp + 8, mem, fp)?
+                }
+                sls.bvect.set_bw(this + sls.bv_eval.m_mul_tmp, mem.u32(a, sls.bv_valuation.bw), mem, fp)?
+                return sls.bv_eval.try_repair_mul(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), this + sls.bv_eval.m_mul_tmp, mem, fp)?
+            }
+        }
+        32 => {
+            return sls.bv_eval.try_repair_bnot(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), mem, fp)
+        }
+        3 => {
+            return sls.bv_eval.try_repair_bneg(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem), mem, fp)
+        }
+        2 => {
+            return false
+        }
+        1 => {
+            return false
+        }
+        66 | 67 => {
+            return false
+        }
+        65 => {
+            return sls.bv_eval.try_repair_int2bv(this, sls.bv_eval.assign_value(this, e, mem), app.get_arg(e, 0, mem), mem, fp)?
+        }
+        22 => {
+            if i == 0 {
+                let t1: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t2: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_ule(this, sls.bv_eval.bval0(this, e, mem, fp)?, t2, t1, mem, fp)?
+            } else {
+                let t3: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t4: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_uge(this, sls.bv_eval.bval0(this, e, mem, fp)?, t4, t3, mem, fp)?
+            }
+        }
+        24 => {
+            if i == 0 {
+                let t5: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t6: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_uge(this, sls.bv_eval.bval0(this, e, mem, fp)?, t6, t5, mem, fp)?
+            } else {
+                let t7: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t8: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_ule(this, sls.bv_eval.bval0(this, e, mem, fp)?, t8, t7, mem, fp)?
+            }
+        }
+        28 => {
+            if i == 0 {
+                let t9: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t10: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_ule(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t10, t9, mem, fp)?
+            } else {
+                let t11: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t12: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_uge(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t12, t11, mem, fp)?
+            }
+        }
+        26 => {
+            if i == 0 {
+                let t13: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t14: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_uge(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t14, t13, mem, fp)?
+            } else {
+                let t15: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t16: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_ule(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t16, t15, mem, fp)?
+            }
+        }
+        23 => {
+            if i == 0 {
+                let t17: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t18: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sle_bool_bvval_r_bvval_r(this, sls.bv_eval.bval0(this, e, mem, fp)?, t18, t17, mem, fp)?
+            } else {
+                let t19: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t20: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sge_bool_bvval_r_bvval_r(this, sls.bv_eval.bval0(this, e, mem, fp)?, t20, t19, mem, fp)?
+            }
+        }
+        25 => {
+            if i == 0 {
+                let t21: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t22: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sge_bool_bvval_r_bvval_r(this, sls.bv_eval.bval0(this, e, mem, fp)?, t22, t21, mem, fp)?
+            } else {
+                let t23: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t24: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sle_bool_bvval_r_bvval_r(this, sls.bv_eval.bval0(this, e, mem, fp)?, t24, t23, mem, fp)?
+            }
+        }
+        29 => {
+            if i == 0 {
+                let t25: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t26: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sle_bool_bvval_r_bvval_r(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t26, t25, mem, fp)?
+            } else {
+                let t27: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t28: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sge_bool_bvval_r_bvval_r(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t28, t27, mem, fp)?
+            }
+        }
+        27 => {
+            if i == 0 {
+                let t29: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t30: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sge_bool_bvval_r_bvval_r(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t30, t29, mem, fp)?
+            } else {
+                let t31: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1 - i, mem)
+                let t32: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, i, mem)
+                return sls.bv_eval.try_repair_sle_bool_bvval_r_bvval_r(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t32, t31, mem, fp)?
+            }
+        }
+        47 => {
+            return sls.bv_eval.try_repair_ashr(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        46 => {
+            return sls.bv_eval.try_repair_lshr(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        45 => {
+            return sls.bv_eval.try_repair_shl(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        63 => {
+            {
+                let idx = fp
+                let arg = fp + 8
+                if !bv_recognizers.is_bit2bool_expr_p_expr_p_r_unsigned_int_r_c(this + sls.bv_eval.bv, e, arg, idx, mem) {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 882, S_Failed_to_verify_bv_is_bit2bool_e_1fa6, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                return sls.bv_eval.try_repair_bit2bool(this, sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), mem.u32(idx), mem, fp)
+            }
+        }
+        8 | 18 | 13 => {
+            return sls.bv_eval.try_repair_udiv(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        10 | 20 | 15 => {
+            return sls.bv_eval.try_repair_urem(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        48 => {
+            let t33: u32 = parameter.get_int(app.get_parameter(e, 0, mem), mem).to_u32()
+            return sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), t33, mem, fp)?
+        }
+        49 => {
+            let t34: u32 = mem.u32(sls.bv_eval.wval_expr_p_c(this, e, mem), sls.bv_valuation.bw) - parameter.get_int(app.get_parameter(e, 0, mem), mem).to_u32()
+            return sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), t34, mem, fp)?
+        }
+        50 => {
+            return sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_bvval_r_unsigned_int(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        51 => {
+            return sls.bv_eval.try_repair_rotate_right(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        39 => {
+            return sls.bv_eval.try_repair_zero_ext(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), mem, fp)
+        }
+        38 => {
+            return sls.bv_eval.try_repair_sign_ext(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), mem, fp)
+        }
+        37 => {
+            return sls.bv_eval.try_repair_concat(this, e, i, mem, fp)?
+        }
+        40 => {
+            {
+                let hi = fp
+                let lo = fp + 4
+                let arg = fp + 8
+                if !bv_recognizers.is_extract_expr_p_unsigned_int_r_unsigned_int_r_expr_p_r_c(this + sls.bv_eval.bv, e, lo, hi, arg, mem) {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 911, S_Failed_to_verify_bv_is_extract_e_1e4f, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+                return sls.bv_eval.try_repair_extract(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_expr_p_c(this, mem.u64(arg), mem), mem.u32(lo), mem, fp)?
+            }
+        }
+        52 => {
+            let t35: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem)
+            let t36: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem)
+            return sls.bv_eval.try_repair_umul_ovfl(this, !sls.bv_eval.bval0(this, e, mem, fp)?, t36, t35, i, mem, fp)?
+        }
+        55 => {
+            let t37: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem)
+            let t38: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem)
+            return sls.bv_eval.try_repair_umul_ovfl(this, sls.bv_eval.bval0(this, e, mem, fp)?, t38, t37, i, mem, fp)?
+        }
+        44 => {
+            return sls.bv_eval.try_repair_comp(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        59 | 34 | 43 | 42 | 36 | 58 | 60 | 57 | 53 | 54 | 56 => {
+            {
+                let t39: u64 = verbose_stream(mem)
+                mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp, e, mem.u64(this, sls.bv_eval.m), 0, 0, 0, mem, fp)
+                defer mk_pp.dtor(fp, mem, fp)
+                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t39, fp, mem, fp)?, S_x_5f27, mem)
+            }
+            return false
+        }
+        7 | 17 | 12 => {
+            return sls.bv_eval.try_repair_sdiv(this, sls.bv_eval.assign_value(this, e, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 0, mem), sls.bv_eval.wval_app_p_unsigned_int(this, e, 1, mem), i, mem, fp)?
+        }
+        9 | 19 | 14 | 11 | 21 | 16 => {
+            {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 945, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+            // these are currently compiled to udiv and urem.
+            // there is an equation that enforces equality between the semantics
+            // of these operators.
+            return true
+        }
+        _ => {
+            return false
+        }
+    }
+    return false
+}
+
+// class sls.bv_eval.try_repair_bv.lambda813
+pub const sls.bv_eval.try_repair_bv.lambda813.sizeof: u64 = 8
+pub const sls.bv_eval.try_repair_bv.lambda813._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.try_repair_bv.lambda813.op_call(this: u64, out: u64, c_: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = sls.bv_valuation.set_mul(mem.u64(this, sls.bv_eval.try_repair_bv.lambda813._1), out, out, sls.bv_valuation.bits_c(c_), true, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_eq_app_p_unsigned_int(this: u64, e: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let child: u64 = app.get_arg(e, i, mem)
+    let is_true: bool = sls.bv_eval.bval0(this, e, mem, sp)?
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, child, mem, sp)? {
+        let a: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(e, i, mem), mem)
+        let b: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(e, 1 - i, mem), mem)
+        return sls.bv_eval.try_repair_eq_bool_bvval_r_bvval_r(this, is_true, a, b, mem, sp)?
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_eq_bool_bvval_r_bvval_r(this: u64, is_true: bool, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if is_true {
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 20)
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        return t2 != 0 && sls.bv_valuation.try_set(a, sls.bv_valuation.bits_c(b), mem, sp) || sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, sp)
+    } else {
+        let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t4: u32 = random_gen.op_call_unsigned_int(mut t3, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t3)
+        let try_above: bool = t4 == 0
+        sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+        if try_above {
+            let _ = sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+            if sls.bv_valuation.set_random_at_least(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem, sp)? && sls.op_ne(this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), mem) {
+                return true
+            }
+        }
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+        if sls.bv_valuation.set_random_at_most(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem, sp)? && sls.op_ne(this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), mem) {
+            return true
+        }
+        if !try_above {
+            let _ = sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+            if sls.bv_valuation.set_random_at_least(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem, sp)? && sls.op_ne(this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), mem) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.fold_oper(this: u64, out: u64, t: u64, i: u32, f: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let i2_: u32 = (if i == 0 { 1i32 } else { 0i32 }).to_u32()
+    let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(t, i2_, mem), mem)
+    {
+        let j: u32 = 0
+        while j < mem.u32(c_, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(out, j, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), j, mem)))
+            j += 1
+        }
+    }
+    {
+        let k: u32 = 1
+        while k < app.get_num_args(t, mem) {
+            if k == i || k == i2_ {
+                k += 1
+                continue
+            }
+            let c_: u64 = sls.bv_eval.wval_expr_p_c(this, app.get_arg(t, k, mem), mem)
+            cxx.function_void_bvect_r_bv_valuation_r.op_call(f, out, c_, mem, sp)?
+            k += 1
+        }
+    }
+}
+
+// e = a & b
+// e[i] = 1 -> a[i] = 1
+// e[i] = 0 & b[i] = 1 -> a[i] = 0
+// e[i] = 0 & b[i] = 0 -> a[i] = random
+// a := e[i] | (~b[i] & a[i])
+@overflow(wrap) pub fn sls.bv_eval.try_repair_band_bvect_r_bvval_r_bvval_r(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            let t1: u32 = ~sls.bv_valuation.fixed_unsigned_int_c(a, i, mem) & (mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)) | ~mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)) & sls.bv_eval.random_bits(this, mem))
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, t1)
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_band_app_p_unsigned_int(this: u64, t: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let e: u64 = sls.bv_eval.assign_value(this, t, mem)
+    let f = fp
+    {
+        cxx.function_void_bvect_r_bv_valuation_r.ctor_lambda__r_4(fp + 8, f, mem)
+        defer cxx.function_void_bvect_r_bv_valuation_r.dtor(fp + 8, mem)
+        sls.bv_eval.fold_oper(this, this + sls.bv_eval.m_tmp2, t, i, fp + 8, mem, fp)?
+    }
+    let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, t, i, mem)
+    {
+        let j: u32 = 0
+        while j < mem.u32(a, sls.bv_valuation.nw) {
+            let t1: u32 = ~sls.bv_valuation.fixed_unsigned_int_c(a, j, mem) & (mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, j, mem)) | ~mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp2, j, mem)) & sls.bv_eval.random_bits(this, mem))
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, j, mem), 0, t1)
+            j += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn sls.bv_eval.try_repair_band.lambda1018.op_call(this: u64, out: u64, c_: u64, move mem: [u8]) {
+    {
+        let j: u32 = 0
+        while j < mem.u32(c_, sls.bv_valuation.nw) {
+            let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(out, j, mem)
+            let t2: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), j, mem))
+            mem.set_u32(t1, 0, mem.u32(t1) & t2)
+            j += 1
+        }
+    }
+}
+
+// e = a | b
+// set a[i] to 1 where b[i] = 0, e[i] = 1
+// set a[i] to 0 where e[i] = 0, a[i] = 1
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bor_bvect_r_bvval_r_bvval_r(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            let t1: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)) & (~mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)) | sls.bv_eval.random_bits(this, mem))
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, t1)
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bor_app_p_unsigned_int(this: u64, t: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let e: u64 = sls.bv_eval.assign_value(this, t, mem)
+    let f = fp
+    {
+        cxx.function_void_bvect_r_bv_valuation_r.ctor_lambda__r_3(fp + 8, f, mem)
+        defer cxx.function_void_bvect_r_bv_valuation_r.dtor(fp + 8, mem)
+        sls.bv_eval.fold_oper(this, this + sls.bv_eval.m_tmp2, t, i, fp + 8, mem, fp)?
+    }
+    let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, t, i, mem)
+    sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, fp)?
+    {
+        let j: u32 = 0
+        while j < mem.u32(a, sls.bv_valuation.nw) {
+            let t1: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, j, mem)) & (~mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp2, j, mem)) | sls.bv_eval.random_bits(this, mem))
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, j, mem), 0, t1)
+            j += 1
+        }
+    }
+    // verbose_stream() << wval(t) << " " << m_tmp << "\n";
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn sls.bv_eval.try_repair_bor.lambda1044.op_call(this: u64, out: u64, c_: u64, move mem: [u8]) {
+    {
+        let j: u32 = 0
+        while j < mem.u32(c_, sls.bv_valuation.nw) {
+            let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(out, j, mem)
+            let t2: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), j, mem))
+            mem.set_u32(t1, 0, mem.u32(t1) | t2)
+            j += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bxor_bvect_r_bvval_r_bvval_r(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)) ^ mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(b), i, mem)))
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bxor_app_p_unsigned_int(this: u64, t: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let e: u64 = sls.bv_eval.assign_value(this, t, mem)
+    let f = fp
+    {
+        cxx.function_void_bvect_r_bv_valuation_r.ctor_lambda__r_5(fp + 8, f, mem)
+        defer cxx.function_void_bvect_r_bv_valuation_r.dtor(fp + 8, mem)
+        sls.bv_eval.fold_oper(this, this + sls.bv_eval.m_tmp2, t, i, fp + 8, mem, fp)?
+    }
+    let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, t, i, mem)
+    {
+        let j: u32 = 0
+        while j < mem.u32(a, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, j, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, j, mem)) ^ mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp2, j, mem)))
+            j += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn sls.bv_eval.try_repair_bxor.lambda1068.op_call(this: u64, out: u64, c_: u64, move mem: [u8]) {
+    {
+        let j: u32 = 0
+        while j < mem.u32(c_, sls.bv_valuation.nw) {
+            let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(out, j, mem)
+            let t2: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(c_), j, mem))
+            mem.set_u32(t1, 0, mem.u32(t1) ^ t2)
+            j += 1
+        }
+    }
+}
+
+// first try to set a := e - b
+// If this fails, set a to a random value
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_add_bvect_r_bvval_r_bvval_r(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    if t2 != 0 {
+        sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp, e, sls.bv_valuation.bits_c(b), mem, sp)
+        // verbose_stream() << "set-sub " << e << " - " << b.bits() << " = " << m_tmp << "\n";
+        if sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp) {
+            return true
+        }
+    }
+    return sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, sp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_add_app_p_unsigned_int(this: u64, t: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, t, i, mem)
+    let e: u64 = sls.bv_eval.assign_value(this, t, mem)
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    if t2 != 0 {
+        let f = fp
+        mem.set_u64(f, sls.bv_eval.try_repair_add.lambda1101._1, a)
+        mem.set_u64(f, sls.bv_eval.try_repair_add.lambda1101._2, this)
+        {
+            cxx.function_void_bvect_r_bv_valuation_r.ctor_lambda__r_2(fp + 16, f, mem)
+            defer cxx.function_void_bvect_r_bv_valuation_r.dtor(fp + 16, mem)
+            sls.bv_eval.fold_oper(this, this + sls.bv_eval.m_tmp2, t, i, fp + 16, mem, fp)?
+        }
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp, e, this + sls.bv_eval.m_tmp2, mem, fp)
+        if sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, fp) {
+            return true
+        }
+    }
+    return sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, fp)
+}
+
+// class sls.bv_eval.try_repair_add.lambda1101
+pub const sls.bv_eval.try_repair_add.lambda1101.sizeof: u64 = 16
+pub const sls.bv_eval.try_repair_add.lambda1101._1: u64 = 0  // u64
+pub const sls.bv_eval.try_repair_add.lambda1101._2: u64 = 8  // u64
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.try_repair_add.lambda1101.op_call(this: u64, out: u64, c_: u64, move mem: [u8], sp: u64) {
+    let _ = sls.bv_valuation.set_add(mem.u64(this, sls.bv_eval.try_repair_add.lambda1101._1), mem.u64(this, sls.bv_eval.try_repair_add.lambda1101._2) + sls.bv_eval.m_tmp2, mem.u64(this, sls.bv_eval.try_repair_add.lambda1101._2) + sls.bv_eval.m_tmp2, sls.bv_valuation.bits_c(c_), mem, sp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sub(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool {
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    if t2 != 0 {
+        if i == 0 {
+            // e = a - b -> a := e + b
+            let _ = sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp, e, sls.bv_valuation.bits_c(b), mem, sp)
+        } else {
+            // b := a - e
+            sls.bv_valuation.set_sub(b, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(a), e, mem, sp)
+        }
+        if sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp) {
+            return true
+        }
+    }
+    // fall back to a random value
+    return if i == 0 { sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, sp) } else { sls.bv_valuation.set_random(b, this + sls.bv_eval.m_rand, mem, sp) }
+}
+
+// e = a*b, then a = e * b^-1
+// 8*e = a*(2b), then a = 4e*b^-1
+@overflow(wrap) pub fn sls.bv_eval.try_repair_mul(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // verbose_stream() << e << " := " << a << " * " << b << "\n";
+    let parity_e = fp
+    mem.set_u32(parity_e, 0, sls.bv_valuation.parity(a, e, mem))
+    let parity_b = fp + 4
+    mem.set_u32(parity_b, 0, sls.bv_valuation.parity(a, b, mem))
+    if sls.bv_valuation.is_zero_bvect_r_c(a, b, mem) {
+        if sls.bv_valuation.try_set(a, e, mem, fp) {
+            return true
+        }
+        sls.bv_valuation.get_variant(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem)
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 10)
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        if t2 != 0 {
+            {
+                let i: u32 = 0
+                while i < mem.u32(b, sls.bvect.bw) - mem.u32(parity_b) {
+                    sls.bvect.set(this + sls.bv_eval.m_tmp, i, false, mem)
+                    i += 1
+                }
+            }
+        }
+        return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+    }
+    let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t4: u32 = random_gen.op_call_unsigned_int(mut t3, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t3)
+    if t4 == 0 {
+        sls.bv_valuation.get_variant(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem)
+        return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+    }
+    let x: u64 = this + sls.bv_eval.m_tmp
+    let y: u64 = this + sls.bv_eval.m_tmp2
+    let quot: u64 = this + sls.bv_eval.m_tmp3
+    let rem: u64 = this + sls.bv_eval.m_tmp4
+    let ta: u64 = this + sls.bv_eval.m_a
+    let tb: u64 = this + sls.bv_eval.m_b
+    let nexta: u64 = this + sls.bv_eval.m_nexta
+    let nextb: u64 = this + sls.bv_eval.m_nextb
+    let aux: u64 = this + sls.bv_eval.m_aux
+    let bw: u32 = mem.u32(b, sls.bvect.bw)
+    // x*ta + y*tb = x
+    sls.bvect.set_bw(y, mem.u32(a, sls.bv_valuation.bw), mem, fp)?
+    sls.bvect.copy_to(b, mem.u32(a, sls.bv_valuation.nw), y, mem)
+    // verbose_stream() << "a.nw " << a.nw << " b.nw " << b.nw << " b " << b << " y.nw " << y.nw << " y "   << y << "\n";
+    if mem.u32(parity_b) > 0 {
+        sls.bv_valuation.shift_right(a, y, mem.u32(parity_b), mem)
+    }
+    // verbose_stream() << parity_b << " y " << y << "\n";
+    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(y, mem.u32(a, sls.bv_valuation.nw), mem), 0, 0)
+    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(x, mem.u32(a, sls.bv_valuation.nw), mem), 0, 0)
+    sls.bv_valuation.set_bw(a, (((mem.u32(a, sls.bv_valuation.nw) + 1) * 8).to_u64() * 4).to_u32(), mem)
+    sls.bvect.set_bw(y, mem.u32(a, sls.bv_valuation.bw), mem, fp)? // enable comparisons
+    sls.bv_valuation.set_zero_bvect_r_c(a, x, mem)
+    sls.bvect.set(x, bw, true, mem) // x = 2 ^ b.bw
+    sls.bv_valuation.set_one(a, ta, mem)
+    sls.bv_valuation.set_zero_bvect_r_c(a, tb, mem)
+    sls.bv_valuation.set_zero_bvect_r_c(a, nexta, mem)
+    sls.bv_valuation.set_one(a, nextb, mem)
+    vector_unsigned_int_false.reserve_unsigned_int(rem, 2 * mem.u32(a, sls.bv_valuation.nw), mem, fp)?
+    while sls.op_gt(y, this + sls.bv_eval.m_zero, mem, fp) {
+        sls.bv_eval.set_div(this, x, y, mem.u32(a, sls.bv_valuation.bw), quot, rem, mem, fp)? // quot, rem := quot_rem(x, y)
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, x, y, mem) // x := y
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, y, rem, mem) // y := rem
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, aux, nexta, mem) // aux := nexta
+        let _ = sls.bv_valuation.set_mul(a, rem, quot, nexta, false, mem, fp)?
+        sls.bv_valuation.set_sub(a, nexta, ta, rem, mem, fp) // nexta := ta - quot*nexta
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, ta, aux, mem) // ta := aux
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, aux, nextb, mem) // aux := nextb
+        let _ = sls.bv_valuation.set_mul(a, rem, quot, nextb, false, mem, fp)?
+        sls.bv_valuation.set_sub(a, nextb, tb, rem, mem, fp) // nextb := tb - quot*nextb
+        sls.bv_valuation.set_bvect_r_bvect_r_c(a, tb, aux, mem) // tb := aux
+    }
+    sls.bv_valuation.set_bw(a, bw, mem)
+    sls.bvect.set_bw(y, 0, mem, fp)?
+    // x*a + y*b = 1
+    sls.bvect.set_bw(tb, 0, mem, fp)?
+    sls.bvect.copy_to(e, mem.u32(b, sls.bvect.nw), this + sls.bv_eval.m_tmp2, mem)
+    if mem.u32(parity_e) > 0 && mem.u32(parity_b) > 0 {
+        sls.bv_valuation.shift_right(a, this + sls.bv_eval.m_tmp2, mem.u32(cxx.min_unsigned_int(parity_b, parity_e, mem)), mem)
+    }
+    let _ = sls.bv_valuation.set_mul(a, this + sls.bv_eval.m_tmp, tb, this + sls.bv_eval.m_tmp2, true, mem, fp)?
+    if sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)? {
+        return true
+    }
+    return sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, fp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sdiv(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let sign_a: bool = sls.bv_valuation.sign(a, mem)
+    // y = 0, x >= 0 -> -1
+    if i == 0 && sls.bv_valuation.is_zero_c(b, mem) && sls.bv_valuation.is_ones_bvect_r_c(a, e, mem) && sls.bv_valuation.try_set(a, this + sls.bv_eval.m_zero, mem, sp) {
+        return true
+    }
+    if i == 0 && sls.bv_valuation.is_zero_c(b, mem) && sls.bv_valuation.is_ones_bvect_r_c(a, e, mem) && sls.bv_valuation.try_set_bit(a, mem.u32(a, sls.bv_valuation.bw) - 1, false, mem, sp) {
+        return true
+    }
+    if i == 1 && !sign_a && sls.bv_valuation.is_ones_bvect_r_c(a, e, mem) && sls.bv_valuation.try_set(b, this + sls.bv_eval.m_zero, mem, sp) {
+        return true
+    }
+    // y = 0, x < 0 -> 1
+    if i == 0 && sls.bv_valuation.is_zero_c(b, mem) && sls.bv_valuation.is_one(a, e, mem) && sls.bv_valuation.try_set(a, this + sls.bv_eval.m_minus_one, mem, sp) {
+        return true
+    }
+    if i == 1 && sign_a && sls.bv_valuation.is_one(a, e, mem) && sls.bv_valuation.try_set(b, this + sls.bv_eval.m_zero, mem, sp) {
+        return true
+    }
+    // x = 0, y != 0 -> 0
+    if i == 0 && sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && !sls.bv_valuation.is_zero_c(b, mem) && sls.bv_valuation.try_set(a, this + sls.bv_eval.m_zero, mem, sp) {
+        return true
+    }
+    if i == 1 && sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && sls.bv_valuation.is_zero_c(a, mem) && sls.bv_valuation.try_set_bit(b, sls.context.rand_unsigned_int(mem.u64(this, sls.bv_eval.ctx), mem.u32(a, sls.bv_valuation.bw), mem), true, mem, sp) {
+        return true
+    }
+    // e = x udiv y
+    // e = 0 => x != ones
+    // y = 0 => e = -1        // nothing to repair on a
+    // e != -1 => max(y) >=u e
+    // IF_VERBOSE(0, verbose_stream() << "sdiv " << e << " " << a << " " << b << "\n";);
+    // e = udiv(abs(x), abs(y))
+    // x > 0, y < 0 -> -e
+    // x < 0, y > 0 -> -e
+    // x > 0, y > 0 -> e
+    // x < 0, y < 0 -> e
+    return sls.bv_eval.try_repair_udiv(this, e, a, b, i, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bnot(this: u64, e: u64, a: u64, move mem: [u8], sp: u64) -> bool {
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, ~mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)))
+            i += 1
+        }
+    }
+    sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+    return sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.try_repair_bneg(this: u64, e: u64, a: u64, move mem: [u8], sp: u64) -> bool {
+    sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_zero, e, mem, sp)
+    return sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp)
+}
+
+// a <=s b <-> a + p2 <=u b + p2
+//
+// NB: p2 = -p2
+//
+// to solve x for x >s b:
+// infeasible if b + 1 = p2
+// solve for x >=s b + 1
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sle_bool_bvval_r_bvval_r(this: u64, e: bool, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let p2_: u64 = this + sls.bv_eval.m_b
+    sls.bv_valuation.set_zero_bvect_r_c(b, p2_, mem)
+    sls.bvect.set(p2_, mem.u32(b, sls.bv_valuation.bw) - 1, true, mem)
+    sls.bvect.set_bw(p2_, mem.u32(b, sls.bv_valuation.bw), mem, sp)?
+    let r: bool = false
+    if e {
+        r = sls.bv_eval.try_repair_sle_bvval_r_bvect_r_bvect_r(this, a, sls.bv_valuation.bits_c(b), p2_, mem, sp)?
+    } else {
+        let b1_: u64 = this + sls.bv_eval.m_nexta
+        let _ = sls.bv_valuation.set_add(a, b1_, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+        sls.bvect.set_bw(b1_, mem.u32(b, sls.bv_valuation.bw), mem, sp)?
+        if sls.op_eq(p2_, b1_, mem) {
+            r = false
+        } else {
+            r = sls.bv_eval.try_repair_sge_bvval_r_bvect_r_bvect_r(this, a, b1_, p2_, mem, sp)?
+        }
+        sls.bvect.set_bw(b1_, 0, mem, sp)?
+    }
+    sls.bvect.set_bw(p2_, 0, mem, sp)?
+    return r
+}
+
+// to solve x for x <s b:
+// infeasible if b = 0
+// solve for x <=s b - 1
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sge_bool_bvval_r_bvval_r(this: u64, e: bool, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let p2_: u64 = this + sls.bv_eval.m_b
+    sls.bv_valuation.set_zero_bvect_r_c(b, p2_, mem)
+    sls.bvect.set(p2_, mem.u32(b, sls.bv_valuation.bw) - 1, true, mem)
+    sls.bvect.set_bw(p2_, mem.u32(b, sls.bv_valuation.bw), mem, sp)?
+    let r: bool = false
+    if e {
+        r = sls.bv_eval.try_repair_sge_bvval_r_bvect_r_bvect_r(this, a, sls.bv_valuation.bits_c(b), p2_, mem, sp)?
+    } else if sls.op_eq(sls.bv_valuation.bits_c(b), p2_, mem) {
+        r = false
+    } else {
+        let b1_: u64 = this + sls.bv_eval.m_nexta
+        sls.bv_valuation.set_sub(a, b1_, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+        sls.bvect.set_bw(b1_, mem.u32(b, sls.bv_valuation.bw), mem, sp)?
+        r = sls.bv_eval.try_repair_sle_bvval_r_bvect_r_bvect_r(this, a, b1_, p2_, mem, sp)?
+        sls.bvect.set_bw(b1_, 0, mem, sp)?
+    }
+    sls.bvect.set_bw(p2_, 0, mem, sp)?
+    return r
+}
+
+// to solve x for x <=s b:
+// let c := b + p2
+// solve for
+//    x + p2 <= c
+//
+// x := random x <= b or x >= p2  if c >= p2 (b < p2)
+// or
+// x := random p2 <= x <= b       if c < p2  (b >= p2)
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sle_bvval_r_bvect_r_bvect_r(this: u64, a: u64, b: u64, p2_: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let r: bool = false
+    if sls.op_lt(b, p2_, mem, sp) {
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        let coin: bool = t2 == 0
+        if coin {
+            r = sls.bv_valuation.set_random_at_least(a, p2_, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+        if !r {
+            r = sls.bv_valuation.set_random_at_most(a, b, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+        if !coin && !r {
+            r = sls.bv_valuation.set_random_at_least(a, p2_, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+    } else {
+        r = sls.bv_valuation.set_random_in_range(a, p2_, b, this + sls.bv_eval.m_rand, mem, sp)?
+    }
+    return r
+}
+
+// solve for x >=s b
+//
+// d := b + p2
+//
+// x := random b <= x < p2        if d >= p2 (b < p2)
+// or
+// x := random b <= x or x < p2   if d < p2
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sge_bvval_r_bvect_r_bvect_r(this: u64, a: u64, b: u64, p2_: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let p2_1: u64 = this + sls.bv_eval.m_tmp4
+    sls.bv_valuation.set_sub(a, p2_1, p2_, this + sls.bv_eval.m_one, mem, sp)
+    sls.bvect.set_bw(p2_1, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+    let r: bool = false
+    if sls.op_lt(b, p2_, mem, sp) {
+        // random b <= x < p2
+        r = sls.bv_valuation.set_random_in_range(a, b, p2_1, this + sls.bv_eval.m_rand, mem, sp)?
+    } else {
+        // random b <= x or x < p2
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        let coin: bool = t2 == 0
+        if coin {
+            r = sls.bv_valuation.set_random_at_most(a, p2_1, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+        if !r {
+            r = sls.bv_valuation.set_random_at_least(a, b, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+        if !r && !coin {
+            r = sls.bv_valuation.set_random_at_most(a, p2_1, this + sls.bv_eval.m_rand, mem, sp)?
+        }
+    }
+    sls.bvect.set_bw(p2_1, 0, mem, sp)?
+    return r
+}
+
+@overflow(wrap) pub fn sls.bv_eval.add_p2_1(this: u64, a: u64, t: u64, move mem: [u8], sp: u64) {
+    sls.bvect.set(this + sls.bv_eval.m_zero, mem.u32(a, sls.bv_valuation.bw) - 1, true, mem)
+    let _ = sls.bv_valuation.set_add(a, t, sls.bv_valuation.bits_c(a), this + sls.bv_eval.m_zero, mem, sp)
+    sls.bvect.set(this + sls.bv_eval.m_zero, mem.u32(a, sls.bv_valuation.bw) - 1, false, mem)
+    sls.bv_valuation.clear_overflow_bits(a, t, mem)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_ule(this: u64, e: bool, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    // verbose_stream() << "try-repair-ule " << e << " " << a << " " << b << "\n";
+    if e {
+        // a <= t
+        return sls.bv_valuation.set_random_at_most(a, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_rand, mem, sp)?
+    } else {
+        // a > t
+        sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+        let _ = sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+        if sls.bv_valuation.is_zero_bvect_r_c(a, this + sls.bv_eval.m_tmp, mem) {
+            return false
+        }
+        return sls.bv_valuation.set_random_at_least(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_uge(this: u64, e: bool, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if e {
+        // a >= t
+        return sls.bv_valuation.set_random_at_least(a, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_rand, mem, sp)?
+    } else {
+        // a < t
+        sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+        if sls.bv_valuation.is_zero_c(b, mem) {
+            return false
+        }
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_one, mem, sp)
+        return sls.bv_valuation.set_random_at_most(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_bit2bool(this: u64, a: u64, idx: u32, move mem: [u8], sp: u64) -> bool {
+    return sls.bv_valuation.try_set_bit(a, idx, !sls.bv_valuation.get_bit(a, idx, mem), mem, sp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_shl(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if i == 0 {
+        let sh: u32 = sls.bv_valuation.to_nat(b, mem.u32(b, sls.bv_valuation.bw), mem)
+        if sh == 0 {
+            return sls.bv_valuation.try_set(a, e, mem, sp)
+        } else if sh >= mem.u32(b, sls.bv_valuation.bw) {
+            return false
+        } else {
+            //
+            // e = a << sh
+            // set bw - sh low order bits to bw - sh high-order of e.
+            // a[bw - sh - 1: 0] = e[bw - 1: sh]
+            // a[bw - 1: bw - sh] = unchanged
+            //
+            {
+                let i: u32 = 0
+                while i < mem.u32(a, sls.bv_valuation.bw) - sh {
+                    sls.bvect.set(this + sls.bv_eval.m_tmp, i, sls.bvect.get(e, sh + i, mem), mem)
+                    i += 1
+                }
+            }
+            {
+                let i: u32 = mem.u32(a, sls.bv_valuation.bw) - sh
+                while i < mem.u32(a, sls.bv_valuation.bw) {
+                    sls.bvect.set(this + sls.bv_eval.m_tmp, i, sls.bv_valuation.get_bit(a, i, mem), mem)
+                    i += 1
+                }
+            }
+            sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+            return sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp)
+        }
+    } else {
+        if sls.bv_valuation.is_zero_c(a, mem) {
+            return sls.bv_valuation.set_random(b, this + sls.bv_eval.m_rand, mem, sp)
+        }
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: i32 = random_gen.op_call(mut t1)
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        let start: u32 = t2.to_u32()
+        {
+            let j: u32 = 0
+            while j <= mem.u32(a, sls.bv_valuation.bw) {
+                let sh: u32 = (j + start) % (mem.u32(a, sls.bv_valuation.bw) + 1)
+                sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+                sls.bvect.set_bw(this + sls.bv_eval.m_tmp2, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+                sls.bv_valuation.set_bvect_r_unsigned_int_c(b, this + sls.bv_eval.m_tmp, sh, mem)
+                if !sls.bv_valuation.can_set(b, this + sls.bv_eval.m_tmp, mem, sp) {
+                    j += 1
+                    continue
+                }
+                let _ = sls.bvect.set_shift_left(this + sls.bv_eval.m_tmp2, sls.bv_valuation.bits_c(a), this + sls.bv_eval.m_tmp, mem, sp)?
+                if sls.op_eq(this + sls.bv_eval.m_tmp2, e, mem) && sls.bv_valuation.try_set(b, this + sls.bv_eval.m_tmp, mem, sp) {
+                    return true
+                }
+                j += 1
+            }
+        }
+        let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t4: u32 = random_gen.op_call_unsigned_int(mut t3, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t3)
+        if t4 == 0 {
+            return false
+        }
+        return sls.bv_valuation.set_random(b, this + sls.bv_eval.m_rand, mem, sp)
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_ashr(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if i == 0 {
+        return sls.bv_eval.try_repair_ashr0(this, e, a, b, mem, sp)?
+    } else {
+        return sls.bv_eval.try_repair_ashr1(this, e, a, b, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_lshr(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if i == 0 {
+        return sls.bv_eval.try_repair_lshr0(this, e, a, b, mem, sp)?
+    } else {
+        return sls.bv_eval.try_repair_lshr1(this, e, a, b, mem, sp)?
+    }
+}
+
+// strong:
+// - e = (e << b) >> b -> a := e << b, upper b bits set random
+// weak:
+//   - e = 0 -> a := random
+//   - e > 0 -> a := random with msb(a) >= msb(e)
+@overflow(wrap) pub fn sls.bv_eval.try_repair_lshr0(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let t: u64 = this + sls.bv_eval.m_tmp
+    // t := e << b
+    // t := t >> b
+    let _ = sls.bvect.set_shift_left(t, e, sls.bv_valuation.bits_c(b), mem, sp)?
+    let _ = sls.bvect.set_shift_right_bvect_r_bvect_r(t, t, sls.bv_valuation.bits_c(b), mem, sp)?
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 10)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    let use_strong: bool = t2 != 0
+    if sls.op_eq(t, e, mem) && use_strong {
+        let _ = sls.bvect.set_shift_left(t, e, sls.bv_valuation.bits_c(b), mem, sp)?
+        let n: u32 = sls.bvect.to_nat(sls.bv_valuation.bits_c(b), mem.u32(e, sls.bvect.bw), mem)
+        {
+            let i: u32 = mem.u32(e, sls.bvect.bw)
+            while ({ let t3: u32 = i; i = t3 - 1; t3 > mem.u32(e, sls.bvect.bw) - n }) {
+                sls.bvect.set(t, i, sls.bv_valuation.get_bit(a, i, mem), mem)
+            }
+        }
+        if sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), t, mem, sp)? {
+            return true
+        }
+    }
+    let sh: u32 = sls.bv_valuation.to_nat(b, mem.u32(b, sls.bv_valuation.bw), mem)
+    let t4: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t5: u32 = random_gen.op_call_unsigned_int(mut t4, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t4)
+    if t5 != 0 {
+        if sh == 0 && sls.bv_valuation.try_set(a, e, mem, sp) {
+            return true
+        } else if sh >= mem.u32(b, sls.bv_valuation.bw) {
+            return true
+        } else if (sh < mem.u32(b, sls.bv_valuation.bw) && ({ let t6: u32 = mem.u32(this, sls.bv_eval.m_rand); let t7: u32 = random_gen.op_call_unsigned_int(mut t6, 20); mem.set_u32(this, sls.bv_eval.m_rand, t6); t7 != 0 })) {
+            // e = a >> sh
+            // a[bw-1:sh] = e[bw-sh-1:0]
+            // a[sh-1:0] = a[sh-1:0]
+            {
+                let i: u32 = sh
+                while i < mem.u32(a, sls.bv_valuation.bw) {
+                    sls.bvect.set(t, i, sls.bvect.get(e, i - sh, mem), mem)
+                    i += 1
+                }
+            }
+            {
+                let i: u32 = 0
+                while i < sh {
+                    sls.bvect.set(t, i, sls.bv_valuation.get_bit(a, i, mem), mem)
+                    i += 1
+                }
+            }
+            sls.bv_valuation.clear_overflow_bits(a, t, mem)
+            if sls.bv_valuation.try_set(a, t, mem, sp) {
+                return true
+            }
+        }
+    }
+    // bool r = try_repair_ashr(e, a, const_cast<bvval&>(b), 0);
+    // verbose_stream() << "repair lshr0 " << e << " b: " << b << " a: " << a << "\n";
+    // return r;
+    sls.bv_valuation.get_variant(a, t, this + sls.bv_eval.m_rand, mem)
+    let msb: u32 = sls.bv_valuation.msb(a, e, mem)
+    if msb > sls.bv_valuation.msb(a, t, mem) {
+        let num_flex: u32 = 0
+        {
+            let i: u32 = mem.u32(e, sls.bvect.bw)
+            while ({ let t8: u32 = i; i = t8 - 1; t8 >= msb }) {
+                if !sls.bvect.get(sls.bv_valuation.fixed_c(a), i, mem) {
+                    num_flex += 1
+                }
+            }
+        }
+        if num_flex == 0 {
+            return false
+        }
+        let t9: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t10: u32 = random_gen.op_call_unsigned_int(mut t9, num_flex)
+        mem.set_u32(this, sls.bv_eval.m_rand, t9)
+        let n: u32 = t10
+        {
+            let i: u32 = mem.u32(e, sls.bvect.bw)
+            while ({ let t11: u32 = i; i = t11 - 1; t11 >= msb }) {
+                if !sls.bvect.get(sls.bv_valuation.fixed_c(a), i, mem) {
+                    if n == 0 {
+                        sls.bvect.set(t, i, true, mem)
+                        break
+                    } else {
+                        n -= 1
+                    }
+                }
+            }
+        }
+    }
+    return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), t, mem, sp)?
+}
+
+// strong:
+// - clz(a) <= clz(e), e = 0 or (a >> (clz(e) - clz(a)) = e
+// - e = 0 and a = 0:  b := random
+// - e = 0 and a != 0: b := random, such that shift <= b
+// - e != 0:           b := shift
+// where shift := clz(e) - clz(a)
+//
+// weak:
+// - e = 0:  b := random
+// - e > 0:  b := random >= clz(e)
+@overflow(wrap) pub fn sls.bv_eval.try_repair_lshr1(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let t: u64 = this + sls.bv_eval.m_tmp
+    let clza: u32 = sls.bv_valuation.clz(a, sls.bv_valuation.bits_c(a), mem)
+    let clze: u32 = sls.bv_valuation.clz(a, e, mem)
+    sls.bvect.set_bw(t, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+    // strong
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 10)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    if t2 != 0 && clza <= clze && (sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) || sls.op_eq(sls.bvect.set_shift_right_bvect_r_unsigned_int(t, sls.bv_valuation.bits_c(a), clze - clza, mem, sp)?, e, mem)) {
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && sls.bv_valuation.is_zero_c(a, mem) {
+            return true
+        }
+        let shift: u32 = clze - clza
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) {
+            let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+            let t4: u32 = random_gen.op_call_unsigned_int(mut t3, mem.u32(a, sls.bv_valuation.bw) + 1 - shift)
+            mem.set_u32(this, sls.bv_eval.m_rand, t3)
+            shift = t4 + shift
+        }
+        sls.bv_valuation.set_bvect_r_unsigned_int_c(b, t, shift, mem)
+        if sls.bv_valuation.try_set(b, t, mem, sp) {
+            return true
+        }
+    }
+    // no change
+    let t5: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t6: u32 = random_gen.op_call_unsigned_int(mut t5, 10)
+    mem.set_u32(this, sls.bv_eval.m_rand, t5)
+    if t6 != 0 {
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) {
+            return true
+        }
+        if sls.op_le_bvect_r_digit_t(sls.bv_valuation.bits_c(b), clze, mem, sp) {
+            return true
+        }
+    }
+    // weak
+    sls.bv_valuation.get_variant(b, t, this + sls.bv_eval.m_rand, mem)
+    if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) {
+        return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), t, mem, sp)?
+    } else {
+        {
+            let i: u32 = 0
+            while i < 4 {
+                {
+                    let i: u32 = mem.u32(a, sls.bv_valuation.bw)
+                    while (!sls.op_le_bvect_r_digit_t(t, clze, mem, sp) && ({ let t7: u32 = i; i = t7 - 1; t7 > 0 })) {
+                        if !sls.bvect.get(sls.bv_valuation.fixed_c(b), i, mem) {
+                            sls.bvect.set(t, i, false, mem)
+                        }
+                    }
+                }
+                if sls.op_le_bvect_r_digit_t(t, clze, mem, sp) && sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), t, mem, sp)? {
+                    return true
+                }
+                sls.bv_valuation.get_variant(b, t, this + sls.bv_eval.m_rand, mem)
+                i += 1
+            }
+        }
+        return false
+    }
+}
+
+// strong:
+//   b  < |b| => (e << b) >>a b = e)
+//   b >= |b| => (e = ones || e = 0)
+// - if b  < |b|: a := e << b
+// - if b >= |b|: a[bw-1] := e = ones
+// weak:
+@overflow(wrap) pub fn sls.bv_eval.try_repair_ashr0(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let t: u64 = this + sls.bv_eval.m_tmp
+    sls.bvect.set_bw(t, mem.u32(b, sls.bv_valuation.bw), mem, sp)?
+    let n: u32 = sls.bv_valuation.msb(b, sls.bv_valuation.bits_c(b), mem)
+    let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 20)
+    mem.set_u32(this, sls.bv_eval.m_rand, t1)
+    let use_strong: bool = t2 != 0
+    if use_strong && n < mem.u32(b, sls.bv_valuation.bw) {
+        let _ = sls.bvect.set_shift_left(t, e, sls.bv_valuation.bits_c(b), mem, sp)?
+        let sign: bool = sls.bvect.get(t, mem.u32(b, sls.bv_valuation.bw) - 1, mem)
+        let _ = sls.bvect.set_shift_right_bvect_r_bvect_r(t, t, sls.bv_valuation.bits_c(b), mem, sp)?
+        if sign {
+            {
+                let i: u32 = mem.u32(b, sls.bv_valuation.bw)
+                while ({ let t3: u32 = i; i = t3 - 1; t3 > mem.u32(b, sls.bv_valuation.bw) - n }) {
+                    sls.bvect.set(t, i, true, mem)
+                }
+            }
+        }
+        let t4: i32 = bool_i32(sls.op_eq(t, e, mem))
+        use_strong = bool_i32(use_strong) & t4 != 0
+    } else {
+        let t5: i32 = bool_i32(sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) || sls.bv_valuation.is_ones_bvect_r_c(a, e, mem))
+        use_strong = bool_i32(use_strong) & t5 != 0
+    }
+    if use_strong {
+        if n < mem.u32(b, sls.bv_valuation.bw) {
+            let _ = sls.bvect.set_shift_left(t, e, sls.bv_valuation.bits_c(b), mem, sp)?
+            {
+                let i: u32 = 0
+                while i < n {
+                    sls.bvect.set(t, i, sls.bv_valuation.get_bit(a, i, mem), mem)
+                    i += 1
+                }
+            }
+        } else {
+            {
+                let i: u32 = 0
+                while i < mem.u32(b, sls.bv_valuation.nw) {
+                    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(t, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)))
+                    i += 1
+                }
+            }
+            sls.bvect.set(t, mem.u32(b, sls.bv_valuation.bw) - 1, sls.bv_valuation.is_ones_bvect_r_c(a, e, mem), mem)
+        }
+        if sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), t, mem, sp)? {
+            return true
+        }
+    }
+    let t6: u32 = mem.u32(this, sls.bv_eval.m_rand)
+    let t7: u32 = random_gen.op_call_unsigned_int(mut t6, 10)
+    mem.set_u32(this, sls.bv_eval.m_rand, t6)
+    if t7 != 0 {
+        if n < mem.u32(b, sls.bv_valuation.bw) {
+            let _ = sls.bvect.set_shift_left(t, e, sls.bv_valuation.bits_c(b), mem, sp)?
+            {
+                let i: u32 = 0
+                while i < n {
+                    sls.bvect.set(t, i, sls.bv_eval.random_bool(this, mem), mem)
+                    i += 1
+                }
+            }
+        } else {
+            sls.bv_valuation.get_variant(a, t, this + sls.bv_eval.m_rand, mem)
+            sls.bvect.set(t, mem.u32(b, sls.bv_valuation.bw) - 1, sls.bv_valuation.is_ones_bvect_r_c(a, e, mem), mem)
+        }
+        if sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), t, mem, sp)? {
+            return true
+        }
+    }
+    return sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, sp)
+}
+
+// strong:
+// - clz(a) <= clz(e), e = 0 or (a >>a (clz(e) - clz(a)) = e
+// - e = 0 and a = 0:  b := random
+// - e = 0 and a != 0: b := random, such that shift <= b
+// - e != 0:           b := shift
+// where shift := clz(e) - clz(a)
+//
+// weak:
+// - e = 0:  b := random
+// - e > 0:  b := random >= clz(e)
+@overflow(wrap) pub fn sls.bv_eval.try_repair_ashr1(this: u64, e: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let t: u64 = this + sls.bv_eval.m_tmp
+    let clza: u32 = sls.bv_valuation.clz(a, sls.bv_valuation.bits_c(a), mem)
+    let clze: u32 = sls.bv_valuation.clz(a, e, mem)
+    sls.bvect.set_bw(t, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+    // strong unsigned
+    if (!sls.bv_valuation.get_bit(a, mem.u32(a, sls.bv_valuation.bw) - 1, mem) && ({ let t1: u32 = mem.u32(this, sls.bv_eval.m_rand); let t2: u32 = random_gen.op_call_unsigned_int(mut t1, 10); mem.set_u32(this, sls.bv_eval.m_rand, t1); t2 != 0 }) && clza <= clze && (sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) || sls.op_eq(sls.bvect.set_shift_right_bvect_r_unsigned_int(t, sls.bv_valuation.bits_c(a), clze - clza, mem, sp)?, e, mem))) {
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && sls.bv_valuation.is_zero_c(a, mem) {
+            return true
+        }
+        let shift: u32 = clze - clza
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) {
+            let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+            let t4: u32 = random_gen.op_call_unsigned_int(mut t3, mem.u32(a, sls.bv_valuation.bw) + 1 - shift)
+            mem.set_u32(this, sls.bv_eval.m_rand, t3)
+            shift = t4 + shift
+        }
+        sls.bv_valuation.set_bvect_r_unsigned_int_c(b, t, shift, mem)
+        if sls.bv_valuation.try_set(b, t, mem, sp) {
+            return true
+        }
+    }
+    // strong signed
+    if (sls.bv_valuation.get_bit(a, mem.u32(a, sls.bv_valuation.bw) - 1, mem) && ({ let t5: u32 = mem.u32(this, sls.bv_eval.m_rand); let t6: u32 = random_gen.op_call_unsigned_int(mut t5, 10); mem.set_u32(this, sls.bv_eval.m_rand, t5); t6 != 0 }) && clza >= clze) {
+        let _ = sls.bvect.set_shift_right_bvect_r_unsigned_int(t, sls.bv_valuation.bits_c(a), clza - clze, mem, sp)?
+        {
+            let i: u32 = mem.u32(a, sls.bv_valuation.bw)
+            while ({ let t7: u32 = i; i = t7 - 1; t7 > mem.u32(a, sls.bv_valuation.bw) - clza + clze }) {
+                sls.bvect.set(t, i, true, mem)
+            }
+        }
+        if sls.op_eq(e, t, mem) {
+            if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && sls.bv_valuation.is_zero_c(a, mem) {
+                return true
+            }
+            let shift: u32 = clze - clza
+            if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) {
+                let t8: u32 = mem.u32(this, sls.bv_eval.m_rand)
+                let t9: u32 = random_gen.op_call_unsigned_int(mut t8, mem.u32(a, sls.bv_valuation.bw) + 1 - shift)
+                mem.set_u32(this, sls.bv_eval.m_rand, t8)
+                shift = t9 + shift
+            }
+            sls.bv_valuation.set_bvect_r_unsigned_int_c(b, t, shift, mem)
+            if sls.bv_valuation.try_set(b, t, mem, sp) {
+                return true
+            }
+        }
+    }
+    // weak
+    sls.bv_valuation.get_variant(b, t, this + sls.bv_eval.m_rand, mem)
+    return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), t, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.try_repair_comp(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.bv_eval.try_repair_eq_bool_bvval_r_bvval_r(this, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, 0, mem)) == 1, if i == 0 { a } else { b }, if i == 0 { b } else { a }, mem, sp)?
+}
+
+// e = a udiv b
+// e = 0 => a != ones
+// b = 0 => e = -1        // nothing to repair on a
+// e != -1 => max(a) >=u e
+@overflow(wrap) pub fn sls.bv_eval.try_repair_udiv(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if i == 0 {
+        if sls.bv_valuation.is_zero_bvect_r_c(a, e, mem) && sls.bv_valuation.is_ones_bvect_r_c(a, sls.bv_valuation.fixed_c(a), mem) && sls.bv_valuation.is_ones_c(a, mem) {
+            return false
+        }
+        if sls.bv_valuation.is_zero_c(b, mem) {
+            return false
+        }
+        if !sls.bv_valuation.is_ones_bvect_r_c(a, e, mem) {
+            {
+                let i: u32 = 0
+                while i < mem.u32(a, sls.bv_valuation.nw) {
+                    mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, ~mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.fixed_c(a), i, mem)) | mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(sls.bv_valuation.bits_c(a), i, mem)))
+                    i += 1
+                }
+            }
+            sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+            if sls.op_gt(e, this + sls.bv_eval.m_tmp, mem, sp) {
+                return false
+            }
+        }
+        // e = 1 => a := b
+        if sls.bv_valuation.is_one(a, e, mem) {
+            sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), mem)
+            return sls.bv_valuation.set_repair(a, false, this + sls.bv_eval.m_tmp, mem, sp)?
+        }
+        // b * e + r = a
+        if sls.bv_eval.mul_overflow_on_fixed(this, b, e, mem, sp)? {
+            sls.bv_valuation.get_variant(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem)
+            return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+        }
+        sls.bv_valuation.get_variant(b, this + sls.bv_eval.m_tmp2, this + sls.bv_eval.m_rand, mem)
+        while sls.op_lt(sls.bv_valuation.bits_c(b), this + sls.bv_eval.m_tmp2, mem, sp) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp2, sls.bv_valuation.msb(b, this + sls.bv_eval.m_tmp2, mem), false, mem)
+        }
+        while sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_tmp2, mem, sp) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp2, sls.bv_valuation.msb(b, this + sls.bv_eval.m_tmp2, mem), false, mem)
+        }
+        return sls.bv_valuation.set_repair(a, true, this + sls.bv_eval.m_tmp3, mem, sp)?
+    } else {
+        if sls.bv_valuation.is_one(a, e, mem) && sls.bv_valuation.is_zero_c(a, mem) {
+            return sls.bv_valuation.set_random(b, this + sls.bv_eval.m_rand, mem, sp)
+        }
+        if sls.bv_valuation.is_one(a, e, mem) {
+            sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(a), mem)
+            return sls.bv_valuation.set_repair(b, true, this + sls.bv_eval.m_tmp, mem, sp)?
+        }
+        // e * b + r = a
+        // b = (a - r) udiv e
+        // random version of r:
+        {
+            let i: u32 = 0
+            while i < mem.u32(a, sls.bv_valuation.nw) {
+                let t1: u32 = sls.bv_eval.random_bits(this, mem)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, t1)
+                i += 1
+            }
+        }
+        sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+        // ensure r <= m
+        while sls.op_lt(sls.bv_valuation.bits_c(a), this + sls.bv_eval.m_tmp, mem, sp) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp, sls.bv_valuation.msb(a, this + sls.bv_eval.m_tmp, mem), false, mem)
+        }
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp2, sls.bv_valuation.bits_c(a), this + sls.bv_eval.m_tmp, mem, sp)
+        sls.bv_eval.set_div(this, this + sls.bv_eval.m_tmp2, e, mem.u32(a, sls.bv_valuation.bw), this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_tmp4, mem, sp)?
+        return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp4, mem, sp)?
+    }
+}
+
+// table III in Niemetz et al
+// x urem s = t <=>
+//     ~(-s) >=u t
+//     ((s = 0 or t = ones) => mcb(x, t))
+//     ((s != 0 and t != ones) => exists y . (mcb(x, s*y + t) and ~mulo(s, y) and ~addo(s*y, t))
+// s urem x = t <=>
+//      (s = t => x can be >u t)
+//      (s != t => exists y . (mcb(x, y) and y >u t and (s - t) mod y = 0)
+@overflow(wrap) pub fn sls.bv_eval.try_repair_urem(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if i == 0 {
+        if sls.bv_valuation.is_zero_c(b, mem) {
+            sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp, e, mem)
+            return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, sp)?
+        }
+        // a urem b = e: b*y + e = a
+        // ~Ovfl*(b, y)
+        // ~Ovfl+(b*y, e)
+        // choose y at random
+        // lower y as long as y*b overflows with fixed bits in b
+        {
+            let i: u32 = 0
+            while i < mem.u32(a, sls.bv_valuation.nw) {
+                let t1: u32 = sls.bv_eval.random_bits(this, mem)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, t1)
+                i += 1
+            }
+        }
+        sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+        while sls.bv_eval.mul_overflow_on_fixed(this, b, this + sls.bv_eval.m_tmp, mem, sp)? {
+            let i: u32 = sls.bv_valuation.msb(b, this + sls.bv_eval.m_tmp, mem)
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i, false, mem)
+        }
+        loop {
+            let _ = sls.bv_valuation.set_mul(a, this + sls.bv_eval.m_tmp2, this + sls.bv_eval.m_tmp, sls.bv_valuation.bits_c(b), true, mem, sp)?
+            if !sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_tmp2, e, mem, sp) {
+                break
+            }
+            let i: u32 = sls.bv_valuation.msb(b, this + sls.bv_eval.m_tmp, mem)
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i, false, mem)
+        }
+        return sls.bv_valuation.set_repair(a, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp3, mem, sp)?
+    } else {
+        // a urem b = e: b*y + e = a
+        // b*y = a - e
+        // b = (a - e) div y
+        // ~Ovfl*(b, y)
+        // ~Ovfl+(b*y, e)
+        // choose y at random
+        // lower y as long as y*b overflows with fixed bits in b
+        {
+            let i: u32 = 0
+            while i < mem.u32(a, sls.bv_valuation.nw) {
+                let t2: u32 = sls.bv_eval.random_bits(this, mem)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, t2)
+                i += 1
+            }
+        }
+        sls.bv_valuation.set_sub(a, this + sls.bv_eval.m_tmp2, sls.bv_valuation.bits_c(a), e, mem, sp)
+        sls.bv_eval.set_div(this, this + sls.bv_eval.m_tmp2, this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_tmp4, mem, sp)?
+        return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp3, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.add_overflow_on_fixed(this: u64, a: u64, t: u64, move mem: [u8], sp: u64) -> bool {
+    sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_zero, mem)
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp3, i, mem), 0, sls.bv_valuation.fixed_unsigned_int_c(a, i, mem) & sls.bv_valuation.bits_unsigned_int_c(a, i, mem))
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_add(a, this + sls.bv_eval.m_tmp4, t, this + sls.bv_eval.m_tmp3, mem, sp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.mul_overflow_on_fixed(this: u64, a: u64, t: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    sls.bv_valuation.set_bvect_r_bvect_r_c(a, this + sls.bv_eval.m_tmp3, this + sls.bv_eval.m_zero, mem)
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp3, i, mem), 0, sls.bv_valuation.fixed_unsigned_int_c(a, i, mem) & sls.bv_valuation.bits_unsigned_int_c(a, i, mem))
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_mul(a, this + sls.bv_eval.m_tmp4, this + sls.bv_eval.m_tmp3, t, true, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(this: u64, e: u64, a: u64, n: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let n: u32 = n
+    // a := rotate_right(e, n)
+    n = (mem.u32(a, sls.bv_valuation.bw) - n) % mem.u32(a, sls.bv_valuation.bw)
+    {
+        let i: u32 = mem.u32(a, sls.bv_valuation.bw) - n
+        while i < mem.u32(a, sls.bv_valuation.bw) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i + n - mem.u32(a, sls.bv_valuation.bw), sls.bvect.get(e, i, mem), mem)
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.bw) - n {
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i + n, sls.bvect.get(e, i, mem), mem)
+            i += 1
+        }
+    }
+    return sls.bv_valuation.set_repair(a, true, this + sls.bv_eval.m_tmp, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_bvval_r_unsigned_int(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    if i == 0 {
+        let n = fp
+        sls.bv_valuation.get_value(n, b, mem, fp)?
+        defer rational.dtor(n, mem, fp)
+        {
+            rational.ctor_unsigned_int(fp + 64, mem.u32(b, sls.bv_valuation.bw), mem, fp)?
+            defer rational.dtor(fp + 64, mem, fp)
+            mod_rational_r_rational_r(fp + 32, n, fp + 64, mem, fp)?
+            defer rational.dtor(fp + 32, mem, fp)
+            let _ = rational.op_assign_rational_r(n, fp + 32, mem)
+        }
+        return sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(this, e, a, rational.get_unsigned(n, mem), mem, fp)?
+    } else {
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, mem.u32(b, sls.bv_valuation.bw))
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        let sh: u32 = t2
+        sls.bv_valuation.set_bvect_r_unsigned_int_c(b, this + sls.bv_eval.m_tmp, sh, mem)
+        return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_rotate_right(this: u64, e: u64, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    if i == 0 {
+        let n = fp
+        sls.bv_valuation.get_value(n, b, mem, fp)?
+        defer rational.dtor(n, mem, fp)
+        {
+            rational.ctor_unsigned_int(fp + 64, mem.u32(b, sls.bv_valuation.bw), mem, fp)?
+            defer rational.dtor(fp + 64, mem, fp)
+            op_sub_int_rational_r(fp + 96, mem.u32(b, sls.bv_valuation.bw).to_i32(), n, mem, fp)?
+            defer rational.dtor(fp + 96, mem, fp)
+            mod_rational_r_rational_r(fp + 32, fp + 96, fp + 64, mem, fp)?
+            defer rational.dtor(fp + 32, mem, fp)
+            let _ = rational.op_assign_rational_r(n, fp + 32, mem)
+        }
+        return sls.bv_eval.try_repair_rotate_left_bvect_r_bvval_r_unsigned_int_c(this, e, a, rational.get_unsigned(n, mem), mem, fp)?
+    } else {
+        let t1: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t2: u32 = random_gen.op_call_unsigned_int(mut t1, mem.u32(b, sls.bv_valuation.bw))
+        mem.set_u32(this, sls.bv_eval.m_rand, t1)
+        let sh: u32 = t2
+        sls.bv_valuation.set_bvect_r_unsigned_int_c(b, this + sls.bv_eval.m_tmp, sh, mem)
+        return sls.bv_valuation.set_repair(b, sls.bv_eval.random_bool(this, mem), this + sls.bv_eval.m_tmp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_umul_ovfl(this: u64, e: bool, a: u64, b: u64, i: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if e {
+        // maximize
+        if i == 0 {
+            sls.bv_valuation.max_feasible(a, this + sls.bv_eval.m_tmp, mem, sp)
+            return sls.bv_valuation.set_repair(a, false, this + sls.bv_eval.m_tmp, mem, sp)?
+        } else {
+            sls.bv_valuation.max_feasible(b, this + sls.bv_eval.m_tmp, mem, sp)
+            return sls.bv_valuation.set_repair(b, false, this + sls.bv_eval.m_tmp, mem, sp)?
+        }
+    // minimize
+    } else if i == 0 {
+        sls.bv_valuation.min_feasible(a, this + sls.bv_eval.m_tmp, mem, sp)
+        return sls.bv_valuation.set_repair(a, true, this + sls.bv_eval.m_tmp, mem, sp)?
+    } else {
+        sls.bv_valuation.min_feasible(b, this + sls.bv_eval.m_tmp, mem, sp)
+        return sls.bv_valuation.set_repair(b, true, this + sls.bv_eval.m_tmp, mem, sp)?
+    }
+}
+
+// prefix of e must be 1s or 0 and match bit position of last bit in a.
+// set a to suffix of e, matching signs.
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_sign_ext(this: u64, e: u64, a: u64, move mem: [u8], sp: u64) -> bool {
+    {
+        let i: u32 = mem.u32(a, sls.bv_valuation.bw)
+        while i < mem.u32(e, sls.bvect.bw) {
+            if bool_i32(sls.bvect.get(e, i, mem)) != bool_i32(sls.bvect.get(e, mem.u32(a, sls.bv_valuation.bw) - 1, mem)) {
+                return false
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < mem.u32(e, sls.bvect.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)))
+            i += 1
+        }
+    }
+    sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+    return sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp)
+}
+
+//
+// prefix of e must be 0s.
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_zero_ext(this: u64, e: u64, a: u64, move mem: [u8], sp: u64) -> bool {
+    {
+        let i: u32 = mem.u32(a, sls.bv_valuation.bw)
+        while i < mem.u32(e, sls.bvect.bw) {
+            if sls.bvect.get(e, i, mem) {
+                return false
+            }
+            i += 1
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < mem.u32(e, sls.bvect.nw) {
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sls.bv_eval.m_tmp, i, mem), 0, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(e, i, mem)))
+            i += 1
+        }
+    }
+    sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+    return sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_concat(this: u64, e: u64, idx: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let bw: u32 = 0
+    let ve: u64 = sls.bv_eval.assign_value(this, e, mem)
+    {
+        let j: u32 = app.get_num_args(e, mem) - 1
+        while j > idx {
+            let t1: u32 = bv_util.get_bv_size_expr_p_c(this + sls.bv_eval.bv, app.get_arg(e, j, mem), mem, fp)?
+            bw += t1
+            j -= 1
+        }
+    }
+    let a: u64 = sls.bv_eval.wval_app_p_unsigned_int(this, e, idx, mem)
+    {
+        let i: u32 = 0
+        while i < mem.u32(a, sls.bv_valuation.bw) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i, sls.bvect.get(ve, i + bw, mem), mem)
+            i += 1
+        }
+    }
+    sls.bv_valuation.clear_overflow_bits(a, this + sls.bv_eval.m_tmp, mem)
+    let r: bool = sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, fp)
+    if !r {
+        sls.bv_valuation.add1(a, this + sls.bv_eval.m_tmp, mem)
+        r = sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, fp)
+    }
+    if !r {
+        let t2: bool = sls.bv_eval.random_bool(this, mem)
+        r = sls.bv_valuation.set_repair(a, t2, this + sls.bv_eval.m_tmp, mem, fp)?
+    }
+    if !r {
+        let t3: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_repair_concat_d77a, mem)
+        mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.bv_eval.m), 3, mem)
+        mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t3, fp + 24, mem, fp)?, S_x_5f27, mem)
+        let _ = cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bvect_r(cxx.op_shl_ostream_r_char_p(sls.op_shl_std.ostream_r_bv_valuation_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(verbose_stream(mem), idx, mem, fp), S_x_5f70, mem), a, mem, fp), S_x_5f27, mem), this + sls.bv_eval.m_tmp, mem, fp), S_x_5f27, mem)
+    }
+    return r
+}
+
+// e = a[hi:lo], where hi = e.bw + lo - 1
+// for the randomized assignment,
+// set a outside of [hi:lo] to random values with preference to 0 or 1 bits
+//
+@overflow(wrap) pub fn sls.bv_eval.try_repair_extract(this: u64, e: u64, a: u64, lo: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    // IF_VERBOSE(4, verbose_stream() << "repair extract a[" << lo << ":" << lo + e.bw - 1 << "] = " << e << "\n");
+    if (false && ({ let t1: u32 = mem.u32(this, sls.bv_eval.m_rand); let t2: u32 = random_gen.op_call_unsigned_int(mut t1, mem.u32(this, sls.bv_eval.m_config + sls.bv_eval.config.m_prob_randomize_extract)); mem.set_u32(this, sls.bv_eval.m_rand, t1); t2 <= 100 })) {
+        sls.bv_valuation.get_variant(a, this + sls.bv_eval.m_tmp, this + sls.bv_eval.m_rand, mem)
+        let t3: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t4: u32 = random_gen.op_call_unsigned_int(mut t3, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t3)
+        if 0 == t4 {
+            let t5: u32 = mem.u32(this, sls.bv_eval.m_rand)
+            let t6: u32 = random_gen.op_call_unsigned_int(mut t5, 2)
+            mem.set_u32(this, sls.bv_eval.m_rand, t5)
+            let bit: bool = 0 == t6
+            if !sls.bv_valuation.try_set_range(a, this + sls.bv_eval.m_tmp, 0, lo, bit, mem) {
+                let _ = sls.bv_valuation.try_set_range(a, this + sls.bv_eval.m_tmp, 0, lo, !bit, mem)
+            }
+        }
+        let t7: u32 = mem.u32(this, sls.bv_eval.m_rand)
+        let t8: u32 = random_gen.op_call_unsigned_int(mut t7, 2)
+        mem.set_u32(this, sls.bv_eval.m_rand, t7)
+        if 0 == t8 {
+            let t9: u32 = mem.u32(this, sls.bv_eval.m_rand)
+            let t10: u32 = random_gen.op_call_unsigned_int(mut t9, 2)
+            mem.set_u32(this, sls.bv_eval.m_rand, t9)
+            let bit: bool = 0 == t10
+            if !sls.bv_valuation.try_set_range(a, this + sls.bv_eval.m_tmp, lo + mem.u32(e, sls.bvect.bw), mem.u32(a, sls.bv_valuation.bw), bit, mem) {
+                let _ = sls.bv_valuation.try_set_range(a, this + sls.bv_eval.m_tmp, lo + mem.u32(e, sls.bvect.bw), mem.u32(a, sls.bv_valuation.bw), !bit, mem)
+            }
+        }
+    } else {
+        sls.bv_valuation.get(a, this + sls.bv_eval.m_tmp, mem)
+    }
+    {
+        let i: u32 = 0
+        while i < mem.u32(e, sls.bvect.bw) {
+            sls.bvect.set(this + sls.bv_eval.m_tmp, i + lo, sls.bvect.get(e, i, mem), mem)
+            i += 1
+        }
+    }
+    sls.bvect.set_bw(this + sls.bv_eval.m_tmp, mem.u32(a, sls.bv_valuation.bw), mem, sp)?
+    // verbose_stream() << a << " := " << m_tmp << "\n";
+    if sls.bv_valuation.try_set(a, this + sls.bv_eval.m_tmp, mem, sp) {
+        return true
+    }
+    let ok: bool = sls.bv_valuation.set_random(a, this + sls.bv_eval.m_rand, mem, sp)
+    // verbose_stream() << "set random " << ok << " " << a << "\n";
+    return ok
+}
+
+@overflow(wrap) pub fn sls.bv_eval.try_repair_int2bv(this: u64, e: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let r = fp
+    sls.bvect.get_value(r, e, mem.u32(e, sls.bvect.nw), mem, fp)?
+    defer rational.dtor(r, mem, fp)
+    let a = fp + 32
+    arith_util.ctor(a, mem.u64(this, sls.bv_eval.m), mem)
+    let intval = fp + 48
+    let t1: u64 = mem.u64(this, sls.bv_eval.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(intval, arith_util.mk_int_rational_r(a, r, mem, fp)?, t1, mem)
+    defer obj_ref_expr_ast_manager.dtor(intval, mem, fp)
+    let _ = sls.context.set_value(mem.u64(this, sls.bv_eval.ctx), arg, obj_ref_expr_ast_manager.to_expr_p(intval, mem), mem, fp)?
+    return true
+}
+
+@overflow(wrap) pub fn sls.bv_eval.set_div(this: u64, a: u64, b: u64, bw: u32, quot: u64, rem: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let nw: u32 = ((bw.to_u64() + 32 - 1) / 32).to_u32()
+    let bnw: u32 = nw
+    while bnw > 1 && mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(b, bnw - 1, mem)) == 0 {
+        bnw -= 1
+    }
+    if mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(b, bnw - 1, mem)) == 0 {
+        {
+            let i: u32 = 0
+            while i < nw {
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(quot, i, mem), 0, 4294967295)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(rem, i, mem), 0, 0)
+                i += 1
+            }
+        }
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(quot, nw - 1, mem), 0, ((1 << (bw.to_u64() % 32).to_i32()) - 1).to_u32())
+    } else {
+        {
+            let i: u32 = 0
+            while i < nw {
+                let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(quot, i, mem)
+                mem.set_u32(t1, 0, 0)
+                mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(rem, i, mem), 0, mem.u32(t1))
+                i += 1
+            }
+        }
+        let _ = mpn_manager.div(this + sls.bv_eval.mpn, vector_unsigned_int_false.data(a, mem), nw, vector_unsigned_int_false.data(b, mem), bnw, vector_unsigned_int_false.data(quot, mem), vector_unsigned_int_false.data(rem, mem), mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.repair_up(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if !sls.bv_eval.can_eval1(this, e, mem, sp)? {
+        return false
+    }
+    if ast_manager.is_bool_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem, sp)? {
+        let b: bool = sls.bv_eval.bval1(this, e, mem, sp)?
+        let v: u32 = sls.context.atom2bool_var(mem.u64(this, sls.bv_eval.ctx), e, mem)
+        if v == sat.null_bool_var {
+            let _ = sls.context.set_value(mem.u64(this, sls.bv_eval.ctx), e, if b { ast_manager.mk_true(mem.u64(this, sls.bv_eval.m), mem) } else { ast_manager.mk_false(mem.u64(this, sls.bv_eval.m), mem) }, mem, sp)?
+        } else if bool_i32(sls.context.is_true_sat.bool_var_c(mem.u64(this, sls.bv_eval.ctx), v, mem)) != bool_i32(b) {
+            sls.context.flip(mem.u64(this, sls.bv_eval.ctx), v, mem, sp)?
+        }
+        return true
+    }
+    if !bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        return false
+    }
+    let v: u64 = sls.bv_eval.eval_app_p_c(this, to_app_ast_p(e), mem, sp)?
+    if sls.op_eq(v + sls.bv_valuation.eval, sls.bv_valuation.bits_c(v), mem) {
+        return true
+    }
+    sls.bv_valuation.commit_eval_ignore_tabu(v, mem)
+    sls.context.new_value_eh(mem.u64(this, sls.bv_eval.ctx), e, mem, sp)?
+    return true
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.wval_expr_p_c(this: u64, e: u64, mem: [u8]) -> u64 {
+    // if (!m_values[e->get_id()]) verbose_stream() << mk_bounded_pp(e, m) << "\n";
+    return scoped_ptr_vector_bv_valuation.op_index(this + sls.bv_eval.m_values, ast.get_id(e, mem), mem)
+}
+
+@overflow(wrap) pub fn sls.bv_eval.commit_eval(this: u64, p: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        return
+    }
+    if !sls.bv_valuation.commit_eval_check_tabu(sls.bv_eval.wval_expr_p_c(this, e, mem), mem, sp) {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 2106, S_Failed_to_verify_wval_e_commit_ev_7cba, mem, sp)
+        invoke_exit_action(114, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.set_random(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        let v: u64 = sls.bv_eval.wval_expr_p_c(this, e, mem)
+        if sls.bv_valuation.set_random(v, this + sls.bv_eval.m_rand, mem, sp) {
+            if !sls.bv_valuation.commit_eval_check_tabu(v, mem, sp) {
+                notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 2113, S_Failed_to_verify_v_commit_eval_ch_fb09, mem, sp)
+                invoke_exit_action(114, mem, sp)?
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.bv_eval.eval_is_correct(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if !sls.bv_eval.can_eval1(this, e, mem, sp)? {
+        return false
+    }
+    if ast_manager.is_bool_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem, sp)? {
+        return bool_i32(sls.bv_eval.bval0(this, e, mem, sp)?) == bool_i32(sls.bv_eval.bval1(this, e, mem, sp)?)
+    }
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        if ast_manager.is_ite_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem) {
+            return true
+        }
+        let v: u64 = sls.bv_eval.eval_app_p_c(this, e, mem, sp)?
+        return sls.op_eq(v + sls.bv_valuation.eval, sls.bv_valuation.bits_c(v), mem)
+    }
+    {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_eval_cpp_ea41, 2128, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, sp)
+        invoke_exit_action(114, mem, sp)?
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.bv_eval.get_value(ret: u64, this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if ast_manager.is_bool_expr_p_c(mem.u64(this, sls.bv_eval.m), e, mem, fp)? {
+        let t1: u64 = mem.u64(this, sls.bv_eval.m)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ast_manager.mk_bool_val(mem.u64(this, sls.bv_eval.m), sls.bv_eval.bval0(this, e, mem, fp)?, mem), t1, mem)
+        return
+    } else if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, fp)? {
+        let v: u64 = sls.bv_eval.wval_expr_p_c(this, e, mem)
+        let n = fp
+        sls.bv_valuation.get_value(n, v, mem, fp)?
+        defer rational.dtor(n, mem, fp)
+        let t2: u64 = mem.u64(this, sls.bv_eval.m)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, bv_util.mk_numeral_rational_r_unsigned_int_c(this + sls.bv_eval.bv, n, mem.u32(v, sls.bv_valuation.bw), mem, fp)?, t2, mem)
+        return
+    }
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(ret, mem.u64(this, sls.bv_eval.m), mem)
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn sls.bv_eval.collect_statistics(this: u64, st: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sls.bv_lookahead.collect_statistics(this + sls.bv_eval.m_lookahead, st, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.bv_eval.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let terms: u64 = sls.context.subterms(mem.u64(this, sls.bv_eval.ctx), mem, fp)?
+    {
+        let __range1: u64 = terms
+        let __begin1: u64 = vector_expr_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            if !bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, fp)? {
+                __begin1 += 8
+                continue
+            }
+            let t1: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, ast.get_id(e, mem), mem, fp), S_x_3eae, mem)
+            mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.bv_eval.m), 1, mem)
+            mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t1, fp + 24, mem, fp)?, S_x_5f70, mem)
+            if sls.bv_eval.is_fixed0(this, e, mem, fp) {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_f_e12c, mem)
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(sls.bv_eval.display_value(this, out, e, mem, fp)?, S_x_5f27, mem)
+            __begin1 += 8
+        }
+    }
+    return out
+}
+
+@overflow(wrap) pub fn sls.bv_eval.display_value(this: u64, out: u64, e: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if bv_recognizers.is_bv(this + sls.bv_eval.bv, e, mem, sp)? {
+        return sls.op_shl_std.ostream_r_bv_valuation_r(out, sls.bv_eval.wval_expr_p_c(this, e, mem), mem, sp)
+    }
+    return cxx.op_shl_ostream_r_char_p(out, S_x_5ec7, mem)
+}

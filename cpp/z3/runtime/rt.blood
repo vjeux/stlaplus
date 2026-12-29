@@ -53,13 +53,16 @@ pub fn rt.signbit(x: f64) -> i32 { if (x.to_bits() >> 63) != 0 { 1 } else { 0 } 
 // Before a thrown object: its type, its destructor, how many handlers hold it, and the exception that was handled before.
 const EX_HEAD: u64 = 32
 /// Address of the exception that is handled now.
-const EX_CURRENT: u64 = 56
+const EX_CURRENT: u64 = LOW + 56
 /// How many are thrown and not caught yet.
-const EX_UNCAUGHT: u64 = 112
+const EX_UNCAUGHT: u64 = LOW + 112
 pub fn rt.uncaught(mem: [u8]) -> i32 { mem.i32(0, EX_UNCAUGHT) }
 
 @overflow(wrap) pub fn rt.exception(size: u64, type_: u64, dtor: u64, move mem: [u8]) -> u64 needs { Os } {
-    let p = c.malloc(size + EX_HEAD, mem) + EX_HEAD
+    let p = c.malloc(size + EX_HEAD, mem)
+    if p == 0 { p = rt.newBlock(rt.blockSize(size + EX_HEAD), size + EX_HEAD, mem, 0) }
+    if p == 0 { rt.stop("no memory for an exception\n", mem) }
+    p += EX_HEAD
     mem.set_u64(p - 32, 0, type_)
     mem.set_u64(p - 24, 0, dtor)
     mem.set_u64(p - 16, 0, 0)
@@ -79,7 +82,8 @@ pub fn rt.uncaught(mem: [u8]) -> i32 { mem.i32(0, EX_UNCAUGHT) }
 @overflow(wrap) pub fn rt.begin_catch(e: u64, move mem: [u8]) {
     mem.set_i32(0, EX_UNCAUGHT, mem.i32(0, EX_UNCAUGHT) - 1)
     if mem.u64(e - 16) == 0 { mem.set_u64(e - 8, 0, mem.u64(0, EX_CURRENT)) }
-    mem.set_u64(e - 16, 0, mem.u64(e - 16) + 1)
+    // Thrown again and caught inside of its handler: then it does not leave that one.
+    mem.set_u64(e - 16, 0, (mem.u64(e - 16) & 0xffffffff) + 1)
     mem.set_u64(0, EX_CURRENT, e)
 }
 @overflow(wrap) pub fn rt.end_catch(e: u64, move mem: [u8], sp: u64) needs { Os } {
@@ -125,7 +129,7 @@ pub fn rt.dyn_ref(p: u64, type_: u64, move mem: [u8]) -> u64 needs { Os } {
 // ---------------------------------------------------------------- the end
 
 /// A list of functions and objects: address, room, length.
-const AT_EXIT: u64 = 64
+const AT_EXIT: u64 = LOW + 64
 @overflow(wrap) pub fn rt.atexit(f: u64, object: u64, move mem: [u8]) needs { Os } {
     let n = mem.u64(AT_EXIT, 16)
     if n == mem.u64(AT_EXIT, 8) {

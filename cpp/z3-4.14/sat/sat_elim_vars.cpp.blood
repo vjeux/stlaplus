@@ -1,0 +1,478 @@
+namespace z3
+
+// Translated from sat/sat_elim_vars.cpp
+
+// ++
+// Copyright (c) 2017 Microsoft Corporation
+//
+// Module Name:
+//
+//    sat_elim_vars.cpp
+//
+// Abstract:
+//
+//    Helper class for eliminating variables
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2017-10-14
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn sat.elim_vars.ctor(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, sat.elim_vars.simp, s)
+    mem.set_u64(this, sat.elim_vars.s, mem.u64(s, sat.simplifier.s))
+    dd.bdd_manager.ctor(this + sat.elim_vars.m, 20, mem, sp)?
+    errdefer dd.bdd_manager.dtor(this + sat.elim_vars.m, mem, sp)
+    mem.set_u32(this, sat.elim_vars.m_rand, random_gen.ctor(0))
+    svector_unsigned_int.ctor(this + sat.elim_vars.m_vars, mem, sp)
+    errdefer svector_unsigned_int.dtor(this + sat.elim_vars.m_vars, mem, sp)
+    svector_unsigned_int.ctor(this + sat.elim_vars.m_mark, mem, sp)
+    errdefer svector_unsigned_int.dtor(this + sat.elim_vars.m_mark, mem, sp)
+    svector_unsigned_int.ctor(this + sat.elim_vars.m_var2index, mem, sp)
+    errdefer svector_unsigned_int.dtor(this + sat.elim_vars.m_var2index, mem, sp)
+    svector_unsigned_int.ctor(this + sat.elim_vars.m_occ, mem, sp)
+    errdefer svector_unsigned_int.dtor(this + sat.elim_vars.m_occ, mem, sp)
+    mem.set_u32(this, sat.elim_vars.m_mark_lim, 0)
+    mem.set_u32(this, sat.elim_vars.m_max_literals, 11)
+    mem.set_u32(this, sat.elim_vars.m_miss, 0)
+    mem.set_u32(this, sat.elim_vars.m_hit1, 0)
+    mem.set_u32(this, sat.elim_vars.m_hit2, 0)
+}
+
+@overflow(wrap) pub fn sat.elim_vars.op_call(this: u64, v: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if sat.solver.value_bool_var_c(mem.u64(this, sat.elim_vars.s), v, mem, fp) != l_undef {
+        return false
+    }
+    let pos_l: u32 = sat.literal.ctor_bool_var_bool(v, false)
+    let neg_l: u32 = sat.literal.ctor_bool_var_bool(v, true)
+    let num_bin_pos: u32 = sat.simplifier.num_nonlearned_bin(mem.u64(this, sat.elim_vars.simp), pos_l, mem)
+    if num_bin_pos > mem.u32(this, sat.elim_vars.m_max_literals) {
+        return false
+    }
+    let num_bin_neg: u32 = sat.simplifier.num_nonlearned_bin(mem.u64(this, sat.elim_vars.simp), neg_l, mem)
+    if num_bin_neg > mem.u32(this, sat.elim_vars.m_max_literals) {
+        return false
+    }
+    let pos_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, pos_l, mem)
+    let neg_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, neg_l, mem)
+    let clause_size: u32 = num_bin_pos + num_bin_neg + sat.clause_use_list.num_irredundant(pos_occs, mem) + sat.clause_use_list.num_irredundant(neg_occs, mem)
+    if clause_size == 0 {
+        return false
+    }
+    sat.elim_vars.reset_mark(this, mem, fp)?
+    sat.elim_vars.mark_var(this, v, mem, fp)?
+    if !sat.elim_vars.mark_literals_clause_use_list_r(this, pos_occs, mem, fp)? {
+        return false
+    }
+    if !sat.elim_vars.mark_literals_clause_use_list_r(this, neg_occs, mem, fp)? {
+        return false
+    }
+    if !sat.elim_vars.mark_literals_literal(this, pos_l, mem, fp)? {
+        return false
+    }
+    if !sat.elim_vars.mark_literals_literal(this, neg_l, mem, fp)? {
+        return false
+    }
+    // associate index with each variable.
+    sat.elim_vars.sort_marked(this, mem, fp)
+    let b1_ = fp
+    sat.elim_vars.elim_var_bool_var(b1_, this, v, mem, fp)?
+    defer dd.bdd.dtor(b1_, mem, fp)
+    let sz1_: f64 = dd.bdd.cnf_size(b1_, mem, fp)?
+    if sz1_ > (2 * clause_size).to_f64() {
+        mem.set_u32(this, sat.elim_vars.m_miss, mem.u32(this, sat.elim_vars.m_miss) + 1)
+        return false
+    }
+    if sz1_ <= clause_size.to_f64() {
+        mem.set_u32(this, sat.elim_vars.m_hit1, mem.u32(this, sat.elim_vars.m_hit1) + 1)
+        return sat.elim_vars.elim_var_bool_var_dd.bdd_r(this, v, b1_, mem, fp)?
+    }
+    dd.bdd_manager.try_cnf_reorder(this + sat.elim_vars.m, b1_, mem, fp)?
+    sz1_ = dd.bdd.cnf_size(b1_, mem, fp)?
+    if sz1_ <= clause_size.to_f64() {
+        mem.set_u32(this, sat.elim_vars.m_hit2, mem.u32(this, sat.elim_vars.m_hit2) + 1)
+        return sat.elim_vars.elim_var_bool_var_dd.bdd_r(this, v, b1_, mem, fp)?
+    }
+    mem.set_u32(this, sat.elim_vars.m_miss, mem.u32(this, sat.elim_vars.m_miss) + 1)
+    return false
+}
+
+@overflow(wrap) pub fn sat.elim_vars.elim_var_bool_var_dd.bdd_r(this: u64, v: u32, b: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let pos_l: u32 = sat.literal.ctor_bool_var_bool(v, false)
+    let neg_l: u32 = sat.literal.ctor_bool_var_bool(v, true)
+    let pos_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, pos_l, mem)
+    let neg_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, neg_l, mem)
+    // eliminate variable
+    vector_clause_wrapper_false.reset(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_pos_cls, mem)
+    vector_clause_wrapper_false.reset(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_neg_cls, mem)
+    sat.simplifier.collect_clauses(mem.u64(this, sat.elim_vars.simp), pos_l, mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_pos_cls, mem, fp)?
+    sat.simplifier.collect_clauses(mem.u64(this, sat.elim_vars.simp), neg_l, mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_neg_cls, mem, fp)?
+    if !!sat.simplifier.is_external(mem.u64(this, sat.elim_vars.simp), v, mem) {
+        notify_assertion_violation(S_src_sat_sat_elim_vars_cpp_e31f, 90, S_Failed_to_verify_simp_is_external_d0ed, mem, fp)
+        invoke_exit_action(114, mem, fp)?
+    }
+    let mc_entry: u64 = sat.model_converter.mk(mem.u64(this, sat.elim_vars.s) + sat.solver.m_mc, sat.model_converter.ELIM_VAR, v, mem, fp)?
+    sat.simplifier.save_clauses(mem.u64(this, sat.elim_vars.simp), mc_entry, mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_pos_cls, mem, fp)?
+    sat.simplifier.save_clauses(mem.u64(this, sat.elim_vars.simp), mc_entry, mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_neg_cls, mem, fp)?
+    mem.set_bool(vector_bool_false.op_index_unsigned_int(mem.u64(this, sat.elim_vars.s) + sat.solver.m_eliminated, v, mem), 0, true)
+    let t1: u64 = mem.u64(this, sat.elim_vars.s) + sat.solver.m_stats + sat.stats.m_elim_var_bdd
+    mem.set_u32(t1, 0, mem.u32(t1) + 1)
+    sat.simplifier.remove_bin_clauses(mem.u64(this, sat.elim_vars.simp), pos_l, mem, fp)?
+    sat.simplifier.remove_bin_clauses(mem.u64(this, sat.elim_vars.simp), neg_l, mem, fp)?
+    sat.simplifier.remove_clauses(mem.u64(this, sat.elim_vars.simp), pos_occs, pos_l, mem, fp)?
+    sat.simplifier.remove_clauses(mem.u64(this, sat.elim_vars.simp), neg_occs, neg_l, mem, fp)?
+    sat.clause_use_list.reset(pos_occs, mem, fp)?
+    sat.clause_use_list.reset(neg_occs, mem, fp)?
+    let lits = fp
+    svector_literal.ctor(lits, mem, fp)
+    defer svector_literal.dtor(lits, mem, fp)
+    sat.elim_vars.add_clauses(this, v, b, lits, mem, fp)?
+    return true
+}
+
+@overflow(wrap) pub fn sat.elim_vars.elim_var_bool_var(ret: u64, this: u64, v: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let index_: u32 = 0
+    {
+        let __range1: u64 = this + sat.elim_vars.m_vars
+        let __begin1: u64 = vector_unsigned_int_false.begin(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u32 = mem.u32(__begin1)
+            let t1: u32 = index_
+            index_ = t1 + 1
+            mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_var2index, w, mem), 0, t1)
+            __begin1 += 4
+        }
+    }
+    let pos_l: u32 = sat.literal.ctor_bool_var_bool(v, false)
+    let neg_l: u32 = sat.literal.ctor_bool_var_bool(v, true)
+    let pos_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, pos_l, mem)
+    let neg_occs: u64 = sat.use_list.get_literal(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, neg_l, mem)
+    let b1_ = fp
+    sat.elim_vars.make_clauses_literal(b1_, this, pos_l, mem, fp)?
+    defer dd.bdd.dtor(b1_, mem, fp)
+    let b2_ = fp + 16
+    sat.elim_vars.make_clauses_literal(b2_, this, neg_l, mem, fp)?
+    defer dd.bdd.dtor(b2_, mem, fp)
+    let b3_ = fp + 32
+    sat.elim_vars.make_clauses_clause_use_list_r(b3_, this, pos_occs, mem, fp)?
+    defer dd.bdd.dtor(b3_, mem, fp)
+    let b4_ = fp + 48
+    sat.elim_vars.make_clauses_clause_use_list_r(b4_, this, neg_occs, mem, fp)?
+    defer dd.bdd.dtor(b4_, mem, fp)
+    let b0_ = fp + 64
+    {
+        dd.bdd.op_land(fp + 96, b1_, b2_, mem, fp)?
+        defer dd.bdd.dtor(fp + 96, mem, fp)
+        dd.bdd.op_land(fp + 80, fp + 96, b3_, mem, fp)?
+        defer dd.bdd.dtor(fp + 80, mem, fp)
+        dd.bdd.op_land(b0_, fp + 80, b4_, mem, fp)?
+    }
+    defer dd.bdd.dtor(b0_, mem, fp)
+    let b = ret
+    let r2 = false
+    dd.bdd_manager.mk_exists_unsigned_int_bdd_r(b, this + sat.elim_vars.m, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_var2index, v, mem)), b0_, mem, fp)?
+    defer { if !r2 { dd.bdd.dtor(b, mem, fp) } }
+    r2 = true
+    return
+}
+
+@overflow(wrap) pub fn sat.elim_vars.add_clauses(this: u64, v0_: u32, b: u64, lits: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if dd.bdd.is_true(b, mem) {
+        // no-op
+    } else if dd.bdd.is_false(b, mem) {
+        let c_ = fp
+        svector_literal.ctor_svector_literal_r_2(c_, lits, mem, fp)?
+        defer svector_literal.dtor(c_, mem, fp)
+        if sat.simplifier.cleanup_clause_literal_vector_r(mem.u64(this, sat.elim_vars.simp), c_, mem) {
+            return
+        }
+        match vector_literal_false.size(c_, mem) {
+            0 => {
+                sat.solver.set_conflict(mem.u64(this, sat.elim_vars.s), mem)
+            }
+            1 => {
+                sat.simplifier.propagate_unit(mem.u64(this, sat.elim_vars.simp), mem.u32(vector_literal_false.op_index_unsigned_int(c_, 0, mem)), mem, fp)?
+            }
+            2 => {
+                let t1: u64 = mem.u64(this, sat.elim_vars.s) + sat.solver.m_stats + sat.stats.m_mk_bin_clause
+                mem.set_u32(t1, 0, mem.u32(t1) + 1)
+                sat.simplifier.add_non_learned_binary_clause(mem.u64(this, sat.elim_vars.simp), mem.u32(vector_literal_false.op_index_unsigned_int(c_, 0, mem)), mem.u32(vector_literal_false.op_index_unsigned_int(c_, 1, mem)), mem, fp)?
+                sat.simplifier.back_subsumption1_literal_literal_bool(mem.u64(this, sat.elim_vars.simp), mem.u32(vector_literal_false.op_index_unsigned_int(c_, 0, mem)), mem.u32(vector_literal_false.op_index_unsigned_int(c_, 1, mem)), false, mem, fp)?
+            }
+            _ => {
+                {
+                    if vector_literal_false.size(c_, mem) == 3 {
+                        let t2: u64 = mem.u64(this, sat.elim_vars.s) + sat.solver.m_stats + sat.stats.m_mk_ter_clause
+                        mem.set_u32(t2, 0, mem.u32(t2) + 1)
+                    } else {
+                        let t3: u64 = mem.u64(this, sat.elim_vars.s) + sat.solver.m_stats + sat.stats.m_mk_clause
+                        mem.set_u32(t3, 0, mem.u32(t3) + 1)
+                    }
+                    let cp: u64 = sat.solver.alloc_clause(mem.u64(this, sat.elim_vars.s), vector_literal_false.size(c_, mem), vector_literal_false.data(c_, mem), false, mem, fp)?
+                    mem.set_u64(fp, 8, cp)
+                    let _ = vector_clause_p_false_2.push_back_sat.clause_p_r(mem.u64(this, sat.elim_vars.s) + sat.solver.m_clauses, fp + 8, mem, fp)?
+                    sat.use_list.insert(mem.u64(this, sat.elim_vars.simp) + sat.simplifier.m_use_list, cp, mem, fp)?
+                    if mem.i32(mem.u64(this, sat.elim_vars.simp), sat.simplifier.m_sub_counter) > 0 {
+                        sat.simplifier.back_subsumption1_clause_r(mem.u64(this, sat.elim_vars.simp), cp, mem, fp)?
+                    } else {
+                        sat.simplifier.back_subsumption0(mem.u64(this, sat.elim_vars.simp), cp, mem, fp)?
+                    }
+                }
+            }
+        }
+    } else {
+        let v: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_vars, dd.bdd.var(b, mem), mem))
+        mem.set_u32(fp, 0, sat.literal.ctor_bool_var_bool(v, false))
+        let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp, mem, fp)?
+        {
+            dd.bdd.lo(fp, b, mem, fp)?
+            defer dd.bdd.dtor(fp, mem, fp)
+            sat.elim_vars.add_clauses(this, v0_, fp, lits, mem, fp)?
+        }
+        vector_literal_false.pop_back(lits, mem)
+        mem.set_u32(fp, 0, sat.literal.ctor_bool_var_bool(v, true))
+        let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp, mem, fp)?
+        {
+            dd.bdd.hi(fp, b, mem, fp)?
+            defer dd.bdd.dtor(fp, mem, fp)
+            sat.elim_vars.add_clauses(this, v0_, fp, lits, mem, fp)?
+        }
+        vector_literal_false.pop_back(lits, mem)
+    }
+}
+
+@overflow(wrap) pub fn sat.elim_vars.get_clauses(this: u64, b: u64, lits: u64, clauses: u64, units: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if dd.bdd.is_true(b, mem) {
+        return
+    }
+    if dd.bdd.is_false(b, mem) {
+        if vector_literal_false.size(lits, mem) > 1 {
+            let c_: u64 = sat.solver.alloc_clause(mem.u64(this, sat.elim_vars.s), vector_literal_false.size(lits, mem), vector_literal_false.data(lits, mem), false, mem, fp)?
+            mem.set_u64(fp, 0, c_)
+            let _ = vector_clause_p_false_2.push_back_sat.clause_p_r(clauses, fp, mem, fp)?
+        } else {
+            let _ = vector_literal_false.push_back_sat.literal_r(units, vector_literal_false.back(lits, mem), mem, fp)?
+        }
+        return
+    }
+    // if (v hi lo)
+    // (v | lo) & (!v | hi)
+    // if (v T lo) -> (v | lo)
+    let v: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_vars, dd.bdd.var(b, mem), mem))
+    mem.set_u32(fp, 0, sat.literal.ctor_bool_var_bool(v, false))
+    let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp, mem, fp)?
+    {
+        dd.bdd.lo(fp, b, mem, fp)?
+        defer dd.bdd.dtor(fp, mem, fp)
+        sat.elim_vars.get_clauses(this, fp, lits, clauses, units, mem, fp)?
+    }
+    vector_literal_false.pop_back(lits, mem)
+    mem.set_u32(fp, 0, sat.literal.ctor_bool_var_bool(v, true))
+    let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp, mem, fp)?
+    {
+        dd.bdd.hi(fp, b, mem, fp)?
+        defer dd.bdd.dtor(fp, mem, fp)
+        sat.elim_vars.get_clauses(this, fp, lits, clauses, units, mem, fp)?
+    }
+    vector_literal_false.pop_back(lits, mem)
+}
+
+@overflow(wrap) pub fn sat.elim_vars.reset_mark(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_unsigned_int_false.reset(this + sat.elim_vars.m_vars, mem)
+    vector_unsigned_int_false.resize(this + sat.elim_vars.m_mark, sat.solver.num_vars(mem.u64(this, sat.elim_vars.s), mem), mem, fp)?
+    vector_unsigned_int_false.resize(this + sat.elim_vars.m_var2index, sat.solver.num_vars(mem.u64(this, sat.elim_vars.s), mem), mem, fp)?
+    vector_unsigned_int_false.resize(this + sat.elim_vars.m_occ, sat.solver.num_vars(mem.u64(this, sat.elim_vars.s), mem), mem, fp)?
+    mem.set_u32(this, sat.elim_vars.m_mark_lim, mem.u32(this, sat.elim_vars.m_mark_lim) + 1)
+    if mem.u32(this, sat.elim_vars.m_mark_lim) == 0 {
+        mem.set_u32(this, sat.elim_vars.m_mark_lim, mem.u32(this, sat.elim_vars.m_mark_lim) + 1)
+        mem.set_u32(fp, 0, 0)
+        vector_unsigned_int_false.fill_unsigned_int_r(this + sat.elim_vars.m_mark, fp, mem)
+    }
+}
+
+// class sat.elim_vars.compare_occ
+pub const sat.elim_vars.compare_occ.sizeof: u64 = 8
+pub const sat.elim_vars.compare_occ.ev: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn sat.elim_vars.compare_occ.ctor(this: u64, ev: u64, move mem: [u8]) {
+    mem.set_u64(this, sat.elim_vars.compare_occ.ev, ev)
+}
+
+@inline @overflow(wrap) pub fn sat.elim_vars.compare_occ.op_call(this: u64, v1_: u32, v2_: u32, mem: [u8]) -> bool {
+    return mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this, sat.elim_vars.compare_occ.ev) + sat.elim_vars.m_occ, v1_, mem)) < mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this, sat.elim_vars.compare_occ.ev) + sat.elim_vars.m_occ, v2_, mem))
+}
+
+@overflow(wrap) pub fn sat.elim_vars.sort_marked(this: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    sat.elim_vars.compare_occ.ctor(fp, this, mem)
+    cxx.sort_unsigned_int_p_compare_occ(vector_unsigned_int_false.begin(this + sat.elim_vars.m_vars, mem), vector_unsigned_int_false.end(this + sat.elim_vars.m_vars, mem), mem.u64(fp), mem, fp)
+}
+
+@overflow(wrap) pub fn sat.elim_vars.shuffle_vars(this: u64, move mem: [u8]) {
+    let sz: u32 = vector_unsigned_int_false.size(this + sat.elim_vars.m_vars, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let t1: u32 = mem.u32(this, sat.elim_vars.m_rand)
+            let t2: u32 = random_gen.op_call_unsigned_int(mut t1, sz)
+            mem.set_u32(this, sat.elim_vars.m_rand, t1)
+            let x: u32 = t2
+            let t3: u32 = mem.u32(this, sat.elim_vars.m_rand)
+            let t4: u32 = random_gen.op_call_unsigned_int(mut t3, sz)
+            mem.set_u32(this, sat.elim_vars.m_rand, t3)
+            let y: u32 = t4
+            cxx.swap_unsigned_int(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_vars, x, mem), vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_vars, y, mem), mem)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sat.elim_vars.mark_var(this: u64, v: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_mark, v, mem)) != mem.u32(this, sat.elim_vars.m_mark_lim) {
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_mark, v, mem), 0, mem.u32(this, sat.elim_vars.m_mark_lim))
+        mem.set_u32(fp, 0, v)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + sat.elim_vars.m_vars, fp, mem, fp)?
+        mem.set_u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_occ, v, mem), 0, 1)
+    } else {
+        let t1: u64 = vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_occ, v, mem)
+        mem.set_u32(t1, 0, mem.u32(t1) + 1)
+    }
+}
+
+@overflow(wrap) pub fn sat.elim_vars.mark_literals_clause_use_list_r(this: u64, occs: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let it = fp
+    sat.clause_use_list.mk_iterator(it, occs, mem)
+    defer sat.clause_use_list.iterator.dtor(it, mem)
+    while !sat.clause_use_list.iterator.at_end(it, mem) {
+        let c_: u64 = sat.clause_use_list.iterator.curr(it, mem)
+        {
+            let __range2: u64 = c_
+            let __begin2: u64 = sat.clause.begin_c(__range2)
+            let __end2: u64 = sat.clause.end_c(__range2, mem)
+            while __begin2 != __end2 {
+                let l: u32 = mem.u32(__begin2)
+                sat.elim_vars.mark_var(this, sat.literal.var(l), mem, fp)?
+                __begin2 += sat.literal.sizeof
+            }
+        }
+        if sat.elim_vars.num_vars(this, mem) > mem.u32(this, sat.elim_vars.m_max_literals) {
+            return false
+        }
+        sat.clause_use_list.iterator.next(it, mem)
+    }
+    return true
+}
+
+@overflow(wrap) pub fn sat.elim_vars.mark_literals_literal(this: u64, lit: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let wl: u64 = sat.simplifier.get_wlist_literal(mem.u64(this, sat.elim_vars.simp), lit, mem)
+    {
+        let __range1: u64 = wl
+        let __begin1: u64 = vector_watched.begin(__range1, mem)
+        let __end1: u64 = vector_watched.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u64 = __begin1
+            if sat.watched.is_binary_non_learned_clause(sat.watched.ld(w, mem)) {
+                mem.set_u32(fp, 0, sat.watched.get_literal(sat.watched.ld(w, mem)))
+                sat.elim_vars.mark_var(this, sat.literal.var(mem.u32(fp)), mem, fp)?
+            }
+            __begin1 += sat.watched.sizeof
+        }
+    }
+    return sat.elim_vars.num_vars(this, mem) <= mem.u32(this, sat.elim_vars.m_max_literals)
+}
+
+@overflow(wrap) pub fn sat.elim_vars.make_clauses_clause_use_list_r(ret: u64, this: u64, occs: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let result = ret
+    let r1 = false
+    dd.bdd_manager.mk_true(result, this + sat.elim_vars.m, mem, fp)?
+    defer { if !r1 { dd.bdd.dtor(result, mem, fp) } }
+    {
+        let it = fp
+        sat.clause_use_list.mk_iterator(it, occs, mem)
+        defer sat.clause_use_list.iterator.dtor(it, mem)
+        while !sat.clause_use_list.iterator.at_end(it, mem) {
+            {
+                let c_: u64 = sat.clause_use_list.iterator.curr(it, mem)
+                let cl = fp + 24
+                dd.bdd_manager.mk_false(cl, this + sat.elim_vars.m, mem, fp)?
+                defer dd.bdd.dtor(cl, mem, fp)
+                {
+                    let __range2: u64 = c_
+                    let __begin2: u64 = sat.clause.begin_c(__range2)
+                    let __end2: u64 = sat.clause.end_c(__range2, mem)
+                    while __begin2 != __end2 {
+                        let l: u32 = mem.u32(__begin2)
+                        {
+                            sat.elim_vars.mk_literal(fp + 56, this, l, mem, fp)?
+                            defer dd.bdd.dtor(fp + 56, mem, fp)
+                            dd.bdd.op_or_assign(fp + 40, cl, fp + 56, mem, fp)?
+                            defer dd.bdd.dtor(fp + 40, mem, fp)
+                        }
+                        __begin2 += sat.literal.sizeof
+                    }
+                }
+                {
+                    dd.bdd.op_and_assign(fp + 40, result, cl, mem, fp)?
+                    defer dd.bdd.dtor(fp + 40, mem, fp)
+                }
+            }
+            sat.clause_use_list.iterator.next(it, mem)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn sat.elim_vars.make_clauses_literal(ret: u64, this: u64, lit: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let result = ret
+    let r1 = false
+    dd.bdd_manager.mk_true(result, this + sat.elim_vars.m, mem, fp)?
+    defer { if !r1 { dd.bdd.dtor(result, mem, fp) } }
+    let wl: u64 = sat.simplifier.get_wlist_literal(mem.u64(this, sat.elim_vars.simp), sat.op_compl(lit), mem)
+    {
+        let __range1: u64 = wl
+        let __begin1: u64 = vector_watched.begin(__range1, mem)
+        let __end1: u64 = vector_watched.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u64 = __begin1
+            if sat.watched.is_binary_non_learned_clause(sat.watched.ld(w, mem)) {
+                {
+                    sat.elim_vars.mk_literal(fp + 32, this, lit, mem, fp)?
+                    defer dd.bdd.dtor(fp + 32, mem, fp)
+                    sat.elim_vars.mk_literal(fp + 48, this, sat.watched.get_literal(sat.watched.ld(w, mem)), mem, fp)?
+                    defer dd.bdd.dtor(fp + 48, mem, fp)
+                    dd.bdd.op_lor(fp + 16, fp + 32, fp + 48, mem, fp)?
+                    defer dd.bdd.dtor(fp + 16, mem, fp)
+                    dd.bdd.op_and_assign(fp, result, fp + 16, mem, fp)?
+                    defer dd.bdd.dtor(fp, mem, fp)
+                }
+            }
+            __begin1 += sat.watched.sizeof
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn sat.elim_vars.mk_literal(ret: u64, this: u64, l: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if sat.literal.sign(l) {
+        dd.bdd_manager.mk_nvar(ret, this + sat.elim_vars.m, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_var2index, sat.literal.var(l), mem)), mem, sp)?
+    } else {
+        dd.bdd_manager.mk_var_unsigned_int(ret, this + sat.elim_vars.m, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + sat.elim_vars.m_var2index, sat.literal.var(l), mem)), mem, sp)?
+    }
+    return
+}

@@ -2,7 +2,7 @@ package java.lang;
 
 import java.lang.reflect.*;
 
-public final class Class<T> implements java.io.Serializable {
+public final class Class<T> implements java.io.Serializable, java.lang.reflect.Type {
   private int id;            // class number; for an array the number of the element class with its dimensions
   private boolean array;
   private String name;
@@ -58,7 +58,7 @@ public final class Class<T> implements java.io.Serializable {
     if (c.array) return c.getName();
     return c.isPrimitive() ? "" + "IJBCSZDFV".charAt(c.id - 16) : "L" + c.getName() + ";";
   }
-  public String getTypeName() { return array ? getComponentType().getTypeName() + "[]" : getName(); }
+  @Override public String getTypeName() { return array ? getComponentType().getTypeName() + "[]" : getName(); }
   public String getCanonicalName() { return array ? getComponentType().getCanonicalName() + "[]" : getName().replace('$', '.'); }
   public String getSimpleName() {
     if (array) return getComponentType().getSimpleName() + "[]";
@@ -84,6 +84,8 @@ public final class Class<T> implements java.io.Serializable {
     if (id > 0xffff) return Native.arrayClass(id - 0x10000);
     return id <= 9 ? Native.arrayClass(id + 15) : of(id);
   }
+  /** Without the arguments of its type: nobody knows them here. */
+  public java.lang.reflect.Type getGenericSuperclass() { return getSuperclass(); }
   public Class<? super T> getSuperclass() {
     if (array) { Class<?> o = Object.class; @SuppressWarnings("unchecked") Class<? super T> r = (Class<? super T>) o; return r; }
     int s = superId(id);

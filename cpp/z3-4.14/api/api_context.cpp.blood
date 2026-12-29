@@ -1,0 +1,906 @@
+namespace z3
+
+// Translated from api/api_context.cpp
+
+// ++
+// Copyright (c) 2012 Microsoft Corporation
+//
+// Module Name:
+//
+//    api_context.cpp
+//
+// Abstract:
+//    Interface of Z3 with "external world".
+//
+//    It was called _Z3_context
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2012-02-29.
+//
+// Revision History:
+//
+// --
+// The install_tactics procedure is automatically generated
+@overflow(wrap) pub fn api.object.ctor(this: u64, c_: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, 0, T_api.object + 16)
+    mem.set_u32(this, api.object.m_ref_count, cxx.atomic_unsigned_int.ctor(0))
+    mem.set_u64(this, api.object.m_context, c_)
+    { let v = api.context.add_object(mem.u64(this, api.object.m_context), this, mem, sp)?; mem.set_u32(this, api.object.m_id, v) }
+}
+
+@inline(always) @overflow(wrap) pub fn api.object.inc_ref(this: u64, move mem: [u8]) {
+    let t1: u32 = mem.u32(this, api.object.m_ref_count)
+    let t2: u32 = cxx.atomic_unsigned_int.op_inc(mut t1)
+    mem.set_u32(this, api.object.m_ref_count, t1)
+}
+
+@overflow(wrap) pub fn api.object.dec_ref(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let t1: u32 = mem.u32(this, api.object.m_ref_count)
+    let t2: u32 = cxx.atomic_unsigned_int.op_dec(mut t1)
+    mem.set_u32(this, api.object.m_ref_count, t1)
+    if t2 == 0 {
+        api.context.del_object(mem.u64(this, api.object.m_context), this, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn api.context.add_object(this: u64, o: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    api.context.flush_objects(this, mem, fp)?
+    let id: u32 = table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.size(this + api.context.m_allocated_objects, mem)
+    if !vector_unsigned_int_false.empty(this + api.context.m_free_object_ids, mem) {
+        id = mem.u32(vector_unsigned_int_false.back(this + api.context.m_free_object_ids, mem))
+        vector_unsigned_int_false.pop_back(this + api.context.m_free_object_ids, mem)
+    }
+    mem.set_u64(fp, 0, o)
+    mem.set_u32(fp, 8, id)
+    table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.insert(this + api.context.m_allocated_objects, fp + 8, fp, mem, fp)?
+    return id
+}
+
+@overflow(wrap) pub fn api.context.del_object(this: u64, o: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !(o != 0) {
+        return
+    }
+    if mem.bool(this, api.context.m_concurrent_dec_ref) {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + api.context.m_mux, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        mem.set_u64(fp, 8, o)
+        let _ = vector_object_p_false.push_back(this + api.context.m_objects_to_flush, fp + 8, mem, fp)?
+    } else {
+        mem.set_u32(fp, 0, api.object.id(o, mem))
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + api.context.m_free_object_ids, fp, mem, fp)?
+        mem.set_u32(fp, 0, api.object.id(o, mem))
+        table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.remove(this + api.context.m_allocated_objects, fp, mem, fp)?
+        dealloc_object(o, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn api.context.dec_ref(this: u64, a: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.bool(this, api.context.m_concurrent_dec_ref) {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + api.context.m_mux, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        mem.set_u64(fp, 8, a)
+        let _ = vector_ast_p_false.push_back_ast_p_r(this + api.context.m_asts_to_flush, fp + 8, mem, fp)?
+    } else {
+        ast_manager.dec_ref_ast_p(api.context.m(this, mem), a, mem, fp)?
+    }
+}
+
+// flush_objects can only be called in the main thread.
+// This ensures that the calls to m().dec_ref() and dealloc(o)
+// only happens in the main thread.
+// Calls to dec_ref are allowed in other threads when m_concurrent_dec_ref is
+// set to true.
+@overflow(wrap) pub fn api.context.flush_objects(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !mem.bool(this, api.context.m_concurrent_dec_ref) {
+        return
+    }
+    {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + api.context.m_mux, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        if vector_ast_p_false.empty(this + api.context.m_asts_to_flush, mem) && vector_object_p_false.empty(this + api.context.m_objects_to_flush, mem) {
+            return
+        }
+        vector_ast_p_false.swap(this + api.context.m_asts_to_flush2, this + api.context.m_asts_to_flush, mem)
+        vector_object_p_false.swap(this + api.context.m_objects_to_flush2, this + api.context.m_objects_to_flush, mem)
+    }
+    {
+        let __range1: u64 = this + api.context.m_asts_to_flush2
+        let __begin1: u64 = vector_ast_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_ast_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let a: u64 = mem.u64(__begin1)
+            ast_manager.dec_ref_ast_p(api.context.m(this, mem), a, mem, fp)?
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = this + api.context.m_objects_to_flush2
+        let __begin1: u64 = vector_object_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_object_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let o: u64 = mem.u64(__begin1)
+            mem.set_u32(fp, 0, api.object.id(o, mem))
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + api.context.m_free_object_ids, fp, mem, fp)?
+            mem.set_u32(fp, 0, api.object.id(o, mem))
+            table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.remove(this + api.context.m_allocated_objects, fp, mem, fp)?
+            dealloc_object(o, mem, fp)?
+            __begin1 += 8
+        }
+    }
+    vector_object_p_false.reset(this + api.context.m_objects_to_flush2, mem)
+    vector_ast_p_false.reset(this + api.context.m_asts_to_flush2, mem)
+}
+
+@overflow(wrap) pub fn api.default_error_handler(ctx: u64, c_: u32, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    { let v = Z3_get_error_msg(ctx, c_, mem, fp); mem.set_u64(fp, 0, v) }
+    let _ = c.printf(S_Error_s_5eb9, fp, mem)
+    c.exit(1, mem, fp)
+}
+
+@inline(always) @overflow(wrap) pub fn api.context.add_plugins.ctor(this: u64, m: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    reg_decl_plugins(m, mem, sp)?
+}
+
+// ------------------------
+// Core
+// ------------------------
+@overflow(wrap) pub fn api.context.ctor(this: u64, p: u64, user_ref_count: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    tactic_manager.ctor(this, mem, fp)?
+    errdefer tactic_manager.dtor(this, mem, fp)
+    if p != 0 {
+        ast_context_params.ctor_ast_context_params_r(this + api.context.m_params, p, mem)
+    } else {
+        mem.zero(this + api.context.m_params, ast_context_params.sizeof)
+        ast_context_params.ctor(this + api.context.m_params, mem, fp)?
+    }
+    errdefer ast_context_params.dtor(this + api.context.m_params, mem)
+    mem.set_bool(this, api.context.m_user_ref_count, user_ref_count)
+    mem.set_bool(this, api.context.m_concurrent_dec_ref, false)
+    scoped_ptr_ast_manager.ctor(this + api.context.m_manager, ast_context_params.mk_ast_manager(this + api.context.m_params, mem, fp)?, mem)
+    errdefer scoped_ptr_ast_manager.dtor(this + api.context.m_manager, mem, fp)
+    scoped_ptr_cmd_context.ctor(this + api.context.m_cmd, 0, mem)
+    errdefer scoped_ptr_cmd_context.dtor(this + api.context.m_cmd, mem, fp)
+    api.context.add_plugins.ctor(this + api.context.m_plugins, api.context.m(this, mem), mem, fp)?
+    cxx.mutex.ctor(this + api.context.m_mux, mem)
+    arith_util.ctor(this + api.context.m_arith_util, api.context.m(this, mem), mem)
+    bv_util.ctor(this + api.context.m_bv_util, api.context.m(this, mem), mem, fp)?
+    datalog.dl_decl_util.ctor(this + api.context.m_datalog_util, api.context.m(this, mem), mem, fp)
+    errdefer datalog.dl_decl_util.dtor(this + api.context.m_datalog_util, mem, fp)
+    fpa_util.ctor(this + api.context.m_fpa_util, api.context.m(this, mem), mem, fp)?
+    seq_util.ctor(this + api.context.m_sutil, api.context.m(this, mem), mem, fp)?
+    errdefer seq_util.dtor(this + api.context.m_sutil, mem, fp)
+    recfun.util.ctor(this + api.context.m_recfun, api.context.m(this, mem), mem, fp)?
+    {
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mem)
+        defer params_ref.dtor(fp, mem, fp)
+        smt_params.ctor_params_ref_r(this + api.context.m_fparams, fp, mem, fp)?
+    }
+    errdefer smt_params.dtor(this + api.context.m_fparams, mem)
+    ptr_vector_ast.ctor(this + api.context.m_asts_to_flush, mem, fp)
+    errdefer ptr_vector_ast.dtor(this + api.context.m_asts_to_flush, mem, fp)
+    ptr_vector_ast.ctor(this + api.context.m_asts_to_flush2, mem, fp)
+    errdefer ptr_vector_ast.dtor(this + api.context.m_asts_to_flush2, mem, fp)
+    ptr_vector_object.ctor(this + api.context.m_objects_to_flush, mem, fp)
+    errdefer ptr_vector_object.dtor(this + api.context.m_objects_to_flush, mem, fp)
+    ptr_vector_object.ctor(this + api.context.m_objects_to_flush2, mem, fp)
+    errdefer ptr_vector_object.dtor(this + api.context.m_objects_to_flush2, mem, fp)
+    ref_vector_ast_ast_manager.ctor(this + api.context.m_ast_trail, api.context.m(this, mem), mem, fp)
+    errdefer ref_vector_ast_ast_manager.dtor(this + api.context.m_ast_trail, mem, fp)
+    ref_object.ctor(this + api.context.m_last_obj, mem)
+    errdefer ref_object.dtor(this + api.context.m_last_obj, mem, fp)
+    u_map_object_p.ctor(this + api.context.m_allocated_objects, mem, fp)?
+    errdefer u_map_object_p.dtor(this + api.context.m_allocated_objects, mem, fp)
+    svector_unsigned_int.ctor(this + api.context.m_free_object_ids, mem, fp)
+    errdefer svector_unsigned_int.dtor(this + api.context.m_free_object_ids, mem, fp)
+    cxx.string.ctor(this + api.context.m_string_buffer, mem)
+    errdefer cxx.string.dtor(this + api.context.m_string_buffer, mem)
+    cxx.string.ctor(this + api.context.m_exception_msg, mem)
+    errdefer cxx.string.dtor(this + api.context.m_exception_msg, mem)
+    ptr_vector_event_handler.ctor(this + api.context.m_interruptable, mem, fp)
+    errdefer ptr_vector_event_handler.dtor(this + api.context.m_interruptable, mem, fp)
+    sbuffer_char.ctor(this + api.context.m_char_buffer, mem, fp)
+    errdefer sbuffer_char.dtor(this + api.context.m_char_buffer, mem, fp)
+    mem.set_u64(this, api.context.m_parser, 0)
+    reslimit.ctor(this + api.context.m_limit, mem, fp)
+    errdefer reslimit.dtor(this + api.context.m_limit, mem, fp)
+    api.pmanager.ctor(this + api.context.m_pmanager, this + api.context.m_limit, mem, fp)?
+    errdefer api.pmanager.dtor(this + api.context.m_pmanager, mem, fp)
+    mpq_manager_false.ctor(this + api.context.m_rcf_qm, mem, fp)?
+    errdefer mpq_manager_false.dtor(this + api.context.m_rcf_qm, mem, fp)
+    scoped_ptr_manager.ctor(this + api.context.m_rcf_manager, 0, mem)
+    errdefer scoped_ptr_manager.dtor(this + api.context.m_rcf_manager, mem, fp)
+    mem.set_u32(this, api.context.m_error_code, Z3_OK)
+    mem.set_u32(this, api.context.m_print_mode, Z3_PRINT_SMTLIB_FULL)
+    mem.set_u64(this, api.context.m_error_handler, F_api.default_error_handler)
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_bv_d1de, mem, fp)?; mem.set_i32(this, api.context.m_bv_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_pb_2d28, mem, fp)?; mem.set_i32(this, api.context.m_pb_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_array_0c04, mem, fp)?; mem.set_i32(this, api.context.m_array_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_datatype_b908, mem, fp)?; mem.set_i32(this, api.context.m_dt_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_datalog_relation_1dd4, mem, fp)?; mem.set_i32(this, api.context.m_datalog_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_fpa_3545, mem, fp)?; mem.set_i32(this, api.context.m_fpa_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_seq_dee4, mem, fp)?; mem.set_i32(this, api.context.m_seq_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_char_2ad8, mem, fp)?; mem.set_i32(this, api.context.m_char_fid, v) }
+    { let v = ast_manager.mk_family_id_char_p(api.context.m(this, mem), S_specrels_c3ae, mem, fp)?; mem.set_i32(this, api.context.m_special_relations_fid, v) }
+    { let v = ast_manager.get_plugin(api.context.m(this, mem), mem.i32(this, api.context.m_dt_fid), mem, fp); mem.set_u64(this, api.context.m_dt_plugin, v) }
+    install_tactics(this, mem, fp)?
+}
+
+@overflow(wrap) pub fn api.context.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    try {
+        defer tactic_manager.dtor(this, mem, fp)
+        defer ast_context_params.dtor(this + api.context.m_params, mem)
+        defer scoped_ptr_ast_manager.dtor(this + api.context.m_manager, mem, fp)
+        defer scoped_ptr_cmd_context.dtor(this + api.context.m_cmd, mem, fp)
+        defer datalog.dl_decl_util.dtor(this + api.context.m_datalog_util, mem, fp)
+        defer seq_util.dtor(this + api.context.m_sutil, mem, fp)
+        defer smt_params.dtor(this + api.context.m_fparams, mem)
+        defer ptr_vector_ast.dtor(this + api.context.m_asts_to_flush, mem, fp)
+        defer ptr_vector_ast.dtor(this + api.context.m_asts_to_flush2, mem, fp)
+        defer ptr_vector_object.dtor(this + api.context.m_objects_to_flush, mem, fp)
+        defer ptr_vector_object.dtor(this + api.context.m_objects_to_flush2, mem, fp)
+        defer ref_vector_ast_ast_manager.dtor(this + api.context.m_ast_trail, mem, fp)
+        defer ref_object.dtor(this + api.context.m_last_obj, mem, fp)
+        defer u_map_object_p.dtor(this + api.context.m_allocated_objects, mem, fp)
+        defer svector_unsigned_int.dtor(this + api.context.m_free_object_ids, mem, fp)
+        defer cxx.string.dtor(this + api.context.m_string_buffer, mem)
+        defer cxx.string.dtor(this + api.context.m_exception_msg, mem)
+        defer ptr_vector_event_handler.dtor(this + api.context.m_interruptable, mem, fp)
+        defer sbuffer_char.dtor(this + api.context.m_char_buffer, mem, fp)
+        defer reslimit.dtor(this + api.context.m_limit, mem, fp)
+        defer api.pmanager.dtor(this + api.context.m_pmanager, mem, fp)
+        defer mpq_manager_false.dtor(this + api.context.m_rcf_qm, mem, fp)
+        defer scoped_ptr_manager.dtor(this + api.context.m_rcf_manager, mem, fp)
+        if mem.u64(this, api.context.m_parser) != 0 {
+            smt2.free_parser(mem.u64(this, api.context.m_parser), mem, fp)?
+        }
+        let _ = ref_object.op_assign(this + api.context.m_last_obj, 0, mem, fp)?
+        api.context.flush_objects(this, mem, fp)?
+        {
+            let __range1: u64 = this + api.context.m_allocated_objects
+            let __begin1 = fp
+            core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef.st(__begin1, table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.begin(__range1, mem, fp), mem)
+            let __end1: core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef = table2map_default_map_entry_unsigned_int_object_p_u_hash_u_eq.end(__range1, mem, fp)
+            while core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef.op_ne(core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef.ld(__begin1, mem), __end1) {
+                let kv: u64 = core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef.op_deref(__begin1, mem)
+                let val: u64 = mem.u64(kv, _key_data_unsigned_int_object_p.m_value)
+                dealloc_object(val, mem, fp)?
+                let _ = core_hashtable_default_map_entry_unsigned_int_object_p_table2map_default_map_entry_unsigned__51ca45ef.op_inc(__begin1, mem)
+            }
+        }
+        if ast_context_params.owns_manager(this + api.context.m_params, mem) {
+            let _ = scoped_ptr_ast_manager.detach(this + api.context.m_manager, mem)
+        }
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@overflow(wrap) pub fn api.context.set_interruptable.ctor(this: u64, ctx: u64, i: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(this, api.context.set_interruptable.m_ctx, ctx)
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, ctx + api.context.m_mux, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u64(fp, 8, i)
+    let _ = vector_event_handler_p_false.push_back(mem.u64(this, api.context.set_interruptable.m_ctx) + api.context.m_interruptable, fp + 8, mem, fp)?
+}
+
+@overflow(wrap) pub fn api.context.set_interruptable.dtor(this: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, mem.u64(this, api.context.set_interruptable.m_ctx) + api.context.m_mux, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    vector_event_handler_p_false.pop_back(mem.u64(this, api.context.set_interruptable.m_ctx) + api.context.m_interruptable, mem)
+}
+
+@overflow(wrap) pub fn api.context.interrupt(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + api.context.m_mux, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    {
+        let __range1: u64 = this + api.context.m_interruptable
+        let __begin1: u64 = vector_event_handler_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_event_handler_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let eh: u64 = mem.u64(__begin1)
+            event_handler.op_call.v(eh, API_INTERRUPT_EH_CALLER, mem, fp)
+            __begin1 += 8
+        }
+    }
+    reslimit.cancel(this + api.context.m_limit, mem, fp)
+    reslimit.cancel(ast_manager.limit(api.context.m(this, mem)), mem, fp)
+}
+
+@overflow(wrap) pub fn api.context.set_error_code_Z3_error_code_char_p(this: u64, err: u32, opt_msg: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u32(this, api.context.m_error_code, err)
+    if err.to_i32() != Z3_OK.to_i32() {
+        cxx.string.clear(this + api.context.m_exception_msg, mem)
+        if opt_msg != 0 {
+            let _ = cxx.string.op_assign_char_p(this + api.context.m_exception_msg, opt_msg, mem)
+        }
+        api.context.invoke_error_handler(this, err, mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn api.context.set_error_code_Z3_error_code_std.string_r(this: u64, err: u32, opt_msg: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u32(this, api.context.m_error_code, err)
+    if err.to_i32() != Z3_OK.to_i32() {
+        let _ = cxx.string.op_assign_string_r_2(this + api.context.m_exception_msg, opt_msg, mem)
+        api.context.invoke_error_handler(this, err, mem, sp)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn api.context.mk_external_string(this: u64, str_: u64, move mem: [u8]) -> u64 {
+    let _ = cxx.string.op_assign_string_r_2(this + api.context.m_string_buffer, str_, mem)
+    return cxx.string.c_str(this + api.context.m_string_buffer, mem)
+}
+
+@overflow(wrap) pub fn api.context.mk_numeral_core(this: u64, n: u64, s: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let e: u64 = 0
+    let fid: i32 = decl.get_family_id(s, mem)
+    if fid == arith_family_id {
+        e = arith_util.mk_numeral_rational_r_sort_p_c(this + api.context.m_arith_util, n, s, mem, fp)?
+    } else if fid == mem.i32(this, api.context.m_bv_fid) {
+        e = bv_util.mk_numeral_rational_r_sort_p_c(this + api.context.m_bv_util, n, s, mem, fp)?
+    } else if fid == api.context.get_datalog_fid(this, mem) && rational.is_uint64(n, mem) {
+        let sz = fp
+        if (datalog.dl_decl_util.try_get_size(this + api.context.m_datalog_util, s, sz, mem) && ({ let t1: u64 = rational.get_uint64(n, mem); mem.u64(sz) <= t1 })) {
+            api.context.invoke_error_handler(this, Z3_INVALID_ARG, mem, fp)
+        }
+        let t2: u64 = rational.get_uint64(n, mem)
+        e = datalog.dl_decl_util.mk_numeral(this + api.context.m_datalog_util, t2, s, mem, fp)?
+    } else if fid == mem.i32(this, api.context.m_fpa_fid) {
+        let tmp = fp
+        scoped_mpf.ctor_mpf_manager_r(tmp, fpa_util.fm(api.context.fpautil(this), mem), mem, fp)
+        defer scoped_mpf.dtor(tmp, mem, fp)
+        let t3: u64 = fpa_util.fm(api.context.fpautil(this), mem)
+        let t4: f64 = rational.get_double(n, mem)
+        let t5: u32 = fpa_util.get_sbits(api.context.fpautil(this), s, mem)
+        let t6: u32 = fpa_util.get_ebits(api.context.fpautil(this), s, mem)
+        mpf_manager.set_mpf_r_unsigned_int_unsigned_int_double(t3, _scoped_numeral_mpf_manager.to_numeral_r(tmp), t6, t5, t4, mem, fp)?
+        e = fpa_util.mk_value(api.context.fpautil(this), _scoped_numeral_mpf_manager.to_numeral_r(tmp), mem, fp)?
+    } else {
+        api.context.invoke_error_handler(this, Z3_INVALID_ARG, mem, fp)
+    }
+    api.context.save_ast_trail(this, e, mem, fp)?
+    return e
+}
+
+@overflow(wrap) pub fn api.context.mk_and(this: u64, num_exprs: u32, exprs: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    match num_exprs {
+        0 => {
+            return ast_manager.mk_true(api.context.m(this, mem), mem)
+        }
+        1 => {
+            api.context.save_ast_trail(this, mem.u64(exprs), mem, sp)?
+            return mem.u64(exprs)
+        }
+        _ => {
+            {
+                let a: u64 = ast_manager.mk_and_unsigned_int_expr_p_p(api.context.m(this, mem), num_exprs, exprs, mem, sp)?
+                api.context.save_ast_trail(this, a, mem, sp)?
+                return a
+            }
+        }
+    }
+    return 0
+}
+
+@overflow(wrap) pub fn api.context.save_ast_trail(this: u64, n: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.bool(this, api.context.m_user_ref_count) {
+        // Corner case bug: n may be in m_ast_trail, and this is the only reference to n.
+        // When, we execute reset() it is deleted
+        // To avoid this bug, I bump the reference counter before resetting m_ast_trail
+        let node = fp
+        obj_ref_ast_ast_manager.ctor(node, n, api.context.m(this, mem), mem)
+        defer obj_ref_ast_ast_manager.dtor(node, mem, fp)
+        ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.reset(this + api.context.m_ast_trail, mem, fp)?
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back_ast_manager(this + api.context.m_ast_trail, node, mem, fp)?
+    } else {
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + api.context.m_ast_trail, n, mem, fp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn api.context.save_multiple_ast_trail(this: u64, n: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + api.context.m_ast_trail, n, mem, sp)?
+}
+
+@overflow(wrap) pub fn api.context.reset_last_result(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.bool(this, api.context.m_user_ref_count) {
+        ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.reset(this + api.context.m_ast_trail, mem, sp)?
+    }
+    let _ = ref_object.op_assign(this + api.context.m_last_obj, 0, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn api.context.save_object(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_object.op_assign(this + api.context.m_last_obj, r, mem, sp)?
+}
+
+@overflow(wrap) pub fn api.context.handle_exception(this: u64, ex: u64, move mem: [u8], sp: u64) needs { Os } {
+    if z3_exception.has_error_code(ex, mem) {
+        match z3_exception.error_code.v(ex, mem) {
+            101 => {
+                api.context.set_error_code_Z3_error_code_char_p(this, Z3_MEMOUT_FAIL, 0, mem, sp)
+            }
+            103 => {
+                api.context.set_error_code_Z3_error_code_char_p(this, Z3_PARSER_ERROR, cxx.exception.what.v(ex, mem), mem, sp)
+            }
+            106 => {
+                api.context.set_error_code_Z3_error_code_char_p(this, Z3_INVALID_ARG, 0, mem, sp)
+            }
+            108 => {
+                api.context.set_error_code_Z3_error_code_char_p(this, Z3_FILE_ACCESS_ERROR, 0, mem, sp)
+            }
+            _ => {
+                api.context.set_error_code_Z3_error_code_char_p(this, Z3_INTERNAL_FATAL, 0, mem, sp)
+            }
+        }
+    } else {
+        api.context.set_error_code_Z3_error_code_char_p(this, Z3_EXCEPTION, cxx.exception.what.v(ex, mem), mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn api.context.invoke_error_handler(this: u64, c_: u32, move mem: [u8], sp: u64) needs { Os } {
+    if mem.u64(this, api.context.m_error_handler) != 0 {
+        // error handler can do crazy stuff such as longjmp
+        ctx_enable_logging(mem)
+        call_ptr11(mem.u64(this, api.context.m_error_handler), this, c_, mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn api.context.check_sorts(this: u64, n: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 432
+    if !ast_manager.check_sorts(api.context.m(this, mem), n, mem, fp)? {
+        match ast.get_kind(n, mem).to_i32() {
+            0 => {
+                {
+                    let buffer_ = fp
+                    cxx.ostringstream.ctor(buffer_, mem)
+                    defer cxx.ostringstream.dtor(buffer_, mem)
+                    let a: u64 = to_app_ast_p(n)
+                    {
+                        mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 376, app.get_decl(a, mem), api.context.m(this, mem), 0, 0, 0, mem, fp)
+                        defer mk_pp.dtor(fp + 376, mem, fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(buffer_, fp + 376, mem, fp)?, S_applied_to_dfaa, mem)
+                    }
+                    if app.get_num_args(a, mem) > 1 {
+                        let _ = cxx.op_shl_ostream_r_char(buffer_, '\n', mem, fp)
+                    }
+                    {
+                        let i: u32 = 0
+                        while i < app.get_num_args(a, mem) {
+                            mk_bounded_pp.ctor(fp + 376, app.get_arg(a, i, mem), api.context.m(this, mem), 3, mem)
+                            mk_bounded_pp.st(fp + 400, mk_bounded_pp.ld(fp + 376, mem), mem)
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(buffer_, fp + 400, mem, fp)?, S_of_sort_c458, mem)
+                            {
+                                let t1: u64 = api.context.m(this, mem)
+                                mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 376, expr.get_sort(app.get_arg(a, i, mem), mem, fp)?, t1, 0, 0, 0, mem, fp)
+                                defer mk_pp.dtor(fp + 376, mem, fp)
+                                let _ = cxx.op_shl_ostream_r_char(op_shl_std.ostream_r_mk_ismt2_pp_r(buffer_, fp + 376, mem, fp)?, '\n', mem, fp)
+                            }
+                            i += 1
+                        }
+                    }
+                    let str_ = fp + 376
+                    cxx.ostringstream.str_(str_, buffer_, mem)
+                    defer cxx.string.dtor(str_, mem)
+                    mem.set_u64(fp, 408, cxx.string.c_str(str_, mem))
+                    warning_msg(S_s_3e52, fp + 408, mem, fp)?
+                }
+            }
+            1 | 2 | 3 | 4 => {
+            }
+            _ => {}
+        }
+        api.context.set_error_code_Z3_error_code_char_p(this, Z3_SORT_ERROR, 0, mem, fp)
+    }
+}
+
+// ------------------------
+// RCF manager
+// -----------------------
+@overflow(wrap) pub fn api.context.rcfm(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if scoped_ptr_manager.get(this + api.context.m_rcf_manager, mem) == 0 {
+        {
+            let t1: u64 = memory.allocate(8, mem, fp)?
+            mem.zero(fp, params_ref.sizeof)
+            params_ref.ctor(fp, mem)
+            defer params_ref.dtor(fp, mem, fp)
+            realclosure.manager.ctor(t1, this + api.context.m_limit, this + api.context.m_rcf_qm, fp, 0, mem)
+            let _ = scoped_ptr_manager.op_assign(this + api.context.m_rcf_manager, t1, mem, fp)?
+        }
+    }
+    return scoped_ptr_manager.get(this + api.context.m_rcf_manager, mem)
+}
+
+// ------------------------
+// Context creation API
+// ------------------------
+@overflow(wrap) pub fn Z3_mk_context(c_: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_mk_context(c_, mem, fp)
+        }
+        memory.initialize(4294967295, mem, fp)?
+        let t2: u64 = memory.allocate(3056, mem, fp)?
+        api.context.ctor(t2, c_, false, mem, fp)?
+        let r: u64 = t2
+        loop {
+            let tmp_ret: u64 = r
+            if z3_log_ctx.enabled(_LOG_CTX, mem) {
+                {
+                    SetR(tmp_ret, mem, fp)
+                }
+            }
+            return tmp_ret
+            break
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            return 0
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return 0
+}
+
+@overflow(wrap) pub fn Z3_mk_context_rc(c_: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_mk_context_rc(c_, mem, fp)
+        }
+        memory.initialize(4294967295, mem, fp)?
+        set_default_exit_action(exit_action.throw_exception, mem)
+        let t2: u64 = memory.allocate(3056, mem, fp)?
+        api.context.ctor(t2, c_, true, mem, fp)?
+        let r: u64 = t2
+        loop {
+            let tmp_ret: u64 = r
+            if z3_log_ctx.enabled(_LOG_CTX, mem) {
+                {
+                    SetR(tmp_ret, mem, fp)
+                }
+            }
+            return tmp_ret
+            break
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            return 0
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return 0
+}
+
+@overflow(wrap) pub fn Z3_del_context(c_: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_del_context(c_, mem, fp)
+        }
+        {
+            api.context.reset_error_code(mk_c(c_), mem)
+        }
+        dealloc_context_api.context_p(mk_c(c_), mem, fp)?
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            let ex: u64 = rt.catch_as(e1, 46, mem)
+            api.context.handle_exception(mk_c(c_), ex, mem, fp)
+            return
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@overflow(wrap) pub fn Z3_interrupt(c_: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_interrupt(c_, mem, fp)
+        }
+        api.context.interrupt(mk_c(c_), mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn Z3_enable_concurrent_dec_ref(c_: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_enable_concurrent_dec_ref(c_, mem, fp)
+        }
+        api.context.enable_concurrent_dec_ref(mk_c(c_), mem)
+    }
+}
+
+@overflow(wrap) pub fn Z3_toggle_warning_messages(enabled: bool, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_toggle_warning_messages(enabled, mem, fp)
+    }
+    enable_warning_messages(bool_i32(enabled) != 0, mem)
+}
+
+@overflow(wrap) pub fn Z3_inc_ref(c_: u64, a: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_inc_ref(c_, a, mem, fp)
+        }
+        {
+            api.context.reset_error_code(mk_c(c_), mem)
+        }
+        api.context.flush_objects(mk_c(c_), mem, fp)?
+        ast_manager.inc_ref_ast_p(api.context.m(mk_c(c_), mem), to_ast(a), mem)
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            let ex: u64 = rt.catch_as(e1, 46, mem)
+            api.context.handle_exception(mk_c(c_), ex, mem, fp)
+            return
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@overflow(wrap) pub fn Z3_dec_ref(c_: u64, a: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_dec_ref(c_, a, mem, fp)
+        }
+        if a != 0 && ast.get_ref_count(to_ast(a), mem) == 0 {
+            // the error is unchecked (but should not happen) in GC'ed wrappers
+            {
+                api.context.reset_error_code(mk_c(c_), mem)
+            }
+            {
+                api.context.set_error_code_Z3_error_code_char_p(mk_c(c_), Z3_DEC_REF_ERROR, 0, mem, fp)
+            }
+            return
+        }
+        if a != 0 {
+            api.context.dec_ref(mk_c(c_), to_ast(a), mem, fp)?
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            let ex: u64 = rt.catch_as(e1, 46, mem)
+            api.context.handle_exception(mk_c(c_), ex, mem, fp)
+            return
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@overflow(wrap) pub fn Z3_get_version(major: u64, minor: u64, build_number: u64, revision_number: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_get_version(major, minor, build_number, revision_number, mem, fp)
+    }
+    mem.set_u32(major, 0, 4)
+    mem.set_u32(minor, 0, 14)
+    mem.set_u32(build_number, 0, 1)
+    mem.set_u32(revision_number, 0, 0)
+}
+
+@overflow(wrap) pub fn Z3_get_full_version(move mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_get_full_version(mem, fp)
+    }
+    return S_Z3_4_14_1_0_ce04
+}
+
+@overflow(wrap) pub fn Z3_enable_trace(tag: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    memory.initialize(4294967295, mem, fp)?
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_enable_trace(tag, mem, fp)
+    }
+    // Tag is a string that was probably not allocated by Z3. Create a copy using symbol.
+    symbol.ctor_char_p(fp + 8, tag, mem, fp)?
+    let tag_sym: u64 = mem.u64(fp, 8)
+    enable_trace(symbol.bare_str(tag_sym))
+}
+
+@overflow(wrap) pub fn Z3_disable_trace(tag: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_disable_trace(tag, mem, fp)
+    }
+    disable_trace(tag)
+}
+
+@overflow(wrap) pub fn Z3_reset_memory(move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_reset_memory(mem, fp)
+    }
+    memory.finalize(false, mem, fp)?
+    memory.initialize(0, mem, fp)?
+}
+
+@overflow(wrap) pub fn Z3_finalize_memory(move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_finalize_memory(mem, fp)
+    }
+    memory.finalize(true, mem, fp)?
+}
+
+@overflow(wrap) pub fn Z3_get_error_code(c_: u64, move mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_get_error_code(c_, mem, fp)
+    }
+    return api.context.get_error_code(mk_c(c_), mem)
+}
+
+@overflow(wrap) pub fn Z3_set_error_handler(c_: u64, h: u64, move mem: [u8]) {
+    {
+        api.context.reset_error_code(mk_c(c_), mem)
+    }
+    api.context.set_error_handler(mk_c(c_), h, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn Z3_set_error(c_: u64, e: u32, move mem: [u8], sp: u64) needs { Os } {
+    {
+        api.context.set_error_code_Z3_error_code_char_p(mk_c(c_), e, 0, mem, sp)
+    }
+}
+
+@overflow(wrap) pub fn _get_error_msg(c_: u64, err: u32, mem: [u8]) -> u64 {
+    if c_ != 0 {
+        let msg: u64 = api.context.get_exception_msg(mk_c(c_), mem)
+        if msg != 0 && mem.i8(msg) != 0 {
+            return msg
+        }
+    }
+    match err.to_i32() {
+        0 => {
+            return S_ok_06dd
+        }
+        1 => {
+            return S_type_error_db68
+        }
+        2 => {
+            return S_index_out_of_bounds_5461
+        }
+        3 => {
+            return S_invalid_argument_9715
+        }
+        4 => {
+            return S_parser_error_5a29
+        }
+        5 => {
+            return S_parser_data_is_not_available_45d3
+        }
+        6 => {
+            return S_invalid_pattern_304b
+        }
+        7 => {
+            return S_out_of_memory_571e
+        }
+        8 => {
+            return S_file_access_error_5b9e
+        }
+        9 => {
+            return S_internal_error_8585
+        }
+        10 => {
+            return S_invalid_usage_83c0
+        }
+        11 => {
+            return S_invalid_dec_ref_command_ae32
+        }
+        12 => {
+            return S_Z3_exception_f664
+        }
+        _ => {
+            return S_unknown_2d68
+        }
+    }
+    return 0
+}
+
+@overflow(wrap) pub fn Z3_get_error_msg(c_: u64, err: u32, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let _LOG_CTX = fp
+    z3_log_ctx.ctor(_LOG_CTX, mem)
+    defer z3_log_ctx.dtor(_LOG_CTX, mem)
+    if z3_log_ctx.enabled(_LOG_CTX, mem) {
+        log_Z3_get_error_msg(c_, err, mem, fp)
+    }
+    return _get_error_msg(c_, err, mem)
+}
+
+@overflow(wrap) pub fn Z3_set_ast_print_mode(c_: u64, mode: u32, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let _LOG_CTX = fp
+        z3_log_ctx.ctor(_LOG_CTX, mem)
+        defer z3_log_ctx.dtor(_LOG_CTX, mem)
+        if z3_log_ctx.enabled(_LOG_CTX, mem) {
+            log_Z3_set_ast_print_mode(c_, mode, mem, fp)
+        }
+        {
+            api.context.reset_error_code(mk_c(c_), mem)
+        }
+        api.context.set_print_mode(mk_c(c_), mode, mem)
+    }
+}

@@ -3,12 +3,12 @@ namespace NAMESPACE
 // The parts of the C library that the programs use: memory, strings, files, formatted output, numbers.
 
 // Addresses of its variables.
-const C_ERRNO: u64 = 48
-const C_NAME: u64 = 88
-const C_TOP: u64 = 96
-const C_FILES: u64 = 104
-const C_FILE0: u64 = 128
-const C_BINS: u64 = 1024
+const C_ERRNO: u64 = LOW + 48
+const C_NAME: u64 = LOW + 88
+const C_TOP: u64 = LOW + 96
+const C_FILES: u64 = LOW + 104
+const C_FILE0: u64 = LOW + 128
+const C_BINS: u64 = LOW + 1024
 
 // ---------------------------------------------------------------- memory
 
@@ -41,9 +41,11 @@ const C_BINS: u64 = 1024
     }
     rt.newBlock(n, size, mem)
 }
-@inline(never) @overflow(wrap) fn rt.newBlock(n: u64, size: u64, move mem: [u8]) -> u64 {
+/// So much is left when the memory is full: an exception that says so needs some itself.
+const SPARE: u64 = 1048576
+@inline(never) @overflow(wrap) fn rt.newBlock(n: u64, size: u64, move mem: [u8], left: u64 = SPARE) -> u64 {
     let at = mem.u64(0, C_TOP)
-    if size > 0x100000000000 || at + rt.roomOf(n) > mem.len - BEHIND { mem.set_i32(0, C_ERRNO, 12); return 0 }
+    if size > 0x100000000000 || at + rt.roomOf(n) > mem.len - BEHIND - left { mem.set_i32(0, C_ERRNO, 12); return 0 }
     mem.set_u64(0, C_TOP, at + rt.roomOf(n))
     mem.set_u64(at, 0, n)
     at + 8
@@ -71,7 +73,7 @@ const C_BINS: u64 = 1024
         return p
     }
     // The last block grows where it is.
-    if p - 8 + had == mem.u64(0, C_TOP) && p - 8 + room <= mem.len - BEHIND { mem.set_u64(0, C_TOP, p - 8 + room); mem.set_u64(p - 8, 0, n); return p }
+    if p - 8 + had == mem.u64(0, C_TOP) && p - 8 + room <= mem.len - BEHIND - SPARE { mem.set_u64(0, C_TOP, p - 8 + room); mem.set_u64(p - 8, 0, n); return p }
     let q = c.malloc(size, mem)
     if q == 0 { return 0 }
     mem.move_bytes(q, p, old - 8)
@@ -92,7 +94,8 @@ pub fn c.malloc_usable_size(p: u64, mem: [u8]) -> u64 { if p == 0 { 0 } else { m
 
 // ---------------------------------------------------------------- strings
 
-@overflow(wrap) pub fn c.strlen(s: u64, mem: [u8]) -> u64 { let n: u64 = 0; while mem.u8(s + n) != 0 { n += 1 }; n }
+/// Without a text it is 0. The C library would crash; Z3 asks that when it is given a parameter whose name also exists without a module, such as `nlsat.max_memory`, and then says that there is none.
+@overflow(wrap) pub fn c.strlen(s: u64, mem: [u8]) -> u64 { if s == 0 { return 0 }; let n: u64 = 0; while mem.u8(s + n) != 0 { n += 1 }; n }
 @overflow(wrap) pub fn c.strcmp(a: u64, b: u64, mem: [u8]) -> i32 {
     let i: u64 = 0
     while true { let x = mem.u8(a + i); let y = mem.u8(b + i); if x != y || x == 0 { return x.to_i32() - y.to_i32() }; i += 1 }

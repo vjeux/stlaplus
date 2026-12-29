@@ -2206,6 +2206,12 @@ final class Compiler implements ToolGlobals {
     V[] l = v instanceof V.Seq ? ((V.Seq) v).vals : ((V.Fcn) v).vals; Value[] w = new Value[l.length]; for (int i = 0; i < w.length; i++) if ((w[i] = like(l[i])) == null) return null;
     return v instanceof V.Seq ? new TupleValue(w) : V2.build(new V.Fcn(((V.Fcn) v).kind, ((V.Fcn) v).dom, V2.known(w)), null, null);
   }
+  /** Whether all elements of a sequence are in a set, one after the other as in TLC: `x \in Seq(S)`. */
+  private int sequence(V x, V s) {
+    if (kind(x) != 6) throw ask("a member of a set of sequences"); V.Seq q = seq(x); int r = code.constant(1);
+    for (int i = 0; i < q.vals.length; i++) { int j = i, k = r; r = code.and(k, lazily(code.and(k, code.op(Code.LT, code.constant(i), q.len)), () -> member(q.vals[j], s), 1)); }
+    return r;
+  }
   private int contains(V x, V s) {
     if (s instanceof V.Filter) return within(x, (V.Filter) s);
     if (s instanceof V.Loose) { V.Loose w = (V.Loose) s; if (!near(x, w.from)) throw ask("a value that TLC may not be able to look for in a set"); return member(x, w.set); }
@@ -2214,12 +2220,7 @@ final class Compiler implements ToolGlobals {
     if (s instanceof V.Lots) {
       V.Lots w = (V.Lots) s; V[] p = w.parts;
       switch (w.kind) {
-        case V.Lots.SEQUENCES: {
-          if (kind(x) != 6) throw ask("a member of a set of sequences");
-          V.Seq q = seq(x); int r = code.constant(1);
-          for (int i = 0; i < q.vals.length; i++) { int j = i, k = r; r = code.and(k, lazily(code.and(k, code.op(Code.LT, code.constant(i), q.len)), () -> member(q.vals[j], p[0]), 1)); }
-          return r;
-        }
+        case V.Lots.SEQUENCES: return sequence(x, p[0]);
         case V.Lots.CUP: return lazily(code.not(member(x, p[0])), () -> member(x, p[1]), 1);
         case V.Lots.CAP: return lazily(member(x, p[0]), () -> member(x, p[1]), 0);
         case V.Lots.DIFF: return lazily(member(x, p[0]), () -> code.not(member(x, p[1])), 0);
@@ -2246,7 +2247,11 @@ final class Compiler implements ToolGlobals {
       int k = kind(x);
       if (v instanceof IntervalValue) { IntervalValue i = (IntervalValue) v; if (k == 3) return code.constant(0); if (k != 1) { if (i.low > i.high) return code.constant(0); throw ask("not a number in an interval", true); } int n = num(x); return code.and(code.not(code.op(Code.LT, n, code.constant(i.low))), code.not(code.op(Code.LT, code.constant(i.high), n))); }
       if (v instanceof UserValue) {
-        String n = Filled.range(v) != null ? "a set of sequences" : v.toString();
+        Value of = Filled.range(v); if (of != null) {
+          // Only if that needs no question and never leaves the state to TLC. Else one answer for the whole sequence is better: TLC can look into an S that nobody has sorted, and the code can't.
+          Code.Ins had = code.cur.last; int r = sequence(x, known(of)); if (Code.asks(had == null ? code.cur.first : had.next)) throw ask("a member of a set of sequences"); return r;
+        }
+        String n = v.toString();
         if (k == 1 && n.equals("Nat")) return code.not(code.op(Code.LT, num(x), code.constant(0)));
         if (k == 1 && n.equals("Int") || k == 2 && n.equals("STRING")) return code.constant(1);
         throw ask("a member of " + n);

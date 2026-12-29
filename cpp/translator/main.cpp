@@ -152,8 +152,8 @@ static int translate(const char *self, const std::vector<std::string> &a) {
   fs::create_directories(tmp);
   std::ifstream in(a[0]);
   if (!in) { std::cerr << "cannot read " << a[0] << std::endl; return 2; }
-  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/", "--absent", (tmp / "absent.txt").string(), "--names", (tmp / "names.txt").string()};
-  std::string l, out = here.string();
+  std::vector<std::string> owns, files, flags, unit, last = {"--source", "=" + src.string() + "/", "--absent", (tmp / "absent.txt").string(), "--names", (tmp / "names.txt").string()};
+  std::string l, out = here.string(), as;
   // TRANSLATOR_AUDIT=1: counts in the build directory what became of each assignment and statement, see audit.cpp.
   if (getenv("TRANSLATOR_AUDIT")) unit.push_back("--audit");
   while (std::getline(in, l)) {
@@ -166,12 +166,16 @@ static int translate(const char *self, const std::vector<std::string> &a) {
     else if (k == "files") { std::ifstream f(here / v); while (std::getline(f, v)) if (!v.empty() && v[0] != '#') files.push_back(v); }
     else if (k == "flag") flags.push_back(v);
     else if (k == "include") flags.push_back("-I" + (src / v).string());
-    else if (k == "own") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-I" + h); unit.push_back("--dir"); unit.push_back(h + "=" + v + "/"); last.push_back("--source"); last.push_back(v + "/=" + h); }
+    else if (k == "own") { std::string h = fs::canonical(here / v).string() + "/"; owns.push_back(h); flags.push_back("-I" + h); unit.push_back("--dir"); unit.push_back(h + "=" + v + "/"); last.push_back("--source"); last.push_back(v + "/=" + h); }
     else if (k == "strip") { unit.push_back("--strip"); unit.push_back(v); }
     else if (k == "headers") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-isystem"); flags.push_back(h); unit.push_back("--dir"); unit.push_back(h + "=cxx/"); last.push_back("--source"); last.push_back("cxx/=" + h); }
     else if (k == "runtime") { last.push_back("--runtime"); last.push_back((here / v).string()); }
-    else if (k == "namespace" || k == "program" || k == "stops" || k == "instead") { last.push_back("--" + k); last.push_back(v); }
+    // A file with one function on each line that other programs call: its name here and there.
+    else if (k == "exports") { std::ifstream f(here / v); std::string n, m; while (std::getline(f, v)) if (!v.empty() && v[0] != '#') { std::istringstream x(v); x >> n >> m; last.push_back("--export"); last.push_back(n); last.push_back(m); } }
+    else if (k == "namespace" || k == "program" || k == "stops" || k == "instead" || k == "escaped" || k == "system") { last.push_back("--" + k); last.push_back(v); }
     else if (k == "out") out = (here / v).string();
+    // What the original has in `__FILE__` in front of the name.
+    else if (k == "files-as") as = v;
     else { std::cerr << "unknown word in the configuration: " << k << std::endl; return 2; }
   }
   std::vector<std::string> units;
@@ -193,10 +197,13 @@ static int translate(const char *self, const std::vector<std::string> &a) {
       for (const char *x : {"--", "-nostdinc++", "-Wno-everything"}) c.push_back(x);
       bool plainC = f.size() > 2 && f.compare(f.size() - 2, 2, ".c") == 0;
       // `__FILE__`. The proof manager compiles LS4's file in C where it lies, with `cc -c aiger.c`.
-      c.push_back("-fmacro-prefix-map=" + (plainC && dir.empty() ? (src / f).parent_path() : src).string() + "/=");
+      c.push_back("-fmacro-prefix-map=" + (plainC && dir.empty() ? (src / f).parent_path() : src).string() + "/=" + as);
+      // A source file that lies in a directory of our own under the same name takes the place of the original one, as headers do.
+      std::string at = dir.empty() ? (src / f).string() : f;
+      if (dir.empty()) for (auto &h : owns) if (fs::exists(h + f)) { at = h + f; c.push_back("-fmacro-prefix-map=" + h + "=" + as); }
       if (plainC) c.insert(c.end(), {"-x", "c", "-std=gnu11"});
       for (auto &x : flags) if (!plainC || x.compare(0, 5, "-std=") != 0) c.push_back(x);
-      c.push_back(dir.empty() ? (src / f).string() : f);
+      c.push_back(at);
       std::vector<char *> v;
       for (auto &x : c) v.push_back(const_cast<char *>(x.c_str()));
       v.push_back(nullptr);

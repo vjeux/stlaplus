@@ -5,6 +5,7 @@ The [TLA+ tools](https://github.com/tlaplus/tlaplus) as one native program, with
 - **The same answers as TLC.** Messages, traces, numbers of states and exit codes are compared with TLC in Java, on tens of thousands of specifications for each version. What is known to differ stands on the page of each [release](https://github.com/vjeux/stlaplus/releases).
 - **Faster.** On 1,336 models of 60 projects that companies and foundations have published, TLC takes 18,420 seconds and sTLA+ 457, both with one worker on the same machine. [More about speed](#speed)
 - **In place of Java.** Your scripts and the TLA+ extension for VS Code run with it as they are. [How](#in-place-of-java)
+- **Apalache, too.** The model checker that uses a solver is a second program here, also without Java. [More](#apalache)
 
 **Try it in your browser:** <https://vjeux.github.io/stlaplus/check/>
 
@@ -82,6 +83,17 @@ Then put `"tlaplus.java.home": "/home/you/stla-java"` into your settings, with t
 
 The page at <https://vjeux.github.io/stlaplus/check/> checks a specification without sending it anywhere. `node web/build.mjs --serve` makes a page with the parser, the PlusCal translator and the model checker, as WebAssembly, and shows it on your machine. Its threads are real ones where the page may share memory between them. [`web/README.md`](web/README.md) has the details.
 
+## Apalache
+
+[Apalache](https://github.com/apalache-mc/apalache) checks a specification with the solver Z3, for a number of steps that you choose. Version 0.63.0 is a program of its own here, for the same five systems, and needs no Java either. For a Mac with Apple Silicon:
+
+```
+curl -L https://github.com/vjeux/stlaplus/releases/latest/download/apalache-macos-arm64.tar.gz | tar xz
+./apalache/bin/apalache-mc check MySpec.tla
+```
+
+The others are `apalache-macos-x86_64.tar.gz`, `apalache-linux-x86_64.tar.gz`, `apalache-linux-arm64.tar.gz` and `apalache-windows-x86_64.zip`. Commands, options, output, files and exit codes are those of the original, but there is no cvc5. [Its page](apalache/README.md) says how it was made and checked, what is different, how fast it is, and how Quint can use it.
+
 ## What is where
 
 - `src/` has one Blood file for each Java file of the TLA+ tools, with the same path, names, order and comments. A translator writes it from the syntax tree of the Java compiler, so to compare a file with its original, open both side by side.
@@ -90,6 +102,7 @@ The page at <https://vjeux.github.io/stlaplus/check/> checks a specification wit
 - `gen/` has tables that the translator writes: classes, strings, calls that depend on the class, reflection.
 - `web/` has what the version for browsers needs instead of `runtime/native/`, and the page.
 - `translator/` is the translator, `tests/` the comparison with Java ([how to run it](tests/README.md)).
+- `apalache/` makes Apalache into a program, with the Z3 in `cpp/z3-4.14/`. The Blood code that comes out of it is not in this repository, but in `apalache-source.tar.gz` of each release.
 - `ocaml/`, `cpp/` and `sml/` have the proof manager and its provers, see below.
 
 [DESIGN.md](DESIGN.md) says how it works. To write `src/`, `lib/` and `gen/` again, with a checkout of tlaplus beside this one and JDK 21:
@@ -131,7 +144,7 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 
 A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
-`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 5,662 runs for the versions before, and 1,644 for this one, which count three times as much: the 939 found cases in `tests/spec/found`, 465 models of public projects, and 240 random ones. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 7,306 runs for the versions before, and 1,651 for this one, which count three times as much: 946 found cases in `tests/spec/found`, 465 models of public projects, and 240 random ones. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -142,7 +155,7 @@ The programs for Macs, for Linux on ARM and for Windows are made on Linux, with 
 Each is a program of its own, translated from its original sources in the same way:
 
 - [`ocaml/`](ocaml/README.md): tlapm, its translator for temporal logic, and Zenon.
-- [`cpp/`](cpp/README.md): Z3 and LS4.
+- [`cpp/`](cpp/README.md): Z3 and LS4, and the older Z3 that Apalache calls.
 - [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself. Versions before commit `1f44ff01` lacked 46 checks of the original and could accept a proof that Isabelle refuses. They are back, and [its page](sml/README.md#whether-something-got-lost) says how the rest was searched for more of this kind. It is a translation that was compared with the original, not a verified program: for a result that matters, let Isabelle check it, too.
 
 They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in all 579 modules, 6,217 obligations. A few proofs come close to a time limit of tlapm, so on a busy machine a run can end differently, with the original too. Their pages say how, and what is open.
@@ -159,7 +172,7 @@ They have been compared with the originals one by one, and all together: with on
 - TLC's usage statistics are not sent: they need HTTPS.
 - Mail with the result (`-Dresult.mail.address`): the name server is only asked over TCP, and only the first one. Where it does not answer that way, no mail is sent and the exit code is 1. The mail itself has the same text and files, but another encoding.
 - `-suppressMessages` and `-messagesAsErrors` with several codes in common: the message lists them in another order.
-- For your own Java classes: most of the Java library. 490 of the 1,268 public classes of its module `java.base` are there, with 4,588 of 12,629 public methods. Missing are, among others, `WeakReference`, `ForkJoinPool`, `MessageDigest`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`.
+- For your own Java classes: most of the Java library. 512 of the 1,409 public classes of its module `java.base` are there, with 3,977 of 11,968 public methods (counted anew in December 2026, with the classes inside of others). Missing are, among others, `ForkJoinPool`, `LocalDate` and most of `java.time`, parallel streams, most of `java.util.concurrent`, names of languages and countries, currencies, and `Collator`. What a `WeakReference` or a `SoftReference` points to is never taken away.
 - Regular expressions of your own, also in `CSVRead` of the CommunityModules: some wrong ones are accepted (`a**`), a few right ones are not (`\X`), and `\b`, `^` with MULTILINE and CASE_INSENSITIVE differ in rare cases. 1.5% of 120,000 random ones gave another result.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.

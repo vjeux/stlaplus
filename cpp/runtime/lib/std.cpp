@@ -28,7 +28,14 @@ void __throw_bad_function_call() { throw bad_function_call(); }
 void __throw_bad_optional_access() { throw bad_optional_access(); }
 void __throw_bad_variant_access() { throw bad_variant_access(); }
 void stla_no_threads() { fflush(stdout); fputs("work in several threads is not ported\n", stderr); _Exit(3); }
+#ifdef STLA_THREADS_IN_TURN
+stla_work *stla_waiting;
+void stla_work_all() noexcept { while (stla_work *w = stla_waiting) { stla_waiting = w->m_next; w->m_f(); w->m_done = true; } }
+/// As on a machine with one processor: a program that would start one thread for each then starts one.
+unsigned thread::hardware_concurrency() noexcept { return 1; }
+#else
 unsigned thread::hardware_concurrency() noexcept { return unsigned(sysconf(_SC_NPROCESSORS_ONLN)); }
+#endif
 
 /// MurmurHash64A by Austin Appleby, which is in the public domain.
 size_t stla_hash_bytes(const void *p, size_t n, size_t seed) noexcept {

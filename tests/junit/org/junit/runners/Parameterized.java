@@ -7,7 +7,7 @@ import java.util.*;
 import org.junit.runner.notification.RunNotifier;
 import org.junit.runners.model.InitializationError;
 
-/** Runs a class once for each set of parameters. */
+/** Runs a class once for each set of parameters. The fields for them can also be in a class above. */
 public class Parameterized extends BlockJUnit4ClassRunner {
   @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.METHOD) public @interface Parameters { String name() default "{index}"; }
   @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD) public @interface Parameter { int value() default 0; }
@@ -32,7 +32,7 @@ public class Parameterized extends BlockJUnit4ClassRunner {
   @Override protected Object create() throws Throwable {
     try {
       List<Field> fields = new ArrayList<>();
-      for (Field f : type.getDeclaredFields()) if (f.getAnnotation(Parameter.class) != null) fields.add(f);
+      for (Class<?> c = type; c != null; c = c.getSuperclass()) for (Field f : c.getDeclaredFields()) if (f.getAnnotation(Parameter.class) != null) fields.add(f);
       if (fields.isEmpty()) {
         for (Constructor<?> c : type.getDeclaredConstructors()) if (c.getParameterTypes().length == values.length) { c.setAccessible(true); return c.newInstance(values); }
         throw new InitializationError("no constructor with " + values.length + " parameters");

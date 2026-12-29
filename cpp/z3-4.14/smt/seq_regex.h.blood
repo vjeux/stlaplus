@@ -1,0 +1,167 @@
+namespace z3
+
+// Translated from smt/seq_regex.h
+
+// ++
+// Copyright (c) 2020 Microsoft Corporation
+//
+// Module Name:
+//
+//    seq_regex.h
+//
+// Abstract:
+//
+//    Solver for regexes
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2020-5-22
+//
+// --
+// ** Tracing and debugging in this module and related modules ***
+//
+//    Tracing and debugging for the regex solver are split across several
+//    command-line flags.
+//
+//        TRACING
+//
+//        -tr:seq_regex and -tr:seq_regex_brief
+//        These are the main tags to trace what the regex solver is doing.
+//        They mostly trace the same things, except that seq_regex_brief
+//        avoids printing out expressions and tries to abbreviate the output
+//        as much as possible. seq_regex_brief shows the following output:
+//            Top-level propagations:
+//                PIR:      Propagating an in_re constraint
+//                PE/PNE:   Propagating an empty/non-empty constraint
+//                PEQ/PNEQ: Propagating a not-equal constraint
+//                PA:       Propagating an accept constraint
+//            In tracing, arguments are generally put in parentheses.
+//            To achieve abbreviated output, expressions are traced in one of two
+//            ways:
+//                id243 (expr ID):  the regex or expression with id 243
+//                3     (state ID): the regex with state ID 3
+//            When a regex is newly assigned to a state ID, we print this:
+//                new(id606)=4
+//            Of these, PA is the most important, and traces as follows:
+//                PA(x@i,r): propagate accept for string x at index i, regex r.
+//                (empty), (dead), (blocked), (unfold): info about whether this
+//                    PA was cut off early, or unfolded into the derivatives
+//                    (next states)
+//                d(r1)=r2: r2 is the derivative of r1
+//                n(r1)=b:  b = whether r1 is nullable or not
+//                USG(r):   updating state graph for regex r (add all derivatives)
+//
+//        -tr:state_graph
+//        This is the tracing done by util/state_graph, the data structure
+//        that seq_regex uses to track live and dead regexes, which can
+//        altneratively be used to get a high-level picture of what states
+//        are being explored and updated as the solver progresses.
+//
+//        -tr:seq_regex_verbose
+//        Used for some more frequent tracing (in the style of seq_regex,
+//        not in the style of seq_regex_brief)
+//
+//        -tr:seq and -tr:seq_verbose
+//        These are the underlying sequence theory tracing, often used by
+//        the rewriter.
+//
+//        DEBUGGING AND VIEWING STATE GRAPH GRAPHICAL OUTPUT
+//
+//        -dbg:seq_regex
+//        Debugging that checks invariants. Currently, checks that derivative
+//        normal form is correctly preserved in the rewriter.
+//
+//        -dbg:state_graph
+//        Debugging for the state graph, which
+//        1. Checks state graph invariants, and
+//        2. Generates the files .z3-state-graph.dgml and .z3-state-graph.dot
+//           which can be used to visually view the state graph being explored,
+//           during or after executing Z3.
+//           The output can be viewed:
+//              - Using Visual Studio for .dgml
+//              - Using a tool such as xdot (`xdot .z3-state-graph.dot`) for .dot
+// class smt.seq_regex
+pub const smt.seq_regex.sizeof: u64 = 232
+pub const smt.seq_regex.th: u64 = 0  // u64
+pub const smt.seq_regex.ctx: u64 = 8  // u64
+pub const smt.seq_regex.m: u64 = 16  // u64
+pub const smt.seq_regex.m_s_in_re: u64 = 24  // vector<s_in_re>
+pub const smt.seq_regex.m_expr_to_state: u64 = 32  // ptr_addr_map<expr, unsigned int>
+pub const smt.seq_regex.m_state_to_expr: u64 = 56  // expr_ref_vector
+pub const smt.seq_regex.m_state_graph: u64 = 72  // state_graph
+pub const smt.seq_regex.m_max_state_graph_size: u64 = 224  // u32
+@inline @overflow(wrap) pub fn smt.seq_regex.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    defer vector_s_in_re.dtor(this + smt.seq_regex.m_s_in_re, mem, sp)
+    defer ptr_addr_map_expr_unsigned_int.dtor(this + smt.seq_regex.m_expr_to_state, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + smt.seq_regex.m_state_to_expr, mem, sp)
+    defer state_graph.dtor(this + smt.seq_regex.m_state_graph, mem, sp)
+}
+
+// Data about a constraint of the form (str.in_re s R)
+// struct smt.seq_regex.s_in_re
+@derive(Copy, Eq) pub struct smt.seq_regex.s_in_re { pub m_lit: u32, pub m_s: u64, pub m_re: u64, pub m_active: bool }
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.s_in_re.ld(a: u64, mem: [u8]) -> smt.seq_regex.s_in_re { smt.seq_regex.s_in_re { m_lit: mem.u32(a), m_s: mem.u64(a, 8), m_re: mem.u64(a, 16), m_active: mem.bool(a, 24) } }
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.s_in_re.st(a: u64, v: smt.seq_regex.s_in_re, move mem: [u8]) { mem.set_u32(a, 0, v.m_lit); mem.set_u64(a, 8, v.m_s); mem.set_u64(a, 16, v.m_re); mem.set_bool(a, 24, v.m_active) }
+pub const smt.seq_regex.s_in_re.zero: smt.seq_regex.s_in_re = smt.seq_regex.s_in_re { m_lit: 0, m_s: 0, m_re: 0, m_active: false }
+pub const smt.seq_regex.s_in_re.sizeof: u64 = 32
+pub const smt.seq_regex.s_in_re.m_lit: u64 = 0  // u32
+pub const smt.seq_regex.s_in_re.m_s: u64 = 8  // u64
+pub const smt.seq_regex.s_in_re.m_re: u64 = 16  // u64
+pub const smt.seq_regex.s_in_re.m_active: u64 = 24  // bool
+
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.s_in_re.ctor(l: u32, s: u64, r: u64) -> smt.seq_regex.s_in_re {
+    let this: smt.seq_regex.s_in_re = smt.seq_regex.s_in_re { m_lit: 0, m_s: 0, m_re: 0, m_active: false }
+    this.m_lit = l
+    this.m_s = s
+    this.m_re = r
+    this.m_active = true
+    this
+}
+
+//            state_graph for dead state detection, and associated methods
+// map from uninterpreted regex constants to assigned regex expressions by EQ
+// expr_map                       m_const_to_expr;
+// Convert between expressions and states (IDs)
+// Cycle-detection heuristic
+// Note: Doesn't need to be sound or complete (doesn't affect soundness)
+// Update the graph
+// Printing expressions for seq_regex_brief
+//            Solvers and utilities
+// Get a regex which overapproximates a given string
+// Various support for unfolding derivative expressions that are
+// returned by derivative_wrapper
+//           Pretty print the regex of the state id to the out stream,
+//           seq_regex_ptr must be a pointer to seq_regex and the
+//           id must be a valid state id or else nothing is printed.
+@inline @overflow(wrap) pub fn smt.seq_regex.pp_state(seq_regex_ptr: u64, out: u64, id: u32, html_encode: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let sr: u64 = seq_regex_ptr
+    if sr != 0 {
+        let re_util = fp
+        seq_util.rex.ctor_rex_r(re_util, smt.seq_regex.re(sr, mem), mem, fp)?
+        defer seq_util.rex.dtor(re_util, mem, fp)
+        if 1 <= id && id <= ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(sr + smt.seq_regex.m_state_to_expr, mem) {
+            let r: u64 = smt.seq_regex.get_expr_from_id(sr, id, mem)
+            seq_util.rex.pp.ctor(fp + 80, re_util, r, html_encode, mem)
+            seq_util.rex.pp.st(fp + 104, seq_util.rex.pp.ld(fp + 80, mem), mem)
+            let _ = seq_util.rex.pp.display(fp + 104, out, mem, fp)?
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.push_scope() {
+}
+
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.pop_scope(num_scopes: u32) {
+}
+
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.can_propagate() -> bool {
+    return false
+}
+
+@inline(always) @overflow(wrap) pub fn smt.seq_regex.propagate() -> bool {
+    return false
+}
+
+// (accept s i r) means
+// the suffix of s after the first i characters is a member of r

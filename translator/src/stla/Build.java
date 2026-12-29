@@ -366,6 +366,8 @@ void images() {
 
   static String ident(String s) {
     s = s.replace('$', '_');
+    // Blood takes names of up to 128 characters, and some get a few more at their ends.
+    if (s.length() > 110) s = s.substring(0, 60) + "_" + Integer.toHexString(s.hashCode()) + "_" + s.substring(s.length() - 40);
     if (s.isEmpty() || s.equals("_")) return "u_" + s;
     if (Character.isDigit(s.charAt(0))) return "n" + s;
     return KEYWORDS.contains(s) ? s + "_" : s;
@@ -373,6 +375,9 @@ void images() {
 
   /** Functions of the runtime that generated code calls by a bare name. */
   static final Set<String> RUNTIME = Set.of("published nullAt leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8 badCast badIndex noMethod noted initBegin initEnd initFailed invoke".split(" "));
+
+  /** Names of Blood's library that go without a path. */
+  static final Set<String> BLOOD = Set.of("Option Some None Vec Result Ok Err Eq Copy Ordering".split(" "));
 
   static String local(String s) {
     s = ident(s);
@@ -397,6 +402,8 @@ void images() {
           String pkg = c.flat.substring(0, c.flat.lastIndexOf('.'));
           n += c.library ? "_java" : "_" + pkg.substring(pkg.lastIndexOf('.') + 1);
         }
+        // A class of the program would hide the name of Blood's library that the runtime uses.
+        if (!c.library && BLOOD.contains(n)) n += "_" + c.flat.substring(0, c.flat.lastIndexOf('.')).replaceAll(".*\\.", "");
         while (!taken.add(n)) n += "_";
         c.name = n;
       }

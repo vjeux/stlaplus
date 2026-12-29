@@ -1,0 +1,1434 @@
+namespace z3
+
+// Translated from sat/tactic/goal2sat.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    goal2sat.cpp
+//
+// Abstract:
+//
+//    "Compile" a goal into the SAT engine.
+//    Atoms are "abstracted" into boolean variables.
+//    The mapping between boolean variables and atoms
+//    can be used to convert back the state of the
+//    SAT engine into a goal.
+//
+//    The idea is to support scenarios such as:
+//    1) simplify, blast, convert into SAT, and solve
+//    2) convert into SAT, apply SAT for a while, learn new units, and translate back into a goal.
+//    3) convert into SAT, apply SAT preprocessor (failed literal propagation, resolution, etc) and translate back into a goal.
+//    4) Convert boolean structure into SAT, convert atoms into another engine, combine engines using lazy combination, solve.
+//
+// Author:
+//
+//    Leonardo (leonardo) 2011-10-26
+//
+// Notes:
+//
+// --
+// struct goal2sat.imp
+pub const goal2sat.imp.sizeof: u64 = 304
+pub const goal2sat.imp.m: u64 = 8  // u64
+pub const goal2sat.imp.pb: u64 = 16  // pb_util
+pub const goal2sat.imp.m_frame_stack: u64 = 80  // svector<frame>
+pub const goal2sat.imp.m_result_stack: u64 = 88  // svector<sat::literal>
+pub const goal2sat.imp.m_app2lit: u64 = 96  // obj_map<app, sat::literal>
+pub const goal2sat.imp.m_lit2app: u64 = 120  // u_map<app *>
+pub const goal2sat.imp.m_cache_lim: u64 = 144  // unsigned_vector
+pub const goal2sat.imp.m_cache_trail: u64 = 152  // app_ref_vector
+pub const goal2sat.imp.m_interface_vars: u64 = 168  // obj_hashtable<expr>
+pub const goal2sat.imp.m_solver: u64 = 192  // u64
+pub const goal2sat.imp.m_map: u64 = 200  // u64
+pub const goal2sat.imp.m_dep2asm: u64 = 208  // u64
+pub const goal2sat.imp.m_expr2var_replay: u64 = 216  // u64
+pub const goal2sat.imp.m_ite_extra: u64 = 224  // bool
+pub const goal2sat.imp.m_max_memory: u64 = 232  // u64
+pub const goal2sat.imp.m_trail: u64 = 240  // expr_ref_vector
+pub const goal2sat.imp.m_unhandled_funs: u64 = 256  // func_decl_ref_vector
+pub const goal2sat.imp.m_default_external: u64 = 272  // bool
+pub const goal2sat.imp.m_euf: u64 = 273  // bool
+pub const goal2sat.imp.m_top_level: u64 = 274  // bool
+pub const goal2sat.imp.aig_lits: u64 = 280  // sat::literal_vector
+pub const goal2sat.imp.m_tseitin: u64 = 288  // u64
+pub const goal2sat.imp.m_num_scopes: u64 = 296  // u32
+@inline @overflow(wrap) pub fn goal2sat.imp.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_goal2sat.imp + 16)
+    defer sat.sat_internalizer.dtor(this, mem)
+    defer pb_util.dtor(this + goal2sat.imp.pb, mem, sp)
+    defer svector_frame.dtor_11(this + goal2sat.imp.m_frame_stack, mem, sp)
+    defer svector_literal.dtor(this + goal2sat.imp.m_result_stack, mem, sp)
+    defer obj_map_app_literal.dtor(this + goal2sat.imp.m_app2lit, mem, sp)
+    defer u_map_app_p.dtor(this + goal2sat.imp.m_lit2app, mem, sp)
+    defer svector_unsigned_int.dtor(this + goal2sat.imp.m_cache_lim, mem, sp)
+    defer ref_vector_app_ast_manager.dtor(this + goal2sat.imp.m_cache_trail, mem, sp)
+    defer obj_hashtable_expr.dtor(this + goal2sat.imp.m_interface_vars, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + goal2sat.imp.m_trail, mem, sp)
+    defer ref_vector_func_decl_ast_manager.dtor(this + goal2sat.imp.m_unhandled_funs, mem, sp)
+    defer svector_literal.dtor(this + goal2sat.imp.aig_lits, mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.delete_(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    goal2sat.imp.dtor(this, mem, sp)
+    c.free(this, mem)
+}
+
+// struct goal2sat.imp.frame
+pub const goal2sat.imp.frame.sizeof: u64 = 16
+pub const goal2sat.imp.frame.m_t: u64 = 0  // u64
+pub const goal2sat.imp.frame.m_root: u64 = 8  // u32 : 1
+pub const goal2sat.imp.frame.m_sign: u64 = 8  // u32 : 1
+pub const goal2sat.imp.frame.m_idx: u64 = 12  // u32
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.frame.ctor(this: u64, t: u64, r: bool, s: bool, idx: u32, move mem: [u8]) {
+    mem.set_u64(this, goal2sat.imp.frame.m_t, t)
+    mem.set_bits_u32(this, goal2sat.imp.frame.m_root, 0, 1, bool_u32(r))
+    mem.set_bits_u32(this, goal2sat.imp.frame.m_sign, 1, 1, bool_u32(s))
+    mem.set_u32(this, goal2sat.imp.frame.m_idx, idx)
+}
+
+@overflow(wrap) pub fn goal2sat.imp.ctor(this: u64, _m: u64, p: u64, s: u64, map_: u64, dep2asm: u64, default_external: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    sat.sat_internalizer.ctor(this, mem)
+    errdefer sat.sat_internalizer.dtor(this, mem)
+    mem.set_u64(this, 0, T_goal2sat.imp + 16)
+    mem.set_u64(this, goal2sat.imp.m, _m)
+    pb_util.ctor(this + goal2sat.imp.pb, mem.u64(this, goal2sat.imp.m), mem, fp)?
+    errdefer pb_util.dtor(this + goal2sat.imp.pb, mem, fp)
+    svector_frame.ctor_11(this + goal2sat.imp.m_frame_stack, mem, fp)
+    errdefer svector_frame.dtor_11(this + goal2sat.imp.m_frame_stack, mem, fp)
+    svector_literal.ctor(this + goal2sat.imp.m_result_stack, mem, fp)
+    errdefer svector_literal.dtor(this + goal2sat.imp.m_result_stack, mem, fp)
+    obj_map_app_literal.ctor(this + goal2sat.imp.m_app2lit, mem, fp)?
+    errdefer obj_map_app_literal.dtor(this + goal2sat.imp.m_app2lit, mem, fp)
+    u_map_app_p.ctor(this + goal2sat.imp.m_lit2app, mem, fp)?
+    errdefer u_map_app_p.dtor(this + goal2sat.imp.m_lit2app, mem, fp)
+    svector_unsigned_int.ctor(this + goal2sat.imp.m_cache_lim, mem, fp)
+    errdefer svector_unsigned_int.dtor(this + goal2sat.imp.m_cache_lim, mem, fp)
+    ref_vector_app_ast_manager.ctor_ast_manager_r(this + goal2sat.imp.m_cache_trail, mem.u64(this, goal2sat.imp.m), mem, fp)
+    errdefer ref_vector_app_ast_manager.dtor(this + goal2sat.imp.m_cache_trail, mem, fp)
+    obj_hashtable_expr.ctor_unsigned_int(this + goal2sat.imp.m_interface_vars, 8, mem, fp)?
+    errdefer obj_hashtable_expr.dtor(this + goal2sat.imp.m_interface_vars, mem, fp)
+    mem.set_u64(this, goal2sat.imp.m_solver, s)
+    mem.set_u64(this, goal2sat.imp.m_map, map_)
+    mem.set_u64(this, goal2sat.imp.m_dep2asm, dep2asm)
+    mem.set_u64(this, goal2sat.imp.m_expr2var_replay, 0)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + goal2sat.imp.m_trail, mem.u64(this, goal2sat.imp.m), mem, fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + goal2sat.imp.m_trail, mem, fp)
+    ref_vector_func_decl_ast_manager.ctor_ast_manager_r(this + goal2sat.imp.m_unhandled_funs, mem.u64(this, goal2sat.imp.m), mem, fp)
+    errdefer ref_vector_func_decl_ast_manager.dtor(this + goal2sat.imp.m_unhandled_funs, mem, fp)
+    mem.set_bool(this, goal2sat.imp.m_default_external, default_external)
+    mem.set_bool(this, goal2sat.imp.m_euf, false)
+    mem.set_bool(this, goal2sat.imp.m_top_level, false)
+    svector_literal.ctor(this + goal2sat.imp.aig_lits, mem, fp)
+    errdefer svector_literal.dtor(this + goal2sat.imp.aig_lits, mem, fp)
+    symbol.ctor_char_p(fp, S_tseitin_56e7, mem, fp)?
+    mem.set_u64(this, goal2sat.imp.m_tseitin, mem.u64(fp))
+    mem.set_u32(this, goal2sat.imp.m_num_scopes, 0)
+    goal2sat.imp.updt_params(this, p, mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.aig(this: u64, mem: [u8]) -> u64 needs { Os } {
+    return sat.solver_core.get_cut_simplifier.v(mem.u64(this, goal2sat.imp.m_solver), mem)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.updt_params(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sp_ = fp
+    sat_params.ctor(sp_, p, mem, fp)?
+    defer sat_params.dtor(sp_, mem, fp)
+    { let v = params_ref.get_bool_char_p_bool_c(p, S_ite_extra_5a80, true, mem, fp)?; mem.set_bool(this, goal2sat.imp.m_ite_extra, v) }
+    { let v = megabytes_to_bytes(params_ref.get_uint_char_p_unsigned_int_c(p, S_max_memory_087c, 4294967295, mem, fp)?); mem.set_u64(this, goal2sat.imp.m_max_memory, v) }
+    { let v = sat_params.euf(sp_, mem, fp)? || sat_params.smt(sp_, mem, fp)?; mem.set_bool(this, goal2sat.imp.m_euf, v) }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.throw_op_not_handled(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let s0_ = fp
+    {
+        cxx.op_add_char_p_string_r(fp + 32, S_operator_d794, s, mem)
+        defer cxx.string.dtor(fp + 32, mem)
+        cxx.op_add_string_r_char_p_2(s0_, fp + 32, S_not_supported_apply_simplifier_be_b663, mem)
+    }
+    defer cxx.string.dtor(s0_, mem)
+    let e1 = rt.exception(tactic_exception.sizeof, 31, F_tactic_exception.dtor, mem)
+    tactic_exception.ctor_std.string_r(e1, s0_, mem)
+    fail rt.throw(e1, mem)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_tseitin_unsigned_int_sat.literal_p(this: u64, n: u32, lits: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, sp)?, mem) {
+        return euf.solver.mk_smt_hint(goal2sat.imp.ensure_euf(this, mem, sp)?, this + goal2sat.imp.m_tseitin, n, lits, 0, 0, mem)
+    }
+    return 0
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this: u64, a: u32, b: u32, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, fp)?, mem) {
+        let lits = fp
+        mem.set_u32(lits, 0, a)
+        mem.set_u32(lits, 4, b)
+        return euf.solver.mk_smt_hint(goal2sat.imp.ensure_euf(this, mem, fp)?, this + goal2sat.imp.m_tseitin, 2, lits, 0, 0, mem)
+    }
+    return 0
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this: u64, a: u32, b: u32, c_: u32, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, fp)?, mem) {
+        let lits = fp
+        mem.set_u32(lits, 0, a)
+        mem.set_u32(lits, 4, b)
+        mem.set_u32(lits, 8, c_)
+        return euf.solver.mk_smt_hint(goal2sat.imp.ensure_euf(this, mem, fp)?, this + goal2sat.imp.m_tseitin, 3, lits, 0, 0, mem)
+    }
+    return 0
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_status(ret: u64, this: u64, ph: u64, move mem: [u8]) {
+    sat.status.th(ret, false, ast_manager.get_basic_family_id(), ph, mem)
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.relevancy_enabled(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return mem.bool(this, goal2sat.imp.m_euf) && euf.solver.relevancy_enabled(goal2sat.imp.ensure_euf(this, mem, sp)?, mem)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this: u64, l1_: u32, l2_: u32, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    goal2sat.imp.mk_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, 2, lits, ph, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this: u64, l1_: u32, l2_: u32, l3_: u32, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    mem.set_u32(lits, 8, l3_)
+    goal2sat.imp.mk_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, 3, lits, ph, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this: u64, n: u32, lits: u64, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if goal2sat.imp.relevancy_enabled(this, mem, fp)? {
+        euf.solver.add_aux(goal2sat.imp.ensure_euf(this, mem, fp)?, n, lits, mem)
+    }
+    let t1: u64 = mem.u64(this, goal2sat.imp.m_solver)
+    goal2sat.imp.mk_status(fp, this, ph, mem)
+    sat.solver.add_clause(t1, n, lits, fp, mem, fp)?
+    goal2sat.imp.add_top_level_clause(this, n, lits, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.mk_root_clause_sat.literal(this: u64, l0: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let l = fp
+    mem.set_u32(l, 0, l0)
+    goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, 1, l, 0, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this: u64, l1_: u32, l2_: u32, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, 2, lits, ph, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_root_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this: u64, l1_: u32, l2_: u32, l3_: u32, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    mem.set_u32(lits, 8, l3_)
+    goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, 3, lits, ph, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this: u64, n: u32, lits: u64, ph: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if goal2sat.imp.relevancy_enabled(this, mem, fp)? {
+        euf.solver.add_root(goal2sat.imp.ensure_euf(this, mem, fp)?, n, lits, mem)
+    }
+    let t1: u64 = mem.u64(this, goal2sat.imp.m_solver)
+    if ph != 0 {
+        goal2sat.imp.mk_status(fp, this, ph, mem)
+    } else {
+        sat.status.input(fp, mem)
+    }
+    sat.solver.add_clause(t1, n, lits, fp, mem, fp)?
+    goal2sat.imp.add_top_level_clause(this, n, lits, mem)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.add_var(this: u64, is_ext: bool, n: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let v = fp
+    if mem.u64(this, goal2sat.imp.m_expr2var_replay) != 0 && obj_map_expr_unsigned_int.find_expr_p_unsigned_int_r_c(mem.u64(this, goal2sat.imp.m_expr2var_replay), n, v, mem, fp) {
+        return mem.u32(v)
+    }
+    { let v1 = sat.solver.add_var(mem.u64(this, goal2sat.imp.m_solver), is_ext, mem, fp)?; mem.set_u32(v, 0, v1) }
+    if !is_ext && mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, fp)?, mem) {
+        euf.solver.set_bool_var2expr(goal2sat.imp.ensure_euf(this, mem, fp)?, mem.u32(v), n, mem, fp)?
+    }
+    return mem.u32(v)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.to_bool_var(this: u64, e: u64, move mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    let l = fp
+    mem.set_u32(l, 0, sat.literal.ctor())
+    let v: u32 = atom2bool_var.to_bool_var(mem.u64(this, goal2sat.imp.m_map), e, mem, fp)
+    if v != sat.null_bool_var {
+        return v
+    }
+    if is_app(e, mem) && obj_map_app_literal.find(this + goal2sat.imp.m_app2lit, to_app_ast_p(e), l, mem, fp) && !sat.literal.sign(mem.u32(l)) {
+        return sat.literal.var(mem.u32(l))
+    }
+    return sat.null_bool_var
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.set_expr2var_replay(this: u64, r: u64, move mem: [u8]) {
+    mem.set_u64(this, goal2sat.imp.m_expr2var_replay, r)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.mk_bool_var(this: u64, t: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    goal2sat.imp.force_push(this, mem, fp)?
+    let v = fp
+    if !(mem.u64(this, goal2sat.imp.m_expr2var_replay) != 0) || !obj_map_expr_unsigned_int.find_expr_p_unsigned_int_r_c(mem.u64(this, goal2sat.imp.m_expr2var_replay), t, v, mem, fp) {
+        { let v1 = goal2sat.imp.add_var(this, true, t, mem, fp)?; mem.set_u32(v, 0, v1) }
+    }
+    atom2bool_var.insert(mem.u64(this, goal2sat.imp.m_map), t, mem.u32(v), mem, fp)?
+    return mem.u32(v)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.add_bool_var(this: u64, t: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    goal2sat.imp.force_push(this, mem, sp)?
+    let v: u32 = atom2bool_var.to_bool_var(mem.u64(this, goal2sat.imp.m_map), t, mem, sp)
+    if v == sat.null_bool_var {
+        v = goal2sat.imp.mk_bool_var(this, t, mem, sp)?
+    } else {
+        sat.solver_core.set_external.v(mem.u64(this, goal2sat.imp.m_solver), v, mem)
+    }
+    return v
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.force_push(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    while mem.u32(this, goal2sat.imp.m_num_scopes) > 0 {
+        expr2var.push(mem.u64(this, goal2sat.imp.m_map), mem, fp)?
+        mem.set_u32(fp, 0, ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(this + goal2sat.imp.m_cache_trail, mem))
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(this + goal2sat.imp.m_cache_lim, fp, mem, fp)?
+        mem.set_u32(this, goal2sat.imp.m_num_scopes, mem.u32(this, goal2sat.imp.m_num_scopes) - 1)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.push(this: u64, move mem: [u8]) {
+    mem.set_u32(this, goal2sat.imp.m_num_scopes, mem.u32(this, goal2sat.imp.m_num_scopes) + 1)
+}
+
+@overflow(wrap) pub fn goal2sat.imp.pop(this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let n: u32 = n
+    if n <= mem.u32(this, goal2sat.imp.m_num_scopes) {
+        mem.set_u32(this, goal2sat.imp.m_num_scopes, mem.u32(this, goal2sat.imp.m_num_scopes) - n)
+        return
+    }
+    n -= mem.u32(this, goal2sat.imp.m_num_scopes)
+    mem.set_u32(this, goal2sat.imp.m_num_scopes, 0)
+    expr2var.pop(mem.u64(this, goal2sat.imp.m_map), n, mem, fp)?
+    let k: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + goal2sat.imp.m_cache_lim, vector_unsigned_int_false.size(this + goal2sat.imp.m_cache_lim, mem) - n, mem))
+    {
+        let i: u32 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.size(this + goal2sat.imp.m_cache_trail, mem)
+        while ({ let t1: u32 = i; i = t1 - 1; t1 > k }) {
+            let t: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.get(this + goal2sat.imp.m_cache_trail, i, mem)
+            let lit = fp
+            mem.set_u32(lit, 0, sat.literal.ctor())
+            if obj_map_app_literal.find(this + goal2sat.imp.m_app2lit, t, lit, mem, fp) {
+                obj_map_app_literal.remove(this + goal2sat.imp.m_app2lit, t, mem, fp)?
+                mem.set_u32(fp, 4, sat.literal.index(mem.u32(lit)))
+                table2map_default_map_entry_unsigned_int_app_p_u_hash_u_eq.remove(this + goal2sat.imp.m_lit2app, fp + 4, mem, fp)?
+            }
+        }
+    }
+    ref_vector_core_app_ref_manager_wrapper_app_ast_manager.shrink(this + goal2sat.imp.m_cache_trail, k, mem, fp)?
+    vector_unsigned_int_false.shrink(this + goal2sat.imp.m_cache_lim, vector_unsigned_int_false.size(this + goal2sat.imp.m_cache_lim, mem) - n, mem)
+}
+
+// remove non-external literals from cache.
+@inline @overflow(wrap) pub fn goal2sat.imp.uncache(this: u64, lit: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let t = fp
+    mem.set_u64(t, 0, 0)
+    mem.set_u32(fp, 8, sat.literal.index(lit))
+    if table2map_default_map_entry_unsigned_int_app_p_u_hash_u_eq.find(this + goal2sat.imp.m_lit2app, fp + 8, t, mem, fp) {
+        mem.set_u32(fp, 8, sat.literal.index(lit))
+        table2map_default_map_entry_unsigned_int_app_p_u_hash_u_eq.remove(this + goal2sat.imp.m_lit2app, fp + 8, mem, fp)?
+        obj_map_app_literal.remove(this + goal2sat.imp.m_app2lit, mem.u64(t), mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.cache(this: u64, t: u64, l: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    goal2sat.imp.force_push(this, mem, fp)?
+    mem.set_u32(fp, 0, l)
+    obj_map_app_literal.insert(this + goal2sat.imp.m_app2lit, t, fp, mem, fp)?
+    mem.set_u32(fp, 0, sat.literal.index(l))
+    mem.set_u64(fp, 8, t)
+    table2map_default_map_entry_unsigned_int_app_p_u_hash_u_eq.insert(this + goal2sat.imp.m_lit2app, fp, fp + 8, mem, fp)?
+    let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(this + goal2sat.imp.m_cache_trail, t, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.get_cached(this: u64, t: u64, move mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    let lit = fp
+    mem.set_u32(lit, 0, mem.u32(sat.null_literal))
+    let _ = obj_map_app_literal.find(this + goal2sat.imp.m_app2lit, t, lit, mem, fp)
+    return mem.u32(lit)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.is_cached(this: u64, t: u64, l: u32, move mem: [u8], sp: u64) -> bool needs { Os } {
+    let lit: u32 = goal2sat.imp.get_cached(this, t, mem, sp)
+    return sat.op_eq(l, lit)
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_atom(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 432
+    let l: u32 = sat.literal.ctor()
+    let v: u32 = atom2bool_var.to_bool_var(mem.u64(this, goal2sat.imp.m_map), t, mem, fp)
+    if v == sat.null_bool_var {
+        if ast_manager.is_true(mem.u64(this, goal2sat.imp.m), t, mem) {
+            let tt: u32 = sat.literal.ctor_bool_var_bool(goal2sat.imp.mk_bool_var(this, t, mem, fp)?, false)
+            if mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, fp)?, mem) {
+                euf.solver.set_bool_var2expr(goal2sat.imp.ensure_euf(this, mem, fp)?, sat.literal.var(tt), t, mem, fp)?
+            }
+            goal2sat.imp.mk_root_clause_sat.literal(this, tt, mem, fp)?
+            l = if sign { sat.op_compl(tt) } else { tt }
+        } else if ast_manager.is_false(mem.u64(this, goal2sat.imp.m), t, mem) {
+            let ff: u32 = sat.literal.ctor_bool_var_bool(goal2sat.imp.mk_bool_var(this, t, mem, fp)?, false)
+            if mem.bool(this, goal2sat.imp.m_euf) && euf.solver.use_drat(goal2sat.imp.ensure_euf(this, mem, fp)?, mem) {
+                euf.solver.set_bool_var2expr(goal2sat.imp.ensure_euf(this, mem, fp)?, sat.literal.var(ff), t, mem, fp)?
+            }
+            goal2sat.imp.mk_root_clause_sat.literal(this, sat.op_compl(ff), mem, fp)?
+            l = if sign { sat.op_compl(ff) } else { ff }
+        } else if mem.bool(this, goal2sat.imp.m_euf) {
+            goal2sat.imp.convert_euf(this, t, root, sign, mem, fp)?
+            return
+        } else {
+            if !is_uninterp_const(t, mem) {
+                if !is_app(t, mem) {
+                    let strm = fp
+                    cxx.ostringstream.ctor(strm, mem)
+                    defer cxx.ostringstream.dtor(strm, mem)
+                    {
+                        mk_ismt2_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 376, t, mem.u64(this, goal2sat.imp.m), 0, 0, 0, mem, fp)
+                        defer mk_ismt2_pp.dtor(fp + 376, mem, fp)
+                        let _ = op_shl_std.ostream_r_mk_ismt2_pp_r(strm, fp + 376, mem, fp)?
+                    }
+                    {
+                        cxx.ostringstream.str__c(fp + 376, strm, mem)
+                        defer cxx.string.dtor(fp + 376, mem)
+                        goal2sat.imp.throw_op_not_handled(this, fp + 376, mem, fp)?
+                    }
+                }
+                let _ = ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.push_back(this + goal2sat.imp.m_unhandled_funs, app.get_decl(to_app_ast_p(t), mem), mem, fp)?
+            }
+            v = goal2sat.imp.mk_bool_var(this, t, mem, fp)?
+            l = sat.literal.ctor_bool_var_bool(v, sign)
+            let ext: bool = mem.bool(this, goal2sat.imp.m_default_external) || !is_uninterp_const(t, mem) || ({ mem.set_u64(fp, 0, t); core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.contains(this + goal2sat.imp.m_interface_vars, fp, mem) })
+            if ext {
+                sat.solver_core.set_external.v(mem.u64(this, goal2sat.imp.m_solver), v, mem)
+            }
+        }
+    } else {
+        l = sat.literal.ctor_bool_var_bool(v, sign)
+        sat.solver_core.set_eliminated.v(mem.u64(this, goal2sat.imp.m_solver), v, false, mem, fp)?
+    }
+    if root {
+        goal2sat.imp.mk_root_clause_sat.literal(this, l, mem, fp)?
+    } else {
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.convert_app(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !mem.bool(this, goal2sat.imp.m_euf) && pb_util.is_pb(this + goal2sat.imp.pb, t, mem) {
+        goal2sat.imp.frame.ctor(fp, to_app_ast_p(t), root, sign, 0, mem)
+        let _ = vector_frame_false_11.push_back(this + goal2sat.imp.m_frame_stack, fp, mem, fp)?
+        return false
+    } else {
+        goal2sat.imp.convert_atom(this, t, root, sign, mem, fp)?
+        return true
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.process_cached(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let l = fp
+    mem.set_u32(l, 0, mem.u32(sat.null_literal))
+    if !obj_map_app_literal.find(this + goal2sat.imp.m_app2lit, t, l, mem, fp) {
+        return false
+    }
+    if sign {
+        let t1: u32 = mem.u32(l)
+        sat.literal.neg(mut t1)
+        mem.set_u32(l, 0, t1)
+    }
+    if root {
+        goal2sat.imp.mk_root_clause_sat.literal(this, mem.u32(l), mem, fp)?
+    } else {
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, l, mem, fp)?
+    }
+    return true
+}
+
+@overflow(wrap) pub fn goal2sat.imp.visit(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 432
+    if !is_app(t, mem) {
+        goal2sat.imp.convert_atom(this, t, root, sign, mem, fp)?
+        return true
+    }
+    if goal2sat.imp.process_cached(this, to_app_ast_p(t), root, sign, mem, fp)? {
+        return true
+    }
+    if app.get_family_id(to_app_ast_p(t), mem) != ast_manager.get_basic_family_id() {
+        return goal2sat.imp.convert_app(this, to_app_ast_p(t), root, sign, mem, fp)?
+    }
+    let go1: i32 = match app.get_decl_kind(to_app_ast_p(t), mem) { 8 | 6 | 5 | 4 | 7 | 9 => 0, 2 => 1, 3 => 2, _ => 3 }
+    loop {
+        if go1 <= 0 {
+            goal2sat.imp.frame.ctor(fp, to_app_ast_p(t), root, sign, 0, mem)
+            let _ = vector_frame_false_11.push_back(this + goal2sat.imp.m_frame_stack, fp, mem, fp)?
+            return false
+        }
+        if go1 == 1 {
+            if ast_manager.is_bool_expr_p_c(mem.u64(this, goal2sat.imp.m), app.get_arg(to_app_ast_p(t), 1, mem), mem, fp)? {
+                goal2sat.imp.frame.ctor(fp, to_app_ast_p(t), root, sign, 0, mem)
+                let _ = vector_frame_false_11.push_back(this + goal2sat.imp.m_frame_stack, fp, mem, fp)?
+                return false
+            } else {
+                goal2sat.imp.convert_atom(this, t, root, sign, mem, fp)?
+                return true
+            }
+        }
+        if go1 == 2 {
+            {
+                if mem.bool(this, goal2sat.imp.m_euf) {
+                    goal2sat.imp.convert_euf(this, t, root, sign, mem, fp)?
+                    return true
+                }
+                let strm = fp
+                cxx.ostringstream.ctor(strm, mem)
+                defer cxx.ostringstream.dtor(strm, mem)
+                {
+                    mk_ismt2_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 376, t, mem.u64(this, goal2sat.imp.m), 0, 0, 0, mem, fp)
+                    defer mk_ismt2_pp.dtor(fp + 376, mem, fp)
+                    let _ = op_shl_std.ostream_r_mk_ismt2_pp_r(strm, fp + 376, mem, fp)?
+                }
+                {
+                    cxx.ostringstream.str__c(fp + 376, strm, mem)
+                    defer cxx.string.dtor(fp + 376, mem)
+                    goal2sat.imp.throw_op_not_handled(this, fp + 376, mem, fp)?
+                }
+            }
+        }
+        if go1 <= 3 {
+            goal2sat.imp.convert_atom(this, t, root, sign, mem, fp)?
+            return true
+        }
+        break
+    }
+    return false
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_or(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let num: u32 = app.get_num_args(t, mem)
+    let old_sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem) - num
+    if root {
+        if sign {
+            // this case should not really happen.
+            {
+                let i: u32 = 0
+                while i < num {
+                    let l: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, i, mem))
+                    sat.literal.neg(mut l)
+                    goal2sat.imp.mk_root_clause_sat.literal(this, l, mem, fp)?
+                    i += 1
+                }
+            }
+        } else {
+            goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem), vector_literal_false.data(this + goal2sat.imp.m_result_stack, mem), 0, mem, fp)?
+        }
+        vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, old_sz, mem)
+    } else {
+        if goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, t, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        goal2sat.imp.cache(this, t, l, mem, fp)?
+        let lits: u64 = vector_literal_false.end(this + goal2sat.imp.m_result_stack, mem) - num.to_u64() * sat.literal.sizeof
+        {
+            let i: u32 = 0
+            while i < num {
+                let t1: u64 = goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, sat.op_compl(mem.u32(lits + i.to_u64() * sat.literal.sizeof)), l, mem, fp)?
+                goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(mem.u32(lits + i.to_u64() * sat.literal.sizeof)), l, t1, mem, fp)?
+                i += 1
+            }
+        }
+        mem.set_u32(fp, 0, sat.op_compl(l))
+        let _ = vector_literal_false.push_back_sat.literal_r_2(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+        lits = vector_literal_false.end(this + goal2sat.imp.m_result_stack, mem) - num.to_u64() * sat.literal.sizeof - 1 * sat.literal.sizeof
+        if goal2sat.imp.aig(this, mem) != 0 {
+            vector_literal_false.reset(this + goal2sat.imp.aig_lits, mem)
+            vector_literal_false.append_unsigned_int_sat.literal_p(this + goal2sat.imp.aig_lits, num, lits, mem, fp)?
+        }
+        // remark: mk_clause may perform destructive updated to lits.
+        // I have to execute it after the binary mk_clause above.
+        goal2sat.imp.mk_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, num + 1, lits, goal2sat.imp.mk_tseitin_unsigned_int_sat.literal_p(this, num + 1, lits, mem, fp)?, mem, fp)?
+        if goal2sat.imp.aig(this, mem) != 0 {
+            sat.cut_simplifier.add_or(goal2sat.imp.aig(this, mem), l, num, vector_literal_false.data(this + goal2sat.imp.aig_lits, mem), mem)
+        }
+        sat.solver_core.set_phase.v(mem.u64(this, goal2sat.imp.m_solver), sat.op_compl(l), mem)
+        vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, old_sz, mem)
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_and(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let num: u32 = app.get_num_args(t, mem)
+    let old_sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem) - num
+    if root {
+        if sign {
+            {
+                let i: u32 = 0
+                while i < num {
+                    let t1: u64 = vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, i, mem)
+                    let t2: u32 = mem.u32(t1)
+                    sat.literal.neg(mut t2)
+                    mem.set_u32(t1, 0, t2)
+                    i += 1
+                }
+            }
+            goal2sat.imp.mk_root_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem), vector_literal_false.data(this + goal2sat.imp.m_result_stack, mem), 0, mem, fp)?
+        } else {
+            {
+                let i: u32 = 0
+                while i < num {
+                    goal2sat.imp.mk_root_clause_sat.literal(this, mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, i, mem)), mem, fp)?
+                    i += 1
+                }
+            }
+        }
+        vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, old_sz, mem)
+    } else {
+        if goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, t, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        goal2sat.imp.cache(this, t, l, mem, fp)?
+        let lits: u64 = vector_literal_false.end(this + goal2sat.imp.m_result_stack, mem) - num.to_u64() * sat.literal.sizeof
+        // l => /\ lits
+        {
+            let i: u32 = 0
+            while i < num {
+                let t3: u64 = goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, sat.op_compl(l), mem.u32(lits + i.to_u64() * sat.literal.sizeof), mem, fp)?
+                goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), mem.u32(lits + i.to_u64() * sat.literal.sizeof), t3, mem, fp)?
+                i += 1
+            }
+        }
+        // /\ lits => l
+        {
+            let i: u32 = 0
+            while i < num {
+                let t4: u64 = vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem) - num + i, mem)
+                let t5: u32 = mem.u32(t4)
+                sat.literal.neg(mut t5)
+                mem.set_u32(t4, 0, t5)
+                i += 1
+            }
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+        lits = vector_literal_false.end(this + goal2sat.imp.m_result_stack, mem) - num.to_u64() * sat.literal.sizeof - 1 * sat.literal.sizeof
+        if goal2sat.imp.aig(this, mem) != 0 {
+            vector_literal_false.reset(this + goal2sat.imp.aig_lits, mem)
+            vector_literal_false.append_unsigned_int_sat.literal_p(this + goal2sat.imp.aig_lits, num, lits, mem, fp)?
+        }
+        goal2sat.imp.mk_clause_unsigned_int_sat.literal_p_euf.th_proof_hint_p(this, num + 1, lits, goal2sat.imp.mk_tseitin_unsigned_int_sat.literal_p(this, num + 1, lits, mem, fp)?, mem, fp)?
+        if goal2sat.imp.aig(this, mem) != 0 {
+            sat.cut_simplifier.add_and(goal2sat.imp.aig(this, mem), l, num, vector_literal_false.data(this + goal2sat.imp.aig_lits, mem), mem)
+        }
+        sat.solver_core.set_phase.v(mem.u64(this, goal2sat.imp.m_solver), l, mem)
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, old_sz, mem)
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_ite(this: u64, n: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem)
+    let c_: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 3, mem))
+    let t: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 2, mem))
+    let e: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 1, mem))
+    vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, sz - 3, mem)
+    if root {
+        if sign {
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(c_), sat.op_compl(t), 0, mem, fp)?
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, c_, sat.op_compl(e), 0, mem, fp)?
+        } else {
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(c_), t, 0, mem, fp)?
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, c_, e, 0, mem, fp)?
+        }
+    } else {
+        if goal2sat.imp.process_cached(this, n, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, n, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        goal2sat.imp.cache(this, n, l, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), sat.op_compl(c_), t, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(l), sat.op_compl(c_), t, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), c_, e, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(l), c_, e, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, l, sat.op_compl(c_), sat.op_compl(t), goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, l, sat.op_compl(c_), sat.op_compl(t), mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, l, c_, sat.op_compl(e), goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, l, c_, sat.op_compl(e), mem, fp)?, mem, fp)?
+        if mem.bool(this, goal2sat.imp.m_ite_extra) {
+            goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(t), sat.op_compl(e), l, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(t), sat.op_compl(e), l, mem, fp)?, mem, fp)?
+            goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, t, e, sat.op_compl(l), goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, t, e, sat.op_compl(l), mem, fp)?, mem, fp)?
+        }
+        if goal2sat.imp.aig(this, mem) != 0 {
+            sat.cut_simplifier.add_ite(goal2sat.imp.aig(this, mem), l, c_, t, e, mem)
+        }
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_not(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem)
+    let lit: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 1, mem))
+    vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, sz - 1, mem)
+    if root {
+        goal2sat.imp.mk_root_clause_sat.literal(this, if sign { lit } else { sat.op_compl(lit) }, mem, fp)?
+    } else {
+        if goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, t, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        goal2sat.imp.cache(this, t, l, mem, fp)?
+        // l <=> ~lit
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, lit, l, goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, lit, l, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(lit), sat.op_compl(l), goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, sat.op_compl(lit), sat.op_compl(l), mem, fp)?, mem, fp)?
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_implies(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem)
+    let l2_: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 1, mem))
+    let l1_: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 2, mem))
+    vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, sz - 2, mem)
+    if root {
+        if sign {
+            goal2sat.imp.mk_root_clause_sat.literal(this, l1_, mem, fp)?
+            goal2sat.imp.mk_root_clause_sat.literal(this, sat.op_compl(l2_), mem, fp)?
+        } else {
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l1_), l2_, 0, mem, fp)?
+        }
+    } else {
+        if goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, t, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        goal2sat.imp.cache(this, t, l, mem, fp)?
+        // l <=> (l1 => l2)
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), sat.op_compl(l1_), l2_, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(l), sat.op_compl(l1_), l2_, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, l1_, l, goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, l1_, l, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l2_), l, goal2sat.imp.mk_tseitin_sat.literal_sat.literal(this, sat.op_compl(l2_), l, mem, fp)?, mem, fp)?
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_iff(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let sign: bool = sign
+    if app.get_num_args(t, mem) != 2 {
+        {
+            let e1 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+            mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 32, t, mem.u64(this, goal2sat.imp.m), 0, 0, 0, mem, fp)
+            defer mk_pp.dtor(fp + 32, mem, fp)
+            op_add_char_p_mk_pp_r(fp, S_unexpected_number_of_arguments_to_b3e7, fp + 32, mem, fp)?
+            defer cxx.string.dtor(fp, mem)
+            default_exception.ctor_std.string_r(e1, fp, mem)
+            fail rt.throw(e1, mem)
+        }
+    }
+    let sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem)
+    let l1_: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 1, mem))
+    let l2_: u32 = mem.u32(vector_literal_false.op_index_unsigned_int(this + goal2sat.imp.m_result_stack, sz - 2, mem))
+    vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, sz - 2, mem)
+    if root {
+        if ast_manager.is_xor_expr_p_c(mem.u64(this, goal2sat.imp.m), t, mem) {
+            sign = !sign
+        }
+        if sign {
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, l1_, l2_, 0, mem, fp)?
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l1_), sat.op_compl(l2_), 0, mem, fp)?
+        } else {
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, l1_, sat.op_compl(l2_), 0, mem, fp)?
+            goal2sat.imp.mk_root_clause_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l1_), l2_, 0, mem, fp)?
+        }
+    } else {
+        if goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+            return
+        }
+        let k: u32 = goal2sat.imp.add_var(this, false, t, mem, fp)?
+        let l: u32 = sat.literal.ctor_bool_var_bool(k, false)
+        if ast_manager.is_xor_expr_p_c(mem.u64(this, goal2sat.imp.m), t, mem) {
+            sat.literal.neg(mut l1_)
+        }
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), l1_, sat.op_compl(l2_), goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(l), l1_, sat.op_compl(l2_), mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, sat.op_compl(l), sat.op_compl(l1_), l2_, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, sat.op_compl(l), sat.op_compl(l1_), l2_, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, l, l1_, l2_, goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, l, l1_, l2_, mem, fp)?, mem, fp)?
+        goal2sat.imp.mk_clause_sat.literal_sat.literal_sat.literal_euf.th_proof_hint_p(this, l, sat.op_compl(l1_), sat.op_compl(l2_), goal2sat.imp.mk_tseitin_sat.literal_sat.literal_sat.literal(this, l, sat.op_compl(l1_), sat.op_compl(l2_), mem, fp)?, mem, fp)?
+        if goal2sat.imp.aig(this, mem) != 0 {
+            sat.cut_simplifier.add_iff(goal2sat.imp.aig(this, mem), l, l1_, l2_, mem)
+        }
+        goal2sat.imp.cache(this, t, l, mem, fp)?
+        if sign {
+            sat.literal.neg(mut l)
+        }
+        mem.set_u32(fp, 0, l)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.interpreted_funs(this: u64, mem: [u8]) -> u64 needs { Os } {
+    let ext: u64 = rt.dyn_cast(sat.solver_core.get_extension.v(mem.u64(this, goal2sat.imp.m_solver), mem), 545, mem)
+    if ext != 0 {
+        return euf.solver.unhandled_functions(ext)
+    }
+    return this + goal2sat.imp.m_unhandled_funs
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.ensure_euf(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let ext: u64 = sat.solver_core.get_extension.v(mem.u64(this, goal2sat.imp.m_solver), mem)
+    let euf_: u64 = 0
+    if !(ext != 0) {
+        {
+            let t1: u64 = memory.allocate(8456, mem, fp)?
+            mem.zero(fp, params_ref.sizeof)
+            params_ref.ctor(fp, mem)
+            defer params_ref.dtor(fp, mem, fp)
+            euf.solver.ctor(t1, mem.u64(this, goal2sat.imp.m), this, fp, mem)
+            euf_ = t1
+        }
+        sat.solver_core.set_extension.v(mem.u64(this, goal2sat.imp.m_solver), euf_, mem, fp)?
+    } else {
+        euf_ = rt.dyn_cast(ext, 545, mem)
+    }
+    if !(euf_ != 0) {
+        {
+            let e2 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+            cxx.string.ctor_char_p(fp, S_cannot_convert_to_euf_4388, mem)
+            defer cxx.string.dtor(fp, mem)
+            default_exception.ctor_std.string_r(e2, fp, mem)
+            fail rt.throw(e2, mem)
+        }
+    }
+    return euf_
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.convert_euf(this: u64, e: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let euf_: u64 = goal2sat.imp.ensure_euf(this, mem, fp)?
+    let lit: u32 = sat.literal.ctor()
+    {
+        let _top = fp
+        mem.set_bool(fp, 16, false)
+        flet_bool.ctor(_top, this + goal2sat.imp.m_top_level, fp + 16, mem)
+        defer flet_bool.dtor(_top, mem)
+        lit = euf.solver.internalize.v(euf_, e, sign, root, mem)
+    }
+    if sat.op_eq(lit, mem.u32(sat.null_literal)) {
+        return
+    }
+    if root {
+        goal2sat.imp.mk_root_clause_sat.literal(this, lit, mem, fp)?
+    } else {
+        mem.set_u32(fp, 0, lit)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert_ba(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let ext: u64 = rt.dyn_cast(sat.solver_core.get_extension.v(mem.u64(this, goal2sat.imp.m_solver), mem), 615, mem)
+    let th: u64 = 0
+    if !(ext != 0) {
+        let t1: u64 = memory.allocate(1056, mem, fp)?
+        pb.solver.ctor(t1, mem.u64(this, goal2sat.imp.m), this, pb_util.get_family_id(this + goal2sat.imp.pb, mem), mem)
+        th = t1
+        sat.solver_core.set_extension.v(mem.u64(this, goal2sat.imp.m_solver), th, mem, fp)?
+        sat.extension.push_scopes(th, sat.solver_core.num_scopes.v(mem.u64(this, goal2sat.imp.m_solver), mem), mem)
+    } else {
+        th = rt.dyn_cast(ext, 616, mem)
+    }
+    let lit: u32 = euf.th_internalizer.internalize.v(th + euf.th_solver.base_th_internalizer, t, sign, root, mem)
+    vector_literal_false.shrink(this + goal2sat.imp.m_result_stack, vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem) - app.get_num_args(t, mem), mem)
+    if sat.op_eq(lit, mem.u32(sat.null_literal)) {
+        return
+    }
+    if root {
+        goal2sat.imp.mk_root_clause_sat.literal(this, lit, mem, fp)?
+    } else {
+        mem.set_u32(fp, 0, lit)
+        let _ = vector_literal_false.push_back_sat.literal_r(this + goal2sat.imp.m_result_stack, fp, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.convert(this: u64, t: u64, root: bool, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if app.get_family_id(t, mem) == ast_manager.get_basic_family_id() {
+        match app.get_decl_kind(to_app_ast_p(t), mem) {
+            6 => {
+                goal2sat.imp.convert_or(this, t, root, sign, mem, sp)?
+            }
+            5 => {
+                goal2sat.imp.convert_and(this, t, root, sign, mem, sp)?
+            }
+            4 => {
+                goal2sat.imp.convert_ite(this, t, root, sign, mem, sp)?
+            }
+            2 => {
+                goal2sat.imp.convert_iff(this, t, root, sign, mem, sp)?
+            }
+            7 => {
+                goal2sat.imp.convert_iff(this, t, root, sign, mem, sp)?
+            }
+            9 => {
+                goal2sat.imp.convert_implies(this, t, root, sign, mem, sp)?
+            }
+            8 => {
+                goal2sat.imp.convert_not(this, t, root, sign, mem, sp)?
+            }
+            _ => {
+                {
+                    notify_assertion_violation(S_src_sat_tactic_goal2sat_cpp_2b87, 751, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, sp)
+                    invoke_exit_action(114, mem, sp)?
+                }
+            }
+        }
+    } else if !mem.bool(this, goal2sat.imp.m_euf) && pb_util.is_pb(this + goal2sat.imp.pb, t, mem) {
+        goal2sat.imp.convert_ba(this, t, root, sign, mem, sp)?
+    } else {
+        {
+            notify_assertion_violation(S_src_sat_tactic_goal2sat_cpp_2b87, 759, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, sp)
+            invoke_exit_action(114, mem, sp)?
+        }
+    }
+}
+
+// struct goal2sat.imp.scoped_stack
+pub const goal2sat.imp.scoped_stack.sizeof: u64 = 40
+pub const goal2sat.imp.scoped_stack.i: u64 = 0  // u64
+pub const goal2sat.imp.scoped_stack.r: u64 = 8  // u64
+pub const goal2sat.imp.scoped_stack.rsz: u64 = 16  // u32
+pub const goal2sat.imp.scoped_stack.frames: u64 = 24  // u64
+pub const goal2sat.imp.scoped_stack.fsz: u64 = 32  // u32
+pub const goal2sat.imp.scoped_stack.is_root: u64 = 36  // bool
+
+@inline @overflow(wrap) pub fn goal2sat.imp.scoped_stack.ctor(this: u64, x: u64, is_root: bool, move mem: [u8]) {
+    mem.set_u64(this, goal2sat.imp.scoped_stack.i, x)
+    mem.set_u64(this, goal2sat.imp.scoped_stack.r, mem.u64(this, goal2sat.imp.scoped_stack.i) + goal2sat.imp.m_result_stack)
+    mem.set_u32(this, goal2sat.imp.scoped_stack.rsz, vector_literal_false.size(mem.u64(this, goal2sat.imp.scoped_stack.r), mem))
+    mem.set_u64(this, goal2sat.imp.scoped_stack.frames, x + goal2sat.imp.m_frame_stack)
+    mem.set_u32(this, goal2sat.imp.scoped_stack.fsz, vector_frame_false_11.size(mem.u64(this, goal2sat.imp.scoped_stack.frames), mem))
+    mem.set_bool(this, goal2sat.imp.scoped_stack.is_root, is_root)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.scoped_stack.dtor(this: u64, move mem: [u8]) {
+    if vector_frame_false_11.size(mem.u64(this, goal2sat.imp.scoped_stack.frames), mem) > mem.u32(this, goal2sat.imp.scoped_stack.fsz) {
+        vector_frame_false_11.shrink(mem.u64(this, goal2sat.imp.scoped_stack.frames), mem.u32(this, goal2sat.imp.scoped_stack.fsz), mem)
+        vector_literal_false.shrink(mem.u64(this, goal2sat.imp.scoped_stack.r), mem.u32(this, goal2sat.imp.scoped_stack.rsz), mem)
+        return
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.process_expr_p_bool(this: u64, n: u64, is_root: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let jmp: i32 = 0
+    let _sc = fp
+    goal2sat.imp.scoped_stack.ctor(_sc, this, is_root, mem)
+    defer goal2sat.imp.scoped_stack.dtor(_sc, mem)
+    let sz: u32 = vector_frame_false_11.size(this + goal2sat.imp.m_frame_stack, mem)
+    if goal2sat.imp.visit(this, n, is_root, false, mem, fp)? {
+        return
+    }
+    while vector_frame_false_11.size(this + goal2sat.imp.m_frame_stack, mem) > sz {
+        let pc1: i32 = 0
+        loop {
+            if !ast_manager.inc(mem.u64(this, goal2sat.imp.m), mem, fp) {
+                {
+                    let e2 = rt.exception(tactic_exception.sizeof, 31, F_tactic_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 40, reslimit.get_cancel_msg(ast_manager.limit(mem.u64(this, goal2sat.imp.m)), mem), mem)
+                    defer cxx.string.dtor(fp + 40, mem)
+                    tactic_exception.ctor_std.string_r(e2, fp + 40, mem)
+                    fail rt.throw(e2, mem)
+                }
+            }
+            if memory.get_allocation_size(mem, fp) > mem.u64(this, goal2sat.imp.m_max_memory) {
+                {
+                    let e3 = rt.exception(tactic_exception.sizeof, 31, F_tactic_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 40, mem.u64(common_msgs.g_max_memory_msg), mem)
+                    defer cxx.string.dtor(fp + 40, mem)
+                    tactic_exception.ctor_std.string_r(e3, fp + 40, mem)
+                    fail rt.throw(e3, mem)
+                }
+            }
+            let fsz: u32 = vector_frame_false_11.size(this + goal2sat.imp.m_frame_stack, mem)
+            let _fr: u64 = vector_frame_false_11.op_index(this + goal2sat.imp.m_frame_stack, fsz - 1, mem)
+            let t: u64 = mem.u64(_fr, goal2sat.imp.frame.m_t)
+            let root: bool = mem.bits_u32(_fr, goal2sat.imp.frame.m_root, 0, 1) != 0
+            let sign: bool = mem.bits_u32(_fr, goal2sat.imp.frame.m_sign, 1, 1) != 0
+            if mem.u32(_fr, goal2sat.imp.frame.m_idx) == 0 && goal2sat.imp.process_cached(this, t, root, sign, mem, fp)? {
+                vector_frame_false_11.pop_back(this + goal2sat.imp.m_frame_stack, mem)
+                jmp = 1
+                break
+            }
+            if ast_manager.is_not_expr_p_c(mem.u64(this, goal2sat.imp.m), t, mem) && (root || !ast_manager.is_not_expr_p_c(mem.u64(this, goal2sat.imp.m), app.get_arg(t, 0, mem), mem) && fsz != sz + 1) {
+                vector_frame_false_11.pop_back(this + goal2sat.imp.m_frame_stack, mem)
+                let _ = goal2sat.imp.visit(this, app.get_arg(t, 0, mem), root, !sign, mem, fp)?
+                jmp = 1
+                break
+            }
+            let num: u32 = app.get_num_args(t, mem)
+            while mem.u32(vector_frame_false_11.op_index(this + goal2sat.imp.m_frame_stack, fsz - 1, mem), goal2sat.imp.frame.m_idx) < num {
+                let arg: u64 = app.get_arg(t, mem.u32(vector_frame_false_11.op_index(this + goal2sat.imp.m_frame_stack, fsz - 1, mem), goal2sat.imp.frame.m_idx), mem)
+                let t4: u64 = vector_frame_false_11.op_index(this + goal2sat.imp.m_frame_stack, fsz - 1, mem) + goal2sat.imp.frame.m_idx
+                mem.set_u32(t4, 0, mem.u32(t4) + 1)
+                if !goal2sat.imp.visit(this, arg, false, false, mem, fp)? {
+                    pc1 = 1
+                    jmp = 2
+                    break
+                }
+            }
+            if jmp == 2 {
+                jmp = 0
+                continue
+            }
+            goal2sat.imp.convert(this, t, root, sign, mem, fp)?
+            vector_frame_false_11.pop_back(this + goal2sat.imp.m_frame_stack, mem)
+            break
+        }
+        if jmp == 1 {
+            jmp = 0
+            continue
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.internalize(this: u64, n0: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let n = fp
+    mem.set_u64(n, 0, n0)
+    let is_not: bool = ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, goal2sat.imp.m), mem.u64(n), n, mem)
+    let _top = fp + 8
+    mem.set_bool(fp, 24, false)
+    flet_bool.ctor(_top, this + goal2sat.imp.m_top_level, fp + 24, mem)
+    defer flet_bool.dtor(_top, mem)
+    let sz: u32 = vector_literal_false.size(this + goal2sat.imp.m_result_stack, mem)
+    goal2sat.imp.process_expr_p_bool(this, mem.u64(n), false, mem, fp)?
+    let result: u32 = mem.u32(vector_literal_false.back(this + goal2sat.imp.m_result_stack, mem))
+    vector_literal_false.pop_back(this + goal2sat.imp.m_result_stack, mem)
+    if !sat.literal.sign(result) && atom2bool_var.to_bool_var(mem.u64(this, goal2sat.imp.m_map), mem.u64(n), mem, fp) == sat.null_bool_var {
+        goal2sat.imp.force_push(this, mem, fp)?
+        atom2bool_var.insert(mem.u64(this, goal2sat.imp.m_map), mem.u64(n), sat.literal.var(result), mem, fp)?
+        sat.solver_core.set_external.v(mem.u64(this, goal2sat.imp.m_solver), sat.literal.var(result), mem)
+    }
+    if is_not {
+        sat.literal.neg(mut result)
+    }
+    return result
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.is_bool_op(this: u64, t: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if !is_app(t, mem) {
+        return false
+    }
+    if app.get_family_id(to_app_ast_p(t), mem) == ast_manager.get_basic_family_id() {
+        match app.get_decl_kind(to_app_ast_p(t), mem) {
+            6 | 5 | 0 | 1 | 8 | 9 | 7 => {
+                return true
+            }
+            4 | 2 => {
+                return ast_manager.is_bool_expr_p_c(mem.u64(this, goal2sat.imp.m), app.get_arg(to_app_ast_p(t), 1, mem), mem, sp)?
+            }
+            _ => {
+                return false
+            }
+        }
+    } else if !mem.bool(this, goal2sat.imp.m_euf) && app.get_family_id(to_app_ast_p(t), mem) == pb_util.get_family_id(this + goal2sat.imp.pb, mem) {
+        return true
+    } else {
+        return false
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.process_expr_p(this: u64, n: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _top = fp
+    mem.set_bool(fp, 16, true)
+    flet_bool.ctor(_top, this + goal2sat.imp.m_top_level, fp + 16, mem)
+    defer flet_bool.dtor(_top, mem)
+    if !vector_literal_false.empty(this + goal2sat.imp.m_result_stack, mem) {
+        notify_assertion_violation(S_src_sat_tactic_goal2sat_cpp_2b87, 891, S_Failed_to_verify_m_result_stack_e_d744, mem, fp)
+        invoke_exit_action(114, mem, fp)?
+    }
+    goal2sat.imp.process_expr_p_bool(this, n, true, mem, fp)?
+}
+
+@overflow(wrap) pub fn goal2sat.imp.insert_dep(this: u64, dep0: u64, dep: u64, sign: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    // !sign || (not dep0) == dep.
+    let new_dep = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(new_dep, mem.u64(this, goal2sat.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(new_dep, mem, fp)
+    let fml = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(fml, mem.u64(this, goal2sat.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(fml, mem, fp)
+    if is_uninterp_const(dep, mem) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(new_dep, dep, mem, fp)?
+    } else {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(new_dep, ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this, goal2sat.imp.m), S_dep_3680, ast_manager.mk_bool_sort(mem.u64(this, goal2sat.imp.m), mem), true, mem, fp)?, mem, fp)?
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + goal2sat.imp.m_trail, obj_ref_expr_ast_manager.to_expr_p(new_dep, mem), mem, fp)?
+        mem.set_u64(fp, 32, obj_ref_expr_ast_manager.to_expr_p(new_dep, mem))
+        core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.insert_data_r(this + goal2sat.imp.m_interface_vars, fp + 32, mem, fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(fml, ast_manager.mk_iff(mem.u64(this, goal2sat.imp.m), obj_ref_expr_ast_manager.to_expr_p(new_dep, mem), dep, mem, fp)?, mem, fp)?
+        goal2sat.imp.process_expr_p(this, obj_ref_expr_ast_manager.to_expr_p(fml, mem), mem, fp)?
+    }
+    goal2sat.imp.convert_atom(this, obj_ref_expr_ast_manager.to_expr_p(new_dep, mem), false, false, mem, fp)?
+    let lit: u32 = mem.u32(vector_literal_false.back(this + goal2sat.imp.m_result_stack, mem))
+    mem.set_u32(fp, 32, if sign { sat.op_compl(lit) } else { lit })
+    obj_map_expr_literal.insert(mem.u64(this, goal2sat.imp.m_dep2asm), dep0, fp + 32, mem, fp)?
+    vector_literal_false.pop_back(this + goal2sat.imp.m_result_stack, mem)
+}
+
+// struct goal2sat.imp.scoped_reset
+pub const goal2sat.imp.scoped_reset.sizeof: u64 = 8
+pub const goal2sat.imp.scoped_reset.i: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.scoped_reset.ctor(this: u64, i: u64, move mem: [u8]) {
+    mem.set_u64(this, goal2sat.imp.scoped_reset.i, i)
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.scoped_reset.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.reset(mem.u64(this, goal2sat.imp.scoped_reset.i) + goal2sat.imp.m_interface_vars, mem, sp)?
+        obj_map_app_literal.reset(mem.u64(this, goal2sat.imp.scoped_reset.i) + goal2sat.imp.m_app2lit, mem, sp)?
+        table2map_default_map_entry_unsigned_int_app_p_u_hash_u_eq.reset(mem.u64(this, goal2sat.imp.scoped_reset.i) + goal2sat.imp.m_lit2app, mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.op_call_unsigned_int_expr_p_p(this: u64, n: u32, fmls: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _reset = fp
+    goal2sat.imp.scoped_reset.ctor(_reset, this, mem)
+    defer goal2sat.imp.scoped_reset.dtor(_reset, mem, fp)
+    // collect_boolean_interface(g, m_interface_vars);
+    {
+        let i: u32 = 0
+        while i < n {
+            goal2sat.imp.process_expr_p(this, mem.u64(fmls + i.to_u64() * 8), mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.assumptions(this: u64, n: u32, fmls: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _reset = fp
+    goal2sat.imp.scoped_reset.ctor(_reset, this, mem)
+    defer goal2sat.imp.scoped_reset.dtor(_reset, mem, fp)
+    // collect_boolean_interface(g, m_interface_vars);
+    {
+        let i: u32 = 0
+        while i < n {
+            let f: u64 = mem.u64(fmls + i.to_u64() * 8)
+            let f1_ = fp + 8
+            mem.set_u64(f1_, 0, f)
+            let sign: bool = ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, goal2sat.imp.m), f, f1_, mem)
+            goal2sat.imp.insert_dep(this, f, mem.u64(f1_), sign, mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.imp.op_call_goal_r(this: u64, g: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let jmp: i32 = 0
+    let _reset = fp
+    goal2sat.imp.scoped_reset.ctor(_reset, this, mem)
+    defer goal2sat.imp.scoped_reset.dtor(_reset, mem, fp)
+    collect_boolean_interface_goal_r_obj_hashtable_expr_r(g, this + goal2sat.imp.m_interface_vars, mem, fp)?
+    let size: u32 = goal.size(g, mem)
+    let f = fp + 8
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(f, mem.u64(this, goal2sat.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(f, mem, fp)
+    let d_new = fp + 24
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(d_new, mem.u64(this, goal2sat.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(d_new, mem, fp)
+    let deps = fp + 40
+    ptr_vector_expr.ctor(deps, mem, fp)
+    defer ptr_vector_expr.dtor(deps, mem, fp)
+    let fmls = fp + 48
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(fmls, mem.u64(this, goal2sat.imp.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(fmls, mem, fp)
+    if mem.bool(this, goal2sat.imp.m_euf) {
+        let _ = goal2sat.imp.ensure_euf(this, mem, fp)?
+    }
+    {
+        let idx: u32 = 0
+        while idx < size {
+            let pc1: i32 = 0
+            loop {
+                if pc1 <= 0 {
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(f, goal.form(g, idx, mem, fp)?, mem, fp)?
+                    // Add assumptions.
+                    if goal.dep(g, idx, mem, fp)? != 0 {
+                        vector_expr_p_false.reset(deps, mem)
+                        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(fmls, mem, fp)?
+                        ast_manager.linearize(mem.u64(this, goal2sat.imp.m), goal.dep(g, idx, mem, fp)?, deps, mem, fp)?
+                        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(fmls, obj_ref_expr_ast_manager.to_expr_p(f, mem), mem, fp)?
+                        {
+                            let __range3: u64 = deps
+                            let __begin3: u64 = vector_expr_p_false.begin(__range3, mem)
+                            let __end3: u64 = vector_expr_p_false.end(__range3, mem)
+                            while __begin3 != __end3 {
+                                let d: u64 = mem.u64(__begin3)
+                                let d1_ = fp + 64
+                                mem.set_u64(d1_, 0, d)
+                                let sign: bool = ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, goal2sat.imp.m), d, d1_, mem)
+                                goal2sat.imp.insert_dep(this, d, mem.u64(d1_), sign, mem, fp)?
+                                if d == obj_ref_expr_ast_manager.to_expr_p(f, mem) {
+                                    pc1 = 1
+                                    jmp = 1
+                                    break
+                                }
+                                if sign {
+                                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(d_new, mem.u64(d1_), mem, fp)?
+                                } else {
+                                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(d_new, ast_manager.mk_not(mem.u64(this, goal2sat.imp.m), d, mem, fp)?, mem, fp)?
+                                }
+                                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(fmls, obj_ref_expr_ast_manager.to_expr_p(d_new, mem), mem, fp)?
+                                __begin3 += 8
+                            }
+                            if jmp == 1 {
+                                jmp = 0
+                                continue
+                            }
+                        }
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(f, ast_manager.mk_or_ref_vector_expr_ast_manager_r(mem.u64(this, goal2sat.imp.m), fmls, mem, fp)?, mem, fp)?
+                    }
+                    goal2sat.imp.process_expr_p(this, obj_ref_expr_ast_manager.to_expr_p(f, mem), mem, fp)?
+                }
+                break
+            }
+            idx += 1
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.add_top_level_clause(this: u64, n: u32, lits: u64, mem: [u8]) needs { Os } {
+    if !mem.bool(this, goal2sat.imp.m_top_level) {
+        return
+    }
+    let ext: u64 = rt.dyn_cast(sat.solver_core.get_extension.v(mem.u64(this, goal2sat.imp.m_solver), mem), 545, mem)
+    if ext != 0 {
+        euf.solver.add_clause(ext, n, lits, mem)
+    }
+}
+
+@inline @overflow(wrap) pub fn goal2sat.imp.update_model(this: u64, mdl: u64, mem: [u8]) needs { Os } {
+    let ext: u64 = rt.dyn_cast(sat.solver_core.get_extension.v(mem.u64(this, goal2sat.imp.m_solver), mem), 545, mem)
+    if ext != 0 {
+        euf.solver.update_model(ext, mdl, true, mem)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.user_push(this: u64, move mem: [u8]) needs { Os } {
+    goal2sat.imp.push(this, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.imp.user_pop(this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal2sat.imp.pop(this, n, mem, sp)?
+}
+
+// struct unsupported_bool_proc
+pub const unsupported_bool_proc.sizeof: u64 = 8
+pub const unsupported_bool_proc.m: u64 = 0  // u64
+
+// struct unsupported_bool_proc.found
+pub const unsupported_bool_proc.found.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn unsupported_bool_proc.ctor(this: u64, _m: u64, move mem: [u8]) {
+    mem.set_u64(this, unsupported_bool_proc.m, _m)
+}
+
+@inline(always) @overflow(wrap) pub fn unsupported_bool_proc.op_call_var_p(this: u64, a0: u64) {
+}
+
+@inline(always) @overflow(wrap) pub fn unsupported_bool_proc.op_call_quantifier_p(this: u64, a0: u64) {
+}
+
+@inline @overflow(wrap) pub fn unsupported_bool_proc.op_call_app_p(this: u64, n: u64, move mem: [u8]) needs { Os } fails { Ex } {
+    if app.get_family_id(n, mem) == ast_manager.get_basic_family_id() {
+        match app.get_decl_kind(n, mem) {
+            3 => {
+                let e1 = rt.exception(unsupported_bool_proc.found.sizeof, 617, 0, mem)
+                mem.zero(e1, unsupported_bool_proc.found.sizeof)
+                fail rt.throw(e1, mem)
+            }
+            _ => {
+            }
+        }
+    }
+}
+
+//   \brief Return true if s contains an unsupported Boolean operator.
+//   goal_rewriter (with the following configuration) can be used to
+//   eliminate unsupported operators.
+//      :elim-and true
+//      :blast-distinct true
+@inline(always) @overflow(wrap) pub fn goal2sat.has_unsupported_bool(g: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return false && test__unsupported_bool_proc_goal_r(g, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.ctor(this: u64, move mem: [u8]) {
+    mem.set_u64(this, goal2sat.m_imp, 0)
+    mem.set_u32(this, goal2sat.m_scopes, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        dealloc_imp_goal2sat.imp_p(mem.u64(this, goal2sat.m_imp), mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.ensure_euf(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return goal2sat.imp.ensure_euf(mem.u64(this, goal2sat.m_imp), mem, sp)?
+}
+
+@overflow(wrap) pub fn goal2sat.collect_param_descrs(r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    insert_max_memory(r, mem, sp)?
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_ite_extra_5a80, CPK_BOOL, S_default_true_add_redundant_clause_f3ed, 0, 0, mem, sp)?
+}
+
+@overflow(wrap) pub fn goal2sat.init(this: u64, m: u64, p: u64, t: u64, map_: u64, dep2asm: u64, default_external: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !(mem.u64(this, goal2sat.m_imp) != 0) {
+        let t1: u64 = memory.allocate(304, mem, sp)?
+        goal2sat.imp.ctor(t1, m, p, t, map_, dep2asm, default_external, mem, sp)?
+        mem.set_u64(this, goal2sat.m_imp, t1)
+        {
+            let i: u32 = 0
+            while i < mem.u32(this, goal2sat.m_scopes) {
+                goal2sat.imp.user_push(mem.u64(this, goal2sat.m_imp), mem)
+                i += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.op_call_goal_r_params_ref_r_sat.solver_core_r_atom2bool_var_r_dep2asm_map_r_bool(this: u64, g: u64, p: u64, t: u64, m: u64, dep2asm: u64, default_external: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal2sat.init(this, goal.m(g, mem), p, t, m, dep2asm, default_external, mem, sp)?
+    goal2sat.imp.op_call_goal_r(mem.u64(this, goal2sat.m_imp), g, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.op_call_unsigned_int_expr_p_p(this: u64, n: u32, fmls: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal2sat.imp.op_call_unsigned_int_expr_p_p(mem.u64(this, goal2sat.m_imp), n, fmls, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.assumptions(this: u64, n: u32, fmls: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal2sat.imp.assumptions(mem.u64(this, goal2sat.m_imp), n, fmls, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.internalize(this: u64, a: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return goal2sat.imp.internalize(mem.u64(this, goal2sat.m_imp), a, mem, sp)?
+}
+
+@overflow(wrap) pub fn goal2sat.get_interpreted_funs(this: u64, funs: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.u64(this, goal2sat.m_imp) != 0 {
+        ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.append_ref_vector_core_f_a43ed789(funs, goal2sat.imp.interpreted_funs(mem.u64(this, goal2sat.m_imp), mem), mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.has_interpreted_funs(this: u64, mem: [u8]) -> bool needs { Os } {
+    return mem.u64(this, goal2sat.m_imp) != 0 && !ref_vector_core_func_decl_ref_manager_wrapper_func_decl_ast_manager.empty(goal2sat.imp.interpreted_funs(mem.u64(this, goal2sat.m_imp), mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.has_euf(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this, goal2sat.m_imp) != 0 && mem.bool(mem.u64(this, goal2sat.m_imp), goal2sat.imp.m_euf)
+}
+
+@inline(always) @overflow(wrap) pub fn goal2sat.update_model(this: u64, mdl: u64, mem: [u8]) needs { Os } {
+    if mem.u64(this, goal2sat.m_imp) != 0 {
+        goal2sat.imp.update_model(mem.u64(this, goal2sat.m_imp), mdl, mem)
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.user_push(this: u64, move mem: [u8]) needs { Os } {
+    if mem.u64(this, goal2sat.m_imp) != 0 {
+        goal2sat.imp.user_push(mem.u64(this, goal2sat.m_imp), mem)
+    } else {
+        mem.set_u32(this, goal2sat.m_scopes, mem.u32(this, goal2sat.m_scopes) + 1)
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.user_pop(this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.u64(this, goal2sat.m_imp) != 0 {
+        goal2sat.imp.user_pop(mem.u64(this, goal2sat.m_imp), n, mem, sp)?
+    } else {
+        mem.set_u32(this, goal2sat.m_scopes, mem.u32(this, goal2sat.m_scopes) - n)
+    }
+}
+
+@overflow(wrap) pub fn goal2sat.si(this: u64, m: u64, p: u64, t: u64, a2b: u64, dep2asm: u64, default_external: bool, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if !(mem.u64(this, goal2sat.m_imp) != 0) {
+        let t1: u64 = memory.allocate(304, mem, sp)?
+        goal2sat.imp.ctor(t1, m, p, t, a2b, dep2asm, default_external, mem, sp)?
+        mem.set_u64(this, goal2sat.m_imp, t1)
+    }
+    return mem.u64(this, goal2sat.m_imp)
+}

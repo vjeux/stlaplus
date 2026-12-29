@@ -779,7 +779,9 @@ final class Store implements States {
     // States that wait can have other forms than those that were learnt from. As long as it is not certain that there will be a store, they stay where they are: see `DiskStateQueue.each`.
     boolean[] other = {false}; if (done != null) for (TLCState x : done) other[0] |= e.widen(x); if (holds(e, done)) return null; // that can't get better, and it takes long to read a large queue
     // If a page can't be read, TLC goes on alone, and says so when it comes to that page.
-    long[] seenAll = {0}; try { q.disk.each(x -> { seenAll[0]++; other[0] |= e.widen(x); }); } catch (IOException y) { r.full = true; return null; } if (seenAll[0] != all) throw new IllegalStateException("the queue has another number of states than it says");
+    long[] seenAll = {0}; boolean[] unknown = {false}; try { q.disk.each(x -> { seenAll[0]++; other[0] |= e.widen(x); if (s.recovered && !unknown[0]) try { unknown[0] = !s.tlc.contains(x.fingerPrint()); } catch (IOException y) { unknown[0] = true; } }); } catch (IOException y) { r.full = true; return null; } if (seenAll[0] != all) throw new IllegalStateException("the queue has another number of states than it says");
+    // Going on from a checkpoint with another `-fp`, or with fewer workers than wrote it, TLC does not know some of the states that wait: it finds them again, does them twice and counts them twice. Here each state is there once, so TLC does all of that itself.
+    if (unknown[0]) { why = "a state of a checkpoint that TLC does not know"; r.full = true; return null; }
     if (other[0] && (!e.useful() || !e.machine())) { why = "no code for these forms"; return null; }
     if (holds(e, done)) return null;
     long most = Share.quarter(Blocks.HEAP);
@@ -813,7 +815,7 @@ final class Store implements States {
     if (prints > 0 && t.share.left() < all * (8L * t.width + 20) + number / 4 * (8L * t.compared + 20)) { why = "no memory for many more states"; r.full = true; return null; }
     t.rows = Rows.of(t.width, t.compared, 1 << 13, MOST); if (t.rows == null) { r.full = true; return null; } t.most = t.rows.places() / 2; if (!t.room(w.size())) { r.full = true; return null; }
     long[] row = new long[t.width];
-    for (long[] a : w) { if (!t.packed(a, row)) { if (t.pack.fills()) { r.full = true; return null; } throw new IllegalStateException("a state without a place"); } long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) throw new IllegalStateException("a state that is there twice"); t.put(row, 0, k, -1, (int) a[0]); }
+    for (long[] a : w) { if (!t.packed(a, row)) { if (t.pack.fills()) { r.full = true; return null; } throw new IllegalStateException("a state without a place"); } long k = t.pack.hash(row, 0); if (t.find(row, 0, k) >= 0) { if (!s.recovered) throw new IllegalStateException("a state that is there twice"); t.rows.leave(); if (t.old != null) t.old.leave(); why = "a state of a checkpoint that waits twice"; r.full = true; return null; } t.put(row, 0, k, -1, (int) a[0]); }
     if (Run.MACHINE == 2) { long[] x = t.prints(0); for (int i = 0; i < x.length; i++) if (e.state(w.get(i), 0).fingerPrint() != x[i] || !s.tlc.contains(x[i])) throw wrong("a state that TLC does not know\n" + e.state(w.get(i), 0)); }
     t.roots = t.known = w.size(); t.head = t.begun = first; t.pages = q.disk.pages();
     if (r.live != null) { if (Run.MACHINE == 2 && !r.live.same(t.prints(0))) throw wrong("other states than those of the behavior graph"); if (!r.live.take(t, first, t.size)) { if (Run.MACHINE == 2) throw new IllegalStateException("a behavior graph of other states"); return null; } }
@@ -1114,11 +1116,12 @@ final class Store implements States {
     public long checkFPs() throws IOException { Store s = store; return s != null ? s.distance(bits) : tlc.checkFPs(); }
     public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }
-    public void recover(TLCTrace t) throws IOException { tlc.recover(t); }
+    /** Whether TLC goes on from a checkpoint: then it may not know some states that wait, see `begin`. */ boolean recovered;
+    public void recover(TLCTrace t) throws IOException { recovered = true; tlc.recover(t); }
     public void recoverFP(long fp) throws IOException { tlc.recoverFP(fp); }
     public void beginChkpt(String f) throws IOException { tlc.beginChkpt(f); }
     public void commitChkpt(String f) throws IOException { tlc.commitChkpt(f); }
-    public void recover(String f) throws IOException { tlc.recover(f); }
+    public void recover(String f) throws IOException { recovered = true; tlc.recover(f); }
     public boolean checkInvariant() throws IOException { return tlc.checkInvariant(); }
     public boolean checkInvariant(long n) throws IOException { return tlc.checkInvariant(n); }
     public void unexportObject(boolean force) { tlc.unexportObject(force); }

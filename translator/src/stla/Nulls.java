@@ -66,10 +66,16 @@ final class Nulls {
     for (Symbol k : f.syms.objectType.tsym.members().getSymbolsByName(s.name)) if (f.types.isSameTypes(f.types.erasure(k.type).getParameterTypes(), f.types.erasure(s.type).getParameterTypes())) return true;
     return false;
   }
+  /** The name in the class file. apalache/tojava puts the type of the result behind the names of methods that differ in nothing else. */
+  private String called(Symbol k) {
+    String n = k.name.toString(); if (!Front.unchecked || n.indexOf('$', 1) < 0) return n;
+    String t = Model.descs(f, com.sun.tools.javac.util.List.of(k.externalType(f.types).getReturnType())).get(0); int d = t.lastIndexOf('[') + 1; t = type(t).replace("[]", ""); StringBuilder e = new StringBuilder("$").append((t.startsWith("java.lang.") ? t.substring(10) : t).replaceFirst("^scala\\.", "").replaceFirst("^collection\\.", "").replace('.', '_')); for (int i = 0; i < d; i++) e.append("$array");
+    return n.length() > e.length() && n.endsWith(e.toString()) ? n.substring(0, n.length() - e.length()) : n;
+  }
   private void method(StringBuilder s, JCExpression use) {
     use = TreeInfo.skipParens(use);
     Symbol k = TreeInfo.symbol(use);
-    s.append(owner(k, use)).append('.').append(k.name).append('(');
+    s.append(owner(k, use)).append('.').append(called(k)).append('(');
     int i = 0;
     for (String t : Model.descs(f, k.externalType(f.types).getParameterTypes())) s.append(i++ == 0 ? "" : ", ").append(type(t));
     s.append(')');

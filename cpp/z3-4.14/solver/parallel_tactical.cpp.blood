@@ -1,0 +1,1523 @@
+namespace z3
+
+// Translated from solver/parallel_tactical.cpp
+
+// ++
+// Copyright (c) 2017 Microsoft Corporation
+//
+// Module Name:
+//
+//    parallel_tactical.cpp
+//
+// Abstract:
+//
+//    Parallel tactic based on cubing.
+//
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2017-10-9
+//    Miguel Neves
+//
+// Notes:
+//
+// A task comprises of a non-empty sequence of cubes, a type and parameters
+//
+// It invokes the following procedure:
+//  1. Clone the state with the remaining cubes if there is more than one cube. Re-enqueue the remaining cubes.
+//  2. Apply simplifications and pre-processing according to configuration.
+//  3. Cube using the parameter settings prescribed in m_params.
+//  4. Optionally pass the cubes as assumptions and solve each sub-cube with a prescribed resource bound.
+//  5. Assemble cubes that could not be solved and create a cube state.
+//
+// --
+// class non_parallel_tactic
+pub const non_parallel_tactic.sizeof: u64 = 16
+@inline(always) @overflow(wrap) pub fn non_parallel_tactic.dtor(this: u64, move mem: [u8]) {
+    mem.set_u64(this, 0, T_non_parallel_tactic + 16)
+    defer tactic.dtor(this, mem)
+}
+@inline @overflow(wrap) pub fn non_parallel_tactic.delete_(this: u64, move mem: [u8]) {
+    non_parallel_tactic.dtor(this, mem)
+    c.free(this, mem)
+}
+
+@inline @overflow(wrap) pub fn non_parallel_tactic.ctor(this: u64, s: u64, p: u64, move mem: [u8]) {
+    tactic.ctor(this, mem)
+    mem.set_u64(this, 0, T_non_parallel_tactic + 16)
+}
+
+@inline(always) @overflow(wrap) pub fn non_parallel_tactic.name(this: u64) -> u64 {
+    return S_parallel_tactic_919c
+}
+
+@inline @overflow(wrap) pub fn non_parallel_tactic.op_call(this: u64, g: u64, result: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        let e1 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+        cxx.string.ctor_char_p(fp, S_parallel_tactic_is_disabled_in_si_7e80, mem)
+        defer cxx.string.dtor(fp, mem)
+        default_exception.ctor_std.string_r(e1, fp, mem)
+        fail rt.throw(e1, mem)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn non_parallel_tactic.translate(this: u64, m: u64) -> u64 {
+    return 0
+}
+
+@inline(always) @overflow(wrap) pub fn non_parallel_tactic.cleanup(this: u64) {
+}
+
+// class parallel_tactic
+pub const parallel_tactic.sizeof: u64 = 344
+pub const parallel_tactic.m_solver: u64 = 16  // solver_ref
+pub const parallel_tactic.m_manager: u64 = 24  // u64
+pub const parallel_tactic.m_serialize_manager: u64 = 32  // scoped_ptr<ast_manager>
+pub const parallel_tactic.m_params: u64 = 40  // params_ref
+pub const parallel_tactic.m_models: u64 = 48  // sref_vector<model>
+pub const parallel_tactic.m_core: u64 = 56  // scoped_ptr<expr_ref_vector>
+pub const parallel_tactic.m_num_threads: u64 = 64  // u32
+pub const parallel_tactic.m_stats: u64 = 72  // statistics
+pub const parallel_tactic.m_queue: u64 = 88  // task_queue
+pub const parallel_tactic.m_mutex: u64 = 200  // std::mutex
+pub const parallel_tactic.m_progress: u64 = 240  // f64
+pub const parallel_tactic.m_branches: u64 = 248  // u32
+pub const parallel_tactic.m_backtrack_frequency: u64 = 252  // u32
+pub const parallel_tactic.m_conquer_delay: u64 = 256  // u32
+pub const parallel_tactic.m_has_undef: u64 = 260  // bool
+pub const parallel_tactic.m_allsat: u64 = 261  // bool
+pub const parallel_tactic.m_num_unsat: u64 = 264  // u32
+pub const parallel_tactic.m_last_depth: u64 = 268  // u32
+pub const parallel_tactic.m_exn_code: u64 = 272  // i32
+pub const parallel_tactic.m_exn_msg: u64 = 280  // std::string
+pub const parallel_tactic.m_reason_undef: u64 = 312  // std::string
+@inline @overflow(wrap) pub fn parallel_tactic.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_parallel_tactic + 16)
+    defer tactic.dtor(this, mem)
+    defer ref_solver.dtor(this + parallel_tactic.m_solver, mem, sp)
+    defer scoped_ptr_ast_manager.dtor(this + parallel_tactic.m_serialize_manager, mem, sp)
+    defer params_ref.dtor(this + parallel_tactic.m_params, mem, sp)
+    defer ref_vector_core_model_ref_unmanaged_wrapper_model.dtor(this + parallel_tactic.m_models, mem, sp)
+    defer scoped_ptr_ref_vector_expr_ast_manager.dtor(this + parallel_tactic.m_core, mem, sp)
+    defer statistics.dtor(this + parallel_tactic.m_stats, mem, sp)
+    defer parallel_tactic.task_queue.dtor(this + parallel_tactic.m_queue, mem, sp)
+    defer cxx.string.dtor(this + parallel_tactic.m_exn_msg, mem)
+    defer cxx.string.dtor(this + parallel_tactic.m_reason_undef, mem)
+}
+@inline(always) @overflow(wrap) pub fn parallel_tactic.delete_(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    parallel_tactic.dtor(this, mem, sp)
+    c.free(this, mem)
+}
+
+// class parallel_tactic.task_queue
+pub const parallel_tactic.task_queue.sizeof: u64 = 112
+pub const parallel_tactic.task_queue.m_mutex: u64 = 0  // std::mutex
+pub const parallel_tactic.task_queue.m_cond: u64 = 40  // std::condition_variable
+pub const parallel_tactic.task_queue.m_tasks: u64 = 88  // ptr_vector<solver_state>
+pub const parallel_tactic.task_queue.m_active: u64 = 96  // ptr_vector<solver_state>
+pub const parallel_tactic.task_queue.m_num_waiters: u64 = 104  // u32
+pub const parallel_tactic.task_queue.m_shutdown: u64 = 108  // bool
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.inc_wait(this: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u32(this, parallel_tactic.task_queue.m_num_waiters, mem.u32(this, parallel_tactic.task_queue.m_num_waiters) + 1)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.dec_wait(this: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u32(this, parallel_tactic.task_queue.m_num_waiters, mem.u32(this, parallel_tactic.task_queue.m_num_waiters) - 1)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.try_get_task(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let st: u64 = 0
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    if !vector_solver_state_p_false.empty(this + parallel_tactic.task_queue.m_tasks, mem) {
+        st = mem.u64(vector_solver_state_p_false.back(this + parallel_tactic.task_queue.m_tasks, mem))
+        vector_solver_state_p_false.pop_back(this + parallel_tactic.task_queue.m_tasks, mem)
+        mem.set_u64(fp, 8, st)
+        let _ = vector_solver_state_p_false.push_back(this + parallel_tactic.task_queue.m_active, fp + 8, mem, fp)?
+    }
+    return st
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.ctor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    cxx.mutex.ctor(this + parallel_tactic.task_queue.m_mutex, mem)
+    cxx.condition_variable.ctor(this + parallel_tactic.task_queue.m_cond, mem)
+    ptr_vector_solver_state.ctor(this + parallel_tactic.task_queue.m_tasks, mem, sp)
+    ptr_vector_solver_state.ctor(this + parallel_tactic.task_queue.m_active, mem, sp)
+    mem.set_u32(this, parallel_tactic.task_queue.m_num_waiters, 0)
+    mem.set_bool(this, parallel_tactic.task_queue.m_shutdown, cxx.atomic_bool.ctor_bool(false))
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer ptr_vector_solver_state.dtor(this + parallel_tactic.task_queue.m_tasks, mem, sp)
+        defer ptr_vector_solver_state.dtor(this + parallel_tactic.task_queue.m_active, mem, sp)
+        parallel_tactic.task_queue.reset(this, mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.shutdown(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    if !cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.task_queue.m_shutdown)) {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        let t1: bool = mem.bool(this, parallel_tactic.task_queue.m_shutdown)
+        let t2: bool = cxx.atomic_bool.op_assign(mut t1, true)
+        mem.set_bool(this, parallel_tactic.task_queue.m_shutdown, t1)
+        cxx.condition_variable.notify_all()
+        {
+            let __range3: u64 = this + parallel_tactic.task_queue.m_active
+            let __begin3: u64 = vector_solver_state_p_false.begin(__range3, mem)
+            let __end3: u64 = vector_solver_state_p_false.end(__range3, mem)
+            while __begin3 != __end3 {
+                let st: u64 = mem.u64(__begin3)
+                reslimit.cancel(ast_manager.limit(parallel_tactic.solver_state.m(st, mem)), mem, fp)
+                __begin3 += 8
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.task_queue.in_shutdown(this: u64, mem: [u8]) -> bool {
+    return cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.task_queue.m_shutdown))
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.add_task(this: u64, task: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u64(fp, 8, task)
+    let _ = vector_solver_state_p_false.push_back(this + parallel_tactic.task_queue.m_tasks, fp + 8, mem, fp)?
+    if mem.u32(this, parallel_tactic.task_queue.m_num_waiters) > 0 {
+        cxx.condition_variable.notify_one()
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.is_idle(this: u64, move mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    return vector_solver_state_p_false.empty(this + parallel_tactic.task_queue.m_tasks, mem) && mem.u32(this, parallel_tactic.task_queue.m_num_waiters) > 0
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.get_task(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    while !cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.task_queue.m_shutdown)) {
+        parallel_tactic.task_queue.inc_wait(this, mem, fp)
+        let st: u64 = parallel_tactic.task_queue.try_get_task(this, mem, fp)?
+        if st != 0 {
+            parallel_tactic.task_queue.dec_wait(this, mem, fp)
+            return st
+        }
+        {
+            let lock = fp
+            cxx.unique_lock_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+            defer cxx.unique_lock_mutex.dtor(lock, mem)
+            if !cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.task_queue.m_shutdown)) {
+                cxx.condition_variable.wait_unique_lock_mutex(this + parallel_tactic.task_queue.m_cond, lock, mem)
+            }
+        }
+        parallel_tactic.task_queue.dec_wait(this, mem, fp)
+    }
+    return 0
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.task_done(this: u64, st: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u64(fp, 8, st)
+    vector_solver_state_p_false.erase_parallel_tactic.solver_state_p_r(this + parallel_tactic.task_queue.m_active, fp + 8, mem)
+    if vector_solver_state_p_false.empty(this + parallel_tactic.task_queue.m_tasks, mem) && vector_solver_state_p_false.empty(this + parallel_tactic.task_queue.m_active, mem) {
+        let t1: bool = mem.bool(this, parallel_tactic.task_queue.m_shutdown)
+        let t2: bool = cxx.atomic_bool.op_assign(mut t1, true)
+        mem.set_bool(this, parallel_tactic.task_queue.m_shutdown, t1)
+        cxx.condition_variable.notify_all()
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.stats(this: u64, st: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range2: u64 = this + parallel_tactic.task_queue.m_tasks
+        let __begin2: u64 = vector_solver_state_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_solver_state_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let t: u64 = mem.u64(__begin2)
+            check_sat_result.collect_statistics.v(parallel_tactic.solver_state.get_solver(t, mem), st, mem, sp)?
+            __begin2 += 8
+        }
+    }
+    {
+        let __range2: u64 = this + parallel_tactic.task_queue.m_active
+        let __begin2: u64 = vector_solver_state_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_solver_state_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let t: u64 = mem.u64(__begin2)
+            check_sat_result.collect_statistics.v(parallel_tactic.solver_state.get_solver(t, mem), st, mem, sp)?
+            __begin2 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn parallel_tactic.task_queue.reset(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range2: u64 = this + parallel_tactic.task_queue.m_tasks
+        let __begin2: u64 = vector_solver_state_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_solver_state_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let t: u64 = mem.u64(__begin2)
+            dealloc_solver_state(t, mem, sp)?
+            __begin2 += 8
+        }
+    }
+    {
+        let __range2: u64 = this + parallel_tactic.task_queue.m_active
+        let __begin2: u64 = vector_solver_state_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_solver_state_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let t: u64 = mem.u64(__begin2)
+            dealloc_solver_state(t, mem, sp)?
+            __begin2 += 8
+        }
+    }
+    vector_solver_state_p_false.reset(this + parallel_tactic.task_queue.m_tasks, mem)
+    vector_solver_state_p_false.reset(this + parallel_tactic.task_queue.m_active, mem)
+    mem.set_u32(this, parallel_tactic.task_queue.m_num_waiters, 0)
+    let t1: bool = mem.bool(this, parallel_tactic.task_queue.m_shutdown)
+    let t2: bool = cxx.atomic_bool.op_assign(mut t1, false)
+    mem.set_bool(this, parallel_tactic.task_queue.m_shutdown, t1)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.task_queue.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.task_queue.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_num_tasks_811b, mem), vector_solver_state_p_false.size(this + parallel_tactic.task_queue.m_tasks, mem), mem, fp), S_active_3dda, mem), vector_solver_state_p_false.size(this + parallel_tactic.task_queue.m_active, mem), mem, fp), S_x_5f27, mem)
+    {
+        let __range2: u64 = this + parallel_tactic.task_queue.m_tasks
+        let __begin2: u64 = vector_solver_state_p_false.begin(__range2, mem)
+        let __end2: u64 = vector_solver_state_p_false.end(__range2, mem)
+        while __begin2 != __end2 {
+            let st: u64 = mem.u64(__begin2)
+            let _ = parallel_tactic.solver_state.display(st, out, mem, fp)
+            __begin2 += 8
+        }
+    }
+    return out
+}
+
+// class parallel_tactic.cube_var
+pub const parallel_tactic.cube_var.sizeof: u64 = 32
+pub const parallel_tactic.cube_var.m_vars: u64 = 0  // expr_ref_vector
+pub const parallel_tactic.cube_var.m_cube: u64 = 16  // expr_ref_vector
+@inline @overflow(wrap) pub fn parallel_tactic.cube_var.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    defer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_vars, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_cube, mem, sp)
+}
+@inline @overflow(wrap) pub fn parallel_tactic.cube_var.ctor_cube_var_r(this: u64, a0: u64, move mem: [u8], sp: u64) needs { Os } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + parallel_tactic.cube_var.m_vars, a0 + parallel_tactic.cube_var.m_vars, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r_2(this + parallel_tactic.cube_var.m_cube, a0 + parallel_tactic.cube_var.m_cube, mem, sp)
+}
+@inline @overflow(wrap) pub fn parallel_tactic.cube_var.ctor_cube_var_r_2(this: u64, a0: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(this + parallel_tactic.cube_var.m_vars, a0 + parallel_tactic.cube_var.m_vars, mem, sp)?
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_vars, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(this + parallel_tactic.cube_var.m_cube, a0 + parallel_tactic.cube_var.m_cube, mem, sp)?
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_cube, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.cube_var.ctor_expr_ref_vector_r_expr_ref_vector_r(this: u64, c_: u64, vs: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(this + parallel_tactic.cube_var.m_vars, vs, mem, sp)?
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_vars, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(this + parallel_tactic.cube_var.m_cube, c_, mem, sp)?
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.cube_var.m_cube, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.cube_var.op_call(ret: u64, this: u64, tr: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let vars = fp
+    ast_translation.op_call_expr_ref_vector_expr_ast_manager_r(vars, tr, this + parallel_tactic.cube_var.m_vars, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(vars, mem, fp)
+    let cube = fp + 16
+    ast_translation.op_call_expr_ref_vector_expr_ast_manager_r(cube, tr, this + parallel_tactic.cube_var.m_cube, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(cube, mem, fp)
+    parallel_tactic.cube_var.ctor_expr_ref_vector_r_expr_ref_vector_r(ret, cube, vars, mem, fp)?
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.cube_var.cube(this: u64) -> u64 {
+    return this + parallel_tactic.cube_var.m_cube
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.cube_var.vars(this: u64) -> u64 {
+    return this + parallel_tactic.cube_var.m_vars
+}
+
+// class parallel_tactic.solver_state
+pub const parallel_tactic.solver_state.sizeof: u64 = 88
+pub const parallel_tactic.solver_state.m_manager: u64 = 0  // scoped_ptr<ast_manager>
+pub const parallel_tactic.solver_state.m_cubes: u64 = 8  // vector<cube_var>
+pub const parallel_tactic.solver_state.m_asserted_cubes: u64 = 16  // expr_ref_vector
+pub const parallel_tactic.solver_state.m_assumptions: u64 = 32  // expr_ref_vector
+pub const parallel_tactic.solver_state.m_params: u64 = 48  // params_ref
+pub const parallel_tactic.solver_state.m_solver: u64 = 56  // ref<solver>
+pub const parallel_tactic.solver_state.m_depth: u64 = 64  // u32
+pub const parallel_tactic.solver_state.m_width: u64 = 72  // f64
+pub const parallel_tactic.solver_state.m_giveup: u64 = 80  // bool
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    defer scoped_ptr_ast_manager.dtor(this + parallel_tactic.solver_state.m_manager, mem, sp)
+    defer vector_cube_var.dtor(this + parallel_tactic.solver_state.m_cubes, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.solver_state.m_asserted_cubes, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.solver_state.m_assumptions, mem, sp)
+    defer params_ref.dtor(this + parallel_tactic.solver_state.m_params, mem, sp)
+    defer ref_solver.dtor(this + parallel_tactic.solver_state.m_solver, mem, sp)
+}
+
+// ownership handle to ast_manager
+// set of cubes to process by task
+// set of cubes asserted on the current solver
+// set of auxiliary assumptions passed in
+// configuration parameters
+// solver state
+// number of nested calls to cubing
+// estimate of fraction of problem handled by state
+@overflow(wrap) pub fn parallel_tactic.solver_state.ctor(this: u64, m: u64, s: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    scoped_ptr_ast_manager.ctor(this + parallel_tactic.solver_state.m_manager, m, mem)
+    errdefer scoped_ptr_ast_manager.dtor(this + parallel_tactic.solver_state.m_manager, mem, sp)
+    vector_cube_var.ctor(this + parallel_tactic.solver_state.m_cubes, mem)
+    errdefer vector_cube_var.dtor(this + parallel_tactic.solver_state.m_cubes, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + parallel_tactic.solver_state.m_asserted_cubes, check_sat_result.get_manager.v(s, mem), mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.solver_state.m_asserted_cubes, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + parallel_tactic.solver_state.m_assumptions, check_sat_result.get_manager.v(s, mem), mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + parallel_tactic.solver_state.m_assumptions, mem, sp)
+    params_ref.ctor_params_ref_r(this + parallel_tactic.solver_state.m_params, p, mem, sp)?
+    errdefer params_ref.dtor(this + parallel_tactic.solver_state.m_params, mem, sp)
+    ref_solver.ctor_solver_p(this + parallel_tactic.solver_state.m_solver, s, mem)
+    errdefer ref_solver.dtor(this + parallel_tactic.solver_state.m_solver, mem, sp)
+    mem.set_u32(this, parallel_tactic.solver_state.m_depth, 0)
+    mem.set_f64(this, parallel_tactic.solver_state.m_width, 1.0)
+    mem.set_bool(this, parallel_tactic.solver_state.m_giveup, false)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.m(this: u64, mem: [u8]) -> u64 needs { Os } {
+    return check_sat_result.get_manager.v(ref_solver.op_arrow(this + parallel_tactic.solver_state.m_solver, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.get_solver(this: u64, mem: [u8]) -> u64 {
+    return ref_solver.op_deref(this + parallel_tactic.solver_state.m_solver, mem)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.copy_solver(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return solver.translate.v(ref_solver.op_arrow(this + parallel_tactic.solver_state.m_solver, mem), check_sat_result.get_manager.v(ref_solver.op_arrow(this + parallel_tactic.solver_state.m_solver, mem), mem), this + parallel_tactic.solver_state.m_params, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.get_solver_c(this: u64, mem: [u8]) -> u64 {
+    return ref_solver.op_deref_c(this + parallel_tactic.solver_state.m_solver, mem)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.set_assumptions(this: u64, asms: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_unsigned_int_expr_p_p(this + parallel_tactic.solver_state.m_assumptions, vector_expr_p_false.size(asms, mem), vector_expr_p_false.data(asms, mem), mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.has_assumptions(this: u64, mem: [u8]) -> bool {
+    return !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(this + parallel_tactic.solver_state.m_assumptions, mem)
+}
+
+@overflow(wrap) pub fn parallel_tactic.solver_state.clone_(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let m: u64 = check_sat_result.get_manager.v(ref_solver.op_arrow(this + parallel_tactic.solver_state.m_solver, mem), mem)
+    let t1: u64 = memory.allocate(976, mem, fp)?
+    ast_manager.ctor_ast_manager_r_bool(t1, m, true, mem, fp)?
+    let new_m: u64 = t1
+    let tr = fp
+    ast_translation.ctor(tr, m, new_m, true, mem, fp)?
+    defer ast_translation.dtor(tr, mem, fp)
+    let s: u64 = solver.translate.v(ref_solver.get(this + parallel_tactic.solver_state.m_solver, mem), new_m, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    let t2: u64 = memory.allocate(88, mem, fp)?
+    parallel_tactic.solver_state.ctor(t2, new_m, s, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    let st: u64 = t2
+    {
+        let __range2: u64 = this + parallel_tactic.solver_state.m_cubes
+        let __begin2: u64 = vector_cube_var.begin(__range2, mem)
+        let __end2: u64 = vector_cube_var.end(__range2, mem)
+        while __begin2 != __end2 {
+            let c_: u64 = __begin2
+            {
+                parallel_tactic.cube_var.op_call(fp + 88, c_, tr, mem, fp)?
+                defer parallel_tactic.cube_var.dtor(fp + 88, mem, fp)
+                let _ = vector_cube_var.push_back_parallel_tactic.cube_var_r_2(st + parallel_tactic.solver_state.m_cubes, fp + 88, mem, fp)?
+            }
+            __begin2 += parallel_tactic.cube_var.sizeof
+        }
+    }
+    {
+        let __range2: u64 = this + parallel_tactic.solver_state.m_asserted_cubes
+        let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let c_: u64 = mem.u64(__begin2)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(st + parallel_tactic.solver_state.m_asserted_cubes, ast_translation.op_call_expr_expr_p(tr, c_, mem, fp)?, mem, fp)?
+            __begin2 += 8
+        }
+    }
+    {
+        let __range2: u64 = this + parallel_tactic.solver_state.m_assumptions
+        let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let c_: u64 = mem.u64(__begin2)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(st + parallel_tactic.solver_state.m_assumptions, ast_translation.op_call_expr_expr_p(tr, c_, mem, fp)?, mem, fp)?
+            __begin2 += 8
+        }
+    }
+    mem.set_u32(st, parallel_tactic.solver_state.m_depth, mem.u32(this, parallel_tactic.solver_state.m_depth))
+    mem.set_f64(st, parallel_tactic.solver_state.m_width, mem.f64(this, parallel_tactic.solver_state.m_width))
+    return st
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.cubes(this: u64) -> u64 {
+    return this + parallel_tactic.solver_state.m_cubes
+}
+
+// remove up to n cubes from list of cubes.
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.split_cubes(ret: u64, this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let n: u32 = n
+    let result = ret
+    let r1 = false
+    vector_cube_var.ctor(result, mem)
+    defer { if !r1 { vector_cube_var.dtor(result, mem, sp) } }
+    while ({ let t2: u32 = n; n = t2 - 1; t2 > 0 && !vector_cube_var.empty(this + parallel_tactic.solver_state.m_cubes, mem) }) {
+        let _ = vector_cube_var.push_back_parallel_tactic.cube_var_r(result, vector_cube_var.back(this + parallel_tactic.solver_state.m_cubes, mem), mem, sp)?
+        vector_cube_var.pop_back(this + parallel_tactic.solver_state.m_cubes, mem, sp)
+    }
+    r1 = true
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.set_cubes(this: u64, c_: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    vector_cube_var.reset(this + parallel_tactic.solver_state.m_cubes, mem, sp)
+    vector_cube_var.append(this + parallel_tactic.solver_state.m_cubes, c_, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.inc_depth(this: u64, inc: u32, move mem: [u8]) {
+    mem.set_u32(this, parallel_tactic.solver_state.m_depth, mem.u32(this, parallel_tactic.solver_state.m_depth) + inc)
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.inc_width(this: u64, w: u32, move mem: [u8]) {
+    mem.set_f64(this, parallel_tactic.solver_state.m_width, mem.f64(this, parallel_tactic.solver_state.m_width) * w.to_f64())
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.get_width(this: u64, mem: [u8]) -> f64 {
+    return mem.f64(this, parallel_tactic.solver_state.m_width)
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.get_depth(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this, parallel_tactic.solver_state.m_depth)
+}
+
+@overflow(wrap) pub fn parallel_tactic.solver_state.simplify(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let r: i32 = l_undef
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_parallel_tactic_simplify_1_4028, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_parallel_tactic_simplify_1_4028, mem)
+            }
+        }
+    }
+    parallel_tactic.solver_state.set_simplify_params(this, true, mem, sp)? // retain blocked
+    r = solver.check_sat_expr_ref_vector_r(parallel_tactic.solver_state.get_solver(this, mem), this + parallel_tactic.solver_state.m_assumptions, mem, sp)?
+    if r != l_undef {
+        return r
+    }
+    if parallel_tactic.solver_state.canceled(this, mem, sp) {
+        return l_undef
+    }
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_parallel_tactic_simplify_2_b99a, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_parallel_tactic_simplify_2_b99a, mem)
+            }
+        }
+    }
+    parallel_tactic.solver_state.set_simplify_params(this, false, mem, sp)? // remove blocked
+    r = solver.check_sat_expr_ref_vector_r(parallel_tactic.solver_state.get_solver(this, mem), this + parallel_tactic.solver_state.m_assumptions, mem, sp)?
+    return r
+}
+
+@overflow(wrap) pub fn parallel_tactic.solver_state.giveup(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 64
+    if mem.bool(this, parallel_tactic.solver_state.m_giveup) {
+        return mem.bool(this, parallel_tactic.solver_state.m_giveup)
+    }
+    let r = fp
+    check_sat_result.reason_unknown.v(r, parallel_tactic.solver_state.get_solver(this, mem), mem)
+    defer cxx.string.dtor(r, mem)
+    let inc = fp + 32
+    cxx.string.ctor_char_p(inc, S_incomplete_8146, mem)
+    defer cxx.string.dtor(inc, mem)
+    let t1: i32 = bool_i32(cxx.string.compare_size_t_size_t_string_r_c(r, 0, cxx.string.size(inc, mem), inc, mem, fp) == 0)
+    mem.set_bool(this, parallel_tactic.solver_state.m_giveup, bool_i32(mem.bool(this, parallel_tactic.solver_state.m_giveup)) | t1 != 0)
+    let _ = cxx.string.op_assign_char_p(inc, S_sat_giveup_8287, mem)
+    let t2: i32 = bool_i32(cxx.string.compare_size_t_size_t_string_r_c(r, 0, cxx.string.size(inc, mem), inc, mem, fp) == 0)
+    mem.set_bool(this, parallel_tactic.solver_state.m_giveup, bool_i32(mem.bool(this, parallel_tactic.solver_state.m_giveup)) | t2 != 0)
+    if mem.bool(this, parallel_tactic.solver_state.m_giveup) {
+        if get_verbosity_level(mem) >= 0 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_string_r(verbose_stream(mem), r, mem), S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_string_r(verbose_stream(mem), r, mem), S_x_5f27, mem)
+            }
+        }
+    }
+    return mem.bool(this, parallel_tactic.solver_state.m_giveup)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.assert_cube(this: u64, cube: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_assert_cube_6b24, mem), cube, mem, sp)?, S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_assert_cube_6b24, mem), cube, mem, sp)?, S_x_5f27, mem)
+            }
+        }
+    }
+    solver.assert_expr_expr_ref_vector_r(parallel_tactic.solver_state.get_solver(this, mem), cube, mem, sp)?
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(this + parallel_tactic.solver_state.m_asserted_cubes, cube, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.set_cube_params() {
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.set_conquer_params(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    parallel_tactic.solver_state.set_conquer_params_solver_r(this, parallel_tactic.solver_state.get_solver(this, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.set_conquer_params_solver_r(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let pp = fp
+    parallel_params.ctor(pp, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    defer parallel_params.dtor(pp, mem, fp)
+    let p = fp + 16
+    params_ref.ctor(p, mem)
+    defer params_ref.dtor(p, mem, fp)
+    params_ref.copy_(p, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    params_ref.set_bool_char_p_bool(p, S_gc_burst_7e36, true, mem, fp)? // apply eager gc
+    params_ref.set_uint_char_p_unsigned_int(p, S_simplify_delay_3e3a, 1000, mem, fp)? // delay simplification by 1000 conflicts
+    params_ref.set_bool_char_p_bool(p, S_lookahead_simplify_dfdf, false, mem, fp)?
+    params_ref.set_uint_char_p_unsigned_int(p, S_restart_max_c42d, parallel_params.conquer_restart_max(pp, mem, fp)?, mem, fp)?
+    params_ref.set_uint_char_p_unsigned_int(p, S_inprocess_max_b9a1, 4294967295, mem, fp)? // base bounds on restart.max
+    solver.updt_params.v(s, p, mem, fp)?
+}
+
+@overflow(wrap) pub fn parallel_tactic.solver_state.set_simplify_params(this: u64, retain_blocked: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let pp = fp
+    parallel_params.ctor(pp, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    defer parallel_params.dtor(pp, mem, fp)
+    let p = fp + 16
+    params_ref.ctor(p, mem)
+    defer params_ref.dtor(p, mem, fp)
+    params_ref.copy_(p, this + parallel_tactic.solver_state.m_params, mem, fp)?
+    let exp_ = fp + 24
+    { let v = parallel_params.simplify_exp(pp, mem, fp)?; mem.set_f64(exp_, 0, v) }
+    mem.set_f64(fp, 32, 1.0)
+    mem.set_f64(exp_, 0, mem.f64(cxx.max_double(exp_, fp + 32, mem)))
+    let mult: u32 = f64_u32(c.pow(mem.f64(exp_), (mem.u32(this, parallel_tactic.solver_state.m_depth) - 1).to_f64()))
+    let max_conflicts: u32 = parallel_params.simplify_max_conflicts(pp, mem, fp)?
+    if max_conflicts < 1000000 {
+        mem.set_u32(fp, 32, 1)
+        let t1: u32 = mem.u32(cxx.max_unsigned_int(this + parallel_tactic.solver_state.m_depth, fp + 32, mem))
+        max_conflicts *= t1
+    }
+    params_ref.set_uint_char_p_unsigned_int(p, S_inprocess_max_b9a1, parallel_params.simplify_inprocess_max(pp, mem, fp)? * mult, mem, fp)?
+    params_ref.set_uint_char_p_unsigned_int(p, S_restart_max_c42d, parallel_params.simplify_restart_max(pp, mem, fp)? * mult, mem, fp)?
+    params_ref.set_bool_char_p_bool(p, S_lookahead_simplify_dfdf, mem.u32(this, parallel_tactic.solver_state.m_depth) > 2, mem, fp)?
+    params_ref.set_bool_char_p_bool(p, S_retain_blocked_clauses_81f5, retain_blocked, mem, fp)?
+    params_ref.set_uint_char_p_unsigned_int(p, S_max_conflicts_f21b, max_conflicts, mem, fp)?
+    if mem.u32(this, parallel_tactic.solver_state.m_depth) > 1 {
+        params_ref.set_uint_char_p_unsigned_int(p, S_bce_delay_8c7d, 0, mem, fp)?
+    }
+    solver.updt_params.v(parallel_tactic.solver_state.get_solver(this, mem), p, mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solver_state.canceled(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    return mem.bool(this, parallel_tactic.solver_state.m_giveup) || !ast_manager.inc(parallel_tactic.solver_state.m(this, mem), mem, sp)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.solver_state.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_depth_0f90, mem), mem.u32(this, parallel_tactic.solver_state.m_depth), mem, sp), S_width_9d8a, mem), mem.f64(this, parallel_tactic.solver_state.m_width), mem, sp), S_x_5f27, mem)
+    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_asserted_7c5c, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + parallel_tactic.solver_state.m_asserted_cubes, mem), mem, sp), S_x_5f27, mem)
+    return out
+}
+
+@overflow(wrap) pub fn parallel_tactic.init(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let pp = fp
+    parallel_params.ctor(pp, this + parallel_tactic.m_params, mem, fp)?
+    defer parallel_params.dtor(pp, mem, fp)
+    { let v = parallel_params.threads_max(pp, mem, fp)?; mem.set_u32(fp, 16, v) }
+    mem.set_u32(fp, 20, cxx.thread.hardware_concurrency())
+    mem.set_u32(this, parallel_tactic.m_num_threads, mem.u32(cxx.min_unsigned_int(fp + 20, fp + 16, mem)))
+    mem.set_f64(this, parallel_tactic.m_progress, 0.0)
+    let t1: bool = mem.bool(this, parallel_tactic.m_has_undef)
+    let t2: bool = cxx.atomic_bool.op_assign(mut t1, false)
+    mem.set_bool(this, parallel_tactic.m_has_undef, t1)
+    mem.set_bool(this, parallel_tactic.m_allsat, false)
+    mem.set_u32(this, parallel_tactic.m_branches, 0)
+    mem.set_u32(this, parallel_tactic.m_num_unsat, 0)
+    mem.set_u32(this, parallel_tactic.m_last_depth, 0)
+    { let v = parallel_params.conquer_backtrack_frequency(pp, mem, fp)?; mem.set_u32(this, parallel_tactic.m_backtrack_frequency, v) }
+    { let v = parallel_params.conquer_delay(pp, mem, fp)?; mem.set_u32(this, parallel_tactic.m_conquer_delay, v) }
+    mem.set_i32(this, parallel_tactic.m_exn_code, 0)
+    params_ref.set_bool_char_p_bool(this + parallel_tactic.m_params, S_override_incremental_45ce, true, mem, fp)?
+    let _ = scoped_ptr_ref_vector_expr_ast_manager.op_assign(this + parallel_tactic.m_core, 0, mem, fp)?
+}
+
+@overflow(wrap) pub fn parallel_tactic.log_branches(this: u64, status: i32, move mem: [u8], sp: u64) needs { Os } {
+    {
+        if get_verbosity_level(mem) >= 1 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_progress_fa5a, mem), mem.f64(this, parallel_tactic.m_progress), mem, sp), S_x_5f4d_2, mem)
+                    if status == l_true {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_status_sat_a070, mem)
+                    }
+                    if status == l_undef {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_status_unknown_42a6, mem)
+                    }
+                    if mem.u32(this, parallel_tactic.m_num_unsat) > 0 {
+                        let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_closed_93cf, mem), mem.u32(this, parallel_tactic.m_num_unsat), mem, sp), S_x_5d43, mem), mem.u32(this, parallel_tactic.m_last_depth), mem, sp)
+                    }
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_open_e0e5, mem), mem.u32(this, parallel_tactic.m_branches), mem, sp), S_x_0339, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_progress_fa5a, mem), mem.f64(this, parallel_tactic.m_progress), mem, sp), S_x_5f4d_2, mem)
+                if status == l_true {
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_status_sat_a070, mem)
+                }
+                if status == l_undef {
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_status_unknown_42a6, mem)
+                }
+                if mem.u32(this, parallel_tactic.m_num_unsat) > 0 {
+                    let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_closed_93cf, mem), mem.u32(this, parallel_tactic.m_num_unsat), mem, sp), S_x_5d43, mem), mem.u32(this, parallel_tactic.m_last_depth), mem, sp)
+                }
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_open_e0e5, mem), mem.u32(this, parallel_tactic.m_branches), mem, sp), S_x_0339, mem)
+            }
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.add_branches(this: u64, b: u32, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    if b == 0 {
+        return
+    }
+    {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        mem.set_u32(this, parallel_tactic.m_branches, mem.u32(this, parallel_tactic.m_branches) + b)
+    }
+    parallel_tactic.log_branches(this, l_false, mem, fp)
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.dec_branch(this: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u32(this, parallel_tactic.m_branches, mem.u32(this, parallel_tactic.m_branches) - 1)
+}
+
+@overflow(wrap) pub fn parallel_tactic.collect_core(this: u64, core: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    if !scoped_ptr_ast_manager.to_bool(this + parallel_tactic.m_serialize_manager, mem) {
+        let t1: u64 = memory.allocate(976, mem, fp)?
+        ast_manager.ctor_ast_manager_r_bool(t1, ref_vector_expr_ast_manager.get_manager(core, mem), true, mem, fp)?
+        let _ = scoped_ptr_ast_manager.op_assign(this + parallel_tactic.m_serialize_manager, t1, mem, fp)?
+    }
+    let _ = scoped_ptr_ref_vector_expr_ast_manager.op_assign(this + parallel_tactic.m_core, 0, mem, fp)?
+    let t2: u64 = memory.allocate(16, mem, fp)?
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(t2, scoped_ptr_ast_manager.op_deref(this + parallel_tactic.m_serialize_manager, mem), mem, fp)
+    let _ = scoped_ptr_ref_vector_expr_ast_manager.op_assign(this + parallel_tactic.m_core, t2, mem, fp)?
+    let tr = fp + 8
+    ast_translation.ctor(tr, ref_vector_expr_ast_manager.get_manager(core, mem), scoped_ptr_ast_manager.op_deref(this + parallel_tactic.m_serialize_manager, mem), true, mem, fp)?
+    defer ast_translation.dtor(tr, mem, fp)
+    let core1 = fp + 96
+    ast_translation.op_call_expr_ref_vector_expr_ast_manager_r(core1, tr, core, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(core1, mem, fp)
+    {
+        let __range1: u64 = core1
+        let __begin1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = mem.u64(__begin1)
+            if !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.contains(scoped_ptr_ref_vector_expr_ast_manager.op_arrow(this + parallel_tactic.m_core, mem), c_, mem) {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(scoped_ptr_ref_vector_expr_ast_manager.op_arrow(this + parallel_tactic.m_core, mem), c_, mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.close_branch(this: u64, s: u64, status: i32, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    let f: f64 = 1.0e02 / parallel_tactic.solver_state.get_width(s, mem)
+    {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        mem.set_f64(this, parallel_tactic.m_progress, mem.f64(this, parallel_tactic.m_progress) + f)
+        mem.set_u32(this, parallel_tactic.m_branches, mem.u32(this, parallel_tactic.m_branches) - 1)
+    }
+    parallel_tactic.log_branches(this, status, mem, fp)
+}
+
+@overflow(wrap) pub fn parallel_tactic.report_sat(this: u64, s: u64, conquer: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    parallel_tactic.close_branch(this, s, l_true, mem, fp)
+    let mdl = fp
+    ref_model.ctor(mdl, mem)
+    defer ref_model.dtor(mdl, mem, fp)
+    if conquer != 0 {
+        check_sat_result.get_model(conquer, mdl, mem, fp)?
+    } else {
+        check_sat_result.get_model(parallel_tactic.solver_state.get_solver(s, mem), mdl, mem, fp)?
+    }
+    if ref_model.to_bool(mdl, mem) {
+        // serialize access to m_serialize_manager
+        let lock = fp + 8
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        if !scoped_ptr_ast_manager.to_bool(this + parallel_tactic.m_serialize_manager, mem) {
+            let t1: u64 = memory.allocate(976, mem, fp)?
+            ast_manager.ctor_ast_manager_r_bool(t1, parallel_tactic.solver_state.m(s, mem), true, mem, fp)?
+            let _ = scoped_ptr_ast_manager.op_assign(this + parallel_tactic.m_serialize_manager, t1, mem, fp)?
+        }
+        let tr = fp + 16
+        let t2: u64 = scoped_ptr_ast_manager.op_deref(this + parallel_tactic.m_serialize_manager, mem)
+        ast_translation.ctor(tr, parallel_tactic.solver_state.m(s, mem), t2, true, mem, fp)?
+        defer ast_translation.dtor(tr, mem, fp)
+        let _ = ref_model.op_assign_model_p(mdl, model.translate(ref_model.op_arrow(mdl, mem), tr, mem, fp)?, mem, fp)?
+        let _ = ref_vector_core_model_ref_unmanaged_wrapper_model.push_back(this + parallel_tactic.m_models, ref_model.get(mdl, mem), mem, fp)?
+    } else if ref_vector_core_model_ref_unmanaged_wrapper_model.empty(this + parallel_tactic.m_models, mem) {
+        if !cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.m_has_undef)) {
+            let t3: bool = mem.bool(this, parallel_tactic.m_has_undef)
+            let t4: bool = cxx.atomic_bool.op_assign(mut t3, true)
+            mem.set_bool(this, parallel_tactic.m_has_undef, t3)
+            let _ = cxx.string.op_assign_char_p(this + parallel_tactic.m_reason_undef, S_incomplete_6620, mem)
+        }
+    }
+    if !mem.bool(this, parallel_tactic.m_allsat) {
+        parallel_tactic.task_queue.shutdown(this + parallel_tactic.m_queue, mem, fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.inc_unsat(this: u64, s: u64, move mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    mem.set_u32(this, parallel_tactic.m_num_unsat, mem.u32(this, parallel_tactic.m_num_unsat) + 1)
+    mem.set_u32(this, parallel_tactic.m_last_depth, parallel_tactic.solver_state.get_depth(s, mem))
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.report_unsat(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    parallel_tactic.inc_unsat(this, s, mem, fp)
+    parallel_tactic.close_branch(this, s, l_false, mem, fp)
+    if parallel_tactic.solver_state.has_assumptions(s, mem) {
+        let core = fp
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(core, parallel_tactic.solver_state.m(s, mem), mem, fp)
+        defer ref_vector_expr_ast_manager.dtor(core, mem, fp)
+        check_sat_result.get_unsat_core.v(parallel_tactic.solver_state.get_solver(s, mem), core, mem, fp)?
+        parallel_tactic.collect_core(this, core, mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.report_undef(this: u64, s: u64, reason: u64, move mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    {
+        let lock = fp
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        if !cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.m_has_undef)) {
+            let t1: bool = mem.bool(this, parallel_tactic.m_has_undef)
+            let t2: bool = cxx.atomic_bool.op_assign(mut t1, true)
+            mem.set_bool(this, parallel_tactic.m_has_undef, t1)
+            let _ = cxx.string.op_assign_string_r(this + parallel_tactic.m_reason_undef, reason, mem)
+        }
+    }
+    parallel_tactic.close_branch(this, s, l_undef, mem, fp)
+}
+
+@overflow(wrap) pub fn parallel_tactic.cube_and_conquer(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let jmp: i32 = 0
+    let m: u64 = parallel_tactic.solver_state.m(s, mem)
+    let cube = fp
+    vector_cube_var.ctor(cube, mem)
+    defer vector_cube_var.dtor(cube, mem, fp)
+    let hard_cubes = fp + 8
+    vector_cube_var.ctor(hard_cubes, mem)
+    defer vector_cube_var.dtor(hard_cubes, mem, fp)
+    let cubes = fp + 16
+    vector_cube_var.ctor(cubes, mem)
+    defer vector_cube_var.dtor(cubes, mem, fp)
+    let vars = fp + 24
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(vars, m, mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(vars, mem, fp)
+    let num_simplifications: u32 = 0
+    let pc1: i32 = 0
+    loop {
+        if pc1 <= 1 {
+            if parallel_tactic.canceled(this, s, mem, fp) {
+                return
+            }
+            // extract up to one cube and add it.
+            vector_cube_var.reset(cube, mem, fp)
+            {
+                parallel_tactic.solver_state.split_cubes(fp + 40, s, 1, mem, fp)?
+                defer vector_cube_var.dtor(fp + 40, mem, fp)
+                vector_cube_var.append(cube, fp + 40, mem, fp)?
+            }
+            {
+                if get_verbosity_level(mem) >= 2 {
+                    if is_threaded(mem) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_split_cube_82c0, mem), vector_cube_var.size(cube, mem), mem, fp), S_x_0339, mem)
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_split_cube_82c0, mem), vector_cube_var.size(cube, mem), mem, fp), S_x_0339, mem)
+                    }
+                }
+            }
+            {
+                // std::lock_guard<std::mutex> lock(m_mutex);
+                if !vector_cube_var.empty(parallel_tactic.solver_state.cubes(s), mem) {
+                    parallel_tactic.task_queue.add_task(this + parallel_tactic.m_queue, parallel_tactic.solver_state.clone_(s, mem, fp)?, mem, fp)?
+                }
+            }
+            if !vector_cube_var.empty(cube, mem) {
+                parallel_tactic.solver_state.assert_cube(s, parallel_tactic.cube_var.cube(vector_cube_var.get(cube, 0, mem)), mem, fp)?
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(vars, mem, fp)?
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(vars, parallel_tactic.cube_var.vars(vector_cube_var.get(cube, 0, mem)), mem, fp)?
+            }
+            num_simplifications = 0
+        }
+        num_simplifications += 1
+        // simplify
+        parallel_tactic.solver_state.inc_depth(s, 1, mem)
+        if parallel_tactic.canceled(this, s, mem, fp) {
+            return
+        }
+        match parallel_tactic.solver_state.simplify(s, mem, fp)? {
+            z3.l_undef => {
+            }
+            z3.l_true => {
+                parallel_tactic.report_sat(this, s, 0, mem, fp)?
+                return
+            }
+            z3.l_false => {
+                parallel_tactic.report_unsat(this, s, mem, fp)?
+                return
+            }
+            _ => {}
+        }
+        if parallel_tactic.canceled(this, s, mem, fp) {
+            return
+        }
+        if parallel_tactic.solver_state.giveup(s, mem, fp) {
+            {
+                check_sat_result.reason_unknown.v(fp + 40, parallel_tactic.solver_state.get_solver(s, mem), mem)
+                defer cxx.string.dtor(fp + 40, mem)
+                parallel_tactic.report_undef(this, s, fp + 40, mem, fp)
+            }
+            return
+        }
+        if parallel_tactic.memory_pressure(this, mem, fp) {
+            pc1 = 2
+            continue
+        }
+        // extract cubes.
+        vector_cube_var.reset(cubes, mem, fp)
+        parallel_tactic.solver_state.set_cube_params()
+        let conquer = fp + 40
+        ref_solver.ctor(conquer, mem)
+        defer ref_solver.dtor(conquer, mem, fp)
+        let cutoff: u32 = 4294967295
+        let first: bool = true
+        let num_backtracks: u32 = 0
+        let width: u32 = 0
+        while cutoff > 0 && !parallel_tactic.canceled(this, s, mem, fp) {
+            let c_ = fp + 48
+            solver.cube.v(c_, parallel_tactic.solver_state.get_solver(s, mem), vars, cutoff, mem, fp)?
+            defer ref_vector_expr_ast_manager.dtor(c_, mem, fp)
+            if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(c_, mem) || vector_cube_var.size(cube, mem) == 1 && ast_manager.is_true(m, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(c_, mem), mem) {
+                if num_simplifications > 1 {
+                    {
+                        cxx.string.ctor_char_p(fp + 64, S_cube_simplifications_exceeded_0f7d, mem)
+                        defer cxx.string.dtor(fp + 64, mem)
+                        parallel_tactic.report_undef(this, s, fp + 64, mem, fp)
+                    }
+                    return
+                }
+                pc1 = 2
+                jmp = 1
+                break
+            }
+            if ast_manager.is_false(m, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(c_, mem), mem) {
+                break
+            }
+            let is_sat: i32 = l_undef
+            if !parallel_tactic.solver_state.has_assumptions(s, mem) && width >= mem.u32(this, parallel_tactic.m_conquer_delay) && ref_solver.op_not(conquer, mem) {
+                let _ = ref_solver.op_assign_solver_p(conquer, parallel_tactic.solver_state.copy_solver(s, mem, fp)?, mem, fp)?
+                parallel_tactic.solver_state.set_conquer_params_solver_r(s, ref_solver.get(conquer, mem), mem, fp)?
+            }
+            if ref_solver.to_bool(conquer, mem) {
+                is_sat = solver.check_sat_expr_ref_vector_r(ref_solver.op_arrow(conquer, mem), c_, mem, fp)?
+            }
+            match is_sat {
+                z3.l_false => {
+                    cutoff = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem)
+                    let t2: u32 = num_backtracks
+                    num_backtracks = t2 + 1
+                    parallel_tactic.backtrack(this, ref_solver.get(conquer, mem), c_, t2 % mem.u32(this, parallel_tactic.m_backtrack_frequency) == 0, mem, fp)?
+                    if cutoff != ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem) {
+                        {
+                            if get_verbosity_level(mem) >= 0 {
+                                if is_threaded(mem) {
+                                    {
+                                        verbose_lock()
+                                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_backtrack_304d, mem), cutoff, mem, fp), S_x_28e2, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem), mem, fp), S_x_0339, mem)
+                                        verbose_unlock()
+                                    }
+                                } else {
+                                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_backtrack_304d, mem), cutoff, mem, fp), S_x_28e2, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem), mem, fp), S_x_0339, mem)
+                                }
+                            }
+                        }
+                        cutoff = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem)
+                    }
+                    parallel_tactic.inc_unsat(this, s, mem, fp)
+                    parallel_tactic.log_branches(this, l_false, mem, fp)
+                }
+                z3.l_true => {
+                    parallel_tactic.report_sat(this, s, ref_solver.get(conquer, mem), mem, fp)?
+                    if ref_solver.to_bool(conquer, mem) {
+                        parallel_tactic.collect_statistics_solver_r(this, ref_solver.get(conquer, mem), mem, fp)?
+                    }
+                    return
+                }
+                z3.l_undef => {
+                    width += 1
+                    {
+                        if get_verbosity_level(mem) >= 2 {
+                            if is_threaded(mem) {
+                                {
+                                    verbose_lock()
+                                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_cube_033c, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem), mem, fp), S_vars_a082, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vars, mem), mem, fp), S_x_0339, mem)
+                                    verbose_unlock()
+                                }
+                            } else {
+                                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_tactic_parallel_cube_033c, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem), mem, fp), S_vars_a082, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vars, mem), mem, fp), S_x_0339, mem)
+                            }
+                        }
+                    }
+                    {
+                        parallel_tactic.cube_var.ctor_expr_ref_vector_r_expr_ref_vector_r(fp + 64, c_, vars, mem, fp)?
+                        defer parallel_tactic.cube_var.dtor(fp + 64, mem, fp)
+                        let _ = vector_cube_var.push_back_parallel_tactic.cube_var_r_2(cubes, fp + 64, mem, fp)?
+                    }
+                    cutoff = 4294967295
+                }
+                _ => {}
+            }
+            if vector_cube_var.size(cubes, mem) >= parallel_tactic.conquer_batch_size(this, mem, fp)? {
+                parallel_tactic.spawn_cubes(this, s, 10 * width, cubes, mem, fp)?
+                first = false
+                vector_cube_var.reset(cubes, mem, fp)
+            }
+        }
+        if jmp == 1 {
+            jmp = 0
+            continue
+        }
+        if ref_solver.to_bool(conquer, mem) {
+            parallel_tactic.collect_statistics_solver_r(this, ref_solver.get(conquer, mem), mem, fp)?
+        }
+        if vector_cube_var.empty(cubes, mem) && first {
+            parallel_tactic.report_unsat(this, s, mem, fp)?
+        } else if vector_cube_var.empty(cubes, mem) {
+            parallel_tactic.dec_branch(this, mem, fp)
+        } else {
+            parallel_tactic.solver_state.inc_width(s, width, mem)
+            parallel_tactic.add_branches(this, vector_cube_var.size(cubes, mem) - 1, mem, fp)
+            parallel_tactic.solver_state.set_cubes(s, cubes, mem, fp)?
+            pc1 = 1
+            continue
+        }
+        break
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.spawn_cubes(this: u64, s: u64, width: u32, cubes: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if vector_cube_var.empty(cubes, mem) {
+        return
+    }
+    parallel_tactic.add_branches(this, vector_cube_var.size(cubes, mem), mem, sp)
+    parallel_tactic.solver_state.set_cubes(s, cubes, mem, sp)?
+    let s1_: u64 = 0
+    {
+        // std::lock_guard<std::mutex> lock(m_mutex);
+        s1_ = parallel_tactic.solver_state.clone_(s, mem, sp)?
+    }
+    parallel_tactic.solver_state.inc_width(s1_, width, mem)
+    parallel_tactic.task_queue.add_task(this + parallel_tactic.m_queue, s1_, mem, sp)?
+}
+
+// \brief backtrack from unsatisfiable core
+@overflow(wrap) pub fn parallel_tactic.backtrack(this: u64, s: u64, asms: u64, full: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let m: u64 = check_sat_result.get_manager.v(s, mem)
+    let core = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(core, m, mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(core, mem, fp)
+    let hcore = fp + 16
+    obj_hashtable_expr.ctor_unsigned_int(hcore, 8, mem, fp)?
+    defer obj_hashtable_expr.dtor(hcore, mem, fp)
+    check_sat_result.get_unsat_core.v(s, core, mem, fp)?
+    while !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(asms, mem) && !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.contains(core, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(asms, mem), mem) {
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(asms, mem, fp)?
+    }
+    if !full {
+        return
+    }
+    // s.assert_expr(m.mk_not(mk_and(core)));
+    if !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(asms, mem) {
+        let last: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(asms, mem)
+        let not_last = fp + 40
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(not_last, mk_not_ast_manager_r_expr_p(m, last, mem, fp)?, m, mem)
+        defer obj_ref_expr_ast_manager.dtor(not_last, mem, fp)
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(asms, mem, fp)?
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(asms, obj_ref_expr_ast_manager.to_expr_p(not_last, mem), mem, fp)?
+        let r: i32 = solver.check_sat_expr_ref_vector_r(s, asms, mem, fp)?
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(asms, mem, fp)?
+        if r != l_false {
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(asms, last, mem, fp)?
+            return
+        }
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(core, mem, fp)?
+        check_sat_result.get_unsat_core.v(s, core, mem, fp)?
+        if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.contains(core, obj_ref_expr_ast_manager.to_expr_p(not_last, mem), mem) {
+            // s.assert_expr(m.mk_not(mk_and(core)));
+            r = solver.check_sat_expr_ref_vector_r(s, asms, mem, fp)?
+        }
+        if r == l_false {
+            parallel_tactic.backtrack(this, s, asms, full, mem, fp)?
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.canceled(this: u64, s: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    if parallel_tactic.solver_state.canceled(s, mem, sp) {
+        let t1: bool = mem.bool(this, parallel_tactic.m_has_undef)
+        let t2: bool = cxx.atomic_bool.op_assign(mut t1, true)
+        mem.set_bool(this, parallel_tactic.m_has_undef, t1)
+        return true
+    } else {
+        return false
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.memory_pressure(this: u64, move mem: [u8], sp: u64) -> bool {
+    return memory.above_high_watermark(mem, sp)
+}
+
+@overflow(wrap) pub fn parallel_tactic.run_solver(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    try {
+        loop {
+            let st: u64 = parallel_tactic.task_queue.get_task(this + parallel_tactic.m_queue, mem, fp)?
+            if !(st != 0) { break }
+            parallel_tactic.cube_and_conquer(this, st, mem, fp)?
+            parallel_tactic.collect_statistics_solver_state_r(this, st, mem, fp)?
+            parallel_tactic.task_queue.task_done(this + parallel_tactic.m_queue, st, mem, fp)
+            if !ast_manager.inc(parallel_tactic.solver_state.m(st, mem), mem, fp) {
+                parallel_tactic.task_queue.shutdown(this + parallel_tactic.m_queue, mem, fp)
+            }
+            {
+                if get_verbosity_level(mem) >= 2 {
+                    if is_threaded(mem) {
+                        {
+                            verbose_lock()
+                            let _ = parallel_tactic.display(this, verbose_stream(mem), mem, fp)?
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = parallel_tactic.display(this, verbose_stream(mem), mem, fp)?
+                    }
+                }
+            }
+            dealloc_solver_state(st, mem, fp)?
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 46, mem) != 0 {
+            rt.begin_catch(e1, mem)
+            defer rt.end_catch(e1, mem, fp)
+            let ex: u64 = rt.catch_as(e1, 46, mem)
+            {
+                if get_verbosity_level(mem) >= 1 {
+                    if is_threaded(mem) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), cxx.exception.what.v(ex, mem), mem), S_x_5f27, mem)
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), cxx.exception.what.v(ex, mem), mem), S_x_5f27, mem)
+                    }
+                }
+            }
+            if parallel_tactic.task_queue.in_shutdown(this + parallel_tactic.m_queue, mem) {
+                return
+            }
+            parallel_tactic.task_queue.shutdown(this + parallel_tactic.m_queue, mem, fp)
+            let lock = fp
+            cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+            defer cxx.lock_guard_mutex.dtor(lock)
+            if z3_exception.has_error_code(ex, mem) {
+                mem.set_i32(this, parallel_tactic.m_exn_code, z3_exception.error_code.v(ex, mem).to_i32())
+            } else {
+                let _ = cxx.string.op_assign_char_p(this + parallel_tactic.m_exn_msg, cxx.exception.what.v(ex, mem), mem)
+                mem.set_i32(this, parallel_tactic.m_exn_code, -1)
+            }
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.collect_statistics_solver_state_r(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    parallel_tactic.collect_statistics_solver_r(this, parallel_tactic.solver_state.get_solver(s, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.collect_statistics_solver_r(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    check_sat_result.collect_statistics.v(s, this + parallel_tactic.m_stats, mem, fp)?
+}
+
+@overflow(wrap) pub fn parallel_tactic.solve(this: u64, mdl: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 96
+    parallel_tactic.add_branches(this, 1, mem, fp)
+    let threads = fp
+    vector_thread.ctor(threads, mem)
+    defer vector_thread.dtor(threads, mem, fp)
+    {
+        let i: u32 = 0
+        while i < mem.u32(this, parallel_tactic.m_num_threads) {
+            {
+                mem.set_u64(fp, 16 + parallel_tactic.solve.lambda740._1, this)
+                cxx.thread.ctor_lambda__r_2(fp + 8, fp + 16, mem)
+                defer cxx.thread.dtor(fp + 8, mem)
+                let _ = vector_thread.push_back(threads, fp + 8, mem, fp)?
+            }
+            i += 1
+        }
+    }
+    {
+        let __range1: u64 = threads
+        let __begin1: u64 = vector_thread.begin(__range1, mem)
+        let __end1: u64 = vector_thread.end(__range1, mem)
+        while __begin1 != __end1 {
+            let t: u64 = __begin1
+            cxx.thread.join(t, mem, fp)
+            __begin1 += cxx.thread.sizeof
+        }
+    }
+    parallel_tactic.task_queue.stats(this + parallel_tactic.m_queue, this + parallel_tactic.m_stats, mem, fp)?
+    reslimit.reset_cancel(ast_manager.limit(mem.u64(this, parallel_tactic.m_manager)), mem, fp)
+    if mem.i32(this, parallel_tactic.m_exn_code) == -1 {
+        let e1 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+        default_exception.ctor_std.string_r(e1, this + parallel_tactic.m_exn_msg, mem)
+        fail rt.throw(e1, mem)
+    }
+    if mem.i32(this, parallel_tactic.m_exn_code) != 0 {
+        let e2 = rt.exception(z3_error.sizeof, 141, F_z3_error.dtor, mem)
+        z3_error.ctor_unsigned_int(e2, mem.i32(this, parallel_tactic.m_exn_code).to_u32(), mem)
+        fail rt.throw(e2, mem)
+    }
+    // retrieve model. The ast manager of the model is m_serialize_manager.
+    // the asts have to be translated into m_manager.
+    if !ref_vector_core_model_ref_unmanaged_wrapper_model.empty(this + parallel_tactic.m_models, mem) {
+        let _ = ref_model.op_assign_model_p(mdl, ref_vector_core_model_ref_unmanaged_wrapper_model.back(this + parallel_tactic.m_models, mem), mem, fp)?
+        let tr = fp + 8
+        ast_translation.ctor(tr, model_core.get_manager(ref_model.op_arrow(mdl, mem), mem), mem.u64(this, parallel_tactic.m_manager), true, mem, fp)?
+        defer ast_translation.dtor(tr, mem, fp)
+        let _ = ref_model.op_assign_model_p(mdl, model.translate(ref_model.op_arrow(mdl, mem), tr, mem, fp)?, mem, fp)?
+        return l_true
+    }
+    if cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.m_has_undef)) {
+        return l_undef
+    }
+    return l_false
+}
+
+// class parallel_tactic.solve.lambda740
+pub const parallel_tactic.solve.lambda740.sizeof: u64 = 8
+pub const parallel_tactic.solve.lambda740._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn parallel_tactic.solve.lambda740.op_call(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    parallel_tactic.run_solver(mem.u64(this, parallel_tactic.solve.lambda740._1), mem, sp)?
+}
+
+@overflow(wrap) pub fn parallel_tactic.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let n_models: u32 = 0
+    let n_unsat: u32 = 0
+    let n_progress: f64 = 0.0
+    let st = fp
+    statistics.ctor(st, mem, fp)
+    defer statistics.dtor(st, mem, fp)
+    {
+        let lock = fp + 16
+        cxx.lock_guard_mutex.ctor(lock, this + parallel_tactic.m_mutex, mem)
+        defer cxx.lock_guard_mutex.dtor(lock)
+        n_models = ref_vector_core_model_ref_unmanaged_wrapper_model.size(this + parallel_tactic.m_models, mem)
+        n_unsat = mem.u32(this, parallel_tactic.m_num_unsat)
+        n_progress = mem.f64(this, parallel_tactic.m_progress)
+        statistics.copy_(st, this + parallel_tactic.m_stats, mem, fp)?
+    }
+    let _ = statistics.display(st, out, mem, fp)?
+    let _ = parallel_tactic.task_queue.display(this + parallel_tactic.m_queue, out, mem, fp)
+    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_tactic_parallel_unsat_a9ab, mem), n_unsat, mem, fp), S_progress_d401, mem), n_progress, mem, fp), S_models_3290, mem), n_models, mem, fp), S_x_0339, mem)
+    return out
+}
+
+@overflow(wrap) pub fn parallel_tactic.ctor(this: u64, s: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    tactic.ctor(this, mem)
+    errdefer tactic.dtor(this, mem)
+    mem.set_u64(this, 0, T_parallel_tactic + 16)
+    ref_solver.ctor_solver_p(this + parallel_tactic.m_solver, s, mem)
+    errdefer ref_solver.dtor(this + parallel_tactic.m_solver, mem, sp)
+    mem.set_u64(this, parallel_tactic.m_manager, check_sat_result.get_manager.v(s, mem))
+    scoped_ptr_ast_manager.ctor(this + parallel_tactic.m_serialize_manager, 0, mem)
+    errdefer scoped_ptr_ast_manager.dtor(this + parallel_tactic.m_serialize_manager, mem, sp)
+    params_ref.ctor_params_ref_r(this + parallel_tactic.m_params, p, mem, sp)?
+    errdefer params_ref.dtor(this + parallel_tactic.m_params, mem, sp)
+    ref_vector_core_model_ref_unmanaged_wrapper_model.ctor(this + parallel_tactic.m_models, mem, sp)
+    errdefer ref_vector_core_model_ref_unmanaged_wrapper_model.dtor(this + parallel_tactic.m_models, mem, sp)
+    scoped_ptr_ref_vector_expr_ast_manager.ctor(this + parallel_tactic.m_core, 0, mem)
+    errdefer scoped_ptr_ref_vector_expr_ast_manager.dtor(this + parallel_tactic.m_core, mem, sp)
+    statistics.ctor(this + parallel_tactic.m_stats, mem, sp)
+    errdefer statistics.dtor(this + parallel_tactic.m_stats, mem, sp)
+    parallel_tactic.task_queue.ctor(this + parallel_tactic.m_queue, mem, sp)
+    errdefer parallel_tactic.task_queue.dtor(this + parallel_tactic.m_queue, mem, sp)
+    cxx.mutex.ctor(this + parallel_tactic.m_mutex, mem)
+    mem.set_bool(this, parallel_tactic.m_has_undef, cxx.atomic_bool.ctor())
+    cxx.string.ctor(this + parallel_tactic.m_exn_msg, mem)
+    errdefer cxx.string.dtor(this + parallel_tactic.m_exn_msg, mem)
+    cxx.string.ctor(this + parallel_tactic.m_reason_undef, mem)
+    errdefer cxx.string.dtor(this + parallel_tactic.m_reason_undef, mem)
+    parallel_tactic.init(this, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.name(this: u64) -> u64 {
+    return S_parallel_tactic_919c
+}
+
+@overflow(wrap) pub fn parallel_tactic.op_call(this: u64, g: u64, result: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    parallel_tactic.cleanup(this, mem, fp)?
+    fail_if_proof_generation(S_parallel_tactic_0b7c, g, mem, fp)?
+    let m: u64 = goal.m(ref_goal.op_arrow(g, mem), mem)
+    if ast_manager.has_trace_stream(m, mem) {
+        {
+            let e1 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+            cxx.string.ctor_char_p(fp, S_parallel_tactic_does_not_work_wit_18a9, mem)
+            defer cxx.string.dtor(fp, mem)
+            default_exception.ctor_std.string_r(e1, fp, mem)
+            fail rt.throw(e1, mem)
+        }
+    }
+    let s: u64 = solver.translate.v(ref_solver.op_arrow(this + parallel_tactic.m_solver, mem), m, this + parallel_tactic.m_params, mem, fp)?
+    let t2: u64 = memory.allocate(88, mem, fp)?
+    parallel_tactic.solver_state.ctor(t2, 0, s, this + parallel_tactic.m_params, mem, fp)?
+    let st: u64 = t2
+    parallel_tactic.task_queue.add_task(this + parallel_tactic.m_queue, st, mem, fp)?
+    let clauses = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(clauses, m, mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(clauses, mem, fp)
+    let assumptions = fp + 16
+    ptr_vector_expr.ctor(assumptions, mem, fp)
+    defer ptr_vector_expr.dtor(assumptions, mem, fp)
+    let bool2dep = fp + 24
+    obj_map_expr_expr_p.ctor(bool2dep, mem, fp)?
+    defer obj_map_expr_expr_p.dtor(bool2dep, mem, fp)
+    let fmc = fp + 48
+    ref_generic_model_converter.ctor(fmc, mem)
+    defer ref_generic_model_converter.dtor(fmc, mem, fp)
+    let lcore: u64 = 0
+    let pr: u64 = 0
+    extract_clauses_and_dependencies(g, clauses, assumptions, bool2dep, fmc, mem, fp)?
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let clause: u64 = mem.u64(__begin1)
+            solver.assert_expr_expr_p(s, clause, mem, fp)?
+            __begin1 += 8
+        }
+    }
+    parallel_tactic.solver_state.set_assumptions(st, assumptions, mem, fp)?
+    let mdl = fp + 56
+    ref_model.ctor(mdl, mem)
+    defer ref_model.dtor(mdl, mem, fp)
+    let is_sat: i32 = parallel_tactic.solve(this, mdl, mem, fp)?
+    match is_sat {
+        z3.l_true => {
+            goal.reset(ref_goal.op_arrow(g, mem), mem, fp)?
+            if goal.models_enabled(ref_goal.op_arrow(g, mem), mem) {
+                let t3: u64 = ref_goal.op_arrow(g, mem)
+                let t4: u64 = model2model_converter(ref_model.get(mdl, mem), mem, fp)?
+                goal.add_model_converter_p(t3, concat_model_converter_p_model_converter_p(ref_generic_model_converter.get(fmc, mem), t4, mem, fp)?, mem, fp)?
+            }
+        }
+        z3.l_false => {
+            if scoped_ptr_ref_vector_expr_ast_manager.to_bool(this + parallel_tactic.m_core, mem) {
+                let tr = fp + 64
+                ast_translation.ctor(tr, ref_vector_expr_ast_manager.get_manager(scoped_ptr_ref_vector_expr_ast_manager.op_arrow(this + parallel_tactic.m_core, mem), mem), m, true, mem, fp)?
+                defer ast_translation.dtor(tr, mem, fp)
+                let core = fp + 152
+                ast_translation.op_call_expr_ref_vector_expr_ast_manager_r(core, tr, scoped_ptr_ref_vector_expr_ast_manager.op_deref(this + parallel_tactic.m_core, mem), mem, fp)?
+                defer ref_vector_expr_ast_manager.dtor(core, mem, fp)
+                {
+                    let __range3: u64 = core
+                    let __begin3: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range3, mem)
+                    let __end3: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range3, mem)
+                    while __begin3 != __end3 {
+                        let c_: u64 = mem.u64(__begin3)
+                        let t5: u64 = ast_manager.mk_leaf(m, ({ let p = obj_map_expr_expr_p.find_key_p(bool2dep, c_, mem, fp); mem.u64(p) }), mem, fp)?
+                        lcore = ast_manager.mk_join_expr_dependency_p_expr_dependency_p(m, lcore, t5, mem, fp)?
+                        __begin3 += 8
+                    }
+                }
+            }
+            goal.assert_expr_expr_p_proof_p_expr_dependency_p(ref_goal.op_arrow(g, mem), ast_manager.mk_false(m, mem), pr, lcore, mem, fp)?
+        }
+        z3.l_undef => {
+            if !ast_manager.inc(m, mem, fp) {
+                {
+                    let e6 = rt.exception(tactic_exception.sizeof, 31, F_tactic_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 64, mem.u64(common_msgs.g_canceled_msg), mem)
+                    defer cxx.string.dtor(fp + 64, mem)
+                    tactic_exception.ctor_std.string_r(e6, fp + 64, mem)
+                    fail rt.throw(e6, mem)
+                }
+            }
+            if cxx.atomic_bool.to_bool(mem.bool(this, parallel_tactic.m_has_undef)) {
+                {
+                    let e7 = rt.exception(tactic_exception.sizeof, 31, F_tactic_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 64, cxx.string.c_str(this + parallel_tactic.m_reason_undef, mem), mem)
+                    defer cxx.string.dtor(fp + 64, mem)
+                    tactic_exception.ctor_std.string_r(e7, fp + 64, mem)
+                    fail rt.throw(e7, mem)
+                }
+            }
+        }
+        _ => {}
+    }
+    ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.conquer_batch_size(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let pp = fp
+    parallel_params.ctor(pp, this + parallel_tactic.m_params, mem, fp)?
+    defer parallel_params.dtor(pp, mem, fp)
+    return parallel_params.conquer_batch_size(pp, mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn parallel_tactic.cleanup(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    parallel_tactic.task_queue.reset(this + parallel_tactic.m_queue, mem, sp)?
+    ref_vector_core_model_ref_unmanaged_wrapper_model.reset(this + parallel_tactic.m_models, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.translate(this: u64, m: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let s: u64 = solver.translate.v(ref_solver.op_arrow(this + parallel_tactic.m_solver, mem), m, this + parallel_tactic.m_params, mem, sp)?
+    let t1: u64 = memory.allocate(344, mem, sp)?
+    parallel_tactic.ctor(t1, s, this + parallel_tactic.m_params, mem, sp)?
+    return t1
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.updt_params(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    params_ref.copy_(this + parallel_tactic.m_params, p, mem, fp)?
+    let pp = fp
+    parallel_params.ctor(pp, p, mem, fp)?
+    defer parallel_params.dtor(pp, mem, fp)
+    { let v = parallel_params.conquer_delay(pp, mem, fp)?; mem.set_u32(this, parallel_tactic.m_conquer_delay, v) }
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.collect_statistics_statistics_r_c(this: u64, st: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    statistics.copy_(st, this + parallel_tactic.m_stats, mem, sp)?
+    statistics.update_char_p_unsigned_int(st, S_par_unsat_a2f9, mem.u32(this, parallel_tactic.m_num_unsat), mem, sp)?
+    statistics.update_char_p_unsigned_int(st, S_par_models_a97b, ref_vector_core_model_ref_unmanaged_wrapper_model.size(this + parallel_tactic.m_models, mem), mem, sp)?
+    statistics.update_char_p_double(st, S_par_progress_d323, mem.f64(this, parallel_tactic.m_progress), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn parallel_tactic.reset_statistics(this: u64, move mem: [u8]) {
+    statistics.reset(this + parallel_tactic.m_stats, mem)
+}
+
+@overflow(wrap) pub fn mk_parallel_tactic(s: u64, p: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(344, mem, sp)?
+    parallel_tactic.ctor(t1, s, p, mem, sp)?
+    return t1
+}

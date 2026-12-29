@@ -1,0 +1,117 @@
+namespace stla
+
+// What a script does before Java in the original: Apalache's `bin/apalache-mc`. The variable STLA_JAVA leaves it out, and then the command line is that of `java`.
+
+fn within(t: [u8], s: str) -> bool { let i: u64 = 0; while i + s.len() <= t.len() { if equal(t[i..i + s.len()], s) { return true }; i += 1 }; false }
+/// The words as a shell separates them: no quotes, no patterns.
+fn wordsOfShell(t: [u8], mut all: Vec<Vec<u8>>) { let w: Vec<u8> = Vec.new(); for c in t { if c == ' ' || c == '\t' || c == '\n' { if w.len() > 0 { all.push(w); w = Vec.new() } } else { w.push(c) } }; if w.len() > 0 { all.push(w) } }
+fn line(mut out: Vec<u8>, a: str, b: [u8]) { add(mut out, a); append(mut out, b); add(mut out, "\n") }
+
+fn ended(mut out: Vec<u8>, a: str, b: [u8]) { add(mut out, a); append(mut out, b); add(mut out, "\r\n") }
+fn debugging(args: Vec<std.bytes.Bytes>) -> bool { for a in args { if within(a.view_of(), "--debug") { return true } }; false }
+/// Where the program is, without the sign at the end.
+fn directoryOfProgram(sign: u8) -> Vec<u8> needs { Os } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(4096)
+    let m = try { Os.readlink("/proc/self/exe\0", mut b)? } catch { std.os.Errno { .. } => 0i64 }
+    let n = m.to_u64()
+    while n > 0 && b[n - 1] != sign { n -= 1 }
+    b[0..if n > 0 { n - 1 } else { 0 }].to_vec()
+}
+
+/// `mkdir -p` for one name; 0 if it is there.
+fn madeDirectory(path: [u8], mode: u32) -> i32 needs { Os } { let p: Vec<u8> = path.to_vec(); p.push(0); try { let _ = Os.mkdir(p, mode)?; 0 } catch { std.os.Errno { code } => code } }
+
+/// Whether this is a Mac: the system says so itself there.
+fn onMac() -> bool needs { Os } { let t: Vec<u8> = std.Vec.zeroed_u8(64); let n = Os.about(0, mut t, 64); n > 2 && equal(t.view_of()[0..3], "Mac") }
+fn status(path: [u8]) -> Option<StatBuf> needs { Os } { let p: Vec<u8> = path.to_vec(); p.push(0); let s = emptyStat(); if (try { Os.stat(p, mut s)? } catch { std.os.Errno { .. } => -1 }) == 0 { .Some(s) } else { .None } }
+fn directory(path: [u8]) -> bool needs { Os } { let s = status(path) ?? { return false }; s.mode & 0xf000 == 0x4000 }
+/// The current directory by the name that the shell knows for it: with symbolic links in it, if PWD says so.
+fn currentDirectory(env: [u8]) -> Vec<u8> needs { Os } {
+    let p: Vec<u8> = variable(env, "PWD") ?? { Vec.new() }
+    if p.len() > 0 && p[0] == '/' && !within(p, "//") && !within(p, "/.") { let a = status(p); let b = status(".") ?? { return p }; if a is .Some(x) { if x.dev == b.dev && x.ino == b.ino { return p } } }
+    let b: Vec<u8> = std.Vec.zeroed_u8(4096)
+    let n = try { Os.readlink("/proc/self/cwd\0", mut b)? } catch { std.os.Errno { .. } => 0i64 }
+    b[0..n.to_u64()].to_vec()
+}
+/// Whether the user's locale has UTF-8: then the tools of GNU have other quotes.
+fn unicode() -> bool needs { Os } { let l = Os.newlocale(0x1fbf, "\0", 0); if l == 0 { return false }; let b: Vec<u8> = Vec.new(); push(mut b, Os.langinfo(14, l)); Os.freelocale(l); equal(b, "UTF-8\0") }
+/// The message of a tool about a name.
+fn complained(what: str, name: [u8], more: str, e: i32) needs { Os } {
+    let t: Vec<u8> = Vec.new(); let mac = onMac(); let u = !mac && unicode()
+    add(mut t, what); if !mac { add(mut t, if u { "\u{2018}" } else { "'" }) }; append(mut t, name); add(mut t, more); if !mac { add(mut t, if u { "\u{2019}" } else { "'" }) }; add(mut t, ": "); append(mut t, reason(e)); add(mut t, "\n"); write(2, t)
+}
+
+/// What stands before the arguments: the options of the variables JVM_ARGS and JVM_GC_ARGS and of the script, and the class with `main`. None if the script ends before Java begins.
+pub fn script(args: Vec<std.bytes.Bytes>, env: [u8]) -> Option<Vec<Vec<u8>>> needs { Os } {
+    let r: Vec<Vec<u8>> = Vec.new()
+    if STARTS.len() == 0 || variable(env, "STLA_JAVA") is .Some(_) { return .Some(r) }
+    if std.os.windows() {
+        // `apalache-mc.bat` does less: it looks at no variable, and Java has its usual directory for files that go.
+        r.push(joined("-Xmx4096m", []))
+        if debugging(args) {
+            let home: Vec<u8> = directoryOfProgram('\\')
+            home.push('\\')
+            let t: Vec<u8> = Vec.new()
+            ended(mut t, "# Tool home: ", home); add(mut t, "# Package:   "); append(mut t, home); add(mut t, "\\..\\lib\\apalache.jar\r\n")
+            ended(mut t, "# JVM compatibility args: ", []); ended(mut t, "# JVM args: -Xmx4096m", []); add(mut t, "#\r\n")
+            write(1, t)
+        }
+        r.push(joined(STARTS, []))
+        return .Some(r)
+    }
+    let other: Vec<u8> = variable(env, "APALACHE_JAR") ?? { Vec.new() }
+    if other.len() > 0 { let t: Vec<u8> = joined("ERROR: APALACHE_JAR is '", other); add(mut t, "', but this program is Apalache itself and cannot run another one. Unset APALACHE_JAR to use it.\n"); write(2, t); return .None }
+    let jvm: Vec<u8> = variable(env, "JVM_ARGS") ?? { Vec.new() }
+    let gc: Vec<u8> = variable(env, "JVM_GC_ARGS") ?? { Vec.new() }
+    if !within(jvm, "-Xmx") && !within(jvm, "-XX:MaxRAMPercentage") { add(mut jvm, " -Xmx4096m") }
+    if gc.len() == 0 { add(mut gc, " -XX:+UseG1GC -XX:G1PeriodicGCInterval=600000 -XX:+G1PeriodicGCInvokesConcurrent") }
+    wordsOfShell(jvm, mut r)
+    wordsOfShell(gc, mut r)
+    // Without TMPDIR, the script makes a directory `tmp` here. But `mktemp` hears of it only if the variable is there and empty, because the shell passes on what it got, and what is new it keeps.
+    let given = variable(env, "TMPDIR")
+    let dir: Vec<u8> = given ?? { Vec.new() }
+    if dir.len() == 0 {
+        dir = currentDirectory(env)
+        add(mut dir, "/tmp")
+        let e = madeDirectory(dir, 0x1ff)
+        if e != 0 && !directory(dir) { complained(if onMac() { "mkdir: " } else { "mkdir: cannot create directory " }, dir, "", e); return .None }
+        if given is .None { dir = joined("/tmp", []) }
+    }
+    // The Mac's `mktemp` has another place, and puts its letters behind the name that it gets.
+    if onMac() { let t: Vec<u8> = std.Vec.zeroed_u8(1024); let n = Os.about(3, mut t, 1024); if n > 0 { dir = t.view_of()[0..n].to_vec() } }
+    let temp: Vec<u8> = Vec.new()
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let e: i32 = 17
+    while e == 17 {
+        let b: Vec<u8> = std.Vec.zeroed_u8(10)
+        let _ = try { Os.getrandom(mut b, 0)? } catch { std.os.Errno { .. } => 0i64 }
+        temp = dir.clone()
+        if temp.len() > 0 && temp[temp.len() - 1] != '/' { temp.push('/') }
+        add(mut temp, if onMac() { "SANYXXXXXXXXXX." } else { "SANY" })
+        let l: [u8] = letters
+        for c in b { temp.push(l[c.to_u64() % 62]) }
+        e = madeDirectory(temp, 0x1c0)
+    }
+    if e != 0 {
+        if dir[dir.len() - 1] != '/' { dir.push('/') }
+        complained(if onMac() { "mktemp: mkdtemp failed on " } else { "mktemp: failed to create directory via template " }, dir, if onMac() { "SANYXXXXXXXXXX.XXXXXXXXXX" } else { "SANYXXXXXXXXXX" }, e)
+        return .None
+    }
+    r.push(joined("-Djava.io.tmpdir=", temp))
+    if debugging(args) {
+        let home: Vec<u8> = directoryOfProgram('/')
+        let t: Vec<u8> = Vec.new()
+        line(mut t, "# Tool home: ", home)
+        add(mut t, "# Package:   "); append(mut t, home); add(mut t, "/../lib/apalache.jar\n")
+        line(mut t, "# JVM compatibility args: ", [])
+        line(mut t, "# JVM args: ", jvm)
+        line(mut t, "# JVM GC args: ", gc)
+        line(mut t, "# -Djava.io.tmpdir: ", temp)
+        add(mut t, "#\n")
+        write(1, t)
+    }
+    r.push(joined(STARTS, []))
+    .Some(r)
+}
+/// What the operating system says to an error, in English.
+fn reason(e: i32) -> Vec<u8> needs { Os } { let l = Os.newlocale(0x1fbf, "C\0", 0); let b: Vec<u8> = Vec.new(); if l != 0 { push(mut b, Os.strerror(e, l)); Os.freelocale(l) }; b[0..std.num.max<u64>(b.len(), 1) - 1].to_vec() }

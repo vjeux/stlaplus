@@ -1,0 +1,333 @@
+namespace z3
+
+// Translated from math/lp/nla_powers.cpp
+
+// ++
+// Copyright (c) 2017 Microsoft Corporation
+//
+// Module Name:
+//
+//  nla_powers.cpp
+//
+// Author:
+//  Lev Nachmanson (levnach)
+//  Nikolaj Bjorner (nbjorner)
+//
+// Description:
+//  Refines bounds on powers.
+//
+//  Reference: TOCL-2018, Cimatti et al.
+//
+//
+// Special cases:
+//
+// 1. Exponentiation. x is fixed numeral a.
+//
+// TOCL18 axioms:
+//   a^y > 0                     (if a > 0)
+//   y = 0 <=> a^y = 1           (if a != 0)
+//   y < 0 <=> a^y < 1           (if a > 1)
+//   y > 0 <=> a^y > 1           (if a > 1)
+//   y != 0 <=> a^y > y + 1      (if a >= 2)
+//   y1 < y2 <=> a^y1 < a^y2 (**)
+//
+// Other special case:
+//
+//   y = 1 <=> a^y = a
+//
+// TOCL18 approach: Polynomial abstractions
+//
+// Taylor: a^y = sum_i ln(a)*y^i/i!
+//
+// Truncation: P(n, a) = sum_{i=0}^n ln(a)*y^i/i! = 1 + ln(a)*y + ln(a)^2*y^2/2 +
+//
+// y = 0: handled by axiom a^y = 1
+// y < 0: P(2n-1, y) <= a^y <= P(2n, y), n > 0 because Taylor contribution is negative at odd powers.
+// y > 0: P(n, y) <= a^y <= P(n, y)*(1 - y^{n+1}/(n+1)!)
+//
+//
+// 2. Powers. y is fixed positive integer.
+//
+// 3. Other
+//
+// General case:
+//
+//  For now the solver integrates just weak monotonicity lemmas:
+//
+//  - x >= x0 > 0, y >= y0 => x^y >= x0^y0
+//  - 0 < x <= x0, y <= y0 => x^y <= x0^y0
+//
+//
+// TODO:
+//
+// - Comprehensive integration for truncation polynomial approximation.
+// - TOCL18 approach includes refinement loop based on precision epsilon.
+// - accept solvability if r is within a small range of x^y, when x^y is not rational.
+// - integrate algebraic numbers, or even extension fields (for 'e').
+// - integrate monotonicy axioms (**) by tracking exponents across instances.
+//
+// anum isn't initialized unless nra_solver is invoked.
+// there is no proviso for using algebraic numbers outside of the nra solver.
+// so either we have a rational refinement version _and_ an algebraic numeral refinement
+// loop or we introduce algebraic numerals outside of the nra_solver
+//
+// scoped_anum xval(am()), yval(am()), rval(am());
+//
+// am().set(xval, am_value(x));
+// am().set(yval, am_value(y));
+// am().set(rval, am_value(r));
+//
+// --
+@overflow(wrap) pub fn nla.powers.check(this: u64, r: u32, x: u32, y: u32, lemmas: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 224
+    let c_: u64 = mem.u64(this, nla.powers.m_core)
+    if x == nla.null_lpvar || y == nla.null_lpvar || r == nla.null_lpvar {
+        return l_undef
+    }
+    if lp.lar_solver.column_has_term(mem.u64(c_, nla.core.lra), x, mem) || lp.lar_solver.column_has_term(mem.u64(c_, nla.core.lra), y, mem) || lp.lar_solver.column_has_term(mem.u64(c_, nla.core.lra), r, mem) {
+        return l_undef
+    }
+    if nla.core.use_nra_model(c_, mem) {
+        return l_undef
+    }
+    let xval = fp
+    rational.ctor_rational_r(xval, nla.core.val_lpvar_c(c_, x, mem), mem, fp)?
+    defer rational.dtor(xval, mem, fp)
+    let yval = fp + 32
+    rational.ctor_rational_r(yval, nla.core.val_lpvar_c(c_, y, mem), mem, fp)?
+    defer rational.dtor(yval, mem, fp)
+    let rval = fp + 64
+    rational.ctor_rational_r(rval, nla.core.val_lpvar_c(c_, r, mem), mem, fp)?
+    defer rational.dtor(rval, mem, fp)
+    vector_lemma.reset(lemmas, mem, fp)
+    if op_ne_rational_r_int(xval, 0, mem, fp)? && op_eq_rational_r_int(yval, 0, mem, fp)? && op_ne_rational_r_int(rval, 1, mem, fp)? {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_x_0_x_0_1_9a59, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.EQ, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, y, lp.NE, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, r, lp.EQ, rational.one(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    if op_eq_rational_r_int(xval, 0, mem, fp)? && op_ne_rational_r_int(yval, 0, mem, fp)? && op_ne_rational_r_int(rval, 0, mem, fp)? {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_y_0_0_y_0_0b98, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.NE, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, y, lp.EQ, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, r, lp.EQ, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    if op_gt_rational_r_int(xval, 0, mem, fp)? && op_le_rational_r_int(rval, 0, mem, fp)? {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_x_0_x_y_0_aa84, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.LE, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, r, lp.GT, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    if op_gt_rational_r_int(xval, 1, mem, fp)? && op_lt_rational_r_int(yval, 0, mem, fp)? && op_ge_rational_r_int(rval, 1, mem, fp)? {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_x_1_y_0_x_y_1_0821, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.LE, rational.one(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, y, lp.GE, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, r, lp.LT, rational.one(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    if op_gt_rational_r_int(xval, 1, mem, fp)? && op_gt_rational_r_int(yval, 0, mem, fp)? && op_le_rational_r_int(rval, 1, mem, fp)? {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_x_1_y_0_x_y_1_1c4c, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.LE, rational.one(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, y, lp.LE, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, r, lp.GT, rational.one(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    let c2: bool = { let c1 = false; defer { if c1 { rational.dtor(fp + 96, mem, fp) } }; op_ge_rational_r_int(xval, 3, mem, fp)? && op_ne_rational_r_int(yval, 0, mem, fp)? && ({ op_add_rational_r_int(fp + 96, yval, 1, mem, fp)?; c1 = true; op_le_rational_r_rational_r(rval, fp + 96, mem, fp)? }) }
+    if c2 {
+        let lemma = fp + 96
+        nla.new_lemma.ctor(lemma, c_, S_x_3_y_0_x_y_ln_x_y_1_be73, mem, fp)?
+        defer nla.new_lemma.dtor(lemma, mem, fp)
+        {
+            rational.ctor_int(fp + 184, 3, mem, fp)?
+            defer rational.dtor(fp + 184, mem, fp)
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, x, lp.LT, fp + 184, mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 112, y, lp.EQ, rational.zero(), mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        {
+            let t3: u64 = rational.one()
+            lp.lar_term.ctor_lpvar_rational_r_lpvar(fp + 184, r, rational.minus_one(), y, mem, fp)?
+            defer lp.lar_term.dtor(fp + 184, mem, fp)
+            nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_rational_r(fp + 112, fp + 184, lp.GT, t3, mem, fp)?
+            defer nla.ineq.dtor(fp + 112, mem, fp)
+            let _ = nla.new_lemma.op_or_assign(lemma, fp + 112, mem, fp)?
+        }
+        return l_false
+    }
+    if op_gt_rational_r_int(xval, 0, mem, fp)? && rational.is_unsigned(yval, mem) {
+        let r2val = fp + 96
+        power_rational_r_unsigned_int(r2val, xval, rational.get_unsigned(yval, mem), mem, fp)?
+        defer rational.dtor(r2val, mem, fp)
+        if op_eq_rational_r_rational_r(rval, r2val, mem, fp) {
+            return l_true
+        }
+        if nla.core.random(c_, mem) % 2 == 0 {
+            let lemma = fp + 128
+            nla.new_lemma.ctor(lemma, c_, S_x_x0_y_y0_r_x0_y0_91a9, mem, fp)?
+            defer nla.new_lemma.dtor(lemma, mem, fp)
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, x, lp.NE, xval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, y, lp.NE, yval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, r, lp.EQ, r2val, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            return l_false
+        }
+        if op_gt_rational_r_int(yval, 0, mem, fp)? && op_gt_rational_r_rational_r(r2val, rval, mem, fp)? {
+            let lemma = fp + 128
+            nla.new_lemma.ctor(lemma, c_, S_x_x0_0_y_y0_0_r_x0_y0_77f4, mem, fp)?
+            defer nla.new_lemma.dtor(lemma, mem, fp)
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, x, lp.LT, xval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, y, lp.LT, yval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, r, lp.GE, r2val, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            return l_false
+        }
+        if op_lt_rational_r_rational_r(r2val, rval, mem, fp)? {
+            let lemma = fp + 128
+            nla.new_lemma.ctor(lemma, c_, S_0_x_x0_y_y0_r_x0_y0_52d4, mem, fp)?
+            defer nla.new_lemma.dtor(lemma, mem, fp)
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, x, lp.LE, rational.zero(), mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, x, lp.GT, xval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, y, lp.GT, yval, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            {
+                nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 144, r, lp.LE, r2val, mem, fp)?
+                defer nla.ineq.dtor(fp + 144, mem, fp)
+                let _ = nla.new_lemma.op_or_assign(lemma, fp + 144, mem, fp)?
+            }
+            return l_false
+        }
+    }
+    if op_gt_rational_r_int(xval, 0, mem, fp)? && op_gt_rational_r_int(yval, 0, mem, fp)? && !rational.is_int(yval, mem) {
+        let ynum = fp + 96
+        numerator(ynum, yval, mem, fp)?
+        defer rational.dtor(ynum, mem, fp)
+        let yden = fp + 128
+        denominator(yden, yval, mem, fp)?
+        defer rational.dtor(yden, mem, fp)
+        if !rational.is_unsigned(ynum, mem) {
+            return l_undef
+        }
+        if !rational.is_unsigned(yden, mem) {
+            return l_undef
+        }
+        //   r = x^{yn/yd}
+        // <=>
+        //   r^yd = x^yn
+        let ryd = fp + 160
+        power_rational_r_unsigned_int(ryd, rval, rational.get_unsigned(yden, mem), mem, fp)?
+        defer rational.dtor(ryd, mem, fp)
+        let xyn = fp + 192
+        power_rational_r_unsigned_int(xyn, xval, rational.get_unsigned(ynum, mem), mem, fp)?
+        defer rational.dtor(xyn, mem, fp)
+        if op_eq_rational_r_rational_r(ryd, xyn, mem, fp) {
+            return l_true
+        }
+    }
+    return l_undef
+}

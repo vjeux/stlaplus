@@ -1,0 +1,1483 @@
+namespace z3
+
+// Translated from ast/sls/sls_context.cpp
+
+// ++
+// Copyright (c) 2024 Microsoft Corporation
+//
+// Module Name:
+//
+//    smt_sls.cpp
+//
+// Abstract:
+//
+//    A Stochastic Local Search (SLS) Context.
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2024-06-24
+//
+// --
+@inline(always) @overflow(wrap) pub fn sls.plugin.ctor(this: u64, c_: u64, move mem: [u8]) {
+    mem.set_u64(this, 0, T_sls.plugin + 16)
+    mem.set_u64(this, sls.plugin.ctx, c_)
+    mem.set_u64(this, sls.plugin.m, sls.context.get_manager(c_, mem))
+}
+
+@overflow(wrap) pub fn sls.context.ctor(this: u64, m: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, sls.context.m, m)
+    mem.set_u64(this, sls.context.s, s)
+    scoped_ptr_vector_plugin_2.ctor(this + sls.context.m_plugins, mem, sp)
+    errdefer scoped_ptr_vector_plugin_2.dtor(this + sls.context.m_plugins, mem, sp)
+    indexed_uint_set.ctor(this + sls.context.m_relevant, mem, sp)
+    errdefer indexed_uint_set.dtor(this + sls.context.m_relevant, mem, sp)
+    indexed_uint_set.ctor(this + sls.context.m_visited, mem, sp)
+    errdefer indexed_uint_set.dtor(this + sls.context.m_visited, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + sls.context.m_atoms, m, mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + sls.context.m_atoms, mem, sp)
+    svector_unsigned_int.ctor(this + sls.context.m_atom2bool_var, mem, sp)
+    errdefer svector_unsigned_int.dtor(this + sls.context.m_atom2bool_var, mem, sp)
+    params_ref.ctor(this + sls.context.m_params, mem)
+    errdefer params_ref.dtor(this + sls.context.m_params, mem, sp)
+    vector_ptr_vector_expr.ctor(this + sls.context.m_parents, mem)
+    errdefer vector_ptr_vector_expr.dtor(this + sls.context.m_parents, mem, sp)
+    svector_literal.ctor(this + sls.context.m_root_literals, mem, sp)
+    errdefer svector_literal.dtor(this + sls.context.m_root_literals, mem, sp)
+    svector_literal.ctor(this + sls.context.m_unit_literals, mem, sp)
+    errdefer svector_literal.dtor(this + sls.context.m_unit_literals, mem, sp)
+    indexed_uint_set.ctor(this + sls.context.m_unit_indices, mem, sp)
+    errdefer indexed_uint_set.dtor(this + sls.context.m_unit_indices, mem, sp)
+    mem.set_u32(this, sls.context.m_rand, random_gen.ctor(0))
+    mem.set_bool(this, sls.context.m_initialized, false)
+    mem.set_bool(this, sls.context.m_new_constraint, false)
+    mem.set_bool(this, sls.context.m_dirty, false)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + sls.context.m_input_assertions, m, mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + sls.context.m_input_assertions, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + sls.context.m_allterms, m, mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + sls.context.m_allterms, mem, sp)
+    ptr_vector_expr.ctor(this + sls.context.m_subterms, mem, sp)
+    errdefer ptr_vector_expr.dtor(this + sls.context.m_subterms, mem, sp)
+    sls.context.greater_depth.ctor(this + sls.context.m_gd, this, mem)
+    sls.context.less_depth.ctor(this + sls.context.m_ld, this, mem)
+    heap_greater_depth.ctor(this + sls.context.m_repair_down, ast_manager.get_num_asts(m, mem).to_i32(), this + sls.context.m_gd, mem, sp)?
+    errdefer heap_greater_depth.dtor(this + sls.context.m_repair_down, mem, sp)
+    heap_less_depth.ctor(this + sls.context.m_repair_up, ast_manager.get_num_asts(m, mem).to_i32(), this + sls.context.m_ld, mem, sp)?
+    errdefer heap_less_depth.dtor(this + sls.context.m_repair_up, mem, sp)
+    uint_set.ctor(this + sls.context.m_constraint_ids, mem, sp)
+    errdefer uint_set.dtor(this + sls.context.m_constraint_ids, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + sls.context.m_constraint_trail, m, mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + sls.context.m_constraint_trail, mem, sp)
+    sls.context.stats.st(this + sls.context.m_stats, sls.context.stats.ctor(), mem)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + sls.context.m_todo, m, mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + sls.context.m_todo, mem, sp)
+    mem.set_bool(this, sls.context.m_is_input_assertion, false)
+}
+
+@overflow(wrap) pub fn sls.context.updt_params(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let smtp = fp
+    smt_params_helper.ctor(smtp, p, mem, fp)?
+    defer smt_params_helper.dtor(smtp, mem, fp)
+    let t1: u32 = smt_params_helper.random_seed(smtp, mem, fp)?
+    let t2: u32 = mem.u32(this, sls.context.m_rand)
+    random_gen.set_seed(mut t2, t1)
+    mem.set_u32(this, sls.context.m_rand, t2)
+    params_ref.append(this + sls.context.m_params, p, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls.context.register_plugin(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    scoped_ptr_vector_plugin_2.reserve(this + sls.context.m_plugins, (sls.plugin.fid.v(p, mem) + 1).to_u32(), mem, sp)?
+    scoped_ptr_vector_plugin_2.set(this + sls.context.m_plugins, sls.plugin.fid.v(p, mem).to_u32(), p, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.ensure_plugin_family_id(this: u64, fid: i32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 272
+    if scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem) != 0 {
+        return
+    } else if fid == null_family_id {
+    } else if fid == arith_family_id {
+        let t1: u64 = memory.allocate(64, mem, fp)?
+        sls.arith_plugin.ctor(t1, this, mem, fp)?
+        sls.context.register_plugin(this, t1, mem, fp)?
+    } else if fid == user_sort_family_id {
+        let t2: u64 = memory.allocate(136, mem, fp)?
+        sls.euf_plugin.ctor(t2, this, mem, fp)?
+        sls.context.register_plugin(this, t2, mem, fp)?
+    } else if fid == basic_family_id {
+        let t3: u64 = memory.allocate(56, mem, fp)?
+        sls.basic_plugin.ctor(t3, this, mem, fp)
+        sls.context.register_plugin(this, t3, mem, fp)?
+    } else {
+        bv_util.ctor(fp, mem.u64(this, sls.context.m), mem, fp)?
+        if fid == bv_recognizers.get_family_id(mem.i32(fp)) {
+            let t4: u64 = memory.allocate(1056, mem, fp)?
+            sls.bv_plugin.ctor(t4, this, mem, fp)?
+            sls.context.register_plugin(this, t4, mem, fp)?
+        } else {
+            array_util.ctor(fp, mem.u64(this, sls.context.m), mem, fp)?
+            if fid == array_recognizers.get_family_id(mem.i32(fp)) {
+                let t5: u64 = memory.allocate(96, mem, fp)?
+                sls.array_plugin.ctor(t5, this, mem, fp)?
+                sls.context.register_plugin(this, t5, mem, fp)?
+            } else {
+                datatype.util.ctor(fp, mem.u64(this, sls.context.m), mem)
+                datatype.util.st(fp + 24, datatype.util.ld(fp, mem), mem)
+                if fid == datatype.util.get_family_id(fp + 24, mem, fp)? {
+                    let t6: u64 = memory.allocate(240, mem, fp)?
+                    sls.datatype_plugin.ctor(t6, this, mem, fp)?
+                    sls.context.register_plugin(this, t6, mem, fp)?
+                } else {
+                    let c8: bool = {
+                        seq_util.ctor(fp, mem.u64(this, sls.context.m), mem, fp)?
+                        defer seq_util.dtor(fp, mem, fp)
+                        let c7 = false
+                        defer { if c7 { seq_util.dtor(fp + 136, mem, fp) } }
+                        fid == seq_util.get_family_id(fp, mem) || ({ seq_util.ctor(fp + 136, mem.u64(this, sls.context.m), mem, fp)?; c7 = true; fid == seq_util.get_char_family_id(fp + 136, mem) })
+                    }
+                    if c8 {
+                        let t9: u64 = memory.allocate(768, mem, fp)?
+                        sls.seq_plugin.ctor(t9, this, mem, fp)?
+                        sls.context.register_plugin(this, t9, mem, fp)?
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_did_not_find_plugin_for_8c41, mem), fid, mem, fp), S_x_5f27, mem)
+                        {
+                            let e10 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+                            symbol.str_(fp + 32, ast_manager.get_family_name(mem.u64(this, sls.context.m), fid, mem), mem, fp)?
+                            defer cxx.string.dtor(fp + 32, mem)
+                            cxx.op_add_char_p_string_r_2(fp, S_no_plugin_for_family_id_b68f, fp + 32, mem, fp)
+                            defer cxx.string.dtor(fp, mem)
+                            default_exception.ctor_std.string_r(e10, fp, mem)
+                            fail rt.throw(e10, mem)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sls.context.egraph(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return sls.euf_plugin.egraph(sls.context.euf(this, mem, sp)?)
+}
+
+@overflow(wrap) pub fn sls.context.euf(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fid: i32 = user_sort_family_id
+    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem)
+    if !(p != 0) {
+        let t1: u64 = memory.allocate(136, mem, sp)?
+        sls.euf_plugin.ctor(t1, this, mem, sp)?
+        p = t1
+        sls.context.register_plugin(this, p, mem, sp)?
+    }
+    return rt.dyn_cast(p, 1265, mem)
+}
+
+@overflow(wrap) pub fn sls.context.ensure_plugin_expr_p(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fid: i32 = sls.context.get_fid(this, e, mem, sp)?
+    sls.context.ensure_plugin_family_id(this, fid, mem, sp)?
+    let t1: u64 = expr.get_sort(e, mem, sp)?
+    fid = decl.get_family_id(t1, mem)
+    sls.context.ensure_plugin_family_id(this, fid, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.register_atom(this: u64, v: u32, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    ref_vector_expr_ast_manager.setx(this + sls.context.m_atoms, v, e, mem, fp)?
+    mem.set_u32(fp, 0, v)
+    vector_unsigned_int_false.setx(this + sls.context.m_atom2bool_var, ast.get_id(e, mem), fp, sat.null_bool_var_2, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls.context.on_restart(this: u64, move mem: [u8]) needs { Os } {
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                sls.plugin.on_restart.v(p, mem)
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.is_external(this: u64, v: u32, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let a: u64 = sls.context.atom(this, v, mem, sp)
+    if !(a != 0) {
+        return false
+    }
+    let fid: i32 = sls.context.get_fid(this, a, mem, sp)?
+    if fid == basic_family_id {
+        return false
+    }
+    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem)
+    return p != 0
+}
+
+@overflow(wrap) pub fn sls.context.check(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    //
+    // initialize data-structures if not done before.
+    // identify minimal feasible assignment to literals.
+    // sub-expressions within assignment are relevant.
+    // Use timestamps to make it incremental.
+    //
+    sls.context.init(this, mem, fp)?
+    while indexed_uint_set.empty(sls.context.unsat(this, mem), mem) && ast_manager.inc(mem.u64(this, sls.context.m), mem, fp) {
+        sls.context.propagate_boolean_assignment(this, mem, fp)?
+        // verbose_stream() << "propagate " << unsat().size() << " " << m_new_constraint << "\n";
+        if mem.bool(this, sls.context.m_new_constraint) || !indexed_uint_set.empty(sls.context.unsat(this, mem), mem) {
+            return l_undef
+        }
+        // check if root literals got flipped. is-sat assumes root literals are true
+        mem.set_u64(fp, sls.context.check.lambda147._1, this)
+        if any_of_svector_literal_lambda_svector_literal_r_lambda__r_2(sls.context.root_literals(this), fp, mem) {
+            continue
+        }
+        if all_of_scoped_ptr_vector_plugin_lambda(this + sls.context.m_plugins, fp, mem, fp)? {
+            if !indexed_uint_set.empty(sls.context.unsat(this, mem), mem) || mem.bool(this, sls.context.m_new_constraint) {
+                continue
+            }
+            sls.context.values2model(this, mem, fp)?
+            return l_true
+        }
+    }
+    return l_undef
+}
+
+// class sls.context.check.lambda147
+pub const sls.context.check.lambda147.sizeof: u64 = 8
+pub const sls.context.check.lambda147._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn sls.context.check.lambda147.op_call(this: u64, lit: u32, mem: [u8]) -> bool needs { Os } {
+    return !sls.context.is_true_sat.literal(mem.u64(this, sls.context.check.lambda147._1), lit, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn sls.context.check.lambda150.op_call_plugin(this: u64, p: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return !(p != 0) || sls.plugin.is_sat.v(p, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.values2model(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let mdl = fp
+    let t1: u64 = memory.allocate(160, mem, fp)?
+    model.ctor(t1, mem.u64(this, sls.context.m), mem, fp)?
+    ref_model.ctor_model_p(mdl, t1, mem)
+    defer ref_model.dtor(mdl, mem, fp)
+    let args = fp + 8
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, sls.context.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(args, mem, fp)
+    {
+        let __range1: u64 = sls.context.subterms(this, mem, fp)?
+        let __begin1: u64 = vector_expr_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            if is_uninterp_const(e, mem) {
+                {
+                    let t2: u64 = ref_model.op_arrow(mdl, mem)
+                    sls.context.get_value(fp + 24, this, e, mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 24, mem, fp)
+                    model_core.register_decl_func_decl_p_expr_p(t2, app.get_decl(to_app_ast_p(e), mem), obj_ref_expr_ast_manager.to_expr_p(fp + 24, mem), mem, fp)?
+                }
+            }
+            __begin1 += 8
+        }
+    }
+    {
+        let __range1: u64 = sls.context.subterms(this, mem, fp)?
+        let __begin1: u64 = vector_expr_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end_c(__range1, mem)
+        let go3 = true
+        while {
+            if go3 {
+                go3 = false
+            } else {
+                __begin1 += 8
+            }
+            __begin1 != __end1
+        } {
+            let e: u64 = mem.u64(__begin1)
+            if !is_app(e, mem) {
+                continue
+            }
+            if !sls.context.is_relevant(this, e, mem, fp)? {
+                continue
+            }
+            let f: u64 = app.get_decl(to_app_ast_p(e), mem)
+            if !sls.context.include_func_interp(this, f, mem, fp)? {
+                continue
+            }
+            let v = fp + 24
+            sls.context.get_value(v, this, e, mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(v, mem, fp)
+            let fi: u64 = model_core.get_func_interp(ref_model.op_arrow(mdl, mem), f, mem, fp)
+            if !(fi != 0) {
+                let t4: u64 = memory.allocate(56, mem, fp)?
+                func_interp.ctor(t4, mem.u64(this, sls.context.m), func_decl.get_arity(f, mem), mem, fp)
+                fi = t4
+                model_core.register_decl_func_decl_p_func_interp_p(ref_model.op_arrow(mdl, mem), f, fi, mem, fp)?
+            }
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(args, mem, fp)?
+            {
+                let __range2: u64 = to_app_ast_p(e)
+                let __begin2: u64 = app.begin(__range2)
+                let __end2: u64 = app.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let arg: u64 = mem.u64(__begin2)
+                    {
+                        sls.context.get_value(fp + 40, this, arg, mem, fp)?
+                        defer obj_ref_expr_ast_manager.dtor(fp + 40, mem, fp)
+                        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back_ast_manager(args, fp + 40, mem, fp)?
+                    }
+                    __begin2 += 8
+                }
+            }
+            if !(func_interp.get_entry_expr_p_p_c(fi, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mem, fp)? != 0) {
+                func_interp.insert_new_entry(fi, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), obj_ref_expr_ast_manager.to_expr_p(v, mem), mem, fp)?
+            } else if func_entry.get_result(func_interp.get_entry_expr_p_p_c(fi, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mem, fp)?, mem) != obj_ref_expr_ast_manager.to_expr_p(v, mem) {
+                {
+                    if get_verbosity_level(mem) >= 0 {
+                        if is_threaded(mem) {
+                            {
+                                verbose_lock()
+                                {
+                                    let t5: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_conflict_fa85, mem)
+                                    mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 40, e, mem.u64(this, sls.context.m), 0, 0, 0, mem, fp)
+                                    defer mk_pp.dtor(fp + 40, mem, fp)
+                                    let t6: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t5, fp + 40, mem, fp)?, S_x_5f70, mem), v, mem, fp)?, S_x_5f70, mem)
+                                    let t7: u64 = mem.u64(this, sls.context.m)
+                                    mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 88, func_entry.get_result(func_interp.get_entry_expr_p_p_c(fi, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mem, fp)?, mem), t7, 0, 0, 0, mem, fp)
+                                    defer mk_pp.dtor(fp + 88, mem, fp)
+                                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t6, fp + 88, mem, fp)?, S_x_5f27, mem)
+                                }
+                                verbose_unlock()
+                            }
+                        } else {
+                            {
+                                let t8: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_conflict_fa85, mem)
+                                mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 40, e, mem.u64(this, sls.context.m), 0, 0, 0, mem, fp)
+                                defer mk_pp.dtor(fp + 40, mem, fp)
+                                let t9: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t8, fp + 40, mem, fp)?, S_x_5f70, mem), v, mem, fp)?, S_x_5f70, mem)
+                                let t10: u64 = mem.u64(this, sls.context.m)
+                                mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 88, func_entry.get_result(func_interp.get_entry_expr_p_p_c(fi, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mem, fp)?, mem), t10, 0, 0, 0, mem, fp)
+                                defer mk_pp.dtor(fp + 88, mem, fp)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t9, fp + 88, mem, fp)?, S_x_5f27, mem)
+                            }
+                        }
+                    }
+                }
+                {
+                    let e11 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 40, S_conflicting_assignment_820c, mem)
+                    defer cxx.string.dtor(fp + 40, mem)
+                    default_exception.ctor_std.string_r(e11, fp + 40, mem)
+                    fail rt.throw(e11, mem)
+                }
+            }
+        }
+    }
+    sls.context.validate_model(this, ref_model.op_deref(mdl, mem), mem, fp)?
+    sls.sat_solver_context.on_model.v(mem.u64(this, sls.context.s), mdl, mem, fp)?
+    // verbose_stream() << *mdl << "\n";
+}
+
+@overflow(wrap) pub fn sls.context.validate_model(this: u64, mdl: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let ev = fp
+    {
+        mem.zero(fp + 8, params_ref.sizeof)
+        params_ref.ctor(fp + 8, mem)
+        defer params_ref.dtor(fp + 8, mem, fp)
+        model_evaluator.ctor(ev, mdl, fp + 8, mem, fp)?
+    }
+    defer model_evaluator.dtor(ev, mem, fp)
+    {
+        let __range1: u64 = sls.context.root_literals(this)
+        let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                __begin1 += sat.literal.sizeof
+            }
+            __begin1 != __end1
+        } {
+            let lit: u32 = mem.u32(__begin1)
+            let a: u64 = sls.context.atom(this, sat.literal.var(lit), mem, fp)
+            if !(a != 0) {
+                continue
+            }
+            let eval_a = fp + 8
+            model_evaluator.op_call_expr_p(eval_a, ev, a, mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(eval_a, mem, fp)
+            let bad_model: bool = ast_manager.is_true(mem.u64(this, sls.context.m), obj_ref_expr_ast_manager.to_expr_p(eval_a, mem), mem) && sat.literal.sign(lit) || ast_manager.is_false(mem.u64(this, sls.context.m), obj_ref_expr_ast_manager.to_expr_p(eval_a, mem), mem) && !sat.literal.sign(lit)
+            if bad_model {
+                {
+                    if get_verbosity_level(mem) >= 0 {
+                        if is_threaded(mem) {
+                            {
+                                verbose_lock()
+                                let t2: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(verbose_stream(mem), lit, mem, fp), S_x_5f70, mem), ast.get_id(a, mem), mem, fp), S_x_5f70, mem)
+                                mk_bounded_pp.ctor(fp + 24, a, mem.u64(this, sls.context.m), 3, mem)
+                                mk_bounded_pp.st(fp + 48, mk_bounded_pp.ld(fp + 24, mem), mem)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t2, fp + 48, mem, fp)?, S_x_5f70, mem), eval_a, mem, fp)?, S_x_5f27, mem)
+                                verbose_unlock()
+                            }
+                        } else {
+                            let t3: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_sat.literal(verbose_stream(mem), lit, mem, fp), S_x_5f70, mem), ast.get_id(a, mem), mem, fp), S_x_5f70, mem)
+                            mk_bounded_pp.ctor(fp + 24, a, mem.u64(this, sls.context.m), 3, mem)
+                            mk_bounded_pp.st(fp + 48, mk_bounded_pp.ld(fp + 24, mem), mem)
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t3, fp + 48, mem, fp)?, S_x_5f70, mem), eval_a, mem, fp)?, S_x_5f27, mem)
+                        }
+                    }
+                }
+                {
+                    let e4 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+                    cxx.string.ctor_char_p(fp + 24, S_failed_to_create_a_well_formed_mo_6766, mem)
+                    defer cxx.string.dtor(fp + 24, mem)
+                    default_exception.ctor_std.string_r(e4, fp + 24, mem)
+                    fail rt.throw(e4, mem)
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.propagate_boolean_assignment(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let pc1: i32 = 0
+    loop {
+        sls.context.reinit_relevant(this, mem, fp)?
+        {
+            let __range1: u64 = this + sls.context.m_plugins
+            let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+            let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+            while __begin1 != __end1 {
+                let p: u64 = mem.u64(__begin1)
+                if p != 0 {
+                    sls.plugin.start_propagation.v(p, mem, fp)?
+                }
+                __begin1 += 8
+            }
+        }
+        {
+            let __range1: u64 = sls.context.root_literals(this)
+            let __begin1: u64 = vector_literal_false.begin_c(__range1, mem)
+            let __end1: u64 = vector_literal_false.end_c(__range1, mem)
+            while __begin1 != __end1 {
+                let lit: u32 = mem.u32(__begin1)
+                sls.context.propagate_literal(this, lit, mem, fp)?
+                __begin1 += sat.literal.sizeof
+            }
+        }
+        mem.set_u64(fp, sls.context.propagate_boolean_assignment.lambda233._1, this)
+        if any_of_svector_literal_lambda_svector_literal_r_lambda__r(sls.context.root_literals(this), fp, mem) {
+            if indexed_uint_set.empty(sls.context.unsat(this, mem), mem) {
+                pc1 = 1
+                continue
+            }
+            return
+        }
+        while !mem.bool(this, sls.context.m_new_constraint) && ast_manager.inc(mem.u64(this, sls.context.m), mem, fp) && (!heap_less_depth.empty(this + sls.context.m_repair_up, mem) || !heap_greater_depth.empty(this + sls.context.m_repair_down, mem)) {
+            while !heap_greater_depth.empty(this + sls.context.m_repair_down, mem) && !mem.bool(this, sls.context.m_new_constraint) && ast_manager.inc(mem.u64(this, sls.context.m), mem, fp) {
+                let id: i32 = heap_greater_depth.erase_min(this + sls.context.m_repair_down, mem)
+                let e: u64 = sls.context.term(this, id.to_u32(), mem)
+                if is_app(e, mem) {
+                    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, sls.context.get_fid(this, e, mem, fp)?.to_u32(), 0, mem)
+                    mem.set_u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_down, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_down) + 1)
+                    if p != 0 && !sls.plugin.repair_down.v(p, to_app_ast_p(e), mem, fp)? && !heap_less_depth.contains(this + sls.context.m_repair_up, ast.get_id(e, mem).to_i32(), mem) {
+                        {
+                            if get_verbosity_level(mem) >= 3 {
+                                if is_threaded(mem) {
+                                    {
+                                        verbose_lock()
+                                        let t2: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_revert_repair_d66b, mem)
+                                        mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+                                        mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t2, fp + 24, mem, fp)?, S_x_5f27, mem)
+                                        verbose_unlock()
+                                    }
+                                } else {
+                                    let t3: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_revert_repair_d66b, mem)
+                                    mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+                                    mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t3, fp + 24, mem, fp)?, S_x_5f27, mem)
+                                }
+                            }
+                        }
+                        heap_less_depth.insert(this + sls.context.m_repair_up, ast.get_id(e, mem).to_i32(), mem, fp)?
+                    }
+                }
+            }
+            while !heap_less_depth.empty(this + sls.context.m_repair_up, mem) && !mem.bool(this, sls.context.m_new_constraint) && ast_manager.inc(mem.u64(this, sls.context.m), mem, fp) {
+                let id: i32 = heap_less_depth.erase_min(this + sls.context.m_repair_up, mem)
+                let e: u64 = sls.context.term(this, id.to_u32(), mem)
+                mem.set_u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_up, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_up) + 1)
+                if is_app(e, mem) {
+                    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, sls.context.get_fid(this, e, mem, fp)?.to_u32(), 0, mem)
+                    if p != 0 {
+                        sls.plugin.repair_up.v(p, to_app_ast_p(e), mem, fp)?
+                    }
+                }
+            }
+        }
+        sls.context.repair_literals(this, mem, fp)?
+        // propagate "final checks"
+        let propagated: bool = true
+        while propagated && !mem.bool(this, sls.context.m_new_constraint) {
+            propagated = false
+            {
+                let __range2: u64 = this + sls.context.m_plugins
+                let __begin2: u64 = scoped_ptr_vector_plugin_2.begin(__range2, mem)
+                let __end2: u64 = scoped_ptr_vector_plugin_2.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let p: u64 = mem.u64(__begin2)
+                    let t4: i32 = bool_i32(p != 0 && !mem.bool(this, sls.context.m_new_constraint) && sls.plugin.propagate.v(p, mem, fp)?)
+                    propagated = bool_i32(propagated) | t4 != 0
+                    __begin2 += 8
+                }
+            }
+        }
+        break
+    }
+}
+
+// class sls.context.propagate_boolean_assignment.lambda233
+pub const sls.context.propagate_boolean_assignment.lambda233.sizeof: u64 = 8
+pub const sls.context.propagate_boolean_assignment.lambda233._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn sls.context.propagate_boolean_assignment.lambda233.op_call(this: u64, lit: u32, mem: [u8]) -> bool needs { Os } {
+    return !sls.context.is_true_sat.literal(mem.u64(this, sls.context.propagate_boolean_assignment.lambda233._1), lit, mem)
+}
+
+@overflow(wrap) pub fn sls.context.repair_literals(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let v: u32 = 0
+        while v < sls.sat_solver_context.num_vars.v(mem.u64(this, sls.context.s), mem) && !mem.bool(this, sls.context.m_new_constraint) {
+            let a: u64 = sls.context.atom(this, v, mem, sp)
+            if !(a != 0) {
+                v += 1
+                continue
+            }
+            let lit: u32 = sat.literal.ctor_bool_var_bool(v, !sls.context.is_true_sat.bool_var_c(this, v, mem))
+            let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, sls.context.get_fid(this, a, mem, sp)?.to_u32(), 0, mem)
+            if p != 0 {
+                sls.plugin.repair_literal.v(p, lit, mem, sp)?
+            }
+            v += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.get_fid(this: u64, e: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 80
+    if !is_app(e, mem) {
+        {
+            let e1 = rt.exception(default_exception.sizeof, 29, F_default_exception.dtor, mem)
+            mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 32, e, mem.u64(this, sls.context.m), 0, 0, 0, mem, fp)
+            defer mk_pp.dtor(fp + 32, mem, fp)
+            op_add_char_p_mk_pp_r(fp, S_no_plugin_for_6647, fp + 32, mem, fp)?
+            defer cxx.string.dtor(fp, mem)
+            default_exception.ctor_std.string_r(e1, fp, mem)
+            fail rt.throw(e1, mem)
+        }
+    }
+    let fid: i32 = app.get_family_id(to_app_ast_p(e), mem)
+    if ast_manager.is_eq_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        let t2: u64 = expr.get_sort(app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)?
+        fid = decl.get_family_id(t2, mem)
+    }
+    if ast_manager.is_distinct_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        let t3: u64 = expr.get_sort(app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)?
+        fid = decl.get_family_id(t3, mem)
+    }
+    if fid == null_family_id && app.get_num_args(to_app_ast_p(e), mem) > 0 || fid == model_value_family_id {
+        fid = user_sort_family_id
+    }
+    return fid
+}
+
+@overflow(wrap) pub fn sls.context.propagate_literal(this: u64, lit: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !sls.context.is_true_sat.literal(this, lit, mem) {
+        return
+    }
+    let a: u64 = sls.context.atom(this, sat.literal.var(lit), mem, sp)
+    if !(a != 0) {
+        return
+    }
+    let fid: i32 = sls.context.get_fid(this, a, mem, sp)?
+    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem)
+    if p != 0 {
+        sls.plugin.propagate_literal.v(p, lit, mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn sls.context.is_true_expr_p(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let v: u32 = mem.u32(vector_unsigned_int_false.get(this + sls.context.m_atom2bool_var, ast.get_id(e, mem), sat.null_bool_var_2, mem))
+    if v != sat.null_bool_var {
+        return sls.context.is_true_sat.bool_var_c(this, v, mem)
+    }
+    if ast_manager.is_and_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        mem.set_u64(fp, sls.context.is_true.lambda322._1, this)
+        return all_of_app_lambda_app_r_lambda__r_9(to_app_ast_p(e), fp, mem, fp)?
+    }
+    if ast_manager.is_or_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        mem.set_u64(fp, sls.context.is_true.lambda324._1, this)
+        return any_of_app_lambda_app_r_lambda__r_9(to_app_ast_p(e), fp, mem, fp)?
+    }
+    if ast_manager.is_not_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        return !sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)?
+    }
+    if ast_manager.is_implies_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        return !sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)? || sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 1, mem), mem, fp)?
+    }
+    if ast_manager.is_iff_expr_p_c(mem.u64(this, sls.context.m), e, mem, fp)? {
+        return bool_i32(sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)?) == bool_i32(sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 1, mem), mem, fp)?)
+    }
+    if ast_manager.is_ite_expr_p_c(mem.u64(this, sls.context.m), e, mem) {
+        return if sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 0, mem), mem, fp)? { sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 1, mem), mem, fp)? } else { sls.context.is_true_expr_p(this, app.get_arg(to_app_ast_p(e), 2, mem), mem, fp)? }
+    }
+    return sls.context.is_true_sat.literal(this, sls.context.mk_literal_expr_p(this, e, mem, fp)?, mem)
+}
+
+// class sls.context.is_true.lambda322
+pub const sls.context.is_true.lambda322.sizeof: u64 = 8
+pub const sls.context.is_true.lambda322._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.context.is_true.lambda322.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.context.is_true_expr_p(mem.u64(this, sls.context.is_true.lambda322._1), arg, mem, sp)?
+}
+
+// class sls.context.is_true.lambda324
+pub const sls.context.is_true.lambda324.sizeof: u64 = 8
+pub const sls.context.is_true.lambda324._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.context.is_true.lambda324.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return sls.context.is_true_expr_p(mem.u64(this, sls.context.is_true.lambda324._1), arg, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn sls.context.is_fixed_expr_p(this: u64, e: u64) -> bool {
+    // is this a Boolean literal that is a unit?
+    return false
+}
+
+@overflow(wrap) pub fn sls.context.check_ackerman(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if app.get_num_args(e, mem) == 0 {
+        return false
+    }
+    let f: u64 = app.get_decl(e, mem)
+    if is_uninterp_func_decl_p(f, mem) {
+        return true
+    }
+    let fid: i32 = decl.get_family_id(f, mem)
+    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem)
+    return !(p != 0) || sls.plugin.check_ackerman.v(p, f, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.get_value(ret: u64, this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let s: u64 = expr.get_sort(e, mem, fp)?
+    let fid: i32 = decl.get_family_id(s, mem)
+    let p: u64 = scoped_ptr_vector_plugin_2.get(this + sls.context.m_plugins, fid.to_u32(), 0, mem)
+    if p != 0 {
+        sls.plugin.get_value.v(ret, p, e, mem, fp)?
+        return
+    }
+    if ast_manager.is_bool_expr_p_c(mem.u64(this, sls.context.m), e, mem, fp)? {
+        let t1: u64 = mem.u64(this, sls.context.m)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ast_manager.mk_bool_val(mem.u64(this, sls.context.m), sls.context.is_true_expr_p(this, e, mem, fp)?, mem), t1, mem)
+        return
+    }
+    {
+        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(verbose_stream(mem), fid, mem, fp), S_x_5f70, mem), mem.u64(ast_manager.get_family_name(mem.u64(this, sls.context.m), fid, mem)), mem, fp), S_x_5f70, mem)
+        mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp, e, mem.u64(this, sls.context.m), 0, 0, 0, mem, fp)
+        defer mk_pp.dtor(fp, mem, fp)
+        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp, mem, fp)?, S_x_5f27, mem)
+    }
+    {
+        notify_assertion_violation(S_src_ast_sls_sls_context_cpp_cd69, 362, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem, fp)
+        invoke_exit_action(114, mem, fp)?
+    }
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, e, mem.u64(this, sls.context.m), mem)
+    return
+}
+
+@overflow(wrap) pub fn sls.context.set_value(this: u64, e0: u64, v0: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let e = fp
+    mem.set_u64(e, 0, e0)
+    let v = fp + 8
+    mem.set_u64(v, 0, v0)
+    mem.set_u64(fp, 16 + sls.context.set_value.lambda367._1, e)
+    mem.set_u64(fp, 16 + sls.context.set_value.lambda367._2, v)
+    return any_of_scoped_ptr_vector_plugin_lambda_scoped_ptr_vector_plugin_r_lambda__r_3(this + sls.context.m_plugins, fp + 16, mem, fp)?
+}
+
+// class sls.context.set_value.lambda367
+pub const sls.context.set_value.lambda367.sizeof: u64 = 16
+pub const sls.context.set_value.lambda367._1: u64 = 0  // u64
+pub const sls.context.set_value.lambda367._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sls.context.set_value.lambda367.op_call_plugin_p(this: u64, p: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return p != 0 && sls.plugin.set_value.v(p, mem.u64(mem.u64(this, sls.context.set_value.lambda367._1)), mem.u64(mem.u64(this, sls.context.set_value.lambda367._2)), mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.is_fixed_expr_p_expr_ref_r(this: u64, e0: u64, value: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let e = fp
+    mem.set_u64(e, 0, e0)
+    if ast_manager.is_value(mem.u64(this, sls.context.m), mem.u64(e), mem, fp)? {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(value, mem.u64(e), mem, fp)?
+        return true
+    }
+    mem.set_u64(fp, 8 + sls.context.is_fixed.lambda375._1, e)
+    mem.set_u64(fp, 8 + sls.context.is_fixed.lambda375._2, value)
+    return any_of_scoped_ptr_vector_plugin_lambda_scoped_ptr_vector_plugin_r_lambda__r_2(this + sls.context.m_plugins, fp + 8, mem, fp)?
+}
+
+// class sls.context.is_fixed.lambda375
+pub const sls.context.is_fixed.lambda375.sizeof: u64 = 16
+pub const sls.context.is_fixed.lambda375._1: u64 = 0  // u64
+pub const sls.context.is_fixed.lambda375._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn sls.context.is_fixed.lambda375.op_call_plugin_p(this: u64, p: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return p != 0 && sls.plugin.is_fixed.v(p, mem.u64(mem.u64(this, sls.context.is_fixed.lambda375._1)), mem.u64(this, sls.context.is_fixed.lambda375._2), mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.is_relevant(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let id: u32 = ast.get_id(e, mem)
+    if indexed_uint_set.contains(this + sls.context.m_relevant, id, mem) {
+        return true
+    }
+    if indexed_uint_set.contains(this + sls.context.m_visited, id, mem) {
+        return false
+    }
+    indexed_uint_set.insert(this + sls.context.m_visited, id, mem, sp)?
+    if vector_ptr_vector_expr.size(this + sls.context.m_parents, mem) <= id {
+        // expressions can be temporary created in E-graph but not registered
+        return false
+    }
+    {
+        let __range1: u64 = vector_ptr_vector_expr.op_index_unsigned_int(this + sls.context.m_parents, id, mem)
+        let __begin1: u64 = vector_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if sls.context.is_relevant(this, p, mem, sp)? {
+                indexed_uint_set.insert(this + sls.context.m_relevant, id, mem, sp)?
+                return true
+            }
+            __begin1 += 8
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls.context.add_constraint(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if uint_set.contains(this + sls.context.m_constraint_ids, ast.get_id(e, mem), mem) {
+        return false
+    }
+    uint_set.insert(this + sls.context.m_constraint_ids, ast.get_id(e, mem), mem, fp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + sls.context.m_constraint_trail, e, mem, fp)?
+    sls.context.add_assertion(this, e, false, mem, fp)?
+    mem.set_bool(this, sls.context.m_new_constraint, true)
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_add_constraint_c2fa, mem)
+                    mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+                    mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t1, fp + 24, mem, fp)?, S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let t2: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_add_constraint_c2fa, mem)
+                mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+                mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t2, fp + 24, mem, fp)?, S_x_5f27, mem)
+            }
+        }
+    }
+    mem.set_u32(this, sls.context.m_stats + sls.context.stats.m_num_constraints, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_constraints) + 1)
+    return true
+}
+
+@overflow(wrap) pub fn sls.context.add_assertion(this: u64, f0: u64, is_input: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let f = fp
+    mem.set_u64(f, 0, f0)
+    mem.set_bool(this, sls.context.m_new_constraint, true)
+    let _e = fp + 8
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_e, mem.u64(f), mem.u64(this, sls.context.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(_e, mem, fp)
+    let g = fp + 24
+    let h = fp + 32
+    let k = fp + 40
+    let clause = fp + 48
+    svector_literal.ctor(clause, mem, fp)
+    defer svector_literal.dtor(clause, mem, fp)
+    if ast_manager.is_true(mem.u64(this, sls.context.m), mem.u64(f), mem) {
+        return
+    }
+    if ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), g, mem) && ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(g), g, mem) {
+        sls.context.add_assertion(this, mem.u64(g), is_input, mem, fp)?
+        return
+    }
+    let sign_: bool = ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), f, mem)
+    if !sign_ && ast_manager.is_or_expr_p_c(mem.u64(this, sls.context.m), mem.u64(f), mem) {
+        vector_literal_false.reset(clause, mem)
+        {
+            let __range2: u64 = to_app_ast_p(mem.u64(f))
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                { let v = sls.context.mk_literal_expr_p(this, arg, mem, fp)?; mem.set_u32(fp, 56, v) }
+                let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+                __begin2 += 8
+            }
+        }
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    } else if !sign_ && ast_manager.is_and_expr_p_c(mem.u64(this, sls.context.m), mem.u64(f), mem) {
+        {
+            let __range3: u64 = to_app_ast_p(mem.u64(f))
+            let __begin3: u64 = app.begin(__range3)
+            let __end3: u64 = app.end(__range3, mem)
+            while __begin3 != __end3 {
+                let arg: u64 = mem.u64(__begin3)
+                sls.context.add_assertion(this, arg, is_input, mem, fp)?
+                __begin3 += 8
+            }
+        }
+    } else if sign_ && ast_manager.is_or_expr_p_c(mem.u64(this, sls.context.m), mem.u64(f), mem) {
+        {
+            let __range4: u64 = to_app_ast_p(mem.u64(f))
+            let __begin4: u64 = app.begin(__range4)
+            let __end4: u64 = app.end(__range4, mem)
+            while __begin4 != __end4 {
+                {
+                    let arg: u64 = mem.u64(__begin4)
+                    let fml = fp + 56
+                    let t1: u64 = mem.u64(this, sls.context.m)
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(fml, ast_manager.mk_not(mem.u64(this, sls.context.m), arg, mem, fp)?, t1, mem)
+                    defer obj_ref_expr_ast_manager.dtor(fml, mem, fp)
+                    sls.context.add_assertion(this, obj_ref_expr_ast_manager.to_expr_p(fml, mem), is_input, mem, fp)?
+                }
+                __begin4 += 8
+            }
+        }
+    } else if !sign_ && ast_manager.is_implies_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), g, h, mem) {
+        vector_literal_false.reset(clause, mem)
+        { let v = sat.op_compl(sls.context.mk_literal_expr_p(this, mem.u64(g), mem, fp)?); mem.set_u32(fp, 56, v) }
+        let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+        { let v = sls.context.mk_literal_expr_p(this, mem.u64(h), mem, fp)?; mem.set_u32(fp, 56, v) }
+        let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    } else if sign_ && ast_manager.is_implies_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), g, h, mem) {
+        let fml = fp + 56
+        let t2: u64 = mem.u64(this, sls.context.m)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(fml, ast_manager.mk_not(mem.u64(this, sls.context.m), mem.u64(h), mem, fp)?, t2, mem)
+        defer obj_ref_expr_ast_manager.dtor(fml, mem, fp)
+        sls.context.add_assertion(this, obj_ref_expr_ast_manager.to_expr_p(fml, mem), is_input, mem, fp)?
+        sls.context.add_assertion(this, mem.u64(g), is_input, mem, fp)?
+    } else if sign_ && ast_manager.is_and_expr_p_c(mem.u64(this, sls.context.m), mem.u64(f), mem) {
+        vector_literal_false.reset(clause, mem)
+        {
+            let __range7: u64 = to_app_ast_p(mem.u64(f))
+            let __begin7: u64 = app.begin(__range7)
+            let __end7: u64 = app.end(__range7, mem)
+            while __begin7 != __end7 {
+                let arg: u64 = mem.u64(__begin7)
+                { let v = sat.op_compl(sls.context.mk_literal_expr_p(this, arg, mem, fp)?); mem.set_u32(fp, 56, v) }
+                let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+                __begin7 += 8
+            }
+        }
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    } else if ast_manager.is_iff_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), g, h, mem, fp)? {
+        let lit1: u32 = sls.context.mk_literal_expr_p(this, mem.u64(g), mem, fp)?
+        let lit2: u32 = sls.context.mk_literal_expr_p(this, mem.u64(h), mem, fp)?
+        let cls1 = fp + 56
+        mem.set_u32(cls1, 0, if sign_ { lit1 } else { sat.op_compl(lit1) })
+        mem.set_u32(cls1, 4, lit2)
+        let cls2 = fp + 64
+        mem.set_u32(cls2, 0, if sign_ { sat.op_compl(lit1) } else { lit1 })
+        mem.set_u32(cls2, 4, sat.op_compl(lit2))
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, cls1, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, cls2, mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    } else if ast_manager.is_ite_expr_p_expr_p_r_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(f), g, h, k, mem) {
+        let lit1: u32 = sls.context.mk_literal_expr_p(this, mem.u64(g), mem, fp)?
+        let lit2: u32 = sls.context.mk_literal_expr_p(this, mem.u64(h), mem, fp)?
+        let lit3: u32 = sls.context.mk_literal_expr_p(this, mem.u64(k), mem, fp)?
+        // (g -> h) & (~g -> k)
+        // (g & h) | (~g & k)
+        // negated: (g -> ~h) & (g -> ~k)
+        let cls1 = fp + 56
+        mem.set_u32(cls1, 0, sat.op_compl(lit1))
+        mem.set_u32(cls1, 4, if sign_ { sat.op_compl(lit2) } else { lit2 })
+        let cls2 = fp + 64
+        mem.set_u32(cls2, 0, lit1)
+        mem.set_u32(cls2, 4, if sign_ { sat.op_compl(lit3) } else { lit3 })
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, cls1, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, cls2, mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    } else {
+        let lit = fp + 56
+        { let v = sls.context.mk_literal_expr_p(this, mem.u64(f), mem, fp)?; mem.set_u32(lit, 0, v) }
+        if sign_ {
+            let t3: u32 = mem.u32(lit)
+            sat.literal.neg(mut t3)
+            mem.set_u32(lit, 0, t3)
+        }
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 1, lit, mem, fp)?
+        if is_input {
+            sls.context.save_input_assertion(this, mem.u64(f), sign_, mem, fp)?
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.save_input_assertion(this: u64, f: u64, sign_: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + sls.context.m_input_assertions, if sign_ { ast_manager.mk_not(mem.u64(this, sls.context.m), f, mem, sp)? } else { f }, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.add_clause(this: u64, lits: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(lits, mem), vector_literal_false.data(lits, mem), mem, sp)?
+    mem.set_bool(this, sls.context.m_new_constraint, true)
+    mem.set_u32(this, sls.context.m_stats + sls.context.stats.m_num_constraints, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_constraints) + 1)
+}
+
+@overflow(wrap) pub fn sls.context.mk_literal(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let v: u32 = sls.sat_solver_context.add_var.v(mem.u64(this, sls.context.s), mem, sp)?
+    return sat.literal.ctor_bool_var_bool(v, false)
+}
+
+@overflow(wrap) pub fn sls.context.mk_literal_expr_p(this: u64, e0: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let e = fp
+    mem.set_u64(e, 0, e0)
+    let _e = fp + 8
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_e, mem.u64(e), mem.u64(this, sls.context.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(_e, mem, fp)
+    let lit: u32 = sat.literal.ctor()
+    let neg: bool = false
+    let a = fp + 24
+    let b = fp + 32
+    let c_ = fp + 40
+    while ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(e), e, mem) {
+        neg = !neg
+    }
+    let v: u32 = mem.u32(vector_unsigned_int_false.get(this + sls.context.m_atom2bool_var, ast.get_id(mem.u64(e), mem), sat.null_bool_var_2, mem))
+    if v != sat.null_bool_var {
+        return sat.literal.ctor_bool_var_bool(v, neg)
+    }
+    let clause = fp + 48
+    svector_literal.ctor(clause, mem, fp)
+    defer svector_literal.dtor(clause, mem, fp)
+    lit = sls.context.mk_literal(this, mem, fp)?
+    sls.context.register_atom(this, sat.literal.var(lit), mem.u64(e), mem, fp)?
+    if ast_manager.is_true(mem.u64(this, sls.context.m), mem.u64(e), mem) {
+        mem.set_u32(fp, 56, lit)
+        let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 56, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+    } else if ast_manager.is_false(mem.u64(this, sls.context.m), mem.u64(e), mem) {
+        mem.set_u32(fp, 56, sat.op_compl(lit))
+        let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+    } else if ast_manager.is_and_expr_p_c(mem.u64(this, sls.context.m), mem.u64(e), mem) {
+        {
+            let __range4: u64 = to_app_ast_p(mem.u64(e))
+            let __begin4: u64 = app.begin(__range4)
+            let __end4: u64 = app.end(__range4, mem)
+            while __begin4 != __end4 {
+                let arg: u64 = mem.u64(__begin4)
+                let lit2: u32 = sls.context.mk_literal_expr_p(this, arg, mem, fp)?
+                mem.set_u32(fp, 56, sat.op_compl(lit2))
+                let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+                let lits = fp + 56
+                mem.set_u32(lits, 0, sat.op_compl(lit))
+                mem.set_u32(lits, 4, lit2)
+                sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, lits, mem, fp)?
+                __begin4 += 8
+            }
+        }
+        mem.set_u32(fp, 56, lit)
+        let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 56, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+    } else if ast_manager.is_or_expr_p_c(mem.u64(this, sls.context.m), mem.u64(e), mem) {
+        {
+            let __range5: u64 = to_app_ast_p(mem.u64(e))
+            let __begin5: u64 = app.begin(__range5)
+            let __end5: u64 = app.end(__range5, mem)
+            while __begin5 != __end5 {
+                let arg: u64 = mem.u64(__begin5)
+                let lit2: u32 = sls.context.mk_literal_expr_p(this, arg, mem, fp)?
+                mem.set_u32(fp, 56, lit2)
+                let _ = vector_literal_false.push_back_sat.literal_r(clause, fp + 56, mem, fp)?
+                let lits = fp + 56
+                mem.set_u32(lits, 0, lit)
+                mem.set_u32(lits, 4, sat.op_compl(lit2))
+                sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 2, lits, mem, fp)?
+                __begin5 += 8
+            }
+        }
+        mem.set_u32(fp, 56, sat.op_compl(lit))
+        let _ = vector_literal_false.push_back_sat.literal_r_2(clause, fp + 56, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), vector_literal_false.size(clause, mem), vector_literal_false.data(clause, mem), mem, fp)?
+    } else if ast_manager.is_iff_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(e), a, b, mem, fp)? || ast_manager.is_xor_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(e), a, b, mem) {
+        let lit1: u32 = sls.context.mk_literal_expr_p(this, mem.u64(a), mem, fp)?
+        let lit2: u32 = sls.context.mk_literal_expr_p(this, mem.u64(b), mem, fp)?
+        if ast_manager.is_xor_expr_p_c(mem.u64(this, sls.context.m), mem.u64(e), mem) {
+            sat.literal.neg(mut lit2)
+        }
+        let cls1 = fp + 56
+        mem.set_u32(cls1, 0, sat.op_compl(lit))
+        mem.set_u32(cls1, 4, sat.op_compl(lit1))
+        mem.set_u32(cls1, 8, lit2)
+        let cls2 = fp + 68
+        mem.set_u32(cls2, 0, sat.op_compl(lit))
+        mem.set_u32(cls2, 4, lit1)
+        mem.set_u32(cls2, 8, sat.op_compl(lit2))
+        let cls3 = fp + 80
+        mem.set_u32(cls3, 0, lit)
+        mem.set_u32(cls3, 4, lit1)
+        mem.set_u32(cls3, 8, lit2)
+        let cls4 = fp + 92
+        mem.set_u32(cls4, 0, lit)
+        mem.set_u32(cls4, 4, sat.op_compl(lit1))
+        mem.set_u32(cls4, 8, sat.op_compl(lit2))
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls1, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls2, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls3, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls4, mem, fp)?
+    } else if ast_manager.is_ite_expr_p_expr_p_r_expr_p_r_expr_p_r_c(mem.u64(this, sls.context.m), mem.u64(e), a, b, c_, mem) {
+        let lit1: u32 = sls.context.mk_literal_expr_p(this, mem.u64(a), mem, fp)?
+        let lit2: u32 = sls.context.mk_literal_expr_p(this, mem.u64(b), mem, fp)?
+        let lit3: u32 = sls.context.mk_literal_expr_p(this, mem.u64(c_), mem, fp)?
+        let cls1 = fp + 56
+        mem.set_u32(cls1, 0, sat.op_compl(lit))
+        mem.set_u32(cls1, 4, sat.op_compl(lit1))
+        mem.set_u32(cls1, 8, lit2)
+        let cls2 = fp + 68
+        mem.set_u32(cls2, 0, sat.op_compl(lit))
+        mem.set_u32(cls2, 4, lit1)
+        mem.set_u32(cls2, 8, lit3)
+        let cls3 = fp + 80
+        mem.set_u32(cls3, 0, lit)
+        mem.set_u32(cls3, 4, sat.op_compl(lit1))
+        mem.set_u32(cls3, 8, sat.op_compl(lit2))
+        let cls4 = fp + 92
+        mem.set_u32(cls4, 0, lit)
+        mem.set_u32(cls4, 4, lit1)
+        mem.set_u32(cls4, 8, sat.op_compl(lit3))
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls1, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls2, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls3, mem, fp)?
+        sls.sat_solver_context.add_clause.v(mem.u64(this, sls.context.s), 3, cls4, mem, fp)?
+    } else {
+        sls.context.register_terms(this, mem.u64(e), mem, fp)?
+    }
+    return if neg { sat.op_compl(lit) } else { lit }
+}
+
+@overflow(wrap) pub fn sls.context.init(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    mem.set_bool(this, sls.context.m_new_constraint, false)
+    if mem.bool(this, sls.context.m_initialized) {
+        return
+    }
+    mem.set_bool(this, sls.context.m_initialized, true)
+    vector_literal_false.reset(this + sls.context.m_unit_literals, mem)
+    indexed_uint_set.reset(this + sls.context.m_unit_indices, mem)
+    {
+        let __range1: u64 = sls.sat_solver_context.clauses.v(mem.u64(this, sls.context.s), mem)
+        let __begin1: u64 = vector_clause_info.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_info.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let clause: u64 = __begin1
+            if vector_literal_false.size(clause + sat.clause_info.m_clause, mem) == 1 {
+                let _ = vector_literal_false.push_back_sat.literal_r(this + sls.context.m_unit_literals, vector_literal_false.op_index_unsigned_int_c(clause + sat.clause_info.m_clause, 0, mem), mem, fp)?
+            }
+            __begin1 += sat.clause_info.sizeof
+        }
+    }
+    {
+        let __range1: u64 = this + sls.context.m_unit_literals
+        let __begin1: u64 = vector_literal_false.begin(__range1, mem)
+        let __end1: u64 = vector_literal_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let lit: u32 = mem.u32(__begin1)
+            indexed_uint_set.insert(this + sls.context.m_unit_indices, sat.literal.var(lit), mem, fp)?
+            __begin1 += sat.literal.sizeof
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_UNITS_eeb1, mem), this + sls.context.m_unit_literals, mem, fp), S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(sat.op_shl_std.ostream_r_literal_vector_r(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_UNITS_eeb1, mem), this + sls.context.m_unit_literals, mem, fp), S_x_5f27, mem)
+            }
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + sls.context.m_atoms, mem) {
+            if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + sls.context.m_atoms, i, mem) != 0 {
+                sls.context.register_terms(this, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + sls.context.m_atoms, i, mem), mem, fp)?
+            }
+            i += 1
+        }
+    }
+    {
+        let _is_input_assertion = fp
+        mem.set_bool(fp, 16, true)
+        flet_bool.ctor(_is_input_assertion, this + sls.context.m_is_input_assertion, fp + 16, mem)
+        defer flet_bool.dtor(_is_input_assertion, mem)
+        {
+            let __range2: u64 = this + sls.context.m_input_assertions
+            let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let e: u64 = mem.u64(__begin2)
+                sls.context.register_terms(this, e, mem, fp)?
+                __begin2 += 8
+            }
+        }
+    }
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                sls.plugin.initialize.v(p, mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.register_terms(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let is_visited = fp
+    mem.set_u64(is_visited, sls.context.register_terms.lambda615._1, this)
+    let visit = fp + 8
+    mem.set_u64(visit, sls.context.register_terms.lambda619._1, this)
+    if sls.context.register_terms.lambda615.op_call(is_visited, e, mem, fp) {
+        return
+    }
+    vector_expr_p_false.reset(this + sls.context.m_subterms, mem)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + sls.context.m_todo, e, mem, fp)?
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + sls.context.m_todo, mem) > 1 {
+        return
+    }
+    while !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(this + sls.context.m_todo, mem) {
+        let e: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(this + sls.context.m_todo, mem)
+        if sls.context.register_terms.lambda615.op_call(is_visited, e, mem, fp) {
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(this + sls.context.m_todo, mem, fp)?
+        } else if is_app(e, mem) {
+            mem.set_u64(fp, 16 + sls.context.register_terms.lambda635._1, is_visited)
+            if all_of_app_lambda_app_r_lambda__r_8(to_app_ast_p(e), fp + 16, mem, fp) {
+                let _e = fp + 16
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_e, e, mem.u64(this, sls.context.m), mem)
+                defer obj_ref_expr_ast_manager.dtor(_e, mem, fp)
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(this + sls.context.m_todo, mem, fp)?
+                vector_ptr_vector_expr.reserve(this + sls.context.m_parents, ast.get_id(to_app_ast_p(e), mem) + 1, mem, fp)?
+                {
+                    let __range5: u64 = to_app_ast_p(e)
+                    let __begin5: u64 = app.begin(__range5)
+                    let __end5: u64 = app.end(__range5, mem)
+                    while __begin5 != __end5 {
+                        let arg: u64 = mem.u64(__begin5)
+                        vector_ptr_vector_expr.reserve(this + sls.context.m_parents, ast.get_id(arg, mem) + 1, mem, fp)?
+                        mem.set_u64(fp, 32, e)
+                        let _ = vector_expr_p_false.push_back_expr_p_r(vector_ptr_vector_expr.op_index_unsigned_int(this + sls.context.m_parents, ast.get_id(arg, mem), mem), fp + 32, mem, fp)?
+                        __begin5 += 8
+                    }
+                }
+                if ast_manager.is_bool_expr_p_c(mem.u64(this, sls.context.m), e, mem, fp)? && !mem.bool(this, sls.context.m_is_input_assertion) {
+                    let _ = sls.context.mk_literal_expr_p(this, e, mem, fp)?
+                }
+                sls.context.register_terms.lambda619.op_call(visit, e, mem, fp)?
+            } else {
+                {
+                    let __range5: u64 = to_app_ast_p(e)
+                    let __begin5: u64 = app.begin(__range5)
+                    let __end5: u64 = app.end(__range5, mem)
+                    while __begin5 != __end5 {
+                        let arg: u64 = mem.u64(__begin5)
+                        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + sls.context.m_todo, arg, mem, fp)?
+                        __begin5 += 8
+                    }
+                }
+            }
+        } else {
+            let _e = fp + 16
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_e, e, mem.u64(this, sls.context.m), mem)
+            defer obj_ref_expr_ast_manager.dtor(_e, mem, fp)
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(this + sls.context.m_todo, mem, fp)?
+            sls.context.register_terms.lambda619.op_call(visit, e, mem, fp)?
+        }
+    }
+}
+
+// class sls.context.register_terms.lambda615
+pub const sls.context.register_terms.lambda615.sizeof: u64 = 8
+pub const sls.context.register_terms.lambda615._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn sls.context.register_terms.lambda615.op_call(this: u64, e: u64, move mem: [u8], sp: u64) -> bool {
+    return 0 != ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_expr_p_c(mem.u64(this, sls.context.register_terms.lambda615._1) + sls.context.m_allterms, ast.get_id(e, mem), 0, mem, sp)
+}
+
+// class sls.context.register_terms.lambda619
+pub const sls.context.register_terms.lambda619.sizeof: u64 = 8
+pub const sls.context.register_terms.lambda619._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn sls.context.register_terms.lambda619.op_call(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_expr_ast_manager.setx(mem.u64(this, sls.context.register_terms.lambda619._1) + sls.context.m_allterms, ast.get_id(e, mem), e, mem, sp)?
+    sls.context.ensure_plugin_expr_p(mem.u64(this, sls.context.register_terms.lambda619._1), e, mem, sp)?
+    sls.context.register_term(mem.u64(this, sls.context.register_terms.lambda619._1), e, mem, sp)?
+}
+
+// class sls.context.register_terms.lambda635
+pub const sls.context.register_terms.lambda635.sizeof: u64 = 8
+pub const sls.context.register_terms.lambda635._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn sls.context.register_terms.lambda635.op_call(this: u64, arg: u64, move mem: [u8], sp: u64) -> bool {
+    return sls.context.register_terms.lambda615.op_call(mem.u64(this, sls.context.register_terms.lambda635._1), arg, mem, sp)
+}
+
+@overflow(wrap) pub fn sls.context.new_value_eh(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    heap_greater_depth.reserve(this + sls.context.m_repair_down, (ast.get_id(e, mem) + 1).to_i32(), mem, fp)?
+    heap_less_depth.reserve(this + sls.context.m_repair_up, (ast.get_id(e, mem) + 1).to_i32(), mem, fp)?
+    if !(sls.context.term(this, ast.get_id(e, mem), mem) != 0) {
+        let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_no_term_c5b3, mem)
+        mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+        mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t1, fp + 24, mem, fp)?, S_x_5f27, mem)
+    }
+    if !heap_greater_depth.contains(this + sls.context.m_repair_down, ast.get_id(e, mem).to_i32(), mem) {
+        heap_greater_depth.insert(this + sls.context.m_repair_down, ast.get_id(e, mem).to_i32(), mem, fp)?
+    }
+    {
+        let __range1: u64 = sls.context.parents(this, e, mem, fp)?
+        let __begin1: u64 = vector_expr_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            let pid: u32 = ast.get_id(p, mem)
+            heap_less_depth.reserve(this + sls.context.m_repair_up, (pid + 1).to_i32(), mem, fp)?
+            heap_greater_depth.reserve(this + sls.context.m_repair_down, (pid + 1).to_i32(), mem, fp)?
+            if !heap_less_depth.contains(this + sls.context.m_repair_up, pid.to_i32(), mem) {
+                heap_less_depth.insert(this + sls.context.m_repair_up, pid.to_i32(), mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.register_term(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                sls.plugin.register_term.v(p, e, mem, sp)?
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn sls.context.subterms(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !vector_expr_p_false.empty(this + sls.context.m_subterms, mem) {
+        return this + sls.context.m_subterms
+    }
+    {
+        let __range1: u64 = this + sls.context.m_allterms
+        let __begin1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            if e != 0 {
+                mem.set_u64(fp, 0, e)
+                let _ = vector_expr_p_false.push_back_expr_p_r(this + sls.context.m_subterms, fp, mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+    cxx.stable_sort_expr_p_p_lambda_expr_p_p_expr_p_p_lambda_2(vector_expr_p_false.begin(this + sls.context.m_subterms, mem), vector_expr_p_false.end(this + sls.context.m_subterms, mem), fp, mem, fp)
+    return this + sls.context.m_subterms
+}
+
+@inline(always) @overflow(wrap) pub fn sls.context.subterms.lambda699.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    return get_depth(a, mem) < get_depth(b, mem)
+}
+
+@overflow(wrap) pub fn sls.context.reinit_relevant(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    indexed_uint_set.reset(this + sls.context.m_relevant, mem)
+    indexed_uint_set.reset(this + sls.context.m_visited, mem)
+    vector_literal_false.reset(this + sls.context.m_root_literals, mem)
+    {
+        let __range1: u64 = sls.sat_solver_context.clauses.v(mem.u64(this, sls.context.s), mem)
+        let __begin1: u64 = vector_clause_info.begin_c(__range1, mem)
+        let __end1: u64 = vector_clause_info.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let clause: u64 = __begin1
+            let has_relevant: bool = false
+            let n: u32 = 0
+            let selected_lit: u32 = mem.u32(sat.null_literal)
+            {
+                let __range2: u64 = clause
+                let __begin2: u64 = sat.clause_info.begin(__range2, mem)
+                let __end2: u64 = sat.clause_info.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let lit: u32 = mem.u32(__begin2)
+                    let atm: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_expr_p_c(this + sls.context.m_atoms, sat.literal.var(lit), 0, mem, fp)
+                    if !(atm != 0) {
+                        __begin2 += sat.literal.sizeof
+                        continue
+                    }
+                    let a: u32 = ast.get_id(atm, mem)
+                    if !sls.context.is_true_sat.literal(this, lit, mem) {
+                        __begin2 += sat.literal.sizeof
+                        continue
+                    }
+                    if indexed_uint_set.contains(this + sls.context.m_relevant, a, mem) {
+                        has_relevant = true
+                        break
+                    }
+                    n += 1
+                    let t1: u32 = mem.u32(this, sls.context.m_rand)
+                    let t2: u32 = random_gen.op_call_unsigned_int(mut t1, n)
+                    mem.set_u32(this, sls.context.m_rand, t1)
+                    if t2 == 0 {
+                        selected_lit = lit
+                    }
+                    __begin2 += sat.literal.sizeof
+                }
+            }
+            if !has_relevant && sat.op_ne(selected_lit, mem.u32(sat.null_literal)) {
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp, this + sls.context.m_atoms, sat.literal.var(selected_lit), mem)
+                indexed_uint_set.insert(this + sls.context.m_relevant, ast.get_id(ref_vector_expr_ast_manager.element_ref.op_arrow(fp, mem), mem), mem, fp)?
+                mem.set_u32(fp, 0, selected_lit)
+                let _ = vector_literal_false.push_back_sat.literal_r(this + sls.context.m_root_literals, fp, mem, fp)?
+            }
+            __begin1 += sat.clause_info.sizeof
+        }
+    }
+    shuffle_literal(vector_literal_false.size(this + sls.context.m_root_literals, mem), vector_literal_false.data(this + sls.context.m_root_literals, mem), this + sls.context.m_rand, mem)
+}
+
+@overflow(wrap) pub fn sls.context.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        let __range1: u64 = this + sls.context.m_repair_down
+        let __begin1: u64 = heap_greater_depth.begin(__range1, mem)
+        let __end1: u64 = heap_greater_depth.end(__range1, mem)
+        while __begin1 != __end1 {
+            let id: i32 = mem.i32(__begin1)
+            let t1: u64 = cxx.op_shl_ostream_r_char_p(out, S_d_2e6b, mem)
+            mk_bounded_pp.ctor(fp, sls.context.term(this, id.to_u32(), mem), mem.u64(this, sls.context.m), 3, mem)
+            mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t1, fp + 24, mem, fp)?, S_x_5f27, mem)
+            __begin1 += 4
+        }
+    }
+    {
+        let __range1: u64 = this + sls.context.m_repair_up
+        let __begin1: u64 = heap_less_depth.begin(__range1, mem)
+        let __end1: u64 = heap_less_depth.end(__range1, mem)
+        while __begin1 != __end1 {
+            let id: i32 = mem.i32(__begin1)
+            let t2: u64 = cxx.op_shl_ostream_r_char_p(out, S_u_e2f5, mem)
+            mk_bounded_pp.ctor(fp, sls.context.term(this, id.to_u32(), mem), mem.u64(this, sls.context.m), 3, mem)
+            mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t2, fp + 24, mem, fp)?, S_x_5f27, mem)
+            __begin1 += 4
+        }
+    }
+    {
+        let v: u32 = 0
+        while v < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + sls.context.m_atoms, mem) {
+            let e: u64 = ref_vector_expr_ast_manager.op_index_unsigned_int_c(this + sls.context.m_atoms, v, mem)
+            if e != 0 {
+                let t3: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(out, v, mem, fp), S_x_3eae, mem)
+                mk_bounded_pp.ctor(fp, e, mem.u64(this, sls.context.m), 3, mem)
+                mk_bounded_pp.st(fp + 24, mk_bounded_pp.ld(fp, mem), mem)
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_bounded_pp_r(t3, fp + 24, mem, fp)?, S_x_dff0, mem), if sls.context.is_true_sat.bool_var_c(this, v, mem) { S_T_5dbd } else { S_F_5d4e }, mem), S_x_5f27, mem)
+            }
+            v += 1
+        }
+    }
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                let _ = sls.plugin.display.v(p, out, mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+    return out
+}
+
+@overflow(wrap) pub fn sls.context.collect_statistics(this: u64, st: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                sls.plugin.collect_statistics.v(p, st, mem, sp)?
+            }
+            __begin1 += 8
+        }
+    }
+    statistics.update_char_p_unsigned_int(st, S_sls_repair_down_8d2f, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_down), mem, sp)?
+    statistics.update_char_p_unsigned_int(st, S_sls_repair_up_f2d4, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_repair_up), mem, sp)?
+    statistics.update_char_p_unsigned_int(st, S_sls_constraints_7bde, mem.u32(this, sls.context.m_stats + sls.context.stats.m_num_constraints), mem, sp)?
+}
+
+@overflow(wrap) pub fn sls.context.reset_statistics(this: u64, move mem: [u8]) needs { Os } {
+    {
+        let __range1: u64 = this + sls.context.m_plugins
+        let __begin1: u64 = scoped_ptr_vector_plugin_2.begin(__range1, mem)
+        let __end1: u64 = scoped_ptr_vector_plugin_2.end(__range1, mem)
+        while __begin1 != __end1 {
+            let p: u64 = mem.u64(__begin1)
+            if p != 0 {
+                sls.plugin.reset_statistics.v(p, mem)
+            }
+            __begin1 += 8
+        }
+    }
+    sls.context.stats.reset(this + sls.context.m_stats, mem)
+}

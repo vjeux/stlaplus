@@ -937,20 +937,26 @@ int main(int argc, char **argv) {
       if (a.size() == b.size() && std::set<string>(a.begin(), a.end()).size() == 1 && std::set<string>(b.begin(), b.end()).size() == 1) types.add(a[0], b[0], show(p.first)); else later.push_back({&p.first, {a, b}});
     }
   }
-  for (auto &p : later) {
-    auto &a = p.second.first, &b = p.second.second;
-    for (size_t i = 0; i < b.size();) {
-      auto k = types.back.find(b[i]);
-      auto f = k == types.back.end() ? a.end() : std::find_if(a.begin(), a.end(), [&](const string &x) { return k->second.count(x); });
-      if (f == a.end()) { i++; continue; }
-      a.erase(f), b.erase(b.begin() + i);
+  // Where a function asks for several classes, what the others have shown says which number is which. So it goes round as long as something new comes.
+  for (bool more = true, last = false; more || !last;) {
+    last = !more;
+    more = false;
+    for (auto &p : later) {
+      auto &a = p.second.first, &b = p.second.second;
+      for (size_t i = 0; i < b.size();) {
+        auto k = types.back.find(b[i]);
+        auto f = k == types.back.end() ? a.end() : std::find_if(a.begin(), a.end(), [&](const string &x) { return k->second.count(x); });
+        if (f == a.end()) { i++; continue; }
+        a.erase(f), b.erase(b.begin() + i);
+      }
+      // What is left in Blood stands behind something that never returns, such as `UNREACHABLE()`: Clang leaves that out.
+      if (a.empty()) { behind += b.size(); b.clear(); continue; }
+      if (a.size() == 1 && b.size() == 1) { types.add(a[0], b[0], show(*p.first)); a.clear(), b.clear(); more = true; continue; }
+      if (!last) continue;
+      string t = show(*p.first) + ": in Blood nothing asks for";
+      for (auto &x : a) t += " " + plainly(x);
+      wrongly(t);
     }
-    // What is left in Blood stands behind something that never returns, such as `UNREACHABLE()`: Clang leaves that out.
-    if (a.empty()) { behind += b.size(); continue; }
-    if (a.size() == 1 && b.size() == 1) { types.add(a[0], b[0], show(*p.first)); continue; }
-    string t = show(*p.first) + ": in Blood nothing asks for";
-    for (auto &x : a) t += " " + plainly(x);
-    wrongly(t);
   }
   once(types, "the type");
   // What a class is derived from, for each class that something asks for and each that an object can have.

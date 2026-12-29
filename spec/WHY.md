@@ -199,7 +199,7 @@ Each of these was broken on purpose, 22 mistakes in all: 18 of them show in the 
 
 Ten mistakes were made on purpose, and eight of them show in the found cases with `Several` in front. The other two can't be noticed: whether the first members behind an empty set are taken, too, because TLC has listed each set as a whole by then; and whether a filter over tuples says that it is sorted, because only lists are gone through like that, and TLC sorts a list before.
 
-**Modules inside of a module count like all others.** `Tool.modules` gives them all, at any depth. TLC's own table only has the outer ones, and up to version 1.15.0 the definitions of the inner ones were left to TLC, which cost time and nothing else.
+**Modules inside of a module count like all others.** `Tool.modules` gives them all, at any depth. TLC's own table only has the outer ones, and before version 1.15.0 the definitions of the inner ones were left to TLC, which cost time and nothing else.
 
 **A number can have no value.** TLC gives each number and string in the text its value when it goes through all modules, before anything is worked out (`SpecProcessor.processConstants`). It doesn't come to the ones in `WITH`, if the instance has theorems or assumptions and no definition. Then such a number is `null`, and TLC goes on with that as far as it gets: `<<c, 1>>[2]` is 1, and only `c > 0` is an error. In a frame, `null` is a name that nobody has worked out yet. So if there is such a number anywhere in the specification, TLC works out all definitions (`Stirs.mark`). `NumberThatTLCDidNotReach` and five more found cases have that.
 
@@ -229,9 +229,11 @@ Fifteen mistakes were made on purpose in these, and eleven of them show in the f
 
 `tests/spec/Given.java` compares all of that with TLC on random definitions, and mistakes that were put in on purpose show what it finds, see `tests/README.md`.
 
+**`ENABLED` gets the expression of an argument, not only its value.** With `On(a) == ENABLED (a /\ x' = 1)` and `\E v \in S : On(v)`, TLC follows `a` to the `v` at the call. If it isn't a condition, the error names that place, and for a number that stands there, `On(5)`, the whole sentence is another one. So a value that is there already only goes into the frame alone if the definition is `still`: then there is no `ENABLED` in it. Otherwise it comes together with its expression (`Frame.known`), and TLC's chain gets both. Before version 1.16.0 only the value went along, so the text of that error was wrong; the verdict was not. `found/EnabledOfAMember`, `EnabledOfANumber` and four more.
+
 ### Who follows names
 
-Several parts look through an expression and all that its names stand for, to say what can happen in it. All of them have the same rule: **a kind of expression that they don't know, or a name that stands for something they don't know, may do anything.** So whatever is forgotten there costs time and never an answer. Two of them had no such rule for names, five had it only for expressions, and one of these gave a wrong verdict (M43): the name of a theorem stands for its formula, and nobody had looked at that.
+Several parts look through an expression and all that its names stand for, to say what can happen in it. All of them have the same rule: **a kind of expression that they don't know, or a name that stands for something they don't know, may do anything.** So whatever is forgotten there costs time and never an answer. Two of them had no such rule at all, five had it only for expressions, and one of these gave a wrong verdict (M43): the name of a theorem stands for its formula, and nobody had looked at that.
 
 | Who | What it says | What it does with something unknown |
 |---|---|---|

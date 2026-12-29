@@ -1,0 +1,626 @@
+namespace z3
+
+// Translated from ast/rewriter/bit2int.cpp
+
+// ++
+// Copyright (c) 2009 Microsoft Corporation
+//
+// Module Name:
+//
+//    bit2cpp.cpp
+//
+// Abstract:
+//
+//    Routines for simplifying bit2int expressions.
+//    This propagates bv2int over arithmetical symbols as much as possible,
+//    converting arithmetic operations into bit-vector operations.
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2009-08-28
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn bit2int.ctor(this: u64, m: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(this, bit2int.m, m)
+    bv_util.ctor(this + bit2int.m_bv_util, m, mem, fp)?
+    {
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mem)
+        defer params_ref.dtor(fp, mem, fp)
+        bv_rewriter.ctor(this + bit2int.m_rewriter, m, fp, mem, fp)?
+    }
+    errdefer bv_rewriter.dtor(this + bit2int.m_rewriter, mem, fp)
+    arith_util.ctor(this + bit2int.m_arith_util, m, mem)
+    expr_map.ctor_ast_manager_r_bool(this + bit2int.m_cache, m, false, mem, fp)?
+    errdefer expr_map.dtor(this + bit2int.m_cache, mem, fp)
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(this + bit2int.m_bit0, m, mem)
+    errdefer obj_ref_expr_ast_manager.dtor(this + bit2int.m_bit0, mem, fp)
+    ptr_vector_expr.ctor(this + bit2int.m_args, mem, fp)
+    errdefer ptr_vector_expr.dtor(this + bit2int.m_args, mem, fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(this + bit2int.m_bit0, bv_util.mk_numeral_uint64_t_unsigned_int_c(this + bit2int.m_bv_util, 0, 1, mem, fp)?, mem, fp)?
+}
+
+@overflow(wrap) pub fn bit2int.op_call(this: u64, n: u64, result: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    bit2int.flush_cache(this, mem, fp)?
+    let emap = fp
+    bit2int.expr_reduce.ctor(emap, this, mem)
+    for_each_ast_expr_reduce_bit2int.expr_reduce_r_ast_p_bool(emap, n, false, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, bit2int.get_cached(this, n, mem, fp), mem, fp)?
+    if ast_manager.proofs_enabled(mem.u64(this, bit2int.m), mem) && n != obj_ref_expr_ast_manager.get(result, mem) {
+        // TBD: rough
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(p, ast_manager.mk_rewrite(mem.u64(this, bit2int.m), n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn bit2int.get_b2i_size(this: u64, n: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let arg = fp
+    mem.set_u64(arg, 0, 0)
+    if !bv_recognizers.is_ubv2int_expr_p_expr_p_r_c(this + bit2int.m_bv_util, n, arg, mem) {
+        notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 49, S_Failed_to_verify_m_bv_util_is_ubv_6f17, mem, fp)
+        invoke_exit_action(114, mem, fp)?
+    }
+    return bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, mem.u64(arg), mem, fp)?
+}
+
+@overflow(wrap) pub fn bit2int.get_numeral_bits(this: u64, k: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let two = fp
+    rational.ctor_int(two, 2, mem, fp)?
+    defer rational.dtor(two, mem, fp)
+    let n = fp + 32
+    abs_rational_r(n, k, mem, fp)?
+    defer rational.dtor(n, mem, fp)
+    let num_bits: u32 = 1
+    {
+        div_rational_r_rational_r(fp + 64, n, two, mem, fp)?
+        defer rational.dtor(fp + 64, mem, fp)
+        let _ = rational.op_assign_rational_r(n, fp + 64, mem)
+    }
+    while rational.is_pos(n, mem) {
+        num_bits += 1
+        {
+            div_rational_r_rational_r(fp + 64, n, two, mem, fp)?
+            defer rational.dtor(fp + 64, mem, fp)
+            let _ = rational.op_assign_rational_r(n, fp + 64, mem)
+        }
+    }
+    return num_bits
+}
+
+@overflow(wrap) pub fn bit2int.align_size(this: u64, e: u64, sz: u32, result: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz1_: u32 = bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, e, mem, fp)?
+    {
+        bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp, this + bit2int.m_rewriter, sz - sz1_, e, mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp, mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp, mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn bit2int.align_sizes(this: u64, a: u64, b: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let sz1_: u32 = bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(a, mem), mem, fp)?
+    let sz2_: u32 = bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(b, mem), mem, fp)?
+    if sz1_ > sz2_ {
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp, this + bit2int.m_rewriter, sz1_ - sz2_, obj_ref_expr_ast_manager.to_expr_p(b, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(b, fp, mem, fp)
+        }
+    } else if sz2_ > sz1_ {
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp, this + bit2int.m_rewriter, sz2_ - sz1_, obj_ref_expr_ast_manager.to_expr_p(a, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(a, fp, mem, fp)
+        }
+    }
+}
+
+@overflow(wrap) pub fn bit2int.extract_bv(this: u64, n: u64, sz: u64, sign: u64, bv: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let k = fp
+    rational.ctor(k, mem)
+    defer rational.dtor(k, mem, fp)
+    let is_int = fp + 32
+    let r = fp + 40
+    mem.set_u64(r, 0, 0)
+    if bv_recognizers.is_ubv2int_expr_p_expr_p_r_c(this + bit2int.m_bv_util, n, r, mem) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(bv, mem.u64(r), mem, fp)?
+        { let v = bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(bv, mem), mem, fp)?; mem.set_u32(sz, 0, v) }
+        mem.set_bool(sign, 0, false)
+        return true
+    } else if arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + bit2int.m_arith_util, n, k, is_int, mem, fp)? && mem.bool(is_int) {
+        { let v = bit2int.get_numeral_bits(this, k, mem, fp)?; mem.set_u32(sz, 0, v) }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(bv, bv_util.mk_numeral_rational_r_sort_p_c(this + bit2int.m_bv_util, k, bv_util.mk_sort(this + bit2int.m_bv_util, mem.u32(sz), mem, fp)?, mem, fp)?, mem, fp)?
+        mem.set_bool(sign, 0, rational.is_neg(k, mem))
+        return true
+    } else {
+        return false
+    }
+}
+
+@overflow(wrap) pub fn bit2int.mk_add(this: u64, e1_: u64, e2_: u64, result: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let sz1_ = fp
+    let sz2_ = fp + 4
+    let sign1 = fp + 8
+    let sign2 = fp + 9
+    let tmp1 = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp1, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp1, mem, fp)
+    let tmp2 = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp2, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp2, mem, fp)
+    let tmp3 = fp + 48
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp3, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp3, mem, fp)
+    if bit2int.extract_bv(this, e1_, sz1_, sign1, tmp1, mem, fp)? && !mem.bool(sign1) && bit2int.extract_bv(this, e2_, sz2_, sign2, tmp2, mem, fp)? && !mem.bool(sign2) {
+        let sz = fp + 64
+        let k = fp + 72
+        rational.ctor(k, mem)
+        defer rational.dtor(k, mem, fp)
+        if bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), k, sz, mem, fp)? && rational.is_zero(k, mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, e2_, mem, fp)?
+            return true
+        }
+        if bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), k, sz, mem, fp)? && rational.is_zero(k, mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, e1_, mem, fp)?
+            return true
+        }
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 104, this + bit2int.m_rewriter, 1, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 104, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp1, fp + 104, mem, fp)
+        }
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 104, this + bit2int.m_rewriter, 1, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 104, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp2, fp + 104, mem, fp)
+        }
+        {
+            bv_rewriter.mk_bv_add_expr_p_expr_p(fp + 104, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 104, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 104, mem, fp)
+        }
+        {
+            bv_rewriter.mk_ubv2int_expr_p(fp + 104, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp3, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 104, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp + 104, mem, fp)
+        }
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn bit2int.mk_comp(this: u64, ty: u32, e1_: u64, e2_: u64, result: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let sz1_ = fp
+    let sz2_ = fp + 4
+    let sign1 = fp + 8
+    let sign2 = fp + 9
+    let tmp1 = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp1, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp1, mem, fp)
+    let tmp2 = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp2, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp2, mem, fp)
+    let tmp3 = fp + 48
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp3, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp3, mem, fp)
+    if bit2int.extract_bv(this, e1_, sz1_, sign1, tmp1, mem, fp)? && !mem.bool(sign1) && bit2int.extract_bv(this, e2_, sz2_, sign2, tmp2, mem, fp)? && !mem.bool(sign2) {
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        match ty.to_i32() {
+            0 => {
+                {
+                    bv_rewriter.mk_ule_expr_p_expr_p(fp + 64, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 64, mem, fp)
+                }
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_not(mem.u64(this, bit2int.m), obj_ref_expr_ast_manager.to_expr_p(tmp3, mem), mem, fp)?, mem, fp)?
+            }
+            1 => {
+                {
+                    bv_rewriter.mk_ule_expr_p_expr_p(fp + 64, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp + 64, mem, fp)
+                }
+            }
+            2 => {
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_eq(mem.u64(this, bit2int.m), obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?, mem, fp)?
+            }
+            _ => {}
+        }
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn bit2int.mk_mul(this: u64, e1_: u64, e2_: u64, result: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let sz1_ = fp
+    let sz2_ = fp + 4
+    let sign1 = fp + 8
+    let sign2 = fp + 9
+    let tmp1 = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp1, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp1, mem, fp)
+    let tmp2 = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp2, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp2, mem, fp)
+    let tmp3 = fp + 48
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp3, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp3, mem, fp)
+    if bit2int.extract_bv(this, e1_, sz1_, sign1, tmp1, mem, fp)? && bit2int.extract_bv(this, e2_, sz2_, sign2, tmp2, mem, fp)? {
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(tmp1, mem)
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 64, this + bit2int.m_rewriter, bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), mem, fp)?, t1, mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp1, fp + 64, mem, fp)
+        }
+        {
+            let t2: u64 = obj_ref_expr_ast_manager.to_expr_p(tmp2, mem)
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 64, this + bit2int.m_rewriter, bv_util.get_bv_size_expr_p_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?, t2, mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp2, fp + 64, mem, fp)
+        }
+        {
+            bv_rewriter.mk_bv_mul_expr_p_expr_p(fp + 64, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 64, mem, fp)
+        }
+        {
+            bv_rewriter.mk_ubv2int_expr_p(fp + 64, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp3, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp + 64, mem, fp)
+        }
+        if bool_i32(mem.bool(sign1)) != bool_i32(mem.bool(sign2)) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, arith_util.mk_uminus(this + bit2int.m_arith_util, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?, mem, fp)?
+        }
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn bit2int.is_bv_poly(this: u64, n: u64, pos: u64, neg: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let n: u64 = n
+    let todo = fp
+    ptr_vector_expr.ctor(todo, mem, fp)
+    defer ptr_vector_expr.dtor(todo, mem, fp)
+    let tmp = fp + 8
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp, mem, fp)
+    let k = fp + 24
+    rational.ctor(k, mem)
+    defer rational.dtor(k, mem, fp)
+    let is_int = fp + 56
+    mem.set_u64(fp, 64, n)
+    let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 64, mem, fp)?
+    {
+        bv_rewriter.mk_ubv2int_expr_p(fp + 64, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(this + bit2int.m_bit0, mem), mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 64, mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(neg, obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(pos, fp + 64, mem, fp), mem, fp)?
+    }
+    while !vector_expr_p_false.empty(todo, mem) {
+        n = mem.u64(vector_expr_p_false.back(todo, mem))
+        vector_expr_p_false.pop_back(todo, mem)
+        let arg1 = fp + 64
+        mem.set_u64(arg1, 0, 0)
+        let arg2 = fp + 72
+        mem.set_u64(arg2, 0, 0)
+        if bv_recognizers.is_ubv2int_expr_p_c(this + bit2int.m_bv_util, n, mem) {
+            if !bit2int.mk_add(this, n, obj_ref_expr_ast_manager.to_expr_p(pos, mem), pos, mem, fp)? {
+                notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 193, S_Failed_to_verify_mk_add_n_pos_pos_416b, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        } else if arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + bit2int.m_arith_util, n, k, is_int, mem, fp)? && mem.bool(is_int) {
+            if rational.is_nonneg(k, mem) {
+                if !bit2int.mk_add(this, n, obj_ref_expr_ast_manager.to_expr_p(pos, mem), pos, mem, fp)? {
+                    notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 197, S_Failed_to_verify_mk_add_n_pos_pos_416b, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+            } else {
+                {
+                    op_neg_rational_r(fp + 80, k, mem, fp)?
+                    defer rational.dtor(fp + 80, mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(tmp, arith_util.mk_numeral_rational_r_bool_c(this + bit2int.m_arith_util, fp + 80, true, mem, fp)?, mem, fp)?
+                }
+                if !bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(tmp, mem), obj_ref_expr_ast_manager.to_expr_p(neg, mem), neg, mem, fp)? {
+                    notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 201, S_Failed_to_verify_mk_add_tmp_neg_n_6ea1, mem, fp)
+                    invoke_exit_action(114, mem, fp)?
+                }
+            }
+        } else if arith_recognizers.is_add_expr_p_c(this + bit2int.m_arith_util, n, mem) {
+            {
+                let __range5: u64 = to_app_ast_p(n)
+                let __begin5: u64 = app.begin(__range5)
+                let __end5: u64 = app.end(__range5, mem)
+                while __begin5 != __end5 {
+                    let arg: u64 = mem.u64(__begin5)
+                    mem.set_u64(fp, 80, arg)
+                    let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 80, mem, fp)?
+                    __begin5 += 8
+                }
+            }
+        } else if arith_recognizers.is_mul_expr_p_expr_p_r_expr_p_r_c(this + bit2int.m_arith_util, n, arg1, arg2, mem) && arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + bit2int.m_arith_util, mem.u64(arg1), k, is_int, mem, fp)? && mem.bool(is_int) && rational.is_minus_one(k, mem) && bv_recognizers.is_ubv2int_expr_p_c(this + bit2int.m_bv_util, mem.u64(arg2), mem) {
+            if !bit2int.mk_add(this, mem.u64(arg2), obj_ref_expr_ast_manager.to_expr_p(neg, mem), neg, mem, fp)? {
+                notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 212, S_Failed_to_verify_mk_add_arg2_neg_8808, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        } else if arith_recognizers.is_mul_expr_p_expr_p_r_expr_p_r_c(this + bit2int.m_arith_util, n, arg1, arg2, mem) && arith_util.is_numeral_expr_p_rational_r_bool_r_c(this + bit2int.m_arith_util, mem.u64(arg2), k, is_int, mem, fp)? && mem.bool(is_int) && rational.is_minus_one(k, mem) && bv_recognizers.is_ubv2int_expr_p_c(this + bit2int.m_bv_util, mem.u64(arg1), mem) {
+            if !bit2int.mk_add(this, mem.u64(arg1), obj_ref_expr_ast_manager.to_expr_p(neg, mem), neg, mem, fp)? {
+                notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 217, S_Failed_to_verify_mk_add_arg1_neg_7a7a, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        } else if arith_recognizers.is_uminus_expr_p_expr_p_r_c(this + bit2int.m_arith_util, n, arg1, mem) && bv_recognizers.is_ubv2int_expr_p_c(this + bit2int.m_bv_util, mem.u64(arg1), mem) {
+            if !bit2int.mk_add(this, mem.u64(arg1), obj_ref_expr_ast_manager.to_expr_p(neg, mem), neg, mem, fp)? {
+                notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 221, S_Failed_to_verify_mk_add_arg1_neg_7a7a, mem, fp)
+                invoke_exit_action(114, mem, fp)?
+            }
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn bit2int.visit_quantifier_p(this: u64, q: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let result = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(result, mem.u64(this, bit2int.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(result, mem, fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, bit2int.get_cached(this, quantifier.get_expr(q, mem), mem, fp), mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.update_quantifier_quantifier_p_expr_p(mem.u64(this, bit2int.m), q, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?, mem, fp)?
+    bit2int.cache_result(this, q, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+}
+
+@overflow(wrap) pub fn bit2int.visit_app_p(this: u64, n: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 256
+    let result = fp
+    let tmp1 = fp + 16
+    let tmp2 = fp + 32
+    let tmp3 = fp + 48
+    let pos1 = fp + 64
+    let neg1 = fp + 80
+    let pos2 = fp + 96
+    let neg2 = fp + 112
+    let e2bv = fp + 128
+    let k = fp + 144
+    let on1: i32 = 0
+    defer { if on1 > 0 { bit2int.visit.cleanup1(fp, on1, mem, fp) } }
+    let f: u64 = app.get_decl(n, mem)
+    let num_args: u32 = app.get_num_args(n, mem)
+    vector_expr_p_false.reset(this + bit2int.m_args, mem)
+    {
+        let __range1: u64 = n
+        let __begin1: u64 = app.begin(__range1)
+        let __end1: u64 = app.end(__range1, mem)
+        while __begin1 != __end1 {
+            let arg: u64 = mem.u64(__begin1)
+            { let v = bit2int.get_cached(this, arg, mem, fp); mem.set_u64(fp, 176, v) }
+            let _ = vector_expr_p_false.push_back_expr_p_r_2(this + bit2int.m_args, fp + 176, mem, fp)?
+            __begin1 += 8
+        }
+    }
+    let args: u64 = vector_expr_p_false.data(this + bit2int.m_args, mem)
+    let has_b2i: bool = arith_recognizers.is_le_expr_p_c(this + bit2int.m_arith_util, n, mem) || arith_recognizers.is_ge_expr_p_c(this + bit2int.m_arith_util, n, mem) || arith_recognizers.is_gt_expr_p_c(this + bit2int.m_arith_util, n, mem) || arith_recognizers.is_lt_expr_p_c(this + bit2int.m_arith_util, n, mem) || ast_manager.is_eq_expr_p_c(mem.u64(this, bit2int.m), n, mem)
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(result, mem.u64(this, bit2int.m), mem)
+    on1 = 1
+    {
+        let i: u32 = 0
+        while !has_b2i && i < num_args {
+            has_b2i = bv_recognizers.is_ubv2int_expr_p_c(this + bit2int.m_bv_util, mem.u64(args + i.to_u64() * 8), mem)
+            i += 1
+        }
+    }
+    if !has_b2i {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, bit2int.m), f, num_args, args, mem, fp)?, mem, fp)?
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+        return
+    }
+    //
+    // bv2int(x) + bv2int(y) -> bv2int(pad(x) + pad(y))
+    // bv2int(x) + k         -> bv2int(pad(x) + pad(k))
+    // bv2int(x) * bv2int(y) -> bv2int(pad(x) * pad(y))
+    // bv2int(x) * k         -> sign(k)*bv2int(pad(x) * pad(k))
+    // bv2int(x) - bv2int(y) <= z -> bv2int(x) <= bv2int(y) + z
+    // bv2int(x) <= z - bv2int(y) -> bv2int(x) + bv2int(y) <= z
+    //
+    let e1_: u64 = 0
+    let e2_: u64 = 0
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp1, mem.u64(this, bit2int.m), mem)
+    on1 = 2
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp2, mem.u64(this, bit2int.m), mem)
+    on1 = 3
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp3, mem.u64(this, bit2int.m), mem)
+    on1 = 4
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(pos1, mem.u64(this, bit2int.m), mem)
+    on1 = 5
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(neg1, mem.u64(this, bit2int.m), mem)
+    on1 = 6
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(pos2, mem.u64(this, bit2int.m), mem)
+    on1 = 7
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(neg2, mem.u64(this, bit2int.m), mem)
+    on1 = 8
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(e2bv, mem.u64(this, bit2int.m), mem)
+    on1 = 9
+    let sign2 = fp + 176
+    rational.ctor(k, mem)
+    on1 = 10
+    let sz2_ = fp + 180
+    if num_args >= 2 {
+        e1_ = mem.u64(args)
+        e2_ = mem.u64(args, 8)
+    }
+    if arith_recognizers.is_add_expr_p_c(this + bit2int.m_arith_util, n, mem) && num_args >= 1 {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, e1_, mem, fp)?
+        {
+            let i: u32 = 1
+            while i < num_args {
+                e1_ = obj_ref_expr_ast_manager.to_expr_p(result, mem)
+                e2_ = mem.u64(args + i.to_u64() * 8)
+                if !bit2int.mk_add(this, e1_, e2_, result, mem, fp)? {
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, bit2int.m), f, num_args, args, mem, fp)?, mem, fp)?
+                    bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+                    return
+                }
+                i += 1
+            }
+        }
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_mul_expr_p_c(this + bit2int.m_arith_util, n, mem) && num_args >= 1 {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, e1_, mem, fp)?
+        {
+            let i: u32 = 1
+            while i < num_args {
+                e1_ = obj_ref_expr_ast_manager.to_expr_p(result, mem)
+                e2_ = mem.u64(args + i.to_u64() * 8)
+                if !bit2int.mk_mul(this, e1_, e2_, result, mem, fp)? {
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, bit2int.m), f, num_args, args, mem, fp)?, mem, fp)?
+                    bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+                    return
+                }
+                i += 1
+            }
+        }
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if ast_manager.is_eq_expr_p_c(mem.u64(this, bit2int.m), n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.is_bv_poly(this, e2_, pos2, neg2, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), obj_ref_expr_ast_manager.to_expr_p(neg2, mem), tmp1, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), obj_ref_expr_ast_manager.to_expr_p(pos2, mem), tmp2, mem, fp)? && bit2int.mk_comp(this, bit2int.eq, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), result, mem, fp)? {
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_le_expr_p_c(this + bit2int.m_arith_util, n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.is_bv_poly(this, e2_, pos2, neg2, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), obj_ref_expr_ast_manager.to_expr_p(neg2, mem), tmp1, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), obj_ref_expr_ast_manager.to_expr_p(pos2, mem), tmp2, mem, fp)? && bit2int.mk_comp(this, bit2int.le, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), result, mem, fp)? {
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_lt_expr_p_c(this + bit2int.m_arith_util, n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.is_bv_poly(this, e2_, pos2, neg2, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), obj_ref_expr_ast_manager.to_expr_p(neg2, mem), tmp1, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), obj_ref_expr_ast_manager.to_expr_p(pos2, mem), tmp2, mem, fp)? && bit2int.mk_comp(this, bit2int.lt, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), result, mem, fp)? {
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_ge_expr_p_c(this + bit2int.m_arith_util, n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.is_bv_poly(this, e2_, pos2, neg2, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), obj_ref_expr_ast_manager.to_expr_p(neg2, mem), tmp1, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), obj_ref_expr_ast_manager.to_expr_p(pos2, mem), tmp2, mem, fp)? && bit2int.mk_comp(this, bit2int.le, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), result, mem, fp)? {
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_gt_expr_p_c(this + bit2int.m_arith_util, n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.is_bv_poly(this, e2_, pos2, neg2, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), obj_ref_expr_ast_manager.to_expr_p(neg2, mem), tmp1, mem, fp)? && bit2int.mk_add(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), obj_ref_expr_ast_manager.to_expr_p(pos2, mem), tmp2, mem, fp)? && bit2int.mk_comp(this, bit2int.lt, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), result, mem, fp)? {
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else if arith_recognizers.is_mod_expr_p_c(this + bit2int.m_arith_util, n, mem) && bit2int.is_bv_poly(this, e1_, pos1, neg1, mem, fp)? && bit2int.extract_bv(this, e2_, sz2_, sign2, e2bv, mem, fp)? && !mem.bool(sign2) {
+        //
+        // (pos1 - neg1) mod e2 = (pos1 + (e2 - (neg1 mod e2))) mod e2
+        //
+        let sz_p = fp + 184
+        let sz_n = fp + 188
+        let sz = fp + 192
+        let sign_p = fp + 196
+        let sign_n = fp + 197
+        let tmp_p = fp + 200
+        obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp_p, mem.u64(this, bit2int.m), mem)
+        defer obj_ref_expr_ast_manager.dtor(tmp_p, mem, fp)
+        let tmp_n = fp + 216
+        obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp_n, mem.u64(this, bit2int.m), mem)
+        defer obj_ref_expr_ast_manager.dtor(tmp_n, mem, fp)
+        if !bit2int.extract_bv(this, obj_ref_expr_ast_manager.to_expr_p(pos1, mem), sz_p, sign_p, tmp_p, mem, fp)? {
+            notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 360, S_Failed_to_verify_extract_bv_pos1_1f10, mem, fp)
+            invoke_exit_action(114, mem, fp)?
+        }
+        if !bit2int.extract_bv(this, obj_ref_expr_ast_manager.to_expr_p(neg1, mem), sz_n, sign_n, tmp_n, mem, fp)? {
+            notify_assertion_violation(S_src_ast_rewriter_bit2int_cpp_3848, 361, S_Failed_to_verify_extract_bv_neg1_012a, mem, fp)
+            invoke_exit_action(114, mem, fp)?
+        }
+        // pos1 mod e2
+        if bv_recognizers.is_numeral_expr_p_rational_r_unsigned_int_r_c(this + bit2int.m_bv_util, obj_ref_expr_ast_manager.to_expr_p(tmp_n, mem), k, sz, mem, fp)? && rational.is_zero(k, mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp1, tmp_p, mem, fp)?
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp2, e2bv, mem, fp)?
+            bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+            {
+                bv_rewriter.mk_bv_urem_expr_p_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+                defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+                let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 232, mem, fp)
+            }
+            {
+                bv_rewriter.mk_ubv2int_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp3, mem), mem, fp)?
+                defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+                let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp + 232, mem, fp)
+            }
+            bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+            return
+        }
+        // neg1 mod e2;
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp1, tmp_n, mem, fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp2, e2bv, mem, fp)?
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            bv_rewriter.mk_bv_urem_expr_p_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 232, mem, fp)
+        }
+        // e2 - (neg1 mod e2)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp1, e2bv, mem, fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp2, tmp3, mem, fp)?
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            bv_rewriter.mk_bv_sub_expr_p_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 232, mem, fp)
+        }
+        // pos1 + (e2 - (neg1 mod e2))
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp1, tmp_p, mem, fp)?
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp2, tmp3, mem, fp)?
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 232, this + bit2int.m_rewriter, 1, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp_p, fp + 232, mem, fp)
+        }
+        {
+            bv_rewriter.mk_zero_extend_unsigned_int_expr_p(fp + 232, this + bit2int.m_rewriter, 1, obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp_n, fp + 232, mem, fp)
+        }
+        {
+            bv_rewriter.mk_bv_add_expr_p_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp_p, mem), obj_ref_expr_ast_manager.to_expr_p(tmp_n, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp1, fp + 232, mem, fp)
+        }
+        // (pos1 + (e2 - (neg1 mod e2))) mod e2
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(tmp2, e2bv, mem, fp)?
+        bit2int.align_sizes(this, tmp1, tmp2, mem, fp)?
+        {
+            bv_rewriter.mk_bv_urem_expr_p_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp1, mem), obj_ref_expr_ast_manager.to_expr_p(tmp2, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(tmp3, fp + 232, mem, fp)
+        }
+        {
+            bv_rewriter.mk_ubv2int_expr_p(fp + 232, this + bit2int.m_rewriter, obj_ref_expr_ast_manager.to_expr_p(tmp3, mem), mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 232, mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(result, fp + 232, mem, fp)
+        }
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    } else {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(result, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, bit2int.m), f, num_args, args, mem, fp)?, mem, fp)?
+        bit2int.cache_result(this, n, obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?
+    }
+}
+@overflow(wrap) pub fn bit2int.visit.cleanup1(fp: u64, on: i32, move mem: [u8], sp: u64) needs { Os } {
+    if on >= 10 { rational.dtor(fp + 144, mem, sp) }
+    if on >= 9 { obj_ref_expr_ast_manager.dtor(fp + 128, mem, sp) }
+    if on >= 8 { obj_ref_expr_ast_manager.dtor(fp + 112, mem, sp) }
+    if on >= 7 { obj_ref_expr_ast_manager.dtor(fp + 96, mem, sp) }
+    if on >= 6 { obj_ref_expr_ast_manager.dtor(fp + 80, mem, sp) }
+    if on >= 5 { obj_ref_expr_ast_manager.dtor(fp + 64, mem, sp) }
+    if on >= 4 { obj_ref_expr_ast_manager.dtor(fp + 48, mem, sp) }
+    if on >= 3 { obj_ref_expr_ast_manager.dtor(fp + 32, mem, sp) }
+    if on >= 2 { obj_ref_expr_ast_manager.dtor(fp + 16, mem, sp) }
+    if on >= 1 { obj_ref_expr_ast_manager.dtor(fp, mem, sp) }
+}
+
+@overflow(wrap) pub fn bit2int.get_cached(this: u64, n: u64, move mem: [u8], sp: u64) -> u64 {
+    let fp = sp - 16
+    let r = fp
+    mem.set_u64(r, 0, 0)
+    let p = fp + 8
+    mem.set_u64(p, 0, 0)
+    expr_map.get(this + bit2int.m_cache, n, r, p, mem, fp)
+    return mem.u64(r)
+}
+
+@inline(always) @overflow(wrap) pub fn bit2int.cache_result(this: u64, n: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    expr_map.insert(this + bit2int.m_cache, n, r, 0, mem, sp)?
+}

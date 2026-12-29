@@ -1,0 +1,486 @@
+namespace z3
+
+// Translated from math/lp/hnf_cutter.cpp
+
+// ++
+// Copyright (c) 2017 Microsoft Corporation
+//
+// Module Name:
+//
+//    hnf_cutter.cpp
+//
+// Author:
+//    Lev Nachmanson (levnach)
+//
+// --
+@overflow(wrap) pub fn lp.hnf_cutter.ctor(this: u64, lia: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, lp.hnf_cutter.lia, lia)
+    mem.set_u64(this, lp.hnf_cutter.lra, mem.u64(lia, lp.int_solver.lra))
+    mem.set_u64(this, lp.hnf_cutter.m_settings, lp.int_solver.settings(lia, mem))
+    lp.general_matrix.ctor(this + lp.hnf_cutter.m_A, mem, sp)
+    errdefer lp.general_matrix.dtor(this + lp.hnf_cutter.m_A, mem, sp)
+    vector_lar_term_p.ctor(this + lp.hnf_cutter.m_terms, mem)
+    errdefer vector_lar_term_p.dtor(this + lp.hnf_cutter.m_terms, mem, sp)
+    vector_bool.ctor(this + lp.hnf_cutter.m_terms_upper, mem)
+    errdefer vector_bool.dtor(this + lp.hnf_cutter.m_terms_upper, mem, sp)
+    ptr_vector_dependency_manager_scoped_dependency_manager_unsigned_dependency.ctor(this + lp.hnf_cutter.m_constraints_for_explanation, mem, sp)
+    errdefer ptr_vector_dependency_manager_scoped_dependency_manager_unsigned_dependency.dtor(this + lp.hnf_cutter.m_constraints_for_explanation, mem, sp)
+    vector_rational.ctor(this + lp.hnf_cutter.m_right_sides, mem)
+    errdefer vector_rational.dtor(this + lp.hnf_cutter.m_right_sides, mem, sp)
+    lp.zero_of_type_rational(this + lp.hnf_cutter.m_abs_max, mem, sp)?
+    errdefer rational.dtor(this + lp.hnf_cutter.m_abs_max, mem, sp)
+    lp.var_register.ctor(this + lp.hnf_cutter.m_var_register, mem, sp)
+    errdefer lp.var_register.dtor(this + lp.hnf_cutter.m_var_register, mem, sp)
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.is_full(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let c1 = false
+    defer { if c1 { svector_unsigned_int.dtor(fp, mem, fp) } }
+    return lp.hnf_cutter.terms_count(this, mem) >= mem.u32(lp.int_solver.settings(mem.u64(this, lp.hnf_cutter.lia), mem), lp.lp_settings.limit_on_rows_for_hnf_cutter) || ({ lp.hnf_cutter.vars(fp, this, mem, fp)?; c1 = true; vector_unsigned_int_false.size(fp, mem) >= mem.u32(lp.int_solver.settings(mem.u64(this, lp.hnf_cutter.lia), mem), lp.lp_settings.limit_on_columns_for_hnf_cutter) })
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.clear(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    // m_A will be filled from scratch in init_matrix_A
+    lp.var_register.clear(this + lp.hnf_cutter.m_var_register, mem)
+    vector_lar_term_p.clear(this + lp.hnf_cutter.m_terms, mem)
+    vector_bool.clear(this + lp.hnf_cutter.m_terms_upper, mem)
+    vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.clear(this + lp.hnf_cutter.m_constraints_for_explanation, mem)
+    vector_rational.clear(this + lp.hnf_cutter.m_right_sides, mem, fp)
+    {
+        lp.zero_of_type_rational(fp, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        let _ = rational.op_assign_rational_r(this + lp.hnf_cutter.m_abs_max, fp, mem)
+    }
+    mem.set_bool(this, lp.hnf_cutter.m_overflow, false)
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.add_term(this: u64, t: u64, rs: u64, ci: u64, upper_bound: bool, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    mem.set_u64(fp, 0, t)
+    let _ = vector_lar_term_p.push_back(this + lp.hnf_cutter.m_terms, fp, mem, fp)?
+    mem.set_bool(fp, 0, upper_bound)
+    let _ = vector_bool.push_back_bool_r(this + lp.hnf_cutter.m_terms_upper, fp, mem, fp)?
+    if upper_bound {
+        let _ = vector_rational.push_back_rational_r(this + lp.hnf_cutter.m_right_sides, rs, mem, fp)?
+    } else {
+        {
+            op_neg_rational_r(fp, rs, mem, fp)?
+            defer rational.dtor(fp, mem, fp)
+            let _ = vector_rational.push_back_rational_r_2(this + lp.hnf_cutter.m_right_sides, fp, mem, fp)?
+        }
+    }
+    mem.set_u64(fp, 0, ci)
+    let _ = vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.push_back(this + lp.hnf_cutter.m_constraints_for_explanation, fp, mem, fp)?
+    {
+        let __range1: u64 = t
+        let __begin1 = fp
+        lp.lar_term.const_iterator.st(__begin1, lp.lar_term.begin(__range1, mem, fp), mem)
+        let __end1: lp.lar_term.const_iterator = lp.lar_term.end(__range1, mem, fp)
+        while lp.lar_term.const_iterator.op_ne(lp.lar_term.const_iterator.ld(__begin1, mem), __end1) {
+            {
+                let p = fp + 16
+                lp.lar_term.ival.st(p, lp.lar_term.const_iterator.op_deref(__begin1, mem, fp), mem)
+                let _ = lp.var_register.add_var(this + lp.hnf_cutter.m_var_register, lp.lar_term.ival.j(lp.lar_term.ival.ld(p, mem)), true, mem, fp)? // hnf only deals with integral variables for now
+                let t = fp + 32
+                {
+                    ceil_rational_r(fp + 64, lp.lar_term.ival.coeff(p, mem), mem, fp)?
+                    defer rational.dtor(fp + 64, mem, fp)
+                    abs_rational_r(t, fp + 64, mem, fp)?
+                }
+                defer rational.dtor(t, mem, fp)
+                if op_gt_rational_r_rational_r(t, this + lp.hnf_cutter.m_abs_max, mem, fp)? {
+                    let _ = rational.op_assign_rational_r_2(this + lp.hnf_cutter.m_abs_max, t, mem, fp)?
+                }
+            }
+            let _ = lp.lar_term.const_iterator.op_inc(__begin1, mem)
+        }
+    }
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.print(this: u64, out: u64, move mem: [u8], sp: u64) needs { Os } {
+    let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_terms_84a1, mem), vector_lar_term_p.size(this + lp.hnf_cutter.m_terms, mem), mem, sp), S_var_ee0f, mem), lp.var_register.size(this + lp.hnf_cutter.m_var_register, mem), mem, sp), F_cxx.endl, mem, sp)
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.initialize_row(this: u64, i: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let sign_ = fp
+    {
+        let c1 = false
+        defer { if c1 { rational.dtor(fp + 32, mem, fp) } }
+        if mem.bool(vector_bool.op_index(this + lp.hnf_cutter.m_terms_upper, i, mem)) {
+            lp.one_of_type_rational(sign_, mem, fp)?
+        } else {
+            lp.one_of_type_rational(fp + 32, mem, fp)?
+            c1 = true
+            op_neg_rational_r(sign_, fp + 32, mem, fp)?
+        }
+    }
+    defer rational.dtor(sign_, mem, fp)
+    {
+        mem.set_u64(fp, 64 + lp.hnf_cutter.initialize_row.lambda65._1, this)
+        cxx.function_unsigned_int_unsigned_int.ctor(fp + 32, fp + 64, mem)
+        defer cxx.function_unsigned_int_unsigned_int.dtor(fp + 32, mem)
+        lp.general_matrix.init_row_from_container_lar_term(this + lp.hnf_cutter.m_A, i.to_i32(), mem.u64(vector_lar_term_p.op_index(this + lp.hnf_cutter.m_terms, i, mem)), fp + 32, sign_, mem, fp)?
+    } // hnf only deals with integral variables for now
+}
+
+// class lp.hnf_cutter.initialize_row.lambda65
+pub const lp.hnf_cutter.initialize_row.lambda65.sizeof: u64 = 8
+pub const lp.hnf_cutter.initialize_row.lambda65._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn lp.hnf_cutter.initialize_row.lambda65.op_call(this: u64, j: u32, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return lp.var_register.add_var(mem.u64(this, lp.hnf_cutter.initialize_row.lambda65._1) + lp.hnf_cutter.m_var_register, j, true, mem, sp)?
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.init_matrix_A(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        lp.hnf_cutter.vars(fp + 40, this, mem, fp)?
+        defer svector_unsigned_int.dtor(fp + 40, mem, fp)
+        lp.general_matrix.ctor_unsigned_int_unsigned_int(fp, lp.hnf_cutter.terms_count(this, mem), vector_unsigned_int_false.size(fp + 40, mem), mem, fp)?
+        defer lp.general_matrix.dtor(fp, mem, fp)
+        let _ = lp.general_matrix.op_assign(this + lp.hnf_cutter.m_A, fp, mem, fp)
+    }
+    {
+        let i: u32 = 0
+        while i < lp.hnf_cutter.terms_count(this, mem) {
+            lp.hnf_cutter.initialize_row(this, i, mem, fp)?
+            i += 1
+        }
+    }
+}
+
+// todo: as we need only one row i with non integral b[i] need to optimize later
+@overflow(wrap) pub fn lp.hnf_cutter.find_h_minus_1_b(this: u64, H: u64, b: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    // the solution will be put into b
+    {
+        let i: u32 = 0
+        while i < lp.general_matrix.row_count(H, mem) {
+            {
+                let j: u32 = 0
+                while j < i {
+                    {
+                        let t1: u64 = vector_rational.op_index_unsigned_int(b, j, mem)
+                        lp.general_matrix.ref_row_const.st(fp + 32, lp.general_matrix.op_index_unsigned_int_c(H, i, mem, fp), mem)
+                        op_mul_rational_r_rational_r(fp, lp.general_matrix.ref_row_const.op_index(fp + 32, j, mem), t1, mem, fp)?
+                        defer rational.dtor(fp, mem, fp)
+                        let _ = rational.op_sub_assign(vector_rational.op_index_unsigned_int(b, i, mem), fp, mem, fp)?
+                    }
+                    j += 1
+                }
+            }
+            lp.general_matrix.ref_row_const.st(fp, lp.general_matrix.op_index_unsigned_int_c(H, i, mem, fp), mem)
+            let _ = rational.op_div_assign_rational_r(vector_rational.op_index_unsigned_int(b, i, mem), lp.general_matrix.ref_row_const.op_index(fp, i, mem), mem, fp)?
+            // consider return from here if b[i] is not an integer and return i
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.create_b(ret: u64, this: u64, basis_rows: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if vector_unsigned_int_false.size(basis_rows, mem) == vector_rational.size(this + lp.hnf_cutter.m_right_sides, mem) {
+        vector_rational.ctor_vector_rational_r(ret, this + lp.hnf_cutter.m_right_sides, mem, sp)?
+        return
+    }
+    let b = ret
+    let r1 = false
+    vector_rational.ctor(b, mem)
+    defer { if !r1 { vector_rational.dtor(b, mem, sp) } }
+    {
+        let __range1: u64 = basis_rows
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let i: u32 = mem.u32(__begin1)
+            let _ = vector_rational.push_back_rational_r(b, vector_rational.op_index_unsigned_int(this + lp.hnf_cutter.m_right_sides, i, mem), mem, sp)?
+            __begin1 += 4
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.find_cut_row_index(this: u64, b: u64, move mem: [u8]) -> i32 {
+    let ret_: i32 = -1
+    let n: i32 = 0
+    {
+        let i: i32 = 0
+        while i < vector_rational.size(b, mem).to_i32() {
+            if lp.is_integer_rational(vector_rational.op_index_unsigned_int_c(b, i.to_u32(), mem), mem) {
+                i += 1
+                continue
+            }
+            if n == 0 {
+                {
+                }
+                n = 1
+                ret_ = i
+            } else {
+                n += 1
+                if lp.lp_settings.random_next(mem.u64(this, lp.hnf_cutter.m_settings), mem) % n.to_u32() == 0 {
+                    ret_ = i
+                }
+            }
+            i += 1
+        }
+    }
+    return ret_
+}
+
+// fills e_i*H_minus_1
+@overflow(wrap) pub fn lp.hnf_cutter.get_ei_H_minus_1(this: u64, i: u32, H: u64, row: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 112
+    // we solve x = ei * H_min_1
+    // or x * H = ei
+    let m: u32 = lp.general_matrix.row_count(H, mem)
+    {
+        let k: u32 = i + 1
+        while k < m {
+            {
+                lp.zero_of_type_rational(fp, mem, fp)?
+                defer rational.dtor(fp, mem, fp)
+                let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(row, k, mem), fp, mem)
+            }
+            k += 1
+        }
+    }
+    {
+        lp.general_matrix.ref_row_const.st(fp + 32, lp.general_matrix.op_index_unsigned_int_c(H, i, mem, fp), mem)
+        let t1: u64 = lp.general_matrix.ref_row_const.op_index(fp + 32, i, mem)
+        lp.one_of_type_rational(fp + 48, mem, fp)?
+        defer rational.dtor(fp + 48, mem, fp)
+        op_div_rational_r_rational_r(fp, fp + 48, t1, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(row, i, mem), fp, mem)
+    }
+    {
+        let k: i32 = (i - 1).to_i32()
+        while k >= 0 {
+            {
+                let t = fp
+                lp.zero_of_type_rational(t, mem, fp)?
+                defer rational.dtor(t, mem, fp)
+                {
+                    let l: u32 = (k + 1).to_u32()
+                    while l <= i {
+                        {
+                            let t2: u64 = vector_rational.op_index_unsigned_int(row, l, mem)
+                            lp.general_matrix.ref_row_const.st(fp + 64, lp.general_matrix.op_index_unsigned_int_c(H, l, mem, fp), mem)
+                            op_mul_rational_r_rational_r(fp + 32, lp.general_matrix.ref_row_const.op_index(fp + 64, k.to_u32(), mem), t2, mem, fp)?
+                            defer rational.dtor(fp + 32, mem, fp)
+                            let _ = rational.op_add_assign_rational_r(t, fp + 32, mem, fp)?
+                        }
+                        l += 1
+                    }
+                }
+                {
+                    lp.general_matrix.ref_row_const.st(fp + 64, lp.general_matrix.op_index_unsigned_int_c(H, k.to_u32(), mem, fp), mem)
+                    let t3: u64 = lp.general_matrix.ref_row_const.op_index(fp + 64, k.to_u32(), mem)
+                    op_neg_rational_r(fp + 80, t, mem, fp)?
+                    defer rational.dtor(fp + 80, mem, fp)
+                    op_div_rational_r_rational_r(fp + 32, fp + 80, t3, mem, fp)?
+                    defer rational.dtor(fp + 32, mem, fp)
+                    let _ = rational.op_assign_rational_r(vector_rational.op_index_unsigned_int(row, k.to_u32(), mem), fp + 32, mem)
+                }
+            }
+            k -= 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.fill_term(this: u64, row: u64, t: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let j: u32 = 0
+        while j < vector_rational.size(row, mem) {
+            if !lp.is_zero_rational(vector_rational.op_index_unsigned_int_c(row, j, mem), mem) {
+                lp.lar_term.add_monomial(t, vector_rational.op_index_unsigned_int_c(row, j, mem), lp.var_register.local_to_external(this + lp.hnf_cutter.m_var_register, j, mem), mem, sp)?
+            }
+            j += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.shrink_explanation(this: u64, basis_rows: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let new_expl = fp
+    ptr_vector_dependency_manager_scoped_dependency_manager_unsigned_dependency.ctor(new_expl, mem, fp)
+    defer ptr_vector_dependency_manager_scoped_dependency_manager_unsigned_dependency.dtor(new_expl, mem, fp)
+    {
+        let __range1: u64 = basis_rows
+        let __begin1: u64 = vector_unsigned_int_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_unsigned_int_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let i: u32 = mem.u32(__begin1)
+            let _ = vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.push_back(new_expl, vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.op_index(this + lp.hnf_cutter.m_constraints_for_explanation, i, mem), mem, fp)?
+            __begin1 += 4
+        }
+    }
+    let _ = ptr_vector_dependency_manager_scoped_dependency_manager_unsigned_dependency.op_assign(this + lp.hnf_cutter.m_constraints_for_explanation, new_expl, mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn lp.hnf_cutter.overflow(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this, lp.hnf_cutter.m_overflow)
+}
+
+//  Here is the citation from "Cutting the Mix" by J??rgen Christ and Jochen Hoenicke.
+//
+//  The algorithm is based on the Simplex algorithm. The solution space
+//  forms a polyhedron in Q^n . If the solution space is non-empty, the
+//  Simplex algorithm returns a solution of Ax <= b . We further assume
+//  that the returned solution x0 is a vertex of the polyhedron, i. e.,
+//  there is a nonsingular square submatrix A??? and a corresponding
+//  vector b??? , such that A???x0=b??? . We call A???x <=b??? the defining
+//  constraints of the vertex. If the returned solution is not on a
+//  vertex we introduce artificial branches on input variables into A
+//  and use these branches as defining constraints. These branches are
+//  rarely needed in practise.
+//
+// The main idea is to bring the constraint system A???x<=b??? into a Hermite
+// normal form H and to compute the unimodular matrix U with A???U=H . The
+// Hermite normal form is uniquely defined. The constraint system A???x<=b???
+// is equivalent to Hy <=b??? with y:=(U???1)x . Since the solution x0 of
+// A???x0=b??? is not integral, the corresponding vector y0=(U???1)x0 is not
+// integral, either. The cuts from proofs algorithm creates an extended
+// branch on one of the components y_i of y , i. e., y_i <= floor(y0_i) or
+// y_i>=ceil(y0_i).  Further on in the paper there is a lemma showing that
+// branch y_i >= ceil(y0_i) is impossible.
+@overflow(wrap) pub fn lp.hnf_cutter.create_cut(this: u64, t: u64, k: u64, ex: u64, upper: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 288
+    lp.hnf_cutter.init_matrix_A(this, mem, fp)?
+    let basis_rows = fp
+    svector_unsigned_int.ctor(basis_rows, mem, fp)
+    defer svector_unsigned_int.dtor(basis_rows, mem, fp)
+    let big_number = fp + 8
+    rational.expt(big_number, this + lp.hnf_cutter.m_abs_max, 3, mem, fp)?
+    defer rational.dtor(big_number, mem, fp)
+    let d = fp + 40
+    lp.hnf_calc.determinant_of_rectangular_matrix_general_matrix(d, this + lp.hnf_cutter.m_A, basis_rows, big_number, mem, fp)?
+    defer rational.dtor(d, mem, fp)
+    if op_ge_rational_r_rational_r(d, big_number, mem, fp)? {
+        return lp.lia_move.undef
+    }
+    if lp.lp_settings.get_cancel_flag(mem.u64(this, lp.hnf_cutter.m_settings), mem, fp) {
+        return lp.lia_move.undef
+    }
+    if vector_unsigned_int_false.size(basis_rows, mem) < lp.general_matrix.row_count(this + lp.hnf_cutter.m_A, mem) {
+        lp.general_matrix.shrink_to_rank(this + lp.hnf_cutter.m_A, basis_rows, mem, fp)?
+        lp.hnf_cutter.shrink_explanation(this, basis_rows, mem, fp)?
+    }
+    let h = fp + 72
+    lp.hnf_general_matrix.ctor(h, this + lp.hnf_cutter.m_A, d, mem, fp)?
+    defer lp.hnf_general_matrix.dtor(h, mem, fp)
+    let b = fp + 232
+    lp.hnf_cutter.create_b(b, this, basis_rows, mem, fp)?
+    defer vector_rational.dtor(b, mem, fp)
+    lp.hnf_cutter.find_h_minus_1_b(this, lp.hnf_general_matrix.W(h), b, mem, fp)?
+    let cut_row: i32 = lp.hnf_cutter.find_cut_row_index(this, b, mem)
+    if cut_row == -1 {
+        return lp.lia_move.undef
+    }
+    // the matrix is not square - we can get
+    // all integers in b's projection
+    let row = fp + 240
+    vector_rational.ctor_unsigned_int(row, lp.general_matrix.column_count(this + lp.hnf_cutter.m_A, mem), mem, fp)?
+    defer vector_rational.dtor(row, mem, fp)
+    lp.hnf_cutter.get_ei_H_minus_1(this, cut_row.to_u32(), lp.hnf_general_matrix.W(h), row, mem, fp)?
+    let f = fp + 248
+    lp.op_mul_vector_mpq_r_general_matrix_r(f, row, this + lp.hnf_cutter.m_A, mem, fp)?
+    defer vector_rational.dtor(f, mem, fp)
+    lp.hnf_cutter.fill_term(this, f, t, mem, fp)?
+    {
+        floor_rational_r(fp + 256, vector_rational.op_index_unsigned_int(b, cut_row.to_u32(), mem), mem, fp)?
+        defer rational.dtor(fp + 256, mem, fp)
+        let _ = rational.op_assign_rational_r(k, fp + 256, mem)
+    }
+    mem.set_bool(upper, 0, true)
+    return lp.lia_move.cut
+}
+
+@inline(always) @overflow(wrap) pub fn lp.hnf_cutter.vars(ret: u64, this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    lp.var_register.vars(ret, this + lp.hnf_cutter.m_var_register, mem, sp)?
+    return
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.try_add_term_to_A_for_hnf(this: u64, j: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let rs = fp
+    rational.ctor(rs, mem)
+    defer rational.dtor(rs, mem, fp)
+    let t: u64 = lp.lar_solver.get_term(mem.u64(this, lp.hnf_cutter.lra), j, mem)
+    let dep = fp + 32
+    let upper_bound = fp + 40
+    if !lp.hnf_cutter.is_full(this, mem, fp)? && lp.lar_solver.get_equality_and_right_side_for_term_on_current_x(mem.u64(this, lp.hnf_cutter.lra), j, rs, dep, upper_bound, mem, fp)? {
+        lp.hnf_cutter.add_term(this, t, rs, mem.u64(dep), mem.bool(upper_bound), mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.hnf_has_var_with_non_integral_value(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(fp, lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240._1, this)
+    lp.hnf_cutter.vars(fp + 8, this, mem, fp)?
+    defer svector_unsigned_int.dtor(fp + 8, mem, fp)
+    return any_of_svector_unsigned_int_lambda_svector_unsigned_int_r_lambda__r_2(fp + 8, fp, mem)
+}
+
+// class lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240
+pub const lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240.sizeof: u64 = 8
+pub const lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240.op_call(this: u64, j: u32, mem: [u8]) -> bool {
+    return !lp.numeric_pair_rational.is_int(lp.int_solver.get_value(mem.u64(mem.u64(this, lp.hnf_cutter.hnf_has_var_with_non_integral_value.lambda240._1), lp.hnf_cutter.lia), j, mem), mem)
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.init_terms_for_hnf_cut(this: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    lp.hnf_cutter.clear(this, mem, sp)?
+    {
+        let __range1: u64 = lp.lar_solver.terms(mem.u64(this, lp.hnf_cutter.lra))
+        let __begin1: u64 = vector_lar_term_p_2.begin_c(__range1, mem)
+        let __end1: u64 = vector_lar_term_p_2.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let t: u64 = mem.u64(__begin1)
+            lp.hnf_cutter.try_add_term_to_A_for_hnf(this, lp.lar_term.j(t, mem), mem, sp)?
+            __begin1 += 8
+        }
+    }
+    return lp.hnf_cutter.hnf_has_var_with_non_integral_value(this, mem, sp)?
+}
+
+@overflow(wrap) pub fn lp.hnf_cutter.make_hnf_cut(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    if !lp.hnf_cutter.init_terms_for_hnf_cut(this, mem, sp)? {
+        return lp.lia_move.undef
+    }
+    let t1: u64 = lp.lp_settings.stats(lp.int_solver.settings(mem.u64(this, lp.hnf_cutter.lia), mem)) + lp.statistics.m_hnf_cutter_calls
+    mem.set_u32(t1, 0, mem.u32(t1) + 1)
+    let t2: u64 = lp.int_solver.is_upper(mem.u64(this, lp.hnf_cutter.lia), mem)
+    let t3: u64 = lp.int_solver.expl(mem.u64(this, lp.hnf_cutter.lia), mem)
+    let t4: u64 = lp.int_solver.offset(mem.u64(this, lp.hnf_cutter.lia), mem)
+    let r: i32 = lp.hnf_cutter.create_cut(this, lp.int_solver.get_term(mem.u64(this, lp.hnf_cutter.lia), mem), t4, t3, t2, mem, sp)?
+    if r == lp.lia_move.cut {
+        {
+        }
+        let t5: u64 = lp.lp_settings.stats(lp.int_solver.settings(mem.u64(this, lp.hnf_cutter.lia), mem)) + lp.statistics.m_hnf_cuts
+        mem.set_u32(t5, 0, mem.u32(t5) + 1)
+        lp.explanation.clear(lp.int_solver.expl(mem.u64(this, lp.hnf_cutter.lia), mem), mem, sp)?
+        {
+            let __range2: u64 = lp.hnf_cutter.constraints_for_explanation(this)
+            let __begin2: u64 = vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.begin_c(__range2, mem)
+            let __end2: u64 = vector_dependency_manager_scoped_dependency_manager_unsigned_dependency_p_false.end_c(__range2, mem)
+            while __begin2 != __end2 {
+                let dep: u64 = mem.u64(__begin2)
+                {
+                    let __range3: u64 = lp.lar_solver.flatten(mem.u64(mem.u64(this, lp.hnf_cutter.lia), lp.int_solver.lra), dep, mem, sp)?
+                    let __begin3: u64 = vector_unsigned_int_false.begin_c(__range3, mem)
+                    let __end3: u64 = vector_unsigned_int_false.end_c(__range3, mem)
+                    while __begin3 != __end3 {
+                        let ci: u32 = mem.u32(__begin3)
+                        lp.explanation.push_back(lp.int_solver.expl(mem.u64(this, lp.hnf_cutter.lia), mem), ci, mem, sp)?
+                        __begin3 += 4
+                    }
+                }
+                __begin2 += 8
+            }
+        }
+    }
+    return r
+}

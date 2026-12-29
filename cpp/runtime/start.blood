@@ -3,7 +3,9 @@ namespace NAMESPACE
 /// How much memory to reserve: three quarters of what the machine has, or of what a limit such as `ulimit -v` allows.
 /// The system gives real memory only for what is used, but refuses to reserve more than there is.
 @overflow(wrap) fn rt.memorySize() -> u64 needs { Os } {
+    // The pages of the machine and the bytes of a page have these numbers on Linux. On a Mac they are 200 and 29, and the first two mean something else and small.
     let size = Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64()
+    if size < 268435456 || size > 0x1000000000000 { size = Os.sysconf(200).to_u64() * Os.sysconf(29).to_u64() }
     let l = Limit { soft: 0, hard: 0 }
     if Os.getrlimit(9, mut l) == 0 && l.soft < size { size = l.soft }
     size / 4 * 3
@@ -14,7 +16,7 @@ namespace NAMESPACE
 fn rt.arguments() -> Vec<u8> needs { Os, std.sys.Env } {
     let r: Vec<u8> = []
     let part = std.Vec.zeroed_u8(4096)
-    let fd = try { Os.open("/proc/self/cmdline\0", 0, 0)? } catch { std.os.Errno { .. } => -1 }
+    let fd = if std.os.windows() { -1 } else { try { Os.open("/proc/self/cmdline\0", 0, 0)? } catch { std.os.Errno { .. } => -1 } }
     let k: i64 = if fd < 0 { 0 } else { 1 }
     while k > 0 {
         k = try { Os.read(fd, mut part[0..4096])? } catch { std.os.Errno { .. } => 0 }
@@ -67,10 +69,12 @@ pub fn main() -> u8 needs { std.sys.Env } {
     provide { Os } {
         let size = rt.memorySize()
         let all = std.Vec.zeroed_u8(size)
-        let mem = all.slice_mut(0, size)
-        // When the program aborts, the system may write its memory to a file. Without this it would write all that is reserved.
+        // When the program aborts, the system may write its memory to a file. Without the 16 it would write all that is reserved.
         // The address has to begin a page; the system's `malloc` puts 16 bytes before a block of this size.
-        if Os.madvise(mem, 16) != 0 { let _ = Os.madvise(mem[4080..size], 16) }
+        let from_: u64 = if Os.madvise(all[0..size], 16) == 0 { 0 } else { let _ = Os.madvise(all[4080..size], 16); 4080 }
+        let mem = all.slice_mut(from_, size)
+        // Nobody reads or writes through a null pointer. Pages can be larger, 64 KB on some machines with ARM.
+        if Os.sysconf(30) <= LOW.to_i64() { let _ = Os.mprotect(mem[0..LOW], 0) }
         rt.run(mem).to_u8()
     }
 }

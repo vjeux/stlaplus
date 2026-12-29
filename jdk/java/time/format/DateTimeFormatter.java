@@ -22,5 +22,5 @@ public final class DateTimeFormatter {
   public DateTimeFormatter withZone(ZoneId zone) { return new DateTimeFormatter(p, zone, locale); }
   public DateTimeFormatter withLocale(Locale locale) { return new DateTimeFormatter(p, zone, locale); }
   public Locale getLocale() { return locale; }
-  public String format(java.time.temporal.TemporalAccessor temporal) { Instant i = (Instant) temporal; TimeZone z = (zone == null ? ZoneId.systemDefault() : zone).zone; return new DateText(i.toEpochMilli(), z, DateText.ISO).format(p, z, locale); }
+  public String format(java.time.temporal.TemporalAccessor temporal) { if (temporal instanceof LocalDateTime) return ((LocalDateTime) temporal).text().format(p, TimeZone.getTimeZone("UTC"), locale); Instant i = (Instant) temporal; TimeZone z = (zone == null ? ZoneId.systemDefault() : zone).zone; return new DateText(i.toEpochMilli(), z, DateText.ISO).format(p, z, locale); }
 }

@@ -38,7 +38,7 @@ final class Out {
     }
     for (Front f : b.fronts) for (Front.Unit u : f.units) file((u.library ? "lib/" : "src/") + u.rel + ".blood", unit(u));
     file("gen/absent.blood", absent());
-    file("gen/classes.blood", classes());
+    file("gen/classes.blood", classes() + isTables());
     file("gen/dispatch.blood", dispatch());
     file("gen/reflect.blood", reflection + selectors());
     for (int i = 0; i < calls.size(); i++) file("gen/members" + (i + 1) + ".blood", calls.get(i));
@@ -204,6 +204,10 @@ final class Out {
     }
   }
 
+  /** The class with `main` for a program that stands for a script of the original, else empty. */
+  static String starts = "";
+  /** Interfaces whose classes are in many ranges of numbers, with these numbers. */
+  private final Map<String, TreeSet<Integer>> tables = new TreeMap<>();
   String test(Cls c) {
     if (c.flat.equals("java.lang.Object")) return "o != 0";
     String user = Build.reached(c) ? "(k >= CLASS_COUNT && vm.isUser(k, C_" + c.name + "))" : null;
@@ -214,7 +218,9 @@ final class Out {
     for (Cls s : subs) if (!s.iface && !s.abs) ids.add(s.id);
     if (c.flat.equals("java.lang.Cloneable") || c.flat.equals("java.io.Serializable")) for (int i = 1; i <= 9; i++) ids.add(i);
     if (ids.isEmpty()) return user == null ? "false" : "let k = " + CLASS + "; " + user;
-    // Numbers in ranges.
+    // Numbers in ranges, or for many ranges a table with a bit for each class.
+    int ranges = 0; for (int i : ids) if (!ids.contains(i - 1)) ranges++;
+    if (ranges > 8) { tables.put(c.name, ids); String t = "k < CLASS_COUNT && { let v: [u32] = IS_" + c.name + "; v[(k >> 5).to_u64()] >> (k & 31) & 1 != 0 }"; return "let k = " + CLASS + "; " + (user == null ? t : "(" + t + ") || " + user); }
     List<String> l = new ArrayList<>();
     for (Integer i = ids.first(); i != null; ) {
       int j = i;
@@ -356,6 +362,7 @@ final class Out {
     s.append("\npub const CLASS_COUNT: u32 = ").append(b.classCount).append('\n');
     s.append("pub const STATICS_END: u32 = ").append(b.staticEnd).append('\n');
     s.append("pub const CLASS_WORDS: u32 = ").append(words).append('\n');
+    s.append("/// The class with `main` if the program stands for a script, see runtime/native/launcher.blood.\npub const STARTS: str = \"").append(starts).append("\"\n");
     s.append("\n/// Whether objects of a class stay in memory, see Build.LASTING in the translator.\npub fn lasting(c: u32, vm: VM) -> bool { ").append(b.lasting().isEmpty() ? "false" : b.lasting().stream().map(k -> "vm.isSub(c, C_" + k.name + ")").collect(Collectors.joining(" || "))).append(" }\n");
     // Numbers, so that nobody has to read a text when the program starts.
     s.append("\n// For each class eight numbers: superclass, last class below it, words, flags, and where its words with references, its interfaces (all of them) and its name begin in the lists behind this one, and the next class whose name has the same hash, or 0.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
@@ -411,6 +418,11 @@ final class Out {
   }
 
   /** A list of numbers. A zero stands behind it, because it can't be empty. */
+  private String isTables() {
+    StringBuilder s = new StringBuilder(); if (!tables.isEmpty()) s.append("\n// Interfaces with their classes: bit k % 32 of number k / 32 for class k.\n");
+    tables.forEach((n, ids) -> { int[] w = new int[(b.classCount + 31) / 32]; for (int i : ids) w[i >> 5] |= 1 << (i & 31); s.append("pub const IS_").append(n).append(": [u32; ").append(w.length).append("] = ["); for (int i = 0; i < w.length; i++) s.append(i == 0 ? "" : i % 20 == 0 ? ",\n" : ", ").append(Integer.toUnsignedString(w[i])); s.append("]\n"); });
+    return s.toString();
+  }
   private static void numbers(StringBuilder s, String name, List<Integer> l) {
     s.append("pub const ").append(name).append(": [u32; ").append(l.size() + 1).append("] = [");
     for (int i = 0; i < l.size(); i++) s.append(l.get(i)).append(i % 20 == 19 ? ",\n" : ", ");
@@ -440,6 +452,7 @@ final class Out {
         else s.append("    if this.r == 0 { fail npe() }\n    ").append(arm(dflt, m, d.targets.get(dflt))).append("\n}\n");
         continue;
       }
+      if (d.targets.size() > SPLIT) { split(s, c, m, d, dflt, user, fx); continue; }
       s.append(d.outside ? "    let c = vm.cls(this.r)\n    let k = if c >= CLASS_COUNT { vm.above(c) } else { c }\n    match k {\n" : user != null ? "    let k = vm.cls(this.r)\n    match k {\n" : "    match vm.cls(this.r) {\n").append("        0 => fail npe(),\n");
       for (Map.Entry<Meth, List<Cls>> e : d.targets.entrySet()) {
         if (e.getKey() == dflt) continue;
@@ -449,6 +462,32 @@ final class Out {
       s.append("        _ => ").append(user == null ? last : "if k >= CLASS_COUNT { " + user + " } else { " + last + " }").append(",\n    }\n}\n");
     }
     return s.toString();
+  }
+
+  /** Blood's checker takes a time that grows with the square of the arms of a `match`: a minute for 4,000. So a call with more targets than this first looks in which range the class's number is. */
+  static final int SPLIT = 256, PART = 64;
+  private void split(StringBuilder s, Cls c, Meth m, Model.Dispatch d, Meth dflt, String user, int fx) {
+    Map<Integer, Meth> by = new TreeMap<>();
+    d.targets.forEach((t, l) -> { if (t != dflt) for (Cls x : l) by.put(x.id, t); });
+    Map<Integer, String> names = new HashMap<>(); d.targets.values().forEach(l -> l.forEach(x -> names.put(x.id, "C_" + x.name)));
+    List<Integer> ids = new ArrayList<>(by.keySet()); List<List<Integer>> parts = new ArrayList<>();
+    for (int i = 0; i < ids.size(); i += PART) parts.add(ids.subList(i, Math.min(i + PART, ids.size())));
+    String last = arm(dflt, m, d.targets.get(dflt)), rest = user == null ? last : "if k >= CLASS_COUNT { " + user + " } else { " + last + " }", args = "this", ps = "this: " + c.name;
+    for (int i = 0; i < m.params.size(); i++) { args += ", a" + i; ps += ", a" + i + ": " + bty(c, m.params.get(i)); }
+    args += ", k, vm" + ((fx & Model.TH) != 0 ? ", mut th" : ""); ps += ", k: u32, vm: VM" + ((fx & Model.TH) != 0 ? ", mut th: Th" : "");
+    s.append(d.outside ? "    let c = vm.cls(this.r)\n    let k = if c >= CLASS_COUNT { vm.above(c) } else { c }\n" : "    let k = vm.cls(this.r)\n").append("    if k == 0 { fail npe() }\n");
+    ranges(s, c.name + "." + d.name, args, parts, names, 0, parts.size(), 1); s.append("}\n");
+    for (int n = 0; n < parts.size(); n++) {
+      s.append("\nfn ").append(c.name).append('.').append(d.name).append("_p").append(n).append('(').append(ps).append(')').append(m.ret.equals("V") ? "" : " -> " + bty(c, m.ret)).append(Body.effects(fx)).append(" {\n    match k {\n");
+      Map<Meth, List<Integer>> arms = new LinkedHashMap<>(); for (int x : parts.get(n)) arms.computeIfAbsent(by.get(x), t -> new ArrayList<>()).add(x);
+      arms.forEach((t, l) -> s.append("        ").append(l.stream().map(names::get).collect(Collectors.joining(" | "))).append(" => ").append(arm(t, m, d.targets.get(t))).append(",\n"));
+      s.append("        _ => ").append(rest).append(",\n    }\n}\n");
+    }
+  }
+  private static void ranges(StringBuilder s, String f, String args, List<List<Integer>> parts, Map<Integer, String> names, int from, int to, int in) {
+    String t = "    ".repeat(in);
+    if (to - from == 1) { s.append(t).append(f).append("_p").append(from).append('(').append(args).append(")?\n"); return; }
+    int m = (from + to) / 2; s.append(t).append("if k < ").append(names.get(parts.get(m).get(0))).append(" {\n"); ranges(s, f, args, parts, names, from, m, in + 1); s.append(t).append("} else {\n"); ranges(s, f, args, parts, names, m, to, in + 1); s.append(t).append("}\n");
   }
 
   final Map<String, Integer> selectors = new LinkedHashMap<>();

@@ -1,23 +1,45 @@
 #pragma once
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <stla_io>
 #include <utility>
 namespace std {
 /// Stops the program: work in several threads is not ported.
 [[noreturn]] void stla_no_threads();
+#ifdef STLA_THREADS_IN_TURN
+/// There is one thread, and the work of all others is done when somebody waits for one of them, the youngest one first: as if they had not got their turn before.
+/// Z3's threads look for an answer to the same question in different ways, and the first one that has it stops the others. The one that surely comes to an end is the last one that it starts.
+struct stla_work { function<void()> m_f; stla_work *m_next; bool m_done; };
+extern stla_work *stla_waiting;
+void stla_work_all() noexcept;
+#endif
 class thread {
+#ifdef STLA_THREADS_IN_TURN
+  stla_work *m_work = nullptr; // as large as a number of a thread
+#else
   unsigned long m_id = 0;
+#endif
 public:
   class id { unsigned long m_n = 0; public: id() {} explicit id(unsigned long n) : m_n(n) {} friend bool operator==(id a, id b) { return a.m_n == b.m_n; } friend bool operator!=(id a, id b) { return a.m_n != b.m_n; } friend bool operator<(id a, id b) { return a.m_n < b.m_n; } unsigned long number() const { return m_n; } };
   thread() noexcept {}
+  thread(const thread &) = delete;
+#ifdef STLA_THREADS_IN_TURN
+  template <class F> requires(!is_same_v<remove_cvref_t<F>, thread>) explicit thread(F &&f) { m_work = new stla_work{function<void()>(std::forward<F>(f)), stla_waiting, false}; stla_waiting = m_work; }
+  thread(thread &&o) noexcept : m_work(o.m_work) { o.m_work = nullptr; }
+  ~thread() { if (m_work) std::terminate(); }
+  thread &operator=(thread &&o) noexcept { if (m_work) std::terminate(); m_work = o.m_work; o.m_work = nullptr; return *this; }
+  void join() { if (!m_work) stla_no_threads(); if (!m_work->m_done) stla_work_all(); delete m_work; m_work = nullptr; }
+  void detach() { stla_no_threads(); }
+  bool joinable() const noexcept { return m_work != nullptr; }
+#else
   template <class F, class... A> requires(!is_same_v<remove_cvref_t<F>, thread>) explicit thread(F &&, A &&...) { stla_no_threads(); }
   thread(thread &&) noexcept {}
-  thread(const thread &) = delete;
   thread &operator=(thread &&) noexcept { return *this; }
   void join() {}
   void detach() {}
   bool joinable() const noexcept { return false; }
+#endif
   static unsigned hardware_concurrency() noexcept;
 };
 inline ostream &operator<<(ostream &o, thread::id i) { return o << i.number(); }

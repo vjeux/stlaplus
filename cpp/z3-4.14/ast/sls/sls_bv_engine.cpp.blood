@@ -1,0 +1,601 @@
+namespace z3
+
+// Translated from ast/sls/sls_bv_engine.cpp
+
+// ++
+// Copyright (c) 2012 Microsoft Corporation
+//
+// Module Name:
+//
+//    sls_engine.cpp
+//
+// Abstract:
+//
+//    A Stochastic Local Search (SLS) engine
+//
+// Author:
+//
+//    Christoph (cwinter) 2014-03-19
+//
+// Notes:
+//
+// --
+// Need DBL_MAX
+@overflow(wrap) pub fn sls_engine.ctor(this: u64, m: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this, sls_engine.m_manager, m)
+    bv.sls_stats.ctor(this + sls_engine.m_stats, mem, sp)
+    mpz_manager_false.ctor(this + sls_engine.m_mpz_manager, mem, sp)?
+    errdefer mpz_manager_false.dtor(this + sls_engine.m_mpz_manager, mem, sp)
+    powers.ctor(this + sls_engine.m_powers, this + sls_engine.m_mpz_manager, mem, sp)?
+    errdefer powers.dtor(this + sls_engine.m_powers, mem, sp)
+    mpz_manager_false.mk_z(this + sls_engine.m_zero, 0, mem)
+    mpz_manager_false.mk_z(this + sls_engine.m_one, 1, mem)
+    mpz_manager_false.mk_z(this + sls_engine.m_two, 2, mem)
+    bv_util.ctor(this + sls_engine.m_bv_util, m, mem, sp)?
+    sls_tracker.ctor(this + sls_engine.m_tracker, m, this + sls_engine.m_bv_util, this + sls_engine.m_mpz_manager, this + sls_engine.m_powers, mem, sp)?
+    errdefer sls_tracker.dtor(this + sls_engine.m_tracker, mem, sp)
+    sls_evaluator.ctor(this + sls_engine.m_evaluator, m, this + sls_engine.m_bv_util, this + sls_engine.m_tracker, this + sls_engine.m_mpz_manager, this + sls_engine.m_powers, mem, sp)
+    errdefer sls_evaluator.dtor(this + sls_engine.m_evaluator, mem, sp)
+    ptr_vector_expr.ctor(this + sls_engine.m_assertions, mem, sp)
+    errdefer ptr_vector_expr.dtor(this + sls_engine.m_assertions, mem, sp)
+    sls_engine.updt_params(this, p, mem, sp)?
+    sls_tracker.updt_params(this + sls_engine.m_tracker, p, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls_engine.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer mpz_manager_false.dtor(this + sls_engine.m_mpz_manager, mem, sp)
+        defer powers.dtor(this + sls_engine.m_powers, mem, sp)
+        defer sls_tracker.dtor(this + sls_engine.m_tracker, mem, sp)
+        defer sls_evaluator.dtor(this + sls_engine.m_evaluator, mem, sp)
+        defer ptr_vector_expr.dtor(this + sls_engine.m_assertions, mem, sp)
+        mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, this + sls_engine.m_zero, mem, sp)?
+        mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, this + sls_engine.m_one, mem, sp)?
+        mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, this + sls_engine.m_two, mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@overflow(wrap) pub fn sls_engine.updt_params(this: u64, _p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let p = fp
+    sls_params.ctor(p, _p, mem, fp)?
+    defer sls_params.dtor(p, mem, fp)
+    { let v = sls_params.max_restarts(p, mem, fp)?; mem.set_u32(this, sls_engine.m_max_restarts, v) }
+    sls_tracker.set_random_seed(this + sls_engine.m_tracker, sls_params.random_seed(p, mem, fp)?, mem)
+    { let v = bool_u32(sls_params.walksat(p, mem, fp)?); mem.set_u32(this, sls_engine.m_walksat, v) }
+    { let v = bool_u32(sls_params.walksat_repick(p, mem, fp)?); mem.set_u32(this, sls_engine.m_walksat_repick, v) }
+    { let v = sls_params.paws_sp(p, mem, fp)?; mem.set_u32(this, sls_engine.m_paws_sp, v) }
+    mem.set_u32(this, sls_engine.m_paws, bool_u32(mem.u32(this, sls_engine.m_paws_sp) < 1024))
+    { let v = sls_params.wp(p, mem, fp)?; mem.set_u32(this, sls_engine.m_wp, v) }
+    { let v = sls_params.vns_mc(p, mem, fp)?; mem.set_u32(this, sls_engine.m_vns_mc, v) }
+    { let v = bool_u32(sls_params.vns_repick(p, mem, fp)?); mem.set_u32(this, sls_engine.m_vns_repick, v) }
+    { let v = sls_params.restart_base(p, mem, fp)?; mem.set_u32(this, sls_engine.m_restart_base, v) }
+    mem.set_u32(this, sls_engine.m_restart_next, mem.u32(this, sls_engine.m_restart_base))
+    { let v = bool_u32(sls_params.restart_init(p, mem, fp)?); mem.set_u32(this, sls_engine.m_restart_init, v) }
+    { let v = bool_u32(sls_params.early_prune(p, mem, fp)?); mem.set_u32(this, sls_engine.m_early_prune, v) }
+    { let v = bool_u32(sls_params.random_offset(p, mem, fp)?); mem.set_u32(this, sls_engine.m_random_offset, v) }
+    { let v = bool_u32(sls_params.rescore(p, mem, fp)?); mem.set_u32(this, sls_engine.m_rescore, v) }
+    // Andreas: Would cause trouble because repick requires an assertion being picked before which is not the case in GSAT.
+    if mem.u32(this, sls_engine.m_walksat_repick) != 0 && !(mem.u32(this, sls_engine.m_walksat) != 0) {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_engine_cpp_11c4, 74, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+        invoke_exit_action(107, mem, fp)?
+    }
+    if mem.u32(this, sls_engine.m_vns_repick) != 0 && !(mem.u32(this, sls_engine.m_walksat) != 0) {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_engine_cpp_11c4, 76, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+        invoke_exit_action(107, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls_engine.full_eval(this: u64, mdl: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _scm = fp
+    model.scoped_model_completion.ctor_model_r_bool(_scm, mdl, true, mem, fp)?
+    defer model.scoped_model_completion.dtor(_scm, mem, fp)
+    {
+        let __range1: u64 = this + sls_engine.m_assertions
+        let __begin1: u64 = vector_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let a: u64 = mem.u64(__begin1)
+            if !ast_manager.inc(mem.u64(this, sls_engine.m_manager), mem, fp) {
+                return false
+            }
+            if !model.is_true_expr_p(mdl, a, mem, fp)? {
+                return false
+            }
+            __begin1 += 8
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn sls_engine.top_score(this: u64, move mem: [u8], sp: u64) -> f64 needs { Os } {
+    let top_sum: f64 = 0.0
+    {
+        let __range1: u64 = this + sls_engine.m_assertions
+        let __begin1: u64 = vector_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let e: u64 = mem.u64(__begin1)
+            let t1: f64 = ({ let p = sls_tracker.get_score(this + sls_engine.m_tracker, e, mem, sp); mem.f64(p) })
+            top_sum += t1
+            __begin1 += 8
+        }
+    }
+    sls_tracker.set_top_sum(this + sls_engine.m_tracker, top_sum, mem)
+    return top_sum
+}
+
+@overflow(wrap) pub fn sls_engine.rescore(this: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    sls_evaluator.update_all(this + sls_engine.m_evaluator, mem, sp)?
+    mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_full_evals, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_full_evals) + 1)
+    return sls_engine.top_score(this, mem, sp)
+}
+
+@overflow(wrap) pub fn sls_engine.serious_score(this: u64, fd: u64, new_value: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    sls_evaluator.serious_update(this + sls_engine.m_evaluator, fd, new_value, mem, sp)?
+    mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals) + 1)
+    return sls_tracker.get_top_sum(this + sls_engine.m_tracker, mem)
+}
+
+@overflow(wrap) pub fn sls_engine.incremental_score(this: u64, fd: u64, new_value: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    sls_evaluator.update(this + sls_engine.m_evaluator, fd, new_value, mem, sp)?
+    mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals) + 1)
+    return sls_tracker.get_top_sum(this + sls_engine.m_tracker, mem)
+}
+
+@overflow(wrap) pub fn sls_engine.incremental_score_prune(this: u64, fd: u64, new_value: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_incr_evals) + 1)
+    if sls_evaluator.update_prune(this + sls_engine.m_evaluator, fd, new_value, mem, sp)? != 0 {
+        return sls_tracker.get_top_sum(this + sls_engine.m_tracker, mem)
+    } else {
+        return -1.7976931348623157e308
+    }
+}
+
+// checks whether the score outcome of a given move is better than the previous score
+@overflow(wrap) pub fn sls_engine.what_if(this: u64, fd: u64, fd_inx: u64, temp: u64, best_score: u64, best_const: u64, best_value: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let r: f64 = 0.0
+    if mem.u32(this, sls_engine.m_early_prune) != 0 {
+        r = sls_engine.incremental_score_prune(this, fd, temp, mem, sp)?
+    } else {
+        r = sls_engine.incremental_score(this, fd, temp, mem, sp)?
+    }
+    // Andreas: Had this idea on my last day. Maybe we could add a noise here similar to the one that worked so well for ucb assertion selection.
+    // r += 0.0001 * m_tracker.get_random_uint(8);
+    // Andreas: For some reason it is important to use > here instead of >=. Probably related to preferring the LSB.
+    if r > mem.f64(best_score) {
+        mem.set_f64(best_score, 0, r)
+        mem.set_u32(best_const, 0, mem.u32(fd_inx))
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, best_value, temp, mem, sp)?
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn sls_engine.mk_add(this: u64, bv_sz: u32, old_value: u64, add_value: u64, result: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let temp = fp
+    mpz.ctor(temp, mem)
+    let mask = fp + 16
+    mpz.ctor(mask, mem)
+    let mask2 = fp + 32
+    mpz.ctor(mask2, mem)
+    mpz_manager_false.add(this + sls_engine.m_mpz_manager, old_value, add_value, temp, mem, fp)?
+    mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, mask, powers.op_call(this + sls_engine.m_powers, bv_sz, mem, fp)?, mem, fp)?
+    mpz_manager_false.bitwise_not(this + sls_engine.m_mpz_manager, bv_sz, mask, mask2, mem, fp)?
+    mpz_manager_false.bitwise_and(this + sls_engine.m_mpz_manager, temp, mask2, result, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, temp, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, mask, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, mask2, mem, fp)?
+}
+
+@overflow(wrap) pub fn sls_engine.mk_inc(this: u64, bv_sz: u32, old_value: u64, incremented: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let shift = fp
+    mpz_manager_false.add(this + sls_engine.m_mpz_manager, old_value, this + sls_engine.m_one, incremented, mem, fp)?
+    if mpz_manager_false.is_power_of_two_mpz_r_unsigned_int_r(this + sls_engine.m_mpz_manager, incremented, shift, mem) && mem.u32(shift) == bv_sz {
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, incremented, this + sls_engine.m_zero, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls_engine.mk_dec(this: u64, bv_sz: u32, old_value: u64, decremented: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mpz_manager_false.is_zero(old_value, mem) {
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, decremented, powers.op_call(this + sls_engine.m_powers, bv_sz, mem, sp)?, mem, sp)?
+        mpz_manager_false.dec(this + sls_engine.m_mpz_manager, decremented, mem, sp)?
+    } else {
+        mpz_manager_false.sub(this + sls_engine.m_mpz_manager, old_value, this + sls_engine.m_one, decremented, mem, sp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn sls_engine.mk_inv(this: u64, bv_sz: u32, old_value: u64, inverted: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mpz_manager_false.bitwise_not(this + sls_engine.m_mpz_manager, bv_sz, old_value, inverted, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls_engine.mk_flip(this: u64, s: u64, old_value: u64, bit: u32, flipped: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, flipped, this + sls_engine.m_zero, mem, fp)?
+    if bv_recognizers.is_bv_sort(this + sls_engine.m_bv_util, s, mem) {
+        let mask = fp
+        mpz.ctor(mask, mem)
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, mask, powers.op_call(this + sls_engine.m_powers, bit, mem, fp)?, mem, fp)?
+        mpz_manager_false.bitwise_xor(this + sls_engine.m_mpz_manager, old_value, mask, flipped, mem, fp)?
+        mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, mask, mem, fp)?
+    } else if ast_manager.is_bool_sort_p_c(mem.u64(this, sls_engine.m_manager), s, mem) {
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, flipped, if mpz_manager_false.is_zero(old_value, mem) { this + sls_engine.m_one } else { this + sls_engine.m_zero }, mem, fp)?
+    } else {
+        notify_assertion_violation(S_src_ast_sls_sls_bv_engine_cpp_11c4, 219, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+        invoke_exit_action(107, mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn sls_engine.mk_random_move(this: u64, unsat_constants: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let rnd_mv: u32 = 0
+    let ucc: u32 = vector_func_decl_p_false.size(unsat_constants, mem)
+    let rc: u32 = sls_tracker.get_random_uint(this + sls_engine.m_tracker, (if ucc < 16 { 4i32 } else { if ucc < 256 { 8i32 } else { if ucc < 4096 { 12i32 } else { if ucc < 65536 { 16i32 } else { 32i32 } } } }).to_u32(), mem) % ucc
+    let fd: u64 = mem.u64(vector_func_decl_p_false.op_index_unsigned_int(unsat_constants, rc, mem))
+    let new_value = fp
+    mpz.ctor(new_value, mem)
+    let srt: u64 = func_decl.get_range(fd, mem)
+    if ast_manager.is_bool_sort_p_c(mem.u64(this, sls_engine.m_manager), srt, mem) {
+        mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, new_value, if mpz_manager_false.is_zero(sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp), mem) { this + sls_engine.m_one } else { this + sls_engine.m_zero }, mem, fp)?
+    } else {
+        if mpz_manager_false.is_one(sls_tracker.get_random_bool(this + sls_engine.m_tracker, mem), mem) {
+            rnd_mv = 2
+        }
+        if mpz_manager_false.is_one(sls_tracker.get_random_bool(this + sls_engine.m_tracker, mem), mem) {
+            rnd_mv += 1
+        }
+        // Andreas: The other option would be to scale the probability for flips according to the bit-width.
+        // * unsigned bv_sz2 = m_bv_util.get_bv_size(srt);
+        // rnd_mv = m_tracker.get_random_uint(16) % (bv_sz2 + 3);
+        // if (rnd_mv > 3) rnd_mv = 0; */
+        let mt: u32 = rnd_mv
+        // Andreas: Christoph claimed inversion doesn't make sense, let's do a flip instead. Is this really true?
+        if mt.to_i32() == sls_engine.MV_INV.to_i32() {
+            mt = sls_engine.MV_FLIP
+        }
+        let bit: u32 = 0
+        match mt.to_i32() {
+            0 => {
+                {
+                    let bv_sz: u32 = bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, srt, mem)
+                    bit = sls_tracker.get_random_uint(this + sls_engine.m_tracker, (if bv_sz < 16 { 4i32 } else { if bv_sz < 256 { 8i32 } else { if bv_sz < 4096 { 12i32 } else { if bv_sz < 65536 { 16i32 } else { 32i32 } } } }).to_u32(), mem) % bv_sz
+                    let t1: u64 = sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp)
+                    sls_engine.mk_flip(this, func_decl.get_range(fd, mem), t1, bit, new_value, mem, fp)?
+                }
+            }
+            1 => {
+                let t2: u64 = sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp)
+                sls_engine.mk_inc(this, bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, func_decl.get_range(fd, mem), mem), t2, new_value, mem, fp)?
+            }
+            2 => {
+                let t3: u64 = sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp)
+                sls_engine.mk_dec(this, bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, func_decl.get_range(fd, mem), mem), t3, new_value, mem, fp)?
+            }
+            3 => {
+                let t4: u64 = sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp)
+                sls_engine.mk_inv(this, bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, func_decl.get_range(fd, mem), mem), t4, new_value, mem, fp)?
+            }
+            _ => {
+                {
+                    notify_assertion_violation(S_src_ast_sls_sls_bv_engine_cpp_11c4, 268, S_NOT_IMPLEMENTED_YET_6657, mem, fp)
+                    invoke_exit_action(107, mem, fp)?
+                }
+            }
+        }
+    }
+    sls_evaluator.serious_update(this + sls_engine.m_evaluator, fd, new_value, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, new_value, mem, fp)?
+}
+
+// finds the move that increased score the most. returns best_const = -1, if no increasing move exists.
+@overflow(wrap) pub fn sls_engine.find_best_move(this: u64, to_evaluate: u64, score: f64, best_const: u64, best_value: u64, new_bit: u64, move_: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let old_value = fp
+    mpz.ctor(old_value, mem)
+    let temp = fp + 16
+    mpz.ctor(temp, mem)
+    let bv_sz: u32 = 0
+    let new_score = fp + 32
+    mem.set_f64(new_score, 0, score)
+    // Andreas: Introducting a bit of randomization by using a random offset and a random direction to go through the candidate list.
+    let sz: u32 = vector_func_decl_p_false.size(to_evaluate, mem)
+    let offset: u32 = if mem.u32(this, sls_engine.m_random_offset) != 0 { sls_tracker.get_random_uint(this + sls_engine.m_tracker, 16, mem) % sz } else { 0u32 }
+    {
+        let j: u32 = 0
+        while j < sz {
+            let i: u32 = j + offset
+            if i >= sz {
+                i -= sz
+            }
+            // for (unsigned i = 0; i < to_evaluate.size(); i++) {
+            let fd: u64 = mem.u64(vector_func_decl_p_false.op_index_unsigned_int(to_evaluate, i, mem))
+            let srt: u64 = func_decl.get_range(fd, mem)
+            bv_sz = if ast_manager.is_bool_sort_p_c(mem.u64(this, sls_engine.m_manager), srt, mem) { 1u32 } else { bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, srt, mem) }
+            mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, old_value, sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp), mem, fp)?
+            // first try to flip every bit
+            {
+                let j: u32 = 0
+                while j < bv_sz {
+                    // What would happen if we flipped bit #i ?
+                    sls_engine.mk_flip(this, srt, old_value, j, temp, mem, fp)?
+                    mem.set_u32(fp, 40, i)
+                    if sls_engine.what_if(this, fd, fp + 40, temp, new_score, best_const, best_value, mem, fp)? {
+                        mem.set_u32(new_bit, 0, j)
+                        mem.set_u32(move_, 0, sls_engine.MV_FLIP)
+                    }
+                    j += 1
+                }
+            }
+            if bv_recognizers.is_bv_sort(this + sls_engine.m_bv_util, srt, mem) && bv_sz > 1 {
+                if !mpz_manager_false.is_even(this + sls_engine.m_mpz_manager, old_value, mem) {
+                    // for odd values, try +1
+                    sls_engine.mk_inc(this, bv_sz, old_value, temp, mem, fp)?
+                    mem.set_u32(fp, 40, i)
+                    if sls_engine.what_if(this, fd, fp + 40, temp, new_score, best_const, best_value, mem, fp)? {
+                        mem.set_u32(move_, 0, sls_engine.MV_INC)
+                    }
+                } else {
+                    // for even values, try -1
+                    sls_engine.mk_dec(this, bv_sz, old_value, temp, mem, fp)?
+                    mem.set_u32(fp, 40, i)
+                    if sls_engine.what_if(this, fd, fp + 40, temp, new_score, best_const, best_value, mem, fp)? {
+                        mem.set_u32(move_, 0, sls_engine.MV_DEC)
+                    }
+                }
+                // try inverting
+                sls_engine.mk_inv(this, bv_sz, old_value, temp, mem, fp)?
+                mem.set_u32(fp, 40, i)
+                if sls_engine.what_if(this, fd, fp + 40, temp, new_score, best_const, best_value, mem, fp)? {
+                    mem.set_u32(move_, 0, sls_engine.MV_INV)
+                }
+            }
+            // reset to what it was before
+            let _ = sls_engine.incremental_score(this, fd, old_value, mem, fp)?
+            j += 1
+        }
+    }
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, old_value, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, temp, mem, fp)?
+    return mem.f64(new_score)
+}
+
+// finds the move that increased score the most. returns best_const = -1, if no increasing move exists.
+@overflow(wrap) pub fn sls_engine.find_best_move_mc(this: u64, to_evaluate: u64, score: f64, best_const: u64, best_value: u64, move mem: [u8], sp: u64) -> f64 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let old_value = fp
+    mpz.ctor(old_value, mem)
+    let temp = fp + 16
+    mpz.ctor(temp, mem)
+    let temp2 = fp + 32
+    mpz.ctor(temp2, mem)
+    let bv_sz: u32 = 0
+    let new_score = fp + 48
+    mem.set_f64(new_score, 0, score)
+    // Andreas: Introducting a bit of randomization by using a random offset and a random direction to go through the candidate list.
+    let sz: u32 = vector_func_decl_p_false.size(to_evaluate, mem)
+    let offset: u32 = if mem.u32(this, sls_engine.m_random_offset) != 0 { sls_tracker.get_random_uint(this + sls_engine.m_tracker, 16, mem) % sz } else { 0u32 }
+    {
+        let j: u32 = 0
+        while j < sz {
+            let i: u32 = j + offset
+            if i >= sz {
+                i -= sz
+            }
+            // for (unsigned i = 0; i < to_evaluate.size(); i++) {
+            let fd: u64 = mem.u64(vector_func_decl_p_false.op_index_unsigned_int(to_evaluate, i, mem))
+            let srt: u64 = func_decl.get_range(fd, mem)
+            bv_sz = if ast_manager.is_bool_sort_p_c(mem.u64(this, sls_engine.m_manager), srt, mem) { 1u32 } else { bv_util.get_bv_size_sort_p_c(this + sls_engine.m_bv_util, srt, mem) }
+            mpz_manager_false.set_mpz_r_mpz_r(this + sls_engine.m_mpz_manager, old_value, sls_tracker.get_value_func_decl_p(this + sls_engine.m_tracker, fd, mem, fp), mem, fp)?
+            if bv_recognizers.is_bv_sort(this + sls_engine.m_bv_util, srt, mem) && bv_sz > 2 {
+                {
+                    let j: u32 = 0
+                    while j < bv_sz {
+                        sls_engine.mk_flip(this, srt, old_value, j, temp, mem, fp)?
+                        {
+                            let l: u32 = 0
+                            while l < mem.u32(this, sls_engine.m_vns_mc) && l < bv_sz / 2 {
+                                let k: u32 = sls_tracker.get_random_uint(this + sls_engine.m_tracker, 16, mem) % bv_sz
+                                while k == j {
+                                    k = sls_tracker.get_random_uint(this + sls_engine.m_tracker, 16, mem) % bv_sz
+                                }
+                                sls_engine.mk_flip(this, srt, temp, k, temp2, mem, fp)?
+                                mem.set_u32(fp, 56, i)
+                                let _ = sls_engine.what_if(this, fd, fp + 56, temp2, new_score, best_const, best_value, mem, fp)?
+                                l += 1
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+            // reset to what it was before
+            let _ = sls_engine.incremental_score(this, fd, old_value, mem, fp)?
+            j += 1
+        }
+    }
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, old_value, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, temp, mem, fp)?
+    mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, temp2, mem, fp)?
+    return mem.f64(new_score)
+}
+
+// main search loop
+@overflow(wrap) pub fn sls_engine.search(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let jmp: i32 = 0
+    let res: i32 = 0
+    let new_const = fp
+    let new_bit = fp + 4
+    let new_value = fp + 8
+    let move_ = fp + 24
+    let pc1: i32 = 0
+    loop {
+        if pc1 <= 0 {
+            res = l_undef
+            let score: f64 = 0.0
+            mem.set_u32(new_const, 0, 4294967295)
+            mpz.ctor(new_value, mem)
+            score = sls_engine.rescore(this, mem, fp)?
+            while sls_engine.check_restart(this, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_moves), mem) != 0 {
+                if !ast_manager.inc(mem.u64(this, sls_engine.m_manager), mem, fp) {
+                    return l_undef
+                }
+                mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_moves, mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_moves) + 1)
+                // Andreas: Every base restart interval ...
+                if mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_moves) % mem.u32(this, sls_engine.m_restart_base) == 0 {
+                    // ... potentially smooth the touched counters ...
+                    sls_tracker.ucb_forget(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, fp)
+                    // ... or normalize the top-level score.
+                    if mem.u32(this, sls_engine.m_rescore) != 0 {
+                        score = sls_engine.rescore(this, mem, fp)?
+                    }
+                }
+                // get candidate variables
+                let to_evaluate: u64 = sls_tracker.get_unsat_constants(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, fp)?
+                if vector_func_decl_p_false.empty(to_evaluate, mem) {
+                    res = l_true
+                    pc1 = 1
+                    jmp = 1
+                    break
+                }
+                // random walk with probability wp / 1024
+                if mem.u32(this, sls_engine.m_wp) != 0 && sls_tracker.get_random_uint(this + sls_engine.m_tracker, 10, mem) < mem.u32(this, sls_engine.m_wp) {
+                    sls_engine.mk_random_move(this, to_evaluate, mem, fp)?
+                    score = sls_tracker.get_top_sum(this + sls_engine.m_tracker, mem)
+                    continue
+                }
+                mem.set_u32(new_const, 0, 4294967295)
+                // find best increasing move
+                score = sls_engine.find_best_move(this, to_evaluate, score, new_const, new_value, new_bit, move_, mem, fp)?
+                // use Monte Carlo 2-bit-flip sampling if no increasing move was found previously
+                if mem.u32(this, sls_engine.m_vns_mc) != 0 && mem.u32(new_const) == 4294967295 {
+                    score = sls_engine.find_best_move_mc(this, to_evaluate, score, new_const, new_value, mem, fp)?
+                }
+                // repick assertion if no increasing move was found previously
+                if mem.u32(this, sls_engine.m_vns_repick) != 0 && mem.u32(new_const) == 4294967295 {
+                    let q: u64 = sls_tracker.get_new_unsat_assertion(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, fp)
+                    // only apply if another unsatisfied assertion actually exists
+                    if q != 0 {
+                        let to_evaluate2: u64 = sls_tracker.get_unsat_constants_walksat(this + sls_engine.m_tracker, q, mem, fp)?
+                        score = sls_engine.find_best_move(this, to_evaluate2, score, new_const, new_value, new_bit, move_, mem, fp)?
+                        if mem.u32(new_const) != 4294967295 {
+                            let fd: u64 = mem.u64(vector_func_decl_p_false.op_index_unsigned_int(to_evaluate2, mem.u32(new_const), mem))
+                            score = sls_engine.serious_score(this, fd, new_value, mem, fp)?
+                            continue
+                        }
+                    }
+                }
+                // randomize if no increasing move was found
+                if mem.u32(new_const) == 4294967295 {
+                    if mem.u32(this, sls_engine.m_walksat_repick) != 0 {
+                        sls_evaluator.randomize_local_ptr_vector_expr_r(this + sls_engine.m_evaluator, this + sls_engine.m_assertions, mem, fp)?
+                    } else {
+                        sls_evaluator.randomize_local_ptr_vector_func_decl_r(this + sls_engine.m_evaluator, to_evaluate, mem, fp)?
+                    }
+                    score = sls_tracker.get_top_sum(this + sls_engine.m_tracker, mem)
+                    // update assertion weights if a weighting is enabled (sp < 1024)
+                    if mem.u32(this, sls_engine.m_paws) != 0 {
+                        {
+                            let __range4: u64 = this + sls_engine.m_assertions
+                            let __begin4: u64 = vector_expr_p_false.begin(__range4, mem)
+                            let __end4: u64 = vector_expr_p_false.end(__range4, mem)
+                            while __begin4 != __end4 {
+                                let q: u64 = mem.u64(__begin4)
+                                // smooth weights with probability sp / 1024
+                                if sls_tracker.get_random_uint(this + sls_engine.m_tracker, 10, mem) < mem.u32(this, sls_engine.m_paws_sp) {
+                                    if mpz_manager_false.eq(this + sls_engine.m_mpz_manager, sls_tracker.get_value_expr_p(this + sls_engine.m_tracker, q, mem, fp), this + sls_engine.m_one, mem, fp) {
+                                        sls_tracker.decrease_weight(this + sls_engine.m_tracker, q, mem, fp)
+                                    }
+                                // increase weights otherwise
+                                } else if mpz_manager_false.eq(this + sls_engine.m_mpz_manager, sls_tracker.get_value_expr_p(this + sls_engine.m_tracker, q, mem, fp), this + sls_engine.m_zero, mem, fp) {
+                                    sls_tracker.increase_weight(this + sls_engine.m_tracker, q, mem, fp)
+                                }
+                                __begin4 += 8
+                            }
+                        }
+                    }
+                } else {
+                    // otherwise, apply most increasing move
+                    let fd: u64 = mem.u64(vector_func_decl_p_false.op_index_unsigned_int(to_evaluate, mem.u32(new_const), mem))
+                    score = sls_engine.serious_score(this, fd, new_value, mem, fp)?
+                }
+            }
+            if jmp == 1 {
+                jmp = 0
+                continue
+            }
+        }
+        mpz_manager_false.del_mpz_r(this + sls_engine.m_mpz_manager, new_value, mem, fp)?
+        return res
+    }
+}
+
+@overflow(wrap) pub fn sls_engine.op_call(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    sls_tracker.initialize_ptr_vector_expr_r(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, sp)?
+    sls_tracker.reset(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, sp)?
+    if mem.u32(this, sls_engine.m_restart_init) != 0 {
+        sls_tracker.randomize(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, sp)?
+    }
+    return sls_engine.search_loop(this, mem, sp)?
+}
+
+@overflow(wrap) pub fn sls_engine.search_loop(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let res: i32 = l_undef
+    loop {
+        if !ast_manager.inc(mem.u64(this, sls_engine.m_manager), mem, sp) {
+            return l_undef
+        }
+        // report_tactic_progress("Searching... restarts left:", m_max_restarts - m_stats.m_restarts);
+        res = sls_engine.search(this, mem, sp)?
+        if res == l_undef {
+            if mem.u32(this, sls_engine.m_restart_init) != 0 {
+                sls_tracker.randomize(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, sp)?
+            } else {
+                sls_tracker.reset(this + sls_engine.m_tracker, this + sls_engine.m_assertions, mem, sp)?
+            }
+        }
+        if !((res != l_true && ({ let t1: u32 = mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_restarts); mem.set_u32(this, sls_engine.m_stats + bv.sls_stats.m_restarts, t1 + 1); t1 < mem.u32(this, sls_engine.m_max_restarts) }))) { break }
+    }
+    let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_restarts_053d, mem), mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_restarts), mem, sp), S_flips_cc34, mem), mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_moves), mem, sp), S_fps_c57a, mem), mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_moves).to_f64() / stopwatch.get_current_seconds(this + sls_engine.m_stats + bv.sls_stats.m_stopwatch, mem, sp), mem, sp), S_x_5f54, mem), F_cxx.endl, mem, sp)
+    return res
+}
+
+// Andreas: Needed for Armin's restart scheme if we don't want to use loops.
+// double sls_engine::get_restart_armin(unsigned cnt_restarts)
+// {
+//    unsigned outer_id = (unsigned)(0.5 + sqrt(0.25 + 2 * cnt_restarts));
+//    unsigned inner_id = cnt_restarts - (outer_id - 1) * outer_id / 2;
+//    return pow((double) _RESTART_CONST_ARMIN_, (int) inner_id + 1);
+// }
+@overflow(wrap) pub fn sls_engine.check_restart(this: u64, curr_value: u32, move mem: [u8]) -> u32 {
+    if curr_value > mem.u32(this, sls_engine.m_restart_next) {
+        // Andreas: My own scheme (= 1) seems to work best. Other schemes are disabled so that we save one parameter.
+        //         I leave the other versions as comments in case you want to try it again somewhen.
+        // #if _RESTART_SCHEME_ == 5
+        //         m_restart_next += (unsigned)(m_restart_base * pow(_RESTART_CONST_ARMIN_, m_stats.m_restarts));
+        // #elif _RESTART_SCHEME_ == 4
+        //         m_restart_next += (m_stats.m_restarts & (m_stats.m_restarts + 1)) ? m_restart_base : (m_restart_base * m_stats.m_restarts + 1);
+        // #elif _RESTART_SCHEME_ == 3
+        //         m_restart_next += (unsigned)get_restart_armin(m_stats.m_restarts + 1) * m_restart_base;
+        // #elif _RESTART_SCHEME_ == 2
+        //         m_restart_next += get_luby(m_stats.m_restarts + 1) * m_restart_base;
+        // #elif _RESTART_SCHEME_ == 1
+        //         if (m_stats.m_restarts & 1)
+        //             m_restart_next += m_restart_base;
+        //         else
+        //             m_restart_next += (2 << (m_stats.m_restarts >> 1)) * m_restart_base;
+        // #else
+        //         m_restart_limit += m_restart_base;
+        // #endif
+        if mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_restarts) & 1 != 0 {
+            mem.set_u32(this, sls_engine.m_restart_next, mem.u32(this, sls_engine.m_restart_next) + mem.u32(this, sls_engine.m_restart_base))
+        } else {
+            mem.set_u32(this, sls_engine.m_restart_next, mem.u32(this, sls_engine.m_restart_next) + (2 << (mem.u32(this, sls_engine.m_stats + bv.sls_stats.m_restarts) >> 1).to_i32()).to_u32() * mem.u32(this, sls_engine.m_restart_base))
+        }
+        return 0
+    }
+    return 1
+}

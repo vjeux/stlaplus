@@ -1,12 +1,13 @@
 // The website. `make(directory)` writes it, and `web/build.mjs` calls that. `node site/make.mjs` writes BENCHMARKS.md and out/card/card.html, from which assets/card.png is drawn.
 // release.json has what a release changes: the version, the systems it is there for, and for each project its number of models, TLC's seconds and those of sTLA+ with one worker.
 // `eight` has the same for the long models with eight workers, and `slower` those that TLC checks faster then.
+// `measured` is the version that was measured, if a later one is as fast.
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '..');
-const { version, systems, projects, eight, slower } = JSON.parse(readFileSync(join(here, 'release.json'), 'utf8'));
+const { version, measured = version, systems, projects, eight, slower } = JSON.parse(readFileSync(join(here, 'release.json'), 'utf8'));
 // The rows of the page: these projects, after all models together with one worker and the long ones with eight.
 const SHOWN = [['MongoDB', 'mongodb/mongo'], ['Microsoft CCF', 'microsoft/CCF']];
 const SYSTEMS = {
@@ -57,7 +58,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 ${models(all[0])} from ${projects.length} projects that companies and foundations have published on GitHub. TLC takes ${time(all[1])} for all of them and sTLA+ ${time(all[2])}, so sTLA+ is ${times(all[1] / all[2])} times as fast. Exit codes and numbers of states are the same in all of them.
 
-Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and \`-XX:+UseParallelGC\`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models.
+Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and \`-XX:+UseParallelGC\`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models.${measured === version ? '' : ` This was measured with version ${measured}; ${version} takes as long, see its [page](https://github.com/vjeux/stlaplus/releases/tag/v${version}).`}
 
 | Project | Models | TLC | sTLA+ | Times as fast |
 |---|---:|---:|---:|---:|

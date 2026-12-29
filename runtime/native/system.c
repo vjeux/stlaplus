@@ -9,6 +9,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -222,7 +223,8 @@ int64_t stla_getrandom(void *b, size_t n, uint32_t flags) {
   return getrandom(b, n, flags);
 #endif
 }
-/// What Java says about the system, where that is not what the program says anyway (Linux, amd64, /tmp): its name (0), its version (1), the processor (2), and the folder for temporary files (3).
+/// What Java says about the system, where that is not what the program says anyway (Linux, amd64, /tmp): its name (0), its version (1), the processor (2), the folder for temporary files (3), and the home
+/// (4) and the name (5) of the user. These two are what the system knows about the user, whatever `HOME` and `USER` say; if it knows nobody, or a home of less than two letters, `HOME` counts, and then there is a question mark.
 size_t stla_about(int what, char *b, size_t n) {
   b[0] = 0;
 #if defined(__APPLE__)
@@ -235,6 +237,11 @@ size_t stla_about(int what, char *b, size_t n) {
 #elif defined(__APPLE__)
   if (what == 2) snprintf(b, n, "x86_64");
 #endif
+  if (what == 4 || what == 5) {
+    char t[8192]; struct passwd p, *r = 0; const char *s = !getpwuid_r(getuid(), &p, t, sizeof t, &r) && r ? what == 4 ? p.pw_dir : p.pw_name : 0;
+    if (what == 4 && (!s || strlen(s) < 2)) s = getenv("HOME");
+    snprintf(b, n, "%s", s && *s ? s : "?");
+  }
   b[n - 1] = 0;
   return strlen(b);
 }

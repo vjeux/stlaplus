@@ -1,19 +1,20 @@
 # The provers that are written in C++
 
-The proof manager of TLA+ starts other programs to do its proofs. Two of them are written in C++, and this directory has their ports to Blood:
+The proof manager of TLA+ starts other programs to do its proofs. Two of them are written in C++, and this directory has their ports to Blood. Apalache asks an older Z3, which is here as well:
 
 - `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The proof manager runs `ptl_to_trp -i FILE | ls4`.
 - `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. It runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`.
+- `z3-4.14/`: Z3 4.14.1, the library that Apalache calls. [Its page](z3-4.14/README.md) says how to build and use it, how it was checked, and what is different there. This page is about the other two.
 
 ## What is where
 
 - `translator/` reads the syntax tree that Clang makes of a C++ file, with all types resolved and all templates filled in, and writes Blood.
 - `runtime/` is written by hand: `*.blood` is memory, exceptions and the C library; `include/` has the parts of the C++ standard library that the programs use, written for this project to behave like the ones of GCC.
-- `ls4/` and `z3/` have one Blood file for each source file, with the same names, order and comments, and `gen/` for what belongs to no file: tables of virtual functions, strings, dispatch, and the functions that are not ported. `cxx/` comes from `runtime/include`, `runtime/` is a copy of the hand-written part.
+- `ls4/`, `z3/` and `z3-4.14/` have one Blood file for each source file, with the same names, order and comments, and `gen/` for what belongs to no file: tables of virtual functions, strings, dispatch, and the functions that are not ported. `cxx/` comes from `runtime/include`, `runtime/` is a copy of the hand-written part.
 
 ## How the C++ is represented
 
-- Memory is one array of bytes. A pointer is an index into it, objects have the same layout as in C++ on x86-64, and every access is checked against the end of the array.
+- Memory is one array of bytes. A pointer is an index into it, objects have the same layout as in C++ on x86-64, and every access is checked against the end of the array. The first 16 KB belong to nothing and are forbidden, so an access through a null pointer ends the program, as in C++. The runtime's own variables come after them.
 - A function gets the memory as `mem`, and the end of the free stack as `sp`. `mem.u32(p, place)` reads a field of the object at `p`, `mem.set_u32(p, place, v)` writes it. Only locals whose address is needed lie on that stack (`fp`), all others are Blood variables. Functions that need neither do not get them.
 - Small classes that are nothing but one number, such as `Lit`, are that number outside of memory.
 - `x.f(y)` is `X.f(x, y, ...)`. Overloads have their parameter types in the name. Each instance of a template is a function of its own.
@@ -52,7 +53,7 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 `tests/compare.cpp` runs an original and its port on the same files and compares what they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too: conflicts, decisions, instantiations, the count for `rlimit` and the others. The times are left out, and three statistics in which the port differs from the original: `memory`, `max-memory` and `num-allocs`. "The same" below means: the same except for these. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.
 
-**The state of these numbers.** On 25 December 2026 the library got the sizes of GCC 13.3 and three mistakes of the translator were corrected (see the end of "Whether something got lost"). Everything in this section was compared again with this version. Later corrections of the translator did not change the code of Z3 and LS4. Only the run with the original proof manager is older, from 23 December.
+**The state of these numbers.** On 25 December 2026 the library got the sizes of GCC 13.3 and three mistakes of the translator were corrected (see the end of "Whether something got lost"). Everything in this section was compared again with this version. Later corrections of the translator did not change the code of Z3 and LS4. On 29 December the runtime left the first 16 KB of memory free, which moved every variable by as much and changed nothing else; 1,474 files for Z3 and 513 for LS4 then gave the same as before, and Z3 the same as the original. Only the run with the original proof manager is older, from 23 December.
 
 **Two numbers for one class.** Until 25 December 2026 the translator knew a class by the name that Clang prints. Where a file says `template class theory_arith<mi_ext>;`, Clang prints that name there, and `theory_arith<smt::mi_ext>` in all other files. So 32 classes of Z3 counted as two (all of them are listed below). For 30 of them this did nothing. The other two are Z3's old solver for arithmetic, `smt::theory_arith<mi_ext>` and `<i_ext>`: `arith_value::init` finds them with a `dynamic_cast`, and that always failed. From then on Z3 did not know the bounds of any number there, went another way in its search, and with a limit such as `rlimit` it could say `unknown` where the original finds an answer, or the other way round.
 

@@ -16,6 +16,9 @@ import javax.tools.*;
 
 /** Runs javac up to its lowered trees: generics erased, inner classes, lambdas and enums flattened. */
 final class Front {
+  /** Whether the program comes from a language without checked exceptions, such as Scala: then javac's errors about them don't count. */
+  static boolean unchecked;
+  private static final Set<String> CHECKED = Set.of("compiler.err.unreported.exception.need.to.catch.or.throw", "compiler.err.except.never.thrown.in.try", "compiler.err.unreported.exception.implicit.close");
   /** Files that are left out. */
   static String skip = "";
   /** One run of javac. */
@@ -109,7 +112,7 @@ final class Front {
     StandardJavaFileManager fm = tool.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8);
     Iterable<? extends JavaFileObject> files = fm.getJavaFileObjectsFromPaths(rels.keySet());
     JavacTaskImpl t = (JavacTaskImpl) tool.getTask(null, fm, d -> {
-      if (d.getKind() == Diagnostic.Kind.ERROR) { errors++; if (errors <= 200) System.err.println(d); }
+      if (d.getKind() == Diagnostic.Kind.ERROR && !(unchecked && CHECKED.contains(d.getCode()))) { errors++; if (errors <= 200) System.err.println(d); }
     }, options, null, files, new Context());
     ctx = t.getContext();
     JavaCompiler c = JavaCompiler.instance(ctx);
@@ -117,6 +120,7 @@ final class Front {
     c.genEndPos = true;
     c.enterTrees(c.initModules(c.parseFiles((Iterable<JavaFileObject>) (Iterable) files)));
     Queue<Env<AttrContext>> q = c.flow(c.attribute(Todo.instance(ctx)));
+    if (unchecked && errors == 0) com.sun.tools.javac.util.Log.instance(ctx).nerrors = 0;
     types = Types.instance(ctx);
     syms = Symtab.instance(ctx);
     names = com.sun.tools.javac.util.Names.instance(ctx);

@@ -29,6 +29,8 @@ public final class Main {
         case "--resources": Out.resources = Paths.get(a[i + 1]); break;
         case "--nulls": Out.nulls = Paths.get(a[i + 1]); break;
         case "--nameless": Nulls.nameless = Paths.get(a[i + 1]); break;
+        case "--unchecked": Front.unchecked = Boolean.parseBoolean(a[i + 1]); break;
+        case "--starts": Out.starts = a[i + 1]; break;
         case "--skip": Front.skip = a[i + 1]; break;
         case "--suids": for (String l : Files.readAllLines(Paths.get(a[i + 1]))) { String[] x = l.split(" ", 3); Reflect.SUIDS.put(x[0], x[1]); if (x.length > 2) Reflect.FORMS.put(x[0], x[2]); } break;
         case "--reflect":
@@ -41,7 +43,11 @@ public final class Main {
     List<Front> fronts = new ArrayList<>();
     for (Path l : lib) fronts.add(new Front(List.of(l), true, List.of("--patch-module", "java.base=" + l, "-proc:none", "-nowarn", "-g", "-XDrawDiagnostics")));
     if (!ext.isEmpty()) fronts.add(new Front(ext, true, List.of("-proc:none", "-nowarn", "-g")));
-    if (!src.isEmpty()) fronts.add(new Front(src, false, List.of("-cp", cp, "-sourcepath", "/nonexistent", "-proc:none", "-nowarn", "-g", "-source", "11")));
+    if (!src.isEmpty()) {
+      List<String> o = new ArrayList<>(List.of("-cp", cp, "-sourcepath", "/nonexistent", "-proc:none", "-nowarn", "-g", "-source", "11"));
+      if (Front.unchecked) o.addAll(List.of("-Xmaxerrs", "1000000", "-XDshould-stop.ifError=FLOW"));
+      fronts.add(new Front(src, false, o));
+    }
     for (Front f : fronts) if (f.errors > 0) { System.err.println(f.errors + " errors"); System.exit(1); }
     t = lap("javac", t);
     Build b = new Build(fronts);

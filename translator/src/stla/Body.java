@@ -97,6 +97,7 @@ final class Body extends Emit {
     if (error != null) { ps.append(error).append(": Ex, "); as.append(error).append(", "); head.append("    vm.st(").append(k.at(k.slot())).append(", ").append(error).append(".ref())\n"); }
     code.accept(k);
     k.arrived(k.out.toString());
+    if (k.usesJump) head.append("    let jmp: i32 = 0\n");
     p.fx |= k.fx;
     m.nulls.addAll(p.nulls);
     if ((p.fx & Model.GC) == 0) return false;

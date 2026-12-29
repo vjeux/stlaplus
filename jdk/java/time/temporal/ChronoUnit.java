@@ -8,5 +8,7 @@ public enum ChronoUnit implements TemporalUnit {
   private final Duration length;
   ChronoUnit(String name, long s, int n) { this.name = name; length = Duration.ofSeconds(s, n); }
   public Duration getDuration() { return length; }
+  /** Whole units between two times. All units here are of a fixed length. */
+  public long between(Temporal from, Temporal to) { return from.nanosUntil(to) / length.toNanos(); }
   public String toString() { return name; }
 }

@@ -42,6 +42,7 @@ public class Thread implements Runnable {
     id = nextId();
     Thread parent = currentThread();
     daemon = parent != null && parent.daemon;
+    if (parent != null && parent.locals != null) for (Map.Entry<ThreadLocal<?>, Object> e : parent.locals.entrySet()) if (e.getKey() instanceof InheritableThreadLocal) { if (locals == null) locals = new HashMap<>(); locals.put(e.getKey(), ((InheritableThreadLocal) e.getKey()).childValue(e.getValue())); }
   }
   /** The object for the thread that runs `main`. */
   static Thread first() { Thread t = new Thread(null, null, "main"); t.state = 1; t.slot = 1; return t; }

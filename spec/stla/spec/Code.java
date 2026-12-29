@@ -441,7 +441,9 @@ final class Code {
   }
   /** Whether TLC has to do it, whatever the state is; and whether that can happen, also because there is no room for an answer. */
   static boolean always(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == IF && i.yes != null && i.no != null && always(i.yes) && always(i.no)) return true; return false; }
-  static boolean asks(Text l) { for (Ins i = l.first; i != null; i = i.next) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
+  static boolean asks(Text l) { return asks(l.first); }
+  /** The same from an instruction on. */
+  static boolean asks(Ins from) { for (Ins i = from; i != null; i = i.next) if (i.op == ASK || i.op == LOOK || i.op == CALL || i.op == LOOP && asks(i.yes) || i.op == IF && (i.yes != null && asks(i.yes) || i.no != null && asks(i.no))) return true; return false; }
   /** Places that are left to TLC because there was no more room. */
   int large() { return large(all); }
   private int large(Text l) { int n = 0; if (l != null) for (Ins i = l.first; i != null; i = i.next) n += i.op != ASK ? large(i.yes) + large(i.no) : reasons.get((int) i.k).startsWith(LARGE.getMessage()) ? 1 : 0; return n; }

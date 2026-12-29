@@ -1,0 +1,176 @@
+namespace z3
+
+// Translated from util/state_graph.h
+
+// ++
+// Copyright (c) 2020 Microsoft Corporation
+//
+// Module Name:
+//
+//    state_graph.h
+//
+// Abstract:
+//
+//    Data structure for incrementally tracking "live" and "dead" states in an
+//    abstract transition system.
+//
+// Author:
+//
+//    Caleb Stanford (calebstanford-msr / cdstanford) 2020-7
+//
+// --
+//    state_graph
+//
+//    Data structure which is capable of incrementally tracking
+//    live states and dead states.
+//
+//    "States" are integers. States and edges are added to the data
+//    structure incrementally.
+//    - States can be marked as "live" or "done".
+//      "Done" signals that (1) no more outgoing edges will be
+//      added and (2) the state will not be marked as live. The data
+//      structure then tracks
+//      which other states are live (can reach a live state), dead
+//      (can't reach a live state), or neither.
+//    - Some edges are labeled as not contained in a cycle. This is to
+//      optimize search if it is known by the user of the structure
+//      that no cycle will ever contain this edge.
+//
+//    Internally, we use union_find to identify states within an SCC,
+//    and incrementally update SCCs, while propagating backwards
+//    live and dead SCCs.
+// class state_graph
+pub const state_graph.sizeof: u64 = 152
+pub const state_graph.m_live: u64 = 0  // state_set
+pub const state_graph.m_dead: u64 = 8  // state_set
+pub const state_graph.m_unknown: u64 = 16  // state_set
+pub const state_graph.m_unexplored: u64 = 24  // state_set
+pub const state_graph.m_seen: u64 = 32  // state_set
+pub const state_graph.m_state_ufind: u64 = 40  // state_ufind
+pub const state_graph.m_sources: u64 = 64  // edge_rel
+pub const state_graph.m_targets: u64 = 88  // edge_rel
+pub const state_graph.m_sources_maybecycle: u64 = 112  // edge_rel
+pub const state_graph.m_state_pp: u64 = 136  // state_graph.state_pp
+@inline @overflow(wrap) pub fn state_graph.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    defer uint_set.dtor(this + state_graph.m_live, mem, sp)
+    defer uint_set.dtor(this + state_graph.m_dead, mem, sp)
+    defer uint_set.dtor(this + state_graph.m_unknown, mem, sp)
+    defer uint_set.dtor(this + state_graph.m_unexplored, mem, sp)
+    defer uint_set.dtor(this + state_graph.m_seen, mem, sp)
+    defer basic_union_find.dtor(this + state_graph.m_state_ufind, mem, sp)
+    defer u_map_uint_set.dtor(this + state_graph.m_sources, mem, sp)
+    defer u_map_uint_set.dtor(this + state_graph.m_targets, mem, sp)
+    defer u_map_uint_set.dtor(this + state_graph.m_sources_maybecycle, mem, sp)
+}
+
+// Wrapper for custom callback function for pretty printing states
+// struct state_graph.state_pp
+@derive(Copy, Eq) pub struct state_graph.state_pp { pub m_printer: u64, pub m_pp_state: u64 }
+@inline(always) @overflow(wrap) pub fn state_graph.state_pp.ld(a: u64, mem: [u8]) -> state_graph.state_pp { state_graph.state_pp { m_printer: mem.u64(a), m_pp_state: mem.u64(a, 8) } }
+@inline(always) @overflow(wrap) pub fn state_graph.state_pp.st(a: u64, v: state_graph.state_pp, move mem: [u8]) { mem.set_u64(a, 0, v.m_printer); mem.set_u64(a, 8, v.m_pp_state) }
+pub const state_graph.state_pp.zero: state_graph.state_pp = state_graph.state_pp { m_printer: 0, m_pp_state: 0 }
+pub const state_graph.state_pp.sizeof: u64 = 16
+
+// Pointer to object that owns m_pp_state, it must be passed as the first argument to m_pp_state
+// Pointer to function that pretty prints a state label into the stream (html-encoded if the last argument is true)
+@inline(always) @overflow(wrap) pub fn state_graph.state_pp.ctor(p: u64, f: u64) -> state_graph.state_pp {
+    let this: state_graph.state_pp = state_graph.state_pp { m_printer: 0, m_pp_state: 0 }
+    this.m_printer = p
+    this.m_pp_state = f
+    this
+}
+
+// call back to m_printer using m_pp_state to pretty print state_id to the given stream (html-encoded by default)
+//        All states are internally exactly one of:
+//        - live:       known to reach a live state
+//        - dead:       known to never reach a live state
+//        - unknown:    all outgoing edges have been added, but the
+//                      state is not known to be live or dead
+//        - unexplored: not all outgoing edges have been added
+//
+//        As SCCs are merged, some states become aliases, and a
+//        union find data structure collapses a now obsolete
+//        state to its current representative. m_seen keeps track
+//        of states we have seen, including obsolete states.
+//        Edges are saved in both from and to maps.
+//        A subset of edges are also marked as possibly being
+//        part of a cycle by being stored in m_sources_maybecycle.
+//        Pretty printer for states
+//        CLASS INVARIANTS
+//
+// ** To enable checking invariants, run z3 with -dbg:state_graph
+//            (must also be in debug mode) ***
+//
+//        State invariants:
+//        - live, dead, unknown, and unexplored form a partition of
+//          the set of roots in m_state_ufind
+//        - all of these are subsets of m_seen
+//        - everything in m_seen is an integer less than the number of variables
+//          in m_state_ufind
+//
+//        Edge invariants:
+//        - all edges are between roots of m_state_ufind
+//        - m_sources and m_targets are converses of each other
+//        - no self-loops
+//        - m_sources_maybecycle is a subrelation of m_sources
+//
+//        Relationship between states and edges:
+//        - every state with a live target is live
+//        - every state with a dead source is dead
+//        - every state with only dead targets is dead
+//        - there are no cycles of unknown states on maybecycle edges
+//    Output the whole state graph in dgml format into the file '.z3-state-graph.dgml'
+//    Output the whole state graph in dot format into the file '.z3-state-graph.dot'
+//        'Core' functions that modify the plain graph, without
+//        updating SCCs or propagating live/dead state information.
+//        These are for internal use only.
+// unexplored + seen
+// unknown + seen -> seen
+// unexplored -> unknown
+// unknown -> live
+// unknown -> dead
+//        Algorithmic search routines
+//        - live state propagation
+//        - dead state propagation
+//        - cycle / strongly-connected component detection
+@overflow(wrap) pub fn state_graph.ctor(this: u64, p: state_graph.state_pp, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.zero(this + state_graph.m_live, uint_set.sizeof)
+    uint_set.ctor(this + state_graph.m_live, mem, sp)
+    errdefer uint_set.dtor(this + state_graph.m_live, mem, sp)
+    mem.zero(this + state_graph.m_dead, uint_set.sizeof)
+    uint_set.ctor(this + state_graph.m_dead, mem, sp)
+    errdefer uint_set.dtor(this + state_graph.m_dead, mem, sp)
+    mem.zero(this + state_graph.m_unknown, uint_set.sizeof)
+    uint_set.ctor(this + state_graph.m_unknown, mem, sp)
+    errdefer uint_set.dtor(this + state_graph.m_unknown, mem, sp)
+    mem.zero(this + state_graph.m_unexplored, uint_set.sizeof)
+    uint_set.ctor(this + state_graph.m_unexplored, mem, sp)
+    errdefer uint_set.dtor(this + state_graph.m_unexplored, mem, sp)
+    mem.zero(this + state_graph.m_seen, uint_set.sizeof)
+    uint_set.ctor(this + state_graph.m_seen, mem, sp)
+    errdefer uint_set.dtor(this + state_graph.m_seen, mem, sp)
+    mem.zero(this + state_graph.m_state_ufind, basic_union_find.sizeof)
+    basic_union_find.ctor(this + state_graph.m_state_ufind, mem, sp)
+    errdefer basic_union_find.dtor(this + state_graph.m_state_ufind, mem, sp)
+    mem.zero(this + state_graph.m_sources, u_map_uint_set.sizeof)
+    u_map_uint_set.ctor(this + state_graph.m_sources, mem, sp)?
+    errdefer u_map_uint_set.dtor(this + state_graph.m_sources, mem, sp)
+    mem.zero(this + state_graph.m_targets, u_map_uint_set.sizeof)
+    u_map_uint_set.ctor(this + state_graph.m_targets, mem, sp)?
+    errdefer u_map_uint_set.dtor(this + state_graph.m_targets, mem, sp)
+    mem.zero(this + state_graph.m_sources_maybecycle, u_map_uint_set.sizeof)
+    u_map_uint_set.ctor(this + state_graph.m_sources_maybecycle, mem, sp)?
+    errdefer u_map_uint_set.dtor(this + state_graph.m_sources_maybecycle, mem, sp)
+    state_graph.state_pp.st(this + state_graph.m_state_pp, p, mem)
+}
+
+//        Exposed methods
+//
+//        These methods may be called in any order, as long as:
+//        - states are added before edges are added between them
+//        - outgoing edges are not added from a done state
+//        - a done state is not marked as live
+//        - edges are not added creating a cycle containing an edge with
+//          maybecycle = false (this is not necessary for soundness, but
+//          prevents completeness for successfully detecting dead states)
+//        Pretty printing

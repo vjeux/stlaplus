@@ -26,9 +26,9 @@ const F_NONE: i32 = 128
     rt.initFile(C_FILE0, 0, F_READ, 65536, mem)
     rt.initFile(C_FILE0 + 64, 1, F_WRITE | (if Os.isatty(1) == 1 { F_LINE } else { 0 }), 65536, mem)
     rt.initFile(C_FILE0 + 128, 2, F_WRITE | F_NONE, 1024, mem)
-    mem.set_u64(16, 0, C_FILE0)
-    mem.set_u64(24, 0, C_FILE0 + 64)
-    mem.set_u64(32, 0, C_FILE0 + 128)
+    mem.set_u64(LOW + 16, 0, C_FILE0)
+    mem.set_u64(LOW + 24, 0, C_FILE0 + 64)
+    mem.set_u64(LOW + 32, 0, C_FILE0 + 128)
 }
 @overflow(wrap) fn rt.writeAll(fd: i32, a: u64, n: u64, move mem: [u8]) -> bool needs { Os } {
     let i: u64 = 0
@@ -198,10 +198,12 @@ pub fn c.__assert_fail(e: u64, file: u64, line: u32, f: u64, move mem: [u8]) nee
 pub fn c.getenv(name: u64, mem: [u8]) -> u64 { 0 }
 pub fn c.signal(n: i32, f: u64) -> u64 { 0 }
 pub fn c.isatty(fd: i32) -> i32 needs { Os } { Os.isatty(fd) }
-@overflow(wrap) pub fn c.clock_gettime(id: i32, at: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(id, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n); r }
-@overflow(wrap) pub fn c.gettimeofday(at: u64, zone: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = Os.clock(0, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n / 1000); r }
-@overflow(wrap) pub fn c.time(at: u64, move mem: [u8]) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(0, mut t); if at != 0 { mem.set_i64(at, 0, t.s) }; t.s }
-@overflow(wrap) pub fn c.clock() -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(2, mut t); t.s * 1000000 + t.n / 1000 }
+/// The clocks have the numbers of Linux: 1 for the time since some moment, 2 for the time of the processor. Macs have others for these two and say that they do not know ours.
+fn rt.clock(id: i32, mut t: TimeSpec) -> i32 needs { Os } { let r = Os.clock(id, mut t); if r != 0 && (id == 1 || id == 2) { Os.clock(if id == 1 { 4 } else { 12 }, mut t) } else { r } }
+@overflow(wrap) pub fn c.clock_gettime(id: i32, at: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = rt.clock(id, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n); r }
+@overflow(wrap) pub fn c.gettimeofday(at: u64, zone: u64, move mem: [u8]) -> i32 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let r = rt.clock(0, mut t); mem.set_i64(at, 0, t.s); mem.set_i64(at, 8, t.n / 1000); r }
+@overflow(wrap) pub fn c.time(at: u64, move mem: [u8]) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = rt.clock(0, mut t); if at != 0 { mem.set_i64(at, 0, t.s) }; t.s }
+@overflow(wrap) pub fn c.clock() -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = rt.clock(2, mut t); t.s * 1000000 + t.n / 1000 }
 @overflow(wrap) pub fn c.getrusage(who: i32, at: u64, move mem: [u8]) -> i32 needs { Os } {
     let b: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let r = Os.rusage(who, mut b)

@@ -1,0 +1,1145 @@
+namespace z3
+
+// Translated from smt/theory_array_bapa.cpp
+
+// ++
+// Copyright (c) 2019 Microsoft Corporation
+//
+// Module Name:
+//
+//    theory_array_bapa.cpp
+//
+// Abstract:
+//
+//   Saturation procedure for BAPA predicates.
+//   Assume there is a predicate
+//
+//           Size(S, n)   for S : Array(T, Bool) and n : Int
+//
+//   The predicate is true if S is a set of size n.
+//
+//
+//                 Size(S, n), Size(T, m)
+//          S, T are intersecting. n != m or S != T
+// D  ---------------------------------------------------------
+//   Size(S, n) => Size(S\T, k1), Size(S n T, k2), n = k1 + k2
+//   Size(T, m) => Size(T\S, k3), SIze(S n T, k2), m = k2 + k3
+//
+//        Size(S, n)
+// P  --------------------
+//   Size(S, n) => n >= 0
+//
+//   Size(S, n), is infinite domain
+// B  ------------------------------
+//   Size(S, n) => default(S) = false
+//
+//   Size(S, n), Size(S, m)
+// F  --------------------------------
+//   Size(S, n), Size(S, m) =>  n = m
+//
+//   Fixing values during final check:
+//      Size(S, n)
+// V  -------------------
+//   assume value(n) = n
+//
+//    Size(S, n), S[i1], ..., S[ik]
+// O  -------------------------------
+//   ~distinct(i1, ... ik) or n >= k
+//
+//                  Size(S,n)
+// Ak --------------------------------------------------
+//   S[i1] & .. & S[ik] & distinct(i1, .., ik) or n < k
+//
+// Q: Is this sufficient? Axiom A1 could be adjusted to add new elements i' until there are k witnesses for Size(S, k).
+// This is quite bad when k is very large. Instead rely on stably infiniteness or other domain properties of the theories.
+//
+// When A is finite domain, or there are quantifiers there could be constraints that force domain sizes so domain sizes may have
+// to be enforced. A succinct way would be through domain comprehension assertions.
+//
+// Finite domains:
+//
+//   Size(S, n), is finite domain
+//   ----------------------------
+//          S <= |A|
+//
+//     Size(S, n), !S[i1], .... !S[ik],  S is finite domain
+//   ----------------------------------------------------------
+//   default(S) = false or ~distinct(i1,..,ik) or |A| - k <= n
+//
+//
+//    ~Size(S, m) is negative on all occurrences, S is finite domain
+//    ---------------------------------------------------------------
+//                     Size(S, n) n fresh.
+//
+//    Model construction for infinite domains when all Size(S, m) are negative for S.
+//
+// Author:
+//
+//    Nikolaj Bjorner 2019-04-13
+//
+// Revision History:
+// class smt.theory_array_bapa.imp
+pub const smt.theory_array_bapa.imp.sizeof: u64 = 272
+pub const smt.theory_array_bapa.imp.m: u64 = 0  // u64
+pub const smt.theory_array_bapa.imp.th: u64 = 8  // u64
+pub const smt.theory_array_bapa.imp.m_arith: u64 = 16  // arith_util
+pub const smt.theory_array_bapa.imp.m_autil: u64 = 32  // array_util
+pub const smt.theory_array_bapa.imp.m_rw: u64 = 48  // th_rewriter
+pub const smt.theory_array_bapa.imp.m_arith_value: u64 = 64  // arith_value
+pub const smt.theory_array_bapa.imp.m_pinned: u64 = 152  // ast_ref_vector
+pub const smt.theory_array_bapa.imp.m_sizeof: u64 = 168  // obj_map<app, sz_info *>
+pub const smt.theory_array_bapa.imp.m_size_limit: u64 = 192  // obj_map<expr, rational>
+pub const smt.theory_array_bapa.imp.m_index_skolems: u64 = 216  // obj_map<sort, func_decls>
+pub const smt.theory_array_bapa.imp.m_size_limit_sort2skolems: u64 = 240  // obj_map<sort, func_decl *>
+pub const smt.theory_array_bapa.imp.m_max_set_enumeration: u64 = 264  // u32
+
+// struct smt.theory_array_bapa.imp.sz_info
+pub const smt.theory_array_bapa.imp.sz_info.sizeof: u64 = 64
+pub const smt.theory_array_bapa.imp.sz_info.m_is_leaf: u64 = 0  // bool
+pub const smt.theory_array_bapa.imp.sz_info.m_size: u64 = 8  // rational
+pub const smt.theory_array_bapa.imp.sz_info.m_selects: u64 = 40  // obj_map<enode, expr *>
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.sz_info.ctor(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_bool(this, smt.theory_array_bapa.imp.sz_info.m_is_leaf, true)
+    rational.ctor_rational_r(this + smt.theory_array_bapa.imp.sz_info.m_size, rational.minus_one(), mem, sp)?
+    errdefer rational.dtor(this + smt.theory_array_bapa.imp.sz_info.m_size, mem, sp)
+    obj_map_enode_expr_p_2.ctor(this + smt.theory_array_bapa.imp.sz_info.m_selects, mem, sp)?
+    errdefer obj_map_enode_expr_p_2.dtor(this + smt.theory_array_bapa.imp.sz_info.m_selects, mem, sp)
+}
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.sz_info.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    defer rational.dtor(this + smt.theory_array_bapa.imp.sz_info.m_size, mem, sp)
+    defer obj_map_enode_expr_p_2.dtor(this + smt.theory_array_bapa.imp.sz_info.m_selects, mem, sp)
+}
+
+// has it been split into disjoint subsets already?
+// set to >= integer if fixed in final check, otherwise -1
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.ctx(this: u64, mem: [u8]) -> u64 {
+    return smt.theory.get_context(mem.u64(this, smt.theory_array_bapa.imp.th), mem)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.reset(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            dealloc_sz_info(mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value), mem, fp)?
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_true_expr_p(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    return smt.theory_array_bapa.imp.is_true_literal(this, smt.context.get_literal(smt.theory_array_bapa.imp.ctx(this, mem), e, mem, sp), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_true_enode_p(this: u64, e: u64, move mem: [u8], sp: u64) -> bool needs { Os } {
+    return smt.theory_array_bapa.imp.is_true_expr_p(this, smt.enode.get_expr(e, mem), mem, sp)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_true_literal(this: u64, l: u32, mem: [u8]) -> bool needs { Os } {
+    return smt.context.is_relevant_literal_c(smt.theory_array_bapa.imp.ctx(this, mem), l, mem) && smt.context.get_assignment_literal_c(smt.theory_array_bapa.imp.ctx(this, mem), l, mem) == l_true
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_leaf_sz_info_r_c(this: u64, i: u64, mem: [u8]) -> bool {
+    return mem.bool(i, smt.theory_array_bapa.imp.sz_info.m_is_leaf)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_leaf_sz_info_p_c(this: u64, i: u64, mem: [u8]) -> bool {
+    return smt.theory_array_bapa.imp.is_leaf_sz_info_r_c(this, i, mem)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.get_root(this: u64, e: u64, mem: [u8]) -> u64 {
+    return smt.enode.get_root(smt.context.get_enode(smt.theory_array_bapa.imp.ctx(this, mem), e, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_select(this: u64, n: u64, mem: [u8]) -> bool {
+    return smt.theory_array_base.is_select_enode_p_c(mem.u64(this, smt.theory_array_bapa.imp.th), n, mem)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_select(ret: u64, this: u64, a: u64, i: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let args = fp
+    mem.set_u64(args, 0, a)
+    mem.set_u64(args, 8, i)
+    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(ret, array_util.mk_select_unsigned_int_expr_p_p_c(this + smt.theory_array_bapa.imp.m_autil, 2, args, mem, fp)?, t1, mem)
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.get_literal(this: u64, e: u64, move mem: [u8], sp: u64) -> u32 {
+    return smt.context.get_literal(smt.theory_array_bapa.imp.ctx(this, mem), e, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_literal(this: u64, e: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _e = fp
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_e, e, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(_e, mem, fp)
+    if !smt.context.e_internalized(smt.theory_array_bapa.imp.ctx(this, mem), e, mem, fp) {
+        smt.context.internalize_expr_p_bool(smt.theory_array_bapa.imp.ctx(this, mem), e, false, mem, fp)?
+    }
+    let lit: u32 = smt.theory_array_bapa.imp.get_literal(this, e, mem, fp)
+    smt.context.mark_as_relevant_literal(smt.theory_array_bapa.imp.ctx(this, mem), lit, mem, fp)?
+    return lit
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_eq(this: u64, a: u64, b: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _a = fp
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_a, a, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(_a, mem, fp)
+    let _b = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(_b, b, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(_b, mem, fp)
+    let lit: u32 = smt.theory.mk_eq(mem.u64(this, smt.theory_array_bapa.imp.th), a, b, false, mem, fp)?
+    smt.context.mark_as_relevant_literal(smt.theory_array_bapa.imp.ctx(this, mem), lit, mem, fp)?
+    return lit
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_th_axiom_literal_literal(this: u64, l1_: u32, l2_: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    smt.theory_array_bapa.imp.mk_th_axiom_unsigned_int_literal_p(this, 2, lits, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_th_axiom_literal_literal_literal(this: u64, l1_: u32, l2_: u32, l3_: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let lits = fp
+    mem.set_u32(lits, 0, l1_)
+    mem.set_u32(lits, 4, l2_)
+    mem.set_u32(lits, 8, l3_)
+    smt.theory_array_bapa.imp.mk_th_axiom_unsigned_int_literal_p(this, 3, lits, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_th_axiom_unsigned_int_literal_p(this: u64, n: u32, lits: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    let _ = cxx.op_shl_ostream_r_char_p(smt.context.display_literals_verbose_std.ostream_r_unsigned_int_literal_p_c(smt.theory_array_bapa.imp.ctx(this, mem), verbose_stream(mem), n, lits, mem, sp)?, S_x_5f27, mem)
+                    verbose_unlock()
+                }
+            } else {
+                let _ = cxx.op_shl_ostream_r_char_p(smt.context.display_literals_verbose_std.ostream_r_unsigned_int_literal_p_c(smt.theory_array_bapa.imp.ctx(this, mem), verbose_stream(mem), n, lits, mem, sp)?, S_x_5f27, mem)
+            }
+        }
+    }
+    smt.context.mk_th_axiom_theory_id_unsigned_int_literal_p_unsigned_int_parameter_p(smt.theory_array_bapa.imp.ctx(this, mem), smt.theory.get_id(mem.u64(this, smt.theory_array_bapa.imp.th), mem), n, lits, 0, 0, mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.update_indices(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            {
+                let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+                let k: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key)
+                let v: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value)
+                obj_map_enode_expr_p_2.reset(v + smt.theory_array_bapa.imp.sz_info.m_selects, mem, fp)?
+                if smt.theory_array_bapa.imp.is_true_expr_p(this, k, mem, fp) && smt.theory_array_bapa.imp.is_leaf_sz_info_r_c(this, v, mem) {
+                    let set: u64 = smt.theory_array_bapa.imp.get_root(this, app.get_arg(k, 0, mem), mem)
+                    {
+                        smt.enode.parents.ctor(fp + 16, set, mem)
+                        mem.set_u64(fp, 24, mem.u64(fp, 16))
+                        let __range4: u64 = fp + 24
+                        let __begin4: u64 = smt.enode.parents.begin(__range4, mem)
+                        let __end4: u64 = smt.enode.parents.end(__range4, mem)
+                        while __begin4 != __end4 {
+                            let parent: u64 = mem.u64(__begin4)
+                            if smt.theory_array_bapa.imp.is_select(this, parent, mem) && smt.enode.get_root(smt.enode.get_arg(parent, 0, mem), mem) == set {
+                                if smt.theory_array_bapa.imp.is_true_enode_p(this, parent, mem, fp) {
+                                    mem.set_u64(fp, 32, smt.enode.get_expr(parent, mem))
+                                    obj_map_enode_expr_p_2.insert(v + smt.theory_array_bapa.imp.sz_info.m_selects, smt.enode.get_root(smt.enode.get_arg(parent, 1, mem), mem), fp + 32, mem, fp)?
+                                }
+                            }
+                            __begin4 += 8
+                        }
+                    }
+                }
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+}
+
+//            F: Size(S, k1) & Size(S, k2) => k1 = k2
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_functional(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let result: i32 = l_true
+    let parents = fp
+    obj_map_enode_app_p.ctor(parents, mem, fp)?
+    defer obj_map_enode_app_p.dtor(parents, mem, fp)
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp + 24
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            let sz1_: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key)
+            if !smt.theory_array_bapa.imp.is_true_expr_p(this, sz1_, mem, fp) {
+                let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+                continue
+            }
+            let r: u64 = smt.theory_array_bapa.imp.get_root(this, app.get_arg(sz1_, 0, mem), mem)
+            let sz2_ = fp + 40
+            mem.set_u64(sz2_, 0, 0)
+            if obj_map_enode_app_p.find_smt.enode_p_app_p_r_c(parents, r, sz2_, mem, fp) {
+                let k1_: u64 = app.get_arg(sz1_, 1, mem)
+                let k2_: u64 = app.get_arg(mem.u64(sz2_), 1, mem)
+                if smt.theory_array_bapa.imp.get_root(this, k1_, mem) != smt.theory_array_bapa.imp.get_root(this, k2_, mem) {
+                    let t1: u32 = smt.theory_array_bapa.imp.mk_eq(this, k1_, k2_, mem, fp)?
+                    let t2: u32 = sat.op_compl(smt.theory_array_bapa.imp.get_literal(this, mem.u64(sz2_), mem, fp))
+                    smt.theory_array_bapa.imp.mk_th_axiom_literal_literal_literal(this, sat.op_compl(smt.theory_array_bapa.imp.get_literal(this, sz1_, mem, fp)), t2, t1, mem, fp)?
+                    result = l_false
+                }
+            } else {
+                mem.set_u64(fp, 48, sz1_)
+                obj_map_enode_app_p.insert(parents, r, fp + 48, mem, fp)?
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+    return result
+}
+
+//           Enforce D
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_disjoint(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let i = fp
+    core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(i, obj_map_app_sz_info_p.begin(this + smt.theory_array_bapa.imp.m_sizeof, mem, fp), mem)
+    let end: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(this + smt.theory_array_bapa.imp.m_sizeof, mem, fp)
+    while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(i, mem), end) {
+        let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(i, mem)
+        if !mem.bool(mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value), smt.theory_array_bapa.imp.sz_info.m_is_leaf) {
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(i, mem)
+            continue
+        }
+        {
+            let j = fp + 16
+            core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(j, core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(i, mem), mem)
+            while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(j, mem), mem), end) {
+                if mem.bool(mem.u64(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_arrow(j, mem), obj_map_app_sz_info_p.key_data.m_value), smt.theory_array_bapa.imp.sz_info.m_is_leaf) && !smt.theory_array_bapa.imp.ensure_disjoint_app_p_app_p(this, mem.u64(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_arrow(i, mem), obj_map_app_sz_info_p.key_data.m_key), mem.u64(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_arrow(j, mem), obj_map_app_sz_info_p.key_data.m_key), mem, fp)? {
+                    return l_false
+                }
+            }
+        }
+        let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(i, mem)
+    }
+    return l_true
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_disjoint_app_p_app_p(this: u64, sz1_: u64, sz2_: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let i1_: u64 = ({ let p = obj_map_app_sz_info_p.op_index(this + smt.theory_array_bapa.imp.m_sizeof, sz1_, mem, sp); mem.u64(p) })
+    let i2_: u64 = ({ let p = obj_map_app_sz_info_p.op_index(this + smt.theory_array_bapa.imp.m_sizeof, sz2_, mem, sp); mem.u64(p) })
+    let s: u64 = app.get_arg(sz1_, 0, mem)
+    let t: u64 = app.get_arg(sz2_, 0, mem)
+    if expr.get_sort(s, mem, sp)? != expr.get_sort(t, mem, sp)? {
+        return true
+    }
+    let r1_: u64 = smt.theory_array_bapa.imp.get_root(this, s, mem)
+    let r2_: u64 = smt.theory_array_bapa.imp.get_root(this, t, mem)
+    if r1_ == r2_ {
+        return true
+    }
+    if !smt.context.is_diseq(smt.theory_array_bapa.imp.ctx(this, mem), r1_, r2_, mem, sp)? && smt.context.assume_eq(smt.theory_array_bapa.imp.ctx(this, mem), r1_, r2_, mem, sp)? {
+        return false
+    }
+    if smt.theory_array_bapa.imp.do_intersect(this, i1_ + smt.theory_array_bapa.imp.sz_info.m_selects, i2_ + smt.theory_array_bapa.imp.sz_info.m_selects, mem, sp) {
+        smt.theory_array_bapa.imp.add_disjoint(this, sz1_, sz2_, mem, sp)?
+        return false
+    }
+    return true
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.do_intersect(this: u64, s: u64, t: u64, move mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    if obj_map_enode_expr_p_2.size(s, mem) > obj_map_enode_expr_p_2.size(t, mem) {
+        return smt.theory_array_bapa.imp.do_intersect(this, t, s, mem, fp)
+    }
+    {
+        let __range2: u64 = s
+        let __begin2 = fp
+        core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.st(__begin2, obj_map_enode_expr_p_2.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941 = obj_map_enode_expr_p_2.end(__range2, mem, fp)
+        while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(__begin2, mem), __end2) {
+            let idx: u64 = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_deref(__begin2, mem)
+            if obj_map_enode_expr_p_2.contains(t, mem.u64(idx, obj_map_enode_expr_p.key_data_2.m_key), mem, fp) {
+                return true
+            }
+            let _ = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_inc(__begin2, mem)
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.add_disjoint(this: u64, sz1_: u64, sz2_: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let tms = fp
+    let smt_ = fp + 16
+    let tns = fp + 32
+    let k1_ = fp + 48
+    let k2_ = fp + 64
+    let k3_ = fp + 80
+    let sz_tms = fp + 96
+    let sz_tns = fp + 112
+    let sz_smt = fp + 128
+    let on1: i32 = 0
+    defer { if on1 > 0 { smt.theory_array_bapa.imp.add_disjoint.cleanup1(fp, on1, mem, fp) } }
+    let i1_: u64 = ({ let p = obj_map_app_sz_info_p.op_index(this + smt.theory_array_bapa.imp.m_sizeof, sz1_, mem, fp); mem.u64(p) })
+    let i2_: u64 = ({ let p = obj_map_app_sz_info_p.op_index(this + smt.theory_array_bapa.imp.m_sizeof, sz2_, mem, fp); mem.u64(p) })
+    let t: u64 = app.get_arg(sz1_, 0, mem)
+    let s: u64 = app.get_arg(sz2_, 0, mem)
+    smt.theory_array_bapa.imp.mk_subtract(tms, this, t, s, mem, fp)?
+    on1 = 1
+    smt.theory_array_bapa.imp.mk_subtract(smt_, this, s, t, mem, fp)?
+    on1 = 2
+    smt.theory_array_bapa.imp.mk_intersect(tns, this, t, s, mem, fp)?
+    on1 = 3
+    {
+        mem.set_bool(fp, 168, false)
+        let t2: u64 = smt.theory_array_bapa.imp.ctx(this, mem)
+        value_trail_bool.ctor_bool_r_bool_r(fp + 144, i1_ + smt.theory_array_bapa.imp.sz_info.m_is_leaf, fp + 168, mem)
+        defer value_trail_bool.dtor(fp + 144, mem)
+        smt.context.push_trail_value_trail_bool(t2, fp + 144, mem, fp)?
+    }
+    {
+        mem.set_bool(fp, 168, false)
+        let t3: u64 = smt.theory_array_bapa.imp.ctx(this, mem)
+        value_trail_bool.ctor_bool_r_bool_r(fp + 144, i2_ + smt.theory_array_bapa.imp.sz_info.m_is_leaf, fp + 168, mem)
+        defer value_trail_bool.dtor(fp + 144, mem)
+        smt.context.push_trail_value_trail_bool(t3, fp + 144, mem, fp)?
+    }
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(k1_, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 4
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(k2_, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 5
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(k3_, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 6
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(sz_tms, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 7
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(sz_tns, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 8
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(sz_smt, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    on1 = 9
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(k1_, array_util.mk_card(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(tms, mem), mem, fp)?, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(k2_, array_util.mk_card(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(tns, mem), mem, fp)?, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(k3_, array_util.mk_card(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(smt_, mem), mem, fp)?, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sz_tms, array_util.mk_has_size(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(tms, mem), obj_ref_expr_ast_manager.to_expr_p(k1_, mem), mem, fp)?, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sz_tns, array_util.mk_has_size(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(tns, mem), obj_ref_expr_ast_manager.to_expr_p(k2_, mem), mem, fp)?, mem, fp)?
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sz_smt, array_util.mk_has_size(this + smt.theory_array_bapa.imp.m_autil, obj_ref_expr_ast_manager.to_expr_p(smt_, mem), obj_ref_expr_ast_manager.to_expr_p(k3_, mem), mem, fp)?, mem, fp)?
+    smt.theory_array_bapa.imp.propagate_expr_p_expr_p(this, sz1_, obj_ref_expr_ast_manager.to_expr_p(sz_tms, mem), mem, fp)?
+    smt.theory_array_bapa.imp.propagate_expr_p_expr_p(this, sz1_, obj_ref_expr_ast_manager.to_expr_p(sz_tns, mem), mem, fp)?
+    smt.theory_array_bapa.imp.propagate_expr_p_expr_p(this, sz2_, obj_ref_expr_ast_manager.to_expr_p(sz_smt, mem), mem, fp)?
+    smt.theory_array_bapa.imp.propagate_expr_p_expr_p(this, sz2_, obj_ref_expr_ast_manager.to_expr_p(sz_tns, mem), mem, fp)?
+    {
+        let t4: u64 = app.get_arg(sz1_, 1, mem)
+        op_add_expr_ref_r_expr_ref_r(fp + 144, k1_, k2_, mem, fp)?
+        defer obj_ref_app_ast_manager.dtor(fp + 144, mem, fp)
+        smt.theory_array_bapa.imp.propagate_expr_p_literal(this, sz1_, smt.theory_array_bapa.imp.mk_eq(this, obj_ref_app_ast_manager.to_app_p(fp + 144, mem), t4, mem, fp)?, mem, fp)?
+    }
+    {
+        let t5: u64 = app.get_arg(sz2_, 1, mem)
+        op_add_expr_ref_r_expr_ref_r(fp + 144, k3_, k2_, mem, fp)?
+        defer obj_ref_app_ast_manager.dtor(fp + 144, mem, fp)
+        smt.theory_array_bapa.imp.propagate_expr_p_literal(this, sz2_, smt.theory_array_bapa.imp.mk_eq(this, obj_ref_app_ast_manager.to_app_p(fp + 144, mem), t5, mem, fp)?, mem, fp)?
+    }
+}
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.add_disjoint.cleanup1(fp: u64, on: i32, move mem: [u8], sp: u64) needs { Os } {
+    if on >= 9 { obj_ref_expr_ast_manager.dtor(fp + 128, mem, sp) }
+    if on >= 8 { obj_ref_expr_ast_manager.dtor(fp + 112, mem, sp) }
+    if on >= 7 { obj_ref_expr_ast_manager.dtor(fp + 96, mem, sp) }
+    if on >= 6 { obj_ref_expr_ast_manager.dtor(fp + 80, mem, sp) }
+    if on >= 5 { obj_ref_expr_ast_manager.dtor(fp + 64, mem, sp) }
+    if on >= 4 { obj_ref_expr_ast_manager.dtor(fp + 48, mem, sp) }
+    if on >= 3 { obj_ref_expr_ast_manager.dtor(fp + 32, mem, sp) }
+    if on >= 2 { obj_ref_expr_ast_manager.dtor(fp + 16, mem, sp) }
+    if on >= 1 { obj_ref_expr_ast_manager.dtor(fp, mem, sp) }
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_subtract(ret: u64, this: u64, t: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let d = ret
+    let r1 = false
+    let t2: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(d, array_util.mk_setminus(this + smt.theory_array_bapa.imp.m_autil, t, s, mem, sp)?, t2, mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(d, mem, sp) } }
+    th_rewriter.op_call_expr_ref_r(this + smt.theory_array_bapa.imp.m_rw, d, mem, sp)?
+    r1 = true
+    return
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_intersect(ret: u64, this: u64, t: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let i = ret
+    let r1 = false
+    let t2: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(i, array_util.mk_intersection(this + smt.theory_array_bapa.imp.m_autil, t, s, mem, sp)?, t2, mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(i, mem, sp) } }
+    th_rewriter.op_call_expr_ref_r(this + smt.theory_array_bapa.imp.m_rw, i, mem, sp)?
+    r1 = true
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.propagate_expr_p_expr_p(this: u64, assumption: u64, conseq: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.theory_array_bapa.imp.propagate_expr_p_literal(this, assumption, smt.theory_array_bapa.imp.mk_literal(this, conseq, mem, sp)?, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.propagate_expr_p_literal(this: u64, assumption: u64, conseq: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.theory_array_bapa.imp.mk_th_axiom_literal_literal(this, sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, assumption, mem, sp)?), conseq, mem, sp)?
+}
+
+//           Enforce V
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_values_assigned(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let result: i32 = l_true
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+            }
+            core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2)
+        } {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            let k: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key)
+            let i: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value)
+            if smt.theory_array_bapa.imp.is_leaf_sz_info_p_c(this, i, mem) {
+                let value = fp + 16
+                rational.ctor(value, mem)
+                defer rational.dtor(value, mem, fp)
+                let sz: u64 = app.get_arg(k, 1, mem)
+                if !smt.arith_value.get_value(this + smt.theory_array_bapa.imp.m_arith_value, sz, value, mem, fp)? {
+                    return l_undef
+                }
+                let lit: u32 = smt.theory_array_bapa.imp.mk_eq(this, sz, arith_util.mk_int_rational_r(this + smt.theory_array_bapa.imp.m_arith, value, mem, fp)?, mem, fp)?
+                if sat.op_ne(lit, mem.u32(smt.true_literal)) && smt.theory_array_bapa.imp.is_true_literal(this, lit, mem) {
+                    {
+                        let t2: u64 = smt.theory_array_bapa.imp.ctx(this, mem)
+                        value_trail_rational.ctor_rational_r_rational_r(fp + 48, i + smt.theory_array_bapa.imp.sz_info.m_size, value, mem, fp)?
+                        defer value_trail_rational.dtor(fp + 48, mem, fp)
+                        smt.context.push_trail_value_trail_rational(t2, fp + 48, mem, fp)?
+                    }
+                    continue
+                }
+                smt.context.set_true_first_flag(smt.theory_array_bapa.imp.ctx(this, mem), sat.literal.var(lit), mem, fp)?
+                result = l_false
+            }
+        }
+    }
+    return result
+}
+
+//           Enforce Ak,
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_non_empty(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 80
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            {
+                let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+                let i: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value)
+                let set_sz: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key)
+                if smt.theory_array_bapa.imp.is_true_expr_p(this, set_sz, mem, fp) && smt.theory_array_bapa.imp.is_leaf_sz_info_r_c(this, i, mem) && op_lt_int_rational_r(obj_map_enode_expr_p_2.size(i + smt.theory_array_bapa.imp.sz_info.m_selects, mem).to_i32(), i + smt.theory_array_bapa.imp.sz_info.m_size, mem, fp)? {
+                    let set: u64 = app.get_arg(set_sz, 0, mem)
+                    let le = fp + 16
+                    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+                    let t2: u64 = arith_util.mk_int_int(this + smt.theory_array_bapa.imp.m_arith, 0, mem, fp)?
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(le, arith_util.mk_le(this + smt.theory_array_bapa.imp.m_arith, app.get_arg(set_sz, 1, mem), t2, mem, fp)?, t1, mem)
+                    defer obj_ref_expr_ast_manager.dtor(le, mem, fp)
+                    let le_lit: u32 = smt.theory_array_bapa.imp.mk_literal(this, obj_ref_expr_ast_manager.to_expr_p(le, mem), mem, fp)?
+                    let sz_lit: u32 = smt.theory_array_bapa.imp.mk_literal(this, set_sz, mem, fp)?
+                    {
+                        let k: u32 = obj_map_enode_expr_p_2.size(i + smt.theory_array_bapa.imp.sz_info.m_selects, mem)
+                        while ({ rational.ctor_unsigned_int(fp + 32, k, mem, fp)?; defer rational.dtor(fp + 32, mem, fp); op_lt_rational_r_rational_r(fp + 32, i + smt.theory_array_bapa.imp.sz_info.m_size, mem, fp)? }) {
+                            {
+                                let idx = fp + 32
+                                smt.theory_array_bapa.imp.mk_index_skolem(idx, this, set_sz, set, k, mem, fp)?
+                                defer obj_ref_expr_ast_manager.dtor(idx, mem, fp)
+                                let sel = fp + 48
+                                {
+                                    let t3: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+                                    smt.theory_array_bapa.imp.mk_select(fp + 64, this, set, obj_ref_expr_ast_manager.to_expr_p(idx, mem), mem, fp)?
+                                    defer obj_ref_app_ast_manager.dtor(fp + 64, mem, fp)
+                                    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(sel, obj_ref_app_ast_manager.to_app_p(fp + 64, mem), t3, mem)
+                                }
+                                defer obj_ref_app_ast_manager.dtor(sel, mem, fp)
+                                smt.theory_array_bapa.imp.mk_th_axiom_literal_literal_literal(this, sat.op_compl(sz_lit), le_lit, smt.theory_array_bapa.imp.mk_literal(this, obj_ref_app_ast_manager.to_app_p(sel, mem), mem, fp)?, mem, fp)?
+                            }
+                            k += 1
+                        }
+                    }
+                    return l_false
+                }
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+    return l_true
+}
+
+// create skolem function that is injective on integers (ensures uniqueness).
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_index_skolem(ret: u64, this: u64, sz: u64, a: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let fg = fp
+    cxx.pair_func_decl_p_func_decl_p.st(fg, cxx.pair_func_decl_p_func_decl_p.ctor(), mem)
+    let s: u64 = expr.get_sort(a, mem, fp)?
+    if !obj_map_sort_pair_func_decl_p_func_decl_p.find(this + smt.theory_array_bapa.imp.m_index_skolems, s, fg, mem, fp) {
+        let idx_sort: u64 = get_array_domain(s, 0, mem)
+        let dom1 = fp + 16
+        mem.set_u64(dom1, 0, s)
+        { let v = arith_util.mk_int(this + smt.theory_array_bapa.imp.m_arith, mem, fp)?; mem.set_u64(dom1, 8, v) }
+        let dom2 = fp + 32
+        mem.set_u64(dom2, 0, idx_sort)
+        let f = fp + 40
+        { let v = ast_manager.mk_fresh_func_decl_char_p_char_p_unsigned_int_sort_p_p_sort_p_bool(mem.u64(this, smt.theory_array_bapa.imp.m), S_to_index_dfa8, S_x_3771, 2, dom1, idx_sort, true, mem, fp)?; mem.set_u64(f, 0, v) }
+        let g = fp + 48
+        { let v = ast_manager.mk_fresh_func_decl_char_p_char_p_unsigned_int_sort_p_p_sort_p_bool(mem.u64(this, smt.theory_array_bapa.imp.m), S_from_index_a393, S_x_3771, 1, dom2, arith_util.mk_int(this + smt.theory_array_bapa.imp.m_arith, mem, fp)?, true, mem, fp)?; mem.set_u64(g, 0, v) }
+        cxx.pair_func_decl_p_func_decl_p.st(fg, cxx.make_pair_func_decl_p_r_func_decl_p_r(f, g, mem, fp), mem)
+        obj_map_sort_pair_func_decl_p_func_decl_p.insert(this + smt.theory_array_bapa.imp.m_index_skolems, s, fg, mem, fp)?
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + smt.theory_array_bapa.imp.m_pinned, mem.u64(f), mem, fp)?
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + smt.theory_array_bapa.imp.m_pinned, mem.u64(g), mem, fp)?
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + smt.theory_array_bapa.imp.m_pinned, s, mem, fp)?
+    }
+    let nV = fp + 16
+    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(nV, arith_util.mk_int_unsigned_int(this + smt.theory_array_bapa.imp.m_arith, n, mem, fp)?, t1, mem)
+    defer obj_ref_expr_ast_manager.dtor(nV, mem, fp)
+    let result = ret
+    let r2 = false
+    let t3: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(result, ast_manager.mk_app_func_decl_p_expr_p_expr_p(mem.u64(this, smt.theory_array_bapa.imp.m), mem.u64(fg, cxx.pair_func_decl_p_func_decl_p.first), a, obj_ref_expr_ast_manager.to_expr_p(nV, mem), mem, fp)?, t3, mem)
+    defer { if !r2 { obj_ref_expr_ast_manager.dtor(result, mem, fp) } }
+    let le = fp + 32
+    let t4: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(le, arith_util.mk_le(this + smt.theory_array_bapa.imp.m_arith, app.get_arg(sz, 1, mem), obj_ref_expr_ast_manager.to_expr_p(nV, mem), mem, fp)?, t4, mem)
+    defer obj_ref_expr_ast_manager.dtor(le, mem, fp)
+    let fr = fp + 48
+    let t5: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(fr, ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, smt.theory_array_bapa.imp.m), mem.u64(fg, cxx.pair_func_decl_p_func_decl_p.second), obj_ref_expr_ast_manager.to_expr_p(result, mem), mem, fp)?, t5, mem)
+    defer obj_ref_expr_ast_manager.dtor(fr, mem, fp)
+    // set-has-size(a, k) => k <= n or g(f(a,n)) = n
+    let t6: u32 = smt.theory_array_bapa.imp.mk_eq(this, obj_ref_expr_ast_manager.to_expr_p(nV, mem), obj_ref_expr_ast_manager.to_expr_p(fr, mem), mem, fp)?
+    let t7: u32 = smt.theory_array_bapa.imp.mk_literal(this, obj_ref_expr_ast_manager.to_expr_p(le, mem), mem, fp)?
+    smt.theory_array_bapa.imp.mk_th_axiom_literal_literal_literal(this, sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, sz, mem, fp)?), t7, t6, mem, fp)?
+    r2 = true
+    return
+}
+
+//           Enforce O
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_no_overflow(this: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            if smt.theory_array_bapa.imp.is_true_expr_p(this, mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key), mem, fp) && smt.theory_array_bapa.imp.is_leaf_sz_info_p_c(this, mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value), mem) {
+                let r: i32 = smt.theory_array_bapa.imp.ensure_no_overflow_app_p_sz_info_r(this, mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key), mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value), mem, fp)?
+                if r != l_true {
+                    return r
+                }
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+    return l_true
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ensure_no_overflow_app_p_sz_info_r(this: u64, sz: u64, info: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if op_lt_rational_r_int(info + smt.theory_array_bapa.imp.sz_info.m_size, obj_map_enode_expr_p_2.size(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem).to_i32(), mem, fp)? {
+        {
+            let i = fp
+            core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.st(i, obj_map_enode_expr_p_2.begin(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem, fp), mem)
+            let e: core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941 = obj_map_enode_expr_p_2.end(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem, fp)
+            while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(i, mem), e) {
+                {
+                    let j = fp + 16
+                    core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.st(j, core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(i, mem), mem)
+                    while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_inc(j, mem), mem), e) {
+                        if smt.context.assume_eq(smt.theory_array_bapa.imp.ctx(this, mem), mem.u64(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_arrow(i, mem), obj_map_enode_expr_p.key_data_2.m_key), mem.u64(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_arrow(j, mem), obj_map_enode_expr_p.key_data_2.m_key), mem, fp)? {
+                            return l_false
+                        }
+                    }
+                }
+                let _ = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_inc(i, mem)
+            }
+        }
+        // if all is exhausted, then add axiom: set-has-size(s, n) & s[indices] & all-diff(indices) => n >= |indices|
+        let lits = fp
+        svector_literal.ctor(lits, mem, fp)
+        defer svector_literal.dtor(lits, mem, fp)
+        { let v = sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, sz, mem, fp)?); mem.set_u32(fp, 8, v) }
+        let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp + 8, mem, fp)?
+        {
+            let __range3: u64 = info + smt.theory_array_bapa.imp.sz_info.m_selects
+            let __begin3 = fp + 8
+            core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.st(__begin3, obj_map_enode_expr_p_2.begin(__range3, mem, fp), mem)
+            let __end3: core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941 = obj_map_enode_expr_p_2.end(__range3, mem, fp)
+            while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(__begin3, mem), __end3) {
+                let kv: u64 = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_deref(__begin3, mem)
+                { let v = sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, mem.u64(kv, obj_map_enode_expr_p.key_data_2.m_value), mem, fp)?); mem.set_u32(fp, 24, v) }
+                let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp + 24, mem, fp)?
+                let _ = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_inc(__begin3, mem)
+            }
+        }
+        if obj_map_enode_expr_p_2.size(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem) > 1 {
+            let args = fp + 8
+            ptr_vector_expr.ctor(args, mem, fp)
+            defer ptr_vector_expr.dtor(args, mem, fp)
+            {
+                let __range4: u64 = info + smt.theory_array_bapa.imp.sz_info.m_selects
+                let __begin4 = fp + 16
+                core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.st(__begin4, obj_map_enode_expr_p_2.begin(__range4, mem, fp), mem)
+                let __end4: core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941 = obj_map_enode_expr_p_2.end(__range4, mem, fp)
+                while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.ld(__begin4, mem), __end4) {
+                    let kv: u64 = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_deref(__begin4, mem)
+                    mem.set_u64(fp, 32, smt.enode.get_expr(mem.u64(kv, obj_map_enode_expr_p.key_data_2.m_key), mem))
+                    let _ = vector_expr_p_false.push_back_expr_p_r_2(args, fp + 32, mem, fp)?
+                    let _ = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_8c52b941.op_inc(__begin4, mem)
+                }
+            }
+            if obj_map_enode_expr_p_2.size(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem) == 2 {
+                { let v = smt.theory_array_bapa.imp.mk_eq(this, mem.u64(vector_expr_p_false.op_index_unsigned_int(args, 0, mem)), mem.u64(vector_expr_p_false.op_index_unsigned_int(args, 1, mem)), mem, fp)?; mem.set_u32(fp, 16, v) }
+                let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp + 16, mem, fp)?
+            } else {
+                let diff = fp + 16
+                let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(diff, ast_manager.mk_distinct_expanded(mem.u64(this, smt.theory_array_bapa.imp.m), vector_expr_p_false.size(args, mem), vector_expr_p_false.data(args, mem), mem, fp)?, t1, mem)
+                defer obj_ref_expr_ast_manager.dtor(diff, mem, fp)
+                { let v = sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, obj_ref_expr_ast_manager.to_expr_p(diff, mem), mem, fp)?); mem.set_u32(fp, 32, v) }
+                let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp + 32, mem, fp)?
+            }
+        }
+        let ge = fp + 8
+        let t2: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+        let t3: u64 = arith_util.mk_int_unsigned_int(this + smt.theory_array_bapa.imp.m_arith, obj_map_enode_expr_p_2.size(info + smt.theory_array_bapa.imp.sz_info.m_selects, mem), mem, fp)?
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ge, arith_util.mk_ge(this + smt.theory_array_bapa.imp.m_arith, app.get_arg(sz, 1, mem), t3, mem, fp)?, t2, mem)
+        defer obj_ref_expr_ast_manager.dtor(ge, mem, fp)
+        { let v = smt.theory_array_bapa.imp.mk_literal(this, obj_ref_expr_ast_manager.to_expr_p(ge, mem), mem, fp)?; mem.set_u32(fp, 24, v) }
+        let _ = vector_literal_false.push_back_sat.literal_r_2(lits, fp + 24, mem, fp)?
+        smt.theory_array_bapa.imp.mk_th_axiom_unsigned_int_literal_p(this, vector_literal_false.size(lits, mem), vector_literal_false.data(lits, mem), mem, fp)?
+        return l_false
+    }
+    return l_true
+}
+
+// class smt.theory_array_bapa.imp.remove_sz
+pub const smt.theory_array_bapa.imp.remove_sz.sizeof: u64 = 32
+pub const smt.theory_array_bapa.imp.remove_sz.m: u64 = 8  // u64
+pub const smt.theory_array_bapa.imp.remove_sz.m_table: u64 = 16  // u64
+pub const smt.theory_array_bapa.imp.remove_sz.m_obj: u64 = 24  // u64
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.remove_sz.dtor(this: u64, move mem: [u8]) {
+    mem.set_u64(this, 0, T_smt.theory_array_bapa.imp.remove_sz + 16)
+    defer trail.dtor(this, mem)
+}
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.remove_sz.ctor_remove_sz_r(this: u64, a0: u64, move mem: [u8]) {
+    trail.ctor_trail_r(this, a0, mem)
+    mem.set_u64(this, 0, T_smt.theory_array_bapa.imp.remove_sz + 16)
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m, mem.u64(a0, smt.theory_array_bapa.imp.remove_sz.m))
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m_table, mem.u64(a0, smt.theory_array_bapa.imp.remove_sz.m_table))
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m_obj, mem.u64(a0, smt.theory_array_bapa.imp.remove_sz.m_obj))
+}
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.imp.remove_sz.delete_(this: u64, move mem: [u8]) {
+    smt.theory_array_bapa.imp.remove_sz.dtor(this, mem)
+    c.free(this, mem)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.remove_sz.ctor_ast_manager_r_obj_map_app_sz_info_p_r_app_p(this: u64, m: u64, tab: u64, t: u64, move mem: [u8]) {
+    trail.ctor(this, mem)
+    mem.set_u64(this, 0, T_smt.theory_array_bapa.imp.remove_sz + 16)
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m, m)
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m_table, tab)
+    mem.set_u64(this, smt.theory_array_bapa.imp.remove_sz.m_obj, t)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.remove_sz.undo(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ast_manager.dec_ref_ast_p(mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m), mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m_obj), mem, sp)?
+    dealloc_sz_info(({ let p = obj_map_app_sz_info_p.op_index(mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m_table), mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m_obj), mem, sp); mem.u64(p) }), mem, sp)?
+    obj_map_app_sz_info_p.remove(mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m_table), mem.u64(this, smt.theory_array_bapa.imp.remove_sz.m_obj), mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.display_std.ostream_r(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            {
+                let t1: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value)
+                mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp + 16, mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key), mem.u64(this, smt.theory_array_bapa.imp.m), 0, 0, 0, mem, fp)
+                defer mk_pp.dtor(fp + 16, mem, fp)
+                let _ = smt.theory_array_bapa.imp.display_std.ostream_r_sz_info_r(this, cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(out, fp + 16, mem, fp)?, S_x_3eae, mem), t1, mem, fp)?
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+    return out
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.display_std.ostream_r_sz_info_r(this: u64, out: u64, sz: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(out, if mem.bool(sz, smt.theory_array_bapa.imp.sz_info.m_is_leaf) { S_leaf_013b } else { S_x_3771 }, mem), S_size_704e, mem), sz + smt.theory_array_bapa.imp.sz_info.m_size, mem, sp)?, S_selects_8f3d, mem), obj_map_enode_expr_p_2.size(sz + smt.theory_array_bapa.imp.sz_info.m_selects, mem), mem, sp), S_x_5f27, mem)
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.ctor(this: u64, th: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(this, smt.theory_array_bapa.imp.m, smt.theory.get_manager(th, mem))
+    mem.set_u64(this, smt.theory_array_bapa.imp.th, th)
+    arith_util.ctor(this + smt.theory_array_bapa.imp.m_arith, mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+    array_util.ctor(this + smt.theory_array_bapa.imp.m_autil, mem.u64(this, smt.theory_array_bapa.imp.m), mem, fp)?
+    {
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mem)
+        defer params_ref.dtor(fp, mem, fp)
+        th_rewriter.ctor(this + smt.theory_array_bapa.imp.m_rw, mem.u64(this, smt.theory_array_bapa.imp.m), fp, mem, fp)?
+    }
+    errdefer th_rewriter.dtor(this + smt.theory_array_bapa.imp.m_rw, mem, fp)
+    smt.arith_value.ctor(this + smt.theory_array_bapa.imp.m_arith_value, mem.u64(this, smt.theory_array_bapa.imp.m), mem, fp)?
+    ref_vector_ast_ast_manager.ctor(this + smt.theory_array_bapa.imp.m_pinned, mem.u64(this, smt.theory_array_bapa.imp.m), mem, fp)
+    errdefer ref_vector_ast_ast_manager.dtor(this + smt.theory_array_bapa.imp.m_pinned, mem, fp)
+    obj_map_app_sz_info_p.ctor(this + smt.theory_array_bapa.imp.m_sizeof, mem, fp)?
+    errdefer obj_map_app_sz_info_p.dtor(this + smt.theory_array_bapa.imp.m_sizeof, mem, fp)
+    obj_map_expr_rational.ctor(this + smt.theory_array_bapa.imp.m_size_limit, mem, fp)?
+    errdefer obj_map_expr_rational.dtor(this + smt.theory_array_bapa.imp.m_size_limit, mem, fp)
+    obj_map_sort_pair_func_decl_p_func_decl_p.ctor(this + smt.theory_array_bapa.imp.m_index_skolems, mem, fp)?
+    errdefer obj_map_sort_pair_func_decl_p_func_decl_p.dtor(this + smt.theory_array_bapa.imp.m_index_skolems, mem, fp)
+    obj_map_sort_func_decl_p.ctor(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, mem, fp)?
+    errdefer obj_map_sort_func_decl_p.dtor(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, mem, fp)
+    let ctx: u64 = smt.theory.get_context(th, mem)
+    smt.arith_value.init(this + smt.theory_array_bapa.imp.m_arith_value, ctx, mem, fp)
+    mem.set_u32(this, smt.theory_array_bapa.imp.m_max_set_enumeration, 4)
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer th_rewriter.dtor(this + smt.theory_array_bapa.imp.m_rw, mem, sp)
+        defer ref_vector_ast_ast_manager.dtor(this + smt.theory_array_bapa.imp.m_pinned, mem, sp)
+        defer obj_map_app_sz_info_p.dtor(this + smt.theory_array_bapa.imp.m_sizeof, mem, sp)
+        defer obj_map_expr_rational.dtor(this + smt.theory_array_bapa.imp.m_size_limit, mem, sp)
+        defer obj_map_sort_pair_func_decl_p_func_decl_p.dtor(this + smt.theory_array_bapa.imp.m_index_skolems, mem, sp)
+        defer obj_map_sort_func_decl_p.dtor(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, mem, sp)
+        smt.theory_array_bapa.imp.reset(this, mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.internalize_term(this: u64, term: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if smt.theory_array_base.is_set_has_size_app_p_c(mem.u64(this, smt.theory_array_bapa.imp.th), term, mem) {
+        smt.theory_array_bapa.imp.internalize_size(this, term, mem, sp)?
+    } else if smt.theory_array_base.is_set_card(mem.u64(this, smt.theory_array_bapa.imp.th), term, mem) {
+        smt.theory_array_bapa.imp.internalize_card(this, term, mem, sp)?
+    }
+}
+
+//  Size(S, n) => n >= 0, default(S) = false
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.internalize_size(this: u64, term: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let lit: u32 = smt.theory_array_bapa.imp.mk_literal(this, term, mem, fp)?
+    let s: u64 = app.get_arg(term, 0, mem)
+    let n: u64 = app.get_arg(term, 1, mem)
+    smt.theory_array_bapa.imp.mk_th_axiom_literal_literal(this, sat.op_compl(lit), smt.theory_array_bapa.imp.mk_literal(this, arith_util.mk_ge(this + smt.theory_array_bapa.imp.m_arith, n, arith_util.mk_int_int(this + smt.theory_array_bapa.imp.m_arith, 0, mem, fp)?, mem, fp)?, mem, fp)?, mem, fp)?
+    let sz: u64 = sort.get_num_elements(expr.get_sort(s, mem, fp)?, mem)
+    if sort_size.is_infinite(sort_size.ld(sz, mem)) {
+        let t1: u64 = ast_manager.mk_false(mem.u64(this, smt.theory_array_bapa.imp.m), mem)
+        smt.theory_array_bapa.imp.mk_th_axiom_literal_literal(this, sat.op_compl(lit), smt.theory_array_bapa.imp.mk_eq(this, smt.theory_array_base.mk_default(mem.u64(this, smt.theory_array_bapa.imp.th), s, mem, fp)?, t1, mem, fp)?, mem, fp)?
+    } else {
+        warning_msg(S_correct_handling_of_finite_domain_202d, 0, mem, fp)?
+        // add upper bound on size of set.
+        // add case where default(S) = true, and add negative elements.
+    }
+    let t2: u64 = memory.allocate(64, mem, fp)?
+    mem.zero(t2, smt.theory_array_bapa.imp.sz_info.sizeof)
+    smt.theory_array_bapa.imp.sz_info.ctor(t2, mem, fp)?
+    mem.set_u64(fp, 0, t2)
+    obj_map_app_sz_info_p.insert(this + smt.theory_array_bapa.imp.m_sizeof, term, fp, mem, fp)?
+    {
+        rational.ctor_int(fp, 2, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        obj_map_expr_rational.insert_expr_p_rational_r_2(this + smt.theory_array_bapa.imp.m_size_limit, s, fp, mem, fp)?
+    }
+    smt.theory_array_bapa.imp.assert_size_limit(this, s, n, mem, fp)?
+    ast_manager.inc_ref_ast_p(mem.u64(this, smt.theory_array_bapa.imp.m), term, mem)
+    {
+        let t3: u64 = smt.theory_array_bapa.imp.ctx(this, mem)
+        smt.theory_array_bapa.imp.remove_sz.ctor_ast_manager_r_obj_map_app_sz_info_p_r_app_p(fp, mem.u64(this, smt.theory_array_bapa.imp.m), this + smt.theory_array_bapa.imp.m_sizeof, term, mem)
+        defer smt.theory_array_bapa.imp.remove_sz.dtor(fp, mem)
+        smt.context.push_trail_remove_sz(t3, fp, mem, fp)?
+    }
+}
+
+//           \brief whenever there is a cardinality function, it includes an axiom
+//           that entails the set is finite.
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.internalize_card(this: u64, term: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let has_size = fp
+    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(has_size, array_util.mk_has_size(this + smt.theory_array_bapa.imp.m_autil, app.get_arg(term, 0, mem), term, mem, fp)?, t1, mem)
+    defer obj_ref_app_ast_manager.dtor(has_size, mem, fp)
+    let lit: u32 = smt.theory_array_bapa.imp.mk_literal(this, obj_ref_app_ast_manager.to_app_p(has_size, mem), mem, fp)?
+    smt.context.assign_literal_justification_p_bool(smt.theory_array_bapa.imp.ctx(this, mem), lit, 0, false, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.trace_call(this: u64, msg: u64, r: i32, move mem: [u8]) -> i32 needs { Os } {
+    if r != l_true {
+        {
+            if get_verbosity_level(mem) >= 2 {
+                if is_threaded(mem) {
+                    {
+                        verbose_lock()
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), msg, mem), S_x_5f27, mem)
+                        verbose_unlock()
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), msg, mem), S_x_5f27, mem)
+                }
+            }
+        }
+    }
+    return r
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.final_check(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let st: u32 = smt.arith_value.final_check(this + smt.theory_array_bapa.imp.m_arith_value, mem, sp)?
+    if st.to_i32() != smt.FC_DONE.to_i32() {
+        return st
+    }
+    let r: i32 = smt.theory_array_bapa.imp.trace_call(this, S_ensure_functional_37b6, smt.theory_array_bapa.imp.ensure_functional(this, mem, sp)?, mem)
+    if r == l_true {
+        smt.theory_array_bapa.imp.update_indices(this, mem, sp)?
+    }
+    if r == l_true {
+        let t1: i32 = smt.theory_array_bapa.imp.ensure_disjoint(this, mem, sp)?
+        r = smt.theory_array_bapa.imp.trace_call(this, S_ensure_disjoint_732b, t1, mem)
+    }
+    if r == l_true {
+        let t2: i32 = smt.theory_array_bapa.imp.ensure_values_assigned(this, mem, sp)?
+        r = smt.theory_array_bapa.imp.trace_call(this, S_ensure_values_assigned_ce3a, t2, mem)
+    }
+    if r == l_true {
+        let t3: i32 = smt.theory_array_bapa.imp.ensure_non_empty(this, mem, sp)?
+        r = smt.theory_array_bapa.imp.trace_call(this, S_ensure_non_empty_283c, t3, mem)
+    }
+    if r == l_true {
+        let t4: i32 = smt.theory_array_bapa.imp.ensure_no_overflow(this, mem, sp)?
+        r = smt.theory_array_bapa.imp.trace_call(this, S_ensure_no_overflow_4ab1, t4, mem)
+    }
+    match r {
+        z3.l_true => {
+            return smt.FC_DONE
+        }
+        z3.l_false => {
+            return smt.FC_CONTINUE
+        }
+        z3.l_undef => {
+            return smt.FC_GIVEUP
+        }
+        _ => {}
+    }
+    return smt.FC_GIVEUP
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.init_model(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            let i: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_value)
+            let sz: u64 = mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key)
+            let c2: bool = {
+                let c1 = false
+                defer { if c1 { rational.dtor(fp + 16, mem, fp) } }
+                smt.theory_array_bapa.imp.is_true_expr_p(this, sz, mem, fp) && smt.theory_array_bapa.imp.is_leaf_sz_info_r_c(this, i, mem) && ({ rational.ctor_unsigned_int(fp + 16, obj_map_enode_expr_p_2.size(i + smt.theory_array_bapa.imp.sz_info.m_selects, mem), mem, fp)?; c1 = true; op_ne_rational_r_rational_r(fp + 16, i + smt.theory_array_bapa.imp.sz_info.m_size, mem, fp) })
+            }
+            if c2 {
+                warning_msg(S_models_for_BAPA_is_TBD_f861, 0, mem, fp)?
+                break
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.should_research(this: u64, unsat_core: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let set = fp
+    let sz = fp + 8
+    {
+        let __range2: u64 = unsat_core
+        let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+        let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+        while __begin2 != __end2 {
+            let e: u64 = __begin2
+            if is_app(mem.u64(e), mem) && smt.theory_array_bapa.imp.is_size_limit(this, to_app_ast_p(mem.u64(e)), set, sz, mem, fp)? {
+                smt.theory_array_bapa.imp.inc_size_limit(this, mem.u64(set), mem.u64(sz), mem, fp)?
+                return true
+            }
+            __begin2 += 8
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.inc_size_limit(this: u64, set: u64, sz: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        if get_verbosity_level(mem) >= 2 {
+            if is_threaded(mem) {
+                {
+                    verbose_lock()
+                    {
+                        let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_inc_value_61d2, mem)
+                        mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp, set, mem.u64(this, smt.theory_array_bapa.imp.m), 0, 0, 0, mem, fp)
+                        defer mk_pp.dtor(fp, mem, fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t1, fp, mem, fp)?, S_x_5f27, mem)
+                    }
+                    verbose_unlock()
+                }
+            } else {
+                {
+                    let t2: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_inc_value_61d2, mem)
+                    mk_pp.ctor_ast_p_ast_manager_r_unsigned_int_unsigned_int_char_p(fp, set, mem.u64(this, smt.theory_array_bapa.imp.m), 0, 0, 0, mem, fp)
+                    defer mk_pp.dtor(fp, mem, fp)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp, mem, fp)?, S_x_5f27, mem)
+                }
+            }
+        }
+    }
+    {
+        rational.ctor_int(fp, 2, mem, fp)?
+        defer rational.dtor(fp, mem, fp)
+        let _ = rational.op_mul_assign_rational_r(obj_map_expr_rational.op_index(this + smt.theory_array_bapa.imp.m_size_limit, set, mem, fp), fp, mem, fp)?
+    }
+    smt.theory_array_bapa.imp.assert_size_limit(this, set, sz, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn smt.theory_array_bapa.imp.is_size_limit(this: u64, e: u64, set: u64, sz: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let d = fp
+    mem.set_u64(d, 0, 0)
+    if app.get_num_args(e, mem) > 0 && obj_map_sort_func_decl_p.find_sort_p_func_decl_p_r_c(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, expr.get_sort(app.get_arg(e, 0, mem), mem, fp)?, d, mem, fp) && mem.u64(d) == app.get_decl(e, mem) {
+        mem.set_u64(set, 0, app.get_arg(e, 0, mem))
+        mem.set_u64(sz, 0, app.get_arg(e, 1, mem))
+        return true
+    } else {
+        return false
+    }
+}
+
+// has-size(s,n) & size-limit(s, n, k)  => n <= k
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.mk_size_limit(ret: u64, this: u64, set: u64, sz: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let sk = fp
+    mem.set_u64(sk, 0, 0)
+    let s: u64 = expr.get_sort(set, mem, fp)?
+    if !obj_map_sort_func_decl_p.find_sort_p_func_decl_p_r_c(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, s, sk, mem, fp) {
+        let dom = fp + 16
+        mem.set_u64(dom, 0, s)
+        { let v = arith_util.mk_int(this + smt.theory_array_bapa.imp.m_arith, mem, fp)?; mem.set_u64(dom, 8, v) }
+        { let v = arith_util.mk_int(this + smt.theory_array_bapa.imp.m_arith, mem, fp)?; mem.set_u64(dom, 16, v) }
+        { let v = ast_manager.mk_fresh_func_decl_char_p_char_p_unsigned_int_sort_p_p_sort_p_bool(mem.u64(this, smt.theory_array_bapa.imp.m), S_value_limit_5174, S_x_3771, 3, dom, ast_manager.mk_bool_sort(mem.u64(this, smt.theory_array_bapa.imp.m), mem), true, mem, fp)?; mem.set_u64(sk, 0, v) }
+        let _ = ref_vector_core_ast_ref_manager_wrapper_ast_ast_manager.push_back(this + smt.theory_array_bapa.imp.m_pinned, mem.u64(sk), mem, fp)?
+        obj_map_sort_func_decl_p.insert(this + smt.theory_array_bapa.imp.m_size_limit_sort2skolems, s, sk, mem, fp)?
+    }
+    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    let t2: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    let t3: u64 = arith_util.mk_int_rational_r(this + smt.theory_array_bapa.imp.m_arith, obj_map_expr_rational.op_index(this + smt.theory_array_bapa.imp.m_size_limit, set, mem, fp), mem, fp)?
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(ret, ast_manager.mk_app_func_decl_p_expr_p_expr_p_expr_p(t2, mem.u64(sk), set, sz, t3, mem, fp)?, t1, mem)
+    return
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.assert_size_limit(this: u64, set: u64, sz: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let set_sz = fp
+    let t1: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(set_sz, array_util.mk_has_size(this + smt.theory_array_bapa.imp.m_autil, set, sz, mem, fp)?, t1, mem)
+    defer obj_ref_app_ast_manager.dtor(set_sz, mem, fp)
+    let lim = fp + 16
+    let t2: u64 = mem.u64(this, smt.theory_array_bapa.imp.m)
+    obj_ref_app_ast_manager.ctor_app_p_ast_manager_r(lim, arith_util.mk_int_rational_r(this + smt.theory_array_bapa.imp.m_arith, obj_map_expr_rational.op_index(this + smt.theory_array_bapa.imp.m_size_limit, set, mem, fp), mem, fp)?, t2, mem)
+    defer obj_ref_app_ast_manager.dtor(lim, mem, fp)
+    let size_limit = fp + 32
+    smt.theory_array_bapa.imp.mk_size_limit(size_limit, this, set, sz, mem, fp)?
+    defer obj_ref_app_ast_manager.dtor(size_limit, mem, fp)
+    let t3: u32 = smt.theory_array_bapa.imp.mk_literal(this, arith_util.mk_le(this + smt.theory_array_bapa.imp.m_arith, sz, obj_ref_app_ast_manager.to_app_p(lim, mem), mem, fp)?, mem, fp)?
+    let t4: u32 = sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, obj_ref_app_ast_manager.to_app_p(size_limit, mem), mem, fp)?)
+    smt.theory_array_bapa.imp.mk_th_axiom_literal_literal_literal(this, sat.op_compl(smt.theory_array_bapa.imp.mk_literal(this, obj_ref_app_ast_manager.to_app_p(set_sz, mem), mem, fp)?), t4, t3, mem, fp)?
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.imp.add_theory_assumptions(this: u64, assumptions: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        let __range2: u64 = this + smt.theory_array_bapa.imp.m_sizeof
+        let __begin2 = fp
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.st(__begin2, obj_map_app_sz_info_p.begin(__range2, mem, fp), mem)
+        let __end2: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43 = obj_map_app_sz_info_p.end(__range2, mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.ld(__begin2, mem), __end2) {
+            let kv: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_deref(__begin2, mem)
+            let set: u64 = app.get_arg(mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key), 0, mem)
+            let sz: u64 = app.get_arg(mem.u64(kv, obj_map_app_sz_info_p.key_data.m_key), 1, mem)
+            {
+                smt.theory_array_bapa.imp.mk_size_limit(fp + 16, this, set, sz, mem, fp)?
+                defer obj_ref_app_ast_manager.dtor(fp + 16, mem, fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(assumptions, obj_ref_app_ast_manager.to_app_p(fp + 16, mem), mem, fp)?
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_cd056b43.op_inc(__begin2, mem)
+        }
+    }
+}
+
+@overflow(wrap) pub fn smt.theory_array_bapa.ctor(this: u64, th: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(272, mem, sp)?
+    smt.theory_array_bapa.imp.ctor(t1, th, mem, sp)?
+    mem.set_u64(this, smt.theory_array_bapa.m_imp, t1)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    try {
+        dealloc_imp_smt.theory_array_bapa.imp_p(mem.u64(this, smt.theory_array_bapa.m_imp), mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.internalize_term(this: u64, term: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.theory_array_bapa.imp.internalize_term(mem.u64(this, smt.theory_array_bapa.m_imp), term, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.final_check(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return smt.theory_array_bapa.imp.final_check(mem.u64(this, smt.theory_array_bapa.m_imp), mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.init_model(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.theory_array_bapa.imp.init_model(mem.u64(this, smt.theory_array_bapa.m_imp), mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.should_research(this: u64, unsat_core: u64, move mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return smt.theory_array_bapa.imp.should_research(mem.u64(this, smt.theory_array_bapa.m_imp), unsat_core, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.theory_array_bapa.add_theory_assumptions(this: u64, assumptions: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.theory_array_bapa.imp.add_theory_assumptions(mem.u64(this, smt.theory_array_bapa.m_imp), assumptions, mem, sp)?
+}

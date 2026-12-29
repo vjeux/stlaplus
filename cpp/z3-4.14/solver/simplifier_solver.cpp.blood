@@ -1,0 +1,810 @@
+namespace z3
+
+// Translated from solver/simplifier_solver.cpp
+
+// ++
+// Copyright (c) 2023 Microsoft Corporation
+//
+// Module Name:
+//
+//    simplifier_solver.cpp
+//
+// Abstract:
+//
+//    Implements a solver with simplifying pre-processing.
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2023-01-30
+//
+// Notes:
+//
+// - add translation for preprocess state.
+//   - If the pre-processors are stateful, they need to be properly translated.
+//
+// --
+// class simplifier_solver
+pub const simplifier_solver.sizeof: u64 = 656
+pub const simplifier_solver.m: u64 = 96  // u64
+pub const simplifier_solver.s: u64 = 104  // solver_ref
+pub const simplifier_solver.m_fmls: u64 = 112  // vector<dependent_expr>
+pub const simplifier_solver.m_preprocess_state: u64 = 120  // dep_expr_state
+pub const simplifier_solver.m_preprocess: u64 = 400  // then_simplifier
+pub const simplifier_solver.m_assumptions: u64 = 448  // expr_ref_vector
+pub const simplifier_solver.m_mc: u64 = 464  // model_converter_ref
+pub const simplifier_solver.m_inconsistent: u64 = 472  // bool
+pub const simplifier_solver.m_core_replace: u64 = 480  // expr_safe_replace
+pub const simplifier_solver.m_deps: u64 = 616  // ptr_vector<expr>
+pub const simplifier_solver.m_cached_model: u64 = 624  // model_ref
+pub const simplifier_solver.m_proof: u64 = 632  // proof_ref
+pub const simplifier_solver.m_cached_mc: u64 = 648  // model_converter_ref
+@inline @overflow(wrap) pub fn simplifier_solver.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_simplifier_solver + 16)
+    mem.set_u64(this, 72, T_simplifier_solver + 496)
+    defer solver.dtor(this, mem, sp)
+    defer ref_solver.dtor(this + simplifier_solver.s, mem, sp)
+    defer vector_dependent_expr.dtor(this + simplifier_solver.m_fmls, mem, sp)
+    defer simplifier_solver.dep_expr_state.dtor(this + simplifier_solver.m_preprocess_state, mem, sp)
+    defer then_simplifier.dtor(this + simplifier_solver.m_preprocess, mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + simplifier_solver.m_assumptions, mem, sp)
+    defer ref_model_converter.dtor(this + simplifier_solver.m_mc, mem, sp)
+    defer expr_safe_replace.dtor(this + simplifier_solver.m_core_replace, mem, sp)
+    defer ptr_vector_expr.dtor(this + simplifier_solver.m_deps, mem, sp)
+    defer ref_model.dtor(this + simplifier_solver.m_cached_model, mem, sp)
+    defer obj_ref_app_ast_manager.dtor(this + simplifier_solver.m_proof, mem, sp)
+    defer ref_model_converter.dtor(this + simplifier_solver.m_cached_mc, mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn simplifier_solver.delete_(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    simplifier_solver.dtor(this, mem, sp)
+    c.free(this, mem)
+}
+
+// struct simplifier_solver.dep_expr_state
+pub const simplifier_solver.dep_expr_state.sizeof: u64 = 280
+pub const simplifier_solver.dep_expr_state.s: u64 = 160  // u64
+pub const simplifier_solver.dep_expr_state.m_reconstruction_trail: u64 = 168  // model_reconstruction_trail
+pub const simplifier_solver.dep_expr_state.m_updated: u64 = 272  // bool
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.dtor(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_simplifier_solver.dep_expr_state + 16)
+    defer dependent_expr_state.dtor(this, mem, sp)
+    defer model_reconstruction_trail.dtor(this + simplifier_solver.dep_expr_state.m_reconstruction_trail, mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.delete_(this: u64, move mem: [u8], sp: u64) needs { Os } {
+    simplifier_solver.dep_expr_state.dtor(this, mem, sp)
+    c.free(this, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.ctor(this: u64, s: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    dependent_expr_state.ctor(this, mem.u64(s, simplifier_solver.m), mem, sp)?
+    errdefer dependent_expr_state.dtor(this, mem, sp)
+    mem.set_u64(this, 0, T_simplifier_solver.dep_expr_state + 16)
+    mem.set_u64(this, simplifier_solver.dep_expr_state.s, s)
+    model_reconstruction_trail.ctor(this + simplifier_solver.dep_expr_state.m_reconstruction_trail, mem.u64(s, simplifier_solver.m), this + dependent_expr_state.m_trail, mem, sp)
+    errdefer model_reconstruction_trail.dtor(this + simplifier_solver.dep_expr_state.m_reconstruction_trail, mem, sp)
+    mem.set_bool(this, simplifier_solver.dep_expr_state.m_updated, false)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.qtail(this: u64, mem: [u8]) -> u32 {
+    return vector_dependent_expr.size(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.op_index(this: u64, i: u32, mem: [u8]) -> u64 {
+    return vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.update(this: u64, i: u32, j: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    simplifier_solver.dep_expr_state.check_false(this, dependent_expr.fml(j, mem), mem, sp)?
+    let _ = dependent_expr.op_assign(vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem), j, mem, sp)?
+    mem.set_bool(this, simplifier_solver.dep_expr_state.m_updated, true)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.add(this: u64, j: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_bool(this, simplifier_solver.dep_expr_state.m_updated, true)
+    simplifier_solver.dep_expr_state.check_false(this, dependent_expr.fml(j, mem), mem, sp)?
+    let _ = vector_dependent_expr.push_back_dependent_expr_r(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, j, mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.inconsistent(this: u64, mem: [u8]) -> bool {
+    return mem.bool(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m_inconsistent)
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.updated(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this, simplifier_solver.dep_expr_state.m_updated)
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.reset_updated(this: u64, move mem: [u8]) {
+    mem.set_bool(this, simplifier_solver.dep_expr_state.m_updated, false)
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.dep_expr_state.model_trail(this: u64) -> u64 {
+    return this + simplifier_solver.dep_expr_state.m_reconstruction_trail
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.display(this: u64, out: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let i: u32 = 0
+    {
+        let __range2: u64 = mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls
+        let __begin2: u64 = vector_dependent_expr.begin(__range2, mem)
+        let __end2: u64 = vector_dependent_expr.end(__range2, mem)
+        while __begin2 != __end2 {
+            let d: u64 = __begin2
+            if i > 0 && i == dependent_expr_state.qhead(this, mem) {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_head_ec07, mem)
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_dependent_expr_r(out, d, mem, sp)?, S_x_5f27, mem)
+            i += 1
+            __begin2 += dependent_expr.sizeof
+        }
+    }
+    let _ = model_reconstruction_trail.display(this + simplifier_solver.dep_expr_state.m_reconstruction_trail, out, mem, sp)?
+    return out
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.dep_expr_state.check_false(this: u64, f: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if ast_manager.is_false(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), f, mem) {
+        simplifier_solver.set_inconsistent(mem.u64(this, simplifier_solver.dep_expr_state.s), mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn simplifier_solver.dep_expr_state.replay(this: u64, qhead: u32, assumptions: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    model_reconstruction_trail.replay(this + simplifier_solver.dep_expr_state.m_reconstruction_trail, qhead, assumptions, this, mem, fp)?
+    let rw = fp
+    {
+        mem.zero(fp + 16, params_ref.sizeof)
+        params_ref.ctor(fp + 16, mem)
+        defer params_ref.dtor(fp + 16, mem, fp)
+        th_rewriter.ctor(rw, mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), fp + 16, mem, fp)?
+    }
+    defer th_rewriter.dtor(rw, mem, fp)
+    let tmp = fp + 16
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp, mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp, mem, fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(assumptions, mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(tmp, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(assumptions, i, mem), mem, fp)?
+            th_rewriter.op_call_expr_ref_r(rw, tmp, mem, fp)?
+            let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(tmp, mem)
+            ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 32, assumptions, i, mem)
+            let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 32, t1, mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn simplifier_solver.dep_expr_state.flatten_suffix(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let seen = fp
+    mem.zero(fp + 24, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(seen, fp + 24, mem, fp)
+    defer obj_mark_expr.dtor(seen, mem, fp)
+    let j: u32 = dependent_expr_state.qhead(this, mem)
+    let pinned = fp + 24
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(pinned, mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(pinned, mem, fp)
+    {
+        let i: u32 = dependent_expr_state.qhead(this, mem)
+        while i < simplifier_solver.dep_expr_state.qtail(this, mem) {
+            let f: u64 = dependent_expr.fml(vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem), mem)
+            let g = fp + 40
+            mem.set_u64(g, 0, 0)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(pinned, f, mem, fp)?
+            if obj_mark_expr.is_marked_expr_p_c(seen, f, mem) {
+                i += 1
+                continue
+            }
+            obj_mark_expr.mark_expr_p_bool(seen, f, true, mem, fp)?
+            if ast_manager.is_true(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), f, mem) {
+                i += 1
+                continue
+            }
+            if ast_manager.is_and_expr_p_c(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), f, mem) {
+                let d: u64 = dependent_expr.dep(vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem), mem)
+                {
+                    let __range4: u64 = to_app_ast_p(f)
+                    let __begin4: u64 = app.begin(__range4)
+                    let __end4: u64 = app.end(__range4, mem)
+                    while __begin4 != __end4 {
+                        let arg: u64 = mem.u64(__begin4)
+                        {
+                            dependent_expr.ctor_ast_manager_r_expr_p_proof_p_expr_dependency_p(fp + 48, mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), arg, 0, d, mem)
+                            defer dependent_expr.dtor(fp + 48, mem, fp)
+                            simplifier_solver.dep_expr_state.add(this, fp + 48, mem, fp)?
+                        }
+                        __begin4 += 8
+                    }
+                }
+                i += 1
+                continue
+            }
+            if ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), f, g, mem) && ast_manager.is_or_expr_p_c(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), mem.u64(g), mem) {
+                let d: u64 = dependent_expr.dep(vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem), mem)
+                {
+                    let __range4: u64 = to_app_ast_p(mem.u64(g))
+                    let __begin4: u64 = app.begin(__range4)
+                    let __end4: u64 = app.end(__range4, mem)
+                    while __begin4 != __end4 {
+                        let arg: u64 = mem.u64(__begin4)
+                        {
+                            let t1: u64 = mk_not_ast_manager_r_expr_p(mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), arg, mem, fp)?
+                            dependent_expr.ctor_ast_manager_r_expr_p_proof_p_expr_dependency_p(fp + 48, mem.u64(mem.u64(this, simplifier_solver.dep_expr_state.s), simplifier_solver.m), t1, 0, d, mem)
+                            defer dependent_expr.dtor(fp + 48, mem, fp)
+                            simplifier_solver.dep_expr_state.add(this, fp + 48, mem, fp)?
+                        }
+                        __begin4 += 8
+                    }
+                }
+                i += 1
+                continue
+            }
+            if i != j {
+                let _ = dependent_expr.op_assign(vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, j, mem), vector_dependent_expr.op_index(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, i, mem), mem, fp)?
+            }
+            j += 1
+            i += 1
+        }
+    }
+    vector_dependent_expr.shrink(mem.u64(this, simplifier_solver.dep_expr_state.s) + simplifier_solver.m_fmls, j, mem, fp)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.replace(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let tmp = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp, mem.u64(this, simplifier_solver.m), mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp, mem, fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(r, mem) {
+            expr_safe_replace.op_call_expr_p_expr_ref_r(this + simplifier_solver.m_core_replace, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(r, i, mem), tmp, mem, fp)?
+            let t1: u64 = obj_ref_expr_ast_manager.to_expr_p(tmp, mem)
+            ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 16, r, i, mem)
+            let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 16, t1, mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn simplifier_solver.flush(this: u64, assumptions: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let qhead: u32 = dependent_expr_state.qhead(this + simplifier_solver.m_preprocess_state, mem)
+    let orig_assumptions = fp
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(orig_assumptions, assumptions, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(orig_assumptions, mem, fp)
+    expr_safe_replace.reset(this + simplifier_solver.m_core_replace, mem, fp)?
+    simplifier_solver.dep_expr_state.replay(this + simplifier_solver.m_preprocess_state, qhead, assumptions, mem, fp)?
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(assumptions, mem) {
+            expr_safe_replace.insert(this + simplifier_solver.m_core_replace, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(assumptions, i, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(orig_assumptions, i, mem), mem, fp)?
+            i += 1
+        }
+    }
+    if qhead < vector_dependent_expr.size(this + simplifier_solver.m_fmls, mem) {
+        then_simplifier.reduce(this + simplifier_solver.m_preprocess, mem, fp)?
+        if !ast_manager.inc(mem.u64(this, simplifier_solver.m), mem, fp) {
+            return
+        }
+        dependent_expr_state.advance_qhead(this + simplifier_solver.m_preprocess_state, mem, fp)?
+    }
+    {
+        model_reconstruction_trail.get_model_converter(fp + 16, simplifier_solver.dep_expr_state.model_trail(this + simplifier_solver.m_preprocess_state), mem, fp)?
+        defer ref_model_converter.dtor(fp + 16, mem, fp)
+        let _ = ref_model_converter.op_assign_ref_model_converter_r_2(this + simplifier_solver.m_mc, fp + 16, mem, fp)
+    }
+    let _ = ref_model_converter.op_assign_model_converter_p(this + simplifier_solver.m_cached_mc, 0, mem, fp)?
+    while qhead < vector_dependent_expr.size(this + simplifier_solver.m_fmls, mem) {
+        simplifier_solver.add_with_dependency(this, vector_dependent_expr.op_index(this + simplifier_solver.m_fmls, qhead, mem), mem, fp)?
+        qhead += 1
+    }
+}
+
+@overflow(wrap) pub fn simplifier_solver.add_with_dependency(this: u64, de: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !(dependent_expr.dep(de, mem) != 0) {
+        solver.assert_expr_expr_p(ref_solver.op_arrow(this + simplifier_solver.s, mem), dependent_expr.fml(de, mem), mem, fp)?
+        return
+    }
+    vector_expr_p_false.reset(this + simplifier_solver.m_deps, mem)
+    ast_manager.linearize(mem.u64(this, simplifier_solver.m), dependent_expr.dep(de, mem), this + simplifier_solver.m_deps, mem, fp)?
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + simplifier_solver.m_assumptions, mem, fp)?
+    {
+        let __range1: u64 = this + simplifier_solver.m_deps
+        let __begin1: u64 = vector_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let d: u64 = mem.u64(__begin1)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + simplifier_solver.m_assumptions, d, mem, fp)?
+            __begin1 += 8
+        }
+    }
+    {
+        let t1: u64 = ref_solver.op_arrow(this + simplifier_solver.s, mem)
+        mk_and_expr_ref_vector_r(fp, this + simplifier_solver.m_assumptions, mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp, mem, fp)
+        solver.assert_expr_expr_p_expr_p(t1, dependent_expr.fml(de, mem), obj_ref_expr_ast_manager.to_expr_p(fp, mem), mem, fp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn simplifier_solver.inconsistent(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this, simplifier_solver.m_inconsistent)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_inconsistent(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if !mem.bool(this, simplifier_solver.m_inconsistent) {
+        {
+            value_trail_bool.ctor_bool_r(fp, this + simplifier_solver.m_inconsistent, mem)
+            defer value_trail_bool.dtor(fp, mem)
+            trail_stack.push_value_trail_bool(this + simplifier_solver.m_preprocess_state + dependent_expr_state.m_trail, fp, mem, fp)?
+        }
+        mem.set_bool(this, simplifier_solver.m_inconsistent, true)
+    }
+}
+
+@overflow(wrap) pub fn simplifier_solver.ctor(this: u64, s: u64, fac: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.ctor(this, check_sat_result.get_manager.v(s, mem), mem, sp)
+    errdefer solver.dtor(this, mem, sp)
+    mem.set_u64(this, 0, T_simplifier_solver + 16)
+    mem.set_u64(this, 72, T_simplifier_solver + 496)
+    mem.set_u64(this, simplifier_solver.m, check_sat_result.get_manager.v(s, mem))
+    ref_solver.ctor_solver_p(this + simplifier_solver.s, s, mem)
+    errdefer ref_solver.dtor(this + simplifier_solver.s, mem, sp)
+    vector_dependent_expr.ctor(this + simplifier_solver.m_fmls, mem)
+    errdefer vector_dependent_expr.dtor(this + simplifier_solver.m_fmls, mem, sp)
+    simplifier_solver.dep_expr_state.ctor(this + simplifier_solver.m_preprocess_state, this, mem, sp)?
+    errdefer simplifier_solver.dep_expr_state.dtor(this + simplifier_solver.m_preprocess_state, mem, sp)
+    let t1: u64 = solver.get_params.v(s, mem)
+    then_simplifier.ctor(this + simplifier_solver.m_preprocess, mem.u64(this, simplifier_solver.m), t1, this + simplifier_solver.m_preprocess_state, mem, sp)
+    errdefer then_simplifier.dtor(this + simplifier_solver.m_preprocess, mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + simplifier_solver.m_assumptions, mem.u64(this, simplifier_solver.m), mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + simplifier_solver.m_assumptions, mem, sp)
+    ref_model_converter.ctor(this + simplifier_solver.m_mc, mem)
+    errdefer ref_model_converter.dtor(this + simplifier_solver.m_mc, mem, sp)
+    mem.set_bool(this, simplifier_solver.m_inconsistent, false)
+    expr_safe_replace.ctor(this + simplifier_solver.m_core_replace, mem.u64(this, simplifier_solver.m), mem, sp)?
+    errdefer expr_safe_replace.dtor(this + simplifier_solver.m_core_replace, mem, sp)
+    ptr_vector_expr.ctor(this + simplifier_solver.m_deps, mem, sp)
+    errdefer ptr_vector_expr.dtor(this + simplifier_solver.m_deps, mem, sp)
+    ref_model.ctor(this + simplifier_solver.m_cached_model, mem)
+    errdefer ref_model.dtor(this + simplifier_solver.m_cached_model, mem, sp)
+    obj_ref_app_ast_manager.ctor_ast_manager_r(this + simplifier_solver.m_proof, mem.u64(this, simplifier_solver.m), mem)
+    errdefer obj_ref_app_ast_manager.dtor(this + simplifier_solver.m_proof, mem, sp)
+    ref_model_converter.ctor(this + simplifier_solver.m_cached_mc, mem)
+    errdefer ref_model_converter.dtor(this + simplifier_solver.m_cached_mc, mem, sp)
+    if fac != 0 {
+        let t2: u64 = solver.get_params.v(s, mem)
+        then_simplifier.add_simplifier(this + simplifier_solver.m_preprocess, cxx.function_dependent_expr_simplifier_p_ast_manager_r_params_ref_r_dependent_expr_state_r.op_call(fac, mem.u64(this, simplifier_solver.m), t2, this + simplifier_solver.m_preprocess_state, mem, sp)?, mem, sp)?
+    } else {
+        let t3: u64 = solver.get_params.v(s, mem)
+        init_preprocess(mem.u64(this, simplifier_solver.m), t3, this + simplifier_solver.m_preprocess, this + simplifier_solver.m_preprocess_state, mem, sp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.assert_expr_core2(this: u64, t: u64, a: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _ = ref_model.op_assign_model_p(this + simplifier_solver.m_cached_model, 0, mem, fp)?
+    let _ = ref_model_converter.op_assign_model_converter_p(this + simplifier_solver.m_cached_mc, 0, mem, fp)?
+    let pr: u64 = if ast_manager.proofs_enabled(mem.u64(this, simplifier_solver.m), mem) { ast_manager.mk_asserted(mem.u64(this, simplifier_solver.m), t, mem, fp)? } else { 0u64 }
+    {
+        let t1: u64 = ast_manager.mk_leaf(mem.u64(this, simplifier_solver.m), a, mem, fp)?
+        dependent_expr.ctor_ast_manager_r_expr_p_proof_p_expr_dependency_p(fp, mem.u64(this, simplifier_solver.m), t, pr, t1, mem)
+        defer dependent_expr.dtor(fp, mem, fp)
+        let _ = vector_dependent_expr.push_back_dependent_expr_r_2(this + simplifier_solver.m_fmls, fp, mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.assert_expr_core(this: u64, t: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let _ = ref_model.op_assign_model_p(this + simplifier_solver.m_cached_model, 0, mem, fp)?
+    let _ = ref_model_converter.op_assign_model_converter_p(this + simplifier_solver.m_cached_mc, 0, mem, fp)?
+    let pr: u64 = if ast_manager.proofs_enabled(mem.u64(this, simplifier_solver.m), mem) { ast_manager.mk_asserted(mem.u64(this, simplifier_solver.m), t, mem, fp)? } else { 0u64 }
+    {
+        dependent_expr.ctor_ast_manager_r_expr_p_proof_p_expr_dependency_p(fp, mem.u64(this, simplifier_solver.m), t, pr, 0, mem)
+        defer dependent_expr.dtor(fp, mem, fp)
+        let _ = vector_dependent_expr.push_back_dependent_expr_r_2(this + simplifier_solver.m_fmls, fp, mem, fp)?
+    }
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.push(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let none = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(none, mem.u64(this, simplifier_solver.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(none, mem, fp)
+    simplifier_solver.flush(this, none, mem, fp)?
+    dependent_expr_state.push(this + simplifier_solver.m_preprocess_state, mem, fp)?
+    then_simplifier.push(this + simplifier_solver.m_preprocess, mem, fp)?
+    {
+        restore_vector_vector_dependent_expr.ctor_vector_dependent_expr_r(fp + 16, this + simplifier_solver.m_fmls, mem)
+        defer restore_vector_vector_dependent_expr.dtor(fp + 16, mem)
+        trail_stack.push_restore_vector_vector_dependent_expr(this + simplifier_solver.m_preprocess_state + dependent_expr_state.m_trail, fp + 16, mem, fp)?
+    }
+    solver.push.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.pop(this: u64, n: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.pop.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), n, mem, sp)?
+    let _ = ref_model.op_assign_model_p(this + simplifier_solver.m_cached_model, 0, mem, sp)?
+    then_simplifier.pop(this + simplifier_solver.m_preprocess, n, mem, sp)?
+    dependent_expr_state.pop(this + simplifier_solver.m_preprocess_state, n, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.check_sat_core(this: u64, num_assumptions: u32, assumptions: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _assumptions = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(_assumptions, mem.u64(this, simplifier_solver.m), num_assumptions, assumptions, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(_assumptions, mem, fp)
+    simplifier_solver.flush(this, _assumptions, mem, fp)?
+    return solver.check_sat_core.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), num_assumptions, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(_assumptions, mem), mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.collect_statistics(this: u64, st: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    check_sat_result.collect_statistics.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), st, mem, sp)?
+    then_simplifier.collect_statistics(this + simplifier_solver.m_preprocess, st, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_model_core(this: u64, m: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if ref_model.to_bool(this + simplifier_solver.m_cached_model, mem) {
+        let _ = ref_model.op_assign_ref_model_r(m, this + simplifier_solver.m_cached_model, mem, sp)?
+        return
+    }
+    check_sat_result.get_model(ref_solver.op_arrow(this + simplifier_solver.s, mem), m, mem, sp)?
+    if ref_model_converter.to_bool(this + simplifier_solver.m_mc, mem) {
+        model_converter.op_call.v(ref_model_converter.op_deref(this + simplifier_solver.m_mc, mem), m, mem, sp)?
+    }
+    let _ = ref_model.op_assign_ref_model_r(this + simplifier_solver.m_cached_model, m, mem, sp)?
+}
+
+@overflow(wrap) pub fn simplifier_solver.get_proof_core(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let p: u64 = check_sat_result.get_proof(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, fp)?
+    let _ = obj_ref_app_ast_manager.op_assign_app_p(this + simplifier_solver.m_proof, p, mem, fp)?
+    if p != 0 {
+        let tmp = fp
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(tmp, p, mem.u64(this, simplifier_solver.m), mem)
+        defer obj_ref_expr_ast_manager.dtor(tmp, mem, fp)
+        let sub = fp + 16
+        expr_safe_replace.ctor(sub, mem.u64(this, simplifier_solver.m), mem, fp)?
+        defer expr_safe_replace.dtor(sub, mem, fp)
+        {
+            let __range2: u64 = this + simplifier_solver.m_fmls
+            let __begin2: u64 = vector_dependent_expr.begin(__range2, mem)
+            let __end2: u64 = vector_dependent_expr.end(__range2, mem)
+            while __begin2 != __end2 {
+                let d: u64 = __begin2
+                if dependent_expr.pr(d, mem) != 0 {
+                    let t1: u64 = dependent_expr.pr(d, mem)
+                    expr_safe_replace.insert(sub, ast_manager.mk_asserted(mem.u64(this, simplifier_solver.m), dependent_expr.fml(d, mem), mem, fp)?, t1, mem, fp)?
+                }
+                __begin2 += dependent_expr.sizeof
+            }
+        }
+        expr_safe_replace.op_call_expr_ref_r(sub, tmp, mem, fp)?
+        let _ = obj_ref_app_ast_manager.op_assign_app_p(this + simplifier_solver.m_proof, to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(tmp, mem)), mem, fp)?
+    }
+    return obj_ref_app_ast_manager.to_app_p(this + simplifier_solver.m_proof, mem)
+}
+
+@overflow(wrap) pub fn simplifier_solver.translate(this: u64, m: u64, p: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let new_s: u64 = solver.translate.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), m, p, mem, fp)?
+    let tr = fp
+    ast_translation.ctor(tr, simplifier_solver.get_manager(this, mem), m, true, mem, fp)?
+    defer ast_translation.dtor(tr, mem, fp)
+    let t1: u64 = memory.allocate(656, mem, fp)?
+    simplifier_solver.ctor(t1, new_s, 0, mem, fp)?
+    let result: u64 = t1 // factory?
+    {
+        let __range1: u64 = this + simplifier_solver.m_fmls
+        let __begin1: u64 = vector_dependent_expr.begin(__range1, mem)
+        let __end1: u64 = vector_dependent_expr.end(__range1, mem)
+        while __begin1 != __end1 {
+            let f: u64 = __begin1
+            {
+                dependent_expr.ctor_ast_translation_r_dependent_expr_r(fp + 88, tr, f, mem, fp)?
+                defer dependent_expr.dtor(fp + 88, mem, fp)
+                let _ = vector_dependent_expr.push_back_dependent_expr_r_2(result + simplifier_solver.m_fmls, fp + 88, mem, fp)?
+            }
+            __begin1 += dependent_expr.sizeof
+        }
+    }
+    if ref_model_converter.to_bool(this + simplifier_solver.m_mc, mem) {
+        let _ = ref_model_converter.op_assign_model_converter_p(result + simplifier_solver.m_mc, rt.dyn_cast(model_converter.translate.v(ref_model_converter.op_arrow(this + simplifier_solver.m_mc, mem), tr, mem, fp)?, 132, mem), mem, fp)?
+    }
+    // copy m_preprocess_state?
+    return result
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.updt_params(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.updt_params.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), p, mem, sp)?
+    then_simplifier.updt_params(this + simplifier_solver.m_preprocess, p, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_model_converter(ret: u64, this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if ref_model_converter.op_not(this + simplifier_solver.m_cached_mc, mem) {
+        {
+            solver.get_model_converter.v(fp, ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, fp)?
+            defer ref_model_converter.dtor(fp, mem, fp)
+            let t1: u64 = ref_model_converter.get(fp, mem)
+            let t2: u64 = ref_model_converter.get(this + simplifier_solver.m_mc, mem)
+            solver.get_model_converter(fp + 8, this, mem)
+            defer ref_model_converter.dtor(fp + 8, mem, fp)
+            let _ = ref_model_converter.op_assign_model_converter_p(this + simplifier_solver.m_cached_mc, concat_model_converter_p_model_converter_p_model_converter_p(ref_model_converter.get(fp + 8, mem), t2, t1, mem, fp)?, mem, fp)?
+        }
+    }
+    ref_model_converter.ctor_ref_model_converter_r(ret, this + simplifier_solver.m_cached_mc, mem)
+    return
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_num_assertions(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    return solver.get_num_assertions.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_assertion(this: u64, idx: u32, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return solver.get_assertion.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), idx, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.reason_unknown(ret: u64, this: u64, move mem: [u8]) needs { Os } {
+    check_sat_result.reason_unknown.v(ret, ref_solver.op_arrow(this + simplifier_solver.s, mem), mem)
+    return
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_reason_unknown(this: u64, msg: u64, move mem: [u8]) needs { Os } {
+    check_sat_result.set_reason_unknown.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), msg, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_labels(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    check_sat_result.get_labels.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), r, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_unsat_core(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    check_sat_result.get_unsat_core.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), r, mem, sp)?
+    simplifier_solver.replace(this, r, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_manager(this: u64, mem: [u8]) -> u64 needs { Os } {
+    return check_sat_result.get_manager.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.reset_params(this: u64, p: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.reset_params.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), p, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_params(this: u64, mem: [u8]) -> u64 needs { Os } {
+    return solver.get_params.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.collect_param_descrs(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.collect_param_descrs.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), r, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.push_params(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.push_params.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.pop_params(this: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.pop_params.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_produce_models(this: u64, f: bool, move mem: [u8]) needs { Os } {
+    solver.set_produce_models.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), f, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_phase_expr_p(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } {
+    solver.set_phase.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), e, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.move_to_front(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } {
+    solver.move_to_front.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), e, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_phase(this: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return solver.get_phase.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_phase_phase_p(this: u64, p: u64, move mem: [u8]) needs { Os } {
+    solver.set_phase.v_2(ref_solver.op_arrow(this + simplifier_solver.s, mem), p, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_num_assumptions(this: u64, mem: [u8]) -> u32 needs { Os } {
+    return solver.get_num_assumptions.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_assumption(this: u64, idx: u32, mem: [u8]) -> u64 needs { Os } {
+    return solver.get_assumption.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), idx, mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_scope_level(this: u64, mem: [u8]) -> u32 needs { Os } {
+    return solver.get_scope_level.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.set_progress_callback(this: u64, callback: u64, move mem: [u8]) needs { Os } {
+    solver.set_progress_callback.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), callback, mem)
+}
+
+@overflow(wrap) pub fn simplifier_solver.get_consequences(this: u64, asms: u64, vars: u64, consequences: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let es = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(es, mem.u64(this, simplifier_solver.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(es, mem, fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(es, asms, mem, fp)?
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(es, vars, mem, fp)?
+    simplifier_solver.flush(this, es, mem, fp)?
+    let asms1 = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(asms1, mem.u64(this, simplifier_solver.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(asms, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(es, mem), mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(asms1, mem, fp)
+    let vars1 = fp + 32
+    ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(vars1, mem.u64(this, simplifier_solver.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(vars, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(es, mem) + ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(asms, mem).to_u64() * 8, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(vars1, mem, fp)
+    let r: i32 = solver.get_consequences.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), asms1, vars1, consequences, mem, fp)?
+    simplifier_solver.replace(this, consequences, mem, fp)?
+    return r
+}
+
+@overflow(wrap) pub fn simplifier_solver.check_sat_cc(this: u64, cube: u64, clauses: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let es = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(es, mem.u64(this, simplifier_solver.m), mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(es, mem, fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(es, cube, mem, fp)?
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_ref_vector_expr_ast_manager.begin_c(__range1, mem)
+        let __end1: u64 = vector_ref_vector_expr_ast_manager.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = __begin1
+            ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(es, c_, mem, fp)?
+            __begin1 += ref_vector_expr_ast_manager.sizeof
+        }
+    }
+    simplifier_solver.flush(this, es, mem, fp)?
+    let cube1 = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(cube1, mem.u64(this, simplifier_solver.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(cube, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(es, mem), mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(cube1, mem, fp)
+    let clauses1 = fp + 32
+    vector_ref_vector_expr_ast_manager.ctor(clauses1, mem)
+    defer vector_ref_vector_expr_ast_manager.dtor(clauses1, mem, fp)
+    let offset: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(cube, mem)
+    {
+        let __range1: u64 = clauses
+        let __begin1: u64 = vector_ref_vector_expr_ast_manager.begin_c(__range1, mem)
+        let __end1: u64 = vector_ref_vector_expr_ast_manager.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = __begin1
+            {
+                ref_vector_expr_ast_manager.ctor_ast_manager_r_unsigned_int_expr_p_p(fp + 40, mem.u64(this, simplifier_solver.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(es, mem) + offset.to_u64() * 8, mem, fp)?
+                defer ref_vector_expr_ast_manager.dtor(fp + 40, mem, fp)
+                let _ = vector_ref_vector_expr_ast_manager.push_back_ref_vector_expr_ast_manager_r_2(clauses1, fp + 40, mem, fp)?
+            }
+            let t1: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(c_, mem)
+            offset += t1
+            __begin1 += ref_vector_expr_ast_manager.sizeof
+        }
+    }
+    return solver.check_sat_cc.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), cube1, clauses1, mem, fp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.find_mutexes(this: u64, vars: u64, mutexes: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let vars1 = fp
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(vars1, vars, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(vars1, mem, fp)
+    simplifier_solver.flush(this, vars1, mem, fp)?
+    let r: i32 = solver.find_mutexes.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), vars1, mutexes, mem, fp)?
+    {
+        let __range1: u64 = mutexes
+        let __begin1: u64 = vector_ref_vector_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = vector_ref_vector_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let mux: u64 = __begin1
+            simplifier_solver.replace(this, mux, mem, fp)?
+            __begin1 += ref_vector_expr_ast_manager.sizeof
+        }
+    }
+    return r
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.preferred_sat(this: u64, asms: u64, cores: u64, move mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let asms1 = fp
+    ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(asms1, asms, mem, fp)?
+    defer ref_vector_expr_ast_manager.dtor(asms1, mem, fp)
+    simplifier_solver.flush(this, asms1, mem, fp)?
+    let r: i32 = solver.preferred_sat.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), asms1, cores, mem, fp)?
+    {
+        let __range1: u64 = cores
+        let __begin1: u64 = vector_ref_vector_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = vector_ref_vector_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let c_: u64 = __begin1
+            simplifier_solver.replace(this, c_, mem, fp)?
+            __begin1 += ref_vector_expr_ast_manager.sizeof
+        }
+    }
+    return r
+}
+
+// todo flush?
+@inline @overflow(wrap) pub fn simplifier_solver.cube(ret: u64, this: u64, vars: u64, backtrack_level: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.cube.v(ret, ref_solver.op_arrow(this + simplifier_solver.s, mem), vars, backtrack_level, mem, sp)?
+    return
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.congruence_root(this: u64, e: u64, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    return solver.congruence_root.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), e, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.congruence_next(this: u64, e: u64, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    return solver.congruence_next.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), e, mem, sp)
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.congruence_explain(ret: u64, this: u64, a: u64, b: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.congruence_explain.v(ret, ref_solver.op_arrow(this + simplifier_solver.s, mem), a, b, mem, sp)?
+    return
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.display(this: u64, out: u64, n: u32, assumptions: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return solver.display.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), out, n, assumptions, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_units_core(this: u64, units: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.get_units_core.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), units, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_trail(ret: u64, this: u64, max_level: u32, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.get_trail.v(ret, ref_solver.op_arrow(this + simplifier_solver.s, mem), max_level, mem, sp)?
+    return
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.get_levels(this: u64, vars: u64, depth: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    solver.get_levels.v(ref_solver.op_arrow(this + simplifier_solver.s, mem), vars, depth, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.register_on_clause(this: u64, ctx: u64, on_clause: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.register_on_clause.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, ctx, on_clause, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_init(this: u64, ctx: u64, push_eh: u64, pop_eh: u64, fresh_eh: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_init.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, ctx, push_eh, pop_eh, fresh_eh, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_fixed(this: u64, fixed_eh: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_fixed.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, fixed_eh, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_final(this: u64, final_eh: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_final.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, final_eh, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_eq(this: u64, eq_eh: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_eq.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, eq_eh, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_diseq(this: u64, diseq_eh: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_diseq.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, diseq_eh, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_expr(this: u64, e: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    dependent_expr_state.freeze_expr_p(this + simplifier_solver.m_preprocess_state, e, mem, sp)?
+    user_propagator.core.user_propagate_register_expr.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, e, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_created(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_created.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, r, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_register_decide(this: u64, r: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    user_propagator.core.user_propagate_register_decide.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, r, mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn simplifier_solver.user_propagate_initialize_value(this: u64, var_: u64, value: u64, move mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    dependent_expr_state.freeze_expr_p(this + simplifier_solver.m_preprocess_state, var_, mem, sp)?
+    user_propagator.core.user_propagate_initialize_value.v(ref_solver.op_arrow(this + simplifier_solver.s, mem) + solver.base_core, var_, value, mem, sp)?
+}
+
+@overflow(wrap) pub fn mk_simplifier_solver(s: u64, fac: u64, move mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(656, mem, sp)?
+    simplifier_solver.ctor(t1, s, fac, mem, sp)?
+    return t1
+}

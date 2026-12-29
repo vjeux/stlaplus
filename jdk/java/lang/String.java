@@ -32,6 +32,9 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public String(byte[] bytes, int off, int n) { this(bytes, off, n, usual()); }
   public String(byte[] bytes, Charset charset) { this(bytes, 0, bytes.length, charset); }
   public String(byte[] bytes, int off, int n, Charset charset) { check(off, n, bytes.length); value = charset.utf8() ? Native.decode(bytes, off, n) : charset.decode(bytes, off, n); }
+  public String(byte[] bytes, int off, int n, String charsetName) throws java.io.UnsupportedEncodingException { this(bytes, off, n, Charset.named(charsetName)); }
+  /** Each byte is the lower half of a letter, and `hi` the upper one. */
+  @Deprecated public String(byte[] bytes, int hi, int off, int n) { check(off, n, bytes.length); char[] v = new char[n]; for (int i = 0; i < n; i++) v[i] = (char) (hi << 8 | bytes[off + i] & 255); value = v; }
   public String(byte[] bytes, String charsetName) throws java.io.UnsupportedEncodingException { this(bytes, 0, bytes.length, Charset.named(charsetName)); }
   public String(StringBuffer buffer) { value = Native.sub(buffer.value, 0, buffer.count); }
   public String(StringBuilder builder) { value = Native.sub(builder.value, 0, builder.count); }
