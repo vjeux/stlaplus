@@ -33,10 +33,17 @@ uint64_t z3x_limit(uint8_t *, size_t);
 
 /// Nothing lies below this place, see mem.blood. Two words of the C library and of library.blood: where the heap ends, and where the stack begins.
 enum { LOW = 16384, HEAP_END = LOW + 96, STACK = LOW + 120 };
-/// The place for locals that have an address. As much as in the program `z3`, but it only takes memory for what is used.
-static const size_t ROOM = 256 << 20;
-/// The thread's own stack. C++ gets by with 8 MB. The frames here are larger.
-static const size_t FRAMES = (size_t) 1 << 30;
+static size_t least(size_t a, size_t b) { return a < b ? a : b; }
+/// If the program has a limit for its addresses (`ulimit -v`): as many of them as one question may have. If not, all ones.
+static size_t share = SIZE_MAX;
+/// The place for locals that have an address. As much as in the program `z3`, but it only takes memory for what is used. It is the same for all questions, because each begins with a copy of the same memory.
+static size_t room = 256 << 20;
+void z3x_share(size_t n) {
+  if (share == SIZE_MAX) room = least(room, n / 16 & ~(size_t) 65535);
+  share = n;
+}
+/// The thread's own stack. C++ gets by with 8 MB. The frames here are larger. The C library keeps the one of the thread that ended last for a while, so there can be two for each question.
+static size_t frames(void) { return least((size_t) 1 << 30, share / 8 & ~(size_t) 65535); }
 
 typedef struct Question {
   pthread_mutex_t lock;
@@ -84,8 +91,10 @@ int64_t z3x_write(int32_t fd, const uint8_t *b, size_t n) {
   q->said_n += n;
   return (int64_t) n;
 }
-void z3x_exit(int32_t code) { if (mine) siglongjmp(mine->end, 1); _exit(code); }
-void z3x_abort(void) { if (mine) siglongjmp(mine->end, 1); abort(); }
+/// If this thread has a question, that is over. The program around this one can call it, too, when something happens that must not.
+void z3x_over(void) { if (mine) siglongjmp(mine->end, 1); }
+void z3x_exit(int32_t code) { z3x_over(); _exit(code); }
+void z3x_abort(void) { z3x_over(); abort(); }
 uint64_t z3x_signal(int32_t n, uint64_t handler) { return mine ? 0 : (uint64_t) (uintptr_t) signal(n, (void (*)(int)) (uintptr_t) handler); }
 
 // ---------------------------------------------------------------- memory
@@ -99,7 +108,7 @@ static size_t machine(void) {
 }
 /// Addresses for three quarters of the machine's memory, or for as much as there is. The first page is forbidden, so an access through a null pointer ends the program.
 static uint8_t *addresses(size_t *size) {
-  for (size_t n = machine() / 4 * 3 >> 20 << 20; n > 2 * ROOM; n = n / 2 >> 20 << 20) {
+  for (size_t n = least(machine() / 4 * 3, share / 8 * 5) >> 20 << 20; n > 2 * room; n = n / 2 >> 20 << 20) {
     uint8_t *m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) continue;
     if (sysconf(_SC_PAGESIZE) <= LOW) mprotect(m, LOW, PROT_NONE); // pages can be larger, 64 KB on some machines with ARM
@@ -140,7 +149,7 @@ static const uint8_t LOGIC[] = {0, 1, 5, 4};
 static const char LOGIC_NAMES[] = "set-logic\0UFNIA";
 
 static void get_ready(uint8_t *m, size_t size, int with_logic) {
-  z3x_open(m, size, ROOM);
+  z3x_open(m, size, room);
   uint64_t top = word(m, STACK);
   z3x_begin(m, size);
   if (with_logic) {
@@ -153,7 +162,7 @@ static void get_ready(uint8_t *m, size_t size, int with_logic) {
   }
   Ready *r = ready + with_logic;
   size_t total = 0, end = word(m, HEAP_END);
-  add(r, m, LOW, ((top - ROOM) | (PIECE - 1)) + 1, &total);
+  add(r, m, LOW, ((top - room) | (PIECE - 1)) + 1, &total);
   add(r, m, top & ~(size_t) (PIECE - 1), (end | (PIECE - 1)) + 1, &total);
   r->bytes = malloc(total);
   size_t k = 0;
@@ -241,7 +250,7 @@ Question *z3x_start(const uint8_t *tokens, size_t tokens_n, const char *names, s
   pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
   pthread_t t;
   int e = EAGAIN;
-  for (size_t n = FRAMES; e && n >= 8 << 20; n /= 2) if (!pthread_attr_setstacksize(&a, n)) e = pthread_create(&t, &a, run, q);
+  for (size_t n = frames(); e && n >= 8 << 20; n /= 2) if (!pthread_attr_setstacksize(&a, n)) e = pthread_create(&t, &a, run, q);
   pthread_attr_destroy(&a);
   pthread_sigmask(SIG_SETMASK, &old, 0);
   if (e) {

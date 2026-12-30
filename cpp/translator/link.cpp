@@ -918,8 +918,29 @@ struct Linker {
     return r;
   }
 
+  /// The C library, C++'s library and the runtime have names such as `c.malloc`, `cxx.string` and `rt.run`. Where they are defined, the namespace comes first: Blood would take them for names of the whole program, and two such
+  /// programs can be parts of one. Where they are used they stay short.
+  string withNamespace(const string &t) {
+    string r;
+    r.reserve(t.size() + t.size() / 16);
+    for (size_t b = 0; b < t.size();) {
+      size_t e = t.find('\n', b), p = b;
+      if (e == string::npos) e = t.size();
+      auto word = [&](const char *w) { size_t n = std::strlen(w); if (t.compare(p, n, w)) return false; p += n; return true; };
+      while (p < e && t[p] == '@') {
+        while (p < e && t[p] != ' ' && t[p] != '(') p++;
+        if (p < e && t[p] == '(') p = std::min(e, t.find(')', p) + 1);
+        while (p < e && t[p] == ' ') p++;
+      }
+      word("pub ");
+      if (word("fn ") || word("const ") || word("struct ") || word("enum ")) for (const char *k : {"c.", "rt.", "cxx."}) if (!t.compare(p, std::strlen(k), k)) { r.append(t, b, p - b); r += ns + "."; b = p; break; }
+      r.append(t, b, e + 1 - b);
+      b = e + 1;
+    }
+    return r;
+  }
   void writeFile(const string &name, const string &internal) {
-    const string t = name.compare(0, 8, "runtime/") == 0 ? internal : countRounds(name, byValue(internal));
+    const string t = withNamespace(name.compare(0, 8, "runtime/") == 0 ? internal : countRounds(name, byValue(internal)));
     fs::path p = fs::path(out) / name;
     fs::create_directories(p.parent_path());
     // Files that did not change keep their time.
@@ -972,7 +993,7 @@ struct Linker {
       std::stringstream ss;
       ss << in.rdbuf();
       string t = ss.str();
-      for (auto &q : {std::make_pair(string("namespace NAMESPACE"), "namespace " + ns), std::make_pair(string("\"PROGRAM\\0\""), "\"" + program + "\\0\"")}) for (size_t at; (at = t.find(q.first)) != string::npos;) t.replace(at, q.first.size(), q.second);
+      for (auto &q : {std::make_pair(string("namespace NAMESPACE"), "namespace " + ns), std::make_pair(string("namespace memory\n"), "namespace " + ns + "\n"), std::make_pair(string("\"PROGRAM\\0\""), "\"" + program + "\\0\"")}) for (size_t at; (at = t.find(q.first)) != string::npos;) t.replace(at, q.first.size(), q.second);
       if (fs::path(r).filename() == "os.blood") for (auto &l : system) {
         // One of that name may be there already: then this one takes its place.
         size_t at = t.find("\n    " + l.substr(0, l.find('(') + 1));
@@ -1088,9 +1109,8 @@ struct Linker {
     s += (c.fail ? "try { " : "") + symName.at(h) + "(" + rest(c, true) + ")" + (c.fail ? "? } catch { Ex { v } => { rt.terminate(v, mem) } }" : "") + "\n    rt.end_catch(e, mem, sp)\n}\n\n";
     for (auto &e : exported) {
       if (e.first == "-") {
-        if (startFails) die("the variables of a library must not throw when they are set up");
         s += "/// Sets new memory up, with so many bytes for the stack.\n@export(\"" + e.second + "\") pub fn rt.out_" + e.second + "(mut mem: [u8], stack: u64) needs { Os } { rt.run_" + e.second + "(stack, move mem) }\n";
-        s += "fn rt.run_" + e.second + "(stack: u64, move mem: [u8]) needs { Os } { let sp = rt.library(stack, mem); rt.start(mem, sp) }\n";
+        s += "fn rt.run_" + e.second + "(stack: u64, move mem: [u8]) needs { Os } { let sp = rt.library(stack, mem); " + (startFails ? "try { rt.start(mem, sp)? } catch { Ex { v } => { rt.terminate(v, mem) } }" : "rt.start(mem, sp)") + " }\n";
         continue;
       }
       int i = find(e.first);

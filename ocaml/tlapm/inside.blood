@@ -1,0 +1,89 @@
+namespace tlapm
+
+// Translated from src/util/inside.ml
+
+// sTLA+: provers that are a part of this program. Each question gets a thread of
+// its own. In the port to Blood they are there, see cpp/z3/library/ask.c for Z3,
+// and the end of ocaml/runtime/system.c for Zenon and LS4. If tlapm is built with OCaml they are not,
+// and nothing here is called.
+
+// type handle
+
+// type question =
+// | Z3 of handle
+// | Other of handle
+pub const Inside.Z3: u64 = 0
+pub const Inside.Other: u64 = 2
+
+// start_z3 : string -> string -> int -> question * Unix.file_descr
+@overflow(wrap) pub fn Inside.start_z3(tokens: V, names: V, limit: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = ocaml_z3_start(tokens, names, limit, vm, sp)?
+    let h = vm.f(t, 0)
+    let out = vm.f(t, 1).keep(vm, sp)
+    vm.tuple2(vm.new1(Inside.Z3, h, sp + 1), out, sp + 1)
+}
+
+// type told =
+// | Tokens of string * string
+// | Text of string
+pub const Inside.Tokens: u64 = 0
+pub const Inside.Text: u64 = 2
+
+// start : string -> file:string -> told -> int -> question * Unix.file_descr
+@overflow(wrap) pub fn Inside.start(program: V, file: V, told: V, limit: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, program)
+    vm.root(sp + 1, file)
+    let t = if vm.con(told) == Inside.Tokens {
+        let codes = vm.f(told, 0).keep(vm, sp + 2)
+        let names = vm.f(told, 1)
+        // The names are never empty then: that says that it is a text.
+        vm.tuple2(codes, vm.concat(names, lit(75118, ""), sp + 3), sp + 3)
+    } else {
+        let s = vm.f(told, 0)
+        vm.tuple2(s, lit(75122, ""), sp + 2)
+    }
+    let codes = vm.f(t, 0)
+    let names = vm.f(t, 1)
+    let t = ocaml_inside_start(vm.tuple4(program, file, codes, names, sp + 2), limit, vm, sp + 2)?
+    let h = vm.f(t, 0)
+    let out = vm.f(t, 1).keep(vm, sp + 2)
+    vm.tuple2(vm.new1(Inside.Other, h, sp + 3), out, sp + 3)
+}
+
+pub fn Inside.start_zenon_init(vm: VM, sp: u64) {
+    vm.set_global(320, vm.closure(150019, "start", [lit(75126, "zenon")], sp))
+}
+@inline(always) pub fn Inside.start_zenon(vm: VM) -> V { vm.global(320) }
+
+pub fn Inside.start_ls4_init(vm: VM, sp: u64) {
+    vm.set_global(321, vm.closure(426754, "start", [lit(75130, "ptl_to_trp"), lit(75122, "")], sp))
+}
+@inline(always) pub fn Inside.start_ls4(vm: VM) -> V { vm.global(321) }
+
+// stop : question -> unit
+pub fn Inside.stop(p: V, vm: VM) needs { Os } {
+    if vm.con(p) == Inside.Z3 {
+        let h = vm.f(p, 0)
+        ocaml_z3_stop(h)
+    } else {
+        let h = vm.f(p, 0)
+        ocaml_inside_stop(h)
+    }
+}
+
+// answer : question -> string
+pub fn Inside.answer(p: V, vm: VM, sp: u64) -> V needs { Os } {
+    if vm.con(p) == Inside.Z3 {
+        let h = vm.f(p, 0)
+        ocaml_z3_answer(h, vm, sp)
+    } else {
+        let h = vm.f(p, 0)
+        ocaml_inside_answer(h, vm, sp)
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn Inside.start_(vm: VM, sp: u64) {
+    Inside.start_zenon_init(vm, sp)
+    Inside.start_ls4_init(vm, sp)
+}

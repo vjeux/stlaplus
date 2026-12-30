@@ -757,9 +757,9 @@ public final class Live implements ILiveCheck {
     int t = turn++; next = turn < 4 ? EARLY << 2 * turn : 0; if (t >= 2) { if (looks(marks2[t - 2])) found = marks2[t - 2]; return found != null; }
     long[] s = states.here(); if (s == null) next = 0; else marks2[t] = new Place(this, s); return false;
   }
-  /** Whether the graph had a counterexample there, and TLC would have looked for one. */
+  /** Whether the graph had a counterexample there, and TLC would have looked for one. The second question goes through all initial states, also through those that are not done yet, and mostly the first one says no. */
   private boolean looks(Place p) {
-    int o = Run.doing(Run.LIVENESS); boolean r = false; try { only = p.done; for (Side s : sides) r |= more(s, size(s, p.done, p.count)); r = r && (ANY || bad()); } catch (OutOfMemoryError e) { r = false; } finally { only = -1; Run.doing(o); }
+    int o = Run.doing(Run.LIVENESS); boolean r = false; try { only = p.done; if (ANY || bad()) for (Side s : sides) r |= more(s, size(s, p.done, p.count)); } catch (OutOfMemoryError e) { r = false; } finally { only = -1; Run.doing(o); }
     if (Run.COUNTS) Run.count("a look at the first " + p.done + " states: " + (r ? "a counterexample" : "nothing")); return r;
   }
   /** How many states count for a look: all that are done, or only the first ones. */

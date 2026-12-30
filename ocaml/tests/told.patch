@@ -1,0 +1,63 @@
+diff --git a/src/backend/prep.ml b/src/backend/prep.ml
+index 57bc649..505c7a4 100644
+--- a/src/backend/prep.ml
++++ b/src/backend/prep.ml
+@@ -495,6 +495,26 @@ let ask_inside ~start ~tokens ~text suffix cleanup ob org_ob time name finish re
+   }
+ 
+ 
++(* only for tests/tokens.ml: each question goes to $TOLD_DIR, as a text and as
++   tokens *)
++let told_number = ref 0
++let told kind ?rlimit tokens text =
++  match Sys.getenv_opt "TOLD_DIR" with
++  | None -> ()
++  | Some dir ->
++     incr told_number;
++     let write e s =
++       let f = Printf.sprintf "%s/%d_%d_%s.%s" dir (Unix.getpid ()) !told_number kind e in
++       let oc = open_out_bin f in
++       output_string oc s;
++       close_out oc
++     in
++     write "x" text;
++     Option.iter (fun n -> write "r" (string_of_int n)) rlimit;
++     match tokens () with
++     | (t, n) -> write "t" t; write "n" n
++     | exception Told.Text -> write "e" ""
++
+ let zenon_prove ob org_ob time res_cont =
+   let cleanup = ref (fun () -> ()) in
+   try
+@@ -532,6 +552,7 @@ let zenon_prove ob org_ob time res_cont =
+       Zenon.pp_print_obligation Format.str_formatter ob;
+       Format.flush_str_formatter ()
+     in
++    told "z" (fun () -> Zenon.tokens ob) in_text;
+     output_string inc in_text;
+     flush inc;
+     let warnings = Errors.get_warnings () in
+@@ -597,6 +618,7 @@ let ls4_prove ob org_ob time res_cont =
+       Ls4.pp_print_obligation Format.str_formatter ob;
+       Format.flush_str_formatter ()
+     in
++    told "l" (fun () -> Ls4.tokens ob) in_text;
+     output_string inc in_text;
+     flush inc;
+     let warnings = Errors.get_warnings () in
+@@ -878,6 +900,15 @@ let gen_smt_solve ?(rlimit=None) ?z3 suffix exec desc fmt_expr meth ob org_ob f
+     (match rlimit with
+      | Some n -> Printf.fprintf inc "(set-option :rlimit %d)\n" n
+      | None -> ());
++    (* The question is made once more, so its text can have other names than the
++       one above. *)
++    Option.iter begin fun solver ->
++      let b = Buffer.create 4096 in
++      let ff = Format.formatter_of_buffer b in
++      let tokens = Smtlib.tokens ~solver ?rlimit ~text:ff ob in
++      Format.pp_print_flush ff ();
++      told "s" ?rlimit (fun () -> tokens) (Buffer.contents b)
++    end z3;
+     output_string inc in_text;
+     flush inc;
+     let warnings = Errors.get_warnings () in

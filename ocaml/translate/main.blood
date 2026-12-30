@@ -4,6 +4,271 @@ namespace ptl_to_trp
 
 // This code derives from a GPL'ed code and so is GPL'ed
 
+// sTLA+: a question of the proof manager that this is a part of. It comes in
+// variables of the environment, which nobody else sees.
+//
+// STLA_TOLD has the tokens of the formula, see `tokens` in src/backend/ls4.ml of
+// the proof manager: numbers with 7 bits in a byte, the lowest first; the eighth
+// says that there are more. N * 2 is number N of `told_words`, N * 2 + 1 the name
+// number N. The names are in STLA_TOLD_NAMES, each with a zero byte at its end.
+//
+// STLA_TOLD_TEXT has the text of the file instead.
+pub fn Main.told_words_init(vm: VM, sp: u64) {
+    vm.set_global(115, vm.new(0, [V.con(Foyacc.TOK_EOF), V.con(Foyacc.TOK_LPAR), V.con(Foyacc.TOK_RPAR), V.con(Foyacc.TOK_NOT), V.con(Foyacc.TOK_CONJ), V.con(Foyacc.TOK_DISJ), V.con(Foyacc.TOK_IMPL), V.con(Foyacc.TOK_EQUIV), V.con(Foyacc.TOK_ALWAYS), V.con(Foyacc.TOK_SOMETIME), V.con(Foyacc.TOK_NEXT)], sp))
+}
+@inline(always) pub fn Main.told_words(vm: VM) -> V { vm.global(115) }
+
+@overflow(wrap) pub fn Main.told_token_number(shift: i64, codes: V, at: V, vm: VM) -> i64 fails { Ex } {
+    let c: i64 = vm.char_at(codes, vm.f(at, 0).i())?
+    vm.incr(at, 1)
+    V.lsl(c & 127, shift) | (if c > 127 { told_token_number(i63(shift + 7), codes, at, vm)? } else { 0 })
+}
+pub fn Main.told_token_fun(p: V, codes: V, names: V, at: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let n: i64 = told_token_number(0, codes, at, vm)?
+    if n & 1 == 1 { vm.new1(Foyacc.TOK_IDENT, vm.at(names, V.lsr(n, 1))?, sp) } else { return vm.at(told_words(vm), V.lsr(n, 1))? }
+}
+// told_token : string -> string -> 'a -> Foyacc.token
+@overflow(wrap) pub fn Main.told_token(codes: V, names: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, codes)
+    let names = Array.of_list(String.split_on_char(0, names, vm, sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    let at = vm.new_ref(V.int(0), sp + 2)
+    vm.closure(92673, "told_token_fun", [codes, names, at], sp + 2)
+}
+
+pub fn Main.told_text_getenv_opt(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+pub fn Main.told_text_init(vm: VM, sp: u64) {
+    vm.set_global(116, told_text_getenv_opt(lit(19768, "STLA_TOLD_TEXT"), vm, sp))
+}
+@inline(always) pub fn Main.told_text(vm: VM) -> V { vm.global(116) }
+
+pub fn Main.told_lexer_getenv_opt(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+pub fn Main.told_lexer_getenv_opt2(a1: V, vm: VM, sp: u64) -> V {
+    caml_sys_getenv_opt(a1, vm, sp)
+}
+@overflow(wrap) pub fn Main.told_lexer_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let t = told_lexer_getenv_opt(lit(19774, "STLA_TOLD"), vm, sp).keep(vm, sp)
+        let t1 = told_lexer_getenv_opt2(lit(19780, "STLA_TOLD_NAMES"), vm, sp + 1)
+        loop {
+            if t != NONE {
+                if t1 != NONE {
+                    let codes = vm.f(t, 0)
+                    let names = vm.f(t1, 0)
+                    break vm.some(told_token(codes, names, vm, sp + 1)?, sp + 1)
+                }
+            }
+            if told_text(vm) == NONE { break NONE } else { break vm.some(fun(19786, "ptl_to_trp.Folex.lexer"), sp + 1) }
+        }
+    }
+    vm.set_global(117, t1)
+}
+@inline(always) pub fn Main.told_lexer(vm: VM) -> V { vm.global(117) }
+
+// The clauses are tokens as well, those that LS4 finds in what is printed here
+// otherwise: see `nextTold` in its Trp2Spec.cc. First comes "TRP" with a zero
+// byte, then how many bytes the tokens have, in four bytes, the tokens, and the
+// names.
+@overflow(wrap) pub fn Main.trp_tokens_put(n: i64, codes: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, codes)
+    Buffer.add_char(codes, Char.chr(n, vm, sp + 1)?.i(), vm, sp)?
+}
+@overflow(wrap) pub fn Main.trp_tokens_number(n: i64, codes: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, codes)
+    loop (n: i64 = n) {
+        if n < 128 { return trp_tokens_put(n, codes, vm, sp)? } else {
+            trp_tokens_put(n & 127 | 128, codes, vm, sp + 1)?
+            continue(V.lsr(n, 7))
+        }
+    }
+}
+@overflow(wrap) pub fn Main.trp_tokens_text(s: V, codes: V, names: V, known: V, word: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, codes)
+    vm.root(sp + 2, names)
+    vm.root(sp + 3, known)
+    let n: i64 = {
+        let x = Hashtbl.find_opt(known, s, vm, sp + 4)?
+        if x != NONE {
+            let n: i64 = vm.f(x, 0).i()
+            n
+        } else {
+            let n: i64 = Hashtbl.length(known, vm)
+            Hashtbl.add(known, s, V.int(n), vm, sp + 4)?
+            Buffer.add_string(names, s, vm, sp + 4)?
+            Buffer.add_char(names, 0, vm, sp + 4)?
+            n
+        }
+    }
+    trp_tokens_put(word, codes, vm, sp + 4)?
+    trp_tokens_number(n, codes, vm, sp)?
+}
+@overflow(wrap) pub fn Main.trp_tokens_list(f: V, p: V, codes: V, comma: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, codes)
+    loop (p: V = p) {
+        if p == NIL { return V.int(0) } else {
+            let l = vm.f(p, 1).keep(vm, sp + 2)
+            if l == NIL {
+                let x = vm.f(p, 0)
+                return vm.apply1(f, x, sp)?
+            }
+            let x = vm.f(p, 0)
+            let _ = vm.apply1(f, x, sp + 3)?
+            trp_tokens_put(comma, codes, vm, sp + 3)?
+            continue(l)
+        }
+    }
+}
+@overflow(wrap) pub fn Main.trp_tokens_atom_fun(x: V, codes: V, names: V, known: V, word: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, codes)
+    vm.root(sp + 1, names)
+    vm.root(sp + 2, known)
+    trp_tokens_text(Fofunctions.string_of_arg(x, vm, sp + 3), codes, names, known, word, vm, sp)?
+}
+@overflow(wrap) pub fn Main.trp_tokens_atom(a: V, v: V, codes: V, names: V, known: V, lpar: i64, rpar: i64, comma: i64, word: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.root(sp + 1, codes)
+    vm.root(sp + 2, names)
+    vm.root(sp + 3, known)
+    trp_tokens_text(a, codes, names, known, word, vm, sp + 4)?
+    if v != NIL {
+        trp_tokens_put(lpar, codes, vm, sp + 4)?
+        let _ = trp_tokens_list(vm.closure(92929, "trp_tokens_atom_fun", [codes, names, known, V.int(word)], sp + 4), v, codes, comma, vm, sp + 4)?
+        return trp_tokens_put(rpar, codes, vm, sp)?
+    }
+}
+@overflow(wrap) pub fn Main.trp_tokens_formula(p: V, codes: V, names: V, known: V, lpar: i64, rpar: i64, comma: i64, word: i64, wrong: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.deep(sp)?
+    vm.root(sp, codes)
+    vm.root(sp + 1, names)
+    vm.root(sp + 2, known)
+    match vm.con(p) {
+        Fotypes.True => { return trp_tokens_text(lit(19790, "True"), codes, names, known, word, vm, sp)? }
+        Fotypes.False => { return trp_tokens_text(lit(19794, "False"), codes, names, known, word, vm, sp)? }
+        Fotypes.Literal => {
+            let x = vm.f(p, 0)
+            if vm.con(x) == Fotypes.Atom {
+                let a = vm.f(x, 0)
+                let v = vm.f(x, 1)
+                return trp_tokens_atom(a, v, codes, names, known, lpar, rpar, comma, word, vm, sp)?
+            } else {
+                let a = vm.f(x, 0).keep(vm, sp + 3)
+                let v = vm.f(x, 1).keep(vm, sp + 4)
+                trp_tokens_text(lit(19798, "not"), codes, names, known, word, vm, sp + 5)?
+                return trp_tokens_atom(a, v, codes, names, known, lpar, rpar, comma, word, vm, sp)?
+            }
+        }
+        Fotypes.Not => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19798, "not"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.Always => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19802, "always"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.AlwaysP => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19806, "alwaysp"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.Sometime => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19810, "sometime"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.SometimeP => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19816, "sometimep"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.Next => {
+            let f = vm.f(p, 0)
+            return trp_tokens_call(lit(19822, "next"), f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp)?
+        }
+        Fotypes.And | Fotypes.Or | Fotypes.Implies | Fotypes.Until | Fotypes.Unless => {
+            trp_tokens_put(lpar, codes, vm, sp + 3)?
+            return trp_tokens_put(wrong, codes, vm, sp)?
+        }
+        _ => { return trp_tokens_put(wrong, codes, vm, sp)? } // ptl_to_trp.Fotypes.Forall | ptl_to_trp.Fotypes.Exists
+    }
+}
+@overflow(wrap) pub fn Main.trp_tokens_call(s: V, f: V, codes: V, names: V, known: V, lpar: i64, rpar: i64, comma: i64, word: i64, wrong: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.deep(sp)?
+    vm.root(sp, f)
+    vm.root(sp + 1, codes)
+    vm.root(sp + 2, names)
+    vm.root(sp + 3, known)
+    trp_tokens_text(s, codes, names, known, word, vm, sp + 4)?
+    trp_tokens_put(lpar, codes, vm, sp + 4)?
+    trp_tokens_formula(f, codes, names, known, lpar, rpar, comma, word, wrong, vm, sp + 4)?
+    trp_tokens_put(rpar, codes, vm, sp)?
+}
+@overflow(wrap) pub fn Main.trp_tokens_clause(always: bool, c: V, codes: V, names: V, known: V, lpar: i64, rpar: i64, lbr: i64, rbr: i64, comma: i64, word: i64, formula: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, c)
+    vm.root(sp + 1, codes)
+    vm.root(sp + 2, names)
+    vm.root(sp + 3, known)
+    vm.root(sp + 4, formula)
+    if always {
+        trp_tokens_text(lit(19802, "always"), codes, names, known, word, vm, sp + 5)?
+        trp_tokens_put(lpar, codes, vm, sp + 5)?
+    }
+    trp_tokens_text(lit(19826, "or"), codes, names, known, word, vm, sp + 5)?
+    trp_tokens_put(lpar, codes, vm, sp + 5)?
+    trp_tokens_put(lbr, codes, vm, sp + 5)?
+    let _ = trp_tokens_list(formula, c, codes, comma, vm, sp + 5)?
+    trp_tokens_put(rbr, codes, vm, sp + 5)?
+    trp_tokens_put(rpar, codes, vm, sp + 5)?
+    if always { return trp_tokens_put(rpar, codes, vm, sp)? }
+}
+pub fn Main.trp_tokens_fun(always: bool, c: V, codes: V, names: V, known: V, lpar: i64, rpar: i64, lbr: i64, rbr: i64, comma: i64, word: i64, formula: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    trp_tokens_clause(always, c, codes, names, known, lpar, rpar, lbr, rbr, comma, word, formula, vm, sp)?
+}
+pub fn Main.trp_tokens_fun2(c: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(V.int(0), c, sp)
+}
+pub fn Main.trp_tokens_fun3(c: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(V.int(1), c, sp)
+}
+// trp_tokens : Fotypes.formula list list -> Fotypes.formula list list -> Fotypes.formula list list -> Fotypes.formula list list -> string
+@overflow(wrap) pub fn Main.trp_tokens(clausesIP: V, clausesUP: V, clausesSP: V, clausesEP: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, clausesIP)
+    vm.root(sp + 1, clausesUP)
+    vm.root(sp + 2, clausesSP)
+    vm.root(sp + 3, clausesEP)
+    let codes = Buffer.create(1000, vm, sp + 4)?.keep(vm, sp + 4)
+    let names = Buffer.create(1000, vm, sp + 5)?.keep(vm, sp + 5)
+    let known = Hashtbl.create(NONE, 97, vm, sp + 6)?.keep(vm, sp + 6)
+    let eof: i64 = 1
+    let lpar: i64 = 2
+    let rpar: i64 = 3
+    let lbr: i64 = 4
+    let rbr: i64 = 5
+    let comma: i64 = 6
+    let dot: i64 = 7
+    let word: i64 = 8
+    let wrong: i64 = 10
+    let formula = vm.closure(93185, "trp_tokens_formula", [codes, names, known, V.int(lpar), V.int(rpar), V.int(comma), V.int(word), V.int(wrong)], sp + 7).keep(vm, sp + 7)
+    // Each case is one of `string_of_formula`.
+    trp_tokens_text(lit(19830, "and"), codes, names, known, word, vm, sp + 8)?
+    trp_tokens_put(lpar, codes, vm, sp + 8)?
+    trp_tokens_put(lbr, codes, vm, sp + 8)?
+    let t2 = List.map(fun(19834, "ptl_to_trp.Main.trp_tokens_fun3"), Stdlib.op_at(clausesUP, Stdlib.op_at(clausesSP, clausesEP, vm, sp + 8), vm, sp + 8), vm, sp + 8)?.keep(vm, sp + 8)
+    let t1 = Stdlib.op_at(List.map(fun(19838, "ptl_to_trp.Main.trp_tokens_fun2"), clausesIP, vm, sp + 9)?, t2, vm, sp + 9).keep(vm, sp + 8)
+    let _ = trp_tokens_list(vm.closure(93441, "trp_tokens_fun", [codes, names, known, V.int(lpar), V.int(rpar), V.int(lbr), V.int(rbr), V.int(comma), V.int(word), formula], sp + 9), t1, codes, comma, vm, sp + 9)?
+    trp_tokens_put(rbr, codes, vm, sp + 8)?
+    trp_tokens_put(rpar, codes, vm, sp + 8)?
+    trp_tokens_put(dot, codes, vm, sp + 8)?
+    trp_tokens_put(eof, codes, vm, sp + 8)?
+    let b = Buffer.create(2000, vm, sp + 8)?.keep(vm, sp + 8)
+    Buffer.add_string(b, lit(19842, ""), vm, sp + 9)?
+    Buffer.add_int32_le(b, vm.int32(Buffer.length(codes, vm), sp + 9), vm, sp + 9)?
+    Buffer.add_buffer(b, codes, vm, sp + 9)?
+    Buffer.add_buffer(b, names, vm, sp + 9)?
+    Buffer.contents(b, vm, sp)?
+}
+
 // main function
 pub fn Main.main__flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     caml_ml_flush(a1, vm, sp)?
@@ -23,7 +288,7 @@ pub fn Main.main__flush4(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp + 1, outFilename)
     try {
         // print_string ( Filename.basename Sys.argv.(0) );
-        let fo = String.starts_with(lit(19654, "fo"), vm.apply1(vm.f(Filename.Sysdeps(vm), 11), vm.at(caml_sys_argv(V.int(0), vm), 0)?, sp + 2)?, vm)
+        let fo = String.starts_with(lit(19846, "fo"), vm.apply1(vm.f(Filename.Sysdeps(vm), 11), vm.at(caml_sys_argv(V.int(0), vm), 0)?, sp + 2)?, vm)
         let inx = if inFilename == NONE { Stdlib.stdin(vm) } else {
             let name = vm.f(inFilename, 0)
             Stdlib.open_in(name, vm, sp + 2)?
@@ -34,30 +299,37 @@ pub fn Main.main__flush4(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
             Stdlib.open_out(name, vm, sp + 3)?
         }
         vm.root(sp + 3, outx)
-        let lexbuf = Lexing.from_channel(NONE, inx, vm, sp + 4)?
-        let result = Foyacc.start(fun(19658, "ptl_to_trp.Folex.lexer"), lexbuf, vm, sp + 4)?.keep(vm, sp + 4)
+        let lexbuf = {
+            let x = told_text(vm)
+            if x == NONE { Lexing.from_channel(NONE, inx, vm, sp + 4)? } else {
+                let text = vm.f(x, 0)
+                Lexing.from_string(NONE, text, vm, sp + 4)?
+            }
+        }
+        let lexer = Option.value(told_lexer(vm), fun(19786, "ptl_to_trp.Folex.lexer"), vm)
+        let result = Foyacc.start(lexer, lexbuf, vm, sp + 4)?.keep(vm, sp + 4)
         let constList = Fofunctions.constsOf(result, vm, sp + 5)?.keep(vm, sp + 5)
         if atoms {
             let atomList = Fofunctions.getAtoms(result, vm, sp + 6)?
-            Stdlib.output_string(outx, vm.concat(lit(19666, "order("), vm.concat(Fofunctions.string_of_clause(atomList, vm, sp + 6), lit(19662, ").\n"), sp + 6), sp + 6), vm, sp + 6)?
+            Stdlib.output_string(outx, vm.concat(lit(19854, "order("), vm.concat(Fofunctions.string_of_clause(atomList, vm, sp + 6), lit(19850, ").\n"), sp + 6), sp + 6), vm, sp + 6)?
         }
         if verbose {
-            Stdlib.output_string(outx, vm.concat(lit(19674, "Input: "), vm.concat(Fofunctions.string_of_formula(result, vm, sp + 6), lit(19670, "\n"), sp + 6), sp + 6), vm, sp + 6)?
+            Stdlib.output_string(outx, vm.concat(lit(19862, "Input: "), vm.concat(Fofunctions.string_of_formula(result, vm, sp + 6), lit(19858, "\n"), sp + 6), sp + 6), vm, sp + 6)?
             main__flush(outx, vm, sp + 6)?
         }
         let inNNF = Fofunctions.nnf(result, vm, sp + 6).keep(vm, sp + 6)
         if verbose {
-            Stdlib.output_string(outx, lit(19678, "In NNF: "), vm, sp + 7)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(inNNF, vm, sp + 7), lit(19670, "\n"), sp + 7), vm, sp + 7)?
-            Fofunctions.debug(lit(19684, "DONE"))
+            Stdlib.output_string(outx, lit(19866, "In NNF: "), vm, sp + 7)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(inNNF, vm, sp + 7), lit(19858, "\n"), sp + 7), vm, sp + 7)?
+            Fofunctions.debug(lit(19872, "DONE"))
             main__flush2(outx, vm, sp + 7)?
-            Fofunctions.debug(lit(19684, "DONE"))
+            Fofunctions.debug(lit(19872, "DONE"))
         }
-        Fofunctions.debug(lit(19688, "done "))
+        Fofunctions.debug(lit(19876, "done "))
         let simplified = (if useSimplification { Fofunctions.simplify(inNNF, outx, verbose, vm, sp + 7)? } else { inNNF }).keep(vm, sp + 7)
         if verbose {
-            Stdlib.output_string(outx, lit(19692, "After all simplifications:\n"), vm, sp + 8)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(simplified, vm, sp + 8), lit(19670, "\n"), sp + 8), vm, sp + 8)?
+            Stdlib.output_string(outx, lit(19880, "After all simplifications:\n"), vm, sp + 8)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(simplified, vm, sp + 8), lit(19858, "\n"), sp + 8), vm, sp + 8)?
             main__flush3(outx, vm, sp + 8)?
         }
         let t = Fofunctions.dsnfWrap(useFOrenaming, simplified, vm, sp + 8)?
@@ -66,15 +338,15 @@ pub fn Main.main__flush4(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         let sP = vm.f(t, 2).keep(vm, sp + 10)
         let eP = vm.f(t, 3).keep(vm, sp + 11)
         if verbose {
-            Stdlib.output_string(outx, lit(19702, "After transformations, the DSNF is\n"), vm, sp + 12)?
-            Stdlib.output_string(outx, lit(19714, "iP = {\n"), vm, sp + 12)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(iP, vm, sp + 12), lit(19718, "\n}\n"), sp + 12), vm, sp + 12)?
-            Stdlib.output_string(outx, lit(19722, "uP = {\n"), vm, sp + 12)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(uP, vm, sp + 12), lit(19718, "\n}\n"), sp + 12), vm, sp + 12)?
-            Stdlib.output_string(outx, lit(19726, "sP = {\n"), vm, sp + 12)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(sP, vm, sp + 12), lit(19718, "\n}\n"), sp + 12), vm, sp + 12)?
-            Stdlib.output_string(outx, lit(19730, "eP = {\n"), vm, sp + 12)?
-            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(eP, vm, sp + 12), lit(19718, "\n}\n"), sp + 12), vm, sp + 12)?
+            Stdlib.output_string(outx, lit(19890, "After transformations, the DSNF is\n"), vm, sp + 12)?
+            Stdlib.output_string(outx, lit(19902, "iP = {\n"), vm, sp + 12)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formula(iP, vm, sp + 12), lit(19906, "\n}\n"), sp + 12), vm, sp + 12)?
+            Stdlib.output_string(outx, lit(19910, "uP = {\n"), vm, sp + 12)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(uP, vm, sp + 12), lit(19906, "\n}\n"), sp + 12), vm, sp + 12)?
+            Stdlib.output_string(outx, lit(19914, "sP = {\n"), vm, sp + 12)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(sP, vm, sp + 12), lit(19906, "\n}\n"), sp + 12), vm, sp + 12)?
+            Stdlib.output_string(outx, lit(19918, "eP = {\n"), vm, sp + 12)?
+            Stdlib.output_string(outx, vm.concat(Fofunctions.string_of_formulas(eP, vm, sp + 12), lit(19906, "\n}\n"), sp + 12), vm, sp + 12)?
             main__flush4(outx, vm, sp + 12)?
         }
         // Skolemization
@@ -93,32 +365,36 @@ pub fn Main.main__flush4(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
         let clausesUP = Fofunctions.clausifyl(cnfedUP, vm, sp + 23)?.keep(vm, sp + 23)
         let clausesSP = Fofunctions.clausifyl(processedSP, vm, sp + 24)?.keep(vm, sp + 24)
         let clausesEP = Fofunctions.clausifyl(processedEP, vm, sp + 25)?.keep(vm, sp + 25)
-        // prepare to print
-        let preamble = lit(19734, "and([\n").keep(vm, sp + 26)
-        let ending = lit(19738, "]).\n").keep(vm, sp + 27)
-        // translate into strings
-        let icstringAux = Fofunctions.string_of_i_clauses(clausesIP, vm, sp + 28).keep(vm, sp + 28)
-        let ucstringAux = Fofunctions.string_of_u_clauses(clausesUP, vm, sp + 29).keep(vm, sp + 29)
-        let scstringAux = Fofunctions.string_of_s_clauses(clausesSP, vm, sp + 30).keep(vm, sp + 30)
-        let ecstringAux = Fofunctions.string_of_e_clauses(clausesEP, vm, sp + 31).keep(vm, sp + 31)
-        // Add commas depending on whether the next string is empty
-        let icstring = (if vm.len(ucstringAux) == 0 || vm.len(icstringAux) == 0 { icstringAux } else { vm.concat(icstringAux, lit(19742, ",\n"), sp + 32) }).keep(vm, sp + 32)
-        let ucstring = (if vm.len(scstringAux) == 0 || vm.len(ucstringAux) + vm.len(icstringAux) == 0 { ucstringAux } else { vm.concat(ucstringAux, lit(19742, ",\n"), sp + 33) }).keep(vm, sp + 33)
-        let scstring = (if vm.len(ecstringAux) == 0 { scstringAux } else { vm.concat(scstringAux, lit(19742, ",\n"), sp + 34) }).keep(vm, sp + 34)
-        // no comma after ucstring
-        let ecstring = ecstringAux.keep(vm, sp + 35)
-        // Collect strings
-        let resultStr = vm.concat(preamble, vm.concat(icstring, vm.concat(ucstring, vm.concat(scstring, vm.concat(ecstring, vm.concat(ending, lit(19670, "\n"), sp + 36), sp + 36), sp + 36), sp + 36), sp + 36), sp + 36)
-        // print_string (string_of_clause (!newNamesList));
-        Stdlib.output_string(outx, resultStr, vm, sp + 36)?
-        if outx != Stdlib.stdout(vm) { Stdlib.close_out(outx, vm, sp + 36)? }
+        if told_lexer(vm) != NONE {
+            Stdlib.print_string(trp_tokens(clausesIP, clausesUP, clausesSP, clausesEP, vm, sp + 26)?, vm, sp + 26)?
+        } else {
+            // prepare to print
+            let preamble = lit(19922, "and([\n").keep(vm, sp + 26)
+            let ending = lit(19926, "]).\n").keep(vm, sp + 27)
+            // translate into strings
+            let icstringAux = Fofunctions.string_of_i_clauses(clausesIP, vm, sp + 28).keep(vm, sp + 28)
+            let ucstringAux = Fofunctions.string_of_u_clauses(clausesUP, vm, sp + 29).keep(vm, sp + 29)
+            let scstringAux = Fofunctions.string_of_s_clauses(clausesSP, vm, sp + 30).keep(vm, sp + 30)
+            let ecstringAux = Fofunctions.string_of_e_clauses(clausesEP, vm, sp + 31).keep(vm, sp + 31)
+            // Add commas depending on whether the next string is empty
+            let icstring = (if vm.len(ucstringAux) == 0 || vm.len(icstringAux) == 0 { icstringAux } else { vm.concat(icstringAux, lit(19930, ",\n"), sp + 32) }).keep(vm, sp + 32)
+            let ucstring = (if vm.len(scstringAux) == 0 || vm.len(ucstringAux) + vm.len(icstringAux) == 0 { ucstringAux } else { vm.concat(ucstringAux, lit(19930, ",\n"), sp + 33) }).keep(vm, sp + 33)
+            let scstring = (if vm.len(ecstringAux) == 0 { scstringAux } else { vm.concat(scstringAux, lit(19930, ",\n"), sp + 34) }).keep(vm, sp + 34)
+            // no comma after ucstring
+            let ecstring = ecstringAux.keep(vm, sp + 35)
+            // Collect strings
+            let resultStr = vm.concat(preamble, vm.concat(icstring, vm.concat(ucstring, vm.concat(scstring, vm.concat(ecstring, vm.concat(ending, lit(19858, "\n"), sp + 36), sp + 36), sp + 36), sp + 36), sp + 36), sp + 36)
+            // print_string (string_of_clause (!newNamesList));
+            Stdlib.output_string(outx, resultStr, vm, sp + 36)?
+            if outx != Stdlib.stdout(vm) { Stdlib.close_out(outx, vm, sp + 36)? }
+        }
     } catch {
         caught => {
             let exn = V.of(caught)
             if exn == Parsing.Parse_error {
-                let t2 = vm.concat(lit(19746, "-"), Stdlib.string_of_int(vm.f(Folex.posmax(vm), 0).i(), vm, sp + 2), sp + 2).keep(vm, sp + 2)
-                let t1 = vm.concat(lit(19750, " characters "), vm.concat(Stdlib.string_of_int(vm.f(Folex.posmin(vm), 0).i(), vm, sp + 3), t2, sp + 3), sp + 3).keep(vm, sp + 2)
-                return Stdlib.print_endline(vm.concat(lit(19756, "Parse error line "), vm.concat(Stdlib.string_of_int(vm.f(Folex.currentLine(vm), 0).i(), vm, sp + 3), t1, sp + 3), sp + 3), vm, sp)?
+                let t2 = vm.concat(lit(19934, "-"), Stdlib.string_of_int(vm.f(Folex.posmax(vm), 0).i(), vm, sp + 2), sp + 2).keep(vm, sp + 2)
+                let t1 = vm.concat(lit(19938, " characters "), vm.concat(Stdlib.string_of_int(vm.f(Folex.posmin(vm), 0).i(), vm, sp + 3), t2, sp + 3), sp + 3).keep(vm, sp + 2)
+                return Stdlib.print_endline(vm.concat(lit(19944, "Parse error line "), vm.concat(Stdlib.string_of_int(vm.f(Folex.currentLine(vm), 0).i(), vm, sp + 3), t1, sp + 3), sp + 3), vm, sp)?
             }
             if vm.f(exn, 0) == Sys_error {
                 let astring = vm.f(exn, 1)
@@ -130,73 +406,73 @@ pub fn Main.main__flush4(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
 
 pub fn Main.verbose_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
     let t1 = {
-        let doc = lit(19764, "Be verbose (print intermediate transformations).")
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(18958, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19784, "[\"v\"]"), vm, sp)?, vm, sp)?, vm, sp)?
+        let doc = lit(19952, "Be verbose (print intermediate transformations).")
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(19072, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19972, "[\"v\"]"), vm, sp)?, vm, sp)?, vm, sp)?
     }
-    vm.set_global(112, t1)
+    vm.set_global(118, t1)
 }
-@inline(always) pub fn Main.verbose(vm: VM) -> V { vm.global(112) }
+@inline(always) pub fn Main.verbose(vm: VM) -> V { vm.global(118) }
 
 pub fn Main.useSimplification_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
     let t1 = {
-        let doc = lit(19790, "Use simplifications.")
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(18958, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19802, "[\"s\"]"), vm, sp)?, vm, sp)?, vm, sp)?
-    }
-    vm.set_global(113, t1)
-}
-@inline(always) pub fn Main.useSimplification(vm: VM) -> V { vm.global(113) }
-
-pub fn Main.useFOrenaming_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let t1 = {
-        let doc = lit(19808, "Transform to CNF by renaming.")
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(18958, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19822, "[\"r\"]"), vm, sp)?, vm, sp)?, vm, sp)?
-    }
-    vm.set_global(114, t1)
-}
-@inline(always) pub fn Main.useFOrenaming(vm: VM) -> V { vm.global(114) }
-
-pub fn Main.atoms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let t1 = {
-        let doc = lit(19828, "Include the 'order' statement with the list of all atoms ...")
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(18958, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19860, "[\"al\"]"), vm, sp)?, vm, sp)?, vm, sp)?
-    }
-    vm.set_global(115, t1)
-}
-@inline(always) pub fn Main.atoms(vm: VM) -> V { vm.global(115) }
-
-@overflow(wrap) pub fn Main.inFilename_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let t1 = {
-        let doc = lit(19866, "Specify the input file. If not given, stdin is used.")
-        let t2 = cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19886, "[\"i\"]"), vm, sp)?.keep(vm, sp)
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(vm.closure(948481, "opt", [NONE, cmdliner.Cmdliner_def.Arg_conv.some(NONE, cmdliner.Cmdliner_arg.file(vm), vm, sp + 1), NONE], sp + 1), t2, vm, sp + 1)?, vm, sp + 1)?
-    }
-    vm.set_global(116, t1)
-}
-@inline(always) pub fn Main.inFilename(vm: VM) -> V { vm.global(116) }
-
-@overflow(wrap) pub fn Main.outFilename_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let t1 = {
-        let doc = lit(19892, "Specify the output file. If not given, stdout is used.")
-        let t2 = cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19912, "[\"o\"]"), vm, sp)?.keep(vm, sp)
-        cmdliner.Cmdliner_arg.op_amp(fun(18930, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(vm.closure(948481, "opt", [NONE, cmdliner.Cmdliner_def.Arg_conv.some(NONE, cmdliner.Cmdliner_arg.string(vm), vm, sp + 1), NONE], sp + 1), t2, vm, sp + 1)?, vm, sp + 1)?
-    }
-    vm.set_global(117, t1)
-}
-@inline(always) pub fn Main.outFilename(vm: VM) -> V { vm.global(117) }
-
-pub fn Main.main_t_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.set_global(118, cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.const_(fun(19918, "ptl_to_trp.Main.main_"), vm, sp), verbose(vm), vm, sp)?, useSimplification(vm), vm, sp)?, useFOrenaming(vm), vm, sp)?, atoms(vm), vm, sp)?, inFilename(vm), vm, sp)?, outFilename(vm), vm, sp)?)
-}
-@inline(always) pub fn Main.main_t(vm: VM) -> V { vm.global(118) }
-
-pub fn Main.cmd_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    let t1 = {
-        let info = cmdliner.Cmdliner_def.Cmd_info.make(NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, lit(19922, "translate"), vm, sp)
-        cmdliner.Cmdliner_cmd.make(info, main_t(vm), vm, sp)?
+        let doc = lit(19978, "Use simplifications.")
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(19072, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(19990, "[\"s\"]"), vm, sp)?, vm, sp)?, vm, sp)?
     }
     vm.set_global(119, t1)
 }
-@inline(always) pub fn Main.cmd(vm: VM) -> V { vm.global(119) }
+@inline(always) pub fn Main.useSimplification(vm: VM) -> V { vm.global(119) }
+
+pub fn Main.useFOrenaming_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let doc = lit(19996, "Transform to CNF by renaming.")
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(19072, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(20010, "[\"r\"]"), vm, sp)?, vm, sp)?, vm, sp)?
+    }
+    vm.set_global(120, t1)
+}
+@inline(always) pub fn Main.useFOrenaming(vm: VM) -> V { vm.global(120) }
+
+pub fn Main.atoms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let doc = lit(20016, "Include the 'order' statement with the list of all atoms ...")
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(fun(19072, "cmdliner.Cmdliner_arg.flag"), cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(20048, "[\"al\"]"), vm, sp)?, vm, sp)?, vm, sp)?
+    }
+    vm.set_global(121, t1)
+}
+@inline(always) pub fn Main.atoms(vm: VM) -> V { vm.global(121) }
+
+@overflow(wrap) pub fn Main.inFilename_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let doc = lit(20054, "Specify the input file. If not given, stdin is used.")
+        let t2 = cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(20074, "[\"i\"]"), vm, sp)?.keep(vm, sp)
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(vm.closure(963585, "opt", [NONE, cmdliner.Cmdliner_def.Arg_conv.some(NONE, cmdliner.Cmdliner_arg.file(vm), vm, sp + 1), NONE], sp + 1), t2, vm, sp + 1)?, vm, sp + 1)?
+    }
+    vm.set_global(122, t1)
+}
+@inline(always) pub fn Main.inFilename(vm: VM) -> V { vm.global(122) }
+
+@overflow(wrap) pub fn Main.outFilename_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let doc = lit(20080, "Specify the output file. If not given, stdout is used.")
+        let t2 = cmdliner.Cmdliner_def.Arg_info.make(NONE, NONE, NONE, NONE, NONE, vm.some(doc, sp), NONE, lit(20100, "[\"o\"]"), vm, sp)?.keep(vm, sp)
+        cmdliner.Cmdliner_arg.op_amp(fun(19044, "cmdliner.Cmdliner_arg.value"), cmdliner.Cmdliner_arg.op_amp(vm.closure(963585, "opt", [NONE, cmdliner.Cmdliner_def.Arg_conv.some(NONE, cmdliner.Cmdliner_arg.string(vm), vm, sp + 1), NONE], sp + 1), t2, vm, sp + 1)?, vm, sp + 1)?
+    }
+    vm.set_global(123, t1)
+}
+@inline(always) pub fn Main.outFilename(vm: VM) -> V { vm.global(123) }
+
+pub fn Main.main_t_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(124, cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.app(cmdliner.Cmdliner_term.const_(fun(20106, "ptl_to_trp.Main.main_"), vm, sp), verbose(vm), vm, sp)?, useSimplification(vm), vm, sp)?, useFOrenaming(vm), vm, sp)?, atoms(vm), vm, sp)?, inFilename(vm), vm, sp)?, outFilename(vm), vm, sp)?)
+}
+@inline(always) pub fn Main.main_t(vm: VM) -> V { vm.global(124) }
+
+pub fn Main.cmd_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let info = cmdliner.Cmdliner_def.Cmd_info.make(NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, lit(20110, "translate"), vm, sp)
+        cmdliner.Cmdliner_cmd.make(info, main_t(vm), vm, sp)?
+    }
+    vm.set_global(125, t1)
+}
+@inline(always) pub fn Main.cmd(vm: VM) -> V { vm.global(125) }
 
 pub fn Main.do(vm: VM, sp: u64) needs { Os } fails { Ex } {
     let _ = Stdlib.exit(cmdliner.Cmdliner_eval.eval(NONE, NONE, NONE, NONE, NONE, NONE, cmd(vm), vm, sp)?.i(), vm, sp)?
@@ -204,6 +480,9 @@ pub fn Main.do(vm: VM, sp: u64) needs { Os } fails { Ex } {
 
 // What runs when the program starts, in order.
 pub fn Main.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Main.told_words_init(vm, sp)
+    Main.told_text_init(vm, sp)
+    Main.told_lexer_init(vm, sp)?
     Main.verbose_init(vm, sp)?
     Main.useSimplification_init(vm, sp)?
     Main.useFOrenaming_init(vm, sp)?

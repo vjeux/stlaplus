@@ -2,17 +2,19 @@
 
 The proof manager of TLA+ starts other programs to do its proofs. Two of them are written in C++, and this directory has their ports to Blood. Apalache asks an older Z3, which is here as well:
 
-- `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The proof manager runs `ptl_to_trp -i FILE | ls4`.
+- `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The original of the proof manager runs `ptl_to_trp -i FILE | ls4`. Here it is a part of the proof manager, too,
+  and can still be built as this program.
 - `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. The original runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`. Here it is a part of the
-  proof manager, see [there](../ocaml/README.md#z3-is-a-part-of-the-program), and can still be built as this program.
+  proof manager, see [there](../ocaml/README.md#z3-zenon-and-ls4-are-parts-of-the-program), and can still be built as this program.
 - `z3-4.14/`: Z3 4.14.1, the library that Apalache calls. [Its page](z3-4.14/README.md) says how to build and use it, how it was checked, and what is different there. This page is about the other two.
 
 ## What is where
 
 - `translator/` reads the syntax tree that Clang makes of a C++ file, with all types resolved and all templates filled in, and writes Blood.
 - `runtime/` is written by hand: `*.blood` is memory, exceptions and the C library; `include/` has the parts of the C++ standard library that the programs use, written for this project to behave like the ones of GCC.
-- `z3/library/` is what a program calls that Z3 is a part of: `ask.c` with threads and memory, `ask.cpp` with what `main` of Z3 does. `system fn ...` in `z3/translate.txt` sends `exit`, `write` and so on there, so
-  that a question can end without the program.
+- `memory/` is the memory of such a program, for all of them: `mem.u32(p)` and the others. It is a package of its own, because two of these programs can be parts of one.
+- `z3/library/` and `ls4/library/` are what a program calls that one of them is a part of: `ask.c` with threads and memory, `ask.cpp` with what `main` does. `system fn ...` in `translate.txt` sends `exit`, `write` and
+  so on there, so that a question can end without the program.
 - `ls4/`, `z3/` and `z3-4.14/` have one Blood file for each source file, with the same names, order and comments, and `gen/` for what belongs to no file: tables of virtual functions, strings, dispatch, and the functions that are not ported. `cxx/` comes from `runtime/include`, `runtime/` is a copy of the hand-written part.
 
 ## How the C++ is represented
@@ -21,6 +23,8 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 - A function gets the memory as `mem`, and the end of the free stack as `sp`. `mem.u32(p, place)` reads a field of the object at `p`, `mem.set_u32(p, place, v)` writes it. Only locals whose address is needed lie on that stack (`fp`), all others are Blood variables. Functions that need neither do not get them.
 - Small classes that are nothing but one number, such as `Lit`, are that number outside of memory.
 - `x.f(y)` is `X.f(x, y, ...)`. Overloads have their parameter types in the name. Each instance of a template is a function of its own.
+- The C library is `c.malloc`, C++'s library `cxx.string`, the runtime `rt.run`. Where such a name is defined, the package comes first (`pub fn z3.c.malloc`). Blood would take it for a name of the whole program otherwise,
+  and Z3 and LS4 both have one.
 - Destructors are `defer`. A C++ exception is the failure `Ex`; a function that cannot throw does not have it. `z3/translate.txt` names seven functions whose exceptions cannot come up in this program, for example when a vector gets longer than 4 GB. They stop it with a message instead, and more than half of all functions then cannot fail.
 - A virtual call is a `match` on the number in the object's table (`gen/dispatch.blood`).
 - C++ leaves it open in which order the arguments of a call are evaluated, and where two arguments both make something new, the program goes on in another way. The port follows the original that people on Linux run: the release of Z3 for Linux is compiled with GCC 13.3, and the Makefile of LS4 takes `g++`. GCC evaluates the arguments from right to left, Clang from left to right; `runtime/tests/arguments.cpp` shows the details. Until 24 December 2026 the port followed Clang. The release of Z3 for macOS is compiled with Clang, so it can take another path in a few files. It was not run for this. The port in Clang's order took another path than the Linux release in seven of the 9,497 files below with the options of the proof manager, and in nine without options; it never gave another answer.

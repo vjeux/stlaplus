@@ -371,3 +371,191 @@ int oc_strfromd(char *to, size_t n, const char *format, double x) {
 #endif
 }
 double oc_strtod(const char *s) { return strtod(s, 0); }
+
+// ---------------------------------------------------------------- provers that are a part of this program
+
+#include <pthread.h>
+#include <setjmp.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+/// start.blood
+void oc_question(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, uint64_t);
+/// cpp/ls4/library/ask.c
+char *ls4x_ask(const uint8_t *, size_t, const char *, size_t, uint64_t, int, void (*)(void *, uint64_t *), void *, size_t *);
+
+/// If this thread has a question for one of these two, that ends here, and they don't come back.
+void z3x_over(void), ls4x_over(void);
+
+/// A question: Zenon, or `ptl_to_trp` and LS4 behind it. It has a thread of its own. Whoever asked gets a descriptor, out of which comes what the prover writes to its error output, and its end when the prover is done.
+typedef struct Asked {
+  pthread_mutex_t lock;
+  /// How many still use this: the thread, and whoever asked.
+  int users, stopped, out;
+  /// The limit of LS4 while that runs.
+  uint64_t *ls4;
+  char *part[4];
+  size_t n[4];
+  uint64_t limit, stack;
+  char *said;
+  size_t said_n, said_room;
+} Asked;
+static _Thread_local Asked *question;
+/// Where this thread goes on if a prover ends itself.
+static _Thread_local sigjmp_buf *way_out;
+
+/// Runs something that may end itself: then this is not the end of the program.
+int oc_guard(int (*run)(void *), void *x) {
+  sigjmp_buf here, *before = way_out;
+  int r = 1;
+  if (!sigsetjmp(here, 0)) { way_out = &here; r = run(x); }
+  way_out = before;
+  return r;
+}
+/// Blood's runtime ends the program with this function when something happens that must not, after it has said what. In a question that is the end of the question only.
+__attribute__((noreturn)) void _exit(int code) { if (way_out) siglongjmp(*way_out, 1); z3x_over(); ls4x_over(); _Exit(code); }
+void oc_exit(int code) { _exit(code); }
+int64_t oc_write(int fd, const void *b, size_t n) {
+  Asked *q = question;
+  if (!q || fd != 1) return said(write(q && fd == 2 ? q->out : fd, b, n));
+  if (q->said_n + n + 1 > q->said_room) {
+    char *s = realloc(q->said, 2 * (q->said_n + n) + 64);
+    if (!s) return errno = ENOMEM, said(-1);
+    q->said = s;
+    q->said_room = 2 * (q->said_n + n) + 64;
+  }
+  memcpy(q->said + q->said_n, b, n);
+  q->said_n += n;
+  return (int64_t) n;
+}
+/// `ulimit -v` counts for the whole program, and the provers are parts of it. So with such a limit all questions have to fit into what the program itself leaves, each into the same share of that. If there is none, all ones: then each takes
+/// what it may need.
+static size_t share = SIZE_MAX;
+void z3x_share(size_t), ls4x_share(size_t);
+/// How many questions there can be at a time, if there were to be `n`. Each should have 4 GB, so that it ends in the same way as without a limit.
+int64_t oc_most(int64_t n) {
+#if defined(__linux__)
+  struct rlimit l;
+  if (getrlimit(RLIMIT_AS, &l) || l.rlim_cur == RLIM_INFINITY) return n;
+  // The first number there says how many pages of addresses are taken. `fscanf` and `strtoul` have new names in new headers, which older systems don't know.
+  char b[64];
+  int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+  ssize_t k = fd < 0 ? 0 : read(fd, b, sizeof b);
+  if (fd >= 0) close(fd);
+  size_t pages = 0;
+  for (ssize_t i = 0; i < k && b[i] >= '0' && b[i] <= '9'; i++) pages = pages * 10 + (size_t) (b[i] - '0');
+  if (!pages) return n;
+  size_t used = pages * (size_t) sysconf(_SC_PAGESIZE) + (128 << 20), rest = used < l.rlim_cur ? l.rlim_cur - used : 0;
+  int64_t most = (int64_t) (rest >> 32);
+  if (n > most) n = most < 1 ? 1 : most;
+  share = rest / (size_t) n;
+  z3x_share(share);
+  ls4x_share(share);
+#if defined(__GLIBC__)
+  // Otherwise each thread takes 64 MB of addresses for its small pieces.
+  mallopt(M_ARENA_MAX, 1);
+#endif
+#endif
+  return n;
+}
+int oc_wanted(void) { return !question || !__atomic_load_n(&question->stopped, __ATOMIC_RELAXED); }
+/// How many of `n` bytes there are addresses for. The heap takes them, and with what belongs to it that is a quarter more.
+uint64_t oc_room(uint64_t n) {
+  if (n > share / 2) n = share / 2;
+  for (; n > 1 << 26; n /= 2) {
+    size_t all = n + (n >> 2) + (n >> 5);
+    void *p = mmap(0, all, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p != MAP_FAILED) { munmap(p, all); break; }
+  }
+  return n;
+}
+static void drop(Asked *q) {
+  pthread_mutex_lock(&q->lock);
+  int n = --q->users;
+  pthread_mutex_unlock(&q->lock);
+  if (n) return;
+  pthread_mutex_destroy(&q->lock);
+  for (int i = 0; i < 4; i++) free(q->part[i]);
+  free(q->said);
+  free(q);
+}
+static void place(void *x, uint64_t *limit) {
+  Asked *q = x;
+  pthread_mutex_lock(&q->lock);
+  q->ls4 = limit;
+  if (limit && q->stopped) *limit = 1;
+  pthread_mutex_unlock(&q->lock);
+}
+static void *answer(void *x) {
+  Asked *q = question = x;
+#define PART(i) (const uint8_t *) q->part[i], q->n[i]
+  oc_question(PART(0), PART(1), PART(2), PART(3), q->limit, q->stack);
+  // The clauses for LS4 in tokens, see `trp_tokens`. If there is anything else, that is the answer. A thousandth of a second is 30,000 for LS4, see core/Main.cc there, and 110,000 here.
+  uint32_t n;
+  if (q->said_n > 8 && !memcmp(q->said, "TRP", 4) && (memcpy(&n, q->said + 4, 4), n <= q->said_n - 8) && oc_wanted()) {
+    char *trp = q->said;
+    size_t k = 0;
+    question = 0;
+    char *s = ls4x_ask((const uint8_t *) trp + 8, n, trp + 8 + n, q->said_n - 8 - n, q->limit / 11 * 3, q->out, place, q, &k);
+    q->said = s;
+    q->said_n = k;
+    free(trp);
+  }
+  question = 0;
+  close(q->out);
+  drop(q);
+  return 0;
+}
+/// Gives back 0 if there is no thread to be had.
+Asked *oc_ask(const char *a, size_t an, const char *b, size_t bn, const char *c, size_t cn, const char *d, size_t dn, uint64_t limit, uint64_t stack, int *fd) {
+#if defined(__GLIBC__)
+  // The tables of a memory have some megabytes, and nearly nothing of them is used. From the system they come as zeros, and take no memory. But when the first of them is given back, `malloc` begins to keep such pieces, and then
+  // it has to write the zeros itself. A size that is set stays as it is.
+  static int set;
+  if (!set++) mallopt(M_MMAP_THRESHOLD, 1 << 20);
+#endif
+  Asked *q = calloc(1, sizeof *q);
+  const char *l[] = {a, b, c, d};
+  size_t n[] = {an, bn, cn, dn};
+  int p[2], e = EAGAIN;
+  if (!q) return 0;
+  if (pipe(p)) return free(q), (Asked *) 0;
+  fcntl(p[0], F_SETFD, FD_CLOEXEC);
+  fcntl(p[1], F_SETFD, FD_CLOEXEC);
+  pthread_mutex_init(&q->lock, 0);
+  q->users = 2;
+  q->limit = limit;
+  q->out = p[1];
+  for (int i = 0; i < 4; i++) { q->part[i] = malloc(n[i] + 1); memcpy(q->part[i], l[i], n[i]); q->n[i] = n[i]; }
+  // Signals are for the threads of the program around this one. Those that a mistake of this thread brings come here all the same.
+  sigset_t all, old;
+  sigfillset(&all);
+  int own[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT};
+  for (int i = 0; i < 6; i++) sigdelset(&all, own[i]);
+  pthread_sigmask(SIG_BLOCK, &all, &old);
+  pthread_attr_t t;
+  pthread_attr_init(&t);
+  pthread_attr_setdetachstate(&t, PTHREAD_CREATE_DETACHED);
+  pthread_t id;
+  // The C library keeps the stack of the thread that ended last for the next one, so there can be two for each question.
+  if (stack > share / 8) stack = share / 8 & ~(size_t) 65535;
+  for (; e && stack >= 8 << 20; stack /= 2) {
+    q->stack = stack;
+    if (!pthread_attr_setstacksize(&t, stack)) e = pthread_create(&id, &t, answer, q);
+  }
+  pthread_attr_destroy(&t);
+  pthread_sigmask(SIG_SETMASK, &old, 0);
+  if (e) { close(p[0]); close(p[1]); q->users = 1; drop(q); return 0; }
+  *fd = p[0];
+  return q;
+}
+void oc_asked_stop(Asked *q) {
+  pthread_mutex_lock(&q->lock);
+  __atomic_store_n(&q->stopped, 1, __ATOMIC_RELAXED);
+  if (q->ls4) __atomic_store_n(q->ls4, 1, __ATOMIC_RELAXED);
+  pthread_mutex_unlock(&q->lock);
+  drop(q);
+}
+size_t oc_asked_length(const Asked *q) { return q->said_n; }
+void oc_asked_answer(Asked *q, char *to) { if (q->said_n) memcpy(to, q->said, q->said_n); drop(q); }

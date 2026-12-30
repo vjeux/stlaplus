@@ -36,7 +36,7 @@ index fa11077..a1a4cd9 100644
        let rec uloop = function
 diff --git a/src/backend/launched.ml b/src/backend/launched.ml
 new file mode 100644
-index 0000000..cb11252
+index 0000000..2d658d2
 --- /dev/null
 +++ b/src/backend/launched.ml
 @@ -0,0 +1,31 @@
@@ -52,9 +52,9 @@ index 0000000..cb11252
 +  | Asked of Inside.question * string ref
 +
 +let launch how =
++  System.harvest_zombies ();
 +  match how with
 +  | Line line ->
-+     System.harvest_zombies ();
 +     if !Params.verbose then
 +       Printf.eprintf "launching process: \"%s\"\n%!" line;
 +     let (pid, out) = System.launch_process line in
@@ -92,11 +92,208 @@ index 0000000..9d65f23
 +
 +(** It is done, or nobody wants its answer any more. *)
 +val over : prover -> finished:bool -> unit
+diff --git a/src/backend/ls4.ml b/src/backend/ls4.ml
+index d52f553..83b1f2a 100644
+--- a/src/backend/ls4.ml
++++ b/src/backend/ls4.ml
+@@ -583,3 +583,103 @@ let pp_print_obligation ff ob =
+   (* we negate the query as we try to refute it *)
+   fprintf ff "not (%a)"
+   (visitor#print Deque.empty)  (noprops (Sequent ob.obl.core))
++
++
++(* {3 Questions for an LS4 inside of this program} *)
++
++(* sTLA+: the same question, but not as a text: the tokens that `ptl_to_trp` would
++   find in it. See [Told], and `told_token` in translate/main.ml, where these
++   numbers are read. Each method is one of [visitor] above. *)
++let opn = 1 and close = 2 and neg = 3 and conj = 4 and disj = 5 and impl = 6
++and equiv = 7 and always = 8 and sometime = 9 and next = 10
++
++let writer = object (self : 'self)
++  inherit [Told.t] Expr.Visit.iter
++  method word k n = Told.code k (n * 2)
++  method atom k id =
++    (* All of them come from [Coalesce], which makes them a letter and 26 others. *)
++    let fine = function
++      | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> true | _ -> false in
++    if String.length id <> 27 || id.[0] <> 'h' || not (String.for_all fine id)
++    then raise Told.Text;
++    self#name k id
++  method name k id = Told.code k (Told.name k id * 2 + 1)
++  method binary ((k, _) as scxp) op f g =
++    self#word k opn; self#expr scxp f; self#word k op; self#expr scxp g;
++    self#word k close
++  method unary ((k, _) as scxp) op f =
++    self#word k opn; self#word k op; self#expr scxp f; self#word k close
++  method constant k op =
++    self#word k opn; self#name k "cc"; self#word k op; self#word k neg;
++    self#name k "cc"; self#word k close
++  (* The hypotheses that are facts. The others only count as indices. *)
++  method myhyps ((k, _) as scxp) hs had_first =
++    match Deque.front hs with
++    | None -> scxp
++    | Some (h, hs) ->
++       let had_first =
++         match h.core with
++         | Fact (e, Visible, _) ->
++            if had_first then self#word k conj;
++            self#expr scxp e;
++            true
++         | FreshTuply _ -> raise Told.Text
++         | _ -> had_first
++       in
++       self#myhyps (Expr.Visit.adj scxp h) hs had_first
++  method expr ((k, scx) as scxp) e =
++    match e.core with
++    | Apply ({core = Internal B.Implies}, [f1;f2]) -> self#binary scxp impl f1 f2
++    | Apply ({core = Internal B.Equiv}, [f1;f2]) -> self#binary scxp equiv f1 f2
++    | Apply ({core = Internal B.Conj}, [f1;f2]) -> self#binary scxp conj f1 f2
++    | Apply ({core = Internal B.Disj}, [f1;f2]) -> self#binary scxp disj f1 f2
++    | Ix n ->
++       begin match Deque.nth ~backwards:true scx (n - 1) with
++       | Some {core = Fresh (name, _, _, _) | Flex name}
++       | Some {core = Defn ({core = Operator (name, _)}, _, _, _)} ->
++          self#atom k name.core
++       | _ -> raise Told.Text
++       end
++    | Opaque id -> self#atom k id
++    | Internal B.TRUE -> self#constant k disj
++    | Internal B.FALSE -> self#constant k conj
++    | Apply ({core = Internal B.Box _}, [f]) -> self#unary scxp always f
++    | Apply ({core = Internal B.Diamond}, [f]) -> self#unary scxp sometime f
++    | Apply ({core = Internal B.Prime}, [f]) -> self#unary scxp next f
++    | Apply ({core = Internal B.Neg}, [f]) -> self#unary scxp neg f
++    | Sequent sq ->
++       let (hyps, scx) =
++         Told.within k (fun k -> snd (self#myhyps (k, scx) sq.context false)) in
++       if Told.empty hyps then
++         (* The original goes on with the outer context there. *)
++         (if Deque.size sq.context > 0 then raise Told.Text;
++          self#expr scxp sq.active)
++       else begin
++         self#word k opn;
++         Told.add k hyps;
++         self#word k impl;
++         self#expr (k, scx) sq.active;
++         self#word k close
++       end
++    | List (Refs, []) -> self#expr scxp (Internal B.TRUE @@ e)
++    | List (Refs, [e]) -> self#expr scxp e
++    | List (q, es) ->
++       self#row scxp (match q with And | Refs -> conj | Or -> disj) es
++    | Apply (_, _) | Quant _ -> self#expr scxp (Coalesce.coalesce scx e)
++    | _ -> raise Told.Text
++  method row ((k, _) as scxp) op = function
++    | [] -> raise Told.Text
++    | [e] -> self#expr scxp e
++    | e :: es ->
++       self#word k opn; self#expr scxp e; self#word k op;
++       self#row scxp op es; self#word k close
++end
++
++let tokens ob =
++  let k = Told.make () in
++  writer#word k neg;
++  writer#word k opn;
++  writer#expr (k, Deque.empty) (noprops (Sequent ob.obl.core));
++  writer#word k close;
++  writer#word k 0;
++  Told.contents k
+diff --git a/src/backend/ls4.mli b/src/backend/ls4.mli
+index 97fce1e..da08787 100644
+--- a/src/backend/ls4.mli
++++ b/src/backend/ls4.mli
+@@ -1,3 +1,7 @@
+ (* Copyright (C) 2011  INRIA and Microsoft Corporation *)
+ val pp_print_obligation:
+     Format.formatter -> Proof.T.obligation -> unit
++
++(** sTLA+: the same for a prover that is a part of this program: what
++    [Told.contents] gives. Raises [Told.Text] if it has to be the text. *)
++val tokens: Proof.T.obligation -> string * string
 diff --git a/src/backend/prep.ml b/src/backend/prep.ml
-index 54b90c4..54d04f2 100644
+index 54b90c4..57bc649 100644
 --- a/src/backend/prep.ml
 +++ b/src/backend/prep.ml
-@@ -489,7 +489,7 @@ let zenon_prove ob org_ob time res_cont =
+@@ -452,9 +452,76 @@ let mk_temps cleanup suffix =
+   (inf, inc, outf, outc)
+ 
+ 
++(* sTLA+: asks a prover that is a part of this program. It gets no text, and no
++   process is started. Whoever wants to see the questions (`--debug tempfiles`) gets
++   them as files, with the answers. *)
++let ask_inside ~start ~tokens ~text suffix cleanup ob org_ob time name finish res_cont =
++  let (limit, deadline) = Params.limit_inside time in
++  let shown =
++    if Params.debugging "tempfiles" then Some (mk_temps cleanup suffix)
++    else None
++  in
++  let told =
++    try let (codes, names) = tokens ob in Inside.Tokens (codes, names)
++    with Told.Text -> Inside.Text (text ())
++  in
++  Option.iter (fun (_, inc, _, _) -> output_string inc (text ()); flush inc) shown;
++  let file =
++    match shown with
++    | Some (inf, _, _, _) -> inf
++    | None ->
++       Filename.concat !Params.output_dir
++         (Printf.sprintf "tlapm_%06x%s" (Option.default 0 ob.id) suffix)
++  in
++  let warnings = Errors.get_warnings () in
++  let answer = ref "" in
++  let finished time_used =
++    Option.iter begin fun (_, _, outf, _) ->
++      let oc = open_out_bin outf in
++      output_string oc !answer;
++      close_out oc
++    end shown;
++    !cleanup ();
++    finish ~file warnings !answer time_used
++  in
++  let timo = Printf.sprintf "(%g s)" time in
++  Schedule.Todo {
++    Schedule.how =
++      Launched.Ask ((fun () -> start ~file told limit), answer);
++    Schedule.timeout = float_of_int !Params.wait;
++    Schedule.timec =
++      mk_timec ob org_ob warnings time deadline (Some name, Some timo);
++    Schedule.donec = mk_donec finished cleanup res_cont warnings;
++  }
++
++
+ let zenon_prove ob org_ob time res_cont =
+   let cleanup = ref (fun () -> ()) in
+   try
++    if Params.own Params.zenon then
++      let text = lazy
++        (ignore (Format.flush_str_formatter ());
++         Zenon.pp_print_obligation Format.str_formatter ob;
++         Format.flush_str_formatter ())
++      in
++      let finish ~file warnings result time_used =
++        if Ext.string_contains result Params.limit_reached then
++          res_cont warnings Method.Timedout time_used
++        else if Ext.is_prefix "(* PROOF-FOUND *)" result then
++          let zinput =
++            Printf.sprintf
++              "\n(* BEGIN ZENON INPUT\n;; %s >%s\n%s\nEND ZENON  INPUT *)\n"
++              (Params.solve_cmd Params.zenon file) (Filename.quote (file ^ ".out"))
++              (Lazy.force text)
++          in
++          res_cont warnings (Method.Proved (zinput ^ result)) time_used
++        else
++          res_cont warnings (Method.Failed "") time_used
++      in
++      ask_inside ~start:Inside.start_zenon ~tokens:Zenon.tokens
++        ~text:(fun () -> Lazy.force text) ".znn" cleanup ob org_ob time "zenon"
++        finish res_cont
++    else
+     let (inf, inc, outf, outc) = mk_temps cleanup ".znn" in
+     let zcmd =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.zenon inf) (Filename.quote outf)
+@@ -489,7 +556,7 @@ let zenon_prove ob org_ob time res_cont =
        time_cont = mk_timec ob org_ob warnings time deadline (Some "zenon", Some timo)
      in
      Schedule.Todo {
@@ -105,7 +302,31 @@ index 54b90c4..54d04f2 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -530,7 +530,7 @@ let ls4_prove ob org_ob time res_cont =
+@@ -503,6 +570,23 @@ let zenon_prove ob org_ob time res_cont =
+ let ls4_prove ob org_ob time res_cont =
+   let cleanup = ref (fun () -> ()) in
+   try
++    if Params.own Params.ls4 then
++      let text () =
++        ignore (Format.flush_str_formatter ());
++        Ls4.pp_print_obligation Format.str_formatter ob;
++        Format.flush_str_formatter ()
++      in
++      let finish ~file:_ warnings result time_used =
++        if Ext.string_contains result Params.limit_reached then
++          res_cont warnings Method.Timedout time_used
++        else if Ext.string_contains result "UNSAT" then
++          res_cont warnings (Method.Proved "") time_used
++        else
++          res_cont warnings (Method.Failed "") time_used
++      in
++      ask_inside ~start:(fun ~file:_ -> Inside.start_ls4) ~tokens:Ls4.tokens
++        ~text ".ls4" cleanup ob org_ob time "ls4" finish res_cont
++    else
+     let (inf, inc, outf, outc) = mk_temps cleanup ".ls4" in
+     let cmd =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.ls4 inf) (Filename.quote outf)
+@@ -530,7 +614,7 @@ let ls4_prove ob org_ob time res_cont =
      let timo = Printf.sprintf "(%g s)" time in
      let time_cont = mk_timec ob org_ob warnings time deadline (Some "ls4", Some timo) in
      Schedule.Todo {
@@ -114,7 +335,7 @@ index 54b90c4..54d04f2 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -584,7 +584,7 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+@@ -584,7 +668,7 @@ let isabelle_prove ob org_ob tmo tac res_cont =
        time_cont = mk_timec ob org_ob warnings tmo deadline prov_tac
      in
      Schedule.Todo {
@@ -123,7 +344,7 @@ index 54b90c4..54d04f2 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -636,7 +636,7 @@ let zipper_prove ob org_ob time res_cont =
+@@ -636,7 +720,7 @@ let zipper_prove ob org_ob time res_cont =
        time_cont = mk_timec ob org_ob warnings time time (Some "zipper", Some timo)
      in
      Schedule.Todo {
@@ -132,7 +353,7 @@ index 54b90c4..54d04f2 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -705,9 +705,78 @@ let spass_unsat_re = Str.regexp "SPASS beiseite: Proof found"
+@@ -705,9 +789,78 @@ let spass_unsat_re = Str.regexp "SPASS beiseite: Proof found"
  let eprover_unsat_re = Str.regexp "SZS status Theorem"
  let generic_unsat_re = Str.regexp "^unsat"
  
@@ -212,7 +433,7 @@ index 54b90c4..54d04f2 100644
      let (inf, inc, outf, outc) = mk_temps cleanup suffix in
      let solver = Params.solve_cmd exec inf in
      let cmdline = Printf.sprintf "%s >%s" solver (Filename.quote outf) in
-@@ -728,36 +797,16 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+@@ -728,36 +881,16 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
      output_string inc in_text;
      flush inc;
      let warnings = Errors.get_warnings () in
@@ -251,7 +472,7 @@ index 54b90c4..54d04f2 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -782,7 +831,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+@@ -782,7 +915,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
  
  
  let smt_solve ?(rlimit=None) ob org_ob f res_cont =
@@ -260,7 +481,7 @@ index 54b90c4..54d04f2 100644
                  (Method.Smt3 (f, rlimit)) ob org_ob f res_cont ";;"
  
  
-@@ -797,7 +846,7 @@ let yices_solve ob org_ob f res_cont =
+@@ -797,7 +930,7 @@ let yices_solve ob org_ob f res_cont =
  
  
  let z3_solve ?(rlimit=None) ob org_ob f res_cont =
@@ -270,7 +491,7 @@ index 54b90c4..54d04f2 100644
  
  
 diff --git a/src/backend/schedule.ml b/src/backend/schedule.ml
-index 38809eb..1dfdadb 100644
+index 38809eb..104bef0 100644
 --- a/src/backend/schedule.ml
 +++ b/src/backend/schedule.ml
 @@ -13,7 +13,7 @@ and computation =
@@ -328,6 +549,14 @@ index 38809eb..1dfdadb 100644
    close d.ofd;
    d.dc reason (now -. d.start_time)
  
+@@ -113,6 +113,7 @@ let kill_and_start_next now reason d =
+ let run max_threads tl =
+   assert (max_threads >= 1);
+   assert (max_threads < 100);
++  let max_threads = Inside.at_most max_threads in
+   let rec spin running tl =
+     let now = Unix.gettimeofday () in
+     (* First check stdin for commands from the toolbox. *)
 diff --git a/src/backend/schedule.mli b/src/backend/schedule.mli
 index 725c1e3..82e9cf4 100644
 --- a/src/backend/schedule.mli
@@ -781,6 +1010,299 @@ index 3b4e3b8..86cb416 100644
 +    names in them. [text] also gets it as a text. *)
 +val tokens : ?solver:string -> ?rlimit:int -> ?text:Format.formatter ->
 +  Proof.T.obligation -> string * string
+diff --git a/src/backend/zenon.ml b/src/backend/zenon.ml
+index 7ca663f..fd39379 100644
+--- a/src/backend/zenon.ml
++++ b/src/backend/zenon.ml
+@@ -503,3 +503,276 @@ let pp_print_obligation ff ob =
+     pp_print_sequent dot ff ob.obl.core;
+   with Unsupported msg ->
+     failwith ("Zenon: unsupported operator " ^ msg)
++
++
++(* {3 Questions for a Zenon inside of this program} *)
++
++(* sTLA+: the same question, but not as a text: the tokens that Zenon would find in
++   it. See [Told], and `told_token` in zenon/main.ml, where these numbers are read.
++   If Zenon would find something else, it gets the text: that is so for a string
++   that has something in it which Zenon refuses. *)
++let tokens ob =
++  let k = Told.make () in
++  let word n = Told.code k (n * 4) in
++  let opn = 1 and close = 2 and goal = 3 and hyp = 4 and neg = 5 and conj = 6
++  and disj = 7 and imply = 8 and equiv = 9 and tru = 10 and fals = 11 and all = 12
++  and ex = 13 and tau = 14 and equal = 15 and eof = 0 in
++  let ident s =
++    let start = function
++      | 'A'..'Z' | 'a'..'z' | '_' | '0'..'9' -> true
++      | _ -> false
++    in
++    let more = function '\'' | '.' -> true | c -> start c in
++    if s = "" || not (start s.[0] && Stdlib.String.for_all more s) then
++      raise Told.Text;
++    (match s with "T." | "F." | "A." | "E." | "t." -> raise Told.Text | _ -> ());
++    Told.code k (Told.name k s * 4 + 1)
++  in
++  let str s =
++    let rec fine i =
++      i >= Stdlib.String.length s
++      || match s.[i] with
++         | '\\' ->
++            i + 1 < Stdlib.String.length s
++            && (match s.[i + 1] with
++                | 'a' | 'b' | 'f' | 'n' | 'r' | 't' | 'v' | '\'' | '"' | '\\' | '?' ->
++                   fine (i + 2)
++                | _ -> false)
++         | '\000'..'\031' | '"' | '\127'..'\255' -> false
++         | _ -> fine (i + 1)
++    in
++    if not (fine 0) then raise Told.Text;
++    Told.code k (Told.name k s * 4 + 2)
++  in
++  let list f = word opn; f (); word close in
++  let lambda v f = list (fun () -> list (fun () -> ident v); f ()) in
++
++  (* Each case is one of [pp_apply] and [fmt_expr] above. *)
++  let rec apply cx op args =
++    let app s = list (fun () -> ident s; List.iter (expr cx) args) in
++    let native w = list (fun () -> word w; List.iter (expr cx) args) in
++    let atomic s = ident s in
++    let negate f = list (fun () -> word neg; f ()) in
++    match op.core with
++    | Ix n ->
++       let id = lookup_id cx n in
++       if args = [] then ident id else app id
++    | Opaque id ->
++       let id = pickle id in
++       if args = [] then ident id else app id
++    | Internal b ->
++       begin match b, args with
++       | B.TRUE, [] -> word tru
++       | B.FALSE, [] -> word fals
++       | B.Implies, [_ ; _] -> native imply
++       | B.Equiv, [_ ; _] -> native equiv
++       | B.Conj, [_ ; _] -> native conj
++       | B.Disj, [_ ; _] -> native disj
++       | B.Neg, [_] -> native neg
++       | B.Eq, [_ ; _] -> native equal
++       | B.Neq, [_ ; _] -> negate (fun () -> native equal)
++       | B.DOMAIN, [_] -> app "TLA.DOMAIN"
++       | B.STRING, [] -> atomic "TLA.STRING"
++       | B.BOOLEAN, [] -> list (fun () -> ident "TLA.set"; word tru; word fals)
++       | B.SUBSET, [_] -> app "TLA.SUBSET"
++       | B.UNION, [_] -> app "TLA.UNION"
++       | B.Subseteq, [_ ; _] -> app "TLA.subseteq"
++       | B.Mem, [_ ; _] -> app "TLA.in"
++       | B.Notmem, [_ ; _] -> negate (fun () -> app "TLA.in")
++       | B.Setminus, [_ ; _] -> app "TLA.setminus"
++       | B.Cap, [_ ; _] -> app "TLA.cap"
++       | B.Cup, [_ ; _] -> app "TLA.cup"
++       | B.Nat, [] -> atomic "arith.N"
++       | B.Int, [] -> atomic "arith.Z"
++       | B.Real, [] -> atomic "arith.R"
++       | B.Plus, [_ ; _] -> app "arith.add"
++       | B.Minus, [e ; f] ->
++          list (fun () ->
++            ident "arith.add"; expr cx e;
++            list (fun () -> ident "arith.minus"; expr cx f))
++       | B.Uminus, [_] -> app "arith.minus"
++       | B.Times, [_ ; _] -> app "arith.mul"
++       | B.Ratio, [_ ; _] -> app "arith.div"
++       | B.Quotient, [_ ; _] -> app "arith.euclidiv"
++       | B.Remainder, [_ ; _] -> app "arith.mod"
++       | B.Exp, [_ ; _] -> app "arith.power"
++       | B.Infinity, [] -> atomic "arith.Infinity"
++       | B.Lteq, [_ ; _] -> app "arith.le"
++       | B.Lt, [_ ; _] -> app "arith.lt"
++       | B.Gteq, [e ; f] ->
++          list (fun () -> ident "arith.le"; expr cx f; expr cx e)
++       | B.Gt, [e ; f] ->
++          list (fun () -> ident "arith.lt"; expr cx f; expr cx e)
++       | B.Range, [_ ; _] -> app "arith.intrange"
++       | B.Seq, [_] -> app "TLA.Seq"
++       | B.Len, [_] -> app "TLA.Len"
++       | B.BSeq, [_] -> app "TLA.BSeq"
++       | B.Cat, [_ ; _] -> app "TLA.concat"
++       | B.Append, [_ ; _] -> app "TLA.Append"
++       | B.Head, [_] -> app "TLA.Head"
++       | B.Tail, [_] -> app "TLA.Tail"
++       | B.SubSeq, [_ ; _ ; _] -> app "TLA.SubSeq"
++       | B.SelectSeq, [_ ; _] -> app "TLA.SelectSeq"
++       | B.OneArg, [_ ; _] -> app "TLA.oneArg"
++       | B.Extend, [_ ; _] -> app "TLA.extend"
++       | B.Print, [_ ; _] -> app "TLA.Print"
++       | B.PrintT, [_] -> app "TLA.PrintT"
++       | B.Assert, [_ ; _] -> app "TLA.Assert"
++       | B.JavaTime, [] -> app "TLA.JavaTime"
++       | B.TLCGet, [_] -> app "TLA.TLCGet"
++       | B.TLCSet, [_ ; _] -> app "TLA.TLCSet"
++       | B.Permutations, [_] -> app "TLA.Permutations"
++       | B.SortSeq, [_ ; _] -> app "TLA.SortSeq"
++       | B.RandomElement, [_] -> app "TLA.RandomElement"
++       | B.Any, [] -> atomic "TLA.Any"
++       | B.ToString, [_] -> app "TLA.ToString"
++       | B.Unprimable, [e] -> expr cx e
++       | B.Irregular, [e] -> atomic (crypthash cx e)
++       | _ -> raise Told.Text (* what is not supported: the text says what *)
++       end
++    | Lambda (vs, e) ->
++       list begin fun () ->
++         word opn;
++         let cx =
++           List.fold_left begin fun cx (v, _) ->
++             let (cx, v) = adj cx v in
++             ident v;
++             cx
++           end cx vs
++         in
++         word close;
++         expr cx e
++       end
++    | _ -> assert false
++
++  and expr cx e =
++    let app s es = list (fun () -> ident s; List.iter (expr cx) es) in
++    let bound s ran v f =
++      list (fun () -> ident s; expr cx ran; let (cx, v) = adj cx v in lambda v (fun () -> expr cx f))
++    in
++    let seq cx sq hs = expr cx (Sequent { sq with context = hs } @@ e) in
++    match e.core with
++    | Ix _ | Internal _ | Opaque _ | Lambda _ -> apply cx e []
++    | Apply (op, args) -> apply cx op args
++    | Sequent sq ->
++       begin match Deque.front sq.context with
++       | None -> expr cx sq.active
++       | Some ({core = Fact (e, Visible, _)}, hs) ->
++          list (fun () -> word imply; expr cx e; seq (bump cx) sq hs)
++       | Some ({core = Flex nm}, hs) ->
++          let (ncx, nm) = adj cx nm in
++          list begin fun () ->
++            word all;
++            lambda nm (fun () ->
++              list (fun () -> word all; lambda (nm ^ "'") (fun () -> seq ncx sq hs)))
++          end
++       | Some ({core = Fresh (nm, _, _, Bounded (b, Visible))}, hs) ->
++          let (ncx, nm) = adj cx nm in
++          list (fun () ->
++            ident "TLA.bAll"; expr cx b; lambda nm (fun () -> seq ncx sq hs))
++       | Some ({core = Fresh (nm, _, _, _)}, hs) ->
++          let (ncx, nm) = adj cx nm in
++          list (fun () -> word all; lambda nm (fun () -> seq ncx sq hs))
++       | Some ({core = Fact (_, Hidden, _)}, hs) -> seq (bump cx) sq hs
++       | _ -> raise Told.Text
++       end
++    | With (e, _) | Parens (e, _) -> expr cx e
++    | If (e, f, g) -> app "TLA.cond" [e; f; g]
++    | List (Refs, [e]) -> expr cx e
++    | List (_, []) -> raise Told.Text
++    | List (q, es) ->
++       list begin fun () ->
++         word (match q with And | Refs -> conj | Or -> disj);
++         List.iter (expr cx) es
++       end
++    | Quant (_, [], e) -> expr cx e
++    | Quant (q, (_, _, bdom as b) :: bs, e) ->
++       let e =
++         match bs with
++         | [] -> e
++         | (v, k, Ditto) :: bs ->
++            let (_, bs) = app_bounds (shift 1) ((v, k, bdom) :: bs) in
++            Quant (q, bs, e) @@ e
++         | bs ->
++            let (_, bs) = app_bounds (shift 1) bs in
++            Quant (q, bs, e) @@ e
++       in
++       begin match b with
++       | (v, _, No_domain) ->
++          let (ecx, v) = adj cx v in
++          list (fun () ->
++            word (match q with Forall -> all | Exists -> ex);
++            lambda v (fun () -> expr ecx e))
++       | (v, _, Domain b) ->
++          bound (match q with Forall -> "TLA.bAll" | Exists -> "TLA.bEx") b v e
++       | _ -> assert false
++       end
++    | Choose (v, None, e) ->
++       let (ecx, v) = adj cx v in
++       list (fun () -> word tau; lambda v (fun () -> expr ecx e))
++    | Choose (v, Some ran, e) -> bound "TLA.bChoose" ran v e
++    | SetSt (v, ran, e) -> bound "TLA.subsetOf" ran v e
++    | SetOf (e, [(v, _, Domain ran)]) -> bound "TLA.setOfAll" ran v e
++    | Fcn ([(v, _, Domain ran)], e) -> bound "TLA.Fcn" ran v e
++    | SetEnum [] -> ident "TLA.emptyset"
++    | SetEnum es -> app "TLA.set" es
++    | FcnApp (f, [e]) -> app "TLA.fapply" [f; e]
++    | FcnApp (f, es) ->
++       list (fun () -> ident "TLA.fapply"; expr cx f; app "TLA.tuple" es)
++    | Arrow (a, b) -> app "TLA.FuncSet" [a; b]
++    | Rect rs -> fields cx "TLA.recordset" rs
++    | Record rs -> fields cx "TLA.record" rs
++    | Except (e, [([Except_apply e1], e2)]) -> app "TLA.except" [e; e1; e2]
++    | Except (e1, [([Except_dot f], e2)]) ->
++       app "TLA.except" [e1; String f @@ e; e2]
++    | Dot (re, f) -> app "TLA.fapply" [re; String f @@ e]
++    | Tuple es -> app "TLA.tuple" es
++    | Product [e ; f] -> app "TLA.prod" [e; f]
++    | Product es -> list (fun () -> ident "TLA.Product"; app "TLA.tuple" es)
++    | Case (arms, oth) ->
++       app "TLA.CASE"
++         (List.flatten (List.map (fun (e, f) -> [e; f]) arms)
++          @ Stdlib.Option.to_list oth)
++    | String s -> str s
++    | Num (m, "") ->
++       let n = int_of_string m in
++       if n < 0 then raise Told.Text;
++       for _ = 1 to n do word opn; ident "TLA.fapply"; ident "TLA.Succ" done;
++       ident "0";
++       for _ = 1 to n do word close done
++    | _ -> raise Told.Text
++
++  and fields cx s rs =
++    list begin fun () ->
++      ident s;
++      List.iter (fun (f, v) -> str f; expr cx v) rs
++    end
++  in
++
++  (* Each case is one of [pp_print_sequent] above. *)
++  let assume nm f = word hyp; str nm; f () in
++  let rec sequent cx sq =
++    let go cx hs = sequent cx { sq with context = hs } in
++    match Deque.front sq.context with
++    | None -> word goal; expr cx sq.active
++    | Some ({core = Fresh (nm, _, _, Bounded (b, Visible))}, hs) ->
++       let (ncx, nm) = adj cx nm in
++       assume (nm ^ "_in") (fun () ->
++         list (fun () -> ident "TLA.in"; ident nm; expr cx b));
++       go ncx hs
++    | Some ({core = Fresh (nm, _, _, _)}, hs)
++    | Some ({core = Flex nm}, hs)
++    | Some ({core = Defn ({core = Operator (nm, _)}, _, _, _)}, hs)
++    | Some ({core = Defn ({core = Instance (nm, _)}, _, _, _)}, hs)
++    | Some ({core = Defn ({core = Recursive (nm, _)}, _, _, _)}, hs)
++    | Some ({core = Defn ({core = Bpragma (nm, _, _)}, _, _, _)}, hs) ->
++       go (fst (adj cx nm)) hs
++    | Some ({core = Fact (e, Visible, _)}, hs) ->
++       assume (sprintf "v'%d" (length cx)) (fun () -> expr cx e);
++       go (bump cx) hs
++    | Some ({core = Fact (_, Hidden, _)}, hs) -> go (bump cx) hs
++    | Some ({core = FreshTuply _}, _) -> raise Told.Text
++  in
++  sequent dot ob.obl.core;
++  word eof;
++  Told.contents k
+diff --git a/src/backend/zenon.mli b/src/backend/zenon.mli
+index ee7f141..87e938f 100644
+--- a/src/backend/zenon.mli
++++ b/src/backend/zenon.mli
+@@ -4,3 +4,7 @@ Copyright (C) 2011  INRIA and Microsoft Corporation
+ *)
+ val pp_print_obligation:
+     Format.formatter -> Proof.T.obligation -> unit
++
++(** sTLA+: the same for a prover that is a part of this program: what
++    [Told.contents] gives. Raises [Told.Text] if it has to be the text. *)
++val tokens: Proof.T.obligation -> string * string
 diff --git a/src/dune b/src/dune
 index 01a020d..9ec5e44 100644
 --- a/src/dune
@@ -820,10 +1342,10 @@ index 66a8e25..44be763 100644
          opq
 diff --git a/src/inside_stubs.c b/src/inside_stubs.c
 new file mode 100644
-index 0000000..2a29e66
+index 0000000..4630792
 --- /dev/null
 +++ b/src/inside_stubs.c
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,35 @@
 +/* sTLA+: tlapm as a program of OCaml has no provers in it. */
 +#include <caml/mlvalues.h>
 +#include <caml/fail.h>
@@ -843,8 +1365,24 @@ index 0000000..2a29e66
 +  (void) question;
 +  caml_failwith ("Z3 is not a part of this program");
 +}
++
++CAMLprim value ocaml_inside_most (value n) { return n; }
++
++CAMLprim value ocaml_inside_start (value args, value limit)
++{
++  (void) args; (void) limit;
++  caml_failwith ("this prover is not a part of this program");
++}
++
++CAMLprim value ocaml_inside_stop (value question) { (void) question; return Val_unit; }
++
++CAMLprim value ocaml_inside_answer (value question)
++{
++  (void) question;
++  caml_failwith ("this prover is not a part of this program");
++}
 diff --git a/src/params.ml b/src/params.ml
-index afec8f7..8d6c499 100644
+index afec8f7..3bb8cf1 100644
 --- a/src/params.ml
 +++ b/src/params.ml
 @@ -123,7 +123,7 @@ let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"]
@@ -852,7 +1390,7 @@ index afec8f7..8d6c499 100644
     program of that name, or the user names one, that is the prover, as it always
     was. *)
 -let built_in : string list = []
-+let built_in = if Inside.z3 () then ["z3"] else []
++let built_in = if Inside.provers () then ["z3"; "ls4"; "zenon"] else []
  
  (* What they say if they are asked for their version. It goes into the
     fingerprints. *)
@@ -1019,31 +1557,78 @@ index d3cc6d4..1e4cbd6 100644
  
 diff --git a/src/util/inside.ml b/src/util/inside.ml
 new file mode 100644
-index 0000000..0f083af
+index 0000000..038c2e6
 --- /dev/null
 +++ b/src/util/inside.ml
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,53 @@
 +(* sTLA+: provers that are a part of this program. Each question gets a thread of
-+   its own. In the port to Blood they are there, see cpp/z3/library/ask.c. If
-+   tlapm is built with OCaml they are not, and nothing here is called. *)
++   its own. In the port to Blood they are there, see cpp/z3/library/ask.c for Z3,
++   and the end of ocaml/runtime/system.c for Zenon and LS4. If tlapm is built with OCaml they are not,
++   and nothing here is called. *)
 +
-+external z3 : unit -> bool = "ocaml_z3_inside"
++external provers : unit -> bool = "ocaml_z3_inside"
 +
-+type question
-+external start_z3 : string -> string -> int -> question * Unix.file_descr
++external at_most : int -> int = "ocaml_inside_most"
++
++type handle
++
++type question =
++  | Z3 of handle
++  | Other of handle
++
++external ask_z3 : string -> string -> int -> handle * Unix.file_descr
 +  = "ocaml_z3_start"
-+external stop : question -> unit = "ocaml_z3_stop"
-+external answer : question -> string = "ocaml_z3_answer"
++external stop_z3 : handle -> unit = "ocaml_z3_stop"
++external answer_z3 : handle -> string = "ocaml_z3_answer"
++
++external ask : string array -> int -> handle * Unix.file_descr
++  = "ocaml_inside_start"
++external stop_other : handle -> unit = "ocaml_inside_stop"
++external answer_other : handle -> string = "ocaml_inside_answer"
++
++let start_z3 tokens names limit =
++  let (h, out) = ask_z3 tokens names limit in
++  (Z3 h, out)
++
++type told =
++  | Tokens of string * string
++  | Text of string
++
++let start program ~file told limit =
++  let (codes, names) =
++    match told with
++    (* The names are never empty then: that says that it is a text. *)
++    | Tokens (codes, names) -> (codes, names ^ "\000")
++    | Text s -> (s, "")
++  in
++  let (h, out) = ask [| program; file; codes; names |] limit in
++  (Other h, out)
++
++let start_zenon = start "zenon"
++let start_ls4 = start "ptl_to_trp" ~file:""
++
++let stop = function
++  | Z3 h -> stop_z3 h
++  | Other h -> stop_other h
++
++let answer = function
++  | Z3 h -> answer_z3 h
++  | Other h -> answer_other h
 diff --git a/src/util/inside.mli b/src/util/inside.mli
 new file mode 100644
-index 0000000..16c2490
+index 0000000..8742d5a
 --- /dev/null
 +++ b/src/util/inside.mli
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,32 @@
 +(** sTLA+: provers that are a part of this program *)
 +
-+(** whether Z3 is one *)
-+val z3 : unit -> bool
++(** whether Z3, Zenon and LS4 are *)
++val provers : unit -> bool
++
++(** How many questions there can be at a time, if there were to be so many: fewer if
++    the system limits the addresses of a program ([ulimit -v]), because the provers
++    need theirs in this one. *)
++val at_most : int -> int
 +
 +type question
 +
@@ -1052,8 +1637,329 @@ index 0000000..16c2490
 +    is what Z3 writes to its error output. When it is at its end, Z3 is done. *)
 +val start_z3 : string -> string -> int -> question * Unix.file_descr
 +
++type told =
++  | Tokens of string * string  (** see [Told.contents] *)
++  | Text of string
++
++(** The same for Zenon, see [Zenon.tokens]. The file is only there for messages. *)
++val start_zenon : file:string -> told -> int -> question * Unix.file_descr
++
++(** The same for [ptl_to_trp] and LS4, see [Ls4.tokens]. *)
++val start_ls4 : told -> int -> question * Unix.file_descr
++
 +(** Nobody wants to know any more. *)
 +val stop : question -> unit
 +
-+(** What Z3 has printed. It has to be done. *)
++(** What the prover has printed. It has to be done. *)
 +val answer : question -> string
+diff --git a/src/util/told.ml b/src/util/told.ml
+new file mode 100644
+index 0000000..6dbed32
+--- /dev/null
++++ b/src/util/told.ml
+@@ -0,0 +1,45 @@
++(* sTLA+: a question for a prover that is a part of this program: tokens instead of
++   a text. *)
++
++type t =
++  { codes : Buffer.t
++  ; names : Buffer.t
++  ; known : (string, int) Hashtbl.t
++  }
++
++let make () =
++  { codes = Buffer.create 4096
++  ; names = Buffer.create 2048
++  ; known = Hashtbl.create 97
++  }
++
++let rec code k n =
++  if n < 128 then Buffer.add_char k.codes (Char.chr n)
++  else begin
++    Buffer.add_char k.codes (Char.chr (n land 127 lor 128));
++    code k (n lsr 7)
++  end
++
++let name k s =
++  match Hashtbl.find_opt k.known s with
++  | Some n -> n
++  | None ->
++     if String.contains s '\000' then failwith "a name with a zero byte";
++     let n = Hashtbl.length k.known in
++     Hashtbl.add k.known s n;
++     Buffer.add_string k.names s;
++     Buffer.add_char k.names '\000';
++     n
++
++let within k f =
++  let inner = { k with codes = Buffer.create 256 } in
++  let r = f inner in
++  (inner, r)
++
++let add k inner = Buffer.add_buffer k.codes inner.codes
++
++let empty k = Buffer.length k.codes = 0
++
++let contents k = (Buffer.contents k.codes, Buffer.contents k.names)
++
++exception Text
+diff --git a/src/util/told.mli b/src/util/told.mli
+new file mode 100644
+index 0000000..977f2d0
+--- /dev/null
++++ b/src/util/told.mli
+@@ -0,0 +1,29 @@
++(** sTLA+: a question for a prover that is a part of this program. It is a row of
++    tokens, and each of them is a number. What the numbers mean is said where the
++    tokens of a prover are written. *)
++
++type t
++
++val make : unit -> t
++
++(** Writes a number: 7 bits in a byte, the lowest first; the 8th says that there
++    are more. *)
++val code : t -> int -> unit
++
++(** The number of a name. They are numbered as they come. *)
++val name : t -> string -> int
++
++(** Runs a function on a row of its own, which has the same names. *)
++val within : t -> (t -> 'a) -> t * 'a
++
++(** Appends such a row. *)
++val add : t -> t -> unit
++
++val empty : t -> bool
++
++(** The tokens, and the names, each with a zero byte behind it. *)
++val contents : t -> string * string
++
++(** The prover would find something else in the text of this question than what is
++    meant, so it gets the text. *)
++exception Text
+diff --git a/translate/main.ml b/translate/main.ml
+index 5fd50bc..8a32c4c 100644
+--- a/translate/main.ml
++++ b/translate/main.ml
+@@ -5,6 +5,109 @@ open Fotypes;;
+ open Fofunctions;;
+ 
+ 
++(* sTLA+: a question of the proof manager that this is a part of. It comes in
++   variables of the environment, which nobody else sees.
++
++   STLA_TOLD has the tokens of the formula, see `tokens` in src/backend/ls4.ml of
++   the proof manager: numbers with 7 bits in a byte, the lowest first; the eighth
++   says that there are more. N * 2 is number N of `told_words`, N * 2 + 1 the name
++   number N. The names are in STLA_TOLD_NAMES, each with a zero byte at its end.
++
++   STLA_TOLD_TEXT has the text of the file instead. *)
++let told_words =
++  Foyacc.[| TOK_EOF; TOK_LPAR; TOK_RPAR; TOK_NOT; TOK_CONJ; TOK_DISJ; TOK_IMPL;
++            TOK_EQUIV; TOK_ALWAYS; TOK_SOMETIME; TOK_NEXT |]
++
++let told_token codes names =
++  let names = Array.of_list (String.split_on_char '\000' names) in
++  let at = ref 0 in
++  let rec number shift =
++    let c = Char.code codes.[!at] in
++    incr at;
++    (c land 127) lsl shift lor (if c > 127 then number (shift + 7) else 0)
++  in
++  fun _ ->
++    let n = number 0 in
++    if n land 1 = 1 then Foyacc.TOK_IDENT names.(n lsr 1)
++    else told_words.(n lsr 1)
++
++let told_text = Sys.getenv_opt "STLA_TOLD_TEXT"
++
++let told_lexer =
++  match Sys.getenv_opt "STLA_TOLD", Sys.getenv_opt "STLA_TOLD_NAMES" with
++  | Some codes, Some names -> Some (told_token codes names)
++  | _ -> if told_text = None then None else Some Folex.lexer
++
++(* The clauses are tokens as well, those that LS4 finds in what is printed here
++   otherwise: see `nextTold` in its Trp2Spec.cc. First comes "TRP" with a zero
++   byte, then how many bytes the tokens have, in four bytes, the tokens, and the
++   names. *)
++let trp_tokens clausesIP clausesUP clausesSP clausesEP =
++  let codes = Buffer.create 1000 and names = Buffer.create 1000 in
++  let known = Hashtbl.create 97 in
++  let eof = 1 and lpar = 2 and rpar = 3 and lbr = 4 and rbr = 5 and comma = 6
++  and dot = 7 and word = 8 and wrong = 10 in
++  let put n = Buffer.add_char codes (Char.chr n) in
++  let rec number n =
++    if n < 128 then put n else (put (n land 127 lor 128); number (n lsr 7)) in
++  let text s =
++    let n =
++      match Hashtbl.find_opt known s with
++      | Some n -> n
++      | None ->
++         let n = Hashtbl.length known in
++         Hashtbl.add known s n;
++         Buffer.add_string names s;
++         Buffer.add_char names '\000';
++         n
++    in
++    put word;
++    number n
++  in
++  let rec list f = function
++    | [] -> ()
++    | [x] -> f x
++    | x :: l -> f x; put comma; list f l
++  in
++  let atom a v =
++    text a;
++    if v <> [] then
++      (put lpar; list (fun x -> text (string_of_arg x)) v; put rpar)
++  in
++  (* Each case is one of `string_of_formula`. *)
++  let rec formula = function
++    | True -> text "True"
++    | False -> text "False"
++    | Literal (Atom (a, v)) -> atom a v
++    | Literal (NotAtom (a, v)) -> text "not"; atom a v
++    | Not f -> call "not" f
++    | Always f -> call "always" f
++    | AlwaysP f -> call "alwaysp" f
++    | Sometime f -> call "sometime" f
++    | SometimeP f -> call "sometimep" f
++    | Next f -> call "next" f
++    | And _ | Or _ | Implies _ | Until _ | Unless _ -> put lpar; put wrong
++    | Forall _ | Exists _ -> put wrong
++  and call s f = text s; put lpar; formula f; put rpar in
++  let clause always c =
++    if always then (text "always"; put lpar);
++    text "or"; put lpar; put lbr;
++    list formula c;
++    put rbr; put rpar;
++    if always then put rpar
++  in
++  text "and"; put lpar; put lbr;
++  list (fun (always, c) -> clause always c)
++    (List.map (fun c -> (false, c)) clausesIP
++     @ List.map (fun c -> (true, c)) (clausesUP @ clausesSP @ clausesEP));
++  put rbr; put rpar; put dot; put eof;
++  let b = Buffer.create 2000 in
++  Buffer.add_string b "TRP\000";
++  Buffer.add_int32_le b (Int32.of_int (Buffer.length codes));
++  Buffer.add_buffer b codes;
++  Buffer.add_buffer b names;
++  Buffer.contents b
++
+ (* main function *)
+ let main verbose useSimplification useFOrenaming atoms inFilename outFilename =
+   try
+@@ -20,8 +123,13 @@ let main verbose useSimplification useFOrenaming atoms inFilename outFilename =
+       | None -> stdout
+       | Some name -> open_out name
+     in
+-    let lexbuf = Lexing.from_channel inx in
+-      let result = Foyacc.start Folex.lexer lexbuf in
++    let lexbuf =
++      match told_text with
++      | None -> Lexing.from_channel inx
++      | Some text -> Lexing.from_string text
++    in
++      let lexer = Option.value told_lexer ~default:Folex.lexer in
++      let result = Foyacc.start lexer lexbuf in
+         let constList = constsOf result in
+ 	if atoms then begin
+ 	  let atomList = getAtoms result in
+@@ -83,6 +191,9 @@ let main verbose useSimplification useFOrenaming atoms inFilename outFilename =
+ 	and clausesUP = clausifyl cnfedUP
+ 	and clausesSP = clausifyl processedSP
+ 	and clausesEP = clausifyl processedEP in
++	if told_lexer <> None then
++	  print_string (trp_tokens clausesIP clausesUP clausesSP clausesEP)
++	else
+ 	(* prepare to print *)
+ 	let preamble = "and([\n"
+ 	and ending = "]).\n" in
+diff --git a/zenon/expr.ml b/zenon/expr.ml
+index f033a17..62d0789 100644
+--- a/zenon/expr.ml
++++ b/zenon/expr.ml
+@@ -302,7 +302,9 @@ end;;
+ (* Weak table version *)
+ 
+ module HE = Weak.Make (HashedExpr);;
+-let tbl = HE.create 999997;;
++(* sTLA+: it had 999997 places from the beginning. That took most of the time of
++   a small question. *)
++let tbl = HE.create 9973;;
+ 
+ let he_merge k =
+   try HE.find tbl k
+diff --git a/zenon/main.ml b/zenon/main.ml
+index dfad639..1a0b11d 100644
+--- a/zenon/main.ml
++++ b/zenon/main.ml
+@@ -209,6 +209,56 @@ let make_lexbuf stdin_opt f =
+   (lexbuf, fun () -> close chan)
+ ;;
+ 
++(* sTLA+: a question of the proof manager that Zenon is a part of. It comes in
++   variables of the environment, which nobody else sees.
++
++   STLA_TOLD has tokens, see `tokens` in src/backend/zenon.ml of the proof
++   manager: numbers with 7 bits in a byte, the lowest first; the eighth says that
++   there are more. N * 4 is number N of `told_words`, N * 4 + 1 an identifier and
++   N * 4 + 2 a string with the name number N. The names are in STLA_TOLD_NAMES,
++   each with a zero byte at its end.
++
++   STLA_TOLD_TEXT has the text of the file instead. *)
++let told_words =
++  Parsezen.[| EOF; OPEN; CLOSE; GOAL; HYP; NOT; AND; OR; IMPLY; EQUIV; TRUE;
++              FALSE; ALL; EX; TAU; EQUAL |]
++;;
++
++let told_token codes names =
++  let names = Array.of_list (String.split_on_char '\000' names) in
++  let at = ref 0 in
++  let rec number shift =
++    let c = Char.code codes.[!at] in
++    incr at;
++    (c land 127) lsl shift lor (if c > 127 then number (shift + 7) else 0)
++  in
++  fun _ ->
++    let n = number 0 in
++    match n land 3 with
++    | 0 -> told_words.(n lsr 2)
++    | 1 -> Parsezen.IDENT names.(n lsr 2)
++    | _ -> Parsezen.STRING names.(n lsr 2)
++;;
++
++let zenon_token =
++  match Sys.getenv_opt "STLA_TOLD", Sys.getenv_opt "STLA_TOLD_NAMES" with
++  | Some codes, Some names -> told_token codes names
++  | _ -> Lexzen.token
++;;
++
++let make_lexbuf stdin_opt f =
++  let told =
++    if Sys.getenv_opt "STLA_TOLD" <> None then Some ""
++    else Sys.getenv_opt "STLA_TOLD_TEXT"
++  in
++  match told with
++  | None -> make_lexbuf stdin_opt f
++  | Some text ->
++     let lexbuf = Lexing.from_string text in
++     Lexing.set_filename lexbuf f;
++     (lexbuf, fun () -> ())
++;;
++
+ let zparse_file f =
+   let (lexbuf, closer) = make_lexbuf false f in
+   let result = Parsezen.file Lexzen.token lexbuf in
+@@ -263,7 +313,7 @@ let parse_file f =
+           closer ();
+           (name, result)
+       | I_zenon ->
+-          let zphrases = Parsezen.file Lexzen.token lexbuf in
++          let zphrases = Parsezen.file zenon_token lexbuf in
+           closer ();
+           let incpath = List.rev (Filename.dirname f :: !include_path) in
+           let phrases = expand_includes incpath zphrases in

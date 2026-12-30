@@ -28,7 +28,7 @@ pub shareable extern service Os {
     fn open(@ptr path: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "oc_open";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "stla_close";
     fn read(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_read";
-    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "stla_write";
+    fn write(fd: i32, b: [u8]) -> i64 fails { std.os.Errno } = "oc_write";
     fn lseek(fd: i32, at: i64, whence: i32) -> i64 fails { std.os.Errno } = "stla_lseek";
     fn stat(@ptr path: [u8], mut s: StatBuf) -> i32 fails { std.os.Errno } = "stla_stat";
     fn lstat(@ptr path: [u8], mut s: StatBuf) -> i32 fails { std.os.Errno } = "stla_lstat";
@@ -43,10 +43,18 @@ pub shareable extern service Os {
     fn z3_stop(question: u64) = "z3x_stop";
     fn z3_length(question: u64) -> u64 = "z3x_length";
     fn z3_answer(question: u64, @ptr mut to: [u8]) = "z3x_answer";
+    fn ask(program: [u8], file: [u8], codes: [u8], names: [u8], limit: u64, stack: u64, mut fd: Int) -> u64 = "oc_ask";
+    fn asked_stop(question: u64) = "oc_asked_stop";
+    fn asked_length(question: u64) -> u64 = "oc_asked_length";
+    fn asked_answer(question: u64, @ptr mut to: [u8]) = "oc_asked_answer";
+    fn wanted() -> i32 = "oc_wanted";
+    fn most(n: i64) -> i64 = "oc_most";
+    fn guard(run: (std.ffi.Ctx) -> i32, ctx: std.ffi.Ctx) -> i32 = "oc_guard";
+    fn room(n: u64) -> u64 = "oc_room";
     fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_getdents64";
     fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_readlink";
     fn isatty(fd: i32) -> i32 = "stla_isatty";
-    fn exit(code: i32) = "stla_exit";
+    fn exit(code: i32) = "oc_exit";
     fn getrandom(mut b: [u8], flags: u32) -> i64 fails { std.os.Errno } = "stla_getrandom";
     fn strerror(code: i32, @ptr mut b: [u8], n: u64) -> i32 = "oc_strerror";
     fn getrusage(who: i32, mut u: Usage) -> i32 = "oc_getrusage";
@@ -207,6 +215,25 @@ pub fn ocaml_z3_stop(question: V) needs { Os } { Os.z3_stop(question.i().to_u64(
     Os.z3_answer(q, mut b)
     vm.string(b[0..b.len() - 1], sp)
 }
+/// The same for the programs of this package, see `question` in start.blood: what `args` has are the program, the name of its file, and the tokens and the names, or
+/// the text of the file and nothing.
+@inline(never) pub fn ocaml_inside_start(args: V, limit: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let part: Vec<Vec<u8>> = Vec.new()
+    let i: u64 = 0
+    while i < 4 { let x = vm.f(args, i); part.push(vm.text(x, 0, vm.bytes(x))); i += 1 }
+    let fd = Int { n: 0 }
+    let q = Os.ask(part[0], part[1], part[2], part[3], limit.to_u64() * (SECOND / 1000), stack_size(), mut fd)
+    if q == 0 { fail vm.failwith("the system has no thread for a prover", sp) }
+    vm.tuple2(V.int(q.to_i64()), V.int(fd.n.to_i64()), sp)
+}
+pub fn ocaml_inside_most(n: i64) -> i64 needs { Os } { Os.most(n) }
+pub fn ocaml_inside_stop(question: V) needs { Os } { Os.asked_stop(question.i().to_u64()) }
+@inline(never) pub fn ocaml_inside_answer(question: V, vm: VM, sp: u64) -> V needs { Os } {
+    let q = question.i().to_u64()
+    let b: Vec<u8> = std.Vec.zeroed_u8(Os.asked_length(q) + 1)
+    Os.asked_answer(q, mut b)
+    vm.string(b[0..b.len() - 1], sp)
+}
 /// What `Files` of tlapm needs, see util/files.ml: `cp -p`, and when a file was changed last, in seconds and nanoseconds.
 @inline(never) pub fn ocaml_copy_file(from: V, to: V, vm: VM) -> bool needs { Os } { if !vm.no_zero(from) || !vm.no_zero(to) { return false }; Os.copy_file(vm.c_string(from), vm.c_string(to)) != 0 }
 @inline(never) pub fn ocaml_path_time(path: V, vm: VM, sp: u64) -> V needs { Os } {
@@ -269,6 +296,7 @@ pub fn caml_sys_time(u: V, vm: VM) -> f64 { vm.work().to_f64() / SECOND.to_f64()
 /// Ends the program when it has done more than it may. The proof manager looks for this line, also behind a proof: at the end, too, the program
 /// looks whether it was too much. So it does not matter when it looks in between, which is after a collection.
 pub fn VM.within_budget(vm: VM) needs { Os } {
+    if vm.ld(G_INSIDE) != 0 && Os.wanted() == 0 { Os.exit(1) }
     if vm.ld(G_BUDGET) == 0 || vm.work() <= vm.ld(G_BUDGET) { return }
     let _ = try { Os.write(1, "\nsTLA+: the limit is reached\n")? } catch { std.os.Errno { .. } => 0 }
     vm.print_stats()

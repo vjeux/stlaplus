@@ -169,6 +169,8 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Changed in 1.37.0, with temporal properties:** at its two early places, the search first asks whether there is a counterexample at all, and only then whether TLC would have looked there. The second question goes through all initial states, 3 million of them in one model, and mostly the first one says no.
+
 **Changed in 1.36.0, with several workers and temporal properties:** only one worker searched there, because the behavior graph has to be written in the order in which one worker finds the states. Now the others make the lists of next states and work out what the predicates say about each step, and the first worker writes the graph from these lists, state by state. So all that is printed is the same as with one worker. Of 187 long public models, the 68 with a temporal property take 43.3 seconds with eight workers instead of 53.2.
 
 **Changed in 1.36.0, with several workers and a violated temporal property:** the search looks for a counterexample at two early places, as with one worker. The first check came after three seconds before, when it had a hundred times as many states as TLC, and with a little memory it ended there (`found/ViolatedLongBeforeTheEnd`).
@@ -191,13 +193,17 @@ The first six have one cause: something that was true at one place of the code w
 
 **Repaired in 1.33.0, with several workers, slow since 1.27.0:** before a violated invariant or a deadlock is reported, the other workers go on as far as they would have come in TLC meanwhile. How far that is depends on what the state has cost that fails, and that was guessed from the states of the others. After a first state with hundreds of next states they did far too much, and the run took 0.2 seconds longer. Now TLC's evaluator does the next states of that state once more and counts (`Exact.work`).
 
+**Changed in 1.37.0, in tlapm:** Zenon and LS4 are parts of the program, too, as Z3 has been since 1.32.0. No process is started for them, and no file is written ([more](ocaml/README.md#z3-zenon-and-ls4-are-parts-of-the-program)).
+
+**Repaired in 1.37.0, in tlapm, since 1.32.0:** under `ulimit -v`, `tlapm` and its provers share one limit, because they are one program. With less than 16 GB, and sometimes with 64, Z3 found no memory, and its proofs failed. Now fewer questions run at a time there, each with its share.
+
 **Repaired in 1.33.0, in tlapm on Linux, since 1.29.0:** a prover that is stopped right after its start doesn't go on in the background any more.
 
 **Changed in 1.32.0, with a SYMMETRY or a VIEW and several workers:** there the first state that is found stands for all that count as the same one, so the numbers of states can depend on the order. Until 1.31.0 only one worker searched with a SYMMETRY, or with a VIEW that is more than a choice of variables. With a VIEW that only picks some variables all of them searched, and the numbers of states could vary. Now all workers help in both, and they find the states in the order of a single one: the others make the lists of next states, and one worker takes these in the order of the queue ("Several workers in the order of one" in `spec/WHY.md`). TLC's own workers still do the first states, before that search begins. 187 long public models with eight workers take 149 seconds instead of 230. More than eight workers don't help there yet: with 32, `VSR` takes as long as with eight.
 
 **Changed in 1.32.0, with a SYMMETRY:** the smallest image of a value was found by making all of them. For a function whose domain grows, such as the bag of messages in many specifications of Raft, that was up to two thirds of the time. Now only the smallest one is made, and which one that is comes from the arguments and values that the images are made of (`Images`, `Mould`). `RaftWithReconfigJointConsensus` takes 1.0 seconds instead of 4.0 with one worker, `KRaft` 2.0 instead of 3.8.
 
-**Changed in 1.32.0, in tlapm:** Z3 is a part of the program. A question goes to it in memory, and it answers on a thread of its own, so no process is started and no file is written ([more](ocaml/README.md#z3-is-a-part-of-the-program)). If the memory of the machine is full, `tlapm` therefore ends together with Z3.
+**Changed in 1.32.0, in tlapm:** Z3 is a part of the program. A question goes to it in memory, and it answers on a thread of its own, so no process is started and no file is written ([more](ocaml/README.md#z3-zenon-and-ls4-are-parts-of-the-program)). If the memory of the machine is full, `tlapm` therefore ends together with Z3.
 
 **Known in 1.29.0 to 1.32.0, in tlapm on Linux, repaired in 1.33.0:** if an obligation is stopped within about 10 milliseconds after its prover was started (`stop` or `kill` from the Toolbox), that prover can go on in the background until it reaches its limit. The original stops it. Nothing that it finds is used. Z3 is not affected, because it is no process any more.
 

@@ -279,7 +279,7 @@ let main () =
     Program.write_file (Filename.concat !out "gen/cover.blood") text
   end;
   Program.write_file (Filename.concat !out "gen/data.blood")
-    (Printf.sprintf "// Data that exists before the program starts. Written by the translator; the runtime reads it in [start.blood].\n\n%spub const GLOBALS: u64 = %d\npub const DATA_END: u64 = %d\npub const DATA: str = %s\n" constants !slot !Data.next (Text.quote (Buffer.contents Data.text)));
+    (Printf.sprintf "// Data that exists before the program starts. Written by the translator; the runtime reads it in [start.blood].\n\n%spub const GLOBALS: u64 = %d\npub const DATA_END: u64 = %d\n/// The memory up to there. Blood wants a number as the length of an array.\npub struct Image { pub words: [u64; %d] }\npub const Image.EMPTY: Image = Image { words: [0; %d] }\npub const DATA: str = %s\n" constants !slot !Data.next !Data.next !Data.next (Text.quote (Buffer.contents Data.text)));
   let b = Buffer.create 1000 in
   Buffer.add_string b "// The programs, and what each of them runs when it starts. Written by the translator.\n\n";
   Buffer.add_string b "pub fn run_program(name: [u8], vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {\n";
