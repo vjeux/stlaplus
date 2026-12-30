@@ -1,0 +1,165 @@
+diff a/ast/rewriter/maximize_ac_sharing.cpp b/ast/rewriter/maximize_ac_sharing.cpp
+--- a/ast/rewriter/maximize_ac_sharing.cpp
++++ b/ast/rewriter/maximize_ac_sharing.cpp
+@@ -56,6 +56,7 @@
+     try_to_reuse:
+     if (num_args > 1 && num_args < MAX_NUM_ARGS_FOR_OPT) {
+         for (unsigned i = 0; i + 1 < num_args; ++i) {
++            g_work += 25 * (uint64_t)(num_args - i);
+             for (unsigned j = i + 1; j < num_args; ++j) {
+                 if (contains(f, _args[i], _args[j])) {
+                     TRACE(ac_sharing_detail, tout << "reusing args: " << i << " " << j << "\n";);
+diff a/shell/main.cpp b/shell/main.cpp
+--- a/shell/main.cpp
++++ b/shell/main.cpp
+@@ -201,6 +201,18 @@
+                 std::cout << "\n";
+                 exit(0);
+             }
++            // sTLA+: for the proof manager. A second is ten billion units, what a fast machine does in that time, so the limit is at the same place on every machine.
++            else if (strcmp(opt_name, "counts-work") == 0) {
++                std::cout << "sTLA+: this program counts its work\n";
++                exit(0);
++            }
++            else if (strcmp(opt_name, "limit") == 0) {
++                if (!opt_arg)
++                    error("option argument (-limit:thousandths of a second) is missing.");
++                if (!validate_is_ulong(opt_arg))
++                    error("invalid argument for -limit option, it must be a non-negative integer.");
++                g_work_limit = (uint64_t)strtol(opt_arg, nullptr, 10) * 10000000;
++            }
+             else if (strcmp(opt_name, "smt2") == 0) {
+                 g_input_kind = IN_SMTLIB_2;
+             }
+diff a/smt/mam.cpp b/smt/mam.cpp
+--- a/smt/mam.cpp
++++ b/smt/mam.cpp
+@@ -2099,6 +2099,7 @@
+         n = n->get_root();
+         enode_vector::const_iterator it  = n->begin_parents();
+         enode_vector::const_iterator end = n->end_parents();
++        g_work += 70 * (uint64_t)n->get_num_parents();
+         for (; it != end; ++it) {
+             enode * p = *it;
+             if (p->get_decl() == f  && 
+@@ -2124,6 +2125,7 @@
+         enode_vector * v  = mk_enode_vector();
+         enode_vector::const_iterator it1  = n->begin_parents();
+         enode_vector::const_iterator end1 = n->end_parents();
++        g_work += 70 * (uint64_t)n->get_num_parents();
+         for (; it1 != end1; ++it1) {
+             enode * p = *it1;
+             if (p->get_decl() == j2->m_decl &&
+@@ -2135,6 +2137,7 @@
+                 p = p->get_root();
+                 enode_vector::const_iterator it2  = p->begin_parents();
+                 enode_vector::const_iterator end2 = p->end_parents();
++                g_work += 70 * (uint64_t)p->get_num_parents();
+                 for (; it2 != end2; ++it2) {
+                     enode * p2 = *it2;
+                     if (p2->get_decl() == f &&
+@@ -2338,6 +2341,7 @@
+ 
+ 
+     main_loop:
++        g_work += 200;
+ 
+         if (!m_pc)
+             goto backtrack;
+@@ -3622,6 +3626,7 @@
+                     TRACE(mam_path_tree, tout << "processing: #" << curr_child->get_owner_id() << "\n";);
+                     enode_vector::const_iterator it2  = curr_child->begin_parents();
+                     enode_vector::const_iterator end2 = curr_child->end_parents();
++                    g_work += 70 * (uint64_t)curr_child->get_num_parents();
+                     for (; it2 != end2; ++it2) {
+                         enode * curr_parent        = *it2;
+ #ifdef _PROFILE_PATH_TREE
+diff a/util/memory_manager.cpp b/util/memory_manager.cpp
+--- a/util/memory_manager.cpp
++++ b/util/memory_manager.cpp
+@@ -12,6 +12,16 @@
+ #include "util/mutex.h"
+ #include "util/trace.h"
+ #include "util/memory_manager.h"
++#include <cstdio>
++
++uint64_t g_work = 0;
++uint64_t g_work_limit = 0;
++void work_check() {
++    if (g_work > g_work_limit) {
++        printf("\nsTLA+: the limit is reached\n");
++        exit(0);
++    }
++}
+ #include "util/error_codes.h"
+ #include "util/debug.h"
+ #include "util/scoped_timer.h"
+@@ -310,6 +320,7 @@
+ }
+ 
+ void * memory::allocate(size_t s) {
++    g_work += s + 3000;
+ #ifndef HAS_MALLOC_USABLE_SIZE
+     s = s + SIZE_T_ALIGN * sizeof(size_t); // we allocate an extra field!
+ #endif
+@@ -333,6 +344,7 @@
+ }
+ 
+ void* memory::reallocate(void *p, size_t s) {
++    g_work += s + 3000;
+ #ifdef HAS_MALLOC_USABLE_SIZE
+     size_t sz      = malloc_usable_size(p);
+     void * real_p  = p;
+@@ -387,6 +399,7 @@
+ }
+ 
+ void * memory::allocate(size_t s) {
++    g_work += s + 3000;
+ #ifndef HAS_MALLOC_USABLE_SIZE
+     s = s + SIZE_T_ALIGN * sizeof(size_t); // we allocate an extra field!
+ #endif
+@@ -414,6 +427,7 @@
+ }
+ 
+ void* memory::reallocate(void *p, size_t s) {
++    g_work += s + 3000;
+ #ifdef HAS_MALLOC_USABLE_SIZE
+     size_t sz      = malloc_usable_size(p);
+     void * real_p  = p;
+diff a/util/memory_manager.h b/util/memory_manager.h
+--- a/util/memory_manager.h
++++ b/util/memory_manager.h
+@@ -48,6 +48,14 @@
+     out_of_memory_error();
+ };
+ 
++// sTLA+: what the program has done so far, counted at the few places where it spends its time: what it allocates, the steps that `rlimit` counts, and
++// long loops that `rlimit` does not see. Zenon, Isabelle and LS4 have such a count, too, but nothing else does. It is the same on every machine. With
++// a limit the program ends as soon as it has done more, see `reslimit::inc`. The weights come from 2,573 questions of the proof manager for TLA+: a
++// second of a processor of 2024 is between 2 and 9 billion units, 5 in the middle.
++extern uint64_t g_work;
++extern uint64_t g_work_limit;
++void work_check();
++
+ class memory {
+ public:
+     static bool is_out_of_memory();
+diff a/util/rlimit.cpp b/util/rlimit.cpp
+--- a/util/rlimit.cpp
++++ b/util/rlimit.cpp
+@@ -40,11 +40,15 @@
+ 
+ bool reslimit::inc() {
+     ++m_count;
++    g_work += 1600;
++    if (g_work_limit != 0) work_check();
+     return not_canceled();
+ }
+ 
+ bool reslimit::inc(unsigned offset) {
+     m_count += offset;
++    g_work += 1600;
++    if (g_work_limit != 0) work_check();
+     return not_canceled();
+ }
+ 

@@ -469,6 +469,39 @@ The program to run is the name under which the file is called, or else the first
 
 For Linux on ARM and for Macs it is made on Linux with `--target linux-arm64`, `macos-arm64` or `macos-x64`, like the main program.
 
+## Limits that count work
+
+`tlapm` gives each prover some seconds and stops it when they are over: 10 for Zenon and LS4, 5 for Z3, 30 for Isabelle, or what stands in
+the proof (`SMTT(20)`) and in `--stretch`. That goes by the clock, so whether a proof is found depends on how fast the machine is and on
+what else it does. [An issue of tlapm](https://github.com/tlaplus/tlapm/issues/281) is about that; for Z3 it has `SMTT("r5")`, which counts, and for
+the others nothing.
+
+Here the provers count what they do, and a limit is an amount of it. This is the only place where the programs are not the originals. The
+changes are in three patches, which the translators read: `ocaml/limits.patch` for tlapm, `cpp/z3/limits.patch` and `cpp/ls4/limits.patch`. Zenon and
+Isabelle need none, their runtimes count.
+
+| Prover | What is counted | A second is |
+|---|---|---:|
+| Zenon, `ptl_to_trp` | words that it allocates | 110 million |
+| Isabelle | words that it allocates, and 4 for each function that starts | 1,000 million |
+| LS4 | propagations | 30 million |
+| Z3 | bytes and objects that it allocates, its own steps of `rlimit`, instructions of its matcher, and parents and pairs that it goes through | 10,000 million |
+
+- **A limit can only end a search.** No prover answers anything else because of it, so no wrong proof can come from it. Without a limit every
+  prover does the same steps as before: 3,494 of the 3,505 questions that tlapm asks for its 582 modules give the same output, for Z3 with the same statistics. The other 11 are for
+  Isabelle, and neither program answers them within five minutes.
+- **A second is what a fast machine does in that time, or more.** On a machine of 2024, every question that the programs without the limits
+  answer within tlapm's seconds is answered within the limit.
+- **It ends at the same place in every run.** 127 questions that take Z3 longest were asked twice, 30 and 150 at a time: the same answer
+  each time, and 99 of them end with the limit. All 582 modules print the same with 24 and with 160 of them at a time on a machine with 176
+  processors.
+- **What it costs:** a question without an answer takes longer until it is given up. On that machine Z3 needs 4 to 32 seconds for its
+  limit of 5 (11 in the middle, 99 questions) and Isabelle 45 to 103 for its 30 (11 questions). On a slower one it is more.
+- `rlimit` alone is not enough for Z3. It does not see some long loops, so with the same number one question needs 8 seconds and another 400.
+- **For your own provers nothing changes.** `tlapm` asks each program whether it counts (`STLA_LIMIT=ask`, `-counts-work`). One that does not say so
+  is stopped by the clock. The ones that count also have a deadline by the clock, 60 times as long, in case one hangs without doing anything.
+- `STLA_LIMIT=5000 zenon ...` gives a prover a limit by hand, in thousandths of a second; for LS4 it is `-limit=5000`, for Z3 `-limit:5000`.
+
 ## A proof manager with all of its provers
 
 Each release of this repository has it ready, for Linux (`tlapm-linux-x86_64.tar.gz`, `tlapm-linux-arm64.tar.gz`) and for Macs
@@ -480,29 +513,23 @@ There is none for Windows, and tlapm has none either. The TLA+ extension for VS 
 "tlaplus.tlaps.lspServerCommand": ["/path/to/tlapm/bin/tlapm_lsp"]
 ```
 
-What was compared for these archives, on December 29, 2026: all 583 modules of tlapm's `test`, `examples` and `library`, each with the
-provers in the archive, against tlapm's own archive for Linux on x86-64 (version 1.6.0-pre of that day). What is printed has to be the
-same, in any order, apart from traces of the stack:
+What was compared for these archives, on December 30, 2026: 582 modules of tlapm's `test`, `examples` and `library`, each with the provers in
+the archive, against tlapm's own archive for Linux on x86-64 (version 1.6.0-pre of December 29). What is printed has to be the same, in any
+order, apart from traces of the stack. On a machine with 176 processors that was so for all 582, in four rounds with 24 and with 160 modules
+at a time. Each question that the provers of 1.24.0 answer there within the seconds that tlapm gives them is also answered within the limit:
+2,466 of 2,466 for Z3, where 6 more are answered now, 344 of 344 for Zenon, 140 of 140 for Isabelle, and all 218 for LS4. The
+[page of each release](https://github.com/vjeux/stlaplus/releases) says on which other machines it was checked.
 
-| Machine | Modules | The same | The others |
-|---|---:|---:|---|
-| Linux on x86-64, 174 processors | 583 | 583 | |
-| GitHub's machine, Ubuntu 22.04 on x86-64, 4 processors | 582 | 581 | `AtomicBakery`: a proof was not found in time |
-| GitHub's machine, Ubuntu 24.04 on ARM, 4 processors | 582 | 582 | |
-| GitHub's machine, macOS 15 on an M1, 3 processors | 582 | 582 | |
-| GitHub's machine, macOS 26 on an M1, 3 processors | 582 | 581 | `Bakery`: a proof was not found in time |
-| GitHub's machine, macOS 15 on an Intel processor, 4 processors | 582 | 579 | `Bakery`, `AtomicBakery` and `VoteProof`: a proof was not found in time |
+Before the limits counted work, one to three modules differed on GitHub's machines with 3 or 4 processors, `Bakery`, `AtomicBakery` and
+`VoteProof`, because a proof was not found in time.
 
 The language server gave the same on all of these machines, in sessions with everything that the extension for VS Code asks it:
 open a module, let it prove everything, get the state of all steps, and the details of the steps at twelve places. There were
-seven modules. On the Intel Mac a proof in `Peterson` was not found in time once, and in six more sessions it was; it takes up
-to 8.6 of its 10 seconds there. The extension itself was not tried with it yet. On Linux the two programs also did the same when
+seven modules. The extension itself was not tried with it yet. On Linux the two programs also did the same when
 they were interrupted, when the Toolbox stopped them or one proof, and with expressions that are 3,000 sums or 1,000,000
 parentheses deep.
 
-`BPConProof` needs five minutes and was left out on GitHub's machines. The provers get their time by the clock, so on a slower machine a
-proof can come too late, with the original, too; `--stretch 2` gives them twice the time. On the two M1 the original finds all
-proofs in `Bakery`, and in `AtomicBakery` it misses the same ones as the port.
+`BPConProof` needs five minutes and was left out.
 
 To build it yourself: the proof manager looks for its library and its provers beside its own directory. These commands, from the
 root of a checkout, make a complete one in `$D`: `tlapm` and its language server, Zenon and `ptl_to_trp` from this directory, Z3

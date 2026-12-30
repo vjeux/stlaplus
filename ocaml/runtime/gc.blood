@@ -337,6 +337,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_PROMOTED, vm.ld(G_PROMOTED) + vm.ld(G_OLD) - before)
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
+    if (vm.ld(G_BUDGET) | vm.ld(G_ALARM)) != 0 { vm.look_at_work() }
     vm.stopped(S_NEW, t0, c0)
 }
 /// Collects everything at once.
@@ -459,6 +460,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
     vm.st(G_ROUNDS_ALL, vm.ld(G_ROUNDS_ALL) + 1)
     if vm.ld(G_SIGNAL_SET) != 0 { vm.st(G_ASK, 1); vm.ask_again() }
+    if (vm.ld(G_BUDGET) | vm.ld(G_ALARM)) != 0 { vm.look_at_work() }
 }
 /// Searches everything again that the program can get at, with a table of its own, and stops the program if something is not marked.
 @cold @overflow(wrap) fn VM.check_marks(vm: VM, sp: u64) {
@@ -712,6 +714,21 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
 }
 /// Words allocated so far, without long objects.
 @overflow(wrap) pub fn VM.allocated(vm: VM) -> u64 { vm.settle(); vm.ld(G_WORDS) + (vm.ld(G_NURSERY_NOW) - vm.ld(G_LEFT)) }
+/// How much the program has done so far: all words that it has made. The same program does the same on every machine, however fast that is and
+/// whatever else it has to do. So limits go by this, and not by the clock.
+@overflow(wrap) pub fn VM.work(vm: VM) -> u64 { vm.allocated() + vm.ld(G_LONG) + vm.ld(G_DIRECT) }
+/// After a collection: whether the budget is used up, or an alarm is due. What follows from that happens where a signal would be looked at.
+@overflow(wrap) fn VM.look_at_work(vm: VM) {
+    let n = vm.work()
+    if vm.ld(G_ALARM) != 0 && n >= vm.ld(G_ALARM) {
+        vm.st(G_ALARM, if vm.ld(G_ALARM_AGAIN) == 0 { 0 } else { n + vm.ld(G_ALARM_AGAIN) })
+        vm.st(G_SIGNALS, vm.ld(G_SIGNALS) | ALARM)
+    } else if vm.ld(G_BUDGET) == 0 || n < vm.ld(G_BUDGET) { return }
+    vm.st(G_ASK, 1)
+    vm.ask_again()
+}
+/// The bit of SIGALRM.
+const ALARM: u64 = 1 << 13
 /// Overwrites the free lines of a memory block, so that a use of a lost object shows.
 @overflow(wrap) fn VM.poison(vm: VM, b: u64) {
     let l = b * LINES

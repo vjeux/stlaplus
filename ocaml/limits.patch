@@ -1,0 +1,244 @@
+diff --git a/src/backend/prep.ml b/src/backend/prep.ml
+index a62efd0..54b90c4 100644
+--- a/src/backend/prep.ml
++++ b/src/backend/prep.ml
+@@ -421,11 +421,11 @@ let cleanup =
+ 
+ (*****************************************************************************)
+ 
+-let mk_timec ob org_ob warnings timeout (prover, tac) =
++let mk_timec ob org_ob warnings timeout deadline (prover, tac) =
+   fun () ->
+     Toolbox.toolbox_print (Lazy.force org_ob) "being proved" prover tac timeout None true None
+                           warnings None;
+-    Schedule.Continue ((fun () -> Schedule.Timeout), timeout)
++    Schedule.Continue ((fun () -> Schedule.Timeout), deadline)
+ 
+ 
+ let mk_donec finished cleanup res_cont warnings =
+@@ -459,6 +459,7 @@ let zenon_prove ob org_ob time res_cont =
+     let zcmd =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.zenon inf) (Filename.quote outf)
+     in
++    let (line, deadline) = Params.limited Params.zenon time zcmd in
+     let in_text =
+       ignore (Format.flush_str_formatter ());
+       Zenon.pp_print_obligation Format.str_formatter ob;
+@@ -475,7 +476,9 @@ let zenon_prove ob org_ob time res_cont =
+       in
+       let result = Std.input_all outc in
+       !cleanup ();
+-      if Ext.is_prefix "(* PROOF-FOUND *)" result then
++      if Ext.string_contains result Params.limit_reached then
++        res_cont warnings Method.Timedout time_used
++      else if Ext.is_prefix "(* PROOF-FOUND *)" result then
+         res_cont warnings (Method.Proved (zinput ^ result)) time_used
+       else
+         res_cont warnings (Method.Failed "") time_used
+@@ -483,10 +486,10 @@ let zenon_prove ob org_ob time res_cont =
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let timo = Printf.sprintf "(%g s)" time in
+     let
+-      time_cont = mk_timec ob org_ob warnings time (Some "zenon", Some timo)
++      time_cont = mk_timec ob org_ob warnings time deadline (Some "zenon", Some timo)
+     in
+     Schedule.Todo {
+-      Schedule.line = zcmd;
++      Schedule.line = line;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -504,6 +507,7 @@ let ls4_prove ob org_ob time res_cont =
+     let cmd =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.ls4 inf) (Filename.quote outf)
+     in
++    let (cmd, deadline) = Params.limited Params.ls4 time cmd in
+     let in_text =
+       ignore (Format.flush_str_formatter ());
+       Ls4.pp_print_obligation Format.str_formatter ob;
+@@ -515,14 +519,16 @@ let ls4_prove ob org_ob time res_cont =
+     let finished time_used =
+       let result = Std.input_all outc in
+       !cleanup ();
+-      if Ext.string_contains result "UNSAT" then
++      if Ext.string_contains result Params.limit_reached then
++        res_cont warnings Method.Timedout time_used
++      else if Ext.string_contains result "UNSAT" then
+         res_cont warnings (Method.Proved "") time_used
+       else
+         res_cont warnings (Method.Failed "") time_used
+     in
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let timo = Printf.sprintf "(%g s)" time in
+-    let time_cont = mk_timec ob org_ob warnings time (Some "ls4", Some timo) in
++    let time_cont = mk_timec ob org_ob warnings time deadline (Some "ls4", Some timo) in
+     Schedule.Todo {
+       Schedule.line = cmd;
+       Schedule.timeout = float_of_int !Params.wait;
+@@ -546,8 +552,13 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+     let cmdline =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.isabelle thy_path) (Filename.quote outf)
+     in
++    let (cmdline, deadline) = Params.limited Params.isabelle tmo cmdline in
+     let warnings = Errors.get_warnings () in
+     let finished time_used =
++      (* It can come after the line that says that the proof is complete. *)
++      let limit =
++        Ext.string_contains (Std.input_all outc) Params.limit_reached in
++      seek_in outc 0;
+       let rec spin log =
+         let line = try Some (input_line outc) with End_of_file -> None in
+         match line with
+@@ -559,7 +570,9 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+       in
+       let (result, log) = spin [] in
+       !cleanup ();
+-      if result then
++      if limit then
++        res_cont warnings Method.Timedout time_used
++      else if result then
+         let proof = Printf.sprintf "using assms by %s\n" tac in
+         res_cont warnings (Method.Proved proof) time_used
+       else
+@@ -568,7 +581,7 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let prov_tac = Method.prover_meth_of_tac (Method.Isabelle (tmo, tac)) in
+     let
+-      time_cont = mk_timec ob org_ob warnings tmo prov_tac
++      time_cont = mk_timec ob org_ob warnings tmo deadline prov_tac
+     in
+     Schedule.Todo {
+       Schedule.line = cmdline;
+@@ -620,7 +633,7 @@ let zipper_prove ob org_ob time res_cont =
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let timo = Printf.sprintf "(%g s)" time in
+     let
+-      time_cont = mk_timec ob org_ob warnings time (Some "zipper", Some timo)
++      time_cont = mk_timec ob org_ob warnings time time (Some "zipper", Some timo)
+     in
+     Schedule.Todo {
+       Schedule.line = zcmd;
+@@ -698,6 +711,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+     let (inf, inc, outf, outc) = mk_temps cleanup suffix in
+     let solver = Params.solve_cmd exec inf in
+     let cmdline = Printf.sprintf "%s >%s" solver (Filename.quote outf) in
++    let (cmdline, deadline) = Params.limited exec f cmdline in
+     let in_text =
+       ignore (Format.flush_str_formatter ());
+       fmt_expr Format.str_formatter ob;
+@@ -726,7 +740,9 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+     let finished time_used =
+       let res = Std.input_all outc in
+       !cleanup ();
+-      if is_unsat res then
++      if Ext.string_contains res Params.limit_reached then
++        res_cont warnings Method.Timedout time_used
++      else if is_unsat res then
+         res_cont warnings (Method.Proved "") time_used
+       else if Ext.is_prefix "sat" res
+               || Ext.is_prefix "unknown" res
+@@ -739,7 +755,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+     in
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let prov_tac = Method.prover_meth_of_tac meth in
+-    let time_cont = mk_timec ob org_ob warnings f prov_tac in
++    let time_cont = mk_timec ob org_ob warnings f deadline prov_tac in
+     Schedule.Todo {
+       Schedule.line = cmdline;
+       Schedule.timeout = float_of_int !Params.wait;
+diff --git a/src/params.ml b/src/params.ml
+index 37e8940..5335df9 100644
+--- a/src/params.ml
++++ b/src/params.ml
+@@ -518,6 +518,58 @@ let solve_cmd cmd file =
+     sprintf "%s %s" vars (get_exec Format.err_formatter cmd)
+ 
+ 
++(* sTLA+: the provers that come with this program count their work, and a limit
++   of n seconds is an amount of work for them, which they get in thousandths of
++   a second. So a proof is found or not found on every machine in the same way,
++   also when it is slow or has other things to do. The amount is what a fast
++   machine does in that time. A prover that does not say that it counts is
++   stopped by the clock, as before. *)
++let counts =
++  let ask line =
++    let p = Unix.open_process_in (path_prefix ^ line ^ " </dev/null 2>/dev/null") in
++    let answer = try input_line p with End_of_file -> "" in
++    ignore (Unix.close_process_in p);
++    answer = "sTLA+: this program counts its work"
++  in
++  let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"] in
++  let zenon_counts = lazy (ask "STLA_LIMIT=ask zenon") in
++  let ls4_counts =
++    lazy (ask "STLA_LIMIT=ask ptl_to_trp" && ask "ls4 -counts-work") in
++  let isabelle_counts = lazy (ask (sprintf "STLA_LIMIT=ask '%s'" poly)) in
++  let z3_counts = lazy (ask "z3 -counts-work") in
++  fun cmd ->
++    if cmd == zenon then Lazy.force zenon_counts
++    else if cmd == ls4 then Lazy.force ls4_counts
++    else if cmd == isabelle then Lazy.force isabelle_counts
++    else
++      (* [smt] is Z3, too, unless the user chose something else, which has no
++         version. The version is known once the command line was asked for. *)
++      match get_version cmd with
++      | v :: _ when Ext.is_prefix "Z3 version" v -> Lazy.force z3_counts
++      | _ -> false
++
++(* With the clock, a prover has [wait] seconds at least, see [Schedule]. *)
++let seconds f = Float.max f (float_of_int !wait)
++
++(* The command line with the limit, and the deadline by the clock. A prover that
++   counts has one, too, for the case that it hangs without doing anything. *)
++let limited cmd f line =
++  if f = infinity || not (counts cmd) then (line, f)
++  else
++    let limit =
++      sprintf "%.0f" (Float.min 2e9 (Float.ceil (1000. *. seconds f))) in
++    (* LS4 and Z3 take it as an option. *)
++    let as_option =
++      if cmd == zenon || cmd == isabelle then ""
++      else if cmd == ls4 then sprintf "ls4() { command ls4 -limit=%s; }; " limit
++      else sprintf "z3() { command z3 -limit:%s \"$@\"; }; " limit
++    in
++    (sprintf "export STLA_LIMIT=%s; %s%s" limit as_option line,
++     60. *. seconds f)
++
++let limit_reached = "sTLA+: the limit is reached"
++
++
+ let external_tool_config (err : Format.formatter) force (name, tool) =
+   if force then begin
+     try ignore (get_exec err tool) with Failure _ -> ()
+diff --git a/src/params.mli b/src/params.mli
+index 7242a1c..f66dbdf 100644
+--- a/src/params.mli
++++ b/src/params.mli
+@@ -27,6 +27,13 @@ val wait: int ref
+ (* backend/prep.ml *)
+ val zenon_version: (string * int * int) option ref
+ val solve_cmd: exec -> string -> string
++(** sTLA+: whether this prover counts its work *)
++val counts: exec -> bool
++val seconds: float -> float
++(** [limited prover seconds line]: the command line with a limit that counts
++    work, and the deadline by the clock *)
++val limited: exec -> float -> string -> string * float
++val limit_reached: string
+ val zenon: exec
+ val isabelle_success_string: string
+ val isabelle: exec
+diff --git a/src/util/util.ml b/src/util/util.ml
+index 2dad416..8bb628e 100644
+--- a/src/util/util.ml
++++ b/src/util/util.ml
+@@ -239,6 +239,10 @@ let run_with_timeout tmo f x =
+   try
+     set_timer tmo;
+     let result = f x in
++    (* sTLA+: here the alarm goes by the work of this program, not by the clock,
++       and it can come late. What took too much is too much, though. *)
++    if (Unix.getitimer Unix.ITIMER_REAL).Unix.it_value <= 0. then
++      raise Internal_timeout;
+     clear_timer ();
+     Some result
+   with Internal_timeout -> clear_timer (); None

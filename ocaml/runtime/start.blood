@@ -211,11 +211,20 @@ fn launch(stack: u64) -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
     }
     let name = file_name(args[0])
     let vars: Vec<Vec<u8>> = Vec.new()
-    for e in env { vars.push(plain(e.view_of())) }
+    let budget: u64 = 0
+    for e in env {
+        vars.push(plain(e.view_of()))
+        // The proof manager tells its provers how much they may do, in thousandths of a second, see [VM.work]. It asks first whether a prover knows that.
+        if name == b"zenon" || name == b"ptl_to_trp" {
+            if e.view_of() == b"STLA_LIMIT=ask" { let _ = try { Os.write(1, COUNTS)? } catch { std.os.Errno { .. } => 0 }; return 0 }
+            if e.view_of().starts_with(b"STLA_LIMIT=") { budget = number(e.view_of(), 11) * (SECOND / 1000) }
+        }
+    }
     let fibers = uses_fibers(name)
     let vm = boot(memory(), if fibers { FIBERS } else { 0 }, stress, minimum, least, room, stats, args, vars)
     vm.st(G_STACK, stack)
     for e in env { vm.settings(e.view_of()) }
+    vm.st(G_BUDGET, budget)
     let sp = vm.gc.first
     if fibers { with_fibers(vm, name, sp) } else if stats > 1 { with_clock(vm, name, sp) } else { run(vm, name, sp) }
 }
@@ -257,6 +266,7 @@ fn with_fibers(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os, std.tasks.Tasks
     }
     code
 }
+const COUNTS: str = "sTLA+: this program counts its work\n"
 const USAGE: str = "usage: stla_ocaml <program> [arguments]\n"
 
 /// Texts for the system: the address of each, which ends in a zero, and a zero at the end.
@@ -276,6 +286,7 @@ fn addresses(l: Vec<Vec<u8>>) -> Vec<u64> needs { Os } { let r: Vec<u64> = Vec.n
         let f = vm.named("Pervasives.do_at_exit")
         if !f.is_int() { let _ = vm.apply1(f, UNIT, sp)? }
     } catch { e => { vm.uncaught(V.of(e), sp); return 2 } }
+    vm.within_budget()
     vm.print_stats()
     0
 }

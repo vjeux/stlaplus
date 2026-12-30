@@ -595,9 +595,13 @@ final class Store implements States {
   /** The number of a state that TLC has made, or -1 if it has none or nobody can say. With a view or symmetry, that of the one that stands for it. */
   @Override public int number(TLCState s) {
     if (!over) return Math.max(-1, number1(s)); if (fresh != null && fresh.fingerPrint() == s.fingerPrint()) return size;
-    // After an error it matters whether -1 means a new state. That is certain if the forms only have no room for one of its values, but not for a value that has no number, or if TLC might fail to compare something. A state that is there in another way of writing is no new one, see `Pack.plain`.
-    int k = number1(s); if (engine.terms.full || k == -2 || k < 0 && engine.all(s) == null && engine.wider(s) == null) throw new Code.Ask("nobody can say whether a state is new"); return k;
+    // After an error it matters whether -1 means a new state. That is certain if all of its values have words, see `Pack.plain`, or if a number is outside of all that were there. But a value without words can be there in another way of writing: 1..0 has no place where all others have {}. Then its fingerprint says it, as for TLC.
+    int k = number1(s); if (engine.terms.full || k == -2) throw new Code.Ask("nobody can say whether a state is new"); if (k >= 0 || old == null && (engine.all(s) != null || engine.beyond(s))) return k;
+    long fp = s.fingerPrint(); if (old != null || (looked += size) > MOST_LOOKED) throw new Code.Ask("many states whose fingerprints nobody knows");
+    Run.count("a state looked up by its fingerprint among " + size);
+    for (int from = 0; from < size; from += 1 << 18) { long[] p = prints(from, Math.min(size, from + (1 << 18))); for (int i = 0; i < p.length; i++) if (p[i] == fp && !ghost(from + i)) return from + i; } return -1;
   }
+  /** Of how many states the fingerprints were worked out for that. When there are too many, TLC gets all states instead. */ private long looked; private static final long MOST_LOOKED = 1 << 24;
   /** -2: the state has a place in a row, but nobody can say which one it is. */
   private int number1(TLCState s) { s.fingerPrint(); long[] w = engine.all(s); if (w == null) return -1; long[] r = new long[width]; if (pack.keyed) r[0] = w[engine.words + 1]; else { pack.plain(w, 1); if (!pack.fits(w, 1)) return -1; if (!packed(w, r)) return -2; } return find(r, 0, pack.hash(r, 0)); }
   /** TLC's worker has found all next states of its state. False if it also has to put the state into the graph; then it has all states again. If TLC has just warned for the first time, it goes on with the graph alone, see `Live.again`. */

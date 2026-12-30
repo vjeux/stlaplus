@@ -185,6 +185,8 @@ public final class Engine {
   Shape[] first(int vars) { shapes = new Shape[vars]; guess(); Shape[] l = new Shape[vars]; for (int i = 0; i < vars; i++) l[i] = Infer.mix(guess == null ? null : guess[i], new Shape(Shape.ANY)); return l; }
   /** The same, but only where the forms have no room for the state. */
   boolean widen(TLCState s) { return read(s) == null && learn(s); }
+  /** Whether a value of `s` is outside of all that this variable has had in any state with words, whichever way it is written. Then `s` is a state that is not there. */
+  boolean beyond(TLCState s) { for (int i = 0; i < shapes.length; i++) try { if (shapes[i].beyond(given(s, i), kept)) return true; } catch (Code.Ask | Terms.Full e) { } return false; }
   /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. */
   Shape[] wider(TLCState s) {
     Shape[] l = shapes.clone(); kept.clear();

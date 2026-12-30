@@ -49,6 +49,10 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 /tmp/translator all cpp/ls4/translate.txt <LS4 sources> /tmp/units
 ```
 
+Both are the originals with one change, `limits.patch` in their directories: they count their work and end when a limit is reached
+(`patch -p1 < cpp/z3/limits.patch` in Z3's `src`, `patch -p1 < cpp/ls4/limits.patch` in LS4 after tlapm's own patch).
+[Why and how](../ocaml/README.md#limits-that-count-work). Without `-limit` nothing is different.
+
 ## How it is checked
 
 `tests/compare.cpp` runs an original and its port on the same files and compares what they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too: conflicts, decisions, instantiations, the count for `rlimit` and the others. The times are left out, and three statistics in which the port differs from the original: `memory`, `max-memory` and `num-allocs`. "The same" below means: the same except for these. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.

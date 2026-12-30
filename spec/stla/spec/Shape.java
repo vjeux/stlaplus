@@ -287,6 +287,18 @@ public final class Shape {
       default: { V[] v = new V[parts.length]; for (int i = 0; i < v.length; i++) v[i] = parts[i].value(next); return new V.Fcn(form, list, v); }
     }
   }
+  /** Whether no value that has words here is equal to `v`, for certain: a number that is too small or too large, a set with a member that no set here has had. False if that isn't certain: a set or a function can be there in another way of writing. */
+  boolean beyond(Value v, Kept kept) {
+    switch (kind) {
+      case INT: return !(v instanceof IntValue) || ((IntValue) v).val < lo || ((IntValue) v).val > hi;
+      case BOOL: return !(v instanceof BoolValue); case STR: return !(v instanceof StringValue); case MOD: return atom(v) != type;
+      case SEQ: if (!(v instanceof TupleValue)) return false; { Value[] e = ((TupleValue) v).elems; if (e.length > parts.length) return true; for (int i = 0; i < e.length; i++) if (parts[i] != null && parts[i].beyond(e[i], kept)) return true; return false; }
+      case FCN: { Value[] l = values(v); if (l != null) for (int i = 0; i < parts.length; i++) if (parts[i].beyond(l[i], kept)) return true; return false; }
+      case ONE: return kept.terms.lists.of(list).alike(kept.terms.of(v)) < 0;
+      case SET: { if (!(v instanceof SetEnumValue)) return false; Lists.One o = kept.terms.lists.of(list); for (Value x : elements((SetEnumValue) v)) if (o.alike(kept.terms.of(x)) < 0) return true; return false; }
+      default: return false;
+    }
+  }
   /** Writes a value into registers; false if it has another form. */
   boolean write(Value v, long[] r, int[] at, Kept kept) {
     switch (kind) {

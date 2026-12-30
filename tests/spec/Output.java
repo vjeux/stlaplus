@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.ut
  * Both outputs of each difference are kept in a folder, which it prints (`-Dkeep=FOLDER`: this one).
  *
  * `-Dall=OPTIONS`: options for TLC and for all versions. `-Dworkers=4`: only the numbers and the states count, in any order; after an error, and with a view or a symmetry, only the numbers. A model with numbers by chance, a counter (`TLCSet`) or the time is left out: with several workers TLC doesn't come to the same states each time. `-Dnames=N`: so many names of models are printed. Times, numbers of processes and seeds are left out, and the chance of a collision, which the store leaves out where there is none.
+ * With `-Derrors=true` and several workers it also counts which errors there are.
  * With another collector TLC's first warning is about that, and then no other one comes twice, see `Hush`: so all runs have the parallel one.
  * Java writes a file for each process with numbers about it, and warns if another process has that file. So it doesn't write any here.
  * An overflow of the stack, or a run that takes longer than 60 seconds, says nothing about the values, and counts apart.
@@ -37,8 +38,10 @@ public class Output {
       String states = Files.exists(d) ? Files.readString(d, StandardCharsets.ISO_8859_1) : null; return new R(deep ? "deep" : WORKERS > 1 ? several(b.toString()) : b.toString(), p.exitValue(), states == null || WORKERS == 1 ? states : chance(b, dir, model) ? null : sorted(states), code, states, String.join("\n", lines));
     } finally { delete(t); }
   }
+  /** `-Derrors=true`: with several workers it counts, too, which errors there are, by the first line of each one and in any order. Only for models in which the workers can't come to other ones. */ private static final boolean ERRORS = Boolean.getBoolean("errors");
+  private static String errors(String t) { return new TreeSet<>(t.lines().filter(l -> l.startsWith("Error: ") && !l.contains("behavior") && !l.contains("The error ")).toList()).toString(); }
   /** With several workers only what doesn't depend on who comes first: how many states there are. If a run ends with an error, only that. */
-  private static String several(String t) { if (t.contains("Parsing or semantic analysis failed")) return t; if (t.contains("Error:")) return "an error"; StringBuilder b = new StringBuilder(); t.lines().filter(l -> l.contains("states generated")).forEach(b::append); return b.toString(); }
+  private static String several(String t) { if (t.contains("Parsing or semantic analysis failed")) return t; if (t.contains("Error:")) return ERRORS ? errors(t) : "an error"; StringBuilder b = new StringBuilder(); t.lines().filter(l -> l.contains("states generated")).forEach(b::append); return b.toString(); }
   /** Something whose value depends on what others have done before, or on the time. */ private static final Pattern MOMENT = Pattern.compile("\\b(RandomElement|RandomSubset\\w*|TLCSet|TLCGet|TLCEval|JavaTime)\\b");
   private static boolean moment(Path dir, String model) throws Exception { try (var f = Files.list(dir)) { for (Path p : f.filter(q -> q.getFileName().toString().startsWith(model) && q.toString().endsWith(".tla")).toList()) if (MOMENT.matcher(Files.readString(p, StandardCharsets.ISO_8859_1)).find()) return true; } return false; }
   /** With several workers: whether it depends on the moment which states they find. After an error it does, and with a view or a symmetry the first state that somebody finds stands for all others of its kind. */

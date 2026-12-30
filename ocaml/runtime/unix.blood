@@ -457,12 +457,32 @@ fn truncated(f: f64) -> i64 { if f >= -9223372036854775808.0 && f < 922337203685
 /// Round time up so that if [sec] is small but not 0, we end up with a non-0 timeval.
 @overflow(wrap) fn timeval(sec: f64) -> TimeVal { let s = sec.trunc(); let us = ((sec - s) * 1e6).ceil(); if us >= 1e6 { TimeVal { s: truncated(s) + 1, us: 0 } } else { TimeVal { s: truncated(s), us: truncated(us) } } }
 fn seconds(t: TimeVal) -> f64 { t.s.to_f64() + t.us.to_f64() / 1e6 }
+/// The alarm of the clock (SIGALRM), as an alarm after so much work. It answers what was left of the one before.
+@overflow(wrap) fn VM.set_alarm(vm: VM, t: Timer, sp: u64) -> V {
+    let n = vm.work()
+    let left = if vm.ld(G_ALARM) > n { vm.ld(G_ALARM) - n } else { vm.ld(G_ALARM) }
+    let every = vm.ld(G_ALARM_AGAIN)
+    let first = (seconds(t.value) * SECOND.to_f64()).to_u64()
+    vm.st(G_ALARM, if first == 0 { 0 } else { n + first })
+    vm.st(G_ALARM_AGAIN, (seconds(t.interval) * SECOND.to_f64()).to_u64())
+    vm.floats([every.to_f64() / SECOND.to_f64(), left.to_f64() / SECOND.to_f64()], sp)
+}
 @inline(never) pub fn caml_unix_setitimer(which: i64, new: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let z = TimeVal { s: 0, us: 0 }
     let old = Timer { interval: z, value: z }
     let t = Timer { interval: timeval(vm.fget(new, 0)), value: timeval(vm.fget(new, 1)) }
+    // The proof manager gives its own work on an obligation some seconds. That, too, should not depend on the machine.
+    if which == 0 { return vm.set_alarm(t, sp) }
     let _ = try { Os.setitimer(which.to_i32(), t, mut old)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "setitimer", UNIT, sp) } }
     vm.floats([seconds(old.interval), seconds(old.value)], sp)
+}
+
+/// What is left until the alarm. Only that of the clock is asked for, and that one is an alarm after so much work: 0 if it is over, also if it has
+/// not rung yet.
+@overflow(wrap) pub fn caml_unix_getitimer(which: i64, vm: VM, sp: u64) -> V needs { Os } {
+    if which != 0 { let _ = vm.fatal("this port has no such timer") }
+    let n = vm.work()
+    vm.floats([vm.ld(G_ALARM_AGAIN).to_f64() / SECOND.to_f64(), if vm.ld(G_ALARM) > n { (vm.ld(G_ALARM) - n).to_f64() / SECOND.to_f64() } else { 0.0 }], sp)
 }
 
 // ---------------------------------------------------------------- the rest

@@ -156,7 +156,7 @@ fn VM.path(vm: VM, name: V, sp: u64) -> Vec<u8> needs { Os } fails { Ex } {
     UNIT
 }
 
-pub fn caml_sys_exit(code: i64, vm: VM) -> V needs { Os } { vm.print_stats(); Os.exit(code.to_i32()); UNIT }
+pub fn caml_sys_exit(code: i64, vm: VM) -> V needs { Os } { vm.within_budget(); vm.print_stats(); Os.exit(code.to_i32()); UNIT }
 @inline(never) pub fn caml_sys_open(path: V, vflags: V, perm: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     let p = vm.path(path, sp)?
     let flags: i32 = 0x80000 // O_CLOEXEC
@@ -229,7 +229,16 @@ pub fn caml_sys_proc_self_exe(u: V, vm: VM, sp: u64) -> V needs { Os } { let s =
     let _ = Os.getrusage(who, mut u)
     u.user_s.to_f64() + u.user_us.to_f64() / 1e6 + u.sys_s.to_f64() + u.sys_us.to_f64() / 1e6
 }
-pub fn caml_sys_time(u: V) -> f64 needs { Os } { processor_time(0) }
+/// Zenon asks for the time to know when it has to give up. That should be at the same place on every machine, so a second is an amount of work.
+pub fn caml_sys_time(u: V, vm: VM) -> f64 { vm.work().to_f64() / SECOND.to_f64() }
+/// Ends the program when it has done more than it may. The proof manager looks for this line, also behind a proof: at the end, too, the program
+/// looks whether it was too much. So it does not matter when it looks in between, which is after a collection.
+pub fn VM.within_budget(vm: VM) needs { Os } {
+    if vm.ld(G_BUDGET) == 0 || vm.work() <= vm.ld(G_BUDGET) { return }
+    let _ = try { Os.write(1, "\nsTLA+: the limit is reached\n")? } catch { std.os.Errno { .. } => 0 }
+    vm.print_stats()
+    Os.exit(0)
+}
 pub fn caml_sys_time_include_children(all: bool) -> f64 needs { Os } { let t = processor_time(0); if all { t + processor_time(-1) } else { t } }
 @inline(never) @overflow(wrap) pub fn caml_sys_random_seed(u: V, vm: VM, sp: u64) -> V needs { Os } {
     let b: Vec<u8> = std.Vec.zeroed_u8(12)

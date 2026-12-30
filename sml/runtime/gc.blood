@@ -133,7 +133,7 @@ const SHARE: u32 = 256
 
 /// Room for an object that does not fit into the current gap.
 @cold @overflow(wrap) pub fn VM.alloc_slow(mut vm: VM, n: u32) -> u32 {
-    if n >= LARGE { return vm.alloc_large(n) }
+    if n >= LARGE { vm.note(n); return vm.alloc_large(n) }
     // Larger objects come from a free block: looking for a gap for them would skip many small ones.
     if n > LINE {
         if n > vm.big_end - vm.big {
@@ -143,6 +143,7 @@ const SHARE: u32 = 256
         }
         let p = vm.big
         vm.big = p + n
+        vm.note(n)
         return p
     }
     vm.refill()
@@ -166,7 +167,8 @@ const SHARE: u32 = 256
     end
 }
 /// Finds the next gap for small objects.
-@overflow(wrap) fn VM.refill(mut vm: VM) {
+@overflow(wrap) fn VM.refill(mut vm: VM) { vm.note(vm.hp - vm.counted); vm.find_gap(); vm.counted = vm.hp }
+@overflow(wrap) fn VM.find_gap(mut vm: VM) {
     let gap = at(vm.w.ctl, G_GAP)
     loop {
         while vm.line < vm.line_end {
@@ -191,6 +193,24 @@ const SHARE: u32 = 256
     vm.hp = b * BLOCK
     vm.hl = vm.hp + BLOCK
 }
+
+/// How much the program has done so far: the words that its threads have made, and four for each function that has started. The same theory needs
+/// the same on every machine, however fast that is and whatever else it has to do, and it doesn't matter which thread takes which task. So the limit
+/// goes by this, and not by the clock. Only the thread that hands out the tasks looks at the time, which is less than a millionth of it. What another
+/// thread has done since it waited last is not in it.
+@overflow(wrap) pub fn VM.work(vm: VM) -> u64 { let s: [std.sync.Atomic<u64>] = vm.w.work.view_of(); s[0].load(std.sync.Ordering.Relaxed) + vm.made + 4 * vm.calls + (vm.hp - vm.counted).to_u64() }
+@overflow(wrap) fn VM.note(mut vm: VM, n: u32) { vm.made += n.to_u64(); if vm.made >= 65536 { vm.hand_in() } }
+@overflow(wrap) pub fn VM.hand_in(mut vm: VM) {
+    let n = vm.made + 4 * vm.calls
+    vm.made = 0
+    vm.calls = 0
+    let s: [std.sync.Atomic<u64>] = vm.w.work.view_of()
+    let all = s[0].fetch_add(n, std.sync.Ordering.Relaxed) + n
+    if all > vm.w.budget && vm.w.budget != 0 { vm.set_limit(0) }
+}
+/// Ends the program when it has done more than it may. The proof manager looks for this line, also behind a proof: at the end, too, the
+/// program looks whether it was too much. So it does not matter when it looks in between.
+pub fn VM.within_budget(vm: VM) needs { Os } { if vm.w.budget != 0 && vm.work() > vm.w.budget { say(1, "\nsTLA+: the limit is reached\n"); Os.exit(0) } }
 
 /// Counts lines that were handed out, and asks for a collection when there were enough. The common counter hears of them only
 /// now and then.
@@ -382,6 +402,8 @@ pub fn VM.fresh_gaps(mut vm: VM) {
         if vm.big_end != 0 { set_at(vm.w.blocks, vm.big_end / BLOCK - 1, B_SMALL) }
         return ()
     }
+    vm.note(vm.hp - vm.counted)
+    vm.counted = 0
     vm.hp = 0
     vm.hl = 0
     vm.line = 0
