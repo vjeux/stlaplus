@@ -26,10 +26,12 @@ final class Held implements ToolGlobals {
   private boolean any() {
     try {
       for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (in(tool.getInitStateSpec().elementAt(i))) return true;
-      for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedInits(), tool.getImpliedActions(), tool.getTemporals(), tool.getImpliedTemporals(), tool.getPostConditionSpecs()}) for (Action a : l) if (in(a)) return true;
+      for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedInits(), tool.getImpliedActions(), tool.getTemporals(), tool.getImpliedTemporals()}) for (Action a : l) if (in(a)) return true;
       for (ExprNode[] l : new ExprNode[][] {tool.getModelConstraints(), tool.getActionConstraints(), tool.getAssumptions()}) for (ExprNode e : l) if (in(e)) return true;
       Object y = tool.hasSymmetry() ? tool.getSpecProcessor().getUnprocessedDefns().get(tool.getModelConfig().getSymmetry()) : null; if (tool.hasSymmetry() && (!(y instanceof OpDefNode) || in(((OpDefNode) y).getBody()))) return true;
-      return in(tool.getViewSpec()) || tool.hasAlias() && in(tool.getAliasSpec());
+      if (in(tool.getViewSpec())) return true;
+      // TLC works these out itself, when the search is over. With `-continue` it goes on behind the trace of an error, so there they count, to be careful.
+      if (!tlc2.TLCGlobals.continuation) return false; for (Action a : tool.getPostConditionSpecs()) if (in(a)) return true; return tool.hasAlias() && in(tool.getAliasSpec());
     } catch (RuntimeException | StackOverflowError e) { return true; }
   }
   private boolean in(Action a) { return in(a.con, a.pred) || in(a.pred); }
