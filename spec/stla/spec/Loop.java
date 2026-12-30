@@ -32,9 +32,10 @@ final class Loop extends Nexts {
   /** For the behavior graph: the next free word for records, and where the record of the present state begins; the next free word for what is said about the nodes of new states; and the last place for a record at which there is room for the next lists. */
   static final int EDGE = 132, FROM = 133, NEWS = 134, LAST = 135;
   /** Whether a predicate has asked for the present state, and the number of the next state in work. */
-  private static final int ASKED = 136, NUMBER = 137;
+  static final int ASKED = 136, NUMBER = 137;
   /** The addresses of the other words of the rows, and of the numbers of the rows that they came from. */
-  static final int REST = 138, FROMS = 139; /** The level of the states that get lists. All of them have the same one if some code needs it. */ static final int LEVEL = 140, LENGTH = 141;
+  static final int REST = 138, FROMS = 139; /** The level of the states that get lists. All of them have the same one if some code needs it. */ static final int LEVEL = 140;
+  /** For the behavior graph: what the tests say about the step from each of the states with a list to itself, with bit 31, if all steps in its list have that, too; else 0. See {@link Sift}. */ static final int OWN = 141, LENGTH = OWN + 64;
   /**
    * Behind these words stands one for each EMIT of the code for next states: which conditions of the invariants have to be looked at, see `Store.mask`; or, with `apart`, where the code for these stands, 0 if there are none. Then comes what
    * {@link Graph} says.
@@ -54,7 +55,7 @@ final class Loop extends Nexts {
   /** Whether there is any test. */ static boolean tests(int[] holds) { for (int h : holds) if (h >= 0) return true; return false; }
 
   /** The code for the next states, behind the four tests, see `Nexts.deep`. */ static final int NEXTS = 4;
-  private final Graph graph;
+  private final Graph graph; /** Whether what the tests say about steps can stand in the lists. */ private final boolean said;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
@@ -62,7 +63,7 @@ final class Loop extends Nexts {
    * `sifted`: the lists can come from {@link Sift}.
    */
   Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean[] deep, boolean sifted) {
-    super(row, key, holds, apart, deep); this.graph = graph;
+    super(row, key, holds, apart, deep); this.graph = graph; said = sifted && graph != null && graph.said();
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     words(row); enter(RBX, RBP, R12, R13, R14, R15);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -87,7 +88,7 @@ final class Loop extends Nexts {
     number(RAX, 1); with(ADD, RBX, NEXT * 8, RAX); jump(expand);
     here(other); set(1, RBX, PHASE * 8); number(ADD, RAX, CODE_SAYS); jump(out);
     here(resume); set(0, RBX, PHASE * 8); number(CMP, RAX, 1); jump(E, again); if (fills) { number(CMP, RAX, 3); jump(E, filled); }
-    if (shared) { int lists = label(); number(CMP, RAX, 4); jump(NE, lists); load(RBP, RBX, PLACE * 8); jump(entry); here(lists); }
+    if (shared || graph != null) { int lists = label(); number(CMP, RAX, 4); jump(NE, lists); load(RBP, RBX, PLACE * 8); jump(entry); here(lists); }
     jump(expand);
     here(expanded);
     load(RAX, RBX, COUNT * 8); store(RAX, RBX, LISTS * 8); load(R9, R12, 0); store(R9, RBX, RAX, 8, AT * 8); load(RCX, RBX, SHIFT * 8);
@@ -127,8 +128,11 @@ final class Loop extends Nexts {
     }
     if (graph != null) {
       load(RAX, RBX, FROM * 8); number(ADD, RAX, 1); store(RAX, RBX, EDGE * 8); set(0, RBX, ASKED * 8);
-      load(RAX, RBX, HEAD * 8); take(RBX, graph.two + 1); if (graph.enabled > 0) copy(graph.two, graph.one);
-      for (int i = 0; i < graph.enabled; i++) { says(graph.asks + i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); }
+      // If all steps have been worked out, nobody needs ENABLED, and the row only if there are other tests.
+      int ready = label(); boolean rest = graph.states + graph.asks > 0; if (said && !rest) { own(RAX); test(RAX); jump(NE, ready); }
+      load(RAX, RBX, HEAD * 8); take(RBX, graph.two + 1);
+      if (graph.enabled > 0) { if (said && rest) { own(RAX); test(RAX); jump(NE, ready); } copy(graph.two, graph.one); }
+      for (int i = 0; i < graph.enabled; i++) { says(graph.asks + i, graph.one); store(RAX, RBX, (graph.two + 1 + 2 * row + i) * 8); } here(ready);
     }
     if (deadlock) { op(CMP, RBP, RBX, END * 8); jump(GE, here); }
     // ---------------------------------------------------------------- one of its next states
@@ -174,7 +178,8 @@ final class Loop extends Nexts {
     here(finished);
     if (graph != null) {
       load(RAX, RBX, EDGE * 8); load(RCX, RBX, FROM * 8); op(SUB, RAX, RCX); number(SUB, RAX, 1); store(RAX, RBX, RCX, 8, 0);
-      if (graph.steps > 0) copy(graph.two, graph.two + row); load(RAX, RBX, HEAD * 8); step();
+      int through = label(); if (said) { int open = label(); own(RAX); test(RAX); jump(E, open); move(RCX, RAX); load(RAX, RBX, HEAD * 8); said(); jump(through); here(open); }
+      if (graph.steps > 0) copy(graph.two, graph.two + row); load(RAX, RBX, HEAD * 8); step(); here(through);
       if (graph.states + graph.asks > 0) copy(graph.two, graph.one);
       // These have no check left where the code of the actions has made the same one: they could read what is not there. So they only run where no action has asked, and that is certain here.
       for (int i = 0; i < graph.asks; i++) says(i, graph.one); for (int i = 0; i < graph.states; i++) { says(graph.asks + graph.enabled + graph.steps + i, graph.one); note(EDGE); }
@@ -196,8 +201,9 @@ final class Loop extends Nexts {
    * The next state at rbp has the number in r9, with bit 32 if it is new. This writes down the step and what the predicates say about it, and about a new state. Changes all registers but rbx, rbp and r12 to r15.
    */
   private void edge() {
+    int through = label(); if (said) { int open = label(); load(RCX, R12, RBP, 8, (row + 1) * 8); move(RDX, RCX); shl(RDX, 32); shr(RDX, 63); jump(E, open); move(RAX, R9); said(); jump(through); here(open); }
     if (graph.steps > 0) for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.two + 1 + row + j) * 8); }
-    move(RAX, R9); step(); if (graph.nodes == 0) return;
+    move(RAX, R9); step(); here(through); if (graph.nodes == 0) return;
     int old = label(); load(RAX, RBX, NUMBER * 8); shr(RAX, 32); number(AND, RAX, 1); jump(E, old);
     for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, RBX, (graph.one + 1 + j) * 8); }
     for (int i = 0; i < graph.nodes; i++) {
@@ -206,6 +212,10 @@ final class Loop extends Nexts {
     }
     here(old);
   }
+  /** r = what stands in OWN for the state in work. Changes rcx. */
+  private void own(int r) { load(RCX, RBX, HEAD * 8); op(SUB, RCX, RBX, AHEAD * 8); load(r, RBX, RCX, 8, OWN * 8); }
+  /** Writes down a step: rax is the number of the state that it goes to, and the lower bits of rcx are what the tests say about it. */
+  private void said() { shl(RCX, Records.LOW); op(OR, RAX, RCX); number(RCX, Records.SAID); op(OR, RAX, RCX); store(RAX, RBX, NUMBER * 8); note(EDGE); }
   /** Writes down a step: rax is the number of the state that it goes to, and its row stands beside that of the present state if there are pieces for steps. */
   private void step() {
     if (graph.late) { store(RAX, RBX, NUMBER * 8); note(EDGE); if (graph.each > 1) { number(RAX, 0); for (int i = 1; i < graph.each; i++) note(EDGE); } return; }

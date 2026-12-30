@@ -49,6 +49,7 @@ public final class Turns {
   /** The same while the others stood still: how many states were done then, and how many milliseconds it takes. In TLC the others go on meanwhile, so they are ahead of the first error by then. The last ones are enough: more than that no error gets. */ private final ArrayDeque<double[]> alone = new ArrayDeque<>(); private static final int ALONE = 64;
   /** How often that was. */ private long alones; /** Whether a trace was printed already. */ private boolean traced;
   /** How many wait until the error is reported. */ private int held;
+  /** How many expressions each worker has worked out since one has failed: where it is by a clock of its own. The time that it had nothing to do counts as well, see `takes`. */ private final double[] clock = new double[workers]; private static final long HOLD = 20000000;
   private int begun, done; /** Next states of these. */ private long made; /** All that is done: these states, and those that somebody had before. */ private double line, old;
   /** States that were done when the first one failed, and whether some of the others had yet to begin. */ private long before; private boolean wakes;
   /** Whether one has failed. */ private volatile boolean counts;
@@ -95,14 +96,25 @@ public final class Turns {
   /** A worker is about to take a state from the queue. If the others have had theirs, it waits until the error is reported. It must not have taken it already: what comes out of a state that stands in front has to be seen before the error is reported. */
   public void begin(int me) {
     if (!counts) return;
+    synchronized (this) { ahead(me); }
     synchronized (this) { try { while (System.nanoTime() < until && (now() >= end() && !guess() || begun >= workers && done == 0) && !finished()) { held++; try { wait(1); } finally { held--; } } } catch (InterruptedException e) { } }
   }
+  /**
+   * In TLC the others get on side by side, and whoever has done its state takes the next one. Here a state takes some microseconds, and a worker that wakes up or loses its processor in the middle of one stands still for a hundred times as long. The others would run through the queue without it, and come to a violated state
+   * after fewer states than in TLC. So nobody takes a state while another one has done less since the error and still has one: it waits until that one has caught up, but not for long.
+   */
+  private void ahead(int me) {
+    long end = Math.min(until, System.nanoTime() + HOLD); try { while (System.nanoTime() < end && behind(me) && !finished()) { held++; try { wait(1); } finally { held--; } } } catch (InterruptedException e) { }
+  }
+  private boolean behind(int me) { double base = base(); for (int i = 0; i < workers; i++) if (i != me && in[i << LINE] > 0 && in[(i << LINE) + 1] == 0 && clock[i] + who[i].work + base < clock[me]) return true; return false; }
+  /** This worker has a state now. If it had nothing to do before, that state is new, so it is where the slowest one of the others is. */
+  private void takes(int me) { double least = Double.MAX_VALUE; for (int i = 0; i < workers; i++) if (i != me && in[i << LINE] > 0) least = Math.min(least, clock[i] + who[i].work); if (least < Double.MAX_VALUE) clock[me] = Math.max(clock[me], least); }
   /** Whether the first place depends on what a next state costs, and nobody has done one yet. Then the first one waits for that, and so the others must not wait for its place, however early it seems to be. */
   private boolean guess() { return done == 0 && after < 0 && !failed.isEmpty() && failed.get(0).work < 0; }
   /** It has got one. */
   public void took(int me) {
     IdThread t = (IdThread) Thread.currentThread(); t.pretty = false; if (!counts) { in[me << LINE] = BEFORE; if (who[me] == null) who[me] = t; return; }
-    synchronized (this) { side(); who[me] = t; t.work = 0; in[me << LINE] = ++begun; if (begun == took.length) { took = Arrays.copyOf(took, 2 * begun); sum = Arrays.copyOf(sum, 2 * begun); } }
+    synchronized (this) { side(); who[me] = t; t.work = 0; takes(me); in[me << LINE] = ++begun; if (begun == took.length) { took = Arrays.copyOf(took, 2 * begun); sum = Arrays.copyOf(sum, 2 * begun); } }
   }
   /**
    * With `-continue`, this worker prints something that is violated, with a trace of so many states, when so many were done, and goes on after that. In TLC that takes a while, too, and then the others go on, but an error can only be reported behind it. `prints`: before it has the right to print; until then it stands still. `goes`: it has it.
@@ -129,8 +141,8 @@ public final class Turns {
   private double free(double at) { for (int i = prints.size() - 1; i >= 0; i--) if (prints.get(i)[0] < at) return Math.max(at, prints.get(i)[1]); return at; }
   private double trace(int states) { if (states <= 1) return ONE; double t = TRACE + STATES * Math.sqrt(states); return traced ? Math.min(t, LATER + NEXT * states) : t; }
   /** It is through with it, and has found so many next states. */
-  public void end(int me, long next) { if (!counts) { in[me << LINE] = LOOKS; return; } synchronized (this) { boolean none = done == 0; through(me, next); if (none || now() >= end()) notifyAll(); } }
-  private void through(int me, long next) { int k = in[me << LINE]; in[me << LINE] = LOOKS; if (k > 0) { took[k] = who[me].work + base(); line += took[k]; made += next; done++; while (full < begun && took[full + 1] > 0) { full++; sum[full] = sum[full - 1] + took[full]; } } else if (k == BEFORE) old += who[me].work + base(); }
+  public void end(int me, long next) { if (!counts) { in[me << LINE] = LOOKS; return; } synchronized (this) { boolean none = done == 0; through(me, next); if (none || held > 0 || now() >= end()) notifyAll(); } }
+  private void through(int me, long next) { int k = in[me << LINE]; in[me << LINE] = LOOKS; if (k > 0) { took[k] = who[me].work + base(); clock[me] += took[k]; line += took[k]; made += next; done++; while (full < begun && took[full + 1] > 0) { full++; sum[full] = sum[full - 1] + took[full]; } } else if (k == BEFORE) old += who[me].work + base(); }
 
   /**
    * A state of this worker has failed, after so many nanoseconds. `e`: the error, or null if something is violated or there is no next state. `graph`: whether that is a temporal property. `next`: how many next states it had so far. `share`: the same for each one that others have. `states`: how many were done before, and with them this one and the one that is violated. `starts`: how many initial states there were. `run`: what this worker has of the compiler, or null. `cost`: how many expressions its state took, if the others have stood still meanwhile and code did it; below 0 if nobody knows. `over`: whether somebody has reported something.

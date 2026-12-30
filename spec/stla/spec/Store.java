@@ -134,7 +134,7 @@ final class Store implements States {
   /** Puts rows of the store into the list of the others, in pieces with one level each. */
   private void hand(int from, int to) { while (from < to) { int l = level(from), z = step + 2 < steps ? Math.min(to, levels[step + 2]) : to; crew.add(from, z - from, l); from = z; } }
   /** Whether several workers still search in the order of one: with a SYMMETRY or a VIEW to the end, else for the first next states, see `Crew.FIRST`. */
-  boolean first() { return Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) || host.generated() < Crew.FIRST; }
+  boolean first() { return live != null || Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) || host.generated() < Crew.FIRST; }
   /** Several workers search together, if that is possible and worth it. True if they did. */
   private boolean together() {
     if (crews >= 2 && crew == null) { if (first()) return line(); if (line != null) { line.close(); line = null; } }
@@ -149,14 +149,18 @@ final class Store implements States {
 
   /** The same in the order of one worker. With a SYMMETRY or VIEW the first state that is found stands for all that count as the same one, so the numbers of states can depend on the order. */
   private boolean line() {
-    Crew c = line; long open = size - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null || live != null || engine.terms.written) return false;
+    Crew c = line; long open = size - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null || engine.terms.written) return false;
+    // With temporal properties the search writes the behavior graph, state by state in this order. Whatever else has to happen for each state is for one worker alone.
+    if (live != null && (graph == null || hand != null || live.due(host.generated()) || !records(out.length))) return false;
     if (c == null) { c = new Crew(this, crews, true); c.alone(single, spent); line = c; if (!c.ready(open)) return false; } if (!share()) { crews = 0; return false; } sifts();
     long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; } more(Math.min(Rows.MOST, size + c.rows()));
-    int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0; words[Loop.LISTS] = 0; cant = null; c.rests(); if (THIN) slims(); return true;
+    int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0;
+    // With a behavior graph the first worker had these words, and it may have made lists for states further behind.
+    words[Loop.LISTS] = 0; words[Loop.AHEAD] = head; cant = null; c.rests(); if (THIN) slims(); return true;
   }
 
   /** Temporal properties, and what their predicates say; null if there are none. */
-  private final Live live; private final Tests said;
+  final Live live; private final Tests said;
   /** With a view or symmetry, the next states of the present state as TLC has them at hand; else null. */
   private final Kin kin;
 
@@ -314,7 +318,7 @@ final class Store implements States {
    */
   private static final int AHEAD = Math.max(1, Math.min(Loop.MANY, Integer.getInteger("stla.compile.ahead", Loop.MANY)));
   /** The search as machine code, its place, and the array that it works with: see {@link Loop}. */
-  private Loop loop; private long loopAt; private int loopSize; long[] words = new long[Loop.LENGTH];
+  private Loop loop; long loopAt; private int loopSize; long[] words = new long[Loop.LENGTH];
   private Loop loop(boolean several, boolean sifted) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, leveled(), sifted); }
   /** Which code needs the level of a state. */
   private boolean[] leveled() { boolean[] r = new boolean[5]; for (int i = 0; i < 4; i++) r[i] = test[i] != null && test[i].leveled; r[Loop.NEXTS] = whole.leveled; return r; }
@@ -323,7 +327,11 @@ final class Store implements States {
    * For temporal properties: where the search writes down the behavior graph itself, see {@link Graph}. Null if each state goes into it one by one, after the search has found its next states: with a view or symmetry, where TLC can end the search
    * in the middle, where a predicate has no code, or where there is not enough memory for many states at once. `-Dstla.compile.graph=false`, for tests: always one by one.
    */
-  private Graph graph; private boolean oneByOne; private static final boolean GRAPH = !"false".equals(System.getProperty("stla.compile.graph"));
+  Graph graph; private boolean oneByOne; private static final boolean GRAPH = !"false".equals(System.getProperty("stla.compile.graph"));
+  /** Whether there is memory in the behavior graph for the lists of some states, if these can take so many words: then the next record stands at the beginning of the words for records again. */
+  boolean records(int out) { words = graph.begin(words, out); return live.fits(graph.room(), graph.most()); }
+  /** The search has written down the records of all states below `to`. */
+  void lived(int to) { live.done(words, graph, to); }
   /** There are more initial states than before. If it is not certain with which nodes they go, the code can't write the graph. */
   private void asks() { if (graph != null && !said.known(this)) { oneByOne = true; made = null; } }
   /** The same for several workers at once; 0 if nobody has needed it since the code was made. */
@@ -332,8 +340,8 @@ final class Store implements States {
   /** In the order of one worker: what looks at the lists of next states beforehand, see {@link Sift}, and the search for whoever takes them then. Without memory for these, all is left to that one. `-Dstla.compile.sift=false`, for tests: always so. */
   long sift, taker; private int siftSize, takerSize; private static final boolean SIFT = !"false".equals(System.getProperty("stla.compile.sift"));
   private void sifts() {
-    if (sift != 0 || !SIFT) return; try { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; byte[] b = loop(true, true).code(); takerSize = b.length; taker = Machine.code(b); if (taker == 0) return;
-      b = new Sift(width, compared, inside, holds, before, pack.fills(), apart, leveled()).code(); siftSize = b.length; sift = Machine.code(b); Run.fails(); if (Run.COUNTS && sift != 0) Run.count("piece sift " + Long.toHexString(sift) + " " + siftSize); if (Run.COUNTS) Run.count("piece taker " + Long.toHexString(taker) + " " + takerSize);
+    if (sift != 0 || !SIFT) return; try { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; byte[] b = loop(graph == null, true).code(); takerSize = b.length; taker = Machine.code(b); if (taker == 0) return;
+      b = new Sift(width, compared, inside, holds, before, pack.fills(), apart, leveled(), graph).code(); siftSize = b.length; sift = Machine.code(b); Run.fails(); if (Run.COUNTS && sift != 0) Run.count("piece sift " + Long.toHexString(sift) + " " + siftSize); if (Run.COUNTS) Run.count("piece taker " + Long.toHexString(taker) + " " + takerSize);
     } catch (OutOfMemoryError e) { } catch (IllegalStateException e) { Run.slip(e, "while code was made"); } if (sift == 0) unsift();
   }
   private void unsift() { if (sift != 0) Machine.free(sift, siftSize); if (taker != 0) Machine.free(taker, takerSize); sift = taker = 0; }
@@ -647,9 +655,11 @@ final class Store implements States {
   TLCState state(int k) { return state(k, LATER, host.myGetId()); }
   TLCState next(TLCState s, int k) { return engine.next(s, null, words(k)); }
   /** What the predicates print is out. */
-  @Override public long[] here() { if (kin != null || hand != null || live.loud || crew != null) return null; long[] a = host.here(), r = Arrays.copyOf(a, a.length + 4); int i = a.length; r[i++] = size; r[i++] = head; r[i++] = Run.byTlc; r[i] = util.UniqueString.internTbl.names(); return r; }
+  @Override public long[] here() { if (kin != null || hand != null || live.loud || crew != null) return null; long[] a = host.here(), r = Arrays.copyOf(a, a.length + 5); int i = a.length; r[i++] = size; r[i++] = head; r[i++] = Run.byTlc; r[i++] = util.UniqueString.internTbl.names(); r[i] = others(a); return r; }
+  /** How many states others than this worker have generated. As long as there is a store, none of them does any. */
+  private long others(long[] own) { return host.generated() - own[32]; }
   /** The table, the values and the levels still have what came after it, but whoever leaves needs none of that. A state that TLC has done since then could have printed something, and a string that is new since then would have another number than in TLC. */
-  @Override public boolean back(long[] here) { int i = here.length - 4; if (Run.byTlc != here[i + 2] || util.UniqueString.internTbl.names() != here[i + 3] || mine != null || fresh != null || crew != null) return false; host.back(here); size = (int) here[i]; head = (int) here[i + 1]; return true; }
+  @Override public boolean back(long[] here) { int i = here.length - 5; if (Run.byTlc != here[i + 2] || util.UniqueString.internTbl.names() != here[i + 3] || others(host.here()) != here[i + 4] || mine != null || fresh != null || crew != null) return false; host.back(here); size = (int) here[i]; head = (int) here[i + 1]; return true; }
   /** The state that TLC has to do, once. */
   private TLCState take() { if (!given) return null; given = false; return mine; }
   /** TLC's worker does what is left of its state. False if that is none of the store. */

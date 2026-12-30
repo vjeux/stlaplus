@@ -733,7 +733,8 @@ public final class Live implements ILiveCheck {
    * TLC checks for the first time after three seconds, on whatever it has found by then. The search here has a hundred times as many states at that moment, or has ended, and a counterexample in such a graph takes TLC minutes. So the search remembers two places on its way, where 2^18 and 2^20 states had been generated.
    * When there are sixteen times as many, it looks whether the graph had a counterexample at that place. Nobody sees that, and it takes little of the time that the search has taken by then. If there was one, the search goes back there, and TLC makes its first check, as on a machine that has got so far in three
    * seconds. The same if the check by the clock comes first: so it does not matter for the place which of them does. TLC hardly generates 2^22 states in three seconds (in ten models on one machine it was 3 million at most). A search that ends with fewer has a check of the whole graph, unless the clock has come first: that is how TLC does it, too.
-   * After a check there are no more looks, and there are none if TLC checks only at the end, with several workers, with a view or symmetry, or if something prints. `-Dstla.compile.early=N`: the first place, 0 for none.
+   * With several workers TLC gets three or four times as far in three seconds as with one, so these places are right for them, too, and there is as little memory for a graph with a hundred times as many states.
+   * After a check there are no more looks, and there are none if TLC checks only at the end, with a view or symmetry, or if something prints. `-Dstla.compile.early=N`: the first place, 0 for none.
    */
   private static final long EARLY = Long.getLong("stla.compile.early", 1 << 18);
   /** `-Dstla.compile.early.any=true`, for tests: every place counts as one with a counterexample. So TLC checks there, may find nothing, and goes on alone from there to the end. */ private static final boolean ANY = Boolean.getBoolean("stla.compile.early.any");
@@ -743,10 +744,16 @@ public final class Live implements ILiveCheck {
   private static final class Place { final long[] search; final int done, count, counted, places; Place(Live l, long[] s) { search = s; done = l.done; count = l.count; counted = l.counted; places = l.places; } }
   private final Place[] marks2 = new Place[2]; /** The place with a counterexample. */ private Place found; /** How many of the two places are there, and then how many of them somebody has looked at; and when the next of these four things comes, 0 for never. */ private int turn; private long next = EARLY;
   boolean soon() { return next > 0; }
+  /** Whether the next of these things is due after so many generated states. It comes as soon as `whole` allows it. */
+  boolean due(long generated) { return next > 0 && generated >= next; }
+  /** Whether there can be a place where so many states are done. */
+  boolean whole(int done) { return EARLY <= 2 * ROUND || done % ROUND == 0; }
+  /** Several workers in the order of one take at most so many states at once from number `k` on, so that a phase can end at each possible place, as with one worker. */
+  int upto(int k) { return next == 0 ? Integer.MAX_VALUE : EARLY > 2 * ROUND ? k / ROUND * ROUND + ROUND : k + 1; }
   /** Between two states. Whether TLC has to check now. */
   boolean early(long generated) {
-    if (generated < next || done == 0 || EARLY > 2 * ROUND && done % ROUND != 0) return false; // before the first state is done, there is nothing to look at
-    if (!used || checked > 0 || alike != null || Run.PEEK != 0 || TLCGlobals.getNumWorkers() != 1 || !TLCGlobals.doLiveness()) { next = 0; return false; }
+    if (generated < next || done == 0 || !whole(done)) return false; // before the first state is done, there is nothing to look at
+    if (!used || checked > 0 || alike != null || Run.PEEK != 0 || !TLCGlobals.doLiveness()) { next = 0; return false; }
     int t = turn++; next = turn < 4 ? EARLY << 2 * turn : 0; if (t >= 2) { if (looks(marks2[t - 2])) found = marks2[t - 2]; return found != null; }
     long[] s = states.here(); if (s == null) next = 0; else marks2[t] = new Place(this, s); return false;
   }

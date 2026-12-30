@@ -3834,7 +3834,8 @@ pub fn Live.look1(this: Live, last: bool, vm: VM, mut th: Th) -> i32 needs { Os 
 // TLC checks for the first time after three seconds, on whatever it has found by then. The search here has a hundred times as many states at that moment, or has ended, and a counterexample in such a graph takes TLC minutes. So the search remembers two places on its way, where 2^18 and 2^20 states had been generated.
 // When there are sixteen times as many, it looks whether the graph had a counterexample at that place. Nobody sees that, and it takes little of the time that the search has taken by then. If there was one, the search goes back there, and TLC makes its first check, as on a machine that has got so far in three
 // seconds. The same if the check by the clock comes first: so it does not matter for the place which of them does. TLC hardly generates 2^22 states in three seconds (in ten models on one machine it was 3 million at most). A search that ends with fewer has a check of the whole graph, unless the clock has come first: that is how TLC does it, too.
-// After a check there are no more looks, and there are none if TLC checks only at the end, with several workers, with a view or symmetry, or if something prints. `-Dstla.compile.early=N`: the first place, 0 for none.
+// With several workers TLC gets three or four times as far in three seconds as with one, so these places are right for them, too, and there is as little memory for a graph with a hundred times as many states.
+// After a check there are no more looks, and there are none if TLC checks only at the end, with a view or symmetry, or if something prints. `-Dstla.compile.early=N`: the first place, 0 for none.
 // `-Dstla.compile.early.any=true`, for tests: every place counts as one with a counterexample. So TLC checks there, may find nothing, and goes on alone from there to the end.
 // Places are only between two of these numbers of states that are done, so that they do not depend on how much memory there is; and not before the first state is done.
 // The place with a counterexample.
@@ -3843,14 +3844,29 @@ pub fn Live.look1(this: Live, last: bool, vm: VM, mut th: Th) -> i32 needs { Os 
     return this.next_(vm) > 0i64
 }
 
+/// Whether the next of these things is due after so many generated states. It comes as soon as `whole` allows it.
+@inline(always) pub fn Live.due(this: Live, generated: i64, vm: VM) -> bool {
+    return (this.next_(vm) > 0i64) && (generated >= this.next_(vm))
+}
+
+/// Whether there can be a place where so many states are done.
+@inline(always) @overflow(wrap) pub fn Live.whole(this: Live, done: i32, vm: VM) -> bool {
+    return (Live.EARLY_(vm) <= 4096i64) || ((done % Live.ROUND) == 0)
+}
+
+/// Several workers in the order of one take at most so many states at once from number `k` on, so that a phase can end at each possible place, as with one worker.
+@inline(always) @overflow(wrap) pub fn Live.upto_int(this: Live, k: i32, vm: VM) -> i32 {
+    return if this.next_(vm) == 0i64 { Integer.MAX_VALUE } else { if Live.EARLY_(vm) > 4096i64 { ((k / Live.ROUND) * Live.ROUND) + Live.ROUND } else { k + 1 } }
+}
+
 /// Between two states. Whether TLC has to check now.
 @overflow(wrap)
 pub fn Live.early(this: Live, generated: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    if ((generated < this.next_(vm)) || (this.done_(vm) == 0)) || ((Live.EARLY_(vm) > 4096i64) && ((this.done_(vm) % Live.ROUND) != 0)) {
+    if ((generated < this.next_(vm)) || (this.done_(vm) == 0)) || !Live.whole(this, this.done_(vm), vm) {
         return false
     }
     // before the first state is done, there is nothing to look at
-    if ((((!this.used_(vm) || (this.checked_(vm) > 0)) || (this.alike_(vm).r != 0)) || (Run.PEEK_(Run.on(vm, mut th)?) != 0)) || (TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? != 1)) || !TLCGlobals.doLiveness(TLCGlobals.on(vm, mut th)?, mut th)? {
+    if (((!this.used_(vm) || (this.checked_(vm) > 0)) || (this.alike_(vm).r != 0)) || (Run.PEEK_(Run.on(vm, mut th)?) != 0)) || !TLCGlobals.doLiveness(TLCGlobals.on(vm, mut th)?, mut th)? {
         this.next_set(0i64, vm)
         return false
     }

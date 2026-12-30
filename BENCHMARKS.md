@@ -1,8 +1,8 @@
-# sTLA+ 1.35.0 and TLC on public specifications
+# sTLA+ 1.36.0 and TLC on public specifications
 
 1,336 models from 60 projects that companies and foundations have published on GitHub. TLC takes 5h 04m for all of them and sTLA+ 6m 08s, so sTLA+ is 50 times as fast. Exit codes and numbers of states are the same in all of them.
 
-Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. This was measured with version 1.34.0; 1.35.0 takes about as long, see its [page](https://github.com/vjeux/stlaplus/releases/tag/v1.35.0).
+Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. This was measured with version 1.34.0; 1.36.0 takes about as long, see its [page](https://github.com/vjeux/stlaplus/releases/tag/v1.36.0).
 
 | Project | Models | TLC | sTLA+ | Times as fast |
 |---|---:|---:|---:|---:|
@@ -71,4 +71,4 @@ Both ran with one worker on the same machine, 8 models at a time with 4 GB each,
 
 187 of these models are long: with one worker, TLC needs more than 5 seconds for each of them. With eight, it takes 58m 14s for them and sTLA+ 1m 52s, so sTLA+ is 31 times as fast. They ran one at a time. Exit codes are the same in all but one: that model has two errors, and with several workers TLC does not always report the same one.
 
-With temporal properties only one worker of sTLA+ searches, so more workers do not help there yet. None of these models is slower than with TLC.
+With temporal properties only one worker of sTLA+ 1.34.0 searches; since version 1.36.0 several do. None of these models is slower than with TLC.

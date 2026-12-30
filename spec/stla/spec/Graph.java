@@ -20,13 +20,15 @@ final class Graph {
   /** Whether nothing is said about steps here, because it is worked out later: see {@link Tests#late}. */
   final boolean late;
   /** The first word of the addresses, of the registers for steps, of those for one row, and of the records; and how many words there are for records. */
-  final int code, two, one, from; private final int row; private int room;
+  final int code, two, one, from; private final int row; private int room; /** The pieces themselves. */ final Code[] pieces;
   /** `-Dstla.compile.graph.room=N`: at least so many words, for tests. */
   private static final int LEAST = Integer.getInteger("stla.compile.graph.room", 1 << 14);
 
-  Graph(int row, int at, int asks, int enabled, int steps, int states, int[] bit, Records r, int[] holds, int two, int one, boolean late) {
-    this.late = late; this.asks = asks; this.row = row; this.enabled = enabled; this.steps = steps; this.states = states; this.bit = bit; nodes = bit.length; words = r.nodes; each = r.each; packed = r.packed; this.holds = holds; code = at; this.two = at + holds.length; this.one = this.two + two; from = this.one + one;
+  Graph(int row, int at, int asks, int enabled, int steps, int states, int[] bit, Records r, int[] holds, int two, int one, boolean late, Code[] pieces) {
+    this.late = late; this.pieces = pieces; this.asks = asks; this.row = row; this.enabled = enabled; this.steps = steps; this.states = states; this.bit = bit; nodes = bit.length; words = r.nodes; each = r.each; packed = r.packed; this.holds = holds; code = at; this.two = at + holds.length; this.one = this.two + two; from = this.one + one;
   }
+  /** Whether what the tests say about a step has room beside the hash of a next state in the lists, so that whoever makes these can work it out, see {@link Sift}. */
+  boolean said() { return packed && steps == 1; }
   /** The most words that the records of so many states can take that get their lists at once, if these have `out` words. */
   private int round(int out) { return (out / (row + 2) + 1) * each + Loop.MANY * (1 + each + states); }
   /** The words of the loop, with room for records, if the lists have `out` words. */

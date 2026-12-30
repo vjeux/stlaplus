@@ -11,8 +11,12 @@ namespace stla
 //
 // If a state had next states and none of them stays, one does, with the bit {@link Loop#OUTSIDE}: without any it would be a deadlock.
 //
+// With temporal properties each step inside of the constraints is one of the behavior graph, so known states stay, too. In many of these specifications most of the time goes into the tests of steps. So where {@link Graph#said} says that there is room, they are worked out here: for each next state that stays, they stand in
+// the lower half of its hash, with bit 31, and for the step from the state to itself in {@link Loop#OWN}. Nobody needs that half of the hash. If a piece of code asks for something that has no answer now, all that is not known yet is left to whoever takes the list, and OWN is 0.
+//
 // It has the same argument as {@link Loop}. The lists of LISTS states from AHEAD on stand in OUT, and AT says where each one begins. The entries that stay move to the front; rbp is the place of the present one, and r15 where the next one goes that stays. PHASE is 0 at the beginning. The result is DONE, or HERE if a test
 // needs an answer for the state at PLACE: then PHASE is 1 if it has one now, and 2 if this state stays as it is.
+// The result is TESTS if the piece with the number in NUMBER did not get through, which has said ASKED: then PHASE is 3 or 4 if it can now, for a piece about ENABLED or about steps, and 5 if it can't.
 // class stla.spec.Sift extends stla.spec.Nexts
 @derive(Copy, Eq) pub struct Sift { pub r: u32 }
 pub const Sift.null: Sift = Sift { r: 0 }
@@ -22,11 +26,20 @@ pub const Sift.null: Sift = Sift { r: 0 }
 @inline(always) pub fn Sift.cast(o: u32, vm: VM) -> Sift fails { Ex } { if o != 0 && !Sift.is(o, vm) { fail badCast(o, C_Sift, vm) }; Sift { r: o } }
 pub const Sift.TO: i32 = 15
 pub const Sift.GONE: i32 = 16
+@inline(always) pub fn Sift.graph_(this: Sift, vm: VM) -> Graph_spec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Graph_spec { r: m[this.r.to_u64() + 18].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Sift.graph_set(this: Sift, v: Graph_spec, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].store(v.r, std.sync.Ordering.Relaxed) }
 
 /// `inside`: the table has the states themselves. `before`: the constraints come before anything else, see `Store.tell`. `fills`: nobody has told the processor about the places in the table yet.
 @overflow(wrap)
-pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, before: bool, fills: bool, apart: bool, deep: BoolArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, before: bool, fills: bool, apart: bool, deep: BoolArr, graph: Graph_spec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Nexts.init(Nexts { r: this.r }, row, key, holds, apart, deep, vm, mut th)?
+    this.graph_set(graph, vm)
+    let said: bool = (graph.r != 0) && Graph_spec.said(graph, vm)
+    let sure: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let known: i32 = if graph.r != 0 { sure } else { Asm.label_v(Asm { r: this.r }, vm, mut th)? }
+    let steps: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let again: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let no: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
     let sf = th.enter(1, 1, vm)?
     let saved: IntArr = IntArr.from([Asm.RBX_(vm), Asm.RBP_(vm), Asm.R12_(vm), Asm.R13_(vm), Asm.R14_(vm), Asm.R15_(vm)], vm, mut th)?.keep(sf, 0, vm)
     Asm.words_v(Asm { r: this.r }, row, vm, mut th)?
@@ -166,7 +179,7 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, fresh, vm, mut th)?
     if inside {
         Asm.op_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), Asm.RSI_(vm), vm, mut th)?
-        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, gone, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, known, vm, mut th)?
     } else {
         Asm.move__v(Asm { r: this.r }, Asm.RDX, Asm.RAX_(vm), vm, mut th)?
         Asm.op_int_int_int_v(Asm { r: this.r }, Asm.XOR, Asm.RDX, Asm.RSI_(vm), vm, mut th)?
@@ -185,7 +198,7 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
                 j = j + 1
             }
         }
-        Asm.jump_int_v(Asm { r: this.r }, gone, vm, mut th)?
+        Asm.jump_int_v(Asm { r: this.r }, known, vm, mut th)?
     }
     Asm.here_v(Asm { r: this.r }, behind, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RDI_(vm), 1i64, vm, mut th)?
@@ -200,6 +213,7 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
         Asm.test__v(Asm { r: this.r }, Asm.RAX_(vm), vm, mut th)?
         Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, stays, vm, mut th)?
     }
+    Asm.here_v(Asm { r: this.r }, sure, vm, mut th)?
     if Loop.tests(holds, vm)? {
         Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, 0, vm, mut th)?
         Asm.number_int_long_v(Asm { r: this.r }, Asm.RDX, 2305843009213693952i64, vm, mut th)?
@@ -214,6 +228,9 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
     Asm.jump_int_v(Asm { r: this.r }, each, vm, mut th)?
+    if graph.r == 0 {
+        Asm.here_v(Asm { r: this.r }, known, vm, mut th)?
+    }
     Asm.here_v(Asm { r: this.r }, gone, vm, mut th)?
     Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RBP_(vm), Asm.RBX_(vm), 128, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
@@ -233,6 +250,14 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R15_(vm), Asm.RBX_(vm), 120, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), 1i64, vm, mut th)?
     Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, each, vm, mut th)?
+    if said {
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), 3i64, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, steps, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), 4i64, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, again, vm, mut th)?
+        Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), 5i64, vm, mut th)?
+        Asm.jump_int_int_v(Asm { r: this.r }, Asm.E, no, vm, mut th)?
+    }
     Asm.jump_int_v(Asm { r: this.r }, stays, vm, mut th)?
     Asm.here_v(Asm { r: this.r }, after, vm, mut th)?
     Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.RBX_(vm), 0, vm, mut th)?
@@ -254,6 +279,9 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
     Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.R15_(vm), 8, 0, vm, mut th)?
     Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.R15_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
     Asm.here_v(Asm { r: this.r }, next, vm, mut th)?
+    if said {
+        Sift.steps(this, steps, again, no, out, vm, mut th)?
+    }
     Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX_(vm), 1i64, vm, mut th)?
     Asm.with_v(Asm { r: this.r }, Asm.ADD, Asm.RBX_(vm), 0, Asm.RAX_(vm), vm, mut th)?
     Asm.jump_int_v(Asm { r: this.r }, list, vm, mut th)?
@@ -265,12 +293,150 @@ pub fn Sift.init(this: Sift, row: i32, key: i32, inside: bool, holds: IntArr, be
     Asm.leave__v(Asm { r: this.r }, saved, vm, mut th)?
     th.sp = sf; return ()
 }
-pub fn Sift.new(a0: i32, a1: i32, a2: bool, a3: IntArr, a4: bool, a5: bool, a6: bool, a7: BoolArr, vm: VM, mut th: Th) -> Sift needs { Os } fails { Ex } {
+pub fn Sift.new(a0: i32, a1: i32, a2: bool, a3: IntArr, a4: bool, a5: bool, a6: bool, a7: BoolArr, a8: Graph_spec, vm: VM, mut th: Th) -> Sift needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Sift { r: alloc(C_Sift, 18, vm, mut th)? }.keep(sf, 0, vm)
-    this.init(a0, a1, a2, a3, a4, a5, a6, a7, vm, mut th)?
+    let this = Sift { r: alloc(C_Sift, 19, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, a3, a4, a5, a6, a7, a8, vm, mut th)?
     published()
     return leave(this, sf, mut th)
+}
+
+/// What the tests say about the steps to the next states that stay, and to the state itself: from `steps` on all of that, from `again` on what is left behind the place rbp, and at `no` nothing more. R15 is the end of what stays.
+@overflow(wrap)
+pub fn Sift.steps(this: Sift, steps: i32, again: i32, no: i32, out: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let asks: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let mark: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let skip: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let own: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let clear: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let other: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    let through: i32 = Asm.label_v(Asm { r: this.r }, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.R15_(vm), Asm.RBX_(vm), 120, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RCX_(vm), Asm.RBX_(vm), 56, vm, mut th)?
+    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RBP_(vm), Asm.RBX_(vm), Asm.RCX_(vm), 8, 256, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, steps, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Nexts.take(Nexts { r: this.r }, Asm.RBX_(vm), this.graph_(vm).nn(0x336a915)?.two_(vm) + 1, vm, mut th)?
+    if this.graph_(vm).nn(0xa1e7887)?.enabled_(vm) > 0 {
+        {
+            let j: i32 = 1
+            while (j <= Nexts { r: this.r }.row_(vm)) {
+                th.poll(vm)
+                Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), (this.graph_(vm).nn(0x336a915)?.two_(vm) + j) * 8, vm, mut th)?
+                Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), (this.graph_(vm).nn(0x247867c)?.one_(vm) + j) * 8, vm, mut th)?
+                j = j + 1
+            }
+        }
+    }
+    {
+        let i: i32 = 0
+        while i < this.graph_(vm).nn(0xa1e7887)?.enabled_(vm) {
+            th.poll(vm)
+            Sift.says(this, this.graph_(vm).nn(0x7b4d91e)?.asks_(vm) + i, this.graph_(vm).nn(0x247867c)?.one_(vm), asks, vm, mut th)?
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), (((this.graph_(vm).nn(0x336a915)?.two_(vm) + 1) + (2 * Nexts { r: this.r }.row_(vm))) + i) * 8, vm, mut th)?
+            i = i + 1
+        }
+    }
+    Asm.here_v(Asm { r: this.r }, again, vm, mut th)?
+    Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RBP_(vm), Asm.RBX_(vm), 120, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, own, vm, mut th)?
+    Asm.small_v(Asm { r: this.r }, Asm.CMP, Asm.R12_(vm), Asm.RBP_(vm), 8, 0, 0, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, mark, vm, mut th)?
+    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, 0, vm, mut th)?
+    Asm.shr_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Loop.OUTSIDE, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, skip, vm, mut th)?
+    {
+        let j: i32 = 0
+        while (j < Nexts { r: this.r }.row_(vm)) {
+            th.poll(vm)
+            Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, (1 + j) * 8, vm, mut th)?
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), (((this.graph_(vm).nn(0x336a915)?.two_(vm) + 1) + Nexts { r: this.r }.row_(vm)) + j) * 8, vm, mut th)?
+            j = j + 1
+        }
+    }
+    Sift.says(this, this.graph_(vm).nn(0x7b4d91e)?.asks_(vm) + this.graph_(vm).nn(0xa1e7887)?.enabled_(vm), this.graph_(vm).nn(0x336a915)?.two_(vm), asks, vm, mut th)?
+    Sift.half(this, vm, mut th)?
+    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, (Nexts { r: this.r }.row_(vm) + 1) * 8, vm, mut th)?
+    Asm.shr_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), 32, vm, mut th)?
+    Asm.shl_v(Asm { r: this.r }, Asm.RCX_(vm), 32, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RAX_(vm), Asm.RCX_(vm), vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, (Nexts { r: this.r }.row_(vm) + 1) * 8, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, skip, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, again, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, mark, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), 2i64, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, again, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, own, vm, mut th)?
+    {
+        let j: i32 = 1
+        while (j <= Nexts { r: this.r }.row_(vm)) {
+            th.poll(vm)
+            Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), (this.graph_(vm).nn(0x336a915)?.two_(vm) + j) * 8, vm, mut th)?
+            Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), ((this.graph_(vm).nn(0x336a915)?.two_(vm) + Nexts { r: this.r }.row_(vm)) + j) * 8, vm, mut th)?
+            j = j + 1
+        }
+    }
+    Sift.says(this, this.graph_(vm).nn(0x7b4d91e)?.asks_(vm) + this.graph_(vm).nn(0xa1e7887)?.enabled_(vm), this.graph_(vm).nn(0x336a915)?.two_(vm), asks, vm, mut th)?
+    Sift.half(this, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RCX_(vm), Asm.RBX_(vm), 56, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), Asm.RCX_(vm), 8, 1128, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, through, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, asks, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), 1088, vm, mut th)?
+    Asm.store_int_int_int_v(Asm { r: this.r }, Asm.RBP_(vm), Asm.RBX_(vm), 104, vm, mut th)?
+    Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX_(vm), Loop.TESTS.to_i64(), vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, out, vm, mut th)?
+    // The lower half of a hash that nobody has written to must not look like an answer.
+    Asm.here_v(Asm { r: this.r }, no, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RCX_(vm), Asm.RBX_(vm), 0, vm, mut th)?
+    Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.SUB, Asm.RCX_(vm), Asm.RBX_(vm), 56, vm, mut th)?
+    Asm.number_int_long_v(Asm { r: this.r }, Asm.RAX_(vm), 0i64, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), Asm.RCX_(vm), 8, 1128, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, clear, vm, mut th)?
+    Asm.op_int_int_int_int_v(Asm { r: this.r }, Asm.CMP, Asm.RBP_(vm), Asm.RBX_(vm), 120, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.GE, through, vm, mut th)?
+    Asm.small_v(Asm { r: this.r }, Asm.CMP, Asm.R12_(vm), Asm.RBP_(vm), 8, 0, 0, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.L, other, vm, mut th)?
+    Asm.load_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, (Nexts { r: this.r }.row_(vm) + 1) * 8, vm, mut th)?
+    Asm.shr_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), 32, vm, mut th)?
+    Asm.shl_v(Asm { r: this.r }, Asm.RAX_(vm), 32, vm, mut th)?
+    Asm.store_int_int_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.R12_(vm), Asm.RBP_(vm), 8, (Nexts { r: this.r }.row_(vm) + 1) * 8, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), Nexts { r: this.r }.step_(vm).to_i64(), vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, clear, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, other, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.ADD, Asm.RBP_(vm), 2i64, vm, mut th)?
+    Asm.jump_int_v(Asm { r: this.r }, clear, vm, mut th)?
+    Asm.here_v(Asm { r: this.r }, through, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RBP_(vm), Asm.RBX_(vm), 112, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.R15_(vm), Asm.RBX_(vm), 120, vm, mut th)?
+    return ()
+}
+
+/// rax = the lower 31 bits of it, with bit 31. Changes rcx.
+@inline(always) pub fn Sift.half(this: Sift, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Asm.number_int_long_v(Asm { r: this.r }, Asm.RCX_(vm), 2147483648i64, vm, mut th)?
+    Asm.op_int_int_int_v(Asm { r: this.r }, Asm.OR, Asm.RAX_(vm), Asm.RCX_(vm), vm, mut th)?
+    return ()
+}
+
+/// rax = what the piece of code with this number says, on the registers that begin at the word `regs`. If it does not get through, the code goes to `no`.
+@overflow(wrap)
+pub fn Sift.says(this: Sift, i: i32, regs: i32, no: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Asm.set_v(Asm { r: this.r }, i.to_i64(), Asm.RBX_(vm), 1096, vm, mut th)?
+    if this.graph_(vm).nn(0xd47621d)?.holds_(vm).at(i, 0x78db82a, vm)? > 0 {
+        Asm.set_v(Asm { r: this.r }, 0i64, Asm.RBX_(vm), (regs + this.graph_(vm).nn(0xd47621d)?.holds_(vm).at(i, 0x78db82a, vm)?) * 8, vm, mut th)?
+    }
+    Asm.lea_v(Asm { r: this.r }, Asm.RDI_(vm), Asm.RBX_(vm), -1, 1, regs * 8, vm, mut th)?
+    Asm.move__v(Asm { r: this.r }, Asm.RSI_(vm), Asm.R12_(vm), vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RDX, Asm.RBX_(vm), 184, vm, mut th)?
+    Asm.call_int_int_v(Asm { r: this.r }, Asm.RBX_(vm), (this.graph_(vm).nn(0xa5e6c78)?.code_(vm) + i) * 8, vm, mut th)?
+    Asm.number_int_int_long_v(Asm { r: this.r }, Asm.CMP, Asm.RAX_(vm), 1i64, vm, mut th)?
+    Asm.jump_int_int_v(Asm { r: this.r }, Asm.NE, no, vm, mut th)?
+    Asm.load_int_int_int_v(Asm { r: this.r }, Asm.RAX_(vm), Asm.RBX_(vm), regs * 8, vm, mut th)?
+    return ()
 }
 
 /// Goes to `outside` if a constraint does not hold.

@@ -19,6 +19,7 @@ final class Tests {
     Batch(int kind, int from, int size) { this.kind = kind; this.from = from; this.size = size; }
   }
   private static final int ENABLED = 3, ASKS = 4;
+  /** What a batch is about, for reports. */ private static final String[] KINDS = {"node", "state", "step", "enabled", "asks"};
   private final Live live; private final Engine engine; private final Tool tool;
   /** The different ENABLED in tests of steps, and all batches: these, the tests of steps, of states, and of nodes. A batch for nodes is about one word of what is said about them, see {@link Live#nodeTests}. */
   private final List<Parts> atoms = new ArrayList<>(); private Batch[] enabled, steps, states, nodes;
@@ -143,7 +144,7 @@ final class Tests {
     }
     for (Batch b : r) {
       if (b.always) continue;
-      int n = b.kind == Live.STEP ? enabled.length : 0; b.code = Whole.test(b.plain, p, b.kind == Live.STEP ? 2 : 1, n); Mach m = new Mach(b.code, false); b.bytes = m.n; b.at = Machine.code(m.code()); if (b.at == 0) return null;
+      int n = b.kind == Live.STEP ? enabled.length : 0; b.code = Whole.test(b.plain, p, b.kind == Live.STEP ? 2 : 1, n); Mach m = new Mach(b.code, false); b.bytes = m.n; b.at = Machine.code(m.code()); if (b.at == 0) return null; if (Run.COUNTS) Run.count("piece " + KINDS[b.kind] + " " + Long.toHexString(b.at) + " " + b.bytes);
       if (regs.length < b.code.slots) regs = new long[b.code.slots * 2];
     }
     if (regs.length < 2 * p.total + 1 + enabled.length) regs = new long[2 * p.total + 1 + enabled.length];
@@ -157,7 +158,7 @@ final class Tests {
   Graph graph(int at, int w) {
     if (!late && steps.length != live.stepWords || states.length != live.stateWords) return null; // a record has one word for each piece
     List<Batch> l = all(); int[] holds = new int[l.size()], bit = new int[nodes.length]; int two = 2 * w + 1 + enabled.length, one = w + 1; for (int i = 0; i < holds.length; i++) { Batch b = l.get(i); if (b.always) return null; holds[i] = b.code.hold; if (b.kind == Live.STEP) two = Math.max(two, b.code.slots); else one = Math.max(one, b.code.slots); }
-    for (int i = 0; i < bit.length; i++) bit[i] = nodes[i].from; return new Graph(w, at, ones.length, late ? 0 : enabled.length, late ? 0 : steps.length, states.length, bit, live.graph, holds, two, one, late);
+    for (int i = 0; i < bit.length; i++) bit[i] = nodes[i].from; return new Graph(w, at, ones.length, late ? 0 : enabled.length, late ? 0 : steps.length, states.length, bit, live.graph, holds, two, one, late, l.stream().map(b -> b.code).toArray(Code[]::new));
   }
   /**
    * Whether it is known for all initial states with which nodes they go. TLC has only looked at the first nodes, and looks at the others when a state is a next state, at the latest of itself. The records only have what is said about new states.

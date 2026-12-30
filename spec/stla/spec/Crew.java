@@ -209,7 +209,7 @@ final class Crew {
   // ---------------------------------------------------------------- in the order of one worker
 
   /** The lists of some states, one behind the other in the queue: for the first `n` of them they are there, and whoever takes them makes those of the others. */
-  private static final class Lists { long[] out; final long[] at = new long[Loop.MANY + 1]; int from, to, n, level; boolean ready; /** How many next states of the first k states are not in the lists any more, because they were known. */ final int[] gone = new int[Loop.MANY + 1]; }
+  private static final class Lists { long[] out; final long[] at = new long[Loop.MANY + 1]; int from, to, n, level; boolean ready; /** How many next states of the first k states are not in the lists any more, because they were known. */ final int[] gone = new int[Loop.MANY + 1]; /** What stands in {@link Loop#OWN}. */ final long[] own = new long[Loop.MANY]; }
   /** The lists that somebody makes or that wait: number k stands at the place k % length. So many were begun, and so many were taken. */
   private final Lists[] ring; private long begun1, taken;
   /** The next state that nobody makes a list for, and the end of those that are there; the level of the state that is taken now, and where the next level begins. */
@@ -229,7 +229,7 @@ final class Crew {
   /** The next states to make lists for; null if there are none now, or too many lists wait. */
   private Lists claim() {
     // From this level on fewer states may wait than TLC's queue has on a page, see `Store.cap`. The store does these alone.
-    if (ending || next1 == ready1 || begun1 - taken == ring.length || (next1 < turn1 ? level1 : level1 + 1) >= Store.DEEP) return null; Lists l = ring[(int) (begun1++ % ring.length)]; int z = next1 < turn1 ? Math.min(ready1, turn1) : ready1;
+    if (ending || next1 == ready1 || begun1 - taken == ring.length || (next1 < turn1 ? level1 : level1 + 1) >= Store.DEEP) return null; Lists l = ring[(int) (begun1++ % ring.length)]; int z = next1 < turn1 ? Math.min(ready1, turn1) : ready1; if (s.live != null) z = Math.min(z, s.live.upto(next1));
     // Where few wait, all of them should get some.
     l.from = next1; l.level = next1 < turn1 ? level1 : level1 + 1; l.to = next1 = Math.min(z, next1 + Math.max(1, Math.min(share1, (ready1 - next1) / (2 * joined)))); l.n = 0; l.ready = false; pieces++; return l;
   }
@@ -336,12 +336,15 @@ final class Crew {
     private int used() { return filled + (int) w[Loop.SIZE] - base; }
 
     void begin() {
-      Store t = s; if (w == null) { w = new long[Loop.LENGTH + 32]; out = new long[4096]; } if (regs == null || regs.length != t.regs.length + 32) regs = new long[t.regs.length + 32]; if (tregs == null || tregs.length != t.tregs.length + 32) tregs = new long[t.tregs.length + 32];
-      if (w.length != t.words.length + 32) w = Arrays.copyOf(w, t.words.length + 32); System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, t.words.length - Loop.LENGTH); // which conditions of the invariants have to be looked at
+      Store t = s; graph = order && me == 0 && t.graph != null; if (w == null) { w = new long[Loop.LENGTH + 32]; out = new long[4096]; } if (regs == null || regs.length != t.regs.length + 32) regs = new long[t.regs.length + 32]; if (tregs == null || tregs.length != t.tregs.length + 32) tregs = new long[t.tregs.length + 32];
+      // Behind the words of the loop stands which conditions of the invariants have to be looked at. Who writes the behavior graph needs all that comes behind that, too, so these are the words of the store itself.
+      // Whoever makes lists has registers of its own there for the tests of steps.
+      int m = t.graph == null ? t.masks.length : t.graph.two - Loop.LENGTH, all = 32 + (t.graph == null ? Loop.LENGTH + m : t.graph.from); if (graph) w = t.words; else { if (w == t.words || w.length != all) w = new long[all]; System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, m); }
       t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out == null || out.length < 2 + 2 * t.mach.most) out = new long[Math.max(4096, 2 + 2 * t.mach.most)]; out[1] = out.length - t.mach.most;
       credit = 0; if (view == null) view = new Terms(t.engine.terms); view.look(); answers = view.table; stuck = -1; left = stop = has = at = news = 0;
       Images.Rows r = t.images(); fills = r != null; if (fills) { if (keys == null || !keys.of(r)) keys = r.view(view, hands.length); keys.look(); }
     }
+    /** Whether it writes the behavior graph while it takes the lists. */ private boolean graph; /** Whether somebody has looked at the lists that it takes now, see {@link Sift}. With a graph another search has to take the others: their hashes are whole. */ private boolean sifted;
     /** With a symmetry, what makes the words that are compared: its own tables of what it has found out. */ private Images.Rows keys; private boolean fills;
     /** What it has done since the last time. */
     void tally() {
@@ -382,8 +385,15 @@ final class Crew {
     /** Looks at the next states in these lists as far as possible, see {@link Sift}. */
     private void sift(Lists l, int n) {
       if (s.sift == 0) { Arrays.fill(l.gone, 0, n + 1, 0); return; } long[] w = this.w, had = l.at; System.arraycopy(w, Loop.AT, had, 0, n + 1); w[Loop.PHASE] = 0; asked = -1;
-      while (Machine.search(s.sift, w, out, regs, tregs, answers, s.engine.terms.cells) == Loop.HERE) w[Loop.PHASE] = asks(Loop.HERE) ? 1 : 2;
+      open1 = -1; for (int k; (k = Machine.search(s.sift, w, out, regs, tregs, answers, s.engine.terms.cells)) != Loop.DONE; ) w[Loop.PHASE] = k == Loop.HERE ? asks(Loop.HERE) ? 1 : 2 : !says() ? 5 : w[Loop.NUMBER] < s.graph.asks + s.graph.enabled ? 3 : 4;
+      if (s.graph != null) System.arraycopy(w, Loop.OWN, l.own, 0, n);
       int k = 0; for (int i = 0; i < n; i++) l.gone[i + 1] = k += (int) (had[i + 1] - had[i] - w[Loop.AT + i + 1] + w[Loop.AT + i]) / (s.width + 2);
+    }
+    /** The place where a piece of code asked last. */ private long open1; private long[] sregs = new long[0];
+    /** A test of steps has stopped, see {@link Sift}. This gets it all answers, and says whether it gets through now. */
+    private boolean says() {
+      int i = (int) w[Loop.NUMBER], from = i < s.graph.asks + s.graph.enabled ? s.graph.one : s.graph.two; long at = w[Loop.HEAD] << 32 | w[Loop.PLACE] << 6 | i; if (w[Loop.ASKED] != 3 || at == open1) return false; open1 = at; Code c = s.graph.pieces[i]; long[] r = sregs.length < c.slots ? sregs = new long[c.slots] : sregs;
+      System.arraycopy(w, from, r, 0, Math.min(c.slots, w.length - from)); if (c.hold > 0) r[c.hold] = 0; int k; while ((k = Machine.exec(w[s.graph.code + i], r, none, answers, s.engine.terms.cells)) == 3) if (!answer(r, c.ask)) return false; return k == 1;
     }
     /** How many of these states have their lists now, from the first one on. */
     private int make(int from, int to, int level) {
@@ -397,8 +407,10 @@ final class Crew {
       try { begin(); } catch (OutOfMemoryError e) { give(GROW); return; }
       long[] w = this.w; int n = s.width + 2; w[Loop.SIZE] = w[Loop.START] = top; w[Loop.ROOM] = room1(); from = base = top; deepest = 0; did = 0;
       while (!ending) {
-        if ((taken & 7) == 0) { made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; synchronized (Crew.this) { Crew.this.look(); } if (ending) break; if (!s.first()) { give(STOP); break; } }
+        w = this.w; if ((taken & 7) == 0) { made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; synchronized (Crew.this) { Crew.this.look(); } if (ending) break; if (!s.first()) { give(STOP); break; } }
         if (END > 0 && ++tested > END) { give(TESTED); break; }
+        // The store looks for an early counterexample at the same places as with one worker, see `Live.early`.
+        if (graph && s.live.soon() && s.live.whole(first1) && s.live.due(s.host.generated() + made + w[Loop.WORDS] / n)) { give(STOP); break; }
         if (s.engine.terms.written) { give(STOP); break; } // from now on the store has to look at each page of TLC's queue, see `Store.turn`
         Lists l = null, mine = null; int more = 0;
         synchronized (Crew.this) {
@@ -411,23 +423,24 @@ final class Crew {
           }
         }
         if (more > 0) Crew.this.call(more, more + 1); if (mine != null) { make(mine); continue; } if (l == null) break;
-        int me = l.from, level = l.level; if (l.n > 0) { long[] o = out; out = l.out; l.out = o; System.arraycopy(l.at, 0, w, Loop.AT, l.n + 1); boolean ok = in(me, l.n, level); made += l.gone[first1 - me]; if (!ok) break; me += l.n; }
+        int me = l.from, level = l.level; if (l.n > 0) { long[] o = out; out = l.out; l.out = o; System.arraycopy(l.at, 0, w, Loop.AT, l.n + 1); if (graph) { if (!s.records(out.length)) { give(GROW); break; } w = this.w = s.words; System.arraycopy(l.at, 0, w, Loop.AT, l.n + 1); System.arraycopy(l.own, 0, w, Loop.OWN, l.n); } sifted = s.taker != 0; boolean ok; try { ok = in(me, l.n, level); } finally { sifted = false; } made += l.gone[first1 - me]; if (!ok) break; me += l.n; }
         while (me < l.to && (l.n = make(me, l.to, level)) > 0) { if (!in(me, l.n, level)) break; me += l.n; } if (ending) break;
         if (me < l.to) { w[Loop.HEAD] = w[Loop.AHEAD] = me; w[Loop.LISTS] = 0; w[Loop.LIMIT] = me + 1; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; w[Loop.LEVEL] = level; if (!lists(me) || !fill(me)) break; if (!in(me, 1, level)) break; if (me + 1 < l.to) { synchronized (Crew.this) { l.from = me + 1; l.n = 0; } continue; } }
         // Whoever has nothing to do comes back when there is room for many lists.
         synchronized (Crew.this) { taken++; if (idle > 0 && begun1 - taken <= ring.length / 2 && next1 < ready1) Crew.this.notifyAll(); }
       }
-      made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; if (stuck >= 0) Crew.this.begun.put(stuck, found);
+      w = this.w; made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; if (stuck >= 0) Crew.this.begun.put(stuck, found);
     }
     private long room1() { return Math.min(Math.min(s.rows.rooms(), s.most), s.last()); }
     /** Looks for the next states of `n` states from `me` on, whose lists are there. False if the phase is over. */
     private boolean in(int me, int n, int level) {
+      if (graph) { if (!s.records(out.length)) return give(GROW); this.w = s.words; } // the longer the lists, the more room there has to be for the records
       long[] w = this.w; int had = (int) w[Loop.SIZE]; long k = had + (out[0] - 2) / (s.width + 2);
       if (k > w[Loop.ROOM]) { if (k > Math.min(s.most, s.last()) || !rows(k)) { asked1(k - had); return give(GROW); } w[Loop.ROOM] = room1(); }
       if (me == turn1) { synchronized (Crew.this) { turn1 = had; level1++; } }
       w[Loop.HEAD] = w[Loop.AHEAD] = me; w[Loop.COUNT] = w[Loop.NEXT] = w[Loop.LISTS] = n; w[Loop.LIMIT] = me + n; w[Loop.LEVEL] = level; w[Loop.STOP] = 0; w[Loop.PHASE] = fills ? 3 : 2; asked = -1;
       boolean ok; try { ok = states(); } finally {
-        int z = (int) w[Loop.SIZE]; if (z > had) { s.rise(had, level + 1); deepest = Math.max(deepest, level + 1); Crew.this.deepest = Math.max(Crew.this.deepest, level + 1); }
+        int z = (int) w[Loop.SIZE]; if (graph) s.lived((int) w[Loop.HEAD]); if (z > had) { s.rise(had, level + 1); deepest = Math.max(deepest, level + 1); Crew.this.deepest = Math.max(Crew.this.deepest, level + 1); }
         synchronized (Crew.this) { first1 = (int) w[Loop.HEAD]; done = first1; states = ready1 = top = z; if (idle > 0 && z > had && begun1 - taken <= ring.length / 2) Crew.this.notifyAll(); }
       }
       return ok && !ending;
@@ -488,7 +501,9 @@ final class Crew {
     private boolean states() {
       long[] w = this.w;
       for (; ; ) {
-        int k = search(); if (k == Loop.DONE) return true;
+        int k = graph ? Machine.search(sifted ? s.taker : s.loopAt, w, out, regs, tregs, answers, s.engine.terms.cells) : search(); if (k == Loop.DONE) return true;
+        // A predicate of a temporal property asks. The next states of this state are all there, and the store does the rest of it.
+        if (k == Loop.TESTS) { stuck = (int) w[Loop.HEAD]; found = (int) (w[Loop.SIZE] - w[Loop.START]); return give(TLC); }
         if (k == Loop.FULL) { Crew.this.block(this); w[Loop.PHASE] = 4; continue; }
         if (k != Loop.HERE && k != Loop.BEFORE) throw new IllegalStateException("result " + k + " of the search");
         if (!asks(k)) { stuck = (int) w[Loop.HEAD]; found = (int) (w[Loop.SIZE] - w[Loop.START]); return give(TLC); }
