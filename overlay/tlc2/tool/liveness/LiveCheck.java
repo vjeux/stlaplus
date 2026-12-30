@@ -802,6 +802,7 @@ public class LiveCheck implements ILiveCheck {
 			// Lock mainChecker to prevent another TLC Worker from concurrently printing a
 			// (state-graph) safety violation.
 			synchronized (TLCGlobals.mainChecker) {
+				if (Thread.currentThread() instanceof tlc2.tool.Worker) { ((tlc2.tool.Worker) Thread.currentThread()).goes(); } // sTLA+
 				if (TLCGlobals.mainChecker.printedLivenessErrorStack) {
 					return;
 				}
@@ -849,6 +850,7 @@ public class LiveCheck implements ILiveCheck {
 							(int) printable.stateNumber);
 				}
 				
+				if (TLCGlobals.continuation) { stla.spec.Turns.reported(true, states.size()); } // sTLA+: the others report what they come to until then
 				// Stop subsequent state-space exploration.
 				//TODO stop() ignores TLCGlobals.continuation!
 				TLCGlobals.mainChecker.stop();

@@ -23,6 +23,14 @@ final class Keys {
   private final Engine engine; final Terms terms; private final SemanticNode view; private final IMVPerm[] perms;
   private Keys(Engine e, SemanticNode v, IMVPerm[] p) {
     to = places(p); fair = fair(to); if (p != null) { int[] g = new int[p.length + 1]; g[0] = -1; for (int i = 0; i < p.length; i++) g[i + 1] = i; groups.add(g); } int m = p == null ? 1 : Integer.highestOneBit((int) Math.max(1024, Math.min(1 << 22, Engine.heap() / 1024))); key = new long[m]; made = new int[m]; engine = e; terms = e.terms; view = v; perms = p; terms.number(part); terms.number(least); terms.number(least1); }
+  /**
+   * What one of several workers has, see {@link Crew}. What never changes is that of all. What it finds out is its own: the groups, what permutations make of values, and the order of members. A group has another number for each worker, and nobody sees those of the others. The numbers of values are the same for all, so all find the same smallest words.
+   *
+   * `t`: what it sees of the values. `n`: so many workers have the memory for this together.
+   */
+  Keys(Keys of, Terms t, int n) {
+    engine = of.engine; terms = t; view = of.view; perms = of.perms; to = of.to; fair = of.fair; in = of.in; images = of.images; few = of.few; warns = of.warns; much = of.much / n; groups.add(of.groups.get(0)); int m = Math.max(1024, of.key.length / Integer.highestOneBit(Math.max(1, 2 * n - 1))); key = new long[m]; made = new int[m];
+  }
   /** Whether TLC looks at other states before it takes a fingerprint: a SYMMETRY can have no permutation but the one that changes nothing, for example with one model value. TLC warns then, and has no permutations. */
   static boolean symmetric(Tool t) { return t.hasSymmetry() && !(TLCState.Empty instanceof TLCStateMut && TLCStateMut.permutations() == null); }
   /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
@@ -102,7 +110,7 @@ final class Keys {
    * that itself.
    */
   boolean fill(Pack p, long[] out, int at, int end) {
-    Images.Rows r = p.images(); int n = p.total; try { while ((at = r.known(out, at, end)) < end) { if (!r.key(out, at + 1)) return false; out[at + 1 + n] = p.hash(out, at + 1); at += n + 2; } } catch (Code.Ask e) { return false; } return true;
+    return p.images().fill(out, at, end) >= end;
   }
   /** TLC's fingerprint of a row where its words are compared: `w` has the words of the state from 1 on, and may have others afterwards. */
   long print(long[] w, Front f) { least(w, f); if (one == null || one.of != engine.old) one = viewed(); return one.of(w); }
@@ -179,8 +187,8 @@ final class Keys {
   /** How many numbers all groups have together. When these are too many, they are all forgotten, and everybody who has numbers of groups has to forget these, too: `era` counts how often that has happened. */
   private long numbers; private int era;
   /** `-Dstla.compile.groups=N`: for tests, less room for them. */
-  private static final long MUCH = Long.getLong("stla.compile.groups", Math.max(1 << 12, Engine.heap() / 256));
-  int era() { if (numbers > MUCH) { int[] g = groups.get(0); groups.clear(); groups.add(g); ids.clear(); numbers = 0; era++; } return era; }
+  private static final long MUCH = Long.getLong("stla.compile.groups", Math.max(1 << 12, Engine.heap() / 256)); private long much = MUCH;
+  int era() { if (numbers > much) { int[] g = groups.get(0); groups.clear(); groups.add(g); ids.clear(); numbers = 0; era++; } return era; }
   /** For each permutation the place of the model value that it makes of each. */
   private final int[][] to;
   /** Whether no permutation makes the same of two values. TLC takes any functions for SYMMETRY, also some that make a set smaller. */

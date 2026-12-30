@@ -177,7 +177,7 @@ final class Terms {
     look: for (int q = spread(h) & mask; (f = forms[q]) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[o + i]) continue look; return f; } return 0;
   }
   private int put(int kind, int k, int m, long r, int h, int t) {
-    if ((n + 1 + many) * 2 > forms.length) grow(); // first of all: without memory for that, there is no such value
+    if (wide > forms.length) grow(); // first of all: without memory for that, there is no such value
     if (kind == FUNCTION && k > 0) { int d = form(cells[end + 2]), a = kind(d) == SET ? kind(member(d, 0)) : INT; long b = 1L << Math.min(k, 63); if (a == INT) numbers |= b; else if (a == MOD) named |= b; } // a model value is the first one
     int f = end; long[] p = cells; p[f + 1] = (long) t << 36 | (long) kind << 32 | k; end += m + 2; runs[n] = r;
     p[f] = (long) n++ << 32 | f; // it stands for itself as long as its class is looked for
@@ -210,20 +210,23 @@ final class Terms {
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
     long size = cells.length; while (end + 2L + m > size) size *= 2; if (size == cells.length) return; if (crowd) throw new Crowd();
-    // The old array is still there while the new one is filled, but only for that moment: so it may take memory that is kept free for TLC, see `Share.swap`. Where there is no room for one that is twice as large, a quarter more is enough for a while, or a 32nd.
-    int now = cells.length, least = 2 + m; for (long next : new long[] {size, now + (now >> 2) + least, now + (now >> 5) + least}) {
-      if (next > 1 << 30 || !share.swap(now * 8L, next * 8L)) continue;
+    // The old array is still there while the new one is filled, but only for that moment: so it may take memory that is kept free for TLC, see `Share.swap`. The states need what is left, too, and they grow with the values. So a larger array only takes a part of it: twice as large as long as that is little,
+    // later a quarter more, or an eighth, and at the end a 32nd.
+    int now = cells.length, least = 2 + m; long left = share.left(); for (long next : new long[] {size, now + (now >> 2) + least, now + (now >> 3) + least, now + (now >> 5) + least}) {
+      if (next > 1 << 30 || next > now + (now >> 5) + least && (next - now) * 8L > left / 4 || !share.swap(now * 8L, next * 8L)) continue;
       try { long[] c = Arrays.copyOf(cells, (int) next); share.take((next - now) * 8L); cells = c; place(table); return; } catch (OutOfMemoryError e) { }
     }
     throw full();
   }
   /** Room for the number of one more value, and in the tables. */
   private void more() {
-    long need = (n == values.length ? n * 12L : 0) + ((n + 1 + many) * 2 > forms.length ? forms.length * 8L : 0); if (need == 0) return; if (!share.has(need)) throw full();
-    if (n == values.length) try { Value[] v = Arrays.copyOf(values, n * 2); runs = Arrays.copyOf(runs, n * 2); values = v; if (crowd) shown = runs; } catch (OutOfMemoryError e) { throw full(); } share.take(need);
+    // The states need what is left, too, so the numbers only get an eighth more when twice as many would take a large part of it. The tables only work with a power of two. Usually no more than half of one is in use; where twice as long ones would take a large part, they get fuller, up to three quarters, and it takes longer to find a value there.
+    long left = share.left(); int have = forms.length, more = n < values.length ? 0 : n * 12L <= left / 4 ? n : Math.max(1 << 10, n >> 3); long need = more * 12L + ((n + 1L + many) * 2 > have && (have * 8L <= left / 4 || (n + 1L) * 4 > have * 3L) ? have * 8L : 0); if (need == 0) return; if (!share.has(need)) throw full();
+    if (more > 0) try { Value[] v = Arrays.copyOf(values, n + more); runs = Arrays.copyOf(runs, n + more); values = v; if (crowd) shown = runs; } catch (OutOfMemoryError e) { throw full(); } if (need > more * 12L) wide = have * 2; share.take(need);
   }
   /** Writes down in a table of answers where the cells stand. */
   private void place(long[] table) { if (Run.MACHINE > 0) try { Machine.cells(table, cells); } catch (LinkageError e) { } }
+  /** How long the tables shall be, see `more`. */ private int wide;
   /** Larger tables. */
   private void grow() {
     int k = forms.length * 2, mask = k - 1; int[] a = new int[k], b = new int[k]; for (int f : forms) if (f != 0) place(a, mask, f, key(f));
@@ -768,7 +771,9 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** Whether other workers read the table at this moment. They look at the number of the question first, so that is written last, with a release (`Machine.answer`), and the code reads it with an acquire: with it, a worker also sees the cells of the value that the answer stands for. The cells never move meanwhile. */
   private boolean crowd;
   /** There is no room for an answer unless all others are forgotten, and that is not possible while other workers read them. Nobody but {@link #shared} knows this one. */
-  private static final class Crowd extends Error { Crowd() { super("no room for an answer"); } }
+  static final class Crowd extends Error { Crowd() { super("no room for an answer"); } }
+  /** For the view of a worker: something that only `base` can do, while the others go on. Nothing moves. */
+  <T> T under(java.util.function.Supplier<T> s) { synchronized (base) { boolean was = base.crowd; base.crowd = true; try { return s.get(); } finally { base.crowd = was; } } }
   /** What {@link #missed} does, for one of several workers while the others go on: it has the monitor of this object. False if there is no room for the answer now. */
   boolean shared(long[] w, int at) { crowd = true; try { ask(w[at + 2], w[at], w[at + 1]); return true; } catch (Crowd | Full e) { return false; } finally { crowd = false; } }
   /**
@@ -783,6 +788,11 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
     if (v == LATER || v == NO || TWICE) synchronized (base) { try { if (!base.shared(w, at)) return false; if (v != LATER && v != NO && k != pair.number) base.same(k, a, b, v); return true; } finally { table = base.table; } }
     if (rest == 0 && (rest = base.rests()) == 0) return false; if (write(table = base.answers, k, a, b, v)) rest--; return true;
   }
+  /** For the code of a question that a worker runs beside the others, see {@link Alone}: registers that nobody uses, because the same code can come up again in what it asks; how deep that is; and how often there was such code. */
+  private final ArrayDeque<long[]> free = new ArrayDeque<>(); final long[] none = new long[8]; int deep, turns;
+  long[] registers(int n) { long[] r = free.poll(); return r == null || r.length < n ? new long[n] : r; }
+  void registers(long[] r) { free.push(r); }
+  long[] cells() { return cells; }
   /** For tests, when nobody else is at work: every value that is there can be found without the monitor. */
   void finds() {
     look(); long v = base.visits; for (int f = 1; f < base.end; ) { int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + base.parts(f) : 1 + c; if (k != WRITTEN && add(k, c, Arrays.copyOfRange(cells, f + 2, f + 2 + l)) != f) throw new IllegalStateException("another number for a value"); f += l + 2; }

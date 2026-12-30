@@ -58,6 +58,13 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
   /** sTLA+: a filter that has its list already. */
   SetPredValue(SetEnumValue list) { this(new FormalParamNode[0], list, null, null, Context.Empty, TLCState.Empty, null, tlc2.tool.EvalControl.Clear); converted = true; }
   /**
+   * sTLA+: for an evaluator that only knows the members, see `stla.spec.Compiler.valued`. They come in TLC's order, and each one once, so TLC does everything as with a filter that has no list yet: it goes through them, compares it, counts it, takes its fingerprint and prints it. Two things are
+   * different. `x \in {y \in S : P(y)}` asks S and P as long as there is no list, and that can fail, or say FALSE, where a look at the list fails. And `IsFiniteSet` asks S, which can fail although TLC finds all of its members: `(SUBSET (Nat \cap Int)) \X {}` is empty. There this stops, and then TLC's evaluator does all of it with the filter itself.
+   */
+  static SetPredValue only(SetEnumValue members) { final SetPredValue f = new SetPredValue(members); f.only = true; return f; }
+  private boolean only;
+  private void known() { if (this.only) throw new tlc2.tool.impl.QuietTool.Stop("a filter of which only the members are known"); }
+  /**
    * sTLA+: the members of a constant, in the order in which they come from the set below, once somebody has gone through all of them. A quantifier, a CHOOSE or another filter goes through the whole set below again in TLC, with the same result. `inVal` and `converted` stay as they are: whether TLC
    * itself has a list can be noticed. See `Again`.
    */
@@ -143,6 +150,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
 
   @Override
   public final boolean member(Value elem) {
+    known(); // sTLA+
     try {
       if (this.converted) {
         return this.inVal.member(elem);
@@ -194,6 +202,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
 
   @Override
   public final boolean isFinite() {
+    known(); // sTLA+
     try {
       if (!(this.inVal.isFinite())) {
         Assert.fail("Attempted to check if expression of form {x \\in S : p(x)} is a " +

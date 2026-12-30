@@ -84,6 +84,8 @@ abstract class V {
    * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: such sets are worked out at once and ask if something fails, `as_set` in src/code.blood and `filter` in src/sets.blood.
    */
   static final class Loose extends V { final Set set; final Value[] from; Loose(Set set, Value[] from) { this.set = set; this.from = from; } }
+  /** A filter that TLC keeps as it was written, of which only the members are known, in TLC's order: for a question to TLC's evaluator, see `Compiler.valued`. Nobody else gets one. */
+  static final class Only extends V { final V list; Only(V list) { this.list = list; } }
   /** Any other value with a part that TLC does not list, or may not list: the expression for it, and TLC's EvalControl. */
   static final class Open extends V { /** For a function that TLC keeps without its values, with another one of them: the old function, the argument and the new value there. */ Lam of; V at, is; final tla2sany.semantic.OpApplNode expr; final Compiler.Scope scope; final V[] s0, s1; final int control; Open(tla2sany.semantic.OpApplNode expr, Compiler.Scope scope, V[] s0, V[] s1, int control) { this.expr = expr; this.scope = scope; this.s0 = s0; this.s1 = s1; this.control = control; } }
   /** A function as it was written, without a list of its values: TLC works out only what is asked for. `self`: the name that it has inside of itself, or null. */

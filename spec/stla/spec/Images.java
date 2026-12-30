@@ -26,12 +26,19 @@ final class Images extends Front {
   private final int[] what, guard, place; private final Value[][] list; private final boolean[] moves;
   // `room`: for each word the first one of those that a permutation can put into its place.
   /** For each step its words, in the order that they have in the row, and whether they are in the view. */
-  private final List<int[]> steps = new ArrayList<>(); private final List<Boolean> shown = new ArrayList<>();
+  private final List<int[]> steps; private final List<Boolean> shown;
   /** Whether a variable outside of the view changes: then the steps are in TLC's order, and so is what is the smallest. */
   final boolean exact;
 
+  /** Null, or the one that all workers have, if this is the one of a worker. */ private final Images of;
+  /**
+   * What one of several workers has, see `Keys`: where a permutation puts each word is the same for all, and comes from `of`. That needs TLC's values, so whoever asks first waits for the monitor there. `n`: so many workers have the memory together.
+   */
+  private Images(Images of, Keys k, int n) {
+    super(of); this.of = of; keys = k; terms = k.terms; shapes = of.shapes; words = of.words; what = of.what; guard = of.guard; place = of.place; list = of.list; moves = of.moves; steps = of.steps; shown = of.shown; exact = of.exact; moulds = new Mould[words]; left = Engine.heap() / 64 / n; much = MOST / n;
+  }
   Images(Keys k, Shape[] s) {
-    super(words(s)); keys = k; terms = k.terms; shapes = s; int n = words = order.length; boolean[] seen = new boolean[n];
+    super(words(s)); of = null; steps = new ArrayList<>(); shown = new ArrayList<>(); keys = k; terms = k.terms; shapes = s; int n = words = order.length; boolean[] seen = new boolean[n];
     moulds = new Mould[n]; what = new int[n]; guard = new int[n]; place = new int[n]; list = new Value[n][]; Arrays.fill(guard, -1); int at = 0; for (int i = 0; i < s.length; i++) { kinds(s[i], at, -1, 0); Arrays.fill(seen, at, at + s[i].words(), k.sees(i)); at += s[i].words(); }
     int[] own = new int[n], part = new int[n]; moves = new boolean[n]; for (int i = 0; i < n; i++) own[i] = part[i] = i;
     for (int p : k.few) { int[] d = to(p); for (int i = 0; i < n; i++) if (d[i] != i) { moves[i] = true; join(own, i, d[i]); join(part, i, d[i]); } }
@@ -93,7 +100,7 @@ final class Images extends Front {
   /** Where a permutation puts each word. */
   private int[] to(int p) {
     if (moved == null) moved = new int[keys.count()][]; int[] d = moved[p + 1]; if (d != null) return d;
-    d = new int[words]; int at = 0; for (Shape s : shapes) { walk(s, at, s, at, p, d); at += s.words(); }
+    if (of != null) d = terms.under(() -> of.to(p)); else { d = new int[words]; int at = 0; for (Shape s : shapes) { walk(s, at, s, at, p, d); at += s.words(); } }
     if (left > 0) { moved[p + 1] = d; left -= 16 + 4L * words; } return d;
   }
   private void walk(Shape s, int a, Shape t, int b, int p, int[] d) {
@@ -112,9 +119,10 @@ final class Images extends Front {
   }
   /** The same for each word of a set and each permutation. */
   private int[][][] direct;
+  private int[] meets(int t, int o, int p) { return of != null ? terms.under(() -> of.members(t, o, p)) : members(list[t], list[o], p); }
   private int[] members(int t, int o, int p) {
-    if (direct == null) direct = new int[words][][]; int[][] a = direct[t]; if (a == null) { if (left < 8L * keys.count()) return members(list[t], list[o], p); left -= 8L * keys.count(); a = direct[t] = new int[keys.count()][]; }
-    int[] m = a[p + 1]; return m != null ? m : (a[p + 1] = members(list[t], list[o], p));
+    if (direct == null) direct = new int[words][][]; int[][] a = direct[t]; if (a == null) { if (left < 8L * keys.count()) return meets(t, o, p); left -= 8L * keys.count(); a = direct[t] = new int[keys.count()][]; }
+    int[] m = a[p + 1]; return m != null ? m : (a[p + 1] = meets(t, o, p));
   }
 
   // ---------------------------------------------------------------- TLC's smallest state
@@ -130,7 +138,7 @@ final class Images extends Front {
     if (first == null) {
       first = new long[words]; next = new long[words]; long[][] all = new long[shapes.length][]; int at = 0;
       for (int i = 0; i < all.length; i++) { boolean any = false; int n = shapes[i].words(); for (int t = at; t < at + n; t++) any |= moves[t]; all[i] = new long[any ? n : 0]; Arrays.fill(all[i], -1L); at += n; }
-      one = new Known(all);
+      one = new Known(all, 1);
     }
     if (era != keys.era()) { era = keys.era(); one.forget(); } int group = 0, at = 0;
     for (int i = 0; i < shapes.length; i++) {
@@ -187,9 +195,10 @@ final class Images extends Front {
     /** For each table the bits of its words that count, where it begins, how many places it has, less one, and how often an answer was not there since then. Behind the last place there is room for one more entry. */
     final long[][] mask; final int[] from, last, missed; long[] t; /** Where the last one that was looked for stands, or should stand. */ int at;
     /** So many words may still come: all tables together get a 64th of the heap. */
-    private long room = Math.min(1 << 28, Engine.heap() / 512);
-    Known(long[][] mask) {
-      this.mask = mask; int k = mask.length, n = 0; from = new int[k]; last = new int[k]; missed = new int[k]; for (int i = 0; i < k; i++) { from[i] = n; if (mask[i].length == 0) continue; last[i] = 255; n += 257 * each(i); } t = new long[n];
+    private long room;
+    /** `workers`: so many have that together. */
+    Known(long[][] mask, int workers) {
+      this.mask = mask; room = Math.min(1 << 28, Engine.heap() / 512) / workers; int k = mask.length, n = 0; from = new int[k]; last = new int[k]; missed = new int[k]; for (int i = 0; i < k; i++) { from[i] = n; if (mask[i].length == 0) continue; last[i] = 255; n += 257 * each(i); } t = new long[n];
     }
     private int each(int i) { return 2 * mask[i].length + 1; }
     /** The number of the second group, or -1. The smallest words stand in `t` from `at` + n + 1 on, if there are n words. */
@@ -225,8 +234,15 @@ final class Images extends Front {
         Step s = new Step(); s.in = Images.this.steps.get(i); s.shown = Images.this.shown.get(i); s.from = p.word[s.in[0]]; s.n = p.word[s.in[s.in.length - 1]] + 1 - s.from; most = Math.max(most, s.n);
         long[] mask = new long[s.n]; for (int t : s.in) mask[p.word[t] - s.from] |= (p.bits[t] == 64 ? -1L : (1L << p.bits[t]) - 1) << p.shift[t]; masks.add(mask); l.add(s);
       }
-      steps = l.toArray(new Step[0]); table = new Known(masks.toArray(new long[0][])); best = new long[most]; now = new long[most]; value = new long[words]; state = exact ? new long[3][words + 1] : null;
+      steps = l.toArray(new Step[0]); table = new Known(masks.toArray(new long[0][]), 1); from = null; best = new long[most]; now = new long[most]; value = new long[words]; state = exact ? new long[3][words + 1] : null;
     }
+    /** Those that all have, if these are the ones of a worker; else null. */ private final Rows from;
+    private Rows(Rows r, int n) { from = r; pack = r.pack; steps = r.steps; table = new Known(r.table.mask, n); best = new long[r.best.length]; now = new long[best.length]; value = new long[words]; state = exact ? new long[3][words + 1] : null; }
+    /** What one of several workers has: `t` is what it sees of the values, and `n` how many there can be. */
+    Rows view(Terms t, int n) { return new Images(Images.this, new Keys(keys, t, n), n).new Rows(this, n); }
+    boolean of(Rows r) { return from == r; } long hash(long[] row) { return pack.hash(row, 0); }
+    /** Before a phase begins: the code is that of all. */
+    void look() { code = from.code; if (code != 0) args = from.args.clone(); }
     /** Groups can have other numbers from now on, see `Keys.era`. */
     private void begin() { if (era != keys.era()) { era = keys.era(); table.forget(); } }
 
@@ -242,6 +258,14 @@ final class Images extends Front {
       if (code == 0) { while (at < end && out[at] < 0) at += 2; return at; }
       begin(); long[] w = args; w[Lowest.AT] = at; w[Lowest.END] = end; for (int i = 0; i < steps.length; i++) { w[Lowest.TABLES + 2 * i] = table.from[i] * 8L; w[Lowest.TABLES + 2 * i + 1] = table.last[i]; }
       Machine.run(code, w, out, table.t); return (int) w[Lowest.AT];
+    }
+
+    /** The next state that `fill` has got to. */ int at;
+    /**
+     * Writes the words that are compared, and the hash, into the next states from `at` to `end` in the list that the code has made. Answers with `end`, or with the place of the first one that is not done, because TLC might fail to compare something there.
+     */
+    int fill(long[] out, int at, int end) {
+      int n = pack.total; try { while ((this.at = at = known(out, at, end)) < end) { if (!key(out, at + 1)) return at; out[at + 1 + n] = pack.hash(out, at + 1); at += n + 2; } return end; } catch (Code.Ask e) { return at; }
     }
 
     /** Writes the smallest words into the front of a row that has all others. False if TLC might fail to compare something. */
@@ -291,7 +315,7 @@ final class Images extends Front {
 
     /** Whether TLC can compare all that the permutations make of the values in a step. */
     private boolean check(Step s, long[] row, int at) {
-      if (fit.size() > MOST) { fit = new Mould.Known(); Arrays.fill(moulds, null); }
+      if (fit.size() > much) { fit = new Mould.Known(); Arrays.fill(moulds, null); }
       boolean good = true; for (int t : s.in) if (what[t] == ANY) { int f = (int) read(row, at, t); good &= f == 0 || fits(room[t], f); } if (good) return true;
       // Those of other states do not matter: TLC compares only what comes from one state.
       Map<Integer, Mould> own = new HashMap<>(); Mould.Known w = new Mould.Known(); for (int t : s.in) if (what[t] == ANY) { int f = (int) read(row, at, t); if (f != 0 && !fits(own.computeIfAbsent(room[t], k -> new Mould(terms, w)), f)) return false; } return true;
@@ -300,7 +324,7 @@ final class Images extends Front {
   /** For each orbit of words: what the values of all states are made of. All words of an orbit are in one step, so this can begin again between two steps: when it needs too much room, it does. */
   private final Mould[] moulds; private Mould.Known fit = new Mould.Known();
   /** Bytes for that. */
-  private static final long MOST = Math.max(1 << 14, Engine.heap() / 256);
+  private static final long MOST = Math.max(1 << 14, Engine.heap() / 256); private long much = MOST;
   private boolean fits(int o, int f) {
     Mould m = moulds[o]; if (m == null) m = moulds[o] = new Mould(terms, fit); if (m.apart) return m.has(f); if (fits(m, f)) return true; m.apart = true; return false;
   }

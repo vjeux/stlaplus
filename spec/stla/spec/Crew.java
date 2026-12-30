@@ -14,6 +14,7 @@ import java.util.*;
  *   with one worker.
  * - Before a worker looks for the next states of a piece, it knows how many there are, and there is room for all of them. So it never has to stop in the middle of a state for want of room.
  * - An answer that is missing in {@link Terms} is worked out by the worker that needs it, while the others go on: they see either the whole answer or none. Only what needs TLC's objects or its evaluator is done by one at a time.
+ * - With a symmetry each worker makes the words that are compared, with tables of its own ({@link Images}, {@link Keys}). The numbers of values are the same for all, so all of them find the same smallest words.
  *
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
  */
@@ -24,6 +25,12 @@ final class Crew {
   /** For tests: the most rows in a piece; how many states have to wait before a phase begins; it ends after so many pieces; and tables with so many places grow by the work of all. */
   static final int LARGE = Integer.getInteger("stla.compile.crew.large", 1 << 16);
   static final int LEAST = Integer.getInteger("stla.compile.crew.least", 4 * BLOCK); private static final int MOST = Math.max(1, Math.min(BLOCK, Integer.getInteger("stla.compile.crew.piece", BLOCK))), END = Integer.getInteger("stla.compile.crew.end", 0);
+  /**
+   * With a SYMMETRY, or with a VIEW that is more than some variables, several workers do not search together yet: the store does all alone. There the first state that is found stands for all that count as the same one. If these differ in something that decides about the next states, the numbers of states depend on the
+   * order. That is so with a counter that the view leaves out, and also where CHOOSE takes one of two model values that can change places. TLC with several workers nearly always prints the numbers of a single worker there, and the threads of a crew printed others in half of the runs.
+   * `-Dstla.compile.crew.keyed=true`, for tests: they do so all the same.
+   */
+  static final boolean KEYED = Boolean.getBoolean("stla.compile.crew.keyed");
   /** What stands there for a row without a state instead of the number of the row that it came from. */
   static final int HOLE = Rows.NONE;
   /** Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone. */
@@ -62,6 +69,18 @@ final class Crew {
   long waiting() { return waiting; }
   /** The words that the list takes; how many pieces it has, and one of them. */
   long words() { return list.length; } int pieces() { return end - next; } long piece(int i) { return list[next + i]; }
+
+  /**
+   * Between two phases: every row in front of the answer is done, or has no state, and that stays so; `most` at most. A worker goes on with what is left of its last block in the next phase. If that lies in front, it leaves it, and gets another one.
+   */
+  int done(int most) {
+    // Until the next phase the list only gets shorter, so what was the first row stays right.
+    int n = end - next; if (scanned != phases || n < lots - (lots >> 3)) { low = Integer.MAX_VALUE; for (int i = next; i < end; i++) low = Math.min(low, first(list[i])); scanned = phases; lots = n; } most = Math.min(most, low);
+    for (Hand h : hands) if (h.w != null && h.w[Loop.SIZE] < Math.min(most, h.w[Loop.ROOM])) h.w[Loop.ROOM] = h.w[Loop.SIZE]; return most;
+  }
+  /** The first row in the list, in which phase that was, and how many pieces there were then. */ private int low, scanned = -1, lots;
+  /** How many rows a phase needs to begin, at least. */
+  long rows() { return (long) size * MANY * BLOCK + 2 * asked; }
 
   /** States that a worker could not do, and how many new states it had already found from each of them. The store does them before the next phase: they come first. */
   private final Map<Integer, Integer> begun = new HashMap<>();
@@ -258,7 +277,9 @@ final class Crew {
       if (w.length != t.words.length + 32) w = Arrays.copyOf(w, t.words.length + 32); System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, t.words.length - Loop.LENGTH); // which conditions of the invariants have to be looked at
       t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out.length < 2 + 2 * t.mach.most) out = new long[2 + 2 * t.mach.most]; out[1] = out.length - t.mach.most;
       credit = 0; if (view == null) view = new Terms(t.engine.terms); view.look(); answers = view.table; stuck = -1; left = stop = has = at = news = 0;
+      Images.Rows r = t.images(); fills = r != null; if (fills) { if (keys == null || !keys.of(r)) keys = r.view(view, hands.length); keys.look(); }
     }
+    /** With a symmetry, what makes the words that are compared: its own tables of what it has found out. */ private Images.Rows keys; private boolean fills;
     /** What it has done since the last time. */
     void tally() {
       made += w[Loop.WORDS] / (s.width + 2); w[Loop.WORDS] = 0; done += did; did = 0;
@@ -284,7 +305,7 @@ final class Crew {
       Run.fails(); long[] w = this.w; int from = first(p), to = from + Crew.count(p), n = s.width + 2; w[Loop.HEAD] = from; w[Loop.LEVEL] = Crew.level(p);
       while (w[Loop.HEAD] < to) {
         int head = (int) w[Loop.HEAD]; w[Loop.AHEAD] = head; w[Loop.LISTS] = 0; w[Loop.LIMIT] = to; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; asked = -1;
-        boolean ok = lists(head); if (ok) { long k = used() + (out[0] - 2) / n; ok = !ending && (k <= credit || room(this, k)); }
+        boolean ok = lists(head) && fill(head); if (ok) { long k = used() + (out[0] - 2) / n; ok = !ending && (k <= credit || room(this, k)); }
         if (ok) { w[Loop.STOP] = 0; w[Loop.LIMIT] = head + w[Loop.LISTS]; ok = states(); }
         if (!ok) { left = (int) w[Loop.HEAD]; stop = to; deep = Crew.level(p); did += left - from; return; }
       }
@@ -306,6 +327,20 @@ final class Crew {
       }
     }
     private int search2() { w[Loop.PHASE] = 2; return search(); }
+    /**
+     * Up to symmetry, the words that are compared are not in the lists yet, see `Store.fill`. Where TLC might fail to compare something, the states in front of that one are done now, and that one is the first of the next lists. When it is the first one, the store has to do it.
+     */
+    private boolean fill(int head) {
+      if (!fills) return true; long[] w = this.w; int end = (int) out[0], at, i = 0, why = TLC; boolean room = true;
+      try { at = keys.fill(out, 2, end); } catch (Terms.Crowd | Terms.Full e) { at = keys.at; room = false; } catch (OutOfMemoryError e) { at = keys.at; room = false; keys = null; } // something in it can be half done, so the next phase begins with another one
+      if (Terms.TWICE && keys != null) twice(at);
+      w[Loop.PHASE] = 3; if (room && at >= end) return true; while (i + 1 < w[Loop.LISTS] && w[Loop.AT + i + 1] <= at) i++;
+      if (i == 0 || !room) { stuck = head + i; found = 0; return give(room ? TLC : TERMS); } w[Loop.LISTS] = i; out[0] = w[Loop.AT + i]; return true;
+    }
+    /** For tests: the store's own tables have to find the same words, for all next states in front of `end`. */
+    private void twice(int end) {
+      int n = s.width; long[] r = new long[n]; for (int p = 2; p < end; p += out[p] < 0 ? 2 : n + 2) if (out[p] >= 0) { System.arraycopy(out, p + 1, r, 0, n); try { if (!view.under(() -> s.images().key(r, 0))) continue; } catch (Terms.Crowd | Terms.Full | Code.Ask e) { continue; } for (int i = 0; i < n; i++) if (r[i] != out[p + 1 + i]) throw new IllegalStateException("another smallest state: word " + i + " is " + out[p + 1 + i] + ", but it should be " + r[i]); if (keys.hash(r) != out[p + 1 + n]) throw new IllegalStateException("another hash of the smallest state"); }
+    }
     /** Looks for all of them. False if somebody else has to go on: then `stuck` says where, and nothing of the next state at that place has happened. */
     private boolean states() {
       long[] w = this.w;

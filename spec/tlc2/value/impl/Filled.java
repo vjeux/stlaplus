@@ -224,6 +224,8 @@ public final class Filled {
   private static boolean any(Value[] l) { for (Value v : l) if (in(v)) return true; return false; }
   /** Whether a filter has more than n members. If not, it keeps them for whoever lists it. */
   public static boolean more(SetPredValue v, long n) { return v.more(n); }
+  /** The same for someone who only knows its members: he may not look for something in it. */
+  public static Value only(SetEnumValue list) { return SetPredValue.only(list); }
   /** A filter with this list of members: TLC asks nothing else any more. */
   public static Value filter(SetEnumValue list) { return new SetPredValue(list); }
   /** Whether that has happened to a value, or to a part of it. */

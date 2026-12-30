@@ -171,6 +171,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			// Something bad happened. Quit ...
 			// Assert.printStack(e);
 			resetCurrentState();
+			if (this.turns != null) { this.turns.last(this.myGetId()); } // sTLA+
 			synchronized (this.tlc) {
 				if (this.tlc.setErrState(curState, null, true, EC.GENERAL)) {
 					MP.printError(EC.GENERAL, e); // LL changed call 7 April 2012
@@ -217,6 +218,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			RuntimeException origExp = e;
 			this.others(e); // sTLA+
 			synchronized (this.tlc) {
+				this.goes(); // sTLA+
 				if (this.tlc.printedLivenessErrorStack) {
 					// Another worker beat us to printing an error trace.
 					return; 
@@ -580,8 +582,11 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	/** sTLA+: the same for a temporal property that this worker has found violated itself. */
 	public final void violated() throws IOException { this.graph = true; try { this.others(null); } finally { this.graph = false; } }
 	private boolean graph;
+	/** sTLA+: this worker has the right to print. */
+	public final void goes() { if (this.turns != null) { this.turns.goes(this.myGetId()); } }
 	/** sTLA+: before an error is reported, or something that is violated (null): if the others have stood still so far, they do some states now, as they would have in TLC meanwhile. */
 	private void others(final Throwable e) throws IOException {
+		if (this.turns != null) { this.turns.waits(this.myGetId()); }
 		if (this.turns != null && this.tlc.errState != null) { this.turns.late(this.myGetId(), this.statesGenerated - this.generated); } else if (this.turns != null) { final long d = this.theFPSet.size() - this.squeue.size(), n = this.statesGenerated - this.generated; this.turns.others(this.myGetId(), e, this.graph, n, Math.max(1L, n) / Math.max(1., (this.tlc.getStatesGenerated() - this.tlc.getInitialStatesGenerated() - n) / (double) Math.max(1L, d - 1)), d, this.tlc.getInitialStatesGenerated(), System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
 	}
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
@@ -593,6 +598,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private boolean exact(final TLCState curState, final TLCState succState, final Throwable e) throws Throwable {
 		this.others(e);
 		synchronized (this.tlc) {
+			this.goes();
 			final stla.spec.Exact x = this.again(curState, succState, e, stla.spec.Exact.STEP);
 			if (x != null) { this.tlc.doNextFailed(x.state, x.next, x.error); }
 			return x != null;
@@ -603,6 +609,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		final int what = ec == EC.TLC_INVARIANT_EVALUATION_FAILED ? stla.spec.Exact.INVARIANT : stla.spec.Exact.STEP;
 		this.others(e);
 		synchronized (this.tlc) {
+			this.goes();
 			final stla.spec.Exact x = this.again(curState, succState, e, what);
 			if (x != null) { this.tlc.doNextEvalFailed(x.state, x.next, ec, name, (Exception) x.error); }
 		}
@@ -782,8 +789,10 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
                 {
                     // We get here because of invariant violation:
                 	if (TLCGlobals.continuation) {
+                        if (this.turns != null) { this.turns.prints(this.myGetId(), this.theFPSet.size() - this.squeue.size(), curState.getLevel() + 1); } // sTLA+
                         synchronized (this.tlc)
                         {
+							this.goes(); // sTLA+
 							MP.printError(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR,
 									this.tool.getInvNames()[k]);
 							this.tlc.trace.printTrace(curState, succState);
@@ -816,8 +825,10 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
                     // We get here because of implied-action violation:
                     if (TLCGlobals.continuation)
                     {
+                        if (this.turns != null) { this.turns.prints(this.myGetId(), this.theFPSet.size() - this.squeue.size(), curState.getLevel() + 1); } // sTLA+
                         synchronized (this.tlc)
                         {
+							this.goes(); // sTLA+
                             MP.printError(EC.TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR, this.tool
                                     .getImpliedActNames()[k]);
                             this.tlc.trace.printTrace(curState, succState);
@@ -842,6 +853,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private boolean doNextSetErr(TLCState curState, TLCState succState, boolean keep, int ec, String param) throws IOException, WorkerException {
 		this.others(null); // sTLA+
 		synchronized (this.tlc) {
+			this.goes(); // sTLA+
 			final boolean isConsole = !this.tlc.done;
 			final boolean doNextSetErr = this.tlc.doNextSetErr(curState, succState, keep, ec, param);
 
@@ -855,6 +867,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private boolean doNextSetErr(TLCState curState, TLCState succState, Action action) throws IOException, WorkerException {
 		this.others(null); // sTLA+
 		synchronized (this.tlc) {
+			this.goes(); // sTLA+
 			final boolean isConsole = !this.tlc.done;
 			final boolean doNextSetErr = this.tlc.doNextSetErr(curState, succState, action);
 

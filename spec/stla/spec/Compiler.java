@@ -1510,6 +1510,47 @@ final class Compiler implements ToolGlobals {
       Code.Ins from = code.cur.last; int had = code.worked.size(); V r = apply(e, c, s0, s1, want); if (code.worked.size() > had + 1 && once(e, c, s0, s1, r, from)) throw ONCE; // two of these would take as long as this one
       return want == Questions.INT ? num(r) : want == Questions.BOOL ? bool(r) : box(r); } finally { top = null; topIn = null; this.given = null; }
   }
+  /**
+   * The answer to such a question if there is no code for the expression itself. TLC's evaluator has to do it, but it doesn't need all that the question is about: `\A c \in Cycles(V, E) : P(c)` reads E, and E is made from half of the state. So the code works out what the names in it stand for, and TLC's evaluator is
+   * asked about these values. In 129,040 states of one model there were only 19 different ones. A name whose value can't be worked out here stays as it is, and then the names in its own text count. So does one with a function that is made in it, where somebody can see whether TLC has a list of its values: TLC may work the name out for the first time to apply that function, and this comes before it.
+   *
+   * TLC may never need the value of a name. Nobody notices that it is worked out: nothing in it prints or stores, and where it fails, the code asks, and TLC's evaluator does all of it as before.
+   *
+   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: names that are worked out before an expression is remembered by its key, where that can't ask, from src/recall.blood (`IN_KEY`).
+   */
+  int valued(OpApplNode e, Scope c, V[] s0, V[] s1, int want, int n) {
+    keep = false;
+    // For the call of a definition, the names in its body are what counts: they stand for the arguments.
+    for (int i = 0; i < 20 && BuiltInOPs.getOpCode(e.getOperator().getName()) == 0; i++) {
+      Object v = lookup(e.getOperator(), c); if (!(v instanceof OpDefNode) || BuiltInOPs.getOpCode(((OpDefNode) v).getName()) != 0) break; Scope k = call((OpDefNode) v, e.getArgs(), c); SemanticNode b = ((OpDefNode) v).getBody();
+      while (b instanceof LabelNode || b instanceof LetInNode) if (b instanceof LabelNode) b = ((LabelNode) b).getBody(); else { k = lets((LetInNode) b, k); b = ((LetInNode) b).getBody(); } if (!(b instanceof OpApplNode)) break; e = (OpApplNode) b; c = k;
+    }
+    Map<Object, V> m = new IdentityHashMap<>(); values(needs(uses(e), c), NOW, s0, s1, m, 0); int k = m.isEmpty() ? -1 : q.recall(this, e, c, s0, s1, want, m, n); if (k < 0) throw ask("nothing better to ask about");
+    V r = of(k, want); return want == Questions.INT ? num(r) : want == Questions.BOOL ? bool(r) : box(r);
+  }
+  private void values(Needs l, int at, V[] s0, V[] s1, Map<Object, V> m, int deep) {
+    if (deep > 20 || l.enables) return;
+    for (int i = 0; i < l.bound.length; i++) {
+      Object o = l.bound[i].value; int k = in(at, l.at[i]); if (!(o instanceof Lazy) || k != NOW || m.containsKey(o)) continue; Lazy z = (Lazy) o; V[] v = {null};
+      if (code.attempt(() -> { V y = lazy(z, s0, s1, Questions.ANY); if (makes(z) && (!inside() || odd(z) && empty(y))) throw ask(UNSURE); v[0] = shut(y); })) m.put(z, v[0]); else values(needs(z), k, s0, s1, m, deep + 1);
+    }
+  }
+  /** A value as TLC's evaluator can get it: a filter that TLC keeps as it was written only with its members. Asks where that is not possible. */
+  private V shut(V v) {
+    if (!open(v)) { if (!plain(v)) throw ask("a value with a part that TLC does not list"); return v; }
+    if (!inOrder(v)) throw ask("a set whose members may come in another order"); if (v instanceof V.Lots) { V.Lots w = (V.Lots) v; V[] p = new V[w.parts.length]; for (int i = 0; i < p.length; i++) p[i] = shut(w.parts[i]); return new V.Lots(w.kind, p, w.names); }
+    if (v instanceof V.Other) return v; if (!sieved(v)) throw ask("a set that TLC may have listed or not"); V.Set[] t = {null}; if (code.attempt(SPREAD, () -> t[0] = bits(v))) return new V.Only(t[0]);
+    // TLC may never go through this set, and it can have more members than anybody can list.
+    V.Filter f = (V.Filter) v; q.ask(this, "few", Questions.BOOL, l -> { if (Questions.long_(l[0])) throw ask("a large set that TLC may not go through"); return BoolValue.ValTrue; }, f.set); return new V.Only(new V.Any(passed(f.expr, f.scope, f.s0, f.s1, Questions.LIST)));
+  }
+  /**
+   * Whether TLC finds the members of a set that it keeps as it was written in their order, and each one once. Then its list says all about it, but for how TLC looks for something in it, and nobody can notice whether two who use the same name have the same object, of which the first one makes a list, or one each.
+   */
+  private boolean inOrder(V s) {
+    if (!open(s)) return plain(s); if (s instanceof V.Filter) return inOrder(((V.Filter) s).set); if (s instanceof V.Other) return orders.computeIfAbsent(value(s), v -> !Questions.long_(v) && Engine.ordered(v)); if (!(s instanceof V.Lots)) return false; V.Lots w = (V.Lots) s; if (w.kind == V.Lots.CAP || w.kind == V.Lots.DIFF) return inOrder(w.parts[0]) && inOrder(w.parts[1]);
+    if (w.kind > V.Lots.SUBSETS) return false; for (V x : w.parts) if (!inOrder(x)) return false; return true;
+  }
+  private final Map<Value, Boolean> orders = new IdentityHashMap<>();
   /** The same for the body of a loop, with the member in registers. */
   int body(SemanticNode e, Scope c, V[] s0, boolean truth, int control) { keep = control != EvalControl.Clear; V r = eval(e, c, s0, null, truth ? Questions.BOOL : Questions.ANY); return truth ? bool(r) : box(r); }
   private OpApplNode top; private Scope topIn; private V[] given; /** What uses itself in it first. */ private Object first;
@@ -3113,7 +3154,9 @@ final class Compiler implements ToolGlobals {
    *
    * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the set below is worked out once if it is known (`closed` in src/code.blood), and the filter goes through that list (`list_filter` in src/eval.blood).
    */
-  void sieve(OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
+  void sieve(OpApplNode e, Scope c, V[] s0, V[] s1, int want) { int r = passed(e, c, s0, s1, want); result(want == Questions.KEPT ? q.filtered(code, r) : r); }
+  /** The register with the list of the members, or with their number. */
+  private int passed(OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
     keep = false; V s = domains(e, c, s0, s1)[0]; if (!single(s)) throw ask("a set with equal members that are not the same"); SemanticNode p = e.getArgs()[0]; Bound b = through(s); boolean set = want != Questions.INT;
     Value[] l = b instanceof Listed && !(b instanceof Members) ? ((Listed) b).list : null; Shape g = l == null ? null : common(l); int all = code.cell(code.constant(set ? Questions.NIL : 0)), n = b.count(), r; b.start();
     if (!set || l == null && !(b instanceof Places)) {
@@ -3128,7 +3171,7 @@ final class Compiler implements ToolGlobals {
       });
       r = q.chosen(code, l == null ? ((Places) b).set : code.constant(terms.of(new SetEnumValue(l, true))), code.get(all));
     }
-    result(want == Questions.KEPT ? q.filtered(code, r) : r);
+    return r;
   }
   /** The form that all of these values have; null if some of them need TLC's own value, or if it is long. */
   private static Shape common(Value[] l) { if (l.length == 0 || l.length > 1 << 16) return null; Shape r = null; for (Value v : l) { Shape s = Shape.of(v); r = r == null ? s : Shape.join(r, s); if (r.holds() || r.words() > 16) return null; } return r; }

@@ -94,9 +94,13 @@ final class Questions {
         V.Set s = (V.Set) like; if (members == null) { int[] all = new int[s.list.length]; for (int i = 0; i < all.length; i++) all[i] = Terms.form(own(t).of(s.list[i])); members = all; }
         int n = 0; for (int r : s.w) n += Long.bitCount(w[r]); int[] f = new int[n]; n = 0; for (int j = 0; j < s.w.length; j++) for (long b = w[s.w[j]]; b != 0; b &= b - 1) f[n++] = members[j * V.EACH + Long.numberOfTrailingZeros(b)]; return t.tuple(Terms.SET, f, n);
       }
+      if (like instanceof V.Place) {
+        // One of some values: the form of each is looked up once, and then other workers can use it, too. They only see it with all that belongs to it, so there is a new array for each one more. A value that stays as TLC has it gets a new number each time.
+        V.Place x = (V.Place) like; int i = (int) w[x.r]; int[] l = members; if (l != null && l[i] != 0) return l[i]; int f = Terms.form(own(t).of(x.list[i])); if (Compiler.plain(x.list[i])) { l = l == null ? new int[x.list.length] : l.clone(); l[i] = f; members = l; } return f;
+      }
       return Terms.form(own(t).of(make(w)));
     }
-    /** For a set with bits: the forms of all that can be in it, in TLC's order. */
+    /** For a set with bits, and for one of some values: the forms of all that can be there, in the order of the list. */
     private volatile int[] members;
   }
   private static int[] forms(Terms t, Part[] p, int n, long[] w) { int[] r = new int[n]; for (int i = 0; i < n; i++) r[i] = p[i].form(t, w); return r; }
@@ -116,6 +120,8 @@ final class Questions {
     @Override int form(Terms t, long[] w) { int[] f = new int[parts.length]; int n = 0; for (int i = 0; i < f.length; i++) if (has(w, i)) f[n++] = parts[i].form(t, w); return like.row() ? t.tuple(Terms.SET, f, n) : t.listed(f, n); }
     @Override Value make(long[] w) { ValueVec l = new ValueVec(parts.length); for (int i = 0; i < parts.length; i++) if (has(w, i)) l.addElement(parts[i].make(w)); return V2.few(like, l); }
   }
+  /** A filter for someone who only gets to know its members, see `SetPredValue.only`. */
+  private static final class Only extends Part { final Part list; Only(Part l) { list = l; } @Override Value make(long[] w) { return tlc2.value.impl.Filled.only((SetEnumValue) list.make(w).toSetEnum()); } }
   /** A set that TLC keeps as it was written. */
   private final class Lots extends Part {
     final V.Lots like; final Part[] parts; Lots(V.Lots l, Part[] p) { like = l; parts = p; }
@@ -203,7 +209,7 @@ final class Questions {
   final class Words {
     final Compiler comp; final List<Integer> regs = new ArrayList<>(); final StringBuilder key = new StringBuilder();
     /** Whether TLC's evaluator has to work out an expression of the specification for it. */
-    boolean works; /** How many names in it are worked out later. */ private int laters;
+    boolean works; /** Whether there is a filter in it of which only the members are known. */ boolean only; /** How many names in it are worked out later. */ private int laters;
     /** Whether one of the words is the number of a value. */
     boolean any;
     /** Which of them are. */
@@ -248,6 +254,7 @@ final class Questions {
       if (v instanceof V.Seq) { key.append("q("); int n = must(((V.Seq) v).len); Part[] l = parts(((V.Seq) v).vals); key.append(')'); return new Sequence(n, l); }
       if (v instanceof V.Few) { V.Few f = (V.Few) v; key.append(f.row() ? "w" : "W" + f.holes + Arrays.toString(f.run)).append(f.vals.length).append('('); int[] h = f.head().clone(); for (int i = 0; i < h.length; i++) h[i] = must(h[i]); Part[] l = parts(f.vals); key.append(')'); return new Some(f, h, l); }
       if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; key.append('f').append(f.kind); list(f.dom); key.append('('); Part[] l = parts(f.vals); key.append(')'); return new Function(f, l); }
+      if (v instanceof V.Only) { key.append('O'); only = true; return new Only(part(((V.Only) v).list)); }
       if (v instanceof V.Lots) { V.Lots s = (V.Lots) v; key.append('L').append(s.kind); if (s.names != null) for (UniqueString n : s.names) key.append(n.getTok()).append(','); key.append('('); Part[] l = parts(s.parts); key.append(')'); return new Lots(s, l); }
       if (v instanceof V.Lam) { V.Lam f = (V.Lam) v; return plan(f.expr, f.scope, f.s0, f.s1, EvalControl.KeepLazy); }
       if (v instanceof V.Filter) { V.Filter f = (V.Filter) v; return plan(f.expr, f.scope, f.s0, f.s1, EvalControl.Clear); }
@@ -265,12 +272,15 @@ final class Questions {
 
   // ---------------------------------------------------------------- questions
 
+  /** `-Dstla.compile.soon=N`, for tests: a question has its code after so many answers of TLC's evaluator. Then many more of them come to it, also where several workers ask. */
+  private static final int SOON = Integer.getInteger("stla.compile.soon", -1);
   final class Work extends Terms.Question {
     final Part[] parts; final int n, want; final Does does; final boolean early = quiet.early; final Short_ quick; /** Null if its words are the two of the question, or pairs. */ Pressed pressed;
     Work(Part[] parts, int n, int want, Does does, Short_ quick) { this.parts = parts; this.n = n; this.want = want; this.does = does; this.quick = quick; }
     /** Writes code for it, and the numbers that stand behind the inputs; null if that is not possible, or if it is there already. */
-    Engine.Part write; List<Long> fixed;
-    private Alone alone;
+    Engine.Part write; List<Long> fixed; /** The same for code that works out what the names stand for, and asks TLC's evaluator about these values: if there is no other code, or if that asks too often. See `Compiler.valued`. */ Engine.Part valued;
+    /** Other workers run it, too, see `Alone.beside`. */ private volatile Alone alone;
+    /** Whether a filter can be in it of which only the members are known: that one must not get into the answer, where it would be one that TLC has listed. */ boolean members;
     /** How often TLC's evaluator has worked it out, how long that took, and why there was no code for it. */
     int times; long took; String open;
     private long slow(long[] w) { long t = System.nanoTime(); times++; try { return tlc(w); } finally { took += System.nanoTime() - t; } }
@@ -280,10 +290,14 @@ final class Questions {
         long d; try { d = part(terms, w) ? 1 : 0; } catch (Code.Ask e) { return slow(w); } check(d, w); return d;
       }
       Alone own = alone; // it can ask this question again, for other words
-      if (own != null) { long r = own.of(w); if (own.good) return r; open = own.why(); if (own.bad()) alone = null; return slow(w); }
+      if (own != null) { long t = own.asks == null ? 0 : System.nanoTime(), r = own.of(w); if (own.asks != null) own.spent += System.nanoTime() - t; if (own.bad(took, times)) alone = null; if (own.good) return r; open = own.why(); return slow(w); }
+      if ((write == null || VALUES > 1) && valued != null && !engine.writing) {
+        // There is no code for it, or not any more. Then the values of the names in it may be enough to know the answer.
+        Engine.Part p = valued; valued = null; inner = null; String o = open; Alone r = Alone.of(Questions.this, this, p); if (r == null || inner == null) open = o; else { r.asks = inner; alone = r; if (Run.COUNTS) Run.count("a question about the values of names: " + place(this)); return answer(a, b); }
+      }
       if (write != null && !engine.writing) {
         // TLC's evaluator takes much longer than code, but code has to be made. So that is done when the evaluator has taken about as long.
-        if (times > (Run.MACHINE == 2 ? 1 : 10) && (Run.MACHINE == 2 || (Mach.seen != null ? times > 200 : took > 3000000))) { Engine.Part p = write; write = null; alone = Alone.of(Questions.this, this, p); return answer(a, b); }
+        if (SOON >= 0 ? times >= SOON : times > (Run.MACHINE == 2 ? 1 : 10) && (Run.MACHINE == 2 || (Mach.seen != null ? times > 200 : took > 3000000))) { Engine.Part p = write; write = null; alone = Alone.of(Questions.this, this, p); return answer(a, b); }
         return slow(w);
       }
       if (quick == null) return slow(w);
@@ -292,7 +306,7 @@ final class Questions {
     }
     /** What has a short way. All that TLC's evaluator does, and what has code of its own, waits for the monitor. */
     @Override long beside(Terms t, long a, long b) {
-      if (quick == null && sets == 0) return Terms.LATER; long[] w = pressed == null ? words(t, a, b, n) : pressed.read(t, words(t, a, b, pressed.words));
+      Alone own = alone; if (own == null && quick == null && sets == 0) return Terms.LATER; long[] w = pressed == null ? words(t, a, b, n) : pressed.read(t, words(t, a, b, pressed.words)); if (own != null && sets == 0) return own.beside(t, w);
       try { return sets != 0 ? part(t, w) ? 1 : 0 : quick instanceof More ? t.word(((More) quick).to.of(t, parts[0].form(t, w), ((Single) parts[1]).of.form(t, w))) : quick.of(t, forms(t, parts, parts.length, w)); } catch (Code.Ask e) { return Terms.LATER; }
     }
     private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (QuietTool.Stop e) { terms.soon = s; terms.anew = m; return; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
@@ -302,7 +316,7 @@ final class Questions {
     long tlc(long[] w) { try { return tlc1(w); } catch (tlc2.value.impl.Filled.Late e) { return tlc1(w); } }
     private long tlc1(long[] w) {
       boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
-      try { long r = word(does.of(make(parts, parts.length, w)), want); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (QuietTool.NewString e) { quiet.filled(); terms.anew = true; why.putIfAbsent(number, e); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
+      try { long r = word(does.of(make(parts, parts.length, w)), want, members); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (QuietTool.NewString e) { quiet.filled(); terms.anew = true; why.putIfAbsent(number, e); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
     }
   }
   /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
@@ -329,8 +343,9 @@ final class Questions {
   String why(long k) { Throwable t = why.get((int) k); return (t == null ? "" : t + " in ") + key(k); }
   /** The text that a question is found by. */
   String key(long k) { for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue().number == k) return e.getKey(); return "question " + k; }
-  private long word(Value r, int want) {
-    if (r == null) return Terms.NO;
+  /** `listed`: only an answer with a list of all of its parts counts. */
+  private long word(Value r, int want, boolean listed) {
+    if (r == null) return Terms.NO; if (listed && want == ANY && !Compiler.plain(r) && sorted(r) == null) throw no("a filter of which only the members are known, in an answer");
     switch (want) {
       case INT: return r instanceof IntValue ? ((IntValue) r).val : Terms.NO;
       case BOOL: return r instanceof BoolValue ? ((BoolValue) r).val ? 1 : 0 : Terms.NO;
@@ -400,7 +415,7 @@ final class Questions {
   int filtered(Code code, int list) { return direct(code, "filtered", new Terms.Question() { @Override long answer(long a, long b) { return terms.filtered(Terms.form(a)); } }, list, code.constant(0)); }
   private boolean later;
   private int ask(Compiler comp, Words k, java.util.function.Supplier<Terms.Question> make, int want) {
-    Code code = comp.code; int n = k.regs.size(); Pressed p = n > 2 && !later && PRESS ? new Pressed(code, k) : null; String s = p == null ? k.key.toString() : k.key + p.toString(); Terms.Question q = made.get(s); if (q == null) { made.put(s, q = make.get()); if (p != null) ((Work) q).pressed = p; terms.number(q); }
+    Code code = comp.code; int n = k.regs.size(); Pressed p = n > 2 && !later && PRESS ? new Pressed(code, k) : null; String s = p == null ? k.key.toString() : k.key + p.toString(); Terms.Question q = made.get(s); if (q == null) { made.put(s, q = make.get()); if (p != null) ((Work) q).pressed = p; terms.number(q); } if (values != null && q instanceof Work) inner = (Work) q;
     List<Integer> l = p == null ? k.regs : p.write(code, k.regs); int m = l.size(), a = m == 0 ? code.constant(0) : l.get(0); if (later) a = code.later(code.known(a)); for (int i = 1; i < m - 1; i++) a = code.pair(a, l.get(i));
     int r = code.look(q, a, m < 2 ? code.constant(0) : l.get(m - 1));
     if (k.works && code.known(r) == null) code.worked.put(r, k.regs.stream().filter(x -> code.known(x) == null).mapToInt(x -> x).toArray());
@@ -590,6 +605,7 @@ final class Questions {
     private Object same;
     private Part part(V v) { Part p = k.part(v); same = k.own(v); return p; }
     private Object value(Object v, int at) {
+      if (values != null && at == Compiler.NOW) { V x = values.get(v); if (x != null) return part(x); }
       if (v instanceof Compiler.Lazy && !dry) comp.use((Compiler.Lazy) v, false);
       // TLC works a name out once more for an ENABLED, and remembers what it finds then: so the value that it has here does not count for the second place where it stands.
       boolean twice = v instanceof Compiler.Lazy && twice((Compiler.Lazy) v);
@@ -618,8 +634,16 @@ final class Questions {
     // The words of a set or an interval have places also where they are known, see `must`. Code for the question counts on their values, so with other values there it is another question.
     for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
     later = constant(comp, k); try { return ask(comp, k, () -> {
-      Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, want == LIST ? MEMBERS : v -> v[0], null); if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x;
+      Work x = new Work(new Part[] {new Plan(e, n, r, Integer.MAX_VALUE, control, nodes, g)}, k.regs.size(), want, want == LIST ? MEMBERS : v -> v[0], null); x.members = k.only; if ((want == ANY || want == INT || want == BOOL) && k.alone) { V[] l = given == null ? null : k.own(given); if (k.alone) x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.result(comp.alone(e, n.scope, r.own[0], r.own[1], want, control, l)); } finally { comp.test = o; } }; x.fixed = k.fixed; if (VALUES > 0 && k.alone && nodes == null && control == EvalControl.Clear) x.valued = () -> { boolean o = comp.test; comp.test = test; try { comp.result(comp.valued(e, n.scope, r.own[0], r.own[1], want, k.regs.size())); } finally { comp.test = o; } }; } return x;
     }, want); } finally { later = false; }
+  }
+  /** `-Dstla.compile.values=N`, for tests: 0 for no such question; 2 for them wherever there can be one, whether the expression could have code of its own or not, and also if they don't pay. */ static final int VALUES = Integer.getInteger("stla.compile.values", 1);
+  /** What some names stand for, while a question about these values is put together; and that question. */ private Map<Object, V> values; private Work inner;
+  /** The same question about these values. The answer is a register, or -1 if it reads all that the question around it is about, which are the registers up to `n`: then it comes up as often. */
+  int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, Map<Object, V> known, int n) {
+    values = known; try {
+      int[] k = reads(comp, e, c, s0, s1); if (k == null) throw no("a question that can't be put together"); int m = 0; for (int r : k) if (r <= n) m++; return m == n ? -1 : recall(comp, e, c, s0, s1, want, EvalControl.Clear, null, null);
+    } finally { values = null; }
   }
   /** Values of all names of an expression together, for `each`. */ static final int WORKED = 256;
   /** One value for each of the values that the names of an expression can have together, null where TLC's evaluator fails; and the number of the present ones. */
@@ -870,6 +894,8 @@ final class Questions {
     if (v instanceof KSubsetValue) return false; if (v instanceof SubsetValue) { Value s = ((SubsetValue) v).set; return !(s instanceof SetEnumValue || s instanceof IntervalValue) || Compiler.bound(s) > 12; }
     if (v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) return Compiler.more(v, 1 << 12); return false;
   }
+  /** The same for a filter, for \cap and for \: to find their members, TLC goes through the first set in them. */
+  static boolean long_(Value v) { while (v instanceof SetPredValue || v instanceof SetCapValue || v instanceof SetDiffValue) v = tlc2.value.impl.Filled.parts(v)[0]; return many(v); }
   /** A set as a list for loops over it. Nobody else gets it, so TLC may have it in any form, and it can be long. */
   static Value list(Value v) {
     if (v instanceof IntervalValue && !Shape.wide(v)) return v; if (Compiler.plain(v) && v instanceof SetEnumValue) return v; if (!(v instanceof Enumerable)) return null; unions(v);
