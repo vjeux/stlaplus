@@ -68,11 +68,11 @@ ${list.join('\n')}
 
 ${eight[0]} of these models are long: with one worker, TLC needs more than 5 seconds for each of them. With eight, it takes ${time(eight[1])} for them and sTLA+ ${time(eight[2])}, so sTLA+ is ${times(eight[1] / eight[2])} times as fast. They ran one at a time. Exit codes are the same in all but one: that model has two errors, and with several workers TLC does not always report the same one.
 
-With \`SYMMETRY\` and with temporal properties only one worker of sTLA+ searches, so more workers do not help there yet. ${slower.length} models are slower than with TLC:
+With temporal properties only one worker of sTLA+ searches, so more workers do not help there yet. ${slower.length ? `${slower.length} models are slower than with TLC:
 
 | Model | Project | TLC | sTLA+ |
 |---|---|---:|---:|
-${slower.map(([model, project, tlc, ours]) => `| ${model} | ${project} | ${time(tlc)} | ${time(ours)} |`).join('\n')}
+${slower.map(([model, project, tlc, ours]) => `| ${model} | ${project} | ${time(tlc)} | ${time(ours)} |`).join('\n')}` : 'None of these models is slower than with TLC.'}
 `);
   console.log(`${models(all[0])} of ${projects.length} projects: ${time(all[1])} and ${time(all[2])}, ${times(all[1] / all[2])} times`);
 }

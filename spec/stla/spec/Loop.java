@@ -14,7 +14,7 @@ package stla.spec;
  *
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the search itself is machine code, it comes back where something else has to happen, and a state of one word stands in the table itself; up to symmetry, the words that are compared are made for all next states between making them and looking for them.
  */
-final class Loop extends Asm {
+final class Loop extends Nexts {
   /** The state in work, the number of rows, the first state that is not done now, and how many rows there is room for. */
   static final int HEAD = 0, SIZE = 1, LIMIT = 2, ROOM = 3, SHIFT = 4, MASK = 5;
   /** Words that the next states of all finished states took in the lists; the first state that has a list, and how many have one. */
@@ -22,7 +22,7 @@ final class Loop extends Asm {
   /** How many states get lists, and which of them is in work. PHASE is 1 if its code goes on where it was, 2 if it begins again, 3 if the words that are compared are in the lists now, 4 if the search goes on at PLACE; STOP is 1 if the lists are all that is needed. */
   static final int COUNT = 9, NEXT = 10, PHASE = 11, STOP = 12;
   /** The place in the lists, the end of this one, and the number of rows when the state began. */
-  static final int PLACE = 13, END = 14, START = 15; private static final int SLOT = 16, HASH = 17;
+  static final int PLACE = 13, END = 14, START = 15, SLOT = 16; private static final int HASH = 17;
   /** Addresses: the table and the words of the rows that are compared, and arrays, which the runtime writes there before each call. */
   static final int TABLE = 18, ROWS = 19, OUT = 20, REGS = 21, TREGS = 22, TERMS = 23;
   /** The code for all next states, and that of the four tests. */
@@ -47,19 +47,22 @@ final class Loop extends Asm {
   /** Results of the code for next states are given on with this number added. */
   static final int CODE_SAYS = 10;
   static final int MANY = 64;
-  private static final int STATE = 0, STEP = 1, IMPLIED = 2, VALID = 3;
+  static final int STATE = 0, STEP = 1, IMPLIED = 2, VALID = 3;
   /** A state outside of the constraints has this bit in its number. In front of it, from bit 32 on, stands the member of a group of actions, see `Engine.Group`. */
   static final int OUTSIDE = 62;
+  /** All tests hold for a next state with this bit, see {@link Sift}. */ static final int SURE = 61;
+  /** Whether there is any test. */ static boolean tests(int[] holds) { for (int h : holds) if (h >= 0) return true; return false; }
 
-  /** Which code needs the level of a state, see `Compiler.level`: each of the four tests, and that for the next states. */ private final boolean[] deep; static final int NEXTS = 4;
-  private final int row, key, step; private final int[] holds; private final boolean apart; private final Graph graph;
+  /** The code for the next states, behind the four tests, see `Nexts.deep`. */ static final int NEXTS = 4;
+  private final Graph graph;
   /**
    * `row`: words of a row, `key`: those that are compared. `inside`: the table has the states themselves, see `Store.inside`. `many`: how many states ahead get lists. `hold`: the word of the registers that says where the code goes on, 0 if there is none. `holds`: the same for the tests, -1 for a test that is
    * not there. `before`: the constraints of all next states come before the first one is looked for. `deadlock`: a state without next states is for somebody else. `fills`: the words that are compared come later,
    * so the code comes back when the lists are there. `shared`: several workers search at the same time. `apart`: there is code of its own for the invariants behind each next state, see `Store.special`.
+   * `sifted`: the lists can come from {@link Sift}.
    */
-  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean[] deep) {
-    this.deep = deep; this.row = row; this.key = key; this.holds = holds; this.apart = apart; this.graph = graph; step = row + 2;
+  Loop(int row, int key, boolean inside, int many, int hold, int[] holds, boolean before, boolean deadlock, boolean fills, boolean shared, boolean apart, Graph graph, boolean[] deep, boolean sifted) {
+    super(row, key, holds, apart, deep); this.graph = graph;
     int filled = label(), top = label(), source = label(), expand = label(), again = label(), expanded = label(), other = label(), resume = label(), entry = label(), done = label(), here = label(), early = label(), out = label();
     words(row); enter(RBX, RBP, R12, R13, R14, R15);
     move(RBX, RDI); load(R12, RBX, OUT * 8); load(R13, RBX, TABLE * 8); load(R14, RBX, ROWS * 8); load(R15, RBX, SIZE * 8);
@@ -109,7 +112,7 @@ final class Loop extends Asm {
     load(RBP, RBX, RCX, 8, AT * 8); load(RAX, RBX, RCX, 8, AT * 8 + 8); store(RAX, RBX, END * 8); store(R15, RBX, START * 8);
     if (before) {
       int each = label(), mark = label(), within = label(), end = label();
-      here(each); op(CMP, RBP, RBX, END * 8); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark);
+      here(each); op(CMP, RBP, RBX, END * 8); jump(GE, end); small(CMP, R12, RBP, 8, 0, 0); jump(L, mark); if (sifted) sure(within);
       int outside = label();
       if (holds[STATE] >= 0) { test(STATE, early); test(RAX); jump(E, outside); }
       if (holds[STEP] >= 0) { test(STEP, early); test(RAX); jump(E, outside); }
@@ -133,8 +136,8 @@ final class Loop extends Asm {
     here(entry);
     op(CMP, RBP, RBX, END * 8); jump(GE, finished);
     small(CMP, R12, RBP, 8, 0, 0); jump(L, here); // an action that asks
-    if (before) { load(RAX, R12, RBP, 8, 0); shr(RAX, OUTSIDE); jump(NE, next); }
-    if (holds[IMPLIED] >= 0) { test(IMPLIED, here); test(RAX); jump(E, here); }
+    if (before || sifted) { load(RAX, R12, RBP, 8, 0); shr(RAX, OUTSIDE); jump(NE, next); }
+    if (holds[IMPLIED] >= 0) { int holds1 = label(); if (sifted) sure(holds1); test(IMPLIED, here); test(RAX); jump(E, here); here(holds1); }
     load(RSI, R12, RBP, 8, (row + 1) * 8); load(RCX, RBX, SHIFT * 8); move(RDI, RSI); shr(RDI);
     if (inside) { number(RSI, Long.MIN_VALUE); op(OR, RSI, R12, RBP, 8, 8); }
     here(probe);
@@ -150,7 +153,7 @@ final class Loop extends Asm {
     here(behind); number(ADD, RDI, 1); op(AND, RDI, RBX, MASK * 8); jump(probe);
     here(fresh);
     boolean limits = !before && (holds[STATE] >= 0 || holds[STEP] >= 0);
-    int enter = label(); if (!limits && holds[VALID] >= 0 && apart) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); test(RAX); jump(E, enter); } // no invariant depends on what has changed
+    int enter = label(); if (sifted && (limits || holds[VALID] >= 0)) sure(enter); if (!limits && holds[VALID] >= 0 && apart) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); test(RAX); jump(E, enter); } // no invariant depends on what has changed
     if (limits || holds[VALID] >= 0) {
       store(RDI, RBX, SLOT * 8); store(RSI, RBX, HASH * 8);
       if (limits && holds[STATE] >= 0) { test(STATE, here); test(RAX); jump(E, next); }
@@ -222,26 +225,13 @@ final class Loop extends Asm {
   private void note(int at) { load(RCX, RBX, at * 8); store(RAX, RBX, RCX, 8, 0); number(ADD, RCX, 1); store(RCX, RBX, at * 8); }
   /** rbp = where the list of the state in work begins. Changes rcx. */
   private void start() { load(RCX, RBX, HEAD * 8); op(SUB, RCX, RBX, AHEAD * 8); load(RBP, RBX, RCX, 8, AT * 8); }
-  /** `to` = the address of the words of row rax that are compared; of the others. Changes nothing else, but for rax in the second one. */
-  private void known(int to) { if (key == 1) lea(to, R14, RAX, 8, 0); else { times(to, RAX, key * 8); op(ADD, to, R14); } }
+  /** If all tests hold for the next state at rbp, or if it counts for nothing, the code goes there. */
+  private void sure(int there) { load(RAX, R12, RBP, 8, 0); shr(RAX, SURE); jump(NE, there); }
+  /** `to` = the address of the words of row rax that are not compared. Changes rax. */
   private void rest(int to) { times(RAX, RAX, (row - key) * 8); load(to, RBX, REST * 8); op(ADD, to, RAX); }
   /** Copies row rax to the registers whose address is in `to`, from the word `at` on. Changes rax and rdx. */
-  private void take(int to, int at) { take(this, to, at, row, key); }
   static void take(Asm a, int to, int at, int row, int key) {
     if (key == 1) a.lea(RDX, R14, RAX, 8, 0); else { a.times(RDX, RAX, key * 8); a.op(ADD, RDX, R14); } if (row > key) a.move(R11, RAX); for (int j = 0; j < key; j++) { a.load(RAX, RDX, j * 8); a.store(RAX, to, (at + j) * 8); }
     if (row > key) { a.times(RDX, R11, (row - key) * 8); a.op(ADD, RDX, RBX, REST * 8); for (int j = key; j < row; j++) { a.load(RAX, RDX, (j - key) * 8); a.store(RAX, to, (at + j) * 8); } }
-  }
-  /** What a test says about the next state at rbp: rax is 1 or 0. If TLC or somebody else has to look, the code goes to `no`. Only rbx, rbp and r12 to r15 stay as they were. */
-  private void test(int i, int no) {
-    load(R8, RBX, TREGS * 8); int o = 1;
-    if (i == STEP || i == IMPLIED) { load(RAX, RBX, HEAD * 8); take(R8, o); o += row; }
-    for (int j = 0; j < row; j++) { load(RAX, R12, RBP, 8, (1 + j) * 8); store(RAX, R8, (o + j) * 8); }
-    boolean own = i == VALID && apart; int none = label(), end = label();
-    if (i == VALID) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); load(RAX, RBX, RAX, 8, LENGTH * 8); if (own) { test(RAX); jump(E, none); } else store(RAX, R8, (o + row) * 8); }
-    if (deep[i]) { load(RAX, RBX, LEVEL * 8); boolean next = i == STATE || i == VALID; if (next) number(ADD, RAX, 1); store(RAX, R8, (o + row + (i == VALID ? 1 : 0)) * 8); }
-    if (holds[i] > 0 && !own) set(0, R8, holds[i] * 8);
-    move(RDI, R8); move(RSI, R12); load(RDX, RBX, TERMS * 8); if (own) { load(RAX, R12, RBP, 8, 0); move32(RAX, RAX); call(RBX, RAX, 8, LENGTH * 8); } else call(RBX, (TEST + i) * 8);
-    number(CMP, RAX, 1); jump(NE, no); load(RAX, RBX, TREGS * 8); load(RAX, RAX, 0);
-    if (own) { jump(end); here(none); number(RAX, 1); } here(end);
   }
 }

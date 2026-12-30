@@ -133,11 +133,11 @@ final class Store implements States {
   }
   /** Puts rows of the store into the list of the others, in pieces with one level each. */
   private void hand(int from, int to) { while (from < to) { int l = level(from), z = step + 2 < steps ? Math.min(to, levels[step + 2]) : to; crew.add(from, z - from, l); from = z; } }
+  /** Whether several workers still search in the order of one: with a SYMMETRY or a VIEW to the end, else for the first next states, see `Crew.FIRST`. */
+  boolean first() { return Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) || host.generated() < Crew.FIRST; }
   /** Several workers search together, if that is possible and worth it. True if they did. */
-  /** So many states are found in the order of one worker, if there are several. */
-  int upto() { return Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) ? Integer.MAX_VALUE : Crew.FIRST; }
   private boolean together() {
-    if (crews >= 2 && crew == null) { if (size < upto()) return line(); if (line != null) { line.close(); line = null; } }
+    if (crews >= 2 && crew == null) { if (first()) return line(); if (line != null) { line.close(); line = null; } }
     if (crews < 2 || !Crew.KEYED && (pack.keyed || pack.fills())) return false; long open = open(); Crew c = crew;
     if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; if (c == null) { if (old != null || live != null) { crews = 0; return false; } c = new Crew(this, crews); c.alone(single, spent); stop = tail = size; deep = 0; crew = c; }
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }
@@ -150,7 +150,7 @@ final class Store implements States {
   /** The same in the order of one worker. With a SYMMETRY or VIEW the first state that is found stands for all that count as the same one, so the numbers of states can depend on the order. */
   private boolean line() {
     Crew c = line; long open = size - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null || live != null || engine.terms.written) return false;
-    if (c == null) { c = new Crew(this, crews, true); c.alone(single, spent); line = c; if (!c.ready(open)) return false; } if (!share()) { crews = 0; return false; }
+    if (c == null) { c = new Crew(this, crews, true); c.alone(single, spent); line = c; if (!c.ready(open)) return false; } if (!share()) { crews = 0; return false; } sifts();
     long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; } more(Math.min(Rows.MOST, size + c.rows()));
     int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0; words[Loop.LISTS] = 0; cant = null; c.rests(); if (THIN) slims(); return true;
   }
@@ -247,8 +247,8 @@ final class Store implements States {
   private boolean all(boolean now) { all = now; forget(); for (int k = 0; k < masks.length; k++) words[Loop.LENGTH + k] = masks[k] = mask(changed.get(k)); return again(); }
   private boolean again() { end(); try { return begin(); } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
   /** Gives the search back. What is behind this can fail at any place, so nobody may find an address here that is not ours any more, and how long a piece is must be known without the object that made it. */
-  private void end() { if (loopAt != 0) Machine.free(loopAt, loopSize); loopAt = 0; if (shared != 0) Machine.free(shared, sharedSize); shared = 0; }
-  private boolean begin() { Loop l = loop(false); byte[] b = l.code(); loopSize = b.length; loopAt = Machine.code(b); loop = l; Run.fails(); return loopAt != 0; }
+  private void end() { if (loopAt != 0) Machine.free(loopAt, loopSize); loopAt = 0; if (shared != 0) Machine.free(shared, sharedSize); shared = 0; unsift(); }
+  private boolean begin() { Loop l = loop(false, false); byte[] b = l.code(); loopSize = b.length; loopAt = Machine.code(b); loop = l; Run.fails(); return loopAt != 0; }
   private long mask(BitSet c) {
     if (about == null || all) return -1; long m = 0;
     for (int b = 0; b < about.length; b++) if (about[b] != null) { boolean some = about[b].get(0); for (int r = about[b].nextSetBit(1); r >= 0 && !some; r = about[b].nextSetBit(r + 1)) some = c.get(r - 1); if (some) m |= 1L << b; } return m;
@@ -315,7 +315,7 @@ final class Store implements States {
   private static final int AHEAD = Math.max(1, Math.min(Loop.MANY, Integer.getInteger("stla.compile.ahead", Loop.MANY)));
   /** The search as machine code, its place, and the array that it works with: see {@link Loop}. */
   private Loop loop; private long loopAt; private int loopSize; long[] words = new long[Loop.LENGTH];
-  private Loop loop(boolean several) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, leveled()); }
+  private Loop loop(boolean several, boolean sifted) { Run.fails(); int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; return new Loop(width, compared, inside, AHEAD, whole.hold, holds, before, host.checksDeadlock(), pack.fills(), several, apart, several ? null : graph, leveled(), sifted); }
   /** Which code needs the level of a state. */
   private boolean[] leveled() { boolean[] r = new boolean[5]; for (int i = 0; i < 4; i++) r[i] = test[i] != null && test[i].leveled; r[Loop.NEXTS] = whole.leveled; return r; }
   private boolean leveled;
@@ -328,7 +328,15 @@ final class Store implements States {
   private void asks() { if (graph != null && !said.known(this)) { oneByOne = true; made = null; } }
   /** The same for several workers at once; 0 if nobody has needed it since the code was made. */
   long shared; private int sharedSize;
-  private boolean share() { if (shared != 0) return true; try { byte[] b = loop(true).code(); sharedSize = b.length; shared = Machine.code(b); Run.fails(); return shared != 0; } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
+  private boolean share() { if (shared != 0) return true; try { byte[] b = loop(true, false).code(); sharedSize = b.length; shared = Machine.code(b); Run.fails(); return shared != 0; } catch (OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); return false; } }
+  /** In the order of one worker: what looks at the lists of next states beforehand, see {@link Sift}, and the search for whoever takes them then. Without memory for these, all is left to that one. `-Dstla.compile.sift=false`, for tests: always so. */
+  long sift, taker; private int siftSize, takerSize; private static final boolean SIFT = !"false".equals(System.getProperty("stla.compile.sift"));
+  private void sifts() {
+    if (sift != 0 || !SIFT) return; try { int[] holds = new int[4]; for (int i = 0; i < 4; i++) holds[i] = test[i] == null ? -1 : test[i].hold; byte[] b = loop(true, true).code(); takerSize = b.length; taker = Machine.code(b); if (taker == 0) return;
+      b = new Sift(width, compared, inside, holds, before, pack.fills(), apart, leveled()).code(); siftSize = b.length; sift = Machine.code(b); Run.fails(); if (Run.COUNTS && sift != 0) Run.count("piece sift " + Long.toHexString(sift) + " " + siftSize); if (Run.COUNTS) Run.count("piece taker " + Long.toHexString(taker) + " " + takerSize);
+    } catch (OutOfMemoryError e) { } catch (IllegalStateException e) { Run.slip(e, "while code was made"); } if (sift == 0) unsift();
+  }
+  private void unsift() { if (sift != 0) Machine.free(sift, siftSize); if (taker != 0) Machine.free(taker, takerSize); sift = taker = 0; }
   /** Runs {@link Sweep} on the rows. `w` has its words, `said` gets what the pieces of code say, and `r` is an array of registers that is long enough for all of them. */
   void sweep(long at, long[] w, long[] said, long[] r) { rows.tell(w); Machine.search(at, w, said, r, r, engine.terms.table, engine.terms.cells); }
   /** The states with a list whose next states TLC might fail to compare up to symmetry; null if there are none. */

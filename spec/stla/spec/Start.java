@@ -116,7 +116,7 @@ public final class Start {
     tested = true; int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
     for (int i = 0; i < 4; i++) if (tests[i] != null) { if (Code.always(tests[i].all)) throw new Late("a test that always asks: " + tests[i].reasons); test[i] = Whole.test(tests[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
     rows = Rows.of(pack.total, pack.width, 1 << 13, Store.MOST); if (rows == null) throw new Late("no memory for the states");
-    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, new boolean[5]); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
+    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, new boolean[5], false); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; rows.tell(words); int k; while ((k = Machine.search(at, words, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }

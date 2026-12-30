@@ -422,9 +422,24 @@ static void tests(Path base, List<Case> out) throws IOException {
   static final Pattern[] FROM = Arrays.stream(RULES).map(r -> Pattern.compile(r[0])).toArray(Pattern[]::new);
 
   static String normal(String s) {
-    for (int i = 0; i < RULES.length; i++) s = FROM[i].matcher(s).replaceAll(RULES[i][1]);
+    s = names(s); for (int i = 0; i < RULES.length; i++) s = FROM[i].matcher(s).replaceAll(RULES[i][1]);
     return s;
   }
+  /**
+   * A checkpoint has a file with all names of TLC's table, in the order in which they stand there: a number, another one, how long the name is, and the name. The path of the program is one of them, and where it gets to moves others around. So a program can have another order only because its
+   * file has another name. The file has the same names if these are the same in any order. TLC reads them one by one and doesn't need the order.
+   */
+  static String names(String s) {
+    StringBuilder b = null; int from = 0;
+    for (int i = s.indexOf(VARS); i >= 0; i = s.indexOf(VARS, i + 1)) {
+      int at = s.indexOf('\n', i) + 1, p = at + 4; if (at == 0 || p > s.length()) break; List<String> l = new ArrayList<>(); // the first number says how many tokens there are
+      while (p + 12 <= s.length()) { int n = number(s, p + 8); if (n < 0 || n > 100000 || p + 12 + n > s.length() || number(s, p) < 0) break; l.add(s.substring(p, p + 12 + n)); p += 12 + n; }
+      if (b == null) b = new StringBuilder(); Collections.sort(l); b.append(s, from, at + 4).append(String.join("", l)); from = p;
+    }
+    return b == null ? s : b.append(s.substring(from)).toString();
+  }
+  private static final String VARS = "/vars.chkpt\n";
+  private static int number(String s, int i) { return s.charAt(i) << 24 | s.charAt(i + 1) << 16 | s.charAt(i + 2) << 8 | s.charAt(i + 3); }
 
   /** The first places where the texts differ. */
   static String diff(String a, String b) {

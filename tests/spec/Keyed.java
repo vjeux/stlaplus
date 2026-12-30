@@ -88,8 +88,38 @@ public class Keyed {
       b.append("Next == " + next + "\nSym == Permutations(Node)\n====\n"); StringBuilder c = new StringBuilder("SYMMETRY Sym\nINIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANTS\n"); StringJoiner j = new StringJoiner(", ", "  Node = {", "}\n"); for (int i = 1; i <= nodes; i++) { c.append("  n" + i + " = n" + i + "\n"); j.add("n" + i); } Files.writeString(d.resolve(N + ".tla"), b); Files.writeString(d.resolve(N + ".cfg"), c.append(j));
     }
   }
+  /**
+   * `-Dlimits=true`: constraints, action constraints, invariants and implied actions that hold for some states and not for others, with or without a SYMMETRY or VIEW. Some ask for the level, print, or can't be worked out in some states. Most of them say something about one node only, so with a symmetry it depends on the order which of
+   * two states stands for both, and what comes of it. Several workers that look at next states beforehand have to come to the same end as one, with the same lines in the same order.
+   */
+  private static void limits(Path d, long seed, int count) throws Exception {
+    Map<String, String[]> about = Map.ofEntries(Map.entry("own", new String[] {"own # n1", "own \\in {none, n1}"}), Map.entry("to", new String[] {"to[n1] = none", "\\E x \\in Node : to[x] = none"}), Map.entry("up", new String[] {"Cardinality(up) < 2", "n1 \\notin up"}), Map.entry("at", new String[] {"at[n1] < 2", "\\A x \\in Node : at[x] < 2"}),
+      Map.entry("q", new String[] {"Len(q) < 2", "q = <<>> \\/ q[1] # n1"}), Map.entry("net", new String[] {"\\E e \\in Node \\X Node : ~net[e]", "~net[<<n1, n1>>]"}), Map.entry("sees", new String[] {"sees[n1] # Node", "n1 \\notin sees[n1]"}), Map.entry("st", new String[] {"st[n1] # \"busy\"", "\\E x \\in Node : st[x] = \"idle\""}),
+      Map.entry("rec", new String[] {"rec.own # n1", "rec.num[n1] < 2"}), Map.entry("ff", new String[] {"ff[n1][n1] = 0", "\\E x \\in Node : ff[x][x] = 0"}), Map.entry("lg", new String[] {"Len(lg[n1]) < 2", "\\A x \\in Node : Len(lg[x]) < 2"}), Map.entry("vs", new String[] {"vs # Val", "Cardinality(vs) < 2"}));
+    for (int k = 0; k < count; k++) {
+      r = new Random(seed * 1000003 + k); int nodes = 2 + r.nextInt(2), far = (nodes > 2 ? 4 : 5) + r.nextInt(3), kind = r.nextInt(6); List<Var> l = all(""), use = new ArrayList<>(); Collections.shuffle(l, r); for (Var v : l) if (use.size() < 1 + k % 3 && about.containsKey(v.name)) use.add(v);
+      String N = "L" + k; boolean sym = kind < 3, view = kind == 2 || kind == 3, bound = one(3); StringBuilder b = new StringBuilder("---- MODULE " + N + " ----\nEXTENDS Naturals, Sequences, FiniteSets, TLC\nCONSTANTS Node, Val, none, n1, Top\nVARIABLES " + String.join(", ", use.stream().map(v -> v.name).toList()) + ", n\n");
+      String vars = "<<" + String.join(", ", use.stream().map(v -> v.name).toList()) + ", n>>"; b.append("vars == " + vars + "\nat0 == Cardinality(Val)\nran0 == {CHOOSE x \\in Val : TRUE}\nn1x == none\nBad == [x \\in Node |-> 0]\nInit == " + String.join(" /\\ ", use.stream().map(v -> v.name + " = " + v.init).toList()) + " /\\ n = 0\n");
+      StringJoiner next = new StringJoiner(" \\/ "); int m = 0;
+      for (int q = 0; q < 2 + r.nextInt(3); q++) { Var w = use.get(q % use.size()); b.append("A" + m + "(i, j, v) == " + (bound ? "" : "n < " + far + " /\\ ") + (one(4) ? "n' = n" : "n' = n + 1") + " /\\ " + w.steps[r.nextInt(w.steps.length)]); for (Var v : use) if (v != w) b.append(" /\\ UNCHANGED " + v.name); b.append("\n"); next.add("(\\E i, j \\in Node, v \\in Val : A" + m++ + "(i, j, v))"); }
+      b.append("Next == " + next + "\n"); StringBuilder c = new StringBuilder(); if (sym) { b.append("Sym == Permutations(Node)\n"); c.append("SYMMETRY Sym\n"); } if (view) { b.append("View == <<" + use.get(0).name + (one(2) ? ", n" : "") + ">>\n"); c.append("VIEW View\n"); }
+      if (bound) { b.append("Far == n < " + far + "\n"); c.append("CONSTRAINT Far\n"); }
+      if (one(2)) { b.append("Small == " + limit(about, use, far, false) + "\n"); c.append("CONSTRAINT Small\n"); }
+      if (one(2)) { b.append("Step == " + limit(about, use, far, true) + "\n"); c.append("ACTION_CONSTRAINT Step\n"); }
+      if (one(2)) { b.append("Inv == " + limit(about, use, far + 2, false) + "\n"); c.append("INVARIANT Inv\n"); }
+      if (one(3)) { b.append("Never == [][" + limit(about, use, far + 2, true) + "]_vars\n"); c.append("PROPERTY Never\n"); }
+      b.append("====\n"); c.append("INIT Init\nNEXT Next\n" + (one(3) ? "" : "CHECK_DEADLOCK FALSE\n") + "CONSTANTS\n  Top = 2\n  none = none\n  v1 = v1\n  v2 = v2\n  Val = {v1, v2}\n"); StringJoiner j = new StringJoiner(", ", "  Node = {", "}\n"); for (int i = 1; i <= nodes; i++) { c.append("  n" + i + " = n" + i + "\n"); j.add("n" + i); }
+      Files.writeString(d.resolve(N + ".tla"), b); Files.writeString(d.resolve(N + ".cfg"), c.append(j));
+    }
+  }
+  /** One such predicate, about a state or about a step: then it says something about the next state, and in one of three about both. */
+  private static String limit(Map<String, String[]> about, List<Var> use, int far, boolean step) {
+    Var v = use.get(r.nextInt(use.size())); String x = p(about.get(v.name)), n = "n"; if (step) { x = x.replaceAll("\\b" + v.name + "\\b", v.name + "'"); if (one(3)) x = "(" + v.name + "' # " + v.name + " \\/ " + x + ")"; n = one(2) ? "n" : "n'"; } int at = 1 + r.nextInt(Math.max(1, far - 1));
+    return switch (r.nextInt(11)) { case 0, 1 -> x; case 2, 3 -> n + " < " + at + " \\/ " + x; case 4 -> n + " # " + at + " \\/ " + x; case 5 -> "TLCGet(\"level\") < " + (at + 1) + " \\/ " + x; case 6 -> "TLCGet(\"level\") < " + (far - 1);
+      case 7 -> "(" + n + " # " + at + " \\/ PrintT(<<\"" + (step ? "step" : "state") + "\", " + n + ">>)) /\\ " + x; case 8 -> n + " < " + at + " \\/ (" + x + ") \\/ Bad[none] = 0"; case 9 -> "\\A s \\in SUBSET Node : Cardinality(s) < 2 \\/ " + n + " < " + at + " \\/ " + x; default -> n + " < " + (far - 1) + " /\\ (" + x + " \\/ " + n + " < " + at + ")"; };
+  }
   public static void main(String[] a) throws Exception {
-    Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); if (Boolean.getBoolean("mixed")) { mixed(d, seed, n); return; } if (Boolean.getBoolean("written")) { written(d, seed, n); return; } if (Boolean.getBoolean("apart")) { apart(d, seed, n); return; }
+    Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); if (Boolean.getBoolean("mixed")) { mixed(d, seed, n); return; } if (Boolean.getBoolean("written")) { written(d, seed, n); return; } if (Boolean.getBoolean("apart")) { apart(d, seed, n); return; } if (Boolean.getBoolean("limits")) { limits(d, seed, n); return; }
     for (int k = 0; k < n; k++) {
       r = new Random(seed * 1000003 + k); String odd = one(3) ? p("\"s\"", "i", "{1}", "<<1>>", "none") : ""; List<Var> l = all(odd); Collections.shuffle(l, r); int m = 2 + r.nextInt(4); List<Var> use = new ArrayList<>(l.subList(0, m)); if (!odd.equals("") && use.stream().noneMatch(v -> v.name.equals("odd"))) for (Var v : l) if (v.name.equals("odd")) use.add(v); Var at = null; for (Var v : all(odd)) if (v.name.equals("at")) at = v;
       boolean needs = false; for (Var v : use) for (String s : v.steps) needs |= s.contains("at[") && !v.name.equals("at"); boolean has = false; for (Var v : use) has |= v.name.equals("at"); if (needs && !has) use.add(at); boolean up = false; for (Var v : use) up |= v.name.equals("up"); if (!up) for (int i = 0; i < use.size(); i++) if (use.get(i).name.equals("msgs")) for (Var v : l) if (v.name.equals("up")) { use.add(v); break; }

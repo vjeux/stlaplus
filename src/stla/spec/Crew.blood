@@ -17,7 +17,7 @@ namespace stla
 //
 // TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
 //
-// With a SYMMETRY or a VIEW the numbers of states can depend on the order. There, and for the first states of all others, they work in the order of one worker, see {@link #line}: the helpers only make the lists of next states, and the thread that has the store takes these one after the other, as they stand in the queue.
+// With a SYMMETRY or a VIEW the numbers of states can depend on the order. There, and at the beginning for all others, they work in the order of one worker, see {@link #line}: the helpers only make the lists of next states, and the thread that has the store takes these one after the other, as they stand in the queue.
 // class stla.spec.Crew
 @derive(Copy, Eq) pub struct Crew { pub r: u32 }
 pub const Crew.null: Crew = Crew { r: 0 }
@@ -215,8 +215,8 @@ pub const Crew.GAIN: f64 = 1.1f64
 // What stands there for a row without a state instead of the number of the row that it came from.
 // Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone.
 // Whether the states are found in the order of one worker. Then the others only make the lists of next states, and the thread that has the store takes these in the order of the queue: it alone looks for the states and gives them their rows. So every run finds the same states in the same order, with the same numbers.
-// Without a SYMMETRY or VIEW, too, so many states are found in the order of one worker, and those behind them in any order. Most specifications with an error have it within that many. Then each run reports the same one, with the same trace: the one that TLC with one worker reports. For all states that would cost too much where they are cheap.
-// `-Dstla.compile.crew.first=N`, for tests; with less than usual in `LEAST` it is 0.
+// Without a SYMMETRY or VIEW, too, the workers search in the order of one until there are so many next states, and in any order from then on. Most specifications with an error have it before that. Then each run reports the same one, with the same trace: the one that TLC with one worker reports.
+// One thread takes all lists then, so it's the number of next states that says what this can cost, and not the number of states. For all of them it would cost too much where states are cheap. `-Dstla.compile.crew.first=N`, for tests; with less than usual in `LEAST` it is 0.
 // `-Dstla.compile.crew.order=true`, for tests: always so.
 @inline(always) pub fn Crew.init_Store_int(this: Crew, s: Store, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Crew.init_Store_int_boolean(this, s, n, false, vm, mut th)?
@@ -893,6 +893,7 @@ pub fn Crew.judge(this: Crew, t: i64, vm: VM) {
     return ()
 }
 
+// How many next states of the first k states are not in the lists any more, because they were known.
 // The lists that somebody makes or that wait: number k stands at the place k % length. So many were begun, and so many were taken.
 // The next state that nobody makes a list for, and the end of those that are there; the level of the state that is taken now, and where the next level begins.
 // So many states get their lists together: as many as take about 50 microseconds. It is measured all the time: at the beginning everything is slower.
@@ -1376,7 +1377,7 @@ pub fn Crew.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Crew.END_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_end, 0, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Crew.KEYED_set(Boolean.getBoolean(S_stla_compile_crew_keyed, Boolean.on(vm, mut th)?, mut th)?, vm)
     Crew.WHY_set(Arr.from([S_nothing_left.r, S_more_room.r, S_TLC.r, S_answers.r, S_stopped.r, S_test.r, S_slow.r], C_Str, vm, mut th)?, vm)
-    Crew.FIRST_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_first, if Crew.LEAST_(vm) < 256 { 0i32 } else { 65536 }, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
+    Crew.FIRST_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_first, if Crew.LEAST_(vm) < 256 { 0i32 } else { 524288 }, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Crew.ORDER_set(Boolean.getBoolean(S_stla_compile_crew_order, Boolean.on(vm, mut th)?, mut th)?, vm)
     Crew.MUCH_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_compile_crew_much, 4096, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
     Crew.NONE_set(LongArr.new(32, vm, mut th)?, vm)
@@ -1418,14 +1419,17 @@ pub const Crew_Lists.null: Crew_Lists = Crew_Lists { r: 0 }
 @inline(always) @overflow(wrap) pub fn Crew_Lists.level_set(this: Crew_Lists, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Crew_Lists.ready_(this: Crew_Lists, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) != 0 }
 @inline(always) pub fn Crew_Lists.ready_set(this: Crew_Lists, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Lists.gone_(this: Crew_Lists, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Lists.gone_set(this: Crew_Lists, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Crew_Lists.init(this: Crew_Lists, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.at_set(LongArr.new(65, vm, mut th)?, vm)
+    this.gone_set(IntArr.new(65, vm, mut th)?, vm)
     return ()
 }
 pub fn Crew_Lists.new(vm: VM, mut th: Th) -> Crew_Lists needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Crew_Lists { r: alloc(C_Crew_Lists, 8, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Crew_Lists { r: alloc(C_Crew_Lists, 9, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1869,6 +1873,7 @@ pub fn Crew_Hand.make_Crew_Lists(this: Crew_Hand, l: Crew_Lists, vm: VM, mut th:
     try {
         n = Crew_Hand.make_int_int_int(this, l.nn(0x8d4ef1c)?.from__(vm), l.nn(0x23ff692)?.to_(vm), l.nn(0x5ed0cae)?.level_(vm), vm, mut th)?
         if n > 0 {
+            Crew_Hand.sift(this, l, n, vm, mut th)?
             let sf = th.enter(2, 2, vm)?
             let o: LongArr = l.nn(0x9c2d9c3)?.out_(vm).keep(sf, 0, vm)
             System.arraycopy(Object { r: this.w_(vm).r }.keep(sf, 1, vm), Loop.AT, Object { r: l.nn(0x77f457e)?.at_(vm).r }, 0, n + 1, System.on(vm, mut th)?, mut th)?
@@ -1915,6 +1920,34 @@ pub fn Crew_Hand.make_Crew_Lists(this: Crew_Hand, l: Crew_Lists, vm: VM, mut th:
     } }
     mm2.exit(vm, mut th)
     return ()
+}
+
+/// Looks at the next states in these lists as far as possible, see {@link Sift}.
+@overflow(wrap)
+pub fn Crew_Hand.sift(this: Crew_Hand, l: Crew_Lists, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.this_0_(vm).s_(vm).nn(0x343612e)?.sift_(vm) == 0i64 {
+        Arrays.fill_ints_int_int_int(l.nn(0xb070f47)?.gone_(vm), 0, n + 1, 0, vm, mut th)?
+        return ()
+    }
+    let sf = th.enter(1, 1, vm)?
+    let w: LongArr = this.w_(vm).keep(sf, 0, vm)
+    let had: LongArr = l.nn(0x77f457e)?.at_(vm)
+    System.arraycopy(Object { r: w.r }, Loop.AT, Object { r: had.r }, 0, n + 1, System.on(vm, mut th)?, mut th)?
+    w.set(Loop.PHASE, 0i64, 0x34893c2, vm)?
+    this.asked_set(-1, vm)
+    while Machine.search(this.this_0_(vm).s_(vm).nn(0x343612e)?.sift_(vm), w, this.out_(vm), this.regs_(vm), this.tregs_(vm), this.answers_(vm), this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0xb160411)?.cells_(vm), vm) == Loop.HERE {
+        th.poll(vm)
+        w.set(Loop.PHASE, (if Crew_Hand.asks(this, Loop.HERE, vm, mut th)? { 1i32 } else { 2 }).to_i64(), 0x34893c2, vm)?
+    }
+    let k: i32 = 0
+    {
+        let i: i32 = 0
+        while i < n {
+            l.nn(0xb070f47)?.gone_(vm).set(i + 1, { let t1: i32 = k + idiv((((had.at(i + 1, 0xa90c5ae, vm)? - had.at(i, 0xa90c5ae, vm)?) - w.at((Loop.AT + i) + 1, 0x05086db, vm)?) + w.at(Loop.AT + i, 0x05086db, vm)?).to_i32(), this.this_0_(vm).s_(vm).nn(0xe2abe94)?.width_(vm) + 2)?; k = t1; t1 }, 0xc41c6ac, vm)?
+            i = i + 1
+        }
+    }
+    th.sp = sf; return ()
 }
 
 /// How many of these states have their lists now, from the first one on.
@@ -2007,16 +2040,15 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
             if this.this_0_(vm).ending_(vm) {
                 break
             }
+            if !Store.first(this.this_0_(vm).s_(vm).nn(0x3b6f7d3)?, vm, mut th)? {
+                let _ = Crew_Hand.give(this, Crew.STOP, vm, mut th)?
+                break
+            }
         }
         if ((Crew.END_(Crew.on(vm, mut th)?) > 0) && (({ let t4: Crew = this.this_0_(vm); let t5: i32 = t4.tested_(vm) + 1; t4.tested_set(t5, vm); t5 }) > Crew.END_(Crew.on(vm, mut th)?))) {
             let _ = Crew_Hand.give(this, Crew.TESTED, vm, mut th)?
             break
         }
-        if w.at(Loop.SIZE, 0x05086db, vm)? >= Store.upto(this.this_0_(vm).s_(vm).nn(0xe6963ff)?, vm, mut th)?.to_i64() {
-            let _ = Crew_Hand.give(this, Crew.STOP, vm, mut th)?
-            break
-        }
-        // from now on they search in any order
         if this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0x140d4e4)?.written_(vm) {
             let _ = Crew_Hand.give(this, Crew.STOP, vm, mut th)?
             break
@@ -2099,14 +2131,16 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
             this.out_set(l.out_(vm), vm)
             l.out_set(o, vm)
             System.arraycopy(Object { r: l.at_(vm).r }, 0, Object { r: w.r }, Loop.AT, l.n_(vm) + 1, System.on(vm, mut th)?, mut th)?
-            if !Crew_Hand.in_(this, me, l.n_(vm), level, false, vm, mut th)? {
+            let ok: bool = Crew_Hand.in_(this, me, l.n_(vm), level, vm, mut th)?
+            let t9: Crew = this.this_0_(vm); t9.made_set(t9.made_(vm) + l.gone_(vm).at(this.this_0_(vm).first1_(vm) - me, 0xf788545, vm)?.to_i64(), vm)
+            if !ok {
                 break
             }
             me = me + l.n_(vm)
         }
-        while ((me < l.to_(vm)) && (({ let t9: i32 = Crew_Hand.make_int_int_int(this, me, l.to_(vm), level, vm, mut th)?; l.n_set(t9, vm); t9 }) > 0)) {
+        while ((me < l.to_(vm)) && (({ let t10: i32 = Crew_Hand.make_int_int_int(this, me, l.to_(vm), level, vm, mut th)?; l.n_set(t10, vm); t10 }) > 0)) {
             th.poll(vm)
-            if !Crew_Hand.in_(this, me, l.n_(vm), level, false, vm, mut th)? {
+            if !Crew_Hand.in_(this, me, l.n_(vm), level, vm, mut th)? {
                 break
             }
             me = me + l.n_(vm)
@@ -2115,7 +2149,7 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
             break
         }
         if me < l.to_(vm) {
-            w.set(Loop.HEAD, { let t10: i64 = me.to_i64(); w.set(Loop.AHEAD, t10, 0x34893c2, vm)?; t10 }, 0x34893c2, vm)?
+            w.set(Loop.HEAD, { let t11: i64 = me.to_i64(); w.set(Loop.AHEAD, t11, 0x34893c2, vm)?; t11 }, 0x34893c2, vm)?
             w.set(Loop.LISTS, 0i64, 0x34893c2, vm)?
             w.set(Loop.LIMIT, (me + 1).to_i64(), 0x34893c2, vm)?
             w.set(Loop.PHASE, 0i64, 0x34893c2, vm)?
@@ -2124,7 +2158,7 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
             if !Crew_Hand.lists(this, me, vm, mut th)? || !Crew_Hand.fill(this, me, vm, mut th)? {
                 break
             }
-            if !Crew_Hand.in_(this, me, 1, level, false, vm, mut th)? {
+            if !Crew_Hand.in_(this, me, 1, level, vm, mut th)? {
                 break
             }
             if (me + 1) < l.to_(vm) {
@@ -2145,7 +2179,7 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
         mm11.enter(vm, mut th)?
         try {
             {
-                let t11: Crew = this.this_0_(vm); t11.taken_set(t11.taken_(vm) + 1i64, vm)
+                let t12: Crew = this.this_0_(vm); t12.taken_set(t12.taken_(vm) + 1i64, vm)
                 if ((this.this_0_(vm).idle_(vm) > 0) && ((this.this_0_(vm).begun1_(vm) - this.this_0_(vm).taken_(vm)) <= (this.this_0_(vm).ring_(vm).len(0xce3e418, vm)? / 2).to_i64())) && (this.this_0_(vm).next1_(vm) < this.this_0_(vm).ready1_(vm)) {
                     Object.notifyAll(Object { r: this.this_0_(vm).r }, vm, mut th)?
                 }
@@ -2159,10 +2193,10 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
         } }
         mm11.exit(vm, mut th)
     }
-    let t12: Crew = this.this_0_(vm); t12.made_set(t12.made_(vm) + ldiv(w.at(Loop.WORDS, 0x05086db, vm)?, n.to_i64())?, vm)
+    let t13: Crew = this.this_0_(vm); t13.made_set(t13.made_(vm) + ldiv(w.at(Loop.WORDS, 0x05086db, vm)?, n.to_i64())?, vm)
     w.set(Loop.WORDS, 0i64, 0x34893c2, vm)?
     if this.stuck_(vm) >= 0 {
-        let _ = { let t13: Map = this.this_0_(vm).begun_(vm); let t14: Object = Object { r: Integer.valueOf_int(this.stuck_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); let t15: Object = Object { r: Integer.valueOf_int(this.found_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Map.put_v(t13.nn(0x3bd7e71)?, t14, t15, vm, mut th)? }
+        let _ = { let t14: Map = this.this_0_(vm).begun_(vm); let t15: Object = Object { r: Integer.valueOf_int(this.stuck_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 2, vm); let t16: Object = Object { r: Integer.valueOf_int(this.found_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 1, vm); Map.put_v(t14.nn(0x3bd7e71)?, t15, t16, vm, mut th)? }
     }
     th.sp = sf; return ()
 }
@@ -2173,7 +2207,7 @@ pub fn Crew_Hand.takes(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
 
 /// Looks for the next states of `n` states from `me` on, whose lists are there. False if the phase is over.
 @overflow(wrap)
-pub fn Crew_Hand.in_(this: Crew_Hand, me: i32, n: i32, level: i32, again: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Crew_Hand.in_(this: Crew_Hand, me: i32, n: i32, level: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, 3, vm)?
     let w: LongArr = this.w_(vm).keep(sf, 0, vm)
     let had: i32 = w.at(Loop.SIZE, 0x05086db, vm)?.to_i32()
@@ -2380,7 +2414,7 @@ pub fn Crew_Hand.piece(this: Crew_Hand, p: i64, vm: VM, mut th: Th) needs { Os }
 }
 
 pub fn Crew_Hand.search(this: Crew_Hand, vm: VM) -> i32 needs { Os } fails { Ex } {
-    return Machine.search(this.this_0_(vm).s_(vm).nn(0x0916ec5)?.shared_(vm), this.w_(vm), this.out_(vm), this.regs_(vm), this.tregs_(vm), this.answers_(vm), this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0xb160411)?.cells_(vm), vm)
+    return Machine.search(if (this.this_0_(vm).order_(vm) && (this.me_(vm) == 0)) && (this.this_0_(vm).s_(vm).nn(0x21298c6)?.taker_(vm) != 0i64) { this.this_0_(vm).s_(vm).nn(0x21298c6)?.taker_(vm) } else { this.this_0_(vm).s_(vm).nn(0x0916ec5)?.shared_(vm) }, this.w_(vm), this.out_(vm), this.regs_(vm), this.tregs_(vm), this.answers_(vm), this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm).nn(0xb160411)?.cells_(vm), vm)
 }
 
 pub fn Crew_Hand.give(this: Crew_Hand, why: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -2656,7 +2690,7 @@ pub fn Crew_Hand.asks(this: Crew_Hand, k: i32, vm: VM, mut th: Th) -> bool needs
     this.asked_set(at, vm)
     loop {
         th.poll(vm)
-        if this.out_(vm).at(p, 0x528f275, vm)? >= 0i64 {
+        if (this.out_(vm).at(p, 0x528f275, vm)?.to_u64() >> Loop.SURE.to_i64().to_u64()).to_i64() == 0i64 {
             {
                 let i: i32 = 0
                 while i < 4 {
