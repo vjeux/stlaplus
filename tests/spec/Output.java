@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.ut
  * If something is different, TLC runs once more. If that run is like ours, it isn't counted as a difference, but named.
  * Both outputs of each difference are kept in a folder, which it prints (`-Dkeep=FOLDER`: this one).
  *
- * `-Dall=OPTIONS`: options for TLC and for all versions. `-Dworkers=4`: only the numbers and the states count, in any order. `-Dnames=N`: so many names of models are printed. Times, numbers of processes and seeds are left out, and the chance of a collision, which the store leaves out where there is none.
+ * `-Dall=OPTIONS`: options for TLC and for all versions. `-Dworkers=4`: only the numbers and the states count, in any order; after an error, and with a view or a symmetry, only the numbers. `-Dnames=N`: so many names of models are printed. Times, numbers of processes and seeds are left out, and the chance of a collision, which the store leaves out where there is none.
  * With another collector TLC's first warning is about that, and then no other one comes twice, see `Hush`: so all runs have the parallel one.
  * Java writes a file for each process with numbers about it, and warns if another process has that file. So it doesn't write any here.
  * An overflow of the stack, or a run that takes longer than 60 seconds, says nothing about the values, and counts apart.
@@ -34,11 +34,13 @@ public class Output {
       StringBuilder b = new StringBuilder(); boolean deep = false; List<String> lines = Files.readAllLines(o, StandardCharsets.ISO_8859_1);
       for (String s : lines) { deep |= s.contains("StackOverflowError") || s.contains("stack overflow"); if (!s.isBlank() && !DROPPED.matcher(s).matches()) b.append(s.replaceAll(" at \\([0-9-]+ [0-9:]+\\)| at [0-9-]+ [0-9:]+", "").replaceAll("/tmp/[^ ]*/", "")).append('\n'); }
       long code = 0; if (Files.exists(n)) for (String s : Files.readAllLines(n, StandardCharsets.ISO_8859_1)) if (s.startsWith("total: ")) code = Long.parseLong(s.split(" ")[1]);
-      String states = Files.exists(d) ? Files.readString(d, StandardCharsets.ISO_8859_1) : null; return new R(deep ? "deep" : WORKERS > 1 ? several(b.toString()) : b.toString(), p.exitValue(), states == null || WORKERS == 1 ? states : sorted(states), code, states, String.join("\n", lines));
+      String states = Files.exists(d) ? Files.readString(d, StandardCharsets.ISO_8859_1) : null; return new R(deep ? "deep" : WORKERS > 1 ? several(b.toString()) : b.toString(), p.exitValue(), states == null || WORKERS == 1 ? states : chance(b, dir, model) ? null : sorted(states), code, states, String.join("\n", lines));
     } finally { delete(t); }
   }
   /** With several workers only what doesn't depend on who comes first: how many states there are. If a run ends with an error, only that. */
   private static String several(String t) { if (t.contains("Parsing or semantic analysis failed")) return t; if (t.contains("Error:")) return "an error"; StringBuilder b = new StringBuilder(); t.lines().filter(l -> l.contains("states generated")).forEach(b::append); return b.toString(); }
+  /** With several workers: whether it depends on the moment which states they find. After an error it does, and with a view or a symmetry the first state that somebody finds stands for all others of its kind. */
+  private static boolean chance(CharSequence text, Path dir, String model) throws Exception { return WORKERS > 1 && (text.toString().contains("Error:") || Files.readString(dir.resolve(model + ".cfg"), StandardCharsets.ISO_8859_1).matches("(?s).*\\b(VIEW|SYMMETRY)\\b.*")); }
   private static String sorted(String states) { String[] l = states.split("State \\d+:"); Arrays.sort(l); return String.join("\n", l); }
 
   /** The model with the invariant, in a folder of its own; null if the states can't be written like this. */
@@ -72,7 +74,7 @@ public class Output {
     for (String m : all) f.add(x.submit(() -> {
       Found[] r = new Found[what.size()]; for (int i = 0; i < r.length; i++) r[i] = new Found(); boolean dumps = ways.contains("dump") || ways.contains("values"); R t = run(tlc, m, dir, dumps, false);
       if (t.none()) return new Model(t.text, r); if (t.text.contains("Parsing or semantic analysis failed")) return new Model("not parsed", r); R plain = new R(t.text, t.exit, null, 0, null, t.raw);
-      Path v = ways.contains("values") ? values(m, dir, t.file) : null; R w = v == null ? null : run(tlc, m + "Values", v, false, false); if (w != null && (w.none() || w.exit != t.exit || w.text.contains(INVARIANT) || !numbers(w.text).equals(numbers(t.text)))) w = null;
+      Path v = ways.contains("values") && !chance(t.raw, dir, m) ? values(m, dir, t.file) : null; R w = v == null ? null : run(tlc, m + "Values", v, false, false); if (w != null && (w.none() || w.exit != t.exit || w.text.contains(INVARIANT) || !numbers(w.text).equals(numbers(t.text)))) w = null;
       try {
         for (int i = 0; i < r.length; i++) for (String way : new String[] {"dump", "plain", "values"}) {
           if (!ways.contains(way) || way.equals("values") && w == null) continue; R q = way.equals("values") ? run(what.get(i), m + "Values", v, false, true) : run(what.get(i), m, dir, way.equals("dump"), true); if (q.none()) { r[i].none++; continue; }

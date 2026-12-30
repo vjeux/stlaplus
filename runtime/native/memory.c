@@ -54,7 +54,7 @@ static void forget(char *p, size_t bytes) {
 size_t stla_block(size_t bytes) { void *p = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? 0 : (size_t) p; }
 /// Gives a whole block back.
 void stla_leave(size_t at, size_t bytes) { munmap((void *) at, bytes); }
-/// Gives the memory of a part of a block back, and keeps its addresses: whoever uses it again finds zeros. Both numbers are multiples of 65536.
+/// Gives the memory of a part of a block back, and keeps its addresses: whoever uses it again finds zeros. `bytes` is a multiple of 65536, `at` only one of the page size: the system promises no more for a block.
 void stla_drop(size_t at, size_t bytes) { forget((char *) at, bytes); }
 
 // The remainders of numbers with a point. The C library has a new version of these two since 2.38, which leaves `errno` alone; the results are the same, because they are always exact. With the old ones the program also runs where the C library is

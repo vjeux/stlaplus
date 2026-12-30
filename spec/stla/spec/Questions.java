@@ -76,53 +76,55 @@ final class Questions {
   // ---------------------------------------------------------------- values from words
 
   /** How to put one value together. */
-  abstract static class Part { abstract Value make(long[] w); /** The number of its form without the value itself. Asks if there is no such way. */ int form(long[] w) { throw no("no short way"); }
-    /** `s.member(x)` for this set and the value with form `x`. */ boolean has(Terms t, long[] w, int x) { return t.has(form(w), x); } }
-  private final class Constant extends Part { final Value v; final boolean kept; private int f; Constant(Value v) { this.v = v; kept = !Compiler.plain(v); } @Override Value make(long[] w) { if (kept) quiet.uses(); return v; } @Override int form(long[] w) { return f != 0 ? f : (f = Terms.form(terms.of(v))); } @Override boolean has(Terms t, long[] w, int x) { return among(v, x); } }
+  abstract static class Part { abstract Value make(long[] w); /** The number of its form without the value itself. Asks if there is no such way. */ int form(Terms t, long[] w) { throw no("no short way"); }
+    /** `s.member(x)` for this set and the value with form `x`. */ boolean has(Terms t, long[] w, int x) { return t.has(form(t, w), x); } }
+  /** For what only the values themselves can do. Whoever has a view of them comes back under the monitor, and what is found there once is kept. */
+  private Terms own(Terms t) { if (t != terms) throw no("not beside the others"); return t; }
+  private final class Constant extends Part { final Value v; final boolean kept; private volatile int f; Constant(Value v) { this.v = v; kept = !Compiler.plain(v); } @Override Value make(long[] w) { if (kept) quiet.uses(); return v; } @Override int form(Terms t, long[] w) { return f != 0 ? f : (f = Terms.form(own(t).of(v))); } @Override boolean has(Terms t, long[] w, int x) { own(t); return among(v, x); } }
   /** A constant that is made again each time, see `renew`. `like`: the one that is kept here. Nobody gets it, so it never has a list, and the short way only looks at what it is made of. */
-  private final class Again extends Part { final java.util.function.Supplier<Value> value; final Value like; Again(java.util.function.Supplier<Value> v, Value like) { value = v; this.like = like; } @Override Value make(long[] w) { return value.get(); } @Override boolean has(Terms t, long[] w, int x) { return among(like, x); } }
+  private final class Again extends Part { final java.util.function.Supplier<Value> value; final Value like; Again(java.util.function.Supplier<Value> v, Value like) { value = v; this.like = like; } @Override Value make(long[] w) { return value.get(); } @Override boolean has(Terms t, long[] w, int x) { own(t); return among(like, x); } }
   /** What TLC has for a name of the specification, made again: its own object must stay as it is. */
-  private final class Own extends Part { final SymbolNode name; Own(SymbolNode n) { name = n; } @Override Value make(long[] w) { return quiet.own(name); } @Override boolean has(Terms t, long[] w, int x) { quiet.allow(Integer.MAX_VALUE); return among(quiet.own(name), x); } }
+  private final class Own extends Part { final SymbolNode name; Own(SymbolNode n) { name = n; } @Override Value make(long[] w) { return quiet.own(name); } @Override boolean has(Terms t, long[] w, int x) { own(t); quiet.allow(Integer.MAX_VALUE); return among(quiet.own(name), x); } }
   /** A description whose registers are places in the list of words. It has no parts that are descriptions. */
   private final class Put extends Part { final V like; Put(V like) { this.like = like; } @Override Value make(long[] w) { return V2.build(like, w, kept); }
-    @Override int form(long[] w) {
-      if (like instanceof V.Any) return Terms.form(w[((V.Any) like).r]); if (like instanceof V.Int) return terms.atom(Terms.INT, (int) w[((V.Int) like).r]); if (like instanceof V.Bool) return terms.atom(Terms.BOOL, w[((V.Bool) like).r] != 0 ? 1 : 0);
-      if (like instanceof V.Str) return terms.atom(Terms.STR, (int) w[((V.Str) like).r]); if (like instanceof V.Mod) return terms.atom(Terms.MOD, (int) w[((V.Mod) like).r]);
+    @Override int form(Terms t, long[] w) {
+      if (like instanceof V.Any) return Terms.form(w[((V.Any) like).r]); if (like instanceof V.Int) return t.atom(Terms.INT, (int) w[((V.Int) like).r]); if (like instanceof V.Bool) return t.atom(Terms.BOOL, w[((V.Bool) like).r] != 0 ? 1 : 0);
+      if (like instanceof V.Str) return t.atom(Terms.STR, (int) w[((V.Str) like).r]); if (like instanceof V.Mod) return t.atom(Terms.MOD, (int) w[((V.Mod) like).r]);
       if (like instanceof V.Set) {
-        V.Set s = (V.Set) like; if (members == null) { members = new int[s.list.length]; for (int i = 0; i < members.length; i++) members[i] = Terms.form(terms.of(s.list[i])); }
-        int n = 0; for (int r : s.w) n += Long.bitCount(w[r]); int[] f = new int[n]; n = 0; for (int j = 0; j < s.w.length; j++) for (long b = w[s.w[j]]; b != 0; b &= b - 1) f[n++] = members[j * V.EACH + Long.numberOfTrailingZeros(b)]; return terms.tuple(Terms.SET, f, n);
+        V.Set s = (V.Set) like; if (members == null) { int[] all = new int[s.list.length]; for (int i = 0; i < all.length; i++) all[i] = Terms.form(own(t).of(s.list[i])); members = all; }
+        int n = 0; for (int r : s.w) n += Long.bitCount(w[r]); int[] f = new int[n]; n = 0; for (int j = 0; j < s.w.length; j++) for (long b = w[s.w[j]]; b != 0; b &= b - 1) f[n++] = members[j * V.EACH + Long.numberOfTrailingZeros(b)]; return t.tuple(Terms.SET, f, n);
       }
-      return Terms.form(terms.of(make(w)));
+      return Terms.form(own(t).of(make(w)));
     }
     /** For a set with bits: the forms of all that can be in it, in TLC's order. */
-    private int[] members;
+    private volatile int[] members;
   }
-  private static int[] forms(Part[] p, int n, long[] w) { int[] r = new int[n]; for (int i = 0; i < n; i++) r[i] = p[i].form(w); return r; }
+  private static int[] forms(Terms t, Part[] p, int n, long[] w) { int[] r = new int[n]; for (int i = 0; i < n; i++) r[i] = p[i].form(t, w); return r; }
   private static Value[] make(Part[] p, int n, long[] w) { Value[] r = new Value[n]; for (int i = 0; i < n; i++) r[i] = p[i].make(w); return r; }
-  private final class Function extends Part { final V.Fcn like; final Part[] parts; private int[] head; Function(V.Fcn l, Part[] p) { like = l; parts = p; }
-    @Override int form(long[] w) {
-      int[] v = forms(parts, parts.length, w); if (like.kind == V.TUPLE) return terms.tuple(Terms.TUPLE, v, v.length);
-      if (head == null) { Value[] d = like.dom; head = new int[like.kind == V.INTERVAL ? 1 : d.length]; for (int i = 0; i < head.length; i++) head[i] = like.kind == V.INTERVAL ? d.length == 0 ? 1 : ((IntValue) d[0]).val : like.kind == V.RECORD ? kept.add(((StringValue) d[i]).val) : Terms.form(terms.of(d[i])); }
-      return terms.function(like.kind == V.INTERVAL ? Terms.INTERVAL : like.kind == V.RECORD ? Terms.RECORD : Terms.FUNCTION, head, v);
+  private final class Function extends Part { final V.Fcn like; final Part[] parts; private volatile int[] head; Function(V.Fcn l, Part[] p) { like = l; parts = p; }
+    @Override int form(Terms t, long[] w) {
+      int[] v = forms(t, parts, parts.length, w); if (like.kind == V.TUPLE) return t.tuple(Terms.TUPLE, v, v.length);
+      if (head == null) { own(t); Value[] d = like.dom; int[] h = new int[like.kind == V.INTERVAL ? 1 : d.length]; for (int i = 0; i < h.length; i++) h[i] = like.kind == V.INTERVAL ? d.length == 0 ? 1 : ((IntValue) d[0]).val : like.kind == V.RECORD ? kept.add(((StringValue) d[i]).val) : Terms.form(terms.of(d[i])); head = h; }
+      return t.function(like.kind == V.INTERVAL ? Terms.INTERVAL : like.kind == V.RECORD ? Terms.RECORD : Terms.FUNCTION, head, v);
     }
  @Override Value make(long[] w) { return V2.whole(like, Questions.make(parts, parts.length, w)); } }
-  private final class Sequence extends Part { @Override int form(long[] w) { int[] v = forms(parts, (int) w[len], w); return terms.tuple(Terms.TUPLE, v, v.length); } final int len; final Part[] parts; Sequence(int n, Part[] p) { len = n; parts = p; } @Override Value make(long[] w) { return new TupleValue(Questions.make(parts, (int) w[len], w)); } }
-  private final class Single extends Part { final Part of; Single(Part p) { of = p; } @Override int form(long[] w) { return terms.listed(new int[] {of.form(w)}, 1); } @Override Value make(long[] w) { return new SetEnumValue(new Value[] {of.make(w)}, true); } }
+  private final class Sequence extends Part { @Override int form(Terms t, long[] w) { int[] v = forms(t, parts, (int) w[len], w); return t.tuple(Terms.TUPLE, v, v.length); } final int len; final Part[] parts; Sequence(int n, Part[] p) { len = n; parts = p; } @Override Value make(long[] w) { return new TupleValue(Questions.make(parts, (int) w[len], w)); } }
+  private final class Single extends Part { final Part of; Single(Part p) { of = p; } @Override int form(Terms t, long[] w) { return t.listed(new int[] {of.form(t, w)}, 1); } @Override Value make(long[] w) { return new SetEnumValue(new Value[] {of.make(w)}, true); } }
   private final class Some extends Part {
     final V.Few like; final int[] head; final Part[] parts; Some(V.Few l, int[] h, Part[] p) { like = l; head = h; parts = p; }
     private boolean has(long[] w, int i) { return like.row() ? i < w[head[0]] : w[head[i]] != 0; }
-    @Override int form(long[] w) { int[] f = new int[parts.length]; int n = 0; for (int i = 0; i < f.length; i++) if (has(w, i)) f[n++] = parts[i].form(w); return like.row() ? terms.tuple(Terms.SET, f, n) : terms.listed(f, n); }
+    @Override int form(Terms t, long[] w) { int[] f = new int[parts.length]; int n = 0; for (int i = 0; i < f.length; i++) if (has(w, i)) f[n++] = parts[i].form(t, w); return like.row() ? t.tuple(Terms.SET, f, n) : t.listed(f, n); }
     @Override Value make(long[] w) { ValueVec l = new ValueVec(parts.length); for (int i = 0; i < parts.length; i++) if (has(w, i)) l.addElement(parts[i].make(w)); return V2.few(like, l); }
   }
   /** A set that TLC keeps as it was written. */
   private final class Lots extends Part {
     final V.Lots like; final Part[] parts; Lots(V.Lots l, Part[] p) { like = l; parts = p; }
-    @Override int form(long[] w) { return like.kind == V.Lots.UNION ? terms.union(parts[0].form(w)) : super.form(w); }
+    @Override int form(Terms t, long[] w) { return like.kind == V.Lots.UNION ? t.union(parts[0].form(t, w)) : super.form(t, w); }
     @Override boolean has(Terms t, long[] w, int x) {
-      int k = t.kind(x);
+      int k = own(t).kind(x);
       switch (like.kind) {
         case V.Lots.PRODUCT: if (k != Terms.TUPLE) throw no("no tuple"); if (t.count(x) != parts.length) return false; for (int i = 0; i < parts.length; i++) if (!parts[i].has(t, w, t.entry(x, i))) return false; return true;
-        case V.Lots.FUNCTIONS: if (!t.function(x)) throw no("no function"); if (!t.equal(parts[0].form(w), t.domain(x))) return false; for (int i = 0, n = t.count(x); i < n; i++) if (!parts[1].has(t, w, t.entry(x, i))) return false; return true;
+        case V.Lots.FUNCTIONS: if (!t.function(x)) throw no("no function"); if (!t.equal(parts[0].form(t, w), t.domain(x))) return false; for (int i = 0, n = t.count(x); i < n; i++) if (!parts[1].has(t, w, t.entry(x, i))) return false; return true;
         case V.Lots.RECORDS: if (k != Terms.RECORD) throw no("no record"); if (t.count(x) != parts.length) return false; for (int i = 0; i < parts.length; i++) if (t.atom(t.argument(x, i)) != kept.add(like.names[i]) || !parts[i].has(t, w, t.entry(x, i))) return false; return true;
         case V.Lots.SUBSETS: if (k != Terms.SET && (k != Terms.RANGE || t.count(x) > 10000)) throw no("no set"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[0].has(t, w, t.member(x, i))) return false; return true;
         case V.Lots.CUP: return parts[0].has(t, w, x) || parts[1].has(t, w, x);
@@ -273,9 +275,9 @@ final class Questions {
     int times; long took; String open;
     private long slow(long[] w) { long t = System.nanoTime(); times++; try { return tlc(w); } finally { took += System.nanoTime() - t; } }
     @Override long answer(long a, long b) {
-      long[] w = pressed == null ? words(a, b, n) : pressed.read(terms, words(a, b, pressed.words));
+      long[] w = pressed == null ? words(terms, a, b, n) : pressed.read(terms, words(terms, a, b, pressed.words));
       if (sets != 0) {
-        long d; try { d = part(w) ? 1 : 0; } catch (Code.Ask e) { return slow(w); } check(d, w); return d;
+        long d; try { d = part(terms, w) ? 1 : 0; } catch (Code.Ask e) { return slow(w); } check(d, w); return d;
       }
       Alone own = alone; // it can ask this question again, for other words
       if (own != null) { long r = own.of(w); if (own.good) return r; open = own.why(); if (own.bad()) alone = null; return slow(w); }
@@ -285,13 +287,18 @@ final class Questions {
         return slow(w);
       }
       if (quick == null) return slow(w);
-      long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(w), ((Single) parts[1]).of.form(w))) : quick.of(terms, forms(parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
+      long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(terms, w), ((Single) parts[1]).of.form(terms, w))) : quick.of(terms, forms(terms, parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
       check(d, w); return d;
+    }
+    /** What has a short way. All that TLC's evaluator does, and what has code of its own, waits for the monitor. */
+    @Override long beside(Terms t, long a, long b) {
+      if (quick == null && sets == 0) return Terms.LATER; long[] w = pressed == null ? words(t, a, b, n) : pressed.read(t, words(t, a, b, pressed.words));
+      try { return sets != 0 ? part(t, w) ? 1 : 0 : quick instanceof More ? t.word(((More) quick).to.of(t, parts[0].form(t, w), ((Single) parts[1]).of.form(t, w))) : quick.of(t, forms(t, parts, parts.length, w)); } catch (Code.Ask e) { return Terms.LATER; }
     }
     private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (QuietTool.Stop e) { terms.soon = s; terms.anew = m; return; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
     /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
     int sets;
-    private boolean part(long[] w) { int x = parts[0].form(w); if (sets == 1) return parts[1].has(terms, w, x); if (!terms.set(x) || terms.count(x) > 10000) throw no("no set"); for (int i = 0, n = terms.count(x); i < n; i++) if (!parts[1].has(terms, w, terms.member(x, i))) return false; return true; }
+    private boolean part(Terms t, long[] w) { int x = parts[0].form(t, w); if (sets == 1) return parts[1].has(t, w, x); if (!t.set(x) || t.count(x) > 10000) throw no("no set"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[1].has(t, w, t.member(x, i))) return false; return true; }
     long tlc(long[] w) { try { return tlc1(w); } catch (tlc2.value.impl.Filled.Late e) { return tlc1(w); } }
     private long tlc1(long[] w) {
       boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
@@ -334,9 +341,9 @@ final class Questions {
     }
   }
   /** The words behind the two of a question. */
-  private long[] words(long a, long b, int n) {
+  private static long[] words(Terms t, long a, long b, int n) {
     long[] w = new long[Math.max(2, n)]; w[0] = a; w[1] = b; if (n <= 2) return w;
-    w[n - 1] = b; for (int i = n - 2; i > 0; i--) { w[i] = terms.pair.second(a); a = terms.pair.first(a); } w[0] = a; return w;
+    w[n - 1] = b; for (int i = n - 2; i > 0; i--) { w[i] = t.pair.second(a); a = t.pair.first(a); } w[0] = a; return w;
   }
   private final Map<String, Terms.Question> made = new HashMap<>();
   private static boolean constant(Compiler c, Words k) { for (int r : k.regs) if (c.code.known(r) == null) return false; return true; }
@@ -350,12 +357,14 @@ final class Questions {
       if (name.equals("s" + ToolGlobals.OPCODE_cup)) return new More(Terms::with); if (name.equals("s" + ToolGlobals.OPCODE_setdiff)) return new More(Terms::without);
     }
     if (want == INT && name.equals("java tlc2.module.FiniteSets.Cardinality")) return (t, f) -> { if (!t.set(f[0])) throw no("no set"); return t.count(f[0]); };
+    if (want == INT && (name.equals("length") || name.equals("java tlc2.module.Sequences.Len"))) return (t, f) -> { if (t.kind(f[0]) != Terms.TUPLE) throw no("not a tuple"); return t.count(f[0]); };
     if (want == ANY) switch (name) {
       case "": return (t, f) -> t.word(f[0]);
       case "s" + ToolGlobals.OPCODE_cup: return (t, f) -> t.word(t.cup(f[0], f[1]));
       case "s" + ToolGlobals.OPCODE_cap: return (t, f) -> t.word(t.cap(f[0], f[1], true));
       case "s" + ToolGlobals.OPCODE_setdiff: return (t, f) -> t.word(t.cap(f[0], f[1], false));
       case "set": return (t, f) -> t.word(t.enumerated(f));
+      case "entry": return (t, f) -> { if (t.kind(f[0]) != Terms.TUPLE || t.kind(f[1]) != Terms.INT || t.atom(f[1]) < 1 || t.atom(f[1]) > t.count(f[0])) throw no("not an element of a tuple"); return t.word(t.entry(f[0], t.atom(f[1]) - 1)); };
       case "at": case "select": return (t, f) -> t.word(t.apply(f[0], f[1]));
       case "except": return (t, f) -> t.word(t.except(f[0], f[1], f[2]));
       case "java tlc2.module.TLC.CombineFcn": return (t, f) -> t.word(t.merge(f[0], f[1]));
@@ -384,9 +393,9 @@ final class Questions {
     return ask(comp, k, () -> { Work x = new Work(new Part[] {p}, k.regs.size(), want, does, null); if (k.alone && !p.unsure && !(want == KEPT && terms.viewed)) { x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.sieve(f.expr, p.names.scope, p.reader.own[0], p.reader.own[1], want); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x; }, want);
   }
   /** The members of a set that a chain of words says, see `Compiler.sieve`: 32 bits, and in front of them the number of the first of these members, divided by 32. */
-  int chosen(Code code, int set, int chain) { return direct(code, "chosen", new Terms.Question() { @Override long answer(long a, long b) {
-    int f = Terms.form(a), n = 0; for (long p = b; p != NIL; p = terms.pair.first(p)) n += Integer.bitCount((int) terms.pair.second(p)); int[] m = new int[n];
-    for (long p = b; p != NIL; p = terms.pair.first(p)) { long w = terms.pair.second(p); int from = (int) (w >>> 32) << 5; for (int i = 31; i >= 0; i--) if ((w >>> i & 1) != 0) m[--n] = terms.member(f, from + i); } return terms.word(terms.tuple(Terms.SET, m, m.length)); } }, set, chain); }
+  int chosen(Code code, int set, int chain) { return direct(code, "chosen", new Open() { @Override long of(Terms t, long a, long b) {
+    int f = Terms.form(a), n = 0; for (long p = b; p != NIL; p = t.pair.first(p)) n += Integer.bitCount((int) t.pair.second(p)); int[] m = new int[n];
+    for (long p = b; p != NIL; p = t.pair.first(p)) { long w = t.pair.second(p); int from = (int) (w >>> 32) << 5; for (int i = 31; i >= 0; i--) if ((w >>> i & 1) != 0) m[--n] = t.member(f, from + i); } return t.word(t.tuple(Terms.SET, m, m.length)); } }, set, chain); }
   /** The number for a filter with these members, as it stands in a state. */
   int filtered(Code code, int list) { return direct(code, "filtered", new Terms.Question() { @Override long answer(long a, long b) { return terms.filtered(Terms.form(a)); } }, list, code.constant(0)); }
   private boolean later;
@@ -429,6 +438,8 @@ final class Questions {
   }
   /** Asks until TLC has sorted this object, see `Compiler.waits`. The answer is looked up in each state, also if there is one while the code is written. */
   void sorted(Code code, Value own) { Terms.Question t = made.get("sorted " + number(own)); if (t == null) { made.put("sorted " + number(own), t = new Terms.Question() { { waits = true; } @Override long answer(long a, long b) { if (Compiler.plain(own)) return 1; terms.soon = true; return Terms.NO; } }); terms.number(t); } code.look(t, code.later(0), code.constant(0)); }
+  /** A question that only looks at the forms of values: any worker can answer it beside the others. */
+  private abstract class Open extends Terms.Question { abstract long of(Terms t, long a, long b); @Override long answer(long a, long b) { return of(terms, a, b); } @Override long beside(Terms t, long a, long b) { return of(t, a, b); } }
   /** Something that needs no value of TLC. */
   private int direct(Code code, String name, Terms.Question q, int a, int b) { Terms.Question o = made.get(name); if (o == null) { made.put(name, o = q); terms.number(o); } return code.look(o, a, b); }
 
@@ -440,11 +451,11 @@ final class Questions {
   }
   int count(Code code, int set) {
     if (Terms.READS) { code.need(code.set(set), "something that TLC has to do"); return code.parts(set); }
-    int r = direct(code, "count", new Terms.Question() { @Override long answer(long a, long b) { int f = Terms.form(a); return terms.set(f) ? terms.count(f) : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, Integer.MAX_VALUE); return r;
+    int r = direct(code, "count", new Open() { @Override long of(Terms t, long a, long b) { int f = Terms.form(a); return t.set(f) ? t.count(f) : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, Integer.MAX_VALUE); return r;
   }
   /** A member of a set that is known to have one there. */
   int nth(Code code, int set, int i) {
-    Terms.Question q = new Terms.Question() { @Override long answer(long a, long b) { return terms.word(terms.member(Terms.form(a), (int) b)); } }; if (!Terms.READS) return direct(code, "nth", q, set, i);
+    Terms.Question q = new Open() { @Override long of(Terms t, long a, long b) { return t.word(t.member(Terms.form(a), (int) b)); } }; if (!Terms.READS) return direct(code, "nth", q, set, i);
     // The members of an interval stand nowhere.
     int range = code.op(Code.EQ, code.kind(set), code.constant(Terms.RANGE)); Long k = code.known(range); if (k != null) { int r = k != 0 ? direct(code, "nth", q, set, i) : code.read(set, i, 2); if (code.known(r) == null) code.members.put(r, new int[] {set, i}); return r; }
     int r = code.regs++; Code.Text a = code.block(() -> code.set(r, direct(code, "nth", q, set, i))), b = code.block(() -> code.set(r, code.read(set, i, 2))); code.branch(range, a, b); code.members.put(r, new int[] {set, i}); return r;
@@ -470,8 +481,8 @@ final class Questions {
     }, other);
   }
   /** The members of a set whose bits are 1, in a set of up to 63. */
-  int some(Code code, int set, int bits) { return direct(code, "some", new Terms.Question() { @Override long answer(long a, long b) {
-    int f = Terms.form(a), n = terms.count(f), m = 0; if (n > 63) return Terms.NO; int[] p = new int[Long.bitCount(b)]; for (int i = 0; i < n; i++) if ((b >>> i & 1) != 0) p[m++] = terms.member(f, i); return terms.word(terms.tuple(Terms.SET, p, m)); } }, set, bits); }
+  int some(Code code, int set, int bits) { return direct(code, "some", new Open() { @Override long of(Terms t, long a, long b) {
+    int f = Terms.form(a), n = t.count(f), m = 0; if (n > 63) return Terms.NO; int[] p = new int[Long.bitCount(b)]; for (int i = 0; i < n; i++) if ((b >>> i & 1) != 0) p[m++] = t.member(f, i); return t.word(t.tuple(Terms.SET, p, m)); } }, set, bits); }
   /** Part number i of a tuple with n of them, or a function that TLC takes for one. */
   int part(Code code, int tuple, int n, int i) {
     if (Terms.READS && n > 0) {
@@ -517,6 +528,10 @@ final class Questions {
   }
   /** Values that were put together in a chain of pairs, from `NIL` on. */
   static final long NIL = -1;
+  /** The forms of the values in a chain, in the order in which they came. Whoever makes one value of them needs none of TLC's objects for that. */
+  private static int[] linked(Terms t, long p) { int n = 0; for (long q = p; q != NIL; q = t.pair.first(q)) n++; int[] f = new int[n]; for (; p != NIL; p = t.pair.first(p)) f[--n] = Terms.form(t.pair.second(p)); return f; }
+  /** For tests: the same by TLC's own objects. */
+  private long twice(Terms t, long w, java.util.function.LongSupplier tlc) { if (Run.MACHINE == 2 && t == terms) { long r; try { r = tlc.getAsLong(); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (RuntimeException e) { r = Terms.NO; } if (r != w) throw new IllegalStateException("a value from a chain: " + terms.show(w, ANY) + ", TLC " + terms.show(r, ANY)); } return w; }
   private Value[] chain(long p) { ArrayDeque<Value> l = new ArrayDeque<>(); for (; p != NIL; p = terms.pair.first(p)) l.addFirst(terms.value(terms.pair.second(p))); return l.toArray(new Value[0]); }
   /**
    * TLC lists at most `-maxSetSize` members for a filter or for {e : x \in S}, and fails with one more (`ValueVec`). For {e : x \in S} equal ones count each time. Whoever makes such a set out of a chain counts here, and if there are more, TLC does it and says so. All other sets that code makes have at most some thousand members, and a filter over a set that TLC doesn't list goes through a list of that one, which one of TLC's own classes has made.
@@ -524,14 +539,17 @@ final class Questions {
    */
   static final int LIMIT = 1 << 14; static boolean many(long n) { return n > tlc2.TLCGlobals.setBound; }
   /** The set of all in a chain. */
-  int set(Code code, int chain) { return direct(code, "set", new Terms.Question() { @Override long answer(long a, long b) { Value[] l = chain(a); return many(l.length) ? Terms.NO : terms.of(whole(new SetEnumValue(l, false))); } }, chain, code.constant(0)); }
+  int set(Code code, int chain) { return direct(code, "set", new Open() { @Override long of(Terms t, long a, long b) {
+    int[] f = linked(t, a); if (many(f.length)) return Terms.NO; if (f.length > SHORT) return t != terms ? Terms.LATER : terms.of(whole(new SetEnumValue(chain(a), false))); long r; try { r = t.word(t.enumerated(f)); } catch (Code.Ask e) { r = Terms.NO; } return twice(t, r, () -> terms.of(whole(new SetEnumValue(chain(a), false)))); } }, chain, code.constant(0)); }
+  /** So many members are put in order one after the other. TLC's own way is the better one for more. */ private static final int SHORT = 1 << 10;
   /** The same if they are in TLC's order already. */
-  int ordered(Code code, int chain) { return direct(code, "ordered", new Terms.Question() { @Override long answer(long a, long b) { int n = 0; for (long p = a; p != NIL; p = terms.pair.first(p)) n++; if (many(n)) return Terms.NO; int[] f = new int[n]; for (long p = a; p != NIL; p = terms.pair.first(p)) f[--n] = Terms.form(terms.pair.second(p)); return terms.word(terms.tuple(Terms.SET, f, f.length)); } }, chain, code.constant(0)); }
+  int ordered(Code code, int chain) { return direct(code, "ordered", new Open() { @Override long of(Terms t, long a, long b) { int[] f = linked(t, a); return many(f.length) ? Terms.NO : t.word(t.tuple(Terms.SET, f, f.length)); } }, chain, code.constant(0)); }
   /** The same for `SelectSeq`, which has the same limit in TLC. */
-  int tuple(Code code, int chain) { return direct(code, "tuple", new Terms.Question() { @Override long answer(long a, long b) { Value[] l = chain(a); return many(l.length) ? Terms.NO : terms.of(new TupleValue(l)); } }, chain, code.constant(0)); }
+  int tuple(Code code, int chain) { return direct(code, "tuple", new Open() { @Override long of(Terms t, long a, long b) { int[] f = linked(t, a); return many(f.length) ? Terms.NO : twice(t, t.word(t.tuple(Terms.TUPLE, f, f.length)), () -> terms.of(new TupleValue(chain(a)))); } }, chain, code.constant(0)); }
   /** The function with a domain that is listed, and with the values in a chain, in the order of the domain. */
-  int function(Code code, int domain, int chain) { return direct(code, "function", new Terms.Question() { @Override long answer(long a, long b) {
-    Value[] v = chain(b); Value d = terms.value(a); return terms.of(whole(d instanceof IntervalValue ? new FcnRcdValue((IntervalValue) d, v) : new FcnRcdValue(((SetEnumValue) d).elems.toArray(), v, true))); } }, domain, chain); }
+  int function(Code code, int domain, int chain) { return direct(code, "function", new Open() { @Override long of(Terms t, long a, long b) {
+    int d = Terms.form(a), k = t.kind(d); int[] v = linked(t, b); if (k != Terms.RANGE && k != Terms.SET || t.count(d) != v.length) return Terms.NO;
+    return twice(t, t.word(t.over(k == Terms.RANGE ? Terms.INTERVAL : Terms.FUNCTION, d, v)), () -> { Value x = terms.value(a); Value[] l = chain(b); return terms.of(whole(x instanceof IntervalValue ? new FcnRcdValue((IntervalValue) x, l) : new FcnRcdValue(((SetEnumValue) x).elems.toArray(), l, true))); }); } }, domain, chain); }
 
   // ---------------------------------------------------------------- recall
 

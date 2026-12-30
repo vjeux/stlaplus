@@ -15,18 +15,19 @@ final class Forms {
   /** Whether the lower halves are the same: the values are equal. If not, TLC may fail, so ask `equal` then. */
   Forms(Terms t, Kept kept) {
     this.t = t; this.kept = kept;
-    kind = sure((a, b) -> t.kind(Terms.form(a)));
-    count = some((a, b) -> { int f = Terms.form(a); return t.set(f) || t.function(f) ? t.count(f) : Terms.NO; });
-    nth = some((a, b) -> { int f = Terms.form(a); return t.word(t.set(f) ? t.member(f, (int) b) : t.entry(f, (int) b)); });
-    atom = some((a, b) -> { int f = Terms.form(a); return t.kind(f) == b ? t.atom(f) : Terms.NO; });
-    box = sure((a, b) -> t.word(t.atom((int) b, (int) a)));
-    low = some((a, b) -> { int f = Terms.form(a); return t.kind(f) == Terms.RANGE ? t.low(f) : Terms.NO; });
-    high = some((a, b) -> { int f = Terms.form(a); return t.kind(f) == Terms.RANGE ? t.high(f) : Terms.NO; });
-    range = some((a, b) -> b - a >= 100000 ? Terms.NO : t.word(t.range((int) a, (int) b)));
+    kind = sure((v, a, b) -> v.kind(Terms.form(a)));
+    count = some((v, a, b) -> { int f = Terms.form(a); return v.set(f) || v.function(f) ? v.count(f) : Terms.NO; });
+    nth = some((v, a, b) -> { int f = Terms.form(a); return v.word(v.set(f) ? v.member(f, (int) b) : v.entry(f, (int) b)); });
+    atom = some((v, a, b) -> { int f = Terms.form(a); return v.kind(f) == b ? v.atom(f) : Terms.NO; });
+    box = sure((v, a, b) -> v.word(v.atom((int) b, (int) a)));
+    low = some((v, a, b) -> { int f = Terms.form(a); return v.kind(f) == Terms.RANGE ? v.low(f) : Terms.NO; });
+    high = some((v, a, b) -> { int f = Terms.form(a); return v.kind(f) == Terms.RANGE ? v.high(f) : Terms.NO; });
+    range = some((v, a, b) -> b - a >= 100000 ? Terms.NO : v.word(v.range((int) a, (int) b)));
   }
-  interface Two { long of(long a, long b); }
+  /** `v`: the values themselves, or what one of several workers sees of them, see `Terms.look`. */
+  interface Two { long of(Terms v, long a, long b); }
   Terms.Question sure(Two f) { Terms.Question q = some(f); q.sure = true; return q; }
-  Terms.Question some(Two f) { Terms.Question q = new Terms.Question() { @Override long answer(long a, long b) { return f.of(a, b); } }; t.number(q); return q; }
+  Terms.Question some(Two f) { Terms.Question q = new Terms.Question() { @Override long answer(long a, long b) { return f.of(t, a, b); } @Override long beside(Terms v, long a, long b) { return f.of(v, a, b); } }; t.number(q); return q; }
 
   /** What a number, a boolean, a string or a model value is made of. The code asks if the value is something else. */
   int atom(Code c, int any, int kind) { if (!Terms.READS) return c.look(atom, any, c.constant(kind)); c.need(c.op(Code.EQ, c.kind(any), c.constant(kind)), "something that TLC has to do"); return c.read(any, c.constant(0), 2); }
@@ -73,7 +74,8 @@ final class Forms {
   private Terms.Question words(Shape s) {
     return words.computeIfAbsent(s, x -> some(new Two() {
       private long last = Terms.NO; private long[] w;
-      @Override public long of(long a, long b) {
+      @Override public long of(Terms v, long a, long b) {
+        if (v != t) return Terms.LATER;
         if (last != a) { long[] r = new long[Math.max(1, s.words())]; w = null; last = a; if (s.write(t.value(a), r, new int[1], kept)) w = r; }
         return w == null ? Terms.NO : w[(int) b];
       }
@@ -107,19 +109,20 @@ final class Forms {
   private Terms.Question members(Value[] list) {
     for (Object[] m : made) if (m[0] == list && m.length == 2) return (Terms.Question) m[1];
     int[] f = new int[list.length]; for (int i = 0; i < f.length; i++) f[i] = Terms.form(t.of(list[i]));
-    Terms.Question q = some((a, b) -> { int[] p = new int[Long.bitCount(a)]; int n = 0; for (int i = 0; i < f.length; i++) if ((a >>> i & 1) != 0) p[n++] = f[i]; return t.word(t.tuple(Terms.SET, p, n)); });
+    Terms.Question q = some((v, a, b) -> { int[] p = new int[Long.bitCount(a)]; int n = 0; for (int i = 0; i < f.length; i++) if ((a >>> i & 1) != 0) p[n++] = f[i]; return v.word(v.tuple(Terms.SET, p, n)); });
     made.add(new Object[] {list, q}); return q;
   }
   private Terms.Question function(V.Fcn f) {
     for (Object[] m : made) if (m[0] == f.dom && m.length > 2 && (int) m[2] == f.kind) return (Terms.Question) m[1];
     int n = f.vals.length; V.Fcn like = new V.Fcn(f.kind, f.dom, new V[n]);
-    Terms.Question q = some((a, b) -> { Value[] e = new Value[n]; long k = a; for (int i = n - 1; i >= 0; i--) { e[i] = t.value(t.pair.second(k)); k = t.pair.first(k); } return t.of(V2.whole(like, e)); });
+    Terms.Question q = some((v, a, b) -> { if (v != t) return Terms.LATER; Value[] e = new Value[n]; long k = a; for (int i = n - 1; i >= 0; i--) { e[i] = t.value(t.pair.second(k)); k = t.pair.first(k); } return t.of(V2.whole(like, e)); });
     made.add(new Object[] {f.dom, q, f.kind}); return q;
   }
   private Terms.Question sequence(V.Seq s) {
     // The registers of each element are taken apart again by a description on places 0, 1, ... of an array.
     int n = s.vals.length; V[] like = new V[n]; int[] size = new int[n]; for (int i = 0; i < n; i++) { like[i] = V2.renumber(s.vals[i], new int[] {0}); size[i] = V2.words(s.vals[i]); }
-    return some((a, b) -> {
+    return some((v, a, b) -> {
+      if (v != t) return Terms.LATER;
       Value[] e = new Value[(int) b]; long k = a;
       for (int i = n - 1; i >= 0; i--) { long x = t.pair.second(k); k = t.pair.first(k); if (i >= b) continue; long[] w = new long[size[i]]; for (int j = w.length - 1; j > 0; j--) { w[j] = t.pair.second(x); x = t.pair.first(x); } if (w.length > 0) w[0] = x; e[i] = V2.build(like[i], w, kept); }
       return t.of(new TupleValue(e));

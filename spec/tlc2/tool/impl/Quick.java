@@ -99,7 +99,9 @@ final class Quick implements ToolGlobals {
   static final class Scope { final SymbolNode name; final int at; final Scope next; /** For a name of a LET: what it stands for. */ final Node def; Scope(SymbolNode n, int i, Scope s, Node d) { this(n, i, s, d, null, null, null); }
     /** For the parameter F(_) of an operator whose body stands in its caller: which operator the caller has put in, the names at that place, and what TLC finds for it. */
     final SymbolNode op; final Scope in; final Object value; Scope(SymbolNode n, int i, Scope s, SymbolNode o, Scope c, Object v) { this(n, i, s, null, o, c, v); }
-    private Scope(SymbolNode n, int i, Scope s, Node d, SymbolNode o, Scope c, Object v) { name = n; at = i; next = s; def = d; op = o; in = c; value = v; }
+    /** For the condition of a filter: this name, and all behind it, are in the chain that TLC has there, see `Picks`. */ final boolean there;
+    private Scope(SymbolNode n, int i, Scope s, Node d, SymbolNode o, Scope c, Object v) { name = n; at = i; next = s; def = d; op = o; in = c; value = v; there = false; }
+    Scope(SymbolNode n, int i, Scope s) { name = n; at = i; next = s; def = null; op = null; in = null; value = null; there = true; }
   }
 
   /** What stays the same while TLC works out one definition: the states, and what else its evaluator gets. */
@@ -153,7 +155,7 @@ final class Quick implements ToolGlobals {
     void take(int i, Object v) { if (v instanceof LazyValue) later(i, null, this).lazy = (LazyValue) v; else set(i, (Value) v); }
     /** TLC's chain with these names. From now on, TLC's own object has the value of each one that is not there yet, or that can be another one in the next state. */
     Context context(Scope s) {
-      if (s == null) return base; if (s.name == null) return SHUT; Context c = context(s.next); if (s.op != null) return c.let(s.name, s.value); int i = s.at; Value v = val[i]; Later l = lat[i]; boolean outer = s.name instanceof OpDeclNode;
+      if (s == null || s.there) return base; if (s.name == null) return SHUT; Context c = context(s.next); if (s.op != null) return c.let(s.name, s.value); int i = s.at; Value v = val[i]; Later l = lat[i]; boolean outer = s.name instanceof OpDeclNode;
       if (l == null) { if (s.def == null) return outer ? c.cons(s.name, v) : c.let(s.name, v); l = later(i, s.def, this); l.value = v; l.how = control; }
       if (!l.given) val[i] = null; return outer ? c.cons(s.name, l.lazy()) : c.let(s.name, l.lazy());
     }
@@ -251,12 +253,72 @@ final class Quick implements ToolGlobals {
   }
 
   /**
-   * An expression that TLC works out with no name around it: a constant definition, or an assumption. That happens once for each of them, so it only pays off if there is a loop in it. The definitions that it uses are worked out here in any case. Null if TLC does it.
+   * An expression that TLC works out with no name around it: a constant definition, or an assumption. That happens once for each of them, and what it uses is worked out here in any case. Null if there is nothing to work out in it, then TLC does it.
    */
-  static Def whole(SemanticNode e, Tool t) { return loop(e) ? new Def(e, Stirs.still(t, e), t.toolId, 0) : null; }
+  static Def whole(SemanticNode e, Tool t) { return applies(e) ? new Def(e, Stirs.still(t, e), t.toolId, 0) : null; }
+  private static boolean applies(SemanticNode e) {
+    if (e == null) return false; if (e instanceof OpApplNode) return true;
+    SemanticNode[] l = e.getChildren(); if (l != null) for (SemanticNode x : l) if (applies(x)) return true; return false;
+  }
+  /** Whether a quantifier, a filter, a function or something else in it goes through a set. For any other operator SANY has an empty list of these sets. */
   private static boolean loop(SemanticNode e) {
-    if (e == null) return false; if (e instanceof OpApplNode && ((OpApplNode) e).getBdedQuantBounds() != null) return true;
+    if (e == null) return false; if (e instanceof OpApplNode && ((OpApplNode) e).getBdedQuantBounds() != null && ((OpApplNode) e).getBdedQuantBounds().length > 0) return true;
     SemanticNode[] l = e.getChildren(); if (l != null) for (SemanticNode x : l) if (loop(x)) return true; return false;
+  }
+
+  /**
+   * The condition of a filter that TLC keeps as it was written, `{f \in [S -> T] : p}`. TLC works p out for each member, with the chain of names from where the filter was made, and in the states of that time. Here the names that p can find in that chain have places in a frame, as for a definition. What is put off in the chain stays TLC's own
+   * object (`Later.lazy`), so it is worked out when TLC does it, and forgotten when TLC forgets it. Whoever goes through the set has a frame of its own: others work between two members.
+   */
+  static final class Picks {
+    final int tool, made; /** Whether there is a loop in p. */ final boolean loop; private final SemanticNode text; private final FormalParamNode[] vars; private final boolean still; /** What p can ask for in the chain; and the constants and variables that an instance can have put something in place of, null if that isn't known. */ private final SymbolNode[] names, needs; private final List<OpDefNode> locals = new ArrayList<>(); private volatile Form[] forms = {};
+    /** For the names that were found in a chain. */ private static final class Form { final SymbolNode[] names; final Node body; final int size; Form(SymbolNode[] n, Node b, int s) { names = n; body = b; size = s; } }
+    Picks(SemanticNode e, FormalParamNode[] v, Tool t, int m) { loop = loop(e); text = e; vars = v; tool = t.toolId; made = m; still = Stirs.still(t, e); needs = t.needs().of(e); Set<SymbolNode> own = Collections.newSetFromMap(new IdentityHashMap<>()), all = new LinkedHashSet<>(); own.addAll(Arrays.asList(v)); look(e, own, all); all.removeAll(own); names = all.toArray(NO_NAMES); }
+    private void name(SymbolNode n, Set<SymbolNode> own, Set<SymbolNode> all) {
+      if (n instanceof FormalParamNode) { if (n.getArity() == 0) all.add(n); return; } if (!(n instanceof OpDefNode) || BuiltInOPs.getOpCode(n.getName()) != 0) return;
+      OpDefNode d = (OpDefNode) n; if (d.getArity() == 0) all.add(d); else if (d.closed == 0 && d.getBody() != null && own.add(d)) { own.addAll(Arrays.asList(d.getParams())); locals.add(d); look(d.getBody(), own, all); } // an operator of a LET, or a LAMBDA
+    }
+    /** What isn't known here is only slow: a name that has no place in the frame is one that TLC looks for in its chain. */
+    private void look(SemanticNode e, Set<SymbolNode> own, Set<SymbolNode> all) {
+      if (e == null) return;
+      switch (e.getKind()) {
+        case ASTConstants.OpApplKind: { OpApplNode a = (OpApplNode) e; name(a.getOperator(), own, all); if (a.getBdedQuantSymbolLists() != null) for (FormalParamNode[] l : a.getBdedQuantSymbolLists()) own.addAll(Arrays.asList(l)); if (a.getBdedQuantBounds() != null) for (ExprNode b : a.getBdedQuantBounds()) look(b, own, all); for (ExprOrOpArgNode y : a.getArgs()) look(y, own, all); return; }
+        case ASTConstants.OpArgKind: name(((OpArgNode) e).getOp(), own, all); return;
+        case ASTConstants.AtNodeKind: all.add(EXCEPT_AT); return;
+        case ASTConstants.LabelKind: look(((LabelNode) e).getBody(), own, all); return;
+        case ASTConstants.LetInKind: for (OpDefNode d : ((LetInNode) e).getLets()) { own.add(d); own.addAll(Arrays.asList(d.getParams())); look(d.getBody(), own, all); } look(((LetInNode) e).getBody(), own, all); return;
+        case ASTConstants.SubstInKind: for (Subst y : ((SubstInNode) e).getSubsts()) look(y.getExpr(), own, all); look(((SubstInNode) e).getBody(), own, all); return;
+        case ASTConstants.APSubstInKind: for (Subst y : ((APSubstInNode) e).getSubsts()) look(y.getExpr(), own, all); look(((APSubstInNode) e).getBody(), own, all); return;
+        default:
+      }
+    }
+    private Form form(Tool t, SymbolNode[] l, int n) {
+      all: for (Form f : forms) { if (f.names.length != n) continue; for (int i = 0; i < n; i++) if (f.names[i] != l[i]) continue all; return f; } return make(t, Arrays.copyOf(l, n));
+    }
+    private synchronized Form make(Tool t, SymbolNode[] l) {
+      for (Form f : forms) if (Arrays.equals(f.names, l)) return f; Maker m = new Maker(t, still); m.locals.addAll(locals); Scope s = null; for (SymbolNode n : l) s = m.there(s, n); for (FormalParamNode v : vars) s = m.add(s, v);
+      Node b = m.node(text, s); Form f = new Form(l, b, m.size); Form[] all = Arrays.copyOf(forms, forms.length + 1); all[forms.length] = f; forms = all; return f;
+    }
+    /**
+     * Null if TLC has to do it: in ENABLED, for an operator in the chain, if a definition stands there with a value, for something that TLC works out again for each use (see `inside`), and in an instance if p asks for a value in another state.
+     */
+    SetPredValue.Quick of(Tool t, SetPredValue v) {
+      Context c = v.con; if (c.isMixed() || c.isOpen() && (!still || needs == null)) return null; int m = names.length + (c.isOpen() ? needs.length : 0); SymbolNode[] l = new SymbolNode[m]; Object[] o = new Object[m]; int n = 0;
+      for (int i = 0; i < m; i++) {
+        SymbolNode x = i < names.length ? names[i] : needs[i - names.length]; Object y = c.lookup(x); if (y == null) continue; if (x.getArity() > 0 || !(y instanceof Value) || y instanceof OpValue) return null;
+        if (y instanceof LazyValue && ((LazyValue) y).again() && (y = known(t, (LazyValue) y, v.state)) == null) return null; l[n] = x; o[n++] = y;
+      }
+      Form g = form(t, l, n); Frame f = new Frame(g.size); f.used = g.size; f.env = new Env(t, v.state, v.pstate, v.cm(), stackOf()); f.base = c; f.control = v.control; for (int i = 0; i < n; i++) f.take(i, o[i]); return new Pick(f, g.body, n);
+    }
+  }
+  /** Whoever goes through such a set. */
+  private static final class Pick extends SetPredValue.Quick {
+    private final Frame f; private final Node body; private final int at; Pick(Frame f, Node b, int i) { this.f = f; body = b; at = i; }
+    @Override public int test(Value v) { f.set(at, v); return test(); }
+    @Override public int test(Value[] l) { for (int i = 0; i < l.length; i++) f.set(at + i, l[i]); return test(); }
+    @Override public int asked(Value v) { return test(v); }
+    @Override public int asked(Value[] l) { return test(l); }
+    private int test() { Env e = f.env; if (e.counts) e.count(); Stack k = e.stack; int top = k.top; f.deep = k.deep(); try { return body.test(f, f.control); } finally { k.back(top); } }
   }
 
   /** What a definition sees instead of the names of whoever uses it. */
@@ -886,6 +948,7 @@ final class Quick implements ToolGlobals {
     private final Tool tool; private boolean still; private int within; /** How much stands in this definition that belongs to others. */ private int grown; int size; Maker(Tool t, boolean b) { tool = t; still = b; }
     Scope add(Scope s, SymbolNode n) { return add(s, n, null); }
     private Scope add(Scope s, SymbolNode n, Node d) { return new Scope(n, size++, s, d); }
+    /** A name that TLC's chain has already. */ Scope there(Scope s, SymbolNode n) { return new Scope(n, size++, s); }
     /** Operators of a LET that have arguments. They can only be used inside of it, so whoever uses one has all names that it can see. */
     private final List<OpDefNode> locals = new ArrayList<>();
     private Node[] nodes(ExprOrOpArgNode[] l, Scope s) { Node[] r = new Node[l.length]; for (int i = 0; i < r.length; i++) r[i] = node(l[i], s); return r; }
@@ -895,7 +958,7 @@ final class Quick implements ToolGlobals {
     private Node node1(SemanticNode e, Scope s) {
       switch (e.getKind()) {
         case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: { Object v = e.getToolObject(tool.toolId); return v instanceof Value ? new Const(e, s, (Value) v) : new Other(e, s); }
-        case ASTConstants.AtNodeKind: return name(e, EXCEPT_AT, s);
+        case ASTConstants.AtNodeKind: { Node n = name(e, EXCEPT_AT, s); return n != null ? n : new Other(e, s); }
         case ASTConstants.LabelKind: return new Same(e, s, node(((LabelNode) e).getBody(), s));
         case ASTConstants.OpApplKind: return appl((OpApplNode) e, s);
         case ASTConstants.SubstInKind: return instance(e, s, ((SubstInNode) e).getSubsts(), ((SubstInNode) e).getBody());

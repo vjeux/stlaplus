@@ -50,8 +50,20 @@ final class Pure {
     if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
     if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return v instanceof UserValue && (s == null || Compiler.plain(s)); }
-    return v instanceof Value || v instanceof OpDeclNode || v instanceof FormalParamNode; // not the name of a theorem or an assumption, whose formula nobody here has looked at
+    return v instanceof Value ? done((Value) v) : v instanceof OpDeclNode || v instanceof FormalParamNode; // not the name of a theorem or an assumption, whose formula nobody here has looked at
   }
+  /**
+   * Whether nobody notices when somebody asks this value for something. A function and a filter that TLC keeps as they were written are not finished: each time that somebody applies the one, or looks for something in the other, TLC works out the expression once
+   * more, with the names of the place where it was written. So they count by that expression, by the values of these names, and by what they are made of. With a list they are finished, and count by its members.
+   */
+  private boolean done(Value v) {
+    if (v instanceof LazyValue || v instanceof OpValue) return value(v); if (Compiler.plain(v) || !seen.add(v)) return true;
+    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; FcnRcdValue l = f.fcnRcd; return l != null ? done(l) : of1(f.body) && all1(f.getCon()) && done(f.getParams().domains) && done(f.held()); }
+    if (v instanceof SetPredValue) { SemanticNode e = Filled.condition((SetPredValue) v); if (e != null && !(of1(e) && all1(((SetPredValue) v).con))) return false; }
+    if (v instanceof SetEnumValue) return done(((SetEnumValue) v).elems.toArray()); if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; return done(f.values) && (f.domain == null || done(f.domain)); }
+    if (v instanceof UserValue) { Value s = Filled.range(v); return s == null || done(s); } Value[] l = Filled.parts(v); return l.length > 0 ? done(l) : v instanceof TupleValue || v instanceof RecordValue; // empty ones; nothing is known of any other kind
+  }
+  private boolean done(Value[] l) { for (Value v : l) if (!done(v)) return false; return true; }
   private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
   private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.lookup(n, Context.Empty, false)); }
   /** `Assert(FALSE, e)`: it always fails. With a condition that can hold, TLC makes the string as well, and goes on. */

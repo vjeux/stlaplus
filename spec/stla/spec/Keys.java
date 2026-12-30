@@ -156,11 +156,11 @@ final class Keys {
     for (int i = 0, n = terms.count(f); i < n; i++) fp = terms.print(terms.entry(f, i), fp); return fp;
   }
 
-  private static Terms.Question make(Forms.Two f) { return new Terms.Question() { @Override long answer(long a, long b) { return f.of(a, b); } }; }
+  private Terms.Question make(Forms.Two f) { return new Terms.Question() { @Override long answer(long a, long b) { return f.of(terms, a, b); } }; }
   /** The entry of a tuple. */
-  private final Terms.Question part = make((a, b) -> value(a, (int) b));
+  private final Terms.Question part = make((v, a, b) -> value(a, (int) b));
   private long value(long a, int i) { return terms.word(terms.entry(Terms.form(a), i)); }
-  private final Terms.Question least = make((a, b) -> { long[] w = new long[(int) b]; for (int i = w.length - 1; i > 0; i--) { w[i] = second(a); a = first(a); } w[0] = a; return smallest(w); }), least1 = make((a, b) -> smallest(new long[] {a}));
+  private final Terms.Question least = make((v, a, b) -> { long[] w = new long[(int) b]; for (int i = w.length - 1; i > 0; i--) { w[i] = second(a); a = first(a); } w[0] = a; return smallest(w); }), least1 = make((v, a, b) -> smallest(new long[] {a}));
   private long first(long p) { return terms.pair.first(p); } private long second(long p) { return terms.pair.second(p); }
   /** The smallest state that the permutations make of one, as `TLCStateMut.fingerPrint` finds it: it compares the same values in the same order. So where TLC fails, there is no answer. */
   private long smallest(long[] w) {

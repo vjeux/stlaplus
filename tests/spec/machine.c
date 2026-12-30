@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #ifndef KIND // else arm.c runs the code
 #if defined(__aarch64__)
 #define KIND 2
@@ -31,9 +32,12 @@ JNIEXPORT jlong JNICALL Java_stla_spec_Machine_code(JNIEnv *e, jclass c, jbyteAr
   __builtin___clear_cache(p, p + n); if (mprotect(p, n, PROT_READ | PROT_EXEC)) return 0; there((jlong) p, n); return (jlong) p;
 }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_free(JNIEnv *e, jclass c, jlong at, jlong n) { gone(at, n); munmap((void *) at, n); }
-JNIEXPORT jlong JNICALL Java_stla_spec_Machine_room(JNIEnv *e, jclass c, jlong n) { void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) return 0; there((jlong) p, n); return (jlong) p; }
+// The system only promises that a block begins at a page. Large ones nearly always begin at a multiple of 65536 all the same, so whoever counts on that fails once in some hundred runs. Here none of them does, where a page is smaller than that: one page more is asked for, and it stays in front of the block or behind it.
+JNIEXPORT jlong JNICALL Java_stla_spec_Machine_room(JNIEnv *e, jclass c, jlong n) {
+  long page = sysconf(_SC_PAGESIZE); char *p = mmap(0, n + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) return 0; if (((uintptr_t) p & 65535) == 0) p += page; there((jlong) p, n); return (jlong) p;
+}
 JNIEXPORT void JNICALL Java_stla_spec_Machine_leave(JNIEnv *e, jclass c, jlong at, jlong n) { gone(at, n); munmap((void *) at, n); }
-JNIEXPORT void JNICALL Java_stla_spec_Machine_drop(JNIEnv *e, jclass c, jlong at, jlong n) { if ((at | n) & 65535) { fprintf(stderr, "NOT WHOLE PIECES OF 65536\n"); abort(); } madvise((void *) at, n, MADV_DONTNEED); }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_drop(JNIEnv *e, jclass c, jlong at, jlong n) { if (at & (sysconf(_SC_PAGESIZE) - 1) || n & 65535) { fprintf(stderr, "MEMORY GIVEN BACK THAT IS NOT IN WHOLE PIECES: %ld BYTES AT %lx\n", (long) n, (long) at); abort(); } madvise((void *) at, n, MADV_DONTNEED); }
 #include "../../runtime/native/times.h"
 JNIEXPORT jlong JNICALL Java_stla_spec_Machine_times(JNIEnv *e, jclass c, jlong a, jlong b, jlong p, jlong m) { return stla_times(a, b, p, m); }
 JNIEXPORT jlong JNICALL Java_stla_spec_Machine_get(JNIEnv *e, jclass c, jlong at) { return __atomic_load_n((jlong *) at, __ATOMIC_RELAXED); }
@@ -70,6 +74,10 @@ static jlong lent;
 JNIEXPORT jboolean JNICALL Java_stla_spec_Machine_lend(JNIEnv *e, jclass c, jlong n) { pthread_mutex_lock(&lock); jboolean ok = n <= most() - lent; if (ok) lent += n; pthread_mutex_unlock(&lock); return ok; }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_unlend(JNIEnv *e, jclass c, jlong n) { pthread_mutex_lock(&lock); lent -= n; if (lent < 0) { fprintf(stderr, "MORE MEMORY GIVEN BACK THAN THERE WAS\n"); fflush(stderr); abort(); } pthread_mutex_unlock(&lock); }
 JNIEXPORT jlong JNICALL Java_stla_spec_Machine_heap(JNIEnv *e, jclass c) { return INT64_MAX; }
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_answered(JNIEnv *e, jclass c, jlongArray table, jint at) { jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0); jint k = (jint) __atomic_load_n(t + at, __ATOMIC_ACQUIRE); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0); return k; }
+JNIEXPORT jboolean JNICALL Java_stla_spec_Machine_claim(JNIEnv *e, jclass c, jlongArray table, jint at, jint k) { jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0), none = 0; jboolean ok = __atomic_compare_exchange_n(t + at, &none, (jlong) k, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0); return ok; }
+JNIEXPORT void JNICALL Java_stla_spec_Machine_show(JNIEnv *e, jclass c, jintArray a, jint at, jint v) { jint *t = (*e)->GetPrimitiveArrayCritical(e, a, 0); __atomic_store_n(t + at, v, __ATOMIC_RELEASE); (*e)->ReleasePrimitiveArrayCritical(e, a, t, 0); }
+JNIEXPORT jint JNICALL Java_stla_spec_Machine_shown(JNIEnv *e, jclass c, jintArray a, jint at) { jint *t = (*e)->GetPrimitiveArrayCritical(e, a, 0); jint v = __atomic_load_n(t + at, __ATOMIC_ACQUIRE); (*e)->ReleasePrimitiveArrayCritical(e, a, t, 0); return v; }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_answer(JNIEnv *e, jclass c, jlongArray table, jint at, jlong k) {
   jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0); ANSWERS(t, at); __atomic_store_n(t + at, k, __ATOMIC_RELEASE); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0);
 }

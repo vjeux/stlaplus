@@ -462,6 +462,7 @@ final class Store implements States {
       int n = width, p = 0, end = 0, had = crew == null ? -1 : crew.begun(me);
       if (had < 0 && !alone && level < DEEP && whole() && together()) continue;
       if (had < 0 && !alone && whole() && !(cant != null && listed(me)) && batch(me, level, Run.PEEK != 0 ? 1 : LEAVE > 0 ? Math.min(BATCH, LEAVE - count + 1) : BATCH)) { if (given || !used()) return; count += head - me - 1; if (Run.PEEK != 0) { host.peek(); if (!used()) return; } continue; }
+      long since = had < 0 && crews > 1 ? System.nanoTime() : 0;
       if (!alone && !listed(me)) { if (!engine.terms.full) go(crew == null ? size : stop, true); if (engine.terms.full) { if (had >= 0) crew.again(me, had); continue; } if (!listed(me)) alone = true; }
       if (!alone && cant != null && cant[me - (int) words[Loop.AHEAD]]) alone = true;
       if (!alone) {
@@ -474,7 +475,7 @@ final class Store implements States {
       head = me + 1; mark = size; generated = 0; unseen = Math.max(0, had); if (live != null) { live.begin(); refused = false; if (kin != null) kin.begin(); if (hand != null) hand.begin(); from = null; }
       while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + n + 1], me, level) == 0) p += n + 2;
       if (p < end || alone || generated == 0 && host.checksDeadlock() || live != null && (refused = !live(me, null))) { if (!wide(me, level)) give(me, level, p, end); return; }
-      host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++;
+      host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++; if (since != 0) alone(1, since);
       if (Run.PEEK != 0) { host.peek(); if (!used()) return; }
     }
     if (crew != null) crew.close(); if (PROOF && old == null) { int o = Hush.mute(); try { proof(); } finally { Hush.back(o); } }
@@ -537,7 +538,7 @@ final class Store implements States {
     if (size >= rows.rooms() || size >= most) space(1); // if there is none, the code stops at the first new state
     if (graph != null) { words = graph.begin(words, out.length); if (!live.fits(graph.room(), graph.most())) { oneByOne = true; made = null; return true; } } // the code is made once more, without the graph
     int doing = Run.doing(Run.CODE), k; long t = crews > 1 ? System.nanoTime() : 0; try { k = go(until, false); } finally { Run.doing(doing); if (size > had) rise(had, level + 1); if (graph != null) live.done(words, graph, head); } int done = head - me; long[] l = out, w = words;
-    if (crews > 1) if (crew != null) crew.alone(done, System.nanoTime() - t); else { single += done; spent += System.nanoTime() - t; }
+    t = alone(done, t);
     mark = k == Loop.DONE ? size : (int) w[Loop.START];
     if (done > 0) { long g = w[Loop.WORDS] / (width + 2); w[Loop.WORDS] = 0; host.done(g, w, Loop.DEGREE, mark > had ? level + 1 : 0); Run.byCode += done; }
     if (k == Loop.DONE) return done > 0 || made == null;
@@ -551,8 +552,10 @@ final class Store implements States {
     head = me + 1; generated = (p - from) / (width + 2); unseen = some;
     while (p < end && !whole(p) && one(l, p + 1, l, p + 1, l[p + width + 1], me, level) == 0) p += width + 2;
     if (p < end || generated == 0 && host.checksDeadlock() || live != null && (refused = !live(me, null))) { if (!wide(me, level)) give(me, level, p, end); return true; }
-    host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++; return true;
+    host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++; alone(1, t); return true;
   }
+  /** The store has done so many states since then, all of them or their last part with an answer from TLC's evaluator. Whether several workers are worth it depends on how long that takes ({@link Crew#alone}). In some models each state asks something, and none is done without a stop. */
+  private long alone(int done, long since) { if (crews < 2) return 0; long t = System.nanoTime(); if (crew != null) crew.alone(done, t - since); else { single += done; spent += t - since; } return t; }
 
   // ---------------------------------------------------------------- temporal properties
 

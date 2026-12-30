@@ -34,8 +34,6 @@ final class Compiler implements ToolGlobals {
     Object lookup(SymbolNode n, long b) { if ((all & b) == 0) return null; for (Scope s = this; s != Empty; ) { if ((s.some & b) == 0) { s = s.far; continue; } if (s.name == n) return s.value; s = s.next; } return null; }
     /** The same, but not beyond the innermost ENABLED, which stands in the list without a name. */
     Object near(SymbolNode n) { for (Scope s = this; s != Empty && s.name != null; s = s.next) if (s.name == n) return s.value; return null; }
-    /** Whether an instance has put something in place of a variable. */
-    boolean replaces() { for (Scope s = this; s != Empty; s = s.next) if (s.name != null && s.name.getKind() == ASTConstants.VariableDeclKind) return true; return false; }
     /** The innermost ENABLED, or the end of the list. */
     Scope base() { Scope s = this; while (s != Empty && s.name != null) s = s.next; return s; }
   }
@@ -1245,9 +1243,22 @@ final class Compiler implements ToolGlobals {
    */
   int enabled(SemanticNode pred, SemanticNode sub, Scope c, V[] s0) {
     if (s0 == null || s0.length != old.length) throw ask("ENABLED inside of ENABLED");
-    Scope b = new Scope(null, null, c); if (c.replaces()) { boolean fits = simple(pred, b, b, 0) && (sub == null || all(sub, b, b, 0)); if (Run.COUNTS) Run.count("ENABLED in an instance that puts something in place of a variable: " + (fits ? "code" : "TLC")); if (!fits) throw ask("a variable of an instance in ENABLED"); }
+    Scope b = new Scope(null, null, c); if (replaces(c)) { boolean fits = simple(pred, b, b, 0) && (sub == null || all(sub, b, b, 0)); if (Run.COUNTS) Run.count("ENABLED in an instance that puts something in place of a variable: " + (fits ? "code" : "TLC")); if (!fits) throw ask("a variable of an instance in ENABLED"); }
     V[] h = here; here = s0;
     try { return can(pred, sub == null ? null : new Rest(sub, b, null, CHANGED), b, new V[old.length + MORE]); } catch (Whole x) { throw ask("ENABLED"); } finally { here = h; }
+  }
+  /** Whether an instance has put something in place of a variable, other than the state's own variable with the same name. */
+  private boolean replaces(Scope c) { for (Scope s = c; s != Scope.Empty; s = s.next) if (s.name != null && s.name.getKind() == ASTConstants.VariableDeclKind && !itself(s)) return true; return false; }
+  /**
+   * Whether what stands in place of a variable is the state's own variable with the same name, as for all variables of an INSTANCE without WITH. TLC asks a state for a variable by its name, so then both have the same value in each state. But an instance further out can put something else in place of that one. So each name
+   * is followed to the list that its expression belongs to: the list at hand can be that of a question, and that has only the innermost of all with one name.
+   */
+  boolean itself(Scope s) {
+    for (UniqueString v = s.name.getName(); ; ) {
+      if (!(s.value instanceof Lazy) || !(((Lazy) s.value).expr instanceof OpApplNode)) return false; SymbolNode n = ((OpApplNode) ((Lazy) s.value).expr).getOperator(); if (n.getKind() != ASTConstants.VariableDeclKind || n.getName() != v) return false;
+      Scope c = ((Lazy) s.value).scope; while (c != Scope.Empty && c.name != n) c = c.next; if (c != Scope.Empty) { s = c; continue; }
+      OpDeclNode[] l = TLCState.Empty.getVars(); int i = v.getVarLoc(); return i >= 0 && i < l.length && l[i] == n;
+    }
   }
   /**
    * Whether an ENABLED has code although an instance has put something in place of a variable v. There, v has two meanings: what the instance puts in its place, and a variable of the instance's own in the next state. TLC doesn't decide that by the expression, but by where it is in its evaluator: it looks
@@ -2956,7 +2967,7 @@ final class Compiler implements ToolGlobals {
     @Override V at(int i) { return new V.Any(q.from(code, list, i)); }
     @Override int here(int i) { int m = code.look(bits(has), i, code.constant(0)); return code.op(Code.EQ, code.op(Code.AND, m, code.op(Code.XOR, s.r, code.constant(-1))), code.constant(0)); }
   }
-  private Terms.Question bits(long[] l) { return masks.computeIfAbsent(Arrays.toString(l), k -> forms.sure((a, b) -> l[(int) a])); }
+  private Terms.Question bits(long[] l) { return masks.computeIfAbsent(Arrays.toString(l), k -> forms.sure((v, a, b) -> l[(int) a])); }
   private final Map<String, Terms.Question> masks = new HashMap<>();
   /** One name, or the names for the parts of a tuple, with what they go through. */
   private static final class Name { final FormalParamNode[] names; final boolean split; final Bound bound; Name(FormalParamNode[] n, boolean s, Bound b) { names = n; split = s; bound = b == null ? null : b.own(); } }

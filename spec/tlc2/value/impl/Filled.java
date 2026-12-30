@@ -110,6 +110,8 @@ public final class Filled {
     if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(l[0], l[1]); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), l, true); return v instanceof SetOfTuplesValue ? new SetOfTuplesValue(l) : null;
   }
   private static Value[] copy(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = copy(l[i])) == null) return null; return r; }
+  /** What TLC works out each time that somebody looks for something in this filter; null if it has a list. */
+  public static tla2sany.semantic.SemanticNode condition(SetPredValue v) { return v.converted() ? null : v.pred; }
   /** What a value that TLC does not list is made of; always in the same order. */
   public static Value[] parts(Value v) {
     if (v instanceof FcnLambdaValue) return new Value[] {((FcnLambdaValue) v).getDomain()};

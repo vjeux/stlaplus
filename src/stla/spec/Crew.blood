@@ -12,7 +12,7 @@ namespace stla
 // - A state gets into the table by one instruction that no other processor can interrupt, and only if its place is still empty. Nothing ever leaves the table. So no state gets there twice, and a state is known by its whole row only, as
 //   with one worker.
 // - Before a worker looks for the next states of a piece, it knows how many there are, and there is room for all of them. So it never has to stop in the middle of a state for want of room.
-// - An answer that is missing in {@link Terms} is worked out by the worker that needs it, one at a time. The others go on: they see either the whole answer or none.
+// - An answer that is missing in {@link Terms} is worked out by the worker that needs it, while the others go on: they see either the whole answer or none. Only what needs TLC's objects or its evaluator is done by one at a time.
 //
 // TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
 // class stla.spec.Crew
@@ -565,6 +565,9 @@ pub fn Crew.search(this: Crew, rows: i32, valid: i64, vm: VM, mut th: Th) needs 
     let t3: IntArr = this.ends_(vm); let t4: i32 = this.why_(vm); t3.set(t4, t3.at(t4, 0x514c0ce, vm)? + 1, 0x566b207, vm)?
     Crew.judge(this, System.nanoTime(System.on(vm, mut th)?, mut th) - this.begin_(vm), vm)
     this.vain_set(if (this.why_(vm) == Crew.GROW) && (this.done_(vm) == this.before_(vm)) { this.vain_(vm) + 1 } else { 0 }, vm)
+    if Terms.TWICE_(Terms.on(vm, mut th)?) {
+        Terms.sound(this.s_(vm).nn(0xbd64165)?.engine_(vm).nn(0xd11d2f2)?.terms_(vm).nn(0x850120a)?, vm, mut th)?
+    }
     {
         let i: i32 = 0
         let sf = th.open(1, 1, vm)?
@@ -777,7 +780,7 @@ pub fn Crew.judge(this: Crew, t: i64, vm: VM) {
 }
 
 // ---------------------------------------------------------------- what the workers share during a phase
-/// What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the answers, see `Mach.look` and `Terms.shared`. The list of pieces, blocks of rows, the numbers of
+/// What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the values and the answers, see `Mach.look`, `Terms.enter` and `Terms.write`. The list of pieces, blocks of rows, the numbers of
 /// states, and all that is made before a phase begins, code included, go through the monitor of this object. While they fill a larger table (`move`), each one writes only its own slice, and the old one doesn't change; they meet at the monitor when they are done.
 /// The next pieces for a worker whose last ones are done. False if the phase is over.
 pub fn Crew.take(this: Crew, h: Crew_Hand, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -1196,6 +1199,8 @@ pub const Crew_Hand.null: Crew_Hand = Crew_Hand { r: 0 }
 @inline(always) @overflow(wrap) pub fn Crew_Hand.asked_set(this: Crew_Hand, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 30].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Crew_Hand.slice_(this: Crew_Hand, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; LongArr { r: m[this.r.to_u64() + 31].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Crew_Hand.slice_set(this: Crew_Hand, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 31].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Crew_Hand.view__(this: Crew_Hand, vm: VM) -> Terms { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Terms { r: m[this.r.to_u64() + 32].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Crew_Hand.view__set(this: Crew_Hand, v: Terms, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 32].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Crew_Hand.init(this: Crew_Hand, this_0: Crew, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.this_0_set(this_0, vm)
@@ -1210,7 +1215,7 @@ pub fn Crew_Hand.init(this: Crew_Hand, this_0: Crew, i: i32, vm: VM, mut th: Th)
 }
 pub fn Crew_Hand.new(a0: Crew, a1: i32, vm: VM, mut th: Th) -> Crew_Hand needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Crew_Hand { r: alloc(C_Crew_Hand, 32, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Crew_Hand { r: alloc(C_Crew_Hand, 33, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -1365,35 +1370,26 @@ pub fn Crew_Hand.begin(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails {
         this.tregs_set(LongArr.new(t.nn(0x3f387d2)?.tregs_(vm).len(0xcc085be, vm)? + 32, vm, mut th)?, vm)
     }
     if this.w_(vm).len(0x4eaaea1, vm)? != (t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? + 32) {
-        let sf = th.open(1, 1, vm)?
-        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 0, vm), t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? + 32, vm, mut th)?, vm)
+        let sf = th.open(2, 2, vm)?
+        this.w_set(Arrays.copyOf_longs_int(this.w_(vm).keep(sf, 1, vm), t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? + 32, vm, mut th)?, vm)
         th.sp = sf
     }
-    let sf = th.open(2, 2, vm)?
-    System.arraycopy(Object { r: t.nn(0xa3740fe)?.words_(vm).r }.keep(sf, 1, vm), Loop.LENGTH, Object { r: this.w_(vm).r }.keep(sf, 0, vm), Loop.LENGTH, t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? - Loop.LENGTH, System.on(vm, mut th)?, mut th)?
+    let sf = th.open(3, 3, vm)?
+    System.arraycopy(Object { r: t.nn(0xa3740fe)?.words_(vm).r }.keep(sf, 2, vm), Loop.LENGTH, Object { r: this.w_(vm).r }.keep(sf, 1, vm), Loop.LENGTH, t.nn(0xa3740fe)?.words_(vm).len(0xb1424db, vm)? - Loop.LENGTH, System.on(vm, mut th)?, mut th)?
     // which conditions of the invariants have to be looked at
     Rows.tell(t.nn(0xa09c711)?.rows_(vm).nn(0xdd01864)?, this.w_(vm), vm)?
     this.w_(vm).set(Loop.CODE, t.nn(0xb4b82fc)?.code_(vm), 0x3bc60b3, vm)?
-    System.arraycopy(Object { r: t.nn(0xe989e19)?.testAt_(vm).r }, 0, Object { r: this.w_(vm).r }.keep(sf, 0, vm), Loop.TEST, 4, System.on(vm, mut th)?, mut th)?
+    System.arraycopy(Object { r: t.nn(0xe989e19)?.testAt_(vm).r }, 0, Object { r: this.w_(vm).r }.keep(sf, 1, vm), Loop.TEST, 4, System.on(vm, mut th)?, mut th)?
     if this.out_(vm).len(0x44d6f49, vm)? < (2 + (2 * t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm))) {
         this.out_set(LongArr.new(2 + (2 * t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm)), vm, mut th)?, vm)
     }
     this.out_(vm).set(1, (this.out_(vm).len(0x44d6f49, vm)? - t.nn(0xe2599bf)?.mach_(vm).nn(0xe2cf73b)?.most_(vm)).to_i64(), 0x57ae3ae, vm)?
     this.credit_set(0i64, vm)
-    let mm1: Object = Object { r: t.nn(0x85f44ce)?.engine_(vm).nn(0x2521c44)?.terms_(vm).r }.nn(0x623bedb)?
-    mm1.enter(vm, mut th)?
-    try {
-        {
-            this.answers_set(t.nn(0x85f44ce)?.engine_(vm).nn(0x2521c44)?.terms_(vm).nn(0x5e226ce)?.table_(vm), vm)
-        }
-    } catch { ee3 => {
-        th.sp = sf + 2
-        vm.drop(sf, sf + 2)
-        vm.st(sf, ee3.ref())
-        mm1.exit(vm, mut th)
-        fail ee3
-    } }
-    mm1.exit(vm, mut th)
+    if this.view__(vm).r == 0 {
+        this.view__set({ let _ = Terms.on(vm, mut th)?; Terms.new_Terms(t.nn(0x85f44ce)?.engine_(vm).nn(0x2521c44)?.terms_(vm), vm, mut th)? }, vm)
+    }
+    Terms.look(this.view__(vm).keep(sf, 1, vm).nn(0xcb73f74)?, vm, mut th)?
+    this.answers_set(this.view__(vm).nn(0xa5066a6)?.table_(vm), vm)
     this.stuck_set(-1, vm)
     this.left_set({ let t3: i32 = { let t2: i32 = { let t1: i32 = { this.news_set(0, vm); 0i32 }; this.at_set(t1, vm); t1 }; this.has_set(t2, vm); t2 }; this.stop_set(t3, vm); t3 }, vm)
     th.sp = sf; return ()
@@ -1432,6 +1428,12 @@ pub fn Crew_Hand.block(this: Crew_Hand, k: i32, n: i32, vm: VM, mut th: Th) need
 
 /// After a phase: TLC gets the numbers. A row that another worker was faster with has no state.
 pub fn Crew_Hand.end(this: Crew_Hand, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.view__(vm).r != 0 {
+        let sf = th.enter(1, 1, vm)?
+        Terms.gives(this.view__(vm).keep(sf, 0, vm).nn(0x44727ce)?, vm, mut th)?
+        th.sp = sf
+    }
+    this.answers_set(LongArr.null, vm)
     if this.w_(vm).r == 0 {
         return ()
     }
@@ -1877,31 +1879,13 @@ pub fn Crew_Hand.move__long_long(this: Crew_Hand, lo: i64, hi: i64, vm: VM, mut 
     return ()
 }
 
+// What it sees of the values.
 /// Answers the question that the code has left in `r`. False if there is no room for the answer.
 pub fn Crew_Hand.answer(this: Crew_Hand, r: LongArr, at: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let t: Terms = this.this_0_(vm).s_(vm).nn(0x9656ef2)?.engine_(vm).nn(0xb8624fd)?.terms_(vm)
-    let mm1: Object = Object { r: t.r }.nn(0xffd0dd8)?
-    mm1.enter(vm, mut th)?
-    let ff2: bool = false
-    let base1: u32 = th.sp
-    try {
-        {
-            let ok: bool = Terms.shared(t.nn(0x1e6bfae)?, r, at, vm, mut th)?
-            this.answers_set(t.nn(0x756ca77)?.table_(vm), vm)
-            let rr3: bool = ok
-            ff2 = true
-            mm1.exit(vm, mut th)
-            return rr3
-        }
-    } catch { ee4 => {
-        if ff2 { fail ee4 }
-        th.sp = base1
-        let sf = th.begin(1, vm)
-        vm.st(sf, ee4.ref())
-        mm1.exit(vm, mut th)
-        fail ee4
-    } }
-    return false
+    let sf = th.enter(1, 1, vm)?
+    let ok: bool = Terms.asked(this.view__(vm).keep(sf, 0, vm).nn(0x0317aaa)?, r, at, vm, mut th)?
+    this.answers_set(this.view__(vm).nn(0xa5066a6)?.table_(vm), vm)
+    return leave(ok, sf, mut th)
 }
 
 // java.lang.Runnable for stla.spec.Crew$Hand.help()V

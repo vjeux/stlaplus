@@ -29,8 +29,8 @@ final class Terms {
   /** For the report: how many values of each kind there are, what the parts of this take, and how much of all memory is in use. */
   String size() {
     long[] c = new long[16], w = new long[16]; for (int f = 1; f < end; ) { int k = kind(f), m = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? count(f) : k == WRITTEN ? 2 + parts(f) : 1 + count(f); c[k]++; w[k] += m + 2; f += m + 2; }
-    StringBuilder b = new StringBuilder("memory: ").append(n).append(" values in ").append(end >> 17).append(" of ").append(cells.length >> 17).append(" MB:"); for (int k = 0; k < 16; k++) if (c[k] > 0) b.append(" kind ").append(k).append(": ").append(c[k]).append(" in ").append(w[k] >> 17).append(" MB,");
-    return b.append(" their hashes ").append((forms.length + classes.length >> 18) + (runs.length >> 17)).append(" MB, answers ").append(table.length >> 17).append(" MB, dropped ").append(dropped).append(" times, pairs ").append(pair.a.length >> 16).append(" MB; in use ").append(share.used() >> 20).append(" of ").append(share.most() >> 20).append(" MB, ").append(share.lent() >> 20).append(" of it states").toString();
+    StringBuilder b = new StringBuilder("memory: ").append(n).append(" values, ").append(visits).append(" times for one of several workers, in ").append(end >> 17).append(" of ").append(cells.length >> 17).append(" MB:"); for (int k = 0; k < 16; k++) if (c[k] > 0) b.append(" kind ").append(k).append(": ").append(c[k]).append(" in ").append(w[k] >> 17).append(" MB,");
+    return b.append(" their hashes ").append((forms.length + classes.length >> 18) + (runs.length >> 17)).append(" MB, answers ").append(table.length >> 17).append(" MB, dropped ").append(dropped).append(" times, pairs ").append(pair.most() >> 16).append(" MB; in use ").append(share.used() >> 20).append(" of ").append(share.most() >> 20).append(" MB, ").append(share.lent() >> 20).append(" of it states").toString();
   }
   Full much() { return full(); }
 
@@ -54,7 +54,37 @@ final class Terms {
   /** The memory for all of this, together with the states of the store. */
   final Share share;
   final Lists lists = new Lists(this);
-  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(this::loose); pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
+  /**
+   * The values themselves, if this is only what one of several workers sees of them while the others go on, see {@link Crew}; else null. The cells of a value never change once somebody else has its number, and they don't move while there are several workers, so everybody can read them without waiting. A worker makes a
+   * value in a place of its own (`aside`) and looks whether there is one like that. Only if there is none it takes the monitor of `base`, for as long as it takes to put it in, see `enter`. What else can be replaced by something larger meanwhile, everybody reads from `base` each time: `shown`, `known`, `answers`, and
+   * the names in `Kept`. All that needs TLC's objects or its evaluator is done under the monitor by `base` itself, and a worker that comes to such a place asks (`no`). Why that is right: `spec/WHY.md`, section "Several workers that search together".
+   */
+  private final Terms base; /** All questions that there are when the phase begins. */ private Question[] all = new Question[0];
+  Terms(Terms of) { base = of; kept = of.kept; share = of.share; pair = of.pair; }
+  /** Before a phase begins. The values stay where they are until it ends. */
+  void look() { synchronized (base) { cells = base.cells; base.shown = base.runs; base.known = base.forms; base.answers = table = base.table; some = (byte) base.types(); if (drops != base.dropped) { drops = base.dropped; next = until = 0; } if (all.length != base.questions.size()) all = base.questions.toArray(all); } }
+  /** `runs` for the others: a larger array only stands here when all is in it. */
+  private volatile long[] shown; /** The same for `forms`. */ private volatile int[] known; /** And for the table with the answers. */ private volatile long[] answers;
+  /**
+   * A value that a worker has made, with its hash and its type, or -1: the number of the one that is there already, or of a new one. In most cases somebody has made it before, and nobody has to wait for that: a value stands in `forms` only when all of it is there. What isn't there can come at any
+   * time, so whoever doesn't find it looks again under the monitor.
+   */
+  private int enter(int kind, int k, long[] w, int m, long r, int h, int t) {
+    int[] l = base.known; int mask = l.length - 1, f; long top = (long) kind << 32 | k; long[] p = cells;
+    look: for (int q = spread(h) & mask; (f = Machine.shown(l, q)) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[i]) continue look; return f; }
+    if (t < 0 || t == 0 && kind == SET) { t = type(kind, k, w, 0); if (kind == SET && t == 0) whole(w, m); } return base.entered(kind, k, w, m, r, h, t);
+  }
+  /** How often somebody has come here. */ private long visits; long visits() { return visits; }
+  private synchronized int entered(int kind, int k, long[] w, int m, long r, int h, int t) {
+    visits++; crowd = true; try {
+      if (TWICE && (kind >= SET && r != run(NOTHING, w, kind == SET ? 0 : 1, m) || h != hash(kind, k, r, w, 0, m) || t != type(kind, k, w, 0))) throw new IllegalStateException("another hash or type of a value"); int f = find(kind, k, w, 0, m, h); if (f > 0) return f; room(m); more(); System.arraycopy(w, 0, cells, end + 2, m); return put(kind, k, m, r, h, t);
+    } finally { crowd = false; }
+  }
+  /** The number for a pair of types. */
+  private synchronized int entered(int a, int b) { crowd = true; try { return type(a, b); } finally { crowd = false; } }
+  /** Where the words of a function that is made can stand until `here`: they begin at `at`. */
+  private long[] space(int m) { if (base != null) { at = 0; return aside(m); } room(m); at = end + 2; return cells; } private int at;
+  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(this::loose); base = null; pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
 
   // ---------------------------------------------------------------- values
 
@@ -115,7 +145,7 @@ final class Terms {
   private static long run(long r, long w) { return (long) mix((int) (r >>> 32), (int) (w >>> 32)) << 32 | mix((int) r, (int) w) & 0xffffffffL; }
   /** The same for some words, one after the other. */
   private static long run(long r, long[] w, int from, int to) { int a = (int) (r >>> 32), b = (int) r; for (int i = from; i < to; i++) { long x = w[i]; a = mix(a, (int) (x >>> 32)); b = mix(b, (int) x); } return (long) a << 32 | b & 0xffffffffL; }
-  private long run(int f) { return runs[(int) (cells[f] >>> 32)]; }
+  private long run(int f) { return (base == null ? runs : base.shown)[(int) (cells[f] >>> 32)]; }
   /** The hash of a form from its words, which stand in `w` from `o` on, `m` of them; `r` as in `runs`. */
   private static int hash(int kind, int k, long r, long[] w, int o, int m) {
     if (kind < SET) { int h = mix(mix(7, kind), k); for (int i = o; i < o + m; i++) h = mix(mix(h, (int) (w[i] >>> 32)), (int) w[i]); return h; }
@@ -123,16 +153,18 @@ final class Terms {
   }
   /** The form with these cells behind the two in front, and with `k` members or arguments. */
   private int add(int kind, int k, long[] w) {
-    int m = w.length; long r = kind < SET ? 0 : run(NOTHING, w, kind == SET ? 0 : 1, m); int h = hash(kind, k, r, w, 0, m), f = find(kind, k, w, 0, m, h); if (f > 0) return f;
+    int m = w.length; long r = kind < SET ? 0 : run(NOTHING, w, kind == SET ? 0 : 1, m); int h = hash(kind, k, r, w, 0, m); if (base != null) return enter(kind, k, w, m, r, h, -1); int f = find(kind, k, w, 0, m, h); if (f > 0) return f;
     int t = type(kind, k, w, 0); if (kind == SET && t == 0) whole(w, m); room(m); more(); System.arraycopy(w, 0, cells, end + 2, m); return put(kind, k, m, r, h, t);
   }
   /** The same for a function whose words stand at their place already, behind all that is there, see `room`. `r`: its hash, as in `runs`; `t`: its type, or -1 if nobody knows it yet. */
   private int here(int kind, int k, long r, int t) {
+    if (base != null) return enter(kind, k, aside, k + 1, r, hash(kind, k, r, aside, 0, k + 1), t);
     int o = end + 2, m = k + 1; if (Run.MACHINE == 2 && (r != run(NOTHING, cells, o + 1, o + m) || t >= 0 && t != type(kind, k, cells, o))) throw new IllegalStateException("another hash or type of a value");
     int h = hash(kind, k, r, cells, o, m), f = find(kind, k, cells, o, m, h); if (f > 0) return f; if (t < 0) t = type(kind, k, cells, o); more(); return put(kind, k, m, r, h, t);
   }
   /** The set with the first `n` words that stand in `aside`, in TLC's order. `t`: its type, or -1 if nobody knows it yet. */
   private int put(int n, int t) {
+    if (base != null) { long r = run(NOTHING, aside, 0, n); return enter(SET, n, aside, n, r, hash(SET, n, r, aside, 0, n), t); }
     if (t <= 0 && apart() && (t = type(SET, n, aside, 0)) == 0) whole(aside.clone(), n); room(n); System.arraycopy(aside, 0, cells, end + 2, n); int o = end + 2; long r = run(NOTHING, cells, o, o + n); if (Run.MACHINE == 2 && t >= 0 && t != type(SET, n, cells, o)) throw new IllegalStateException("another type of a set");
     int h = hash(SET, n, r, cells, o, n), f = find(SET, n, cells, o, n, h); if (f > 0) return f; if (t < 0) t = type(SET, n, cells, o); more(); return put(SET, n, n, r, h, t);
   }
@@ -144,11 +176,13 @@ final class Terms {
     look: for (int q = spread(h) & mask; (f = forms[q]) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[o + i]) continue look; return f; } return 0;
   }
   private int put(int kind, int k, int m, long r, int h, int t) {
+    if ((n + 1 + many) * 2 > forms.length) grow(); // first of all: without memory for that, there is no such value
     if (kind == FUNCTION && k > 0) { int d = form(cells[end + 2]), a = kind(d) == SET ? kind(member(d, 0)) : INT; long b = 1L << Math.min(k, 63); if (a == INT) numbers |= b; else if (a == MOD) named |= b; } // a model value is the first one
     int f = end; long[] p = cells; p[f + 1] = (long) t << 36 | (long) kind << 32 | k; end += m + 2; runs[n] = r;
     p[f] = (long) n++ << 32 | f; // it stands for itself as long as its class is looked for
-    if ((n + many) * 2 > forms.length) grow(f); else place(forms, forms.length - 1, f, h);
-    int c = first(f); cells[f] = cells[f] & -1L << 32 | c; return f;
+    int c = first(f); cells[f] = cells[f] & -1L << 32 | c;
+    // Other workers can find it from here on, see `enter`.
+    int[] l = forms; int mask = l.length - 1, q = spread(h) & mask; while (l[q] != 0) q = q + 1 & mask; if (crowd) Machine.show(l, q, f); else l[q] = f; return f;
   }
   /**
    * A number for what TLC would find in a value when it compares it with another one. If two values have the same one and it is not 0, TLC can compare them, whatever they are: atoms of one kind, sets whose members have one type, functions whose
@@ -168,9 +202,9 @@ final class Terms {
   /** The types of so many values one after the other, as one number: that of the first half and that of the second one. So another value at one place only makes some new numbers, also in a function with thousands of values. */
   private int types(long[] w, int o, int k) { if (k == 1) return type(form(w[o])); int a = types(w, o, k >> 1), b = a == 0 ? 0 : types(w, o + (k >> 1), k - (k >> 1)); return b == 0 ? 0 : type(HALF | a, b); }
   /** The types of an empty set and of a function without arguments; all numbers from `NEXT` on are for pairs. What stands in front of a pair says what it is for: SET, RECORD, FUNCTION, `MODEL` for a type of model values, or the number of a pair with one of the last two, or `HALF` with the number of the first half. */
-  static final int NONE = 5, EMPTY = 6, MODEL = 12, NEXT = 16; private static final int HALF = 1 << 28; private final Constants types = new Constants(); private int typed = NEXT;
+  static final int NONE = 5, EMPTY = 6, MODEL = 12, NEXT = 16; private static final int HALF = 1 << 28; private Constants types = new Constants(); /** Of so many a worker remembers the numbers. */ private static final int KNOWN = 1 << 14; private int typed = NEXT;
   private int common(long[] w, int from, int to) { int t = type(form(w[from])); for (int i = from + 1; i < to && t != 0; i++) if (type(form(w[i])) != t) t = 0; return t; }
-  private int type(int a, int b) { if (a == 0 || typed >= 1 << 27) return 0; long k = (long) a << 32 | b & 0xffffffffL; int t = types.get(k); if (t >= 0) return t; long need = types.needs(); if (!share.has(need)) throw full(); try { types.put(k, typed); } catch (OutOfMemoryError e) { throw full(); } share.take(need / 2); return typed++; }
+  private int type(int a, int b) { if (a == 0 || typed >= 1 << 27) return 0; long k = (long) a << 32 | b & 0xffffffffL; int t = types.get(k); if (t >= 0) return t; if (base != null) { t = base.entered(a, b); if (types.size() > KNOWN) types = new Constants(); if (t != 0) types.put(k, t); return t; } long need = types.needs(); if (!share.has(need)) throw full(); try { types.put(k, typed); } catch (OutOfMemoryError e) { throw full(); } share.take(need / 2); return typed++; }
 
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
@@ -185,14 +219,14 @@ final class Terms {
   /** Room for the number of one more value, and in the tables. */
   private void more() {
     long need = (n == values.length ? n * 12L : 0) + ((n + 1 + many) * 2 > forms.length ? forms.length * 8L : 0); if (need == 0) return; if (!share.has(need)) throw full();
-    if (n == values.length) try { Value[] v = Arrays.copyOf(values, n * 2); runs = Arrays.copyOf(runs, n * 2); values = v; } catch (OutOfMemoryError e) { throw full(); } share.take(need);
+    if (n == values.length) try { Value[] v = Arrays.copyOf(values, n * 2); runs = Arrays.copyOf(runs, n * 2); values = v; if (crowd) shown = runs; } catch (OutOfMemoryError e) { throw full(); } share.take(need);
   }
   /** Writes down in a table of answers where the cells stand. */
   private void place(long[] table) { if (Run.MACHINE > 0) try { Machine.cells(table, cells); } catch (LinkageError e) { } }
-  /** Larger tables, with a form that is not in them yet. */
-  private void grow(int f0) {
-    int k = forms.length * 2, mask = k - 1; int[] a = new int[k], b = new int[k]; for (int f : forms) if (f != 0) place(a, mask, f, key(f)); place(a, mask, f0, key(f0));
-    for (int c : classes) if (c != 0) place(b, mask, c, hash(c)); forms = a; classes = b;
+  /** Larger tables. */
+  private void grow() {
+    int k = forms.length * 2, mask = k - 1; int[] a = new int[k], b = new int[k]; for (int f : forms) if (f != 0) place(a, mask, f, key(f));
+    for (int c : classes) if (c != 0) place(b, mask, c, hash(c)); forms = a; classes = b; if (crowd) known = a;
   }
   private static void place(int[] t, int mask, int f, int h) { int q = spread(h) & mask; while (t[q] != 0) q = q + 1 & mask; t[q] = f; }
   /** The hash of a form that is there. */
@@ -297,11 +331,11 @@ final class Terms {
   /** TLC's objects in the states: whoever gets one of them has the set of a state, and TLC has listed that. */
   private final Map<Value, Integer> own = new IdentityHashMap<>(); boolean own(Value v) { return written && own.containsKey(v); }
   /** How many parts it has. */
-  private int parts(int f) { return sizes.get(f); } private final Map<Integer, Integer> sizes = new HashMap<>();
+  private int parts(int f) { if (base != null) throw no(); return sizes.get(f); } private final Map<Integer, Integer> sizes = new HashMap<>();
   /** The set with a list that a set is equal to. */
   int list(int f) { return kind(f) == WRITTEN ? form(cell(f, 2)) : f; }
   private int number(Value v) {
-    looked++; if (v instanceof IntValue) return atom(INT, ((IntValue) v).val);
+    if (base != null) throw no(); looked++; if (v instanceof IntValue) return atom(INT, ((IntValue) v).val);
     if (v instanceof BoolValue) return atom(BOOL, ((BoolValue) v).val ? 1 : 0);
     if (v instanceof StringValue) { if (kept.wide(((StringValue) v).val)) throw no(); return atom(STR, kept.add(((StringValue) v).val)); }
     if (v instanceof ModelValue) { if (models == null) models = ModelValue.mvs; if (((ModelValue) v).index >= models.length) throw no(); return atom(MOD, ((ModelValue) v).index); }
@@ -322,6 +356,7 @@ final class Terms {
   /** TLC's value for a word. Values share their parts. */
   Value value(long w) { return tlc(form(w)); }
   private Value tlc(int f) {
+    if (base != null) throw no(); // TLC's objects are for one at a time
     int i = (int) (cell(f, 0) >>> 32); Value v = values[i]; if (v != null) return v; v = make(f); if (!share.keep(bytes(f))) return v;
     if (brief) { if (last == lately.length) lately = Arrays.copyOf(lately, 2 * last); lately[last++] = f; } return values[i] = v;
   }
@@ -361,7 +396,7 @@ final class Terms {
 private int[] tokens = new int[0];
 /** What TLC compares for a string, see `Kept.order`. */
 int order(long name) { return kept.order(name); }
-int token(int model) { if (tokens.length == 0) { tokens = new int[ModelValue.mvs.length]; for (int i = 0; i < tokens.length; i++) tokens[i] = ModelValue.mvs[i].val.getTok(); } return tokens[model]; }
+int token(int model) { if (tokens.length == 0) { ModelValue[] l = ModelValue.mvs; int[] t = new int[l.length]; for (int i = 0; i < t.length; i++) t[i] = l[i].val.getTok(); tokens = t; } return tokens[model]; }
 private static boolean sets(int k) { return k == SET || k == RANGE; }
 private static boolean functions(int k) { return k >= TUPLE && k <= FUNCTION; }
 /** What comes before the arguments of a TUPLE or INTERVAL, one after the other: the first of them. */
@@ -429,7 +464,7 @@ private void each(int s, int m, int x) { if (apart()) for (int i = 0; i < m; i++
 /**
  * Whether there can be three values of which TLC can compare the second one with both others, but not the first one with the third one: model values with and without a type, or functions over 0..2, {0, 1, 2} and {m, 1, 2}, see `Filled.apart`.
  */
-private boolean apart() { return (numbers & named) != 0 || types() == 3; }
+private boolean apart() { return ((base == null ? this : base).numbers & (base == null ? this : base).named) != 0 || types() == 3; }
 /** How many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: only functions with equally many are compared further. */ private long numbers, named;
 /** `s.member(x)` */
 /** Members that are looked at one after the other. */ private static final int FEW = 16;
@@ -532,7 +567,7 @@ private int place(int f, int x) {
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `combine`, from src/value.blood.
  */
 int merge(int f, int g) {
-  if (!function(f) || !function(g)) throw no(); int a = domain(f), b = domain(g), m = count(f), n = count(g), k = m, from = 0; if (m > MANY || n > MANY) throw no(); boolean all = written || apart();
+  if (!function(f) || !function(g)) throw no(); int a = domain(f), b = domain(g), m = count(f), n = count(g), k = m, from = 0; if (m > MANY || n > MANY) throw no(); boolean all = (base == null ? this : base).written || apart();
   int[] d = new int[m + n], v = new int[m + n]; for (int i = 0; i < m; i++) { d[i] = member(a, i); v[i] = entry(f, i); }
   for (int j = 0; j < n; j++) {
     int y = member(b, j), lo = from, hi = k; if (all && !kin(a, y)) for (int i = 0; i < m; i++) equal(y, member(a, i)); boolean there = false; while (lo < hi && !there) { int i = lo + (hi - lo >> 1), c = compare(y, d[i]); if (c == 0) { there = true; lo = i; } else if (c < 0) hi = i; else lo = i + 1; }
@@ -544,7 +579,7 @@ int merge(int f, int g) {
 int apply(int f, int x) { int i = place(f, x); if (i < 0) throw no(); return entry(f, i); }
 /** [f EXCEPT ![x] = g] for an argument that it has. */
 int except(int f, int x, int g) {
-  int i = place(f, x); if (i < 0) throw no(); int m = count(f), t = type(entry(f, i)) == type(g) ? type(f) : -1; long v = word(g); room(m + 1); long[] p = cells; int o = end + 2; System.arraycopy(p, f + 2, p, o, m + 1); p[o + 1 + i] = v;
+  int i = place(f, x); if (i < 0) throw no(); int m = count(f), t = type(entry(f, i)) == type(g) ? type(f) : -1; long v = word(g); long[] p = space(m + 1); int o = at; System.arraycopy(cells, f + 2, p, o, m + 1); p[o + 1 + i] = v;
   return here(kind(f), m, run(NOTHING, p, o + 1, o + 1 + m), t);
 }
 
@@ -558,19 +593,19 @@ private void row(int f) { if (kind(f) != TUPLE) throw no(); }
 private int rows(int x) { int t = type(x); return t == 0 ? 0 : type(type(FUNCTION, INT), t); }
 /** `Append(f, x)` */
 int append(int f, int x) {
-  row(f); int m = count(f), t = rows(x); long d = numbers(m + 1), v = word(x); room(m + 2); long[] p = cells; int o = end + 2; p[o] = d; System.arraycopy(p, f + 3, p, o + 1, m); p[o + 1 + m] = v;
+  row(f); int m = count(f), t = rows(x); long d = numbers(m + 1), v = word(x); long[] p = space(m + 2); int o = at; p[o] = d; System.arraycopy(cells, f + 3, p, o + 1, m); p[o + 1 + m] = v;
   return here(TUPLE, m + 1, run(run(f), v), t != 0 && (m == 0 || type(f) == t) ? t : -1);
 }
 /** `SubSeq(f, from, to)` */
 int part(int f, int from, int to) {
   row(f); int n = count(f), m = to - from + 1; if (from > to) return tuple(TUPLE, new int[0], 0); if (from < 1 || to > n) throw no(); if (m == n) return f;
-  int t = rows(entry(f, from - 1)); long d = numbers(m); room(m + 1); long[] p = cells; int o = end + 2; p[o] = d; System.arraycopy(p, f + 2 + from, p, o + 1, m); return here(TUPLE, m, run(NOTHING, p, o + 1, o + 1 + m), t != 0 && type(f) == t ? t : -1);
+  int t = rows(entry(f, from - 1)); long d = numbers(m); long[] p = space(m + 1); int o = at; p[o] = d; System.arraycopy(cells, f + 2 + from, p, o + 1, m); return here(TUPLE, m, run(NOTHING, p, o + 1, o + 1 + m), t != 0 && type(f) == t ? t : -1);
 }
 /** `Tail(f)` */
 int tail(int f) { row(f); int m = count(f); if (m == 0) throw no(); return part(f, 2, m); }
 /** `f \o g` */
 int concat(int f, int g) {
-  row(f); row(g); int m = count(f), n = count(g); if (m == 0) return g; if (n == 0) return f; int t = rows(entry(f, 0)); long d = numbers(m + n); room(m + n + 1); long[] p = cells; int o = end + 2; p[o] = d; System.arraycopy(p, f + 3, p, o + 1, m); System.arraycopy(p, g + 3, p, o + 1 + m, n);
+  row(f); row(g); int m = count(f), n = count(g); if (m == 0) return g; if (n == 0) return f; int t = rows(entry(f, 0)); long d = numbers(m + n); long[] p = space(m + n + 1); int o = at; p[o] = d; System.arraycopy(cells, f + 3, p, o + 1, m); System.arraycopy(cells, g + 3, p, o + 1 + m, n);
   return here(TUPLE, m + n, run(run(f), p, o + 1 + m, o + 1 + m + n), t != 0 && type(f) == t && type(g) == t ? t : -1);
 }
 /** A function of the form `kind` with these words in front of its values: names, or the forms of its arguments, or the first number. */
@@ -578,7 +613,7 @@ int function(int kind, int[] head, int[] vals) {
   int m = vals.length, d; if (kind == INTERVAL) d = range(head[0], head[0] + m - 1); else { if (kind == RECORD) { head = head.clone(); for (int i = 0; i < m; i++) head[i] = atom(STR, head[i]); } d = tuple(SET, head, m); } return over(kind, d, vals);
 }
 /** The same with a domain that is there. */
-private int over(int kind, int domain, int[] vals) { long[] w = new long[vals.length + 1]; w[0] = word(domain); for (int i = 0; i < vals.length; i++) w[1 + i] = word(vals[i]); return add(kind, vals.length, w); }
+int over(int kind, int domain, int[] vals) { long[] w = new long[vals.length + 1]; w[0] = word(domain); for (int i = 0; i < vals.length; i++) w[1 + i] = word(vals[i]); return add(kind, vals.length, w); }
 /** What a permutation of the model values makes of a value; `to` has the place of the other one for each of them, `Keys` keeps the results. */
 int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   f = list(f); int m = count(f), k = kind(f);
@@ -621,7 +656,10 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
     int number; /** Whether there always is an answer. */ boolean sure; /** Whether it is about something that TLC does at some time, nobody knows when: then it is asked again as often as it takes. */ boolean waits;
     /** `NO` where TLC has to do it itself; also for whatever this throws, but `Full`. */
     abstract long answer(long a, long b);
+    /** The same for one of several workers, on its own view of the values and without the monitor. `LATER` where it needs that, and where TLC has to do it itself: then `answer` comes. */
+    long beside(Terms t, long a, long b) { return LATER; }
   }
+  static final long LATER = NO + 1;
   private final List<Question> questions = new ArrayList<>();
   int number(Question q) { if (q.number == 0) { questions.add(q); q.number = questions.size(); } return q.number; }
   /** Two words as one: a number that stands for both. */
@@ -629,17 +667,23 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** Who made the questions. */
   Questions about;
   final class Pair extends Question {
-    private long[] a = new long[64], b = new long[64]; private int m;
+    /** The two words of each pair, in pieces that stay where they are: some workers read them while others make new ones. The first piece has 64 pairs, and each one has room for twice as many as the one before it. */
+    private final long[][] pieces = new long[24][]; private int m, rooms;
     private Pair() { sure = true; }
-    @Override long answer(long x, long y) { a[m] = x; b[m] = y; return m++; }
-    /** Makes room for one more; true if there is none. */
-    private boolean full() {
-      if (m < a.length) return false; if (!share.has(m * 16L)) return true;
-      try { long[] x = Arrays.copyOf(a, m * 2), y = Arrays.copyOf(b, m * 2); a = x; b = y; } catch (OutOfMemoryError e) { return true; } share.take(m * 8L * 2); return false;
+    private int piece(int p) { return 25 - Integer.numberOfLeadingZeros(p + 64); } private int place(int p, int piece) { return 2 * (p + 64 - (64 << piece)); }
+    private long made(int p, long x, long y) { int k = piece(p), i = place(p, k); long[] l = pieces[k]; l[i] = x; l[i + 1] = y; return p; }
+    @Override long answer(long x, long y) { return made(m++, x, y); }
+    @Override long beside(Terms t, long x, long y) { if (t.next == t.until && !t.pairs()) throw new Crowd(); return made(t.next++, x, y); }
+    /** So many there may be now. */ private int most() { return (64 << rooms) - 64; }
+    /** Makes room for `n` more; true if there is none. */
+    private boolean full(int n) {
+      while (m + n > most()) { long need = 1024L << rooms; if (rooms == pieces.length || rooms > 0 && !share.has(need)) return true; try { pieces[rooms] = new long[128 << rooms]; } catch (OutOfMemoryError e) { return true; } if (rooms++ > 0) share.take(need); } return false;
     }
-    long first(long p) { return a[(int) p]; }
-    long second(long p) { return b[(int) p]; }
+    long first(long p) { int k = piece((int) p); return pieces[k][place((int) p, k)]; }
+    long second(long p) { int k = piece((int) p); return pieces[k][place((int) p, k) + 1]; }
   }
+  /** Numbers of pairs that only this worker gives away. If two workers make the same pair at once, it can have two numbers: then somebody asks once more about it, and nothing else comes of it. */ private int next, until, drops; private static final int PAIRS = 64;
+  private boolean pairs() { synchronized (base) { if (pair.full(PAIRS)) return false; next = pair.m; until = pair.m += PAIRS; return true; } }
 
   /** The answers, for the machine code: behind four words, the first of them with the number of places less one and the second one with the address of `cells`, four for each place: a, b, the question (0 for an empty place), the answer. */
   long[] table = new long[4 + 4 * 256]; private int used; { table[0] = 255; }
@@ -650,26 +694,41 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   static final long MIX = Pack.MIX;
   static long hash(long k, long a, long b) { long h = (a ^ k * 0xff51afd7ed558ccdL) * MIX; h = (h ^ h >>> 32 ^ b) * MIX; return h ^ h >>> 32; }
   private int find(long[] t, long k, long a, long b) { long m = t[0], i = hash(k, a, b) & m; for (; ; i = i + 1 & m) { int p = (int) (4 + 4 * i); if (t[p + 2] == 0) return -p; if (t[p + 2] == k && t[p] == a && t[p + 1] == b) return p; } }
+  /**
+   * The same while other workers write answers, too: the number of the question comes last, so whoever sees it sees the rest of its place. Where somebody is about to write (`TAKEN`), this waits for the few instructions that it takes: it can be the answer that is looked for, and no question may have two.
+   */
+  private static int look(long[] t, long k, long a, long b) {
+    long m = t[0], i = hash(k, a, b) & m;
+    for (; ; i = i + 1 & m) {
+      int p = (int) (4 + 4 * i), q = Machine.answered(t, p + 2); for (int n = 0; q == TAKEN; q = Machine.answered(t, p + 2)) if (++n > 100) Thread.yield();
+      if (q == 0) return -p; if (q == (int) k && t[p] == a && t[p + 1] == b) return p;
+    }
+  }
+  /** Stands for the question at a place that somebody has taken, until the rest is there. No question has this number. */ private static final int TAKEN = Integer.MAX_VALUE;
+  /** Writes an answer while others do the same. The place belongs to whoever takes it first. False if the answer is there already. */
+  private static boolean write(long[] t, long k, long a, long b, long v) {
+    int p; do if ((p = look(t, k, a, b)) > 0) return false; while (!Machine.claim(t, 2 - p, TAKEN)); p = -p; t[p] = a; t[p + 1] = b; t[p + 3] = v; Machine.answer(t, p + 2, k); return true;
+  }
   /** The answer to question `k`. */
   long ask(long k, long a, long b) {
-    int p = find(table, k, a, b); if (p > 0) { if (table[p + 3] == NO) no = k; return table[p + 3]; }
-    if (k == pair.number && pair.full()) { drop(); return 0; } // as below
+    int p = crowd ? look(table, k, a, b) : find(table, k, a, b); if (p > 0) { if (table[p + 3] == NO) no = k; return table[p + 3]; }
+    if (k == pair.number && pair.full(1)) { drop(); return 0; } // as below
     boolean was = anew; anew = false;
     int d = dropped; soon = false; long v = answer(k, a, b); if (v == NO) { no = k; if ((soon || anew) && dropped == d) again.add(new long[] {k, a, b, anew ? -1 : 0}); } boolean open = soon || anew; anew |= was; if (Run.MACHINE == 2 && k != pair.number && dropped == d && !open) { long u = answer(k, a, b); if (u != v && dropped == d) throw new IllegalStateException("another answer the second time: " + v + " and " + u + " for " + Questions.what(this, k)); }
     if (dropped != d) return v; // code that has worked it out needed more room than there was, so `a` and `b` can stand for something else by now
-    p = -find(table, k, a, b); if (p < 0) return table[-p + 3]; // somebody has asked it meanwhile
+    p = -(crowd ? look(table, k, a, b) : find(table, k, a, b)); if (p < 0) return table[-p + 3]; // somebody has asked it meanwhile
     if ((used + 1) * 2L > table[0] + 1) {
       // Whoever has asked holds numbers of pairs that stand for something else from now on. It has to start again, and to ask again: `dropped` tells it.
       if (gone > used / 2 ? !filled(table.length) : !wider()) { drop(); return v; }
       p = -find(table, k, a, b);
     }
-    table[p] = a; table[p + 1] = b; table[p + 3] = v; used++; if (crowd) Machine.answer(table, p + 2, k); else table[p + 2] = k; return v;
+    if (crowd) { if (write(table, k, a, b, v)) used++; return v; } table[p] = a; table[p + 1] = b; table[p + 3] = v; used++; table[p + 2] = k; return v;
   }
   /** How many answers are being worked out, each of them for the one before. */
   private int depth;
   private long answer(long k, long a, long b) {
     if (!Run.COUNTS) return answer1(k, a, b); long was = within, t = System.nanoTime(); within = 0; try { return answer1(k, a, b); }
-    finally { long x = System.nanoTime() - t; int i = (int) k; if (i >= took.length) { took = Arrays.copyOf(took, 2 * i); times = Arrays.copyOf(times, 2 * i); } took[i] += x - within; times[i]++; within = was + x; }
+    finally { long x = System.nanoTime() - t; took(k, x - within, 1); within = was + x; }
   }
   /** For the report: the time in each question itself, without others that it asks, and how often; and the time in those. */
   private long[] took = new long[64], times = new long[64]; private long within;
@@ -684,8 +743,10 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   /** Puts all answers into a new table of this length, without the places that nobody finds any more. */
   private boolean filled(int n) {
     long[] t; try { t = new long[n]; } catch (OutOfMemoryError e) { return false; }
-    t[0] = (n - 4) / 4 - 1; place(t); used -= gone; gone = 0; for (int p = 4; p < table.length; p += 4) if (table[p + 2] > 0) { int q = -find(t, table[p + 2], table[p], table[p + 1]); System.arraycopy(table, p, t, q, 4); }
-    table = t; return true;
+    t[0] = (n - 4) / 4 - 1; place(t); used -= gone; gone = 0;
+    // Other workers can write into the old one meanwhile. What gets there too late is asked for again.
+    for (int p = 4; p < table.length; p += 4) { int k = crowd ? Machine.answered(table, p + 2) : (int) table[p + 2]; if (k <= 0 || k == TAKEN) continue; int q = -find(t, k, table[p], table[p + 1]); if (q < 0) continue; t[q] = table[p]; t[q + 1] = table[p + 1]; t[q + 2] = k; t[q + 3] = table[p + 3]; }
+    table = t; if (crowd) answers = t; return true;
   }
   /** Whether TLC has to do something once, and after that there is an answer: it lists one of its constants. */
   boolean soon; private List<long[]> again = new ArrayList<>();
@@ -709,6 +770,50 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   private static final class Crowd extends Error { Crowd() { super("no room for an answer"); } }
   /** What {@link #missed} does, for one of several workers while the others go on: it has the monitor of this object. False if there is no room for the answer now. */
   boolean shared(long[] w, int at) { crowd = true; try { ask(w[at + 2], w[at], w[at + 1]); return true; } catch (Crowd | Full e) { return false; } finally { crowd = false; } }
+  /**
+   * The same on the view of a worker, which has no monitor. If two of them work out the same answer, the first one stays, and a value that is made twice has one number. Whatever fails here comes up again under the monitor, for the worker that has asked.
+   */
+  boolean asked(long[] w, int at) {
+    long k = w[at + 2], a = w[at], b = w[at + 1], v = LATER; if (look(table = base.answers, k, a, b) > 0) return true;
+    // A question that came up since the phase began is not in `all`.
+    if (k <= all.length) try { Run.slips(); long t = Run.COUNTS ? System.nanoTime() : 0; v = all[(int) k - 1].beside(this, a, b); if (Run.COUNTS && v != LATER) took(k, System.nanoTime() - t, 1); }
+    catch (Crowd | Full | OutOfMemoryError e) { return false; } catch (IllegalStateException e) { Run.slip(e, "in an answer beside the others"); } catch (RuntimeException | StackOverflowError e) { Run.mine(e); }
+    // Whether TLC has to do it, and whether somebody has to ask again later, is only decided there: see `soon` and `anew`.
+    if (v == LATER || v == NO || TWICE) synchronized (base) { try { if (!base.shared(w, at)) return false; if (v != LATER && v != NO && k != pair.number) base.same(k, a, b, v); return true; } finally { table = base.table; } }
+    if (rest == 0 && (rest = base.rests()) == 0) return false; if (write(table = base.answers, k, a, b, v)) rest--; return true;
+  }
+  /** For tests, when nobody else is at work: every value that is there can be found without the monitor. */
+  void finds() {
+    look(); long v = base.visits; for (int f = 1; f < base.end; ) { int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + base.parts(f) : 1 + c; if (k != WRITTEN && add(k, c, Arrays.copyOfRange(cells, f + 2, f + 2 + l)) != f) throw new IllegalStateException("another number for a value"); f += l + 2; }
+    if (base.visits != v) throw new IllegalStateException("a value that nobody finds without the monitor");
+  }
+  /** For tests: what `asked` has found, in the table that this worker looks at now. */
+  long said(long k, long a, long b) { return table[look(table, k, a, b) + 3]; }
+  /** So many answers more this worker may write before it has to ask for room again; `gives` gives them back after a phase. */ private int rest;
+  /** Room for some answers of one worker: the table is never more than half full. 0 if there is none. */
+  private synchronized int rests() {
+    crowd = true; try { long half = table[0] + 1 >> 1; if (used >= half) { if (gone > used / 2 ? !filled(table.length) : !wider()) return 0; half = table[0] + 1 >> 1; } int r = (int) Math.max(1, Math.min(64, half - used >> 5)); used += r; return r; } finally { crowd = false; }
+  }
+  /** After a phase, when nobody else is at work: what it has not used, and the arrays, so that nobody keeps old ones. */
+  void gives() { synchronized (base) { base.used -= rest; rest = 0; cells = table = base.shown = base.answers = null; base.known = null; for (int i = 1; i < times.length; i++) if (times[i] > 0) { base.took(i, took[i], times[i]); took[i] = times[i] = 0; } } }
+  private void took(long k, long t, long n) { int i = (int) k; if (i >= took.length) { took = Arrays.copyOf(took, 2 * i); times = Arrays.copyOf(times, 2 * i); } took[i] += t; times[i] += n; }
+  /** `-Dstla.compile.crew.twice=true`, for tests: what a worker works out beside the others is worked out once more under the monitor, and after each phase everything is looked through, see `sound`. The code for each state alone, which `stla.compile.machine=2` compares with TLC, has no crew. */
+  static final boolean TWICE = Boolean.getBoolean("stla.compile.crew.twice");
+  /** For tests, when nobody else is at work: each value is there once and can be found, its class is the first one that is equal to it, and no question has two answers. */
+  void sound() {
+    Map<String, Integer> had = new HashMap<>(); int m = 1;
+    for (int f = 1; f < end; m++) {
+      int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + parts(f) : 1 + c; long[] w = Arrays.copyOfRange(cells, f + 2, f + 2 + l); Integer o = had.put(k + " " + c + " " + Arrays.toString(w), f);
+      if (o != null) throw new IllegalStateException("a value has two numbers: " + tlc(o) + ", " + o + " and " + f); if ((int) (cells[f] >>> 32) != m) throw new IllegalStateException("a value with another number");
+      if (find(k, c, w, 0, l, hash(k, c, k < SET ? 0 : run(NOTHING, w, k == SET ? 0 : 1, l), w, 0, l)) != f) throw new IllegalStateException("a value that nobody finds: " + tlc(f)); if (cls(f) != first(f)) throw new IllegalStateException("another class for " + tlc(f));
+      if (type(f) != type(k, c, w, 0)) throw new IllegalStateException("another type for " + tlc(f)); f += l + 2;
+    }
+    if (m != n) throw new IllegalStateException("another number of values"); if (shown != null && (shown != runs || known != forms || answers != table)) throw new IllegalStateException("workers look into an old table"); had.clear(); int answers = 0;
+    for (int p = 4; p < table.length; p += 4) { long k = table[p + 2]; if (k == 0) continue; answers++; if (k == GONE) continue; if (k < 0 || k > questions.size()) throw new IllegalStateException("a place without a question"); if (had.put(k + " " + table[p] + " " + table[p + 1], p) != null) throw new IllegalStateException("a question with two answers: " + Questions.what(this, k)); if (find(table, k, table[p], table[p + 1]) != p) throw new IllegalStateException("an answer that nobody finds"); }
+    if (answers > used) throw new IllegalStateException("more answers than somebody has counted: " + answers + " and " + used);
+  }
+  /** For tests: what a worker has worked out beside the others has to be the same as under the monitor. */
+  private void same(long k, long a, long b, long v) { int p = look(table, k, a, b); if (p > 0 && table[p + 3] != v) throw new IllegalStateException("another answer beside the others: " + v + " and " + table[p + 3] + " for " + Questions.what(this, k)); }
   /** Forgets all answers, and with them the pairs. */
   private void drop() { if (crowd) throw new Crowd(); again.clear(); Arrays.fill(table, 4, table.length, 0); used = gone = 0; pair.m = 0; dropped++; }
   /** Answers what the machine code has missed: the question stands in `w`, see {@link Code#ask}. */

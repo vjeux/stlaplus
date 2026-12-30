@@ -11,7 +11,7 @@ final class Machine {
   @Fx("io") static native long room(long bytes);
   /** Gives such a block back, with the length that it was asked for. */
   @Fx("io") static native void leave(long at, long bytes);
-  /** Gives the memory of a part of a block back, and keeps the addresses: whoever uses it again finds 0. Both numbers are multiples of 65536. */
+  /** Gives the memory of a part of a block back, and keeps the addresses: whoever uses it again finds 0. `bytes` is a multiple of 65536, `at` only one of the page size: the system promises no more for a block. */
   @Fx("io") static native void drop(long at, long bytes);
   /** A word of a block, with 64 or 32 bits, by its address. Nobody looks whether there is one. A thread sees what another one has written, but may see it in another order. */
   @Fx("io") static native long get(long at);
@@ -49,6 +49,13 @@ final class Machine {
   @Fx("vm io") static native int search(long at, long[] words, long[] out, long[] regs, long[] tregs, long[] terms, long[] cells);
   /** Writes a small number into an empty place after all that was written before: whoever sees it, in another thread, also sees that. */
   @Fx("vm io") static native void answer(long[] table, int at, long k);
+  /** The other half of that: whoever reads a place like this and finds what `answer` has written there also sees what that thread had written before. */
+  @Fx("vm") static native int answered(long[] table, int at);
+  /** Takes an empty place in a table: true for the first one who tries. */
+  @Fx("vm") static native boolean claim(long[] table, int at, int k);
+  /** The same as `answer` and `answered` for a table of smaller numbers. */
+  @Fx("vm") static native void show(int[] a, int at, int v);
+  @Fx("vm") static native int shown(int[] a, int at);
   /** The same, until all questions have an answer. */
   static int go(long at, long[] regs, long[] out, Terms terms, Code c) {
     if (Run.MACHINE == 2) c.facts(regs, terms);

@@ -13,7 +13,7 @@ import java.util.*;
  * - A state gets into the table by one instruction that no other processor can interrupt, and only if its place is still empty. Nothing ever leaves the table. So no state gets there twice, and a state is known by its whole row only, as
  *   with one worker.
  * - Before a worker looks for the next states of a piece, it knows how many there are, and there is room for all of them. So it never has to stop in the middle of a state for want of room.
- * - An answer that is missing in {@link Terms} is worked out by the worker that needs it, one at a time. The others go on: they see either the whole answer or none.
+ * - An answer that is missing in {@link Terms} is worked out by the worker that needs it, while the others go on: they see either the whole answer or none. Only what needs TLC's objects or its evaluator is done by one at a time.
  *
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
  */
@@ -119,7 +119,7 @@ final class Crew {
     run = (int) Math.max(BLOCK, Math.min(MANY * BLOCK, (most - valid) / (16L * size) & -BLOCK)); credit = (int) Math.max(BLOCK, Math.min(4 * MANY * BLOCK, (most - valid) / (8L * size)));
     s.engine.terms.again();
     phases++; busy = true; begin = System.nanoTime(); all(false); ends[why]++; judge(System.nanoTime() - begin); vain = why == GROW && done == before ? vain + 1 : 0;
-    for (int i = 0; i < joined; i++) hands[i].end(); for (int i = 0; i < joined; i++) hands[i].rest(); for (int i = 0; i < joined; i++) hands[i].stuck(); s.host.done(made, NONE, 0, 0); made = 0;
+    if (Terms.TWICE) s.engine.terms.sound(); for (int i = 0; i < joined; i++) hands[i].end(); for (int i = 0; i < joined; i++) hands[i].rest(); for (int i = 0; i < joined; i++) hands[i].stuck(); s.host.done(made, NONE, 0, 0); made = 0;
     if (states - done != waiting) throw new IllegalStateException("of " + states + " states " + done + " are done, but " + waiting + " wait");
   }
   /** Whether they fill a larger table now. */
@@ -161,7 +161,7 @@ final class Crew {
   // ---------------------------------------------------------------- what the workers share during a phase
 
   /**
-   * What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the answers, see `Mach.look` and `Terms.shared`. The list of pieces, blocks of rows, the numbers of
+   * What the workers share, and why each of them sees what the others have written, also on ARM, where another processor can see two writes in another order: the table of states and the rows, see {@link Loop}; the values and the answers, see `Mach.look`, `Terms.enter` and `Terms.write`. The list of pieces, blocks of rows, the numbers of
    * states, and all that is made before a phase begins, code included, go through the monitor of this object. While they fill a larger table (`move`), each one writes only its own slice, and the old one doesn't change; they meet at the monitor when they are done.
    */
 
@@ -257,7 +257,7 @@ final class Crew {
       Store t = s; if (w == null) { w = new long[Loop.LENGTH + 32]; out = new long[4096]; } if (regs == null || regs.length != t.regs.length + 32) regs = new long[t.regs.length + 32]; if (tregs == null || tregs.length != t.tregs.length + 32) tregs = new long[t.tregs.length + 32];
       if (w.length != t.words.length + 32) w = Arrays.copyOf(w, t.words.length + 32); System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, t.words.length - Loop.LENGTH); // which conditions of the invariants have to be looked at
       t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out.length < 2 + 2 * t.mach.most) out = new long[2 + 2 * t.mach.most]; out[1] = out.length - t.mach.most;
-      credit = 0; synchronized (t.engine.terms) { answers = t.engine.terms.table; } stuck = -1; left = stop = has = at = news = 0;
+      credit = 0; if (view == null) view = new Terms(t.engine.terms); view.look(); answers = view.table; stuck = -1; left = stop = has = at = news = 0;
     }
     /** What it has done since the last time. */
     void tally() {
@@ -266,7 +266,7 @@ final class Crew {
     }
     void block(int k, int n) { long[] w = this.w; close(); filled += (int) w[Loop.ROOM] - base; w[Loop.START] += k - w[Loop.ROOM]; from = base = k; w[Loop.SIZE] = k; w[Loop.ROOM] = k + n; }
     /** After a phase: TLC gets the numbers. A row that another worker was faster with has no state. */
-    void end() { if (w == null) return; s.host.done(0, w, Loop.DEGREE, deepest); deepest = 0; int k = (int) w[Loop.SIZE]; if (k < w[Loop.ROOM]) s.rows.from(k, HOLE); }
+    void end() { if (view != null) view.gives(); answers = null; if (w == null) return; s.host.done(0, w, Loop.DEGREE, deepest); deepest = 0; int k = (int) w[Loop.SIZE]; if (k < w[Loop.ROOM]) s.rows.from(k, HOLE); }
     void rest() { while (has > at) { long p = mine[--has]; front(first(p), Crew.count(p), Crew.level(p)); } if (stuck < 0) { front(left, stop - left, deep); return; } front(stuck + 1, stop - stuck - 1, deep); front(left, stuck - left, deep); }
     void stuck() { if (stuck < 0) return; front(stuck, 1, deep); begun.put(stuck, found); }
 
@@ -348,7 +348,8 @@ final class Crew {
         long k = h >>> z; while (k < stop && Machine.get(t + 8 * k) != 0) k++; if (k < stop) Machine.put(t + 8 * k, x); else synchronized (late) { late.add(x); }
       }
     }
+    /** What it sees of the values. */ private Terms view;
     /** Answers the question that the code has left in `r`. False if there is no room for the answer. */
-    private boolean answer(long[] r, int at) { Terms t = s.engine.terms; synchronized (t) { boolean ok = t.shared(r, at); answers = t.table; return ok; } }
+    private boolean answer(long[] r, int at) { boolean ok = view.asked(r, at); answers = view.table; return ok; }
   }
 }

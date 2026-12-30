@@ -21,7 +21,7 @@ final class Kept {
   /** There is no engine any more, and there won't be another one: with a specification that makes many strings this is a large table. */
   static synchronized void none() { numbers = new int[1]; }
   /** Those that this worker has met: our number for each of TLC's, 0 for the others; and the name for each of ours. */
-  private int[] mine = new int[256]; private UniqueString[] names = new UniqueString[64];
+  private int[] mine = new int[256]; /** Several workers read it while one of them can make it larger. */ private volatile UniqueString[] names = new UniqueString[64];
   /** Forgets the values, but not the names: the code has some of them in it. */
   void clear() { Arrays.fill(values, 0, n, null); n = 0; }
   int add(Value v) { if (n == values.length) values = Arrays.copyOf(values, n * 2); values[n] = v; return n++; }

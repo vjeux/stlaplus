@@ -8,6 +8,7 @@ final class Constants {
   int get(long k) { return values[find(k)] - 1; }
   /** Bytes for larger tables that one more number needs, or 0. While they are made, the old ones are still there. */
   long needs() { return (n + 1) * 2 > keys.length ? keys.length * 24L : 0; }
+  int size() { return n; }
   /** `k` has none yet. */
   void put(long k, int v) {
     if ((n + 1) * 2 > keys.length) { long[] a = keys, x = new long[a.length * 2]; int[] b = values, y = new int[a.length * 2]; keys = x; values = y; for (int i = 0; i < a.length; i++) if (b[i] != 0) { int q = find(a[i]); keys[q] = a[i]; values[q] = b[i]; } }

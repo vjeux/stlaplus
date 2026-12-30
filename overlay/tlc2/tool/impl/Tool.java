@@ -285,6 +285,11 @@ public abstract class Tool
     return q == null ? this.eval(e, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD) : Quick.call(q, this, NO_ARGS, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD);
   }
   private static final ExprOrOpArgNode[] NO_ARGS = new ExprOrOpArgNode[0];
+  /** sTLA+: whoever works out the condition of a filter for its members, see `Quick.Picks`; null if TLC has to. The name of the filter belongs to nobody else, so it has room for it. `one`: somebody only asks for one member, and a frame for that only pays off if there is a loop in the condition. */
+  public final tlc2.value.impl.SetPredValue.Quick quick(final tlc2.value.impl.SetPredValue f, final boolean one) {
+    if (!this.quick || f.pstate == null || EvalControl.isEnabled(f.control) || EvalControl.isPrimed(f.control)) return null; final boolean name = f.vars instanceof FormalParamNode; if (!name && ((FormalParamNode[]) f.vars).length == 0) return null; final FormalParamNode at = name ? (FormalParamNode) f.vars : ((FormalParamNode[]) f.vars)[0];
+    Quick.Picks p = (Quick.Picks) at.quick; if (p == null || p.tool != this.toolId || p.made != this.made) at.quick = p = new Quick.Picks(f.pred, name ? new FormalParamNode[] {at} : (FormalParamNode[]) f.vars, this, this.made); return one && !p.loop ? null : p.of(this, f);
+  }
   /** sTLA+: which definitions can come back to themselves. */
   private stla.spec.Rings rings; final synchronized stla.spec.Rings rings() { if (this.rings == null) this.rings = new stla.spec.Rings(this); return this.rings; }
   /** sTLA+: which constants and variables a definition can ask for. */
