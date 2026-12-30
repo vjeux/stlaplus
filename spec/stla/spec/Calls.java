@@ -11,6 +11,9 @@ import tlc2.value.impl.*;
  * The forms of its arguments and of its result are found by writing the code until nothing changes any more: each call inside of it adds what it passes on, and has the result that is known so far. What has no
  * form of this kind stays a question: functions and sets that TLC keeps without a list, operators that change from one call to the next, and whatever looks at the next state.
  *
+ * The same holds for functions that use themselves: g[x \in S] == ... g[x \ {y}] ... TLC keeps such a function as it was written, looks for each application whether the argument is in the domain, and works out the body. So it is an operator here that looks at its arguments first, and gets the names of the place where it was made besides
+ * them. If its value is a UNION, TLC has a list of that at once if it has one of each set in it, and so the function gives the number of the list, or asks.
+ *
  * Operators that do not use themselves are written out wherever they are used. In a specification that a program has written (3.7 MB; in the first 200 seconds 299 operators were written out 106,810 times) that makes far too much code, so functions were tried for these, too. They made it slower, measured on its 183,062 states, in Java:
  *
  * - As it is: 104 and 111 seconds.
@@ -26,25 +29,26 @@ final class Calls {
   private final Compiler c; Calls(Compiler c) { this.c = c; }
 
   private static final class One {
-    final OpDefNode d; final int want; final boolean test;
+    /** The operator, or the expression of the function: [x \in S |-> e] with a name for itself in it. */ final SemanticNode d; final int want; final boolean test;
     /** What it needs from outside: its arguments and other names, and variables; and the operators among these names, which are always the same ones. */
     SymbolNode[] names, vars; SymbolNode[] ops; Object[] is;
     /** For each name and then for each variable: its form; or its value as long as that is always the same. Whether a set with one member is among them, which can be any. */
     Shape[] in; V.Known[] same; boolean[] any; Shape out; Function f; boolean grown; int round;
     /** The first one around it that it calls: it is only finished together with that. */
     int low; final List<One> with = new ArrayList<>();
-    One(OpDefNode d, int want, boolean test) { this.d = d; this.want = want; this.test = test; }
+    One(SemanticNode d, int want, boolean test) { this.d = d; this.want = want; this.test = test; }
   }
   /** Those that are being written, one inside of the other, and all that are there. */
   private final List<One> open = new ArrayList<>(), done = new ArrayList<>();
   /** Operators for which none can be made, and those that had none at some place, with the reason for the report. A call that has no function for itself alone, such as one with too many names, does not take it away from the others. */
-  private final Set<OpDefNode> none = Collections.newSetFromMap(new IdentityHashMap<>()); private final Map<OpDefNode, String> refused = new IdentityHashMap<>();
+  private final Set<SemanticNode> none = Collections.newSetFromMap(new IdentityHashMap<>()); private final Map<SemanticNode, String> refused = new IdentityHashMap<>();
+  private static String name(SemanticNode d) { return (d instanceof OpDefNode ? ((OpDefNode) d).getName() : ((OpApplNode) d).getUnbdedQuantSymbols()[0].getName()).toString(); }
   /** The forms of the states for which all of these were written. With others, everything is looked at again. */
   private Shape[] of; private final List<String> gone = new ArrayList<>();
-  boolean can(OpDefNode d) { if (open.isEmpty() && !Arrays.equals(of, c.shapes)) { gone.addAll(lines()); done.clear(); none.clear(); refused.clear(); of = c.shapes == null ? null : c.shapes.clone(); } return !none.contains(d); }
-  void no(OpDefNode d, Code.Ask why) { refused.put(d, "" + (why == null ? null : why.getMessage())); if (Infer.WHY) System.err.println("no function " + d.getName() + ": " + (why == null ? null : why.getMessage())); }
+  boolean can(SemanticNode d) { if (open.isEmpty() && !Arrays.equals(of, c.shapes)) { gone.addAll(lines()); done.clear(); none.clear(); refused.clear(); of = c.shapes == null ? null : c.shapes.clone(); } return !none.contains(d); }
+  void no(SemanticNode d, Code.Ask why) { refused.put(d, "" + (why == null ? null : why.getMessage())); if (Infer.WHY) System.err.println("no function " + name(d) + ": " + (why == null ? null : why.getMessage())); }
   boolean open() { return !open.isEmpty(); }
-  boolean open(OpDefNode d) { for (One x : open) if (x.d == d) return true; return false; }
+  boolean open(SemanticNode d) { for (One x : open) if (x.d == d) return true; return false; }
   /**
    * Rounds in which a range of numbers may grow before it has no end, the same for everything else, which then is the number of a value, and rounds until this is given up. How many functions there can be for one form of the states, how many of them inside
    * of each other, how many names one can get, and how many words for these or for its result.
@@ -57,8 +61,11 @@ final class Calls {
   private static final Code.Ask NOTHING = new Code.Ask("nothing yet", true);
 
   /** The value of an operator with these arguments. Asks if there is no function for it. */
-  V call(OpDefNode d, OpApplNode e, Compiler.Scope s, V[] s0, V[] s1, int want) {
-    Compiler.Needs n = c.needs(c.uses(d.getBody()), c.call(d, e.getArgs(), s)); List<SymbolNode> names = new ArrayList<>(), ops = new ArrayList<>(); List<Object> is = new ArrayList<>(); List<V> a = new ArrayList<>();
+  V call(OpDefNode d, OpApplNode e, Compiler.Scope s, V[] s0, V[] s1, int want) { return call(d, c.needs(c.uses(d.getBody()), c.call(d, e.getArgs(), s)), s0, s1, want); }
+  /** The same for a function that uses itself. What its domains and its body need are its arguments, and the names and states of the place where it was made. */
+  V call(V.Lam f, V a) { return call(f.expr, c.needs(c.inner(f.expr), c.bound(f, a)), f.s0, f.s1, Questions.ANY); }
+  private V call(SemanticNode d, Compiler.Needs n, V[] s0, V[] s1, int want) {
+    List<SymbolNode> names = new ArrayList<>(), ops = new ArrayList<>(); List<Object> is = new ArrayList<>(); List<V> a = new ArrayList<>();
     for (int i = 0; i < n.bound.length; i++) {
       Object v = n.bound[i].value; if (n.at[i] != Compiler.NOW) throw no("the next state");
       if (v instanceof OpDefNode) { ops.add(n.bound[i].name); is.add(v); continue; } if (!(v instanceof V || v instanceof Compiler.Lazy)) throw no("an operator in Java");
@@ -68,7 +75,7 @@ final class Calls {
     }
     for (int i = 0; i < n.vars.length; i++) { int k = n.vars[i].getName().getVarLoc(); if (n.in[i] != Compiler.NOW || k < 0 || s0 == null || k >= s0.length || s0[k] == null) throw no("the next state"); a.add(s0[k]); }
     // A set that TLC does not list is worked out here: what the operator does with it can't show whether TLC has a list.
-    for (int i = 0; i < a.size(); i++) if (Compiler.open(a.get(i)) && !(a.get(i) instanceof V.Lam || a.get(i) instanceof V.Open)) a.set(i, c.loose(a.get(i)));
+    for (int i = 0; i < a.size(); i++) a.set(i, c.united(a.get(i))); for (int i = 0; i < a.size(); i++) if (Compiler.open(a.get(i)) && !(a.get(i) instanceof V.Lam || a.get(i) instanceof V.Open)) a.set(i, c.loose(a.get(i)));
     Shape[] in = new Shape[a.size()]; for (int i = 0; i < in.length; i++) if ((in[i] = form(a.get(i))) == null) throw no("a value without a list");
     One x = null; for (int i = open.size() - 1; i >= 0 && x == null; i--) if (open.get(i).d == d && open.get(i).want == want && open.get(i).test == c.test && alike(open.get(i), names, n.vars, ops, is)) { x = open.get(i); for (int j = i + 1; j < open.size(); j++) open.get(j).low = Math.min(open.get(j).low, i); }
     if (x != null) {
@@ -144,21 +151,21 @@ final class Calls {
       for (int round = 0; ; round++) {
         if (round >= ROUNDS) throw no("forms without an end"); x.round = round; x.grown = false; x.with.clear();
         for (int i = 0; i < x.in.length; i++) if (x.any[i] && x.in[i].kind == Shape.SET && x.in[i].list.length == 0 && x.same[i] == null) x.in[i] = new Shape(Shape.ANY);
-        int args = 0, mine = 0; for (int i = 0; i < x.in.length; i++) if (x.same[i] == null) { args += x.in[i].words(); if (i < x.names.length) mine += x.in[i].words(); } Shape was = x.out; if (mine > WORDS || was != null && was.words() > WORDS) throw no("too many words"); Function f = x.f = new Function(x.d.getName().toString(), args, was == null ? 0 : was.words());
+        int args = 0, mine = 0; for (int i = 0; i < x.in.length; i++) if (x.same[i] == null) { args += x.in[i].words(); if (i < x.names.length) mine += x.in[i].words(); } Shape was = x.out; if (mine > WORDS || was != null && was.words() > WORDS) throw no("too many words"); Function f = x.f = new Function(name(x.d), args, was == null ? 0 : was.words());
         Code k = new Code(f.inputs(), Compiler.ROOM); k.terms = c.terms;
         // As long as nothing is known of what it gives, a way with a call of itself is not followed any further. If all ways have one, what the call passes on can still be more than before, and then the next round finds another way.
         try { c.apart(k, () -> {
           int[] at = {Function.HEAD}; Compiler.Scope s = Compiler.Scope.Empty; V[] s0 = new V[c.old.length]; int n = x.names.length;
           for (int i = 0; i < x.ops.length; i++) s = s.cons(x.ops[i], x.is[i]);
           for (int i = 0; i < x.in.length; i++) { V v = x.same[i] != null ? x.same[i] : x.in[i].value(at); if (i < n) s = s.cons(x.names[i], v); else s0[x.vars[i - n].getName().getVarLoc()] = v; }
-          V r = c.eval(x.d.getBody(), s, s0, null, x.want); if (x.want == Questions.BOOL) r = new V.Bool(c.bool(r)); if (Compiler.open(r) && !(r instanceof V.Lam || r instanceof V.Open) || x.out != null && x.out.kind == Shape.LOOSE) r = c.loose(r); Shape o = form(r); if (o == null) throw no("a value without a list"); if (r instanceof V.One) o = new Shape(Shape.ANY);
+          V r = c.united(x.d instanceof OpDefNode ? c.eval(((OpDefNode) x.d).getBody(), s, s0, null, x.want) : c.inside((OpApplNode) x.d, s, s0)); if (x.want == Questions.BOOL) r = new V.Bool(c.bool(r)); if (Compiler.open(r) && !(r instanceof V.Lam || r instanceof V.Open) || x.out != null && x.out.kind == Shape.LOOSE) r = c.loose(r); Shape o = form(r); if (o == null) throw no("a value without a list"); if (r instanceof V.One) o = new Shape(Shape.ANY);
           if (x.out == null || !room(x.out, o)) { x.out = x.out == null ? o : join(x, x.out, o); x.grown = true; } if (x.grown) return;
           List<Integer> l = new ArrayList<>(); words(r, x.out, l); int[] in = new int[l.size()]; for (int i = 0; i < in.length; i++) in[i] = l.get(i); k.results(f, in); k.verify(f.inputs()); Clean.drop(k); f.code = k;
         }); } catch (Code.Ask e) { if (e != NOTHING || !x.grown) throw e; }
         if (!x.grown) break;
       }
     } catch (Code.Ask e) { none.add(x.d); throw e; } finally { open.remove(me); }
-    if (Infer.WHY && !hidden()) System.err.println("function " + x.d.getName() + ": " + shown(x));
+    if (Infer.WHY && !hidden()) System.err.println("function " + name(x.d) + ": " + shown(x));
     if (x.low == me) { done.add(x); done.addAll(x.with); return; }
     One o = open.get(x.low); o.with.add(x); o.with.addAll(x.with); for (int i = x.low + 1; i < me; i++) open.get(i).low = Math.min(open.get(i).low, x.low);
   }
@@ -168,7 +175,7 @@ final class Calls {
   private static String shown(One x) { StringBuilder b = new StringBuilder(); for (int i = 0; i < x.in.length; i++) b.append(i == 0 ? "" : ", ").append((i < x.names.length ? x.names[i] : x.vars[i - x.names.length]).getName()).append(' ').append(x.same[i] != null ? "always " + x.same[i].v : Infer.show(x.in[i])); return b.append(" gives ").append(Infer.show(x.out)).toString().replace('\n', ' '); }
   /** For the report: each function, with the words that it gets and gives, and how long it is. */
   List<String> report() { List<String> l = new ArrayList<>(gone); l.addAll(lines()); return l; }
-  private List<String> lines() { List<String> l = new ArrayList<>(); for (One x : done) l.add(x.f.args + "\t" + x.f.results + "\t" + x.f.code.size + "\t" + x.f.name + " " + x.d.getLocation()); for (Map.Entry<OpDefNode, String> e : refused.entrySet()) l.add("0\t0\t0\tnone for " + e.getKey().getName() + ", " + e.getValue().replace('\n', ' ')); return l; }
+  private List<String> lines() { List<String> l = new ArrayList<>(); for (One x : done) l.add(x.f.args + "\t" + x.f.results + "\t" + x.f.code.size + "\t" + x.f.name + " " + x.d.getLocation()); for (Map.Entry<SemanticNode, String> e : refused.entrySet()) l.add("0\t0\t0\tnone for " + name(e.getKey()) + ", " + e.getValue().replace('\n', ' ')); return l; }
 
   // ---------------------------------------------------------------- forms
 

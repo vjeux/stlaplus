@@ -772,6 +772,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
 	        fcnRcd = (FcnRcdValue)fcnRcd.takeExcept(excepts);
         }
         fcnRcd.normalize();
+        InPlace.now(); // sTLA+
         this.fcnRcd = fcnRcd;
         stla.spec.Hush.listed(this); // sTLA+
       }

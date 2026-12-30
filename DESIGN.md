@@ -4,7 +4,7 @@
 
 The tools are 678 Java files with about 117,000 lines of code. Their results depend on details that are easy to lose when code is retyped: the order in which strings are interned, the order of a `HashSet`, integer overflow, which exception wins. The translator takes these from the Java compiler instead of from a reader's memory.
 
-Two of the files have no Blood counterpart because they have no code: `util/ByteArrayInputStream.java` is empty and `tlc2/tool/TLCStateMutSource.java` is one long comment. `overlay/` adds three small files that hold the default values of annotations, and has copies of some of TLC's files with a few lines that differ, each marked with `sTLA+`: `Context`, `FP64`, `TLCState` and `TLCStateMut` give the same answers with less work, the others know the compiler for specifications.
+Two of the files have no Blood counterpart because they have no code: `util/ByteArrayInputStream.java` is empty and `tlc2/tool/TLCStateMutSource.java` is one long comment. `overlay/` adds three small files that hold the default values of annotations, and has copies of some of TLC's files with a few lines that differ, each marked with `sTLA+`: `Context`, `FP64`, `InternTable`, `Linter`, `Liveness`, `TLAplusParser`, `TLCState`, `TLCStateMut`, `TLCStateMutExt`, `SimpleFilenameToStream` and three classes of the debugger give the same answers with less work, the others know the compiler for specifications.
 
 ## Objects
 
@@ -169,6 +169,12 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Repaired in 1.19.0:**
+
+- Another output in 1.18.0, only with the compiler: a warning ("The variable v was changed while it is specified as UNCHANGED") could come once instead of twice, or after another one. For `UNCHANGED w` in `ENABLED` of an instance that puts something in place of `w`, TLC compares the value of the expression with the next state's own `w`. The evaluator that answers questions of the code compared the `w` of the outer module, and if that one had the same value, it printed the warning itself (`WarnedInAnInstance`, `WarnedInAnInstanceTwice`).
+- Slow since 1.1.0: a run with `-debugger`, see [the debugger](#the-debugger).
+- Slow in all versions: a function that uses itself, `f[S \in SUBSET P] == IF S = {} THEN 0 ELSE LET p == CHOOSE p \in S : TRUE IN 1 + f[S \ {p}]`. It was a question to TLC's evaluator at each call. Now it is a function of machine code, as an operator that uses itself has been before. Its argument has to be in the domain, or TLC does it, and what is deeper than 200 calls is up to TLC, too.
+
 **Repaired in 1.18.0:**
 
 - Wrong since 1.1.0, only with the compiler: an instance puts something in place of a variable, `INSTANCE M WITH v <- x`, and has `ENABLED (v' = 2 /\ UNCHANGED SelectSeq(s, LAMBDA q : q = v))` in it. For an operator in Java that asks a `LAMBDA` or a definition, TLC forgets that it is in `ENABLED` and takes `x`; the code took the instance's own `v`, as everywhere else in there. The same holds for `SelectInSeq`, `SelectLastInSeq`, the folds, `Quantify` and `ReduceSet` of the CommunityModules.
@@ -267,6 +273,17 @@ each specification through `_TLCTrace`. This is what the port leaves out:
 - **Usage statistics** can't be sent without HTTPS, so nobody asks the network for the machine that would get them (`ExecutionStatisticsCollector`).
 
 What SANY makes of the standard modules could be kept in the program, which would save up to 4 ms for each run. That is not done: each place, comment and name in these trees can be printed, and they would have to be the same in a second way that the parser knows nothing of.
+
+## The debugger
+
+With `-debugger`, TLC makes a frame for each expression that it works out, whether a client is there or not: a name, a place, numbers drawn by chance, and a deep copy of the state. That is most of the work of such a run: up to version 1.18.0, PlusCal's Paxos came to a quarter of the states in the same time as in Java. Hardly anybody ever looks at a frame, so here most of it waits (`overlay/tlc2/debug`):
+
+- **Name, place and numbers** come when the debugger stops, or when somebody asks (`TLCStackFrame.named`). None of it can be another one by then: it comes from the syntax tree and from random numbers.
+- **The state in a frame has the values of the search, and not copies of them.** TLC copies them because the search goes on with the state. It gives variables a value and takes it away again: so the frame has a list of values of its own as soon as one of the two changes (`TLCStateMutExt.twin`). And it sorts functions and records in place, and lists functions that were kept as they were written. That can be seen in a frame, so whoever is about to do that says so before (`InPlace`), and then all frames on the stack get their copies (`TLCDebugger.settle`). A mark on the topmost frame says that they have them already. Sets are sorted in place, too, but TLC's copy of a set is the same set, so its frames show that as well.
+- **Another worker** says nothing before it sorts or lists a value. A state that two workers have was sorted for its fingerprint. Only a constant that is kept as it was written can get its list from another worker while a frame is there, and whether the frame shows it with the list depends on who comes first, as in TLC.
+- **Whether a logger shows something** (`Logger.isLoggable`) is asked twice for each frame. Each logger remembers its answer, until somebody sets a level anywhere.
+
+`tests/spec/Frames.java` compares all frames at random places with TLC, with all that a client can see of them, and `FramesOf.java` writes specifications in which values change while the frames below still have to show the old ones. Without the message in front of a change, or with copies only for the topmost frame, they differ.
 
 ## Threads
 

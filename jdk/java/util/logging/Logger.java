@@ -17,6 +17,9 @@ public class Logger {
   private final String name;
   private volatile Level level; // null: that of the parent
   private volatile boolean up = true;
+  /** So many times a level was set. A new logger has none yet, so it changes nothing for those below it. */ private static volatile int changes;
+  /** The level from which on something is shown, and the value of `changes` for which that holds. */ private static final class Known { final int at, from; Known(int a, int f) { at = a; from = f; } }
+  private volatile Known known;
   protected Logger(String n) { name = n; }
   public static Logger getLogger(String name) { synchronized (ALL) { Logger l = ALL.get(name); if (l == null) ALL.put(name, l = new Logger(name)); return l; } }
   public static final Logger getGlobal() { return getLogger(GLOBAL_LOGGER_NAME); }
@@ -29,13 +32,17 @@ public class Logger {
     return ROOT;
   }
   public Level getLevel() { return level; }
-  public void setLevel(Level newLevel) { level = newLevel; }
+  public void setLevel(Level newLevel) { synchronized (ALL) { level = newLevel; changes++; } }
   public boolean getUseParentHandlers() { return up; }
   public void setUseParentHandlers(boolean b) { up = b; }
   public boolean isLoggable(Level level) {
-    Logger l = this;
-    while (l.level == null && l != ROOT) l = l.getParent();
-    int v = l.level == null ? Level.INFO.intValue() : l.level.intValue();
+    Known k = known; int now = changes;
+    if (k == null || k.at != now) {
+      Logger l = this;
+      while (l.level == null && l != ROOT) l = l.getParent();
+      known = k = new Known(now, l.level == null ? Level.INFO.intValue() : l.level.intValue());
+    }
+    int v = k.from;
     return level.intValue() >= v && v != Level.OFF.intValue();
   }
 

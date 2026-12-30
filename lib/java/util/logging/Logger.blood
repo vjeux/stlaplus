@@ -24,15 +24,20 @@ pub const Logger.GLOBAL_LOGGER_NAME: Str = S_global
 @inline(always) pub fn Logger.level_set(this: Logger, v: Level, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.SeqCst) }
 @inline(always) pub fn Logger.up_(this: Logger, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.SeqCst) != 0 }
 @inline(always) pub fn Logger.up_set(this: Logger, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Logger.changes_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[449].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Logger.changes_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[449].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) pub fn Logger.known_(this: Logger, vm: VM) -> Logger_Known { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Logger_Known { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.SeqCst) } }
+@inline(always) pub fn Logger.known_set(this: Logger, v: Logger_Known, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.SeqCst) }
 
 // null: that of the parent
+// So many times a level was set. A new logger has none yet, so it changes nothing for those below it.
 @inline(always) pub fn Logger.init(this: Logger, n: Str, vm: VM) {
     this.up_set(true, vm)
     this.name_set(n, vm)
     return ()
 }
 pub fn Logger.new(a0: Str, vm: VM, mut th: Th) -> Logger needs { Os } fails { Ex } {
-    let this = Logger { r: alloc(C_Logger, 4, vm, mut th)? }
+    let this = Logger { r: alloc(C_Logger, 5, vm, mut th)? }
     this.init(a0, vm)
     published()
     return this
@@ -106,8 +111,17 @@ pub fn Logger.getParent(this: Logger, vm: VM, mut th: Th) -> Logger needs { Os }
     return this.level_(vm)
 }
 
-@inline(always) pub fn Logger.setLevel(this: Logger, newLevel: Level, vm: VM) {
-    this.level_set(newLevel, vm)
+@overflow(wrap)
+pub fn Logger.setLevel(this: Logger, newLevel: Level, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: Logger.ALL_(vm).r }.nn(0xab15502)?
+    mm1.enter(vm, mut th)?
+    {
+        {
+            this.level_set(newLevel, vm)
+            Logger.changes_set(Logger.changes_(vm) + 1, vm)
+        }
+    }
+    mm1.exit(vm, mut th)
     return ()
 }
 
@@ -121,13 +135,20 @@ pub fn Logger.getParent(this: Logger, vm: VM, mut th: Th) -> Logger needs { Os }
 }
 
 pub fn Logger.isLoggable(this: Logger, level: Level, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let l: Logger = this
-    let sf = th.open(1, 1, vm)?
-    while (l.nn(0x5ed0cae)?.level_(vm).r == 0) && (l.r != Logger.ROOT_(vm).r) {
-        th.poll(vm)
-        l = Logger.getParent_v(l.nn(0x0691077)?, vm, mut th)?.keep(sf, 0, vm)
+    let sf = th.enter(1, 2, vm)?
+    let k: Logger_Known = this.known_(vm).keep(sf, 0, vm)
+    let now: i32 = Logger.changes_(vm)
+    if (k.r == 0) || (k.at_(vm) != now) {
+        let l: Logger = this
+        th.more(sf, 1, 2, vm)
+        while (l.nn(0x5ed0cae)?.level_(vm).r == 0) && (l.r != Logger.ROOT_(vm).r) {
+            th.poll(vm)
+            l = Logger.getParent_v(l.nn(0x0691077)?, vm, mut th)?.keep(sf, 1, vm)
+        }
+        this.known_set({ k = Logger_Known.new(now, if l.nn(0x5ed0cae)?.level_(vm).r == 0 { Level.intValue(Level.INFO_(Level.on(vm, mut th)?).nn(0x45b29f7)?, vm) } else { Level.intValue(l.nn(0x5ed0cae)?.level_(vm).nn(0x4eb8c1f)?, vm) }, vm, mut th)?.keep(sf, 0, vm); k }, vm)
+        th.sp = sf + 1
     }
-    let v: i32 = if l.nn(0x5ed0cae)?.level_(vm).r == 0 { Level.intValue(Level.INFO_(Level.on(vm, mut th)?).nn(0x45b29f7)?, vm) } else { Level.intValue(l.nn(0x5ed0cae)?.level_(vm).nn(0x4eb8c1f)?, vm) }
+    let v: i32 = k.nn(0x8067145)?.from__(vm)
     return leave((Level.intValue(level.nn(0xc1b15e9)?, vm) >= v) && (v != Level.intValue(Level.OFF_(Level.on(vm, mut th)?).nn(0x2eebaa6)?, vm)), sf, mut th)
 }
 
@@ -458,4 +479,29 @@ pub fn Logger.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
         Logger.clinit(vm, mut th)?
     } catch { e => { fail initFailed(446, C_Logger, e, vm, mut th) } }
     initEnd(446, vm)
+}
+
+// The level from which on something is shown, and the value of `changes` for which that holds.
+// class java.util.logging.Logger$Known
+@derive(Copy, Eq) pub struct Logger_Known { pub r: u32 }
+pub const Logger_Known.null: Logger_Known = Logger_Known { r: 0 }
+@inline(always) pub fn Logger_Known.nn(this: Logger_Known, site: u64) -> Logger_Known fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Logger_Known.keep(this: Logger_Known, sf: u32, k: u64, vm: VM) -> Logger_Known { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Logger_Known.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Logger_Known }
+@inline(always) pub fn Logger_Known.cast(o: u32, vm: VM) -> Logger_Known fails { Ex } { if o != 0 && !Logger_Known.is(o, vm) { fail badCast(o, C_Logger_Known, vm) }; Logger_Known { r: o } }
+@inline(always) @overflow(wrap) pub fn Logger_Known.at_(this: Logger_Known, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Logger_Known.at_set(this: Logger_Known, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Logger_Known.from__(this: Logger_Known, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Logger_Known.from__set(this: Logger_Known, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn Logger_Known.init(this: Logger_Known, a: i32, f: i32, vm: VM) {
+    this.at_set(a, vm)
+    this.from__set(f, vm)
+    return ()
+}
+pub fn Logger_Known.new(a0: i32, a1: i32, vm: VM, mut th: Th) -> Logger_Known needs { Os } fails { Ex } {
+    let this = Logger_Known { r: alloc(C_Logger_Known, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    published()
+    return this
 }

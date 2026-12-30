@@ -111,7 +111,7 @@ final class Compiler implements ToolGlobals {
       boolean f = q.folds; for (Action a : tool.getTemporals()) reaches(a); for (Action a : tool.getImpliedTemporals()) reaches(a); for (Action a : tool.getImpliedInits()) reaches(a); for (int i = 0; i < tool.getInitStateSpec().size(); i++) reaches(tool.getInitStateSpec().elementAt(i)); q.folds = f;
       ahead();
     } catch (RuntimeException | StackOverflowError e) { Run.mine(e); q.folds = q.finite = true; ahead = true; uses.clear(); } finally { ready = true; }
-    early = tool.getModelConstraints().length + tool.getActionConstraints().length > 0 || Keys.symmetric(tool); written = q.odd ? new Written(tool) : null; lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
+    early = tool.getModelConstraints().length + tool.getActionConstraints().length > 0 || Keys.symmetric(tool); Written w = q.odd || q.finite ? new Written(tool) : null; written = q.odd ? w : null; boolean all = q.finite && w.knows(); for (ExprOrOpArgNode[] x : finites) all &= w.looked(x); if (all) { known_ = w; q.finite = w.sees; } lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
   }
   /**
    * TLC keeps a function as it was written if its domain has no list, such as S \\X T, also in a state. For the fingerprint it works out all of its values and keeps them beside it. From then on it does the same with it as with any other function, but for these things:
@@ -269,7 +269,7 @@ final class Compiler implements ToolGlobals {
       for (Map.Entry<SymbolNode, Integer> x : new ArrayList<>(b.names.entrySet())) { int i = 0; while (i < p.length && p[i] != x.getKey()) i++; if (i == p.length) u.put(x.getKey(), in(at, x.getValue())); else if (args != null) argument(args[i], in(at, x.getValue()), u); }
       return 0;
     }
-    if (QuietTool.gets(v)) gets = u.gets = true; if (QuietTool.folds(v)) q.folds = true; if (QuietTool.finite(v)) q.finite = true; q.strange |= QuietTool.strange(v); q.odd = q.odd || v instanceof Value && !(v instanceof OpValue) && kept((Value) v);
+    if (QuietTool.gets(v)) gets = u.gets = true; if (QuietTool.folds(v)) q.folds = true; if (QuietTool.finite(v)) { if (known_ == null) finites.add(args); if (known_ == null || !known_.looked(args)) q.finite = true; } q.strange |= QuietTool.strange(v); q.odd = q.odd || v instanceof Value && !(v instanceof OpValue) && kept((Value) v);
     // An operator that is bound to a name can look at its arguments in both states, see `ahead`.
     if (args != null) for (ExprOrOpArgNode a : args) argument(a, v == n && ahead ? in(at, NOW | THEN) : at, u);
     return 0;
@@ -314,6 +314,7 @@ final class Compiler implements ToolGlobals {
     }
     switch (op) { case OPCODE_se: case OPCODE_soa: return true; case OPCODE_sso: return lists(a.getBdedQuantBounds()[0], d + 1); case OPCODE_setdiff: return lists(x[0], d + 1); case OPCODE_cap: return lists(x[0], d + 1) || lists(x[1], d + 1); case OPCODE_cup: return lists(x[0], d + 1) && lists(x[1], d + 1); default: return false; }
   }
+  /** What is known of the arguments of IsFiniteSet and IsInjective. Null if there are none, or if nobody knows. */ private Written known_; /** The calls of these that are there, by their arguments; null for one that is only passed on. */ private final List<ExprOrOpArgNode[]> finites = new ArrayList<>();
   /** Where a function can come out that TLC keeps as it was written, with a domain that is no list. Null if there is no such function. */
   private final Written written;
   /** Asks if DOMAIN is in an expression, and can see such a function there. */
@@ -1672,10 +1673,24 @@ final class Compiler implements ToolGlobals {
     if (e != top || c != topIn) try { return recalled(e, c, s0, s1, want, ask("something that uses itself")); } catch (Code.Ask x) { if (x.never) throw x; }
     return again(d, r);
   }
-  /** The value of a function that uses itself: worked out before if its names have only a few values, written out if the argument is known and that comes to an end, else a question. */
+  /**
+   * The value of a function that uses itself: worked out before if its names have only a few values, written out if the argument is known and that comes to an end, else a question. The code of that question calls the function. An action does not do so itself: the same argument comes again and again there, and the answers of a question are kept.
+   */
   private V itself(V.Lam f, V a, OpApplNode e, Scope c, V[] s0, V[] s1) {
-    V[] r = {null}; if (code.attempt(() -> r[0] = worked(e, c, s0, s1))) return r[0]; Object o = strict; strict = f.expr;
-    try { if (fixed(a) && code.attempt(() -> r[0] = at(f, a))) return r[0]; } finally { strict = o; } throw ask("a function that uses itself");
+    boolean may = CALLS && !keep && (here == null || f.s0 == here); if (calls.open(f.expr)) { if (!may) throw ask("a function that uses itself"); return calls.call(f, a); } V[] r = {null};
+    if (topIn == null) { if (code.attempt(() -> r[0] = worked(e, c, s0, s1))) return r[0]; Object o = strict; strict = f.expr; try { if (fixed(a) && code.attempt(() -> r[0] = at(f, a))) return r[0]; } finally { strict = o; } throw ask("a function that uses itself"); }
+    if (may && calls.can(f.expr)) { if (code.attempt(() -> r[0] = calls.call(f, a))) return r[0]; if (code.why == Code.LARGE) throw code.why; calls.no(f.expr, code.why); } return at(f, a);
+  }
+  /** What a function that uses itself needs: its arguments, and all that its domains and its body need besides itself. */
+  Uses inner(OpApplNode e) { Uses u = new Uses(); u.add(uses(e), NOW); for (FormalParamNode[] p : e.getBdedQuantSymbolLists()) for (FormalParamNode x : p) u.put(x, NOW); return u; }
+  /** The names of the place where a function was made, and its arguments. */
+  Scope bound(V.Lam f, V a) { for (boolean x : f.expr.isBdedQuantATuple()) if (x) throw ask("a tuple of names for an argument of a function that uses itself"); return bind(f, f.scope, a); }
+  /**
+   * The value of such a function, in code of its own: `c` has its names and its arguments. TLC has worked out the domains where it made the function, from the same values, so they are the same here. For each application it looks whether the arguments are in them, the first one first, and then works out the body.
+   */
+  V inside(OpApplNode e, Scope c, V[] s0) {
+    V.Lam f = new V.Lam(e, c, s0, null, domains(e, c, s0, null), e.getUnbdedQuantSymbols()[0]); FormalParamNode[][] p = e.getBdedQuantSymbolLists();
+    for (int i = 0; i < p.length; i++) for (FormalParamNode x : p[i]) code.need(member((V) c.lookup(x), f.doms[i]), "an argument outside of the domain"); return eval(e.getArgs()[0], inside(f), s0, null);
   }
   /**
    * The value of something that reads no variable by itself, but names that have only a few values together, see `Questions.each`. Where TLC's evaluator fails, the code asks.
@@ -1745,7 +1760,7 @@ final class Compiler implements ToolGlobals {
       case OPCODE_tup: { V[] v = new V[args.length]; for (int i = 0; i < v.length; i++) { int j = i; v[i] = toward(g != null && g.kind == Shape.FCN && g.form == V.TUPLE && g.parts.length == v.length ? g.parts[i] : null, () -> eval(args[j], c, s0, s1)); } return pack(new V.Fcn(V.TUPLE, V2.numbers(1, args.length), v)); }
       case OPCODE_rc: return record(args, c, s0, s1, g);
       case OPCODE_fc: case OPCODE_nrfs: case OPCODE_rfs: return function(e, c, s0, s1, op == OPCODE_rfs, g);
-      case OPCODE_fa: { if (args.length != 2) throw ask("an application"); boolean k = keep; keep = true; V f; try { f = eval(args[0], c, s0, s1); } finally { keep = k; } V a = eval(args[1], c, s0, s1); return f instanceof V.Lam && ((V.Lam) f).self != null && topIn == null ? itself((V.Lam) f, a, e, c, s0, s1) : at(f, a); }
+      case OPCODE_fa: { if (args.length != 2) throw ask("an application"); boolean k = keep; keep = true; V f; try { f = eval(args[0], c, s0, s1); } finally { keep = k; } V a = eval(args[1], c, s0, s1); return f instanceof V.Lam && ((V.Lam) f).self != null ? itself((V.Lam) f, a, e, c, s0, s1) : at(f, a); }
       case OPCODE_rs: { V r = eval(args[0], c, s0, s1); return at(r, new V.Known((Value) args[1].getToolObject(id))); }
       case OPCODE_exc: return except(e, c, s0, s1, g);
       case OPCODE_be: case OPCODE_bf: return any(e, c, s0, s1, op == OPCODE_bf);
@@ -1918,6 +1933,7 @@ final class Compiler implements ToolGlobals {
   private V merge(V a, V b, Two f, Reg x, Reg y) {
     if (a == b) return a;
     if (x == null && y == null && (a instanceof V.Lam || b instanceof V.Lam) && counts(a) && counts(b)) { V[] r = {a, b}; if (a instanceof V.Lam) f.first(() -> { r[0] = all((V.Lam) a); return 0; }); if (b instanceof V.Lam) f.second(() -> { r[1] = all((V.Lam) b); return 0; }); return merge(r[0], r[1], f, null, null); }
+    if (x == null && y == null && calls.open() && (unites(a) || unites(b))) { V[] r = {a, b}; f.first(() -> { r[0] = united(a); return 0; }); f.second(() -> { r[1] = united(b); return 0; }); if (r[0] != a || r[1] != b) return merge(r[0], r[1], f, null, null); }
     if ((a instanceof V.Loose || b instanceof V.Loose) && x == null && y == null) {
       V.Loose[] w = {null, null}; f.first(() -> { w[0] = loose(a); return 0; }); f.second(() -> { w[1] = loose(b); return 0; }); Value[] l = terms.lists.join(w[0].set.list, w[1].set.list); if (l == null) throw ask("sets that don't fit"); Value[] from = beside(w[0].from, w[1].from);
       int[][] m = {null, null}; f.first(() -> { m[0] = move(w[0].set, l); return 0; }); f.second(() -> { m[1] = move(w[1].set, l); return 0; }); int[] r = new int[m[0].length]; for (int i = 0; i < r.length; i++) r[i] = f.of(m[0][i], m[1][i]); return new V.Loose(new V.Set(l, r), from);
@@ -2767,6 +2783,9 @@ final class Compiler implements ToolGlobals {
     if (kind(s) == 5 && !interval(s) && code.attempt(() -> r[0] = joined(s))) return r[0];
     return soon(new V.Lots(V.Lots.UNION, new V[] {s}, null)); // TLC lists it at once if all sets in it are listed, and none of them is an interval; and never the union of an interval, not even of an empty one
   }
+  /** UNION of a set that can have a number: the number of the union. TLC lists it at once if it has a list of each set in it, and only then there is an answer. */
+  V united(V v) { return unites(v) ? new V.Any(q.ask(this, "union", Questions.ANY, q.union, new V.Any(box(((V.Lots) v).parts[0])))) : v; }
+  private static boolean unites(V v) { return v instanceof V.Lots && ((V.Lots) v).kind == V.Lots.UNION && !opens(((V.Lots) v).parts[0]); }
   /** The members of all sets in a list of sets. */
   private V joined(V a) {
     V.Set s = set(a); if (s == null) throw ask("a set that is not known"); Value[] l = new Value[0]; V[] p = new V[s.list.length]; List<Value> all = new ArrayList<>();

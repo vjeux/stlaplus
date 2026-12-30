@@ -616,6 +616,7 @@ public class RecordValue extends Value implements FunctionValue {
   public final Value normalize() {
     try {
       if (!this.isNorm) {
+        InPlace.now(); // sTLA+
         synchronized (this) {
           if (!this.isNorm) {
             sort();

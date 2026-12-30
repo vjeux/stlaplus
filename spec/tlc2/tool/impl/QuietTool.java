@@ -254,8 +254,12 @@ public final class QuietTool extends Tool {
   @Override protected TLCState enabledAppl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) {
     known(pred, c, s0);
     // The first member of S for which there is a next state decides, so the ones before it must be the same with a list of S and without one.
-    if (BuiltInOPs.getOpCode(pred.getOperator().getName()) == OPCODE_in) { SymbolNode v = getPrimedVar(pred.getArgs()[0], c, false); if (v != null && s1.lookup(v.getName()) == null) { Value s = eval(pred.getArgs()[1], c, s0, s1, EvalControl.Enabled, cm); if (s instanceof Enumerable && !stla.spec.Engine.listed(s) && !stla.spec.Engine.steady(s)) throw new Stop("a set in an order that can change"); } }
+    if (BuiltInOPs.getOpCode(pred.getOperator().getName()) == OPCODE_in) { SymbolNode v = getPrimedVar(pred.getArgs()[0], c, true); if (v != null && s1.lookup(v.getName()) == null) { Value s = eval(pred.getArgs()[1], c, s0, s1, EvalControl.Enabled, cm); if (s instanceof Enumerable && !stla.spec.Engine.listed(s) && !stla.spec.Engine.steady(s)) throw new Stop("a set in an order that can change"); } }
     return enabledApplImpl(pred, acts, c, s0, s1, cm);
   }
-  @Override protected TLCState enabledUnchanged(SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) { warned(getVar(expr, c, true, toolId), s0, s1); return enabledUnchangedImpl(expr, acts, c, s0, s1, cm); }
+  @Override protected TLCState enabledUnchanged(SemanticNode expr, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm) {
+    // An instance can put something in place of the variable: then its value in this state is not that of a variable with the same name. TLC compares what the expression says with the next state's own one.
+    SymbolNode v = getVar(expr, c, true, toolId); if (v != null) { tlc2.value.IValue y = s1.lookup(v.getName()); if (y != null && !y.equals(eval(expr, c, s0, s1, EvalControl.Enabled, cm))) throw new Stop("a warning of TLC"); }
+    return enabledUnchangedImpl(expr, acts, c, s0, s1, cm);
+  }
 }

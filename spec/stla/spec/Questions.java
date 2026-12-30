@@ -20,6 +20,8 @@ final class Questions {
   static final int ANY = 0, INT = 1, BOOL = 2, LIST = 3, ORDER = 4, /** For a state, see `Terms.kept`. */ KEPT = 5;
   /** TLC does something with values. Null, or anything thrown: it does it itself. */
   interface Does { Value of(Value[] v); }
+  /** UNION of a set. */
+  final Does union = v -> { Value u = UnionValue.union(v[0]); if (u instanceof SetEnumValue) once((SetEnumValue) v[0], (SetEnumValue) u); return u; };
 
   final Terms terms; final QuietTool quiet; final Kept kept; Engine engine;
   /** Whether an operator in Java goes through a set as TLC holds it, in another order or with members that come twice. */
@@ -141,7 +143,7 @@ final class Questions {
         case V.Lots.CUP: return Compiler.reduce(ToolGlobals.OPCODE_cup, v[0], v[1]);
         case V.Lots.CAP: return Compiler.reduce(ToolGlobals.OPCODE_cap, v[0], v[1]);
         case V.Lots.DIFF: return Compiler.reduce(ToolGlobals.OPCODE_setdiff, v[0], v[1]);
-        case V.Lots.UNION: { Value u = UnionValue.union(v[0]); if (u instanceof SetEnumValue) once((SetEnumValue) v[0], (SetEnumValue) u); return u; }
+        case V.Lots.UNION: return union.of(v);
         case V.Lots.SET: return new SetEnumValue(v, false);
         default: return tlc2.module.Sequences.Seq(v[0]);
       }
