@@ -169,6 +169,10 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Repaired in 1.21.0:**
+
+- Wrong since 1.1.0, only with the compiler: a function or a filter that TLC keeps as it was written, with something in its body that somebody can notice, such as `RandomElement` or an operator of the user in Java that remembers something. It can get into a state, as the value of a variable or somewhere inside of one, and whoever reads the variable works its body out once more. TLC does that at certain times and with certain objects, for example not at all for a variable that a `VIEW` leaves out, and the code did it at other times. So a temporal property could get another answer, in both directions, or there were fewer or more states, with a temporal property or with `-dump`. Now one question comes before any code is made: is there such a body in what TLC can work out in this run, or an argument that can get into one? Then TLC does everything (`Held`), as with `-Dstla.compile=false`. None of the 1,336 public models has one (`WrittenFilterInAState`, `WrittenFilterInAStateAsked`, `WrittenFunctionBesideAView`, `WrittenByAnArgument`).
+
 **Repaired in 1.20.0:**
 
 - Another output since 1.1.0, only with the compiler: a function or a filter that TLC keeps as it was written, with a `PrintT` in its body. If such a value was in a state, the lines that lead to an error could come once more in front of it, because the value counted as finished and nobody asked what is in its expression. Now it counts by the expression in it (`Pure`).

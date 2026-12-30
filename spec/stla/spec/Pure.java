@@ -50,12 +50,13 @@ final class Pure {
     if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
     if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
     if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return v instanceof UserValue && (s == null || Compiler.plain(s)); }
-    return v instanceof Value ? done((Value) v) : v instanceof OpDeclNode || v instanceof FormalParamNode; // not the name of a theorem or an assumption, whose formula nobody here has looked at
+    return v instanceof Value ? done((Value) v) : v instanceof OpDeclNode || v instanceof FormalParamNode; // a variable, too: see `Held`. But not the name of a theorem or an assumption, whose formula nobody here has looked at
   }
   /**
    * Whether nobody notices when somebody asks this value for something. A function and a filter that TLC keeps as they were written are not finished: each time that somebody applies the one, or looks for something in the other, TLC works out the expression once
    * more, with the names of the place where it was written. So they count by that expression, by the values of these names, and by what they are made of. With a list they are finished, and count by its members.
    */
+  boolean finished(Value v) { return answer(done(v)); }
   private boolean done(Value v) {
     if (v instanceof LazyValue || v instanceof OpValue) return value(v); if (Compiler.plain(v) || !seen.add(v)) return true;
     if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; FcnRcdValue l = f.fcnRcd; return l != null ? done(l) : of1(f.body) && all1(f.getCon()) && done(f.getParams().domains) && done(f.held()); }
