@@ -33,6 +33,8 @@ final class Quick implements ToolGlobals {
    * calls are counted: each one with what it and the expressions around it take at least in Java, in bytes (`least`), as measured with TLC's jar and the parallel collector. When these are twice as many as the stack has, it is full.
    */
   private static final int DEEP = (int) Math.min(1 << 30, 2 * stack());
+  /** How large the stack of a thread is, see `Tool.megabytes`. */
+  static double megabytes() { return DEEP / 2097152.; }
   /** What an expression takes at least of Java's stack while something in it is worked out. A name in front of an expression, and the names of a LET, take next to nothing. */
   private static int least(SemanticNode e) { return e instanceof OpApplNode ? 180 : 40; }
   private static long stack() {

@@ -797,6 +797,8 @@ public class LiveCheck implements ILiveCheck {
 		}
 
 		private void printErrorTrace(final ITool tool, final LongVec prefix) {
+			// sTLA+: the workers that have failed before this one report first, see `stla.spec.Turns`.
+			if (Thread.currentThread() instanceof tlc2.tool.Worker) { try { ((tlc2.tool.Worker) Thread.currentThread()).violated(); } catch (final IOException e) { throw new java.io.UncheckedIOException(e); } }
 			// Lock mainChecker to prevent another TLC Worker from concurrently printing a
 			// (state-graph) safety violation.
 			synchronized (TLCGlobals.mainChecker) {

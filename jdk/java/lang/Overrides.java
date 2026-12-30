@@ -12,6 +12,8 @@ import java.util.zip.ZipEntry;
  */
 public final class Overrides {
   private Overrides() { }
+  /** Whether this program has the class itself: one of TLC, or one of the CommunityModules that stands for the user's because that one is the same; or knows its file from an older release. See `StandIns`. Everything else is the user's, whatever its name is. */
+  public static boolean ours(Class<?> c) { return c.user == null || StandIns.knows(c); }
   private static final String PACKAGE = "tlc2.overrides.";
   /** The classes that this index class gives, in its order, but only those that are for one of these modules. As there, nothing in them has run yet. Null if this program does not know the user's files: then the index class has to say it. */
   public static Class<?>[] of(Class<?> index, Set<String> modules) {

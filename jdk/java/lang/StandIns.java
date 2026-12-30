@@ -31,5 +31,13 @@ final class StandIns {
     Boolean k = same.get(name); if (k != null) return k; if (b == null) try { b = Resources.outside(name.replace('.', '/') + ".class", true); } catch (IOException e) { }
     boolean r = false; if (b != null) { String d = digest(b); for (int i = 1; i < w.length; i++) r |= w[i].equals(d); } same.put(name, r); return r;
   }
+  /**
+   * Whether a class of the user is the one of an older release whose operators the compiler for specifications knows: `resources/known.txt` has the SHA-256 of each such file, written by translator/tools/Known.java. The user's class runs. What it calls of the CommunityModules has to be known, too: `FoldSeq` leaves everything to `Functions`,
+   * and that can come from somewhere else.
+   */
+  static boolean knows(Class<?> c) {
+    String n = c.getName(); if (!n.startsWith(PACKAGE) || c.user.file == null || c.user.loader != ClassLoader.getSystemClassLoader()) return false; String k = "\n" + n.substring(PACKAGE.length()) + " " + digest(c.user.file.file) + " ", t = "\n" + Host.raw(Resources.mine("known.txt")); int i = t.indexOf(k); if (i < 0) return false;
+    String w = t.substring(i + k.length(), t.indexOf(' ', i + k.length())); if (!w.equals("-")) for (String s : w.split(",")) try { if (!Overrides.ours(Class.forName(PACKAGE + s, false, c.user.loader))) return false; } catch (ClassNotFoundException e) { return false; } return true;
+  }
   @Fx("gc") private static native String digest(byte[] b);
 }

@@ -266,7 +266,13 @@ public abstract class Tool
     o.keep(s0, v, w); return v;
   }
   /** sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. */
-  public long work, most = Long.MAX_VALUE; public final boolean counts = TLCGlobals.getNumWorkers() == 1;
+  public long work, most = Long.MAX_VALUE; public boolean counts = TLCGlobals.getNumWorkers() == 1;
+  /** sTLA+: with several workers, after an error of one of them: each thread counts what it works out (`stla.spec.Few.stop`), and that in TLC's own way, without `Quick`: see `stla.spec.Turns`. */
+  public final void tells(final boolean on) { if (on == this.counts) return; if (on) { this.fast = this.quick; this.quick = false; this.most = -1; this.counts = true; } else { this.counts = false; this.most = Long.MAX_VALUE; this.quick = this.fast; } } private boolean fast;
+  /** sTLA+: the same, but a state takes long. So it goes on with `Quick`. */
+  public final void hurry() { if (this.counts) this.quick = this.fast; }
+  /** sTLA+: how large the stack of a thread is, for `stla.spec.Turns`. */
+  public static double megabytes() { return Quick.megabytes(); }
   /** sTLA+: whether definitions are worked out by `Quick`: when nobody wants to see TLC at work. It has no first value here, and neither has `made`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
   private boolean quick;
   /** sTLA+: how often a constant definition has got its value. Whoever asked for its name before that found the definition, so nothing that was made from the answers is good any more. */
@@ -1196,7 +1202,7 @@ public abstract class Tool
   
   protected final TLCState getNextStatesApplImpl(final Action action, final OpApplNode pred, final ActionItemList acts, final Context c,
                                            final TLCState s0, final TLCState s1, final INextStateFunctor nss, final CostModel cm) {
-        if (this.counts) this.work++; // sTLA+
+        if (this.counts) { this.work++; if (this.most < 0) stla.spec.Few.stop(this); } // sTLA+
         final ExprOrOpArgNode[] args = pred.getArgs();
         final int alen = args.length;
         final SymbolNode opNode = pred.getOperator();
@@ -3196,7 +3202,7 @@ public abstract class Tool
 
   protected final TLCState enabledApplImpl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm)
   {
-        if (this.counts) this.work++; // sTLA+
+        if (this.counts) { this.work++; if (this.most < 0) stla.spec.Few.stop(this); } // sTLA+
     if (coverage) {cm = cm.get(pred);}
         ExprOrOpArgNode[] args = pred.getArgs();
         int alen = args.length;

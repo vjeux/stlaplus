@@ -31,9 +31,9 @@ public final class Few {
   /** Whether somebody was told to stop. Then what comes out may be another error, made from this one, and nothing that comes after it counts. */ private static boolean stopped;
   /** How many warnings there were when the initial states began. */ private static long warned;
   /**
-   * Whoever makes the initial states stops, also in the middle of an evaluation. But if there was a warning meanwhile, TLC makes all of them: code has to stop at a warning, and then TLC begins again from the first state. It prints its very first warning once more when it comes back, see `Hush`.
+   * Whoever makes the initial states stops, also in the middle of an evaluation. But if there was a warning meanwhile, TLC makes all of them: code has to stop at a warning, and then TLC begins again from the first state. It prints its very first warning once more when it comes back, see `Hush`. With several workers it only counts, see `Turns`.
    */
-  public static void stop(Tool t) { if (!stopped && tlc2.output.MP.warned != warned) { t.most = Long.MAX_VALUE; return; } stopped = true; throw ENOUGH; }
+  public static void stop(Tool t) { if (tlc2.TLCGlobals.getNumWorkers() != 1) { Thread h = Thread.currentThread(); if (h instanceof tlc2.util.IdThread && ++((tlc2.util.IdThread) h).work == Turns.LONG) t.hurry(); return; } if (!stopped && tlc2.output.MP.warned != warned) { t.most = Long.MAX_VALUE; return; } stopped = true; throw ENOUGH; }
   /** TLC makes initial states, as long as there are few. Answers how many `to` has got if there are more, else -1. The initial predicate must be one that can be evaluated again, see `Start.of`. */
   static long inits(Tool t, IStateFunctor to) {
     long[] n = {0}; stopped = false; warned = tlc2.output.MP.warned; t.most = most(t);

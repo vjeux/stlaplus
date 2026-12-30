@@ -260,11 +260,13 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }
   // With a small `-maxSetSize`, TLC refuses sets that the code would make. A set of at most 63 members never gets there if the limit is 64 or more.
   private static Run of(Tool tool, tlc2.util.IStateWriter all) { return can(tool, all) ? new Run(tool) : null; }
+  /** Whether the other workers stand still while this one works. */
+  boolean still() { return line != null && first && line.closed(); }
   /**
    * A state has failed, see {@link Turns}. In the store one state is done after the other, and the other workers have stood still. So before an error is reported, they go on, and there is no store any more. No worker makes code now: the end comes soon, and until then all of them should be as fast as in TLC.
    */
   void release() throws java.io.IOException {
-    if (line == null || !first || !line.closed()) return;
+    if (!still()) return;
     if (stored()) in.leave(); full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
     count("an error: the others go on"); line.release();
   }
@@ -385,7 +387,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
     if (waits) { if (Few.over(tool, worker.generated())) begin(); else { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "few states so far"); } tool.getNextStates(to, s); return; } }
     if (engine == null && !off && !(line.hope && ++hoped < HOPE)) late();
-    if (engine == null || off) { if (Deopt.ON) { Deopt.tlc++; if (engine == null) Deopt.add("state", "", "", "another worker makes the code"); } tool.getNextStates(to, s); return; }
+    if (engine == null || off || Turns.counting()) { if (Deopt.ON) { Deopt.tlc++; if (engine == null) Deopt.add("state", "", "", "another worker makes the code"); } tool.getNextStates(to, s); return; }
     if (engine.terms.full || engine.terms.share.tight()) { if (Deopt.ON) { Deopt.tlc++; Deopt.once("no code", "", "", "no room for more values"); } stop(); tool.getNextStates(to, s); return; }
     int parts = engine.parts(s); met += parts;
     if (++seen == 1) began = System.nanoTime();

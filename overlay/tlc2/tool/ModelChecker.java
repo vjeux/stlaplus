@@ -699,6 +699,7 @@ public class ModelChecker extends AbstractChecker
 		} catch (final Throwable e) {
 			MP.printError(EC.GENERAL, e);
 		} finally {
+			stla.spec.Turns.reported(this.keepCallStack, succState == null ? curState.getLevel() : curState.getLevel() + 1); // sTLA+
 			this.theStateQueue.finishAll();
 			this.notify();
 		}

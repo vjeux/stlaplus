@@ -2,16 +2,15 @@ namespace stla
 
 // Translated from stla/spec/Turns.java
 
-// With several workers, one that has failed lets the others do some states before it reports that. While one worker of Java's TLC fails, writes the text and prints the trace, the others go on. One of them can find a violated invariant first, and what they find decides whether TLC fails again when it evaluates once
-// more for the positions.
+// With several workers, one that has failed lets the others go on for a while before it reports that. In Java's TLC it takes some milliseconds until the first error is out, because Java has to load what it needs for the text, and the others go on meanwhile. One of them can come to another error or a violated invariant, and whoever is
+// first reports it and decides how the run ends. This program fails at once, so its users would see endings that nobody sees in Java, although TLC's rules allow them.
 //
-// In Java it takes some milliseconds to fail for the first time, because Java has to load what it needs for that. This program fails at once. Its users would see endings that nobody has ever seen in Java, although TLC's rules allow them. So the worker that has failed waits until the others have done {@link #MEANWHILE}
-// states, and then they wait until it has reported the error: how fast the others are does not matter. Another one that fails meanwhile waits behind it. If something is violated, TLC reports that at once.
+// No clock is used for that, because it doesn't matter how fast this program is. What counts are the expressions that the others work out, all of them together: that is a line, and each error has a place in it, see {@link Failed#place}. As long as nobody has got to the first of these places, the others take states from the queue. Then
+// they wait, and the one with the first place reports. The numbers were measured in Java's TLC, see `spec/WHY.md`, and `tests/spec/Races.java` writes models with two ends.
 //
-// It is different if the state has many next states: in TLC the others take the first ones while this worker still looks for more. If one of them fails, too, TLC always reports that from some 100 to 300 next states on. So with many new states the others get the time for as many, also if something is violated, and whoever
-// fails among them goes first.
+// After the report the others go on for as long as TLC needs for the trace, if that can be noticed, see {@link #reported}.
 //
-// Nobody waits if there is nothing to do or somebody has reported something, and if the states take long, only as long as the others would have had in TLC, at most a second. If there is a store, the others have stood still until then, see {@link Run#release}.
+// Nobody waits if there is nothing to do, and in no case for more than a second or two. If there is a store, the others have stood still until then, see {@link Run#release}.
 // class stla.spec.Turns
 @derive(Copy, Eq) pub struct Turns { pub r: u32 }
 pub const Turns.null: Turns = Turns { r: 0 }
@@ -19,60 +18,125 @@ pub const Turns.null: Turns = Turns { r: 0 }
 @inline(always) pub fn Turns.keep(this: Turns, sf: u32, k: u64, vm: VM) -> Turns { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Turns.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Turns }
 @inline(always) pub fn Turns.cast(o: u32, vm: VM) -> Turns fails { Ex } { if o != 0 && !Turns.is(o, vm) { fail badCast(o, C_Turns, vm) }; Turns { r: o } }
-@inline(always) @overflow(wrap) pub fn Turns.MEANWHILE_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2409].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Turns.MEANWHILE_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2409].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-pub const Turns.OVERTAKEN: i32 = 64
+@inline(always) @overflow(wrap) pub fn Turns.TIMES_(vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[2410].load(std.sync.Ordering.Relaxed).to_u64() | (m[2410 + 1].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns.TIMES_set(v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[2410].store(w.to_u32(), std.sync.Ordering.Relaxed); m[2410 + 1].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+pub const Turns.TEXT: f64 = 0.9f64
+pub const Turns.VALUE: f64 = 1.8f64
+pub const Turns.PLACE: f64 = 5.1f64
+pub const Turns.ONE: f64 = 4.0f64
+pub const Turns.TRACE: f64 = 12.0f64
+pub const Turns.STATE: f64 = 0.15f64
+pub const Turns.FOUND: f64 = 1.0f64
+pub const Turns.READ: f64 = 0.008f64
+pub const Turns.BASE: i32 = 10
+pub const Turns.GRAPH: i32 = 90
+pub const Turns.TABLEAU: i32 = 50
+pub const Turns.WARM: i32 = 200
+pub const Turns.FAST: f64 = 250.0f64
+pub const Turns.ROOT: f64 = 0.3f64
+pub const Turns.MOST: f64 = 250000.0f64
+pub const Turns.WIDE: i32 = 4
+pub const Turns.MANY: i32 = 16384
+pub const Turns.LONG: i32 = 100000
 @inline(always) pub fn Turns.queue_(this: Turns, vm: VM) -> IStateQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IStateQueue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Turns.queue_set(this: Turns, v: IStateQueue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Turns.begun_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Turns.begun_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Turns.enough_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Turns.enough_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Turns.failed_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Turns.failed_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Turns.yields_(this: Turns, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
-@inline(always) pub fn Turns.yields_set(this: Turns, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Turns.in__(this: Turns, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Turns.in__set(this: Turns, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.workers_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.workers_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.tools_(this: Turns, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.tools_set(this: Turns, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.who_(this: Turns, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.who_set(this: Turns, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.in__(this: Turns, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.in__set(this: Turns, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Turns.LINE: i32 = 5
+pub const Turns.LOOKS: i32 = 0
 pub const Turns.BEFORE: i32 = -1
-@inline(always) pub fn Turns.counts_(this: Turns, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.SeqCst) != 0 }
-@inline(always) pub fn Turns.counts_set(this: Turns, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
-@inline(always) pub fn Turns.over_(this: Turns, vm: VM) -> BooleanSupplier { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; BooleanSupplier { r: m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Turns.over_set(this: Turns, v: BooleanSupplier, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Turns.until_(this: Turns, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
-@inline(always) @overflow(wrap) pub fn Turns.until_set(this: Turns, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 9].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 10].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Turns.last_(vm: VM) -> Turns { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Turns { r: m[2410].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Turns.last_set(v: Turns, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2410].store(v.r, std.sync.Ordering.Relaxed) }
+pub const Turns.FAILED: i32 = -2
+@inline(always) pub fn Turns.took_(this: Turns, vm: VM) -> DoubleArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DoubleArr { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.took_set(this: Turns, v: DoubleArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.sum_(this: Turns, vm: VM) -> DoubleArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; DoubleArr { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.sum_set(this: Turns, v: DoubleArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.full_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.full_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.graphs_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.graphs_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.side_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.side_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.finds_(this: Turns, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Turns.finds_set(this: Turns, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.held_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.held_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.begun_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.begun_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.done_(this: Turns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns.done_set(this: Turns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.line_(this: Turns, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns.line_set(this: Turns, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 15].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 16].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.old_(this: Turns, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 18].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns.old_set(this: Turns, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 17].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 18].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.before_(this: Turns, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 19].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 20].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Turns.before_set(this: Turns, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 19].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 20].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.counts_(this: Turns, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 21].load(std.sync.Ordering.SeqCst) != 0 }
+@inline(always) pub fn Turns.counts_set(this: Turns, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 21].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Turns.after_(this: Turns, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 22].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 23].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns.after_set(this: Turns, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 22].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 23].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns.until_(this: Turns, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 24].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 25].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Turns.until_set(this: Turns, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 24].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 25].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.failed_(this: Turns, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 26].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.failed_set(this: Turns, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 26].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Turns.last_(vm: VM) -> Turns { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Turns { r: m[2412].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns.last_set(v: Turns, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2412].store(v.r, std.sync.Ordering.Relaxed) }
 
-// How many states the others do meanwhile in Java's TLC depends on the model: some 10 to 20 in a level with many states, and 50 to 150 where several ways go on side by side. This number came closest over both kinds together, see `tests/spec/Apart.java`. `-Dstla.turns=N`, for tests.
-// From so many new next states on the others go first.
-// How many states the others have begun since one has failed, and how many they get; and how many workers have failed.
-// For each worker: the number that it has got for the state that it takes from the queue and does; or `BEFORE` if it has got one before one failed, and 0 if it has none. Each has a line of memory for itself, because these are written for every state.
+// `-Dstla.turns=N`, for tests: the text of an error takes N times as long; 0: whoever fails reports that at once.
+// Milliseconds that Java needs for the text of its first error; for the first value in one; and for the first place of an expression in one. From the report to the end of the trace it takes `ONE` more if that is only an initial state, else `TRACE`, and `STATE` for each state in it.
+// Milliseconds that a worker needs to find the way to a violated temporal property: `FOUND`, and `READ` for each state in the graph, because it reads all of it.
+// What each state costs beside the expressions in it; and for each temporal formula that brings a graph of its own with it, and once more if that has a tableau, because then the workers look for a violation themselves. Java translates what makes the graphs, too: after `WARM` states they cost half as much.
+// How many expressions Java's workers work out in a millisecond: `FAST` times a root of all that was worked out before, as long as Java still translates, up to `MOST`. All of them together are hardly faster than a few.
+// Something that is violated is reported at once, unless its state had so many times as many next states as others: then the others get as far in TLC as that takes.
+// With so many states and a behavior graph, something that is violated is reported at once in any case: the others can only go on with TLC's own queue and graph, and it would take longer to make these than TLC takes for the trace. States that still wait count as well.
+// A state that takes more expressions than this goes on without counting all of them: that is more than any error gets, and nobody should have to wait for it.
+// For each worker: the number of its state, for those that were begun since one has failed; or one of these: it looks for one, it has had one since before, or it has failed. Each has a line of memory for itself, because these are written for every state.
+// What the states with these numbers took, for those that are done; and what all up to one took, for the first `full` ones, which all are.
+// See `GRAPH`.
+// How many states can be done side by side, beside the one that has failed first.
+// Whether a worker can find a violated temporal property itself: see `LiveCheck.addNextState`.
+// How many wait until the error is reported.
+// All that is done: these states, and those that somebody had before.
+// States that were done when the first one failed.
 // Whether one has failed.
-// Whether somebody has reported something; and until when the others wait for that.
-@inline(always) @overflow(wrap) pub fn Turns.init(this: Turns, q: IStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.enough_set(Integer.MAX_VALUE, vm)
-    this.in__set(IntArr.new(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? << Turns.LINE, vm, mut th)?, vm)
+// How far the others go on after the report, and until when they wait for it.
+// The others are in the middle of something when a state is taken from the queue, and go on while this worker comes to its error. So what its own state took counts for each of them.
+@overflow(wrap)
+pub fn Turns.init(this: Turns, q: IStateQueue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.workers_set(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?, vm)
+    let sf = th.enter(1, 1, vm)?
+    this.tools_set(Collections.newSetFromMap(Map { r: IdentityHashMap.new(vm, mut th)?.r }.keep(sf, 0, vm), Collections.on(vm, mut th)?, mut th)?, vm)
+    this.who_set(Arr.new(this.workers_(vm), C_IdThread, vm, mut th)?, vm)
+    this.in__set(IntArr.new(this.workers_(vm) << Turns.LINE, vm, mut th)?, vm)
+    this.took_set(DoubleArr.new(256, vm, mut th)?, vm)
+    this.sum_set(DoubleArr.new(256, vm, mut th)?, vm)
+    this.side_set(this.workers_(vm) - 1, vm)
+    this.after_set(-1.0f64, vm)
+    this.failed_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
     this.queue_set(q, vm)
-    return ()
+    th.sp = sf; return ()
 }
 pub fn Turns.new(a0: IStateQueue, vm: VM, mut th: Th) -> Turns needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Turns { r: alloc(C_Turns, 11, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Turns { r: alloc(C_Turns, 27, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, vm, mut th)?
     published()
     return leave(this, sf, mut th)
 }
 
 /// For the workers of one queue; null if there is only one of them, or if TLC goes on after an error.
-pub fn Turns.of(q: IStateQueue, vm: VM, mut th: Th) -> Turns needs { Os } fails { Ex } {
+pub fn Turns.of_IStateQueue_Tool(q: IStateQueue, t: Tool, vm: VM, mut th: Th) -> Turns needs { Os } fails { Ex } {
     let mm1: Object = Object { r: classOf(C_Turns).r }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     let base1: u32 = th.sp
     try {
-        if (TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? == 1) || TLCGlobals.continuation_(TLCGlobals.on(vm, mut th)?) {
+        if ((TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? == 1) || TLCGlobals.continuation_(TLCGlobals.on(vm, mut th)?)) || (Turns.TIMES_(vm) == 0.0f64) {
             let rr3: Turns = Turns.null
             ff2 = true
             mm1.exit(vm, mut th)
@@ -82,6 +146,7 @@ pub fn Turns.of(q: IStateQueue, vm: VM, mut th: Th) -> Turns needs { Os } fails 
             Turns.last_set(Turns.new(q, vm, mut th)?, vm)
         }
         let sf = th.open(1, 1, vm)?
+        let _ = Collection.add_v(Collection { r: Turns.last_(vm).nn(0xfdd68d3)?.tools_(vm).r }.keep(sf, 0, vm).nn(0x578a94e)?, Object { r: t.r }, vm, mut th)?
         let rr4: Turns = Turns.last_(vm).keep(sf, 0, vm)
         ff2 = true
         mm1.exit(vm, mut th)
@@ -97,11 +162,122 @@ pub fn Turns.of(q: IStateQueue, vm: VM, mut th: Th) -> Turns needs { Os } fails 
     return Turns.null
 }
 
-/// A worker is about to take a state from the queue. If the others have had theirs, it waits until the one that has failed has reported it. It must not have taken it already: what comes out of a state that stands in front has to be seen before the error is reported.
+/// For these temporal properties.
+@overflow(wrap)
+pub fn Turns.of_ILiveCheck(this: Turns, l: ILiveCheck, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let b: i32 = 0
+    {
+        let i: i32 = 0
+        let sf = th.enter(1, 1, vm)?
+        while i < ILiveCheck.getNumChecker_v(l.nn(0xe15e96d)?, vm, mut th)? {
+            let o: OrderOfSolution = ILiveChecker.getSolution_v(ILiveCheck.getChecker_v(l.nn(0x41b192f)?, i, vm, mut th)?.keep(sf, 0, vm).nn(0x5322269)?, vm, mut th)?.keep(sf, 0, vm)
+            b = b + (Turns.GRAPH + (if OrderOfSolution.hasTableau_v(o.nn(0x036cfc9)?, vm, mut th)? { Turns.TABLEAU + (5 * Vect.size(Vect { r: OrderOfSolution.getTableau_v(o.nn(0xf096f59)?, vm, mut th)?.r }.nn(0x1460b6c)?, vm)) } else { 0 }))
+            this.finds_set(bor(this.finds_(vm), OrderOfSolution.hasTableau_v(o.nn(0x036cfc9)?, vm, mut th)? && OrderOfSolution.hasEmptyPEM_v(o.nn(0x29a81f7)?, vm, mut th)?), vm)
+            i = i + 1
+        }
+        th.sp = sf
+    }
+    this.graphs_set(b, vm)
+    return ()
+}
+
+@inline(always) @overflow(wrap) pub fn Turns.base(this: Turns, vm: VM) -> f64 {
+    return Turns.BASE.to_f64() + (this.graphs_(vm).to_f64() / (1.0f64 + Math.sqrt((this.before_(vm) + this.done_(vm).to_i64()).to_f64() / 200.0f64)))
+}
+
+/// Whether somebody counts the expressions now. Then nobody uses code any more.
+@inline(always) pub fn Turns.counting(vm: VM) -> bool {
+    let t: Turns = Turns.last_(vm)
+    return (t.r != 0) && t.counts_(vm)
+}
+
+@inline(always) @overflow(wrap) pub fn Turns.mean(this: Turns, vm: VM) -> f64 {
+    return if this.done_(vm) > 0 { this.line_(vm) / this.done_(vm).to_f64() } else { 50.0f64 + Turns.base(this, vm) }
+}
+
+@inline(always) pub fn Turns.cost(this: Turns, k: i32, mean: f64, vm: VM) -> f64 fails { Ex } {
+    return if this.took_(vm).at(k, 0x17efcf9, vm)? > 0.0f64 { this.took_(vm).at(k, 0x17efcf9, vm)? } else { mean }
+}
+
+/// Where the state with this number began.
+@overflow(wrap)
+pub fn Turns.start_(this: Turns, k: i32, mean: f64, vm: VM) -> f64 fails { Ex } {
+    let i: i32 = Math.min_int_int(this.full_(vm), Math.max_int_int(0, k - 1))
+    let s: f64 = this.sum_(vm).at(i, 0x54a6b62, vm)?
+    {
+        i = i + 1
+        while i < k {
+            s = s + Turns.cost(this, i, mean, vm)?
+            i = i + 1
+        }
+    }
+    return s
+}
+
+/// How many expressions they work out in so many milliseconds, if there were `from` before that. As long as Java still gets faster, that is the solution of x' = c * x^ROOT.
+@overflow(wrap)
+pub fn Turns.far(this: Turns, from_: f64, time: f64, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let from_: f64 = from_
+    if time <= 0.0f64 {
+        return 0.0f64
+    }
+    let c: f64 = (Turns.FAST * this.side_(vm).to_f64()) / (this.side_(vm) + 2).to_f64()
+    let top: f64 = c * Math.pow(Turns.MOST, Turns.ROOT, vm, mut th)?
+    let r: f64 = 0.7f64
+    from_ = Math.max_double_double(1.0f64, from_, vm, mut th)?
+    if from_ >= Turns.MOST {
+        return top * time
+    }
+    let to: f64 = Math.pow(Math.pow(from_, r, vm, mut th)? + ((r * c) * time), 1.0f64 / r, vm, mut th)?
+    return if to <= Turns.MOST { to - from_ } else { (Turns.MOST - from_) + ((time - ((Math.pow(Turns.MOST, r, vm, mut th)? - Math.pow(from_, r, vm, mut th)?) / (r * c))) * top) }
+}
+
+/// How far the others are: where the next state would begin, and at least all that they have worked out.
+@overflow(wrap)
+pub fn Turns.now(this: Turns, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let m: f64 = Turns.mean(this, vm)
+    let a: f64 = this.line_(vm)
+    let b: f64 = this.line_(vm) + this.old_(vm)
+    let base: f64 = Turns.base(this, vm)
+    {
+        let i: i32 = 0
+        while i < this.workers_(vm) {
+            let k: i32 = this.in__(vm).at(i << Turns.LINE, 0x8e78093, vm)?
+            if (k > 0) || (k == Turns.BEFORE) {
+                let w: f64 = IdThread { r: this.who_(vm).at(i, 0x5e1d6ab, vm)? }.nn(0x3e64cb8)?.work_(vm).to_f64() + base
+                if k > 0 {
+                    a = a + Math.max_double_double(m, w, vm, mut th)?
+                }
+                b = b + w
+            }
+            i = i + 1
+        }
+    }
+    return Math.max_double_double(a, b, vm, mut th)?
+}
+
+pub fn Turns.end(this: Turns, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    if this.after_(vm) >= 0.0f64 {
+        return this.after_(vm)
+    }
+    let e: f64 = Double.MAX_VALUE
+    {
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.failed_(vm).r }.nn(0xcf3b5d1)?, vm, mut th)?.keep(sf, 0, vm)
+        while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+            th.poll(vm)
+            let f: Turns_Failed = Turns_Failed.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
+            e = Math.min_double_double(e, Turns_Failed.place(f.keep(sf, 1, vm).nn(0x58a4740)?, vm, mut th)?, vm, mut th)?
+        }
+        th.sp = sf
+    }
+    return e
+}
+
+/// A worker is about to take a state from the queue. If the others have had theirs, it waits until the error is reported. It must not have taken it already: what comes out of a state that stands in front has to be seen before the error is reported.
 @overflow(wrap)
 pub fn Turns.begin(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if !this.counts_(vm) {
-        this.in__(vm).set(me << Turns.LINE, Turns.BEFORE, 0x5466c0c, vm)?
         return ()
     }
     let mm1: Object = Object { r: this.r }
@@ -112,46 +288,307 @@ pub fn Turns.begin(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails 
             let base2: u32 = th.sp
             try {
                 let sf = th.open(1, 1, vm)?
-                while ((this.begun_(vm) >= this.enough_(vm)) && (System.nanoTime(System.on(vm, mut th)?, mut th) < this.until_(vm))) && !BooleanSupplier.getAsBoolean_v(this.over_(vm).keep(sf, 0, vm).nn(0xc4b77f1)?, vm, mut th)? {
+                while ((System.nanoTime(System.on(vm, mut th)?, mut th) < this.until_(vm)) && ((Turns.now(this, vm, mut th)? >= Turns.end(this, vm, mut th)?) || ((this.begun_(vm) >= this.workers_(vm)) && (this.done_(vm) == 0)))) && !Turns.finished(this, vm)? {
                     th.poll(vm)
-                    Object.wait_long(Object { r: this.r }, 1i64, vm, mut th)?
+                    this.held_set(this.held_(vm) + 1, vm)
+                    try {
+                        {
+                            Object.wait_long(Object { r: this.r }, 1i64, vm, mut th)?
+                        }
+                    } catch { ee4 => {
+                        th.sp = sf + 1
+                        vm.drop(sf, sf + 1)
+                        vm.st(sf, ee4.ref())
+                        {
+                            this.held_set(this.held_(vm) - 1, vm)
+                        }
+                        fail ee4
+                    } }
+                    {
+                        this.held_set(this.held_(vm) - 1, vm)
+                    }
                 }
                 th.sp = sf
-            } catch { ee3 => {
+            } catch { ee5 => {
                 th.sp = base2
                 let sf = th.begin(1, vm)
-                let xx3: Throwable = caught(ee3, sf, vm, mut th)
-                if InterruptedException.is(xx3.r, vm) {
-                    let e: InterruptedException = InterruptedException { r: xx3.r }
-                } else { fail ee3 }
+                let xx5: Throwable = caught(ee5, sf, vm, mut th)
+                if InterruptedException.is(xx5.r, vm) {
+                    let e: InterruptedException = InterruptedException { r: xx5.r }
+                } else { fail ee5 }
                 th.sp = sf
             } }
-            this.in__(vm).set(me << Turns.LINE, { let t1: i32 = this.begun_(vm) + 1; this.begun_set(t1, vm); t1 }, 0x5466c0c, vm)?
         }
-    } catch { ee4 => {
+    } catch { ee6 => {
         th.sp = base1
         let sf = th.begin(1, vm)
-        vm.st(sf, ee4.ref())
+        vm.st(sf, ee6.ref())
         mm1.exit(vm, mut th)
-        fail ee4
+        fail ee6
     } }
     mm1.exit(vm, mut th)
     return ()
 }
 
+/// It has got one.
+@overflow(wrap)
+pub fn Turns.took(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    let t: IdThread = IdThread.cast(Thread.currentThread(vm, mut th).r, vm)?.keep(sf, 0, vm)
+    t.nn(0x4735548)?.pretty_set(false, vm)
+    if !this.counts_(vm) {
+        this.in__(vm).set(me << Turns.LINE, Turns.BEFORE, 0x5466c0c, vm)?
+        if (IdThread { r: this.who_(vm).at(me, 0x5e1d6ab, vm)? }.r == 0) {
+            this.who_(vm).set(me, t.r, C_IdThread, 0x97c5da4, vm)?
+        }
+        th.sp = sf; return ()
+    }
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            this.who_(vm).set(me, t.r, C_IdThread, 0x97c5da4, vm)?
+            t.nn(0xd81ac73)?.work_set(0i64, vm)
+            this.in__(vm).set(me << Turns.LINE, { let t1: i32 = this.begun_(vm) + 1; this.begun_set(t1, vm); t1 }, 0x5466c0c, vm)?
+            if this.begun_(vm) == this.took_(vm).len(0xa6c28bb, vm)? {
+                th.more(sf, 1, 2, vm)
+                this.took_set(Arrays.copyOf_doubles_int(this.took_(vm).keep(sf, 1, vm), 2 * this.begun_(vm), vm, mut th)?, vm)
+                this.sum_set(Arrays.copyOf_doubles_int(this.sum_(vm).keep(sf, 1, vm), 2 * this.begun_(vm), vm, mut th)?, vm)
+                th.sp = sf + 1
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
 /// It is through with it.
 @overflow(wrap)
-pub fn Turns.end(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.in__(vm).set(me << Turns.LINE, 0, 0x5466c0c, vm)?
+pub fn Turns.end_int(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !this.counts_(vm) {
+        this.in__(vm).set(me << Turns.LINE, Turns.LOOKS, 0x5466c0c, vm)?
+        return ()
+    }
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            let none: bool = this.done_(vm) == 0
+            Turns.through(this, me, vm)?
+            if none || (Turns.now(this, vm, mut th)? >= Turns.end(this, vm, mut th)?) {
+                Object.notifyAll(Object { r: this.r }, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+@overflow(wrap)
+pub fn Turns.through(this: Turns, me: i32, vm: VM) fails { Ex } {
+    let k: i32 = this.in__(vm).at(me << Turns.LINE, 0x8e78093, vm)?
+    this.in__(vm).set(me << Turns.LINE, Turns.LOOKS, 0x5466c0c, vm)?
+    if k > 0 {
+        this.took_(vm).set(k, IdThread { r: this.who_(vm).at(me, 0x5e1d6ab, vm)? }.nn(0xaf5a1d4)?.work_(vm).to_f64() + Turns.base(this, vm), 0x1355520, vm)?
+        this.line_set(this.line_(vm) + this.took_(vm).at(k, 0x17efcf9, vm)?, vm)
+        this.done_set(this.done_(vm) + 1, vm)
+        while (this.full_(vm) < this.begun_(vm)) && (this.took_(vm).at(this.full_(vm) + 1, 0x17efcf9, vm)? > 0.0f64) {
+            this.full_set(this.full_(vm) + 1, vm)
+            this.sum_(vm).set(this.full_(vm), this.sum_(vm).at(this.full_(vm) - 1, 0x54a6b62, vm)? + this.took_(vm).at(this.full_(vm), 0x17efcf9, vm)?, 0x8e4f25b, vm)?
+        }
+    } else if k == Turns.BEFORE {
+        this.old_set(this.old_(vm) + (IdThread { r: this.who_(vm).at(me, 0x5e1d6ab, vm)? }.nn(0xaf5a1d4)?.work_(vm).to_f64() + Turns.base(this, vm)), vm)
+    }
+    return ()
+}
+
+/// A state of this worker has failed, after so many nanoseconds. `e`: the error, or null if something is violated or there is no next state. `graph`: whether that is a temporal property. `share`: how many next states it had so far, for each one that others have. `states`: how many were done before. `run`: what this worker has of the compiler, or null. `over`: whether somebody has reported something.
+@overflow(wrap)
+pub fn Turns.others(this: Turns, me: i32, e: Throwable, graph: bool, share: f64, states: i64, took: i64, run: Run, over: BooleanSupplier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    // With these two, TLC reports without evaluating anything again.
+    if OutOfMemoryError.is(e.r, vm) || INextStateFunctor_InvariantViolatedException.is(e.r, vm) {
+        return ()
+    }
+    let first: bool = false
+    let still: bool = (run.r != 0) && Run.still(run, vm)?
+    let f: Turns_Failed = Turns_Failed.null
+    let most: i64 = Math.min_long_long(1000000000i64, 200000000i64 + (2i64 * took))
+    let end: i64 = 0
+    let t: f64 = if e.r != 0 { Turns.time(this, e, vm, mut th)? } else { if graph { Turns.FOUND + (Turns.READ * states.to_f64()) } else { 0.0f64 } }
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    let sf = th.open(1, 2, vm)?
+    try {
+        {
+            // Whoever reports at once lets the others go on all the same if they can find something: see `reported`.
+            first = !this.counts_(vm)
+            if (first && (e.r == 0)) && (((this.graphs_(vm) > 0) && ((states + IStateQueue.size_v(this.queue_(vm).nn(0x214b48b)?, vm, mut th)?) > Turns.MANY.to_i64())) || ((!graph && !this.finds_(vm)) && !(still && (share >= Turns.WIDE.to_f64())))) {
+                ff2 = true
+                mm1.exit(vm, mut th)
+                th.sp = sf; return ()
+            }
+            let k: i32 = Math.max_int_int(0, this.in__(vm).at(me << Turns.LINE, 0x8e78093, vm)?)
+            let w: f64 = if first { if still { -share } else { 0.0f64 } } else { IdThread { r: this.who_(vm).at(me, 0x5e1d6ab, vm)? }.nn(0xaf5a1d4)?.work_(vm).to_f64() + Turns.base(this, vm) }
+            if first {
+                {
+                    let arr_: Arr = this.who_(vm)
+                    let len_: i32 = arr_.len(0x516e448, vm)?
+                    let i_: i32 = 0
+                    while i_ < len_ {
+                        let x: IdThread = IdThread { r: arr_.at(i_, 0x2d7f05e, vm)? }
+                        if x.r != 0 {
+                            x.work_set(0i64, vm)
+                        }
+                        i_ = i_ + 1
+                    }
+                }
+            }
+            Turns.through(this, me, vm)?
+            this.in__(vm).set(me << Turns.LINE, Turns.FAILED, 0x5466c0c, vm)?
+            let _ = { let t1: List_java = this.failed_(vm); let t2: Object = Object { r: ({ f = Turns_Failed.new(this, k, w, t, vm, mut th)?.keep(sf, 0, vm); f }).r }; List_java.add_Object_v(t1.nn(0xe1c1e45)?, t2, vm, mut th)? }
+            if first {
+                this.before_set(states, vm)
+                let l: i64 = IStateQueue.size_v(this.queue_(vm).nn(0x214b48b)?, vm, mut th)?
+                {
+                    let i: i32 = 0
+                    while i < this.workers_(vm) {
+                        if this.in__(vm).at(i << Turns.LINE, 0x8e78093, vm)? == Turns.BEFORE {
+                            l = l + 1i64
+                        }
+                        i = i + 1
+                    }
+                }
+                this.side_set(Math.max_long_long(1i64, Math.min_long_long(this.side_(vm).to_i64(), l)).to_i32(), vm)
+                this.until_set(Long.MAX_VALUE, vm)
+                {
+                    th.more(sf, 1, 2, vm)
+                    let i_: Iterator = Iterable.iterator_v(Iterable { r: this.tools_(vm).r }.nn(0xf51c689)?, vm, mut th)?.keep(sf, 1, vm)
+                    while Iterator.hasNext_v(i_.nn(0xace0bef)?, vm, mut th)? {
+                        th.poll(vm)
+                        let x: Tool = Tool.cast(Iterator.next_v(i_.nn(0x9657648)?, vm, mut th)?.r, vm)?
+                        Tool.tells(x.nn(0x9fe848d)?, true, vm)
+                    }
+                    th.sp = sf + 1
+                }
+                this.counts_set(true, vm)
+            } else {
+                Object.notifyAll(Object { r: this.r }, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        if ff2 { fail ee3 }
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    if still {
+        Run.release(run.nn(0x7b9bed9)?, vm, mut th)?
+    }
+    // that can take long, and only then the others go on
+    let mm4: Object = Object { r: this.r }
+    mm4.enter(vm, mut th)?
+    try {
+        {
+            end = System.nanoTime(System.on(vm, mut th)?, mut th) + (if first { most } else { 2000000000i64 })
+            if first {
+                this.until_set(end + 2000000000i64, vm)
+            }
+            try {
+                while (!BooleanSupplier.getAsBoolean_v(over.nn(0x359df68)?, vm, mut th)? && (System.nanoTime(System.on(vm, mut th)?, mut th) < end)) && !Turns.mine(this, f, vm, mut th)? {
+                    th.poll(vm)
+                    Object.wait_long(Object { r: this.r }, 1i64, vm, mut th)?
+                }
+            } catch { ee6 => {
+                th.sp = sf + 1
+                th.more(sf, 1, 2, vm)
+                let xx6: Throwable = caught(ee6, sf + 1, vm, mut th)
+                if InterruptedException.is(xx6.r, vm) {
+                    let x: InterruptedException = InterruptedException { r: xx6.r }
+                } else { fail ee6 }
+                th.sp = sf + 1
+            } }
+        }
+    } catch { ee7 => {
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee7.ref())
+        mm4.exit(vm, mut th)
+        fail ee7
+    } }
+    mm4.exit(vm, mut th)
+    th.sp = sf; return ()
+}
+
+/// Whether it is the turn of this one: nobody has a place in front of it, and nobody can get one any more.
+@overflow(wrap)
+pub fn Turns.mine(this: Turns, f: Turns_Failed, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let p: f64 = Turns_Failed.place(f.nn(0x58a4740)?, vm, mut th)?
+    let m: f64 = Turns.mean(this, vm)
+    let base: f64 = Turns.base(this, vm)
+    {
+        let sf = th.enter(2, 2, vm)?
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: this.failed_(vm).r }.nn(0xcf3b5d1)?, vm, mut th)?.keep(sf, 0, vm)
+        while Iterator.hasNext_v(i_.nn(0xdf20bb9)?, vm, mut th)? {
+            th.poll(vm)
+            let g: Turns_Failed = Turns_Failed.cast(Iterator.next_v(i_.nn(0x30fb450)?, vm, mut th)?.r, vm)?.keep(sf, 1, vm)
+            if g.r != f.r {
+                let q: f64 = Turns_Failed.place(g.nn(0x658c517)?, vm, mut th)?
+                if ((q < p) || ((q == p) && (List_java.indexOf_v(this.failed_(vm).nn(0x506641a)?, Object { r: g.r }, vm, mut th)? < List_java.indexOf_v(this.failed_(vm).nn(0x506641a)?, Object { r: f.r }, vm, mut th)?))) {
+                    return leave(false, sf, mut th)
+                }
+            }
+        }
+        th.sp = sf
+    }
+    // As long as nobody is through with a state, nobody knows what one takes.
+    if !Turns.busy(this, vm, mut th)? {
+        return true
+    }
+    if (((this.done_(vm) == 0) && (this.begun_(vm) > 0)) && (f.nn(0xd04d40d)?.time_(vm) > 0.0f64)) || (Turns.now(this, vm, mut th)? < p) {
+        return false
+    }
+    {
+        let i: i32 = 0
+        while i < this.workers_(vm) {
+            let k: i32 = this.in__(vm).at(i << Turns.LINE, 0x8e78093, vm)?
+            if (((k > 0) || (k == Turns.BEFORE)) && ((Turns.start_(this, k, m, vm)? + (this.side_(vm).to_f64() * (IdThread { r: this.who_(vm).at(i, 0x5e1d6ab, vm)? }.nn(0x3e64cb8)?.work_(vm).to_f64() + base))) < p)) {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+/// A worker has come to an error, but somebody has reported one already, and it has to wait for that.
+@overflow(wrap)
+pub fn Turns.late(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.counts_(vm) {
         let mm1: Object = Object { r: this.r }
         mm1.enter(vm, mut th)?
         let base1: u32 = th.sp
         try {
             {
-                if this.begun_(vm) >= this.enough_(vm) {
-                    Object.notifyAll(Object { r: this.r }, vm, mut th)?
-                }
+                Turns.through(this, me, vm)?
+                this.in__(vm).set(me << Turns.LINE, Turns.FAILED, 0x5466c0c, vm)?
+                Object.notifyAll(Object { r: this.r }, vm, mut th)?
             }
         } catch { ee3 => {
             th.sp = base1
@@ -165,117 +602,104 @@ pub fn Turns.end(this: Turns, me: i32, vm: VM, mut th: Th) needs { Os } fails { 
     return ()
 }
 
-/// A state of this worker has failed, with `fresh` new next states so far, after so many nanoseconds. `e`: the error, or null if something is violated. `run`: what this worker has of the compiler, or null. `over`: whether somebody has reported something.
 @overflow(wrap)
-pub fn Turns.others(this: Turns, me: i32, e: Throwable, fresh: i32, took: i64, run: Run, over: BooleanSupplier, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    // With these two, TLC reports without evaluating anything again.
-    if OutOfMemoryError.is(e.r, vm) || INextStateFunctor_InvariantViolatedException.is(e.r, vm) {
-        return ()
+pub fn Turns.time(this: Turns, e: Throwable, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    // Java has to come back out of all calls, one after the other: that takes longer with a larger stack.
+    if StackOverflowError.is(e.r, vm) {
+        return 6.0f64 * Math.max_double_double(1.0f64, Tool.megabytes(Tool.on(vm, mut th)?, mut th)?, vm, mut th)?
     }
-    let late: bool = fresh >= Turns.OVERTAKEN
-    let front: bool = false
-    if (e.r == 0) && !late {
-        return ()
+    let place: bool = Assert_TLCDetailedRuntimeException.is(e.r, vm)
+    return (Turns.TEXT + (if place && !Hush.placed_(Hush.on(vm, mut th)?) { Turns.PLACE } else { 0.0f64 })) + (if IdThread.cast(Thread.currentThread(vm, mut th).r, vm)?.nn(0x80b0f8c)?.pretty_(vm) && !Values.printed_(Values.on(vm, mut th)?) { Turns.VALUE } else { 0.0f64 })
+}
+
+/// The error is out, with its trace of so many states. In TLC the others go on until then, and that can be noticed:
+/// - If TLC evaluates the state once more for the positions (`again`), what the others have found by then decides whether that fails again, and with which exit code TLC ends.
+/// - One of them can come to a violated temporal property that a worker finds itself. TLC prints that as well, behind the first error.
+/// So they get what they would have had in Java. Whoever fails now waits for this one, outside of here.
+pub fn Turns.reported(again: bool, states: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let t: Turns = Turns.last_(vm)
+    if (t.r != 0) && t.counts_(vm) {
+        let sf = th.open(1, 1, vm)?
+        Turns.reported1(t.keep(sf, 0, vm), again || t.finds_(vm), states, vm, mut th)?
+        th.sp = sf
     }
-    let most: i64 = Math.min_long_long(1000000000i64, 10000000i64 + (2i64 * took))
-    let end: i64 = 0
-    let mm1: Object = Object { r: this.r }
-    mm1.enter(vm, mut th)?
-    let ff2: bool = false
-    let base1: u32 = th.sp
-    try {
-        {
-            this.in__(vm).set(me << Turns.LINE, 0, 0x5466c0c, vm)?
-            front = ({ let t1: i32 = this.failed_(vm); this.failed_set(t1 + 1, vm); t1 }) == 0
-            if front {
-                this.enough_set(if e.r == 0 { fresh } else { fresh + Turns.MEANWHILE_(vm) }, vm)
-                this.yields_set(late, vm)
-                this.over_set(over, vm)
-                this.until_set(Long.MAX_VALUE, vm)
-                this.counts_set(true, vm)
-            } else {
-                Object.notifyAll(Object { r: this.r }, vm, mut th)?
-                if this.yields_(vm) {
-                    ff2 = true
-                    mm1.exit(vm, mut th)
-                    return ()
-                }
-            }
-        }
-    } catch { ee3 => {
-        if ff2 { fail ee3 }
-        th.sp = base1
-        let sf = th.begin(1, vm)
-        vm.st(sf, ee3.ref())
-        mm1.exit(vm, mut th)
-        fail ee3
-    } }
-    mm1.exit(vm, mut th)
-    if run.r != 0 {
-        Run.release(run, vm, mut th)?
-    }
-    // that can take long, and only then the others go on
-    let mm4: Object = Object { r: this.r }
-    mm4.enter(vm, mut th)?
-    let base2: u32 = th.sp
-    try {
-        {
-            end = System.nanoTime(System.on(vm, mut th)?, mut th) + (if front { most } else { 2000000000i64 })
-            if front {
-                this.until_set(end + 2000000000i64, vm)
-            }
-            let base3: u32 = th.sp
-            try {
-                while (!BooleanSupplier.getAsBoolean_v(over.nn(0x359df68)?, vm, mut th)? && (System.nanoTime(System.on(vm, mut th)?, mut th) < end)) && !(front && ((Turns.through(this, vm, mut th)? || (!late && (this.failed_(vm) >= TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?))) || Turns.idle(this, vm, mut th)?)) {
-                    th.poll(vm)
-                    Object.wait_long(Object { r: this.r }, 1i64, vm, mut th)?
-                }
-            } catch { ee6 => {
-                th.sp = base3
-                let sf = th.begin(1, vm)
-                let xx6: Throwable = caught(ee6, sf, vm, mut th)
-                if InterruptedException.is(xx6.r, vm) {
-                    let x: InterruptedException = InterruptedException { r: xx6.r }
-                } else { fail ee6 }
-                th.sp = sf
-            } }
-        }
-    } catch { ee7 => {
-        th.sp = base2
-        let sf = th.begin(1, vm)
-        vm.st(sf, ee7.ref())
-        mm4.exit(vm, mut th)
-        fail ee7
-    } }
-    mm4.exit(vm, mut th)
     return ()
 }
 
-/// Whether the others have done all states that they get, and those that they had before: nobody has a number any more, but for those that stand still in the queue.
 @overflow(wrap)
-pub fn Turns.through(this: Turns, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    if this.begun_(vm) < this.enough_(vm) {
-        return false
-    }
-    let have: i32 = 0
-    {
-        let i: i32 = 0
-        while i < this.in__(vm).len(0x57f0a48, vm)? {
-            let k: i32 = this.in__(vm).at(i, 0x8e78093, vm)?
-            if (k == Turns.BEFORE) || ((k > 0) && (k <= this.enough_(vm))) {
-                have = have + 1
-            }
-            i = i + 32
+pub fn Turns.reported1(this: Turns, go: bool, states: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let mm1: Object = Object { r: this.r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        if go {
+            let end: i64 = System.nanoTime(System.on(vm, mut th)?, mut th) + 200000000i64
+            this.after_set(Turns.now(this, vm, mut th)?, vm)
+            this.after_set(this.after_(vm) + Turns.far(this, (this.before_(vm).to_f64() * Turns.mean(this, vm)) + this.after_(vm), if states <= 1 { Turns.ONE } else { Turns.TRACE + (Turns.STATE * states.to_f64()) }, vm, mut th)?, vm)
+            Object.notifyAll(Object { r: this.r }, vm, mut th)?
+            let base2: u32 = th.sp
+            try {
+                while ((System.nanoTime(System.on(vm, mut th)?, mut th) < end) && (Turns.now(this, vm, mut th)? < this.after_(vm))) && Turns.busy(this, vm, mut th)? {
+                    th.poll(vm)
+                    Object.wait_long(Object { r: this.r }, 1i64, vm, mut th)?
+                }
+            } catch { ee3 => {
+                th.sp = base2
+                let sf = th.begin(1, vm)
+                let xx3: Throwable = caught(ee3, sf, vm, mut th)
+                if InterruptedException.is(xx3.r, vm) {
+                    let e: InterruptedException = InterruptedException { r: xx3.r }
+                } else { fail ee3 }
+                th.sp = sf
+            } }
         }
-    }
-    let q: StateQueue = Turns.disk(this, vm)?
-    return (have == 0) || ((q.r != 0) && (have <= StateQueue.waiting(q, vm, mut th)?))
+        this.until_set(0i64, vm)
+        {
+            let sf = th.open(1, 1, vm)?
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: this.tools_(vm).r }.nn(0xf51c689)?, vm, mut th)?.keep(sf, 0, vm)
+            while Iterator.hasNext_v(i_.nn(0x0ebda96)?, vm, mut th)? {
+                th.poll(vm)
+                let x: Tool = Tool.cast(Iterator.next_v(i_.nn(0x609832d)?, vm, mut th)?.r, vm)?
+                Tool.tells(x.nn(0x9fe848d)?, false, vm)
+            }
+            th.sp = sf
+        }
+        Object.notifyAll(Object { r: this.r }, vm, mut th)?
+    } catch { ee4 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    mm1.exit(vm, mut th)
+    return ()
 }
 
-/// Whether none of them has anything to do.
-@inline(always) pub fn Turns.idle(this: Turns, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+/// Whether one of the others has something to do, or can take something. Who only looks for a state may have one already, and has not said so yet: only those that stand still in the queue have none for certain.
+@overflow(wrap)
+pub fn Turns.busy(this: Turns, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let q: StateQueue = Turns.disk(this, vm)?
-    return (q.r != 0) && StateQueue.idle(q, this.failed_(vm), vm, mut th)?
+    let free: i32 = 0
+    {
+        let i: i32 = 0
+        while i < this.workers_(vm) {
+            let k: i32 = this.in__(vm).at(i << Turns.LINE, 0x8e78093, vm)?
+            if (k > 0) || (k == Turns.BEFORE) {
+                return true
+            }
+            if k == Turns.LOOKS {
+                free = free + 1
+            }
+            i = i + 1
+        }
+    }
+    return (free > 0) && !((q.r != 0) && StateQueue.idle(q, free - this.held_(vm), vm, mut th)?)
+}
+
+@inline(always) pub fn Turns.finished(this: Turns, vm: VM) -> bool fails { Ex } {
+    let q: StateQueue = Turns.disk(this, vm)?
+    return (q.r != 0) && StateQueue.finished(q, vm)
 }
 
 pub fn Turns.disk(this: Turns, vm: VM) -> StateQueue fails { Ex } {
@@ -285,14 +709,53 @@ pub fn Turns.disk(this: Turns, vm: VM) -> StateQueue fails { Ex } {
 
 // Static initializers
 pub fn Turns.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Turns.MEANWHILE_set(Integer.intValue(Integer.getInteger_Str_int(S_stla_turns, 30, Integer.on(vm, mut th)?, mut th)?.nn(0x6c0a988)?, vm), vm)
-    return ()
+    let sf = th.enter(1, 1, vm)?
+    Turns.TIMES_set(Double.parseDouble(System.getProperty_Str_Str(S_stla_turns, S_1, System.on(vm, mut th)?, mut th)?.keep(sf, 0, vm), Double.on(vm, mut th)?, mut th)?, vm)
+    th.sp = sf; return ()
 }
-@inline(always) pub fn Turns.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2408) { return vm }; Turns.start(vm, mut th)?; vm }
+@inline(always) pub fn Turns.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2409) { return vm }; Turns.start(vm, mut th)?; vm }
 @cold pub fn Turns.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(2408, C_Turns, vm, mut th)? { return () }
+    if !initBegin(2409, C_Turns, vm, mut th)? { return () }
     try {
         Turns.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(2408, C_Turns, e, vm, mut th) } }
-    initEnd(2408, vm)
+    } catch { e => { fail initFailed(2409, C_Turns, e, vm, mut th) } }
+    initEnd(2409, vm)
+}
+
+// One that has failed: the number of its state; what this took, in expressions, or, if it is below 0, as many times as much as another state; and the milliseconds for the text.
+// class stla.spec.Turns$Failed
+@derive(Copy, Eq) pub struct Turns_Failed { pub r: u32 }
+pub const Turns_Failed.null: Turns_Failed = Turns_Failed { r: 0 }
+@inline(always) pub fn Turns_Failed.nn(this: Turns_Failed, site: u64) -> Turns_Failed fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Turns_Failed.keep(this: Turns_Failed, sf: u32, k: u64, vm: VM) -> Turns_Failed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Turns_Failed.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Turns_Failed }
+@inline(always) pub fn Turns_Failed.cast(o: u32, vm: VM) -> Turns_Failed fails { Ex } { if o != 0 && !Turns_Failed.is(o, vm) { fail badCast(o, C_Turns_Failed, vm) }; Turns_Failed { r: o } }
+@inline(always) pub fn Turns_Failed.this_0_(this: Turns_Failed, vm: VM) -> Turns { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Turns { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Turns_Failed.this_0_set(this: Turns_Failed, v: Turns, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.number_(this: Turns_Failed, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.number_set(this: Turns_Failed, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.work_(this: Turns_Failed, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.work_set(this: Turns_Failed, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 3].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 4].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.time_(this: Turns_Failed, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; std.f64.from_bits(m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Turns_Failed.time_set(this: Turns_Failed, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_bits(); m[this.r.to_u64() + 5].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 6].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+
+pub fn Turns_Failed.init(this: Turns_Failed, this_0: Turns, k: i32, w: f64, t: f64, vm: VM) {
+    this.this_0_set(this_0, vm)
+    this.number_set(k, vm)
+    this.work_set(w, vm)
+    this.time_set(t, vm)
+    return ()
+}
+pub fn Turns_Failed.new(a0: Turns, a1: i32, a2: f64, a3: f64, vm: VM, mut th: Th) -> Turns_Failed needs { Os } fails { Ex } {
+    let this = Turns_Failed { r: alloc(C_Turns_Failed, 7, vm, mut th)? }
+    this.init(a0, a1, a2, a3, vm)
+    published()
+    return this
+}
+
+@overflow(wrap)
+pub fn Turns_Failed.place(this: Turns_Failed, vm: VM, mut th: Th) -> f64 needs { Os } fails { Ex } {
+    let m: f64 = Turns.mean(this.this_0_(vm), vm)
+    let s: f64 = Turns.start_(this.this_0_(vm), this.number_(vm), m, vm)? + (this.this_0_(vm).side_(vm).to_f64() * (if this.work_(vm) < 0.0f64 { (-this.work_(vm)) * m } else { this.work_(vm) }))
+    return s + Turns.far(this.this_0_(vm), (this.this_0_(vm).before_(vm).to_f64() * m) + s, Turns.TIMES_(Turns.on(vm, mut th)?) * this.time_(vm), vm, mut th)?
 }

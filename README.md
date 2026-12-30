@@ -176,6 +176,7 @@ They have been compared with the originals one by one, and all together: with on
 
 - HTTPS and stack traces.
 - REPL: the editor that opens with Ctrl-X Ctrl-E.
+- A class of yours that takes the place of one in `tla2tools.jar`, because it comes first on the class path (a `tlc2.module.FiniteSets`, for example): the program has these classes in it, and takes its own.
 - Debugger: when a front end sends something that is no proper message, or goes away while an answer is on its way, the messages on the standard error stream differ from Java's. Replies to a failed request have no stack trace.
 - Recursion goes about four times as deep as in Java by default, so an operator that ends there with a `StackOverflowError` can work here. With `-Xss64m` it is 1.5 to 2.5 times as deep.
 - Memory: objects and the stacks of threads share 16 GiB of addresses, so there can be at most 15 GiB of objects, whatever `-Xmx` says. With an `-Xss` of more than 16 MB it is less, down to 12 GiB from 64 MB on. Only the states that the compiler for specifications has found can use more: they get what `-Xmx` gives beyond that, up to 1,073,741,824 states. The values in them are objects and count to the 15 GiB. Without the compiler, TLC gets along with 15 GiB and has what doesn't fit on the disk. With very little memory, such as `-Xmx64m`, a run can end with "Java heap space" where it doesn't in Java.

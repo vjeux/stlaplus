@@ -556,7 +556,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 				// should not be accessed by application code. Thus, exclude
 				// synthetic members from being processed.
                 if (!ms[i].isSynthetic()) {
-                	this.defns.put(name, MethodValue.get(ms[i]));
+                	this.defns.put(name, Ours.of(ms[i], MethodValue.get(ms[i]))); // sTLA+: `Ours`: whose class it is, here and below
                 }
             }
         }
@@ -2302,7 +2302,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 							continue;
 						}
                     	final int acnt = method.getParameterCount();
-                    	final Value val = MethodValue.get(method);
+                    	final Value val = Ours.of(method, MethodValue.get(method));
                         
                         if (!BuiltInModuleHelper.isBuiltInModule(userModule)) {
                     		final URL resource = userModule.getResource(userModule.getSimpleName() + ".class");
@@ -2392,7 +2392,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 									final PriorityEvaluatingValue mev = (PriorityEvaluatingValue) toolObject;
 									mev.add(new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 								} else {
-									final Value val = new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef);
+									final Value val = Ours.of(m, new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 									opDef.getBody().setToolObject(toolId, val);
 				                    this.defns.put(evaluation.definition(), val);
 								}
@@ -2455,7 +2455,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 									continue LOOP;
 								}
 
-								final Value val = MethodValue.get(m, opOverrideCandidate.minLevel());
+								final Value val = Ours.of(m, MethodValue.get(m, opOverrideCandidate.minLevel()));
 								if (opDef.getArity() != m.getParameterCount()) {
 									if (opOverrideCandidate.warn()) MP.printWarning(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_MISMATCH,
 											opDef.getName().toString(), c.getName(), val.toString());

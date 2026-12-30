@@ -61,7 +61,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private final stla.spec.Run compiled;
 	/** sTLA+: with several workers, whoever fails waits for the others; and when this one has begun with its state. */
 	private final stla.spec.Turns turns;
-	private long onset;
+	private long onset, generated;
 	/** sTLA+: the behavior graph, if it is not TLC's own. */
 	private final stla.spec.Live live;
 
@@ -86,7 +86,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
 		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck, this.squeue);
-		this.turns = stla.spec.Turns.of(this.squeue);
+		this.turns = stla.spec.Turns.of(this.squeue, this.tool);
+		if (this.turns != null && this.checkLiveness) { this.turns.of(this.tlc.liveCheck); }
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));
 
@@ -116,6 +117,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 					this.squeue.finishAll();
 					return;
 				}
+				if (this.turns != null) { this.turns.took(this.myGetId()); } // sTLA+
 				setCurrentState(curState);
 				
 				if (this.checkLiveness || mode == Mode.MC_DEBUG) {
@@ -125,7 +127,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				}
 				
 				final long preNext = this.statesGenerated;
-				if (this.turns != null) { this.onset = System.nanoTime(); } // sTLA+
+				if (this.turns != null) { this.onset = System.nanoTime(); this.generated = preNext; } // sTLA+
 				try {
 					if (this.compiled != null) this.compiled.next(this.tool, this, curState); else // sTLA+: the next states come from compiled code, unless `-Dstla.compile=false`
 					this.tool.getNextStates(this, curState);
@@ -575,9 +577,12 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		}
 	}
 
+	/** sTLA+: the same for a temporal property that this worker has found violated itself. */
+	public final void violated() throws IOException { this.graph = true; try { this.others(null); } finally { this.graph = false; } }
+	private boolean graph;
 	/** sTLA+: before an error is reported, or something that is violated (null): if the others have stood still so far, they do some states now, as they would have in TLC meanwhile. */
 	private void others(final Throwable e) throws IOException {
-		if (this.turns != null && this.tlc.errState == null) { this.turns.others(this.myGetId(), e, this.unseenSuccessorStates, System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
+		if (this.turns != null && this.tlc.errState != null) { this.turns.late(this.myGetId()); } else if (this.turns != null) { final long d = this.theFPSet.size() - this.squeue.size(), n = this.statesGenerated - this.generated; this.turns.others(this.myGetId(), e, this.graph, Math.max(1L, n) / Math.max(1., (this.tlc.getStatesGenerated() - this.tlc.getInitialStatesGenerated() - n) / (double) Math.max(1L, d - 1)), d, System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
 	}
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {

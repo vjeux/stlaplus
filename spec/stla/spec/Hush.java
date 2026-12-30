@@ -50,15 +50,17 @@ public final class Hush {
   /** For `TLC`: what `Print` and `PrintT` do in the end, unless somebody holds it back. It is not there because TLC takes each method of that class for an operator, and gives its name a number. */
   public static void write(String text, java.io.Writer to) {
     java.util.ArrayList<String> l = held.get(); if (l != null) { l.add(text); return; }
-    if (to == null) util.ToolIO.out.println(text); else try { to.write(text); } catch (java.io.IOException e) { tlc2.output.MP.printError(EC.GENERAL, e); }
+    tlc2.value.Values.printed = true; if (to == null) util.ToolIO.out.println(text); else try { to.write(text); } catch (java.io.IOException e) { tlc2.output.MP.printError(EC.GENERAL, e); }
   }
   private static final String MORE = "\n(Use the -nowarning option to disable this warning.)";
   /** The text of the first warning without that line, until it has been printed, and the place that it is about; null if it does not say so. */
   private static volatile String again, place;
+  /** Whether one of them had the place of an expression in it, see {@link Turns}. */ static volatile boolean placed;
   /** For `MP`: this warning has been printed. */
   public static void printed(int code, String text, String... parameters) {
+    boolean at = code == EC.TLC_UNCHANGED_VARIABLE_CHANGED || code == EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD; placed |= at;
     if (!text.endsWith(MORE)) { if (text.equals(again)) again = null; return; }
-    boolean at = code == EC.TLC_UNCHANGED_VARIABLE_CHANGED || code == EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD; if (!at && code != EC.TLC_WRONG_RECORD_FIELD_NAME && code != EC.TLC_WRONG_TUPLE_FIELD_NAME) return;
+    if (!at && code != EC.TLC_WRONG_RECORD_FIELD_NAME && code != EC.TLC_WRONG_TUPLE_FIELD_NAME) return;
     place = at && parameters.length > 0 ? parameters[parameters.length - 1] : null; again = text.substring(0, text.length() - MORE.length());
   }
   /** Whether there is a warning that TLC has printed and would print once more. */
