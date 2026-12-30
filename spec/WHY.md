@@ -279,6 +279,14 @@ Eighteen mistakes were made on purpose. Eleven show in the found cases. The othe
 - *One needs the other half:* that a definition with a value stands in the chain. In an instance the next line catches it, too. With both gone, `found/PickedAfterTheRun` differs.
 - *One is about the end of the stack:* that the depth of the call isn't counted. It shows only where the limit is lower than the real stack.
 
+### Which definitions are constant
+
+TLC gives each definition without arguments its value before the search if it is constant, and asks for that with `getLevelBound`: the highest level of all that the definition comes to. It goes through a definition again for each of its uses. In a specification with thousands of definitions that use each other, that has no end: of 319 public ones that a program has made from TypeScript, none came to its first state within two minutes. `Levels` goes through each definition once.
+
+- **The number is the same,** because it is the highest one of what stands in all definitions that can be reached, and that doesn't depend on the way. TLC leaves out a definition that it is in the middle of, but whatever can be reached can also be reached without a repetition. Definitions that use each other in a circle get their number together.
+- **Where a name doesn't mean the same everywhere,** in an instance that puts something in its place, TLC's own way finds the number, as before. So a specification of thousands of definitions inside of such an instance would still take long.
+- **TLC's own classes with this one change** give the same exit codes and the same states in the 246 of these specifications that they get through in five minutes.
+
 ### No definition keeps its answers
 
 From 1.17.0 to 1.28.0 each thread kept the answers of definitions with loops inside of each other, together with the values that were asked for. It brought nothing on 1,336 public models: 457 seconds with it and 454 without. One model of the TLA+ examples is known that it helped: `MCReachabilityTestAllGraphs`, 0.14 seconds instead of 1.3, and TLC needs 4.6. And to find out which definitions could do that, everything that each of them comes to was looked through, which took most of the time of specifications with thousands of definitions, such as those that a program has made from TypeScript: up to 90 seconds for a run of 2. So it is gone. The models that were made for it stay (`found/Answers…`).

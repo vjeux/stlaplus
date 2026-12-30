@@ -376,6 +376,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
       // run for constant operator definitions
       OpDefNode[] opDefs = mod.getOpDefs();
+      final Levels levels = new Levels(symbolNodeValueLookupProvider, toolId); // sTLA+: each definition is gone through once
       DEFS: for (int i = 0; i < opDefs.length; i++) {
         OpDefNode opDef = opDefs[i];
 
@@ -389,7 +390,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
           Object realDef = symbolNodeValueLookupProvider.lookup(opDef, Context.Empty, false, toolId);
           if (realDef instanceof OpDefNode) {
             opDef = (OpDefNode)realDef;
-            if (symbolNodeValueLookupProvider.getLevelBound(opDef.getBody(), Context.Empty, toolId) == LevelConstants.ConstantLevel) {
+            if (levels.of(opDef.getBody(), Context.Empty) == LevelConstants.ConstantLevel) { // sTLA+
               try {
                 UniqueString opName = opDef.getName();
                 if (isVetoed(opName)) {

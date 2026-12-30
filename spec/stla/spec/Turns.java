@@ -87,8 +87,10 @@ public final class Turns {
   /** A worker is about to take a state from the queue. If the others have had theirs, it waits until the error is reported. It must not have taken it already: what comes out of a state that stands in front has to be seen before the error is reported. */
   public void begin(int me) {
     if (!counts) return;
-    synchronized (this) { try { while (System.nanoTime() < until && (now() >= end() || begun >= workers && done == 0) && !finished()) { held++; try { wait(1); } finally { held--; } } } catch (InterruptedException e) { } }
+    synchronized (this) { try { while (System.nanoTime() < until && (now() >= end() && !guess() || begun >= workers && done == 0) && !finished()) { held++; try { wait(1); } finally { held--; } } } catch (InterruptedException e) { } }
   }
+  /** Whether the first place depends on what a next state costs, and nobody has done one yet. Then the first one waits for that, and so the others must not wait for its place, however early it seems to be. */
+  private boolean guess() { return done == 0 && after < 0 && !failed.isEmpty() && failed.get(0).work < 0; }
   /** It has got one. */
   public void took(int me) {
     IdThread t = (IdThread) Thread.currentThread(); t.pretty = false; if (!counts) { in[me << LINE] = BEFORE; if (who[me] == null) who[me] = t; return; }
@@ -121,7 +123,7 @@ public final class Turns {
   private boolean mine(Failed f) {
     double p = f.place(), m = mean(), base = base(); for (Failed g : failed) if (g != f) { double q = g.place(); if (q < p || q == p && failed.indexOf(g) < failed.indexOf(f)) return false; }
     // As long as nobody is through with a state, nobody knows what one takes.
-    if (!busy()) return true; if (done == 0 && (begun > 0 && f.time > 0 || f.work < 0) || now() < p) return false;
+    if (!busy()) return true; if (done == 0 && begun > 0 && f.time > 0 || guess() || now() < p) return false;
     for (int i = 0; i < workers; i++) { int k = in[i << LINE]; if ((k > 0 || k == BEFORE) && start(k, m) + side * (who[i].work + base) < p) return false; } return true;
   }
   /** A worker has come to an error, but somebody has reported one already, and it has to wait for that. */
