@@ -169,6 +169,10 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Repaired in 1.23.0:**
+
+- Another output since 1.2.0, only with the compiler: after an error in an invariant or an action property TLC still puts the last state into its graph, and can report a temporal property as a second error. If one of the next states there was known before, but had a value written in a way for which the rows have no place, `{1, 2}` where all others have `1..2`, it counted as a new state. Nothing came behind it, and the second error was missing. Now a state is looked up there by its values alone (`Pack.plain`). The two look-ups in the search itself were right: a value without a place gets one there, or TLC does the state, before anybody looks (`KnownWrittenAnotherWay`).
+
 **Changed in 1.22.0:** a small specification whose values take TLC's evaluator long has no code until 400 expressions were worked out for each one of it, and not 100. The forms of small numbers, names and model values, which whoever puts a value together asks for, are kept in an array (`Terms.atom`); that had become slower in 1.20.0.
 
 **Repaired in 1.21.0:**

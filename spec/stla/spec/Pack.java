@@ -122,6 +122,8 @@ final class Pack {
 
   /** Whether all words have a place. */
   boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (any[i] ? !own[i] && !first(w[from + i]) : bits[i] < 64 && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
+  /** The same state, but each value the way it was written first, if the layout has no place for another way. Rows are compared by the values alone, so this is enough to look one up. */
+  void plain(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (any[i] && !own[i]) w[from + i] = w[from + i] << 32 | w[from + i] & 0xffffffffL; }
   /** Writes a row; false if a word has no place, or if TLC might fail to compare something. */
   boolean pack(long[] w, int from, long[] row, int to) {
     for (int i = 0; i < total; i++) row[to + i] = 0;

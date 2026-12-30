@@ -594,11 +594,12 @@ final class Store implements States {
   TLCState next(Pack q, long[] w, int p) { if (from == null) from = mine != null ? mine : state(head - 1); long[] u = new long[engine.words + 2]; q.unpack(w, p, u, 1); return engine.next(from, null, u); }
   /** The number of a state that TLC has made, or -1 if it has none or nobody can say. With a view or symmetry, that of the one that stands for it. */
   @Override public int number(TLCState s) {
-    if (!over) return number1(s); if (fresh != null && fresh.fingerPrint() == s.fingerPrint()) return size;
-    // After an error it matters whether -1 means a new state. That is certain if the forms only have no room for one of its values, but not for a value that has no number.
-    int k = number1(s); if (engine.terms.full || k < 0 && engine.all(s) == null && engine.wider(s) == null) throw new Code.Ask("nobody can say whether a state is new"); return k;
+    if (!over) return Math.max(-1, number1(s)); if (fresh != null && fresh.fingerPrint() == s.fingerPrint()) return size;
+    // After an error it matters whether -1 means a new state. That is certain if the forms only have no room for one of its values, but not for a value that has no number, or if TLC might fail to compare something. A state that is there in another way of writing is no new one, see `Pack.plain`.
+    int k = number1(s); if (engine.terms.full || k == -2 || k < 0 && engine.all(s) == null && engine.wider(s) == null) throw new Code.Ask("nobody can say whether a state is new"); return k;
   }
-  private int number1(TLCState s) { s.fingerPrint(); long[] w = engine.all(s); if (w == null) return -1; long[] r = new long[width]; if (pack.keyed) r[0] = w[engine.words + 1]; else if (!pack.fits(w, 1) || !packed(w, r)) return -1; return find(r, 0, pack.hash(r, 0)); }
+  /** -2: the state has a place in a row, but nobody can say which one it is. */
+  private int number1(TLCState s) { s.fingerPrint(); long[] w = engine.all(s); if (w == null) return -1; long[] r = new long[width]; if (pack.keyed) r[0] = w[engine.words + 1]; else { pack.plain(w, 1); if (!pack.fits(w, 1)) return -1; if (!packed(w, r)) return -2; } return find(r, 0, pack.hash(r, 0)); }
   /** TLC's worker has found all next states of its state. False if it also has to put the state into the graph; then it has all states again. If TLC has just warned for the first time, it goes on with the graph alone, see `Live.again`. */
   boolean lived() throws IOException {
     if (over) { if (!live.again() && !engine.terms.full && (live.stopped() ? live.ended(engine.tool, mine) : !refused && live(mineRow, mine))) return true; leave("temporal properties that TLC has to look at after an error"); return false; }

@@ -1,8 +1,8 @@
-# sTLA+ 1.22.0 and TLC on public specifications
+# sTLA+ 1.23.0 and TLC on public specifications
 
 1,336 models from 60 projects that companies and foundations have published on GitHub. TLC takes 5h 07m for all of them and sTLA+ 7m 36s, so sTLA+ is 40 times as fast. Exit codes and numbers of states are the same in all of them.
 
-Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. This was measured with version 1.15.0; 1.22.0 takes as long, see its [page](https://github.com/vjeux/stlaplus/releases/tag/v1.22.0).
+Both ran with one worker on the same machine, 8 models at a time with 4 GB each, once for each model. TLC ran with Java 21 and `-XX:+UseParallelGC`, the fastest of six settings. The [page of version 1.0.0](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) lists the models. This was measured with version 1.15.0; 1.23.0 takes as long, see its [page](https://github.com/vjeux/stlaplus/releases/tag/v1.23.0).
 
 | Project | Models | TLC | sTLA+ | Times as fast |
 |---|---:|---:|---:|---:|
