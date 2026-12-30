@@ -134,8 +134,10 @@ final class Store implements States {
   /** Puts rows of the store into the list of the others, in pieces with one level each. */
   private void hand(int from, int to) { while (from < to) { int l = level(from), z = step + 2 < steps ? Math.min(to, levels[step + 2]) : to; crew.add(from, z - from, l); from = z; } }
   /** Several workers search together, if that is possible and worth it. True if they did. */
+  /** So many states are found in the order of one worker, if there are several. */
+  int upto() { return Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) ? Integer.MAX_VALUE : Crew.FIRST; }
   private boolean together() {
-    if (crews >= 2 && crew == null && (Crew.ORDER || line != null || !Crew.KEYED && (pack.front != null || pack.keyed))) return line();
+    if (crews >= 2 && crew == null) { if (size < upto()) return line(); if (line != null) { line.close(); line = null; } }
     if (crews < 2 || !Crew.KEYED && (pack.keyed || pack.fills())) return false; long open = open(); Crew c = crew;
     if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; if (c == null) { if (old != null || live != null) { crews = 0; return false; } c = new Crew(this, crews); c.alone(single, spent); stop = tail = size; deep = 0; crew = c; }
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }

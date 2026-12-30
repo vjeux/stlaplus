@@ -526,7 +526,9 @@ What the original does is kept: the same files with the same modes, owners, acce
   for two. With `--cache-dir "/home/me/my work/cache"` that is `rm -rf /home/me/my work/cache/…`, and a directory `/home/me/my` is gone. Here only the old history goes.
 - With `` ` `` in the name of the cache, that line of the original also prints an error of the shell.
 - Without `ps` in `PATH` the original ends at once. Here it isn't needed on Linux.
-- The original starts `ps` each time it stops a prover, and that takes it about 10 ms. Here a prover is stopped at once. With several provers at a time, the messages
+- The original starts `ps` each time it stops a prover, and that takes it about 10 ms. Here a prover is stopped at once. That is quicker than the shell that starts it, so the shell is
+  made to stand still first, and what it has started by then is stopped with it (`linux_kill_tree` in `src/system.ml`). Versions 1.29.0 to 1.32.0 didn't do that: a prover that was stopped
+  within some milliseconds after its start could go on in the background. With several provers at a time, the messages
   about other obligations can therefore come before those about the one that was stopped, instead of behind them. That shows in one of the 21 scenes of
   `tests/commands.ml`, "stop one of two". With 15 ms of waiting in front of each kill, in the same sources built with OCaml, it is as with the original. In "time limits, two provers"
   the order changes, too, but there it also does from one run of the original to the next.
@@ -544,7 +546,7 @@ in memory, and it answers on a thread of its own: `ocaml/inside.patch`, behind t
 with the original's Z3.
 
 - **The question isn't a text any more.** Z3's parser is the same, but it gets its tokens from `Smtlib.tokens` instead of finding them in a text (`scan_told` in `cpp/z3/limits.patch`). They are the
-  ones that it would have found: 2,681 of 2,681 questions of the 582 modules have the same. So Z3 does the same steps: 3,237 of 3,477 questions get the same answer with the same statistics, 238 reach
+  ones that it would have found: 2,682 of 2,682 questions of the 582 modules have the same. So Z3 does the same steps: 3,237 of 3,477 questions get the same answer with the same statistics, 238 reach
   the limit of one second in both, and two have another line number in a message, because there are no lines now.
 - **Each question has a memory of its own,** and they share nothing. What Z3 does before the first declaration is done once and copied for each question. When a question is over, its memory is given back.
 - **Stopping:** `stop` and `kill` from the Toolbox, a limit, and the end of `tlapm` end it at once. With several questions at a time each has its thread, as many as `--threads` says.
@@ -585,7 +587,7 @@ Here none of them is proved:
 - A string with an escape that TLA+ doesn't have (`"\q"`, `"\101"`) isn't sent to Z3. SANY refuses such a module, tlapm's own parser doesn't.
 
 `tests/strings.ml` makes pairs of strings from pieces that mean something in one of these languages and asks each prover whether they are the same and whether they are not. In 39 pairs the original proves 7 wrong
-theorems, this port none, and none in 240 other pairs.
+theorems, this port none, and none in 237 other pairs.
 
 ## A proof manager with all of its provers
 
@@ -661,6 +663,7 @@ directories it wants.
 - `tests/sany_answers.ml` damages what SANY answers and compares what tlapm and its port say about it.
 - `tests/messages.ml` writes the modules that tlapm refuses, `tests/broken.ml` damages modules and inputs of Zenon, and
   `tests/broken_sessions.ml` the messages to the language server.
+- `tests/stopped.ml` stops a prover some milliseconds after its start and looks whether anything of it is left.
 - `tests/strings.ml` asks each prover about strings that mean something in its language, see "Strings with quotes".
 - `tests/history.ml` runs tlapm many times in one directory, with a history that is old, damaged, read only, a link or full of other things, and
   compares all files in the cache with those of the original.

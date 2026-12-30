@@ -72,69 +72,158 @@ pub fn System.ps_init(vm: VM, sp: u64) {
 }
 @inline(always) pub fn System.ps(vm: VM) -> V { vm.global(550) }
 
-// sTLA+: on Linux, /proc has what `ps` says.
-pub fn System.linux_tree_parent_fun_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+// sTLA+: on Linux, /proc has what `ps` says. The state of a process and its
+// parent:
+pub fn System.linux_stat_fun_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     caml_ml_close_channel(a1, vm, sp)?
 }
-pub fn System.linux_tree_parent_fun(ic: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    linux_tree_parent_fun_close_in(ic, vm, sp)?
+pub fn System.linux_stat_fun(ic: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    linux_stat_fun_close_in(ic, vm, sp)?
 }
-pub fn System.linux_tree_parent_fun2(ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+pub fn System.linux_stat_fun2(ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     Ext.Std.input_all(NONE, ic, vm, sp)?
 }
-pub fn System.linux_tree_parent_fun3(p: i64, p1: i64) -> i64 {
-    p1
+pub fn System.linux_stat_fun3(s: i64, p: i64, vm: VM, sp: u64) -> V {
+    vm.tuple2(V.int(s), V.int(p), sp)
 }
-@overflow(wrap) pub fn System.linux_tree_parent(d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+// linux_stat : string -> char * int
+@overflow(wrap) pub fn System.linux_stat(d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let ic = Stdlib.open_in_bin(vm.concat(lit(136920, "/proc/"), vm.concat(d, lit(136916, "/stat"), sp), sp), vm, sp)?.keep(vm, sp)
-    let t1 = vm.closure(398081, "linux_tree_parent_fun2", [ic], sp + 1).keep(vm, sp + 1)
-    let s = Fun.protect(vm.closure(397825, "linux_tree_parent_fun", [ic], sp + 2), t1, vm, sp + 2)?
+    let t1 = vm.closure(398081, "linux_stat_fun2", [ic], sp + 1).keep(vm, sp + 1)
+    let s = Fun.protect(vm.closure(397825, "linux_stat_fun", [ic], sp + 2), t1, vm, sp + 2)?
     // "PID (NAME) STATE PARENT ...", and the name can have anything in it
     let i: i64 = i63(String.rindex(s, ')', vm)? + 1)
     let t = String.sub(s, i, i63(vm.len(s) - i), vm, sp + 1)?
-    vm.apply1(Scanf.sscanf(t, lit(136938, "(12(32, (12(32, 4(0, 0, 0, 0)))), \" %c %d\")"), vm, sp + 1)?, fun(136944, "tlapm.System.linux_tree_parent_fun3"), sp)?
+    vm.apply1(Scanf.sscanf(t, lit(136938, "(12(32, (12(32, 4(0, 0, 0, 0)))), \" %c %d\")"), vm, sp + 1)?, fun(136944, "tlapm.System.linux_stat_fun3"), sp)?
 }
-@overflow(wrap) pub fn System.linux_tree_add(p: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    vm.root(sp, d)
-    let tree = vm.f(p, 0).keep(vm, sp + 1)
-    let map = vm.f(p, 1).keep(vm, sp + 2)
-    let x = Stdlib.int_of_string_opt(d, vm, sp + 3)?
-    if x == NONE { vm.tuple2(tree, map, sp + 3) } else {
+
+// All children of each process
+@overflow(wrap) pub fn System.linux_children_add(tree: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, tree)
+    vm.root(sp + 1, d)
+    let x = Stdlib.int_of_string_opt(d, vm, sp + 2)?
+    if x == NONE { tree } else {
         let pid: i64 = vm.f(x, 0).i()
-        let ppid: i64 = try {
-            linux_tree_parent(d, vm, sp + 3)?.i()
+        let x = try {
+            linux_stat(d, vm, sp + 2)?
         } catch {
             caught => {
                 let exn = V.of(caught)
-                return vm.tuple2(tree, map, sp + 3)
+                return tree
             }
         }
+        let ppid: i64 = vm.f(x, 1).i()
         let sons = try {
-            vm.apply2(vm.f(Intmap(vm), 8), V.int(ppid), tree, sp + 3)?
+            vm.apply2(vm.f(Intmap(vm), 8), V.int(ppid), tree, sp + 2)?
         } catch {
             caught => {
                 let exn = V.of(caught)
                 if exn == Not_found { NIL } else { fail raise(exn) }
             }
         }
-        vm.root(sp + 3, sons)
-        let t1 = vm.apply3(vm.f(Intmap(vm), 7), V.int(pid), V.int(pid), map, sp + 4)?.keep(vm, sp + 4)
-        let t2 = vm.cons(V.int(pid), sons, sp + 5)
-        vm.tuple2(vm.apply3(vm.f(Intmap(vm), 7), V.int(ppid), t2, tree, sp + 5)?, t1, sp + 5)
+        let t1 = vm.cons(V.int(pid), sons, sp + 2)
+        return vm.apply3(vm.f(Intmap(vm), 7), V.int(ppid), t1, tree, sp)?
     }
 }
-// linux_tree : unit -> int list Intmap.t * int Intmap.t
-@overflow(wrap) pub fn System.linux_tree(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+// linux_children : unit -> int list Intmap.t
+pub fn System.linux_children(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     // it is over
-    let t1 = caml_sys_read_directory(lit(136948, "/proc"), vm, sp)?.keep(vm, sp)
-    Array.fold_left(fun(136952, "tlapm.System.linux_tree_add"), vm.tuple2(vm.f(Intmap(vm), 4), vm.f(Intmap(vm), 4), sp + 1), t1, vm, sp)?
+    let t1 = caml_sys_read_directory(lit(136948, "/proc"), vm, sp)?
+    Array.fold_left(fun(136952, "tlapm.System.linux_children_add"), vm.f(Intmap(vm), 4), t1, vm, sp)?
+}
+
+// A process that stands still starts no other one. The signal can come while it
+// is just doing that, so wait until it stands.
+pub fn System.linux_freeze_wait_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_select(a1, a2, a3, a4, vm, sp)?
+}
+@overflow(wrap) pub fn System.linux_freeze_wait(n: i64, pid: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (n: i64 = n) {
+        let x = try {
+            linux_stat(Stdlib.string_of_int(pid, vm, sp), vm, sp)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                return
+            }
+        }
+        let x: i64 = vm.f(x, 0).i()
+        if x == 'T' || x == 'X' || x == 'Z' || x == 't' { return }
+        if n > 0 {
+            let _ = linux_freeze_wait_select(NIL, NIL, NIL, std.f64.from_bits(4551510721646314285), vm, sp)?
+            continue(i63(n - 1))
+        } else { return }
+    }
+}
+pub fn System.linux_freeze_kill(a1: i64, a2: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_kill(a1, a2, vm, sp)?
+}
+// linux_freeze : int -> unit
+pub fn System.linux_freeze(pid: i64, vm: VM, sp: u64) needs { Os } {
+    try {
+        linux_freeze_kill(pid, Sys.sigstop, vm, sp)?
+        linux_freeze_wait(500, pid, vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+        }
+    }
+}
+
+// This is quicker than the shell that starts a prover. If it only looked who the
+// children are and stopped them then, the shell could start the prover in
+// between, and that would run on without anybody who knows it.
+@overflow(wrap) pub fn System.linux_kill_tree_freeze_sons(p: i64, children: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, UNIT)
+    try {
+        vm.apply2(vm.f(Intmap(vm), 8), V.int(p), children, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NIL } else { fail raise(exn) }
+        }
+    }
+}
+pub fn System.linux_kill_tree_freeze_fun(p: i64, frozen: V, vm: VM) -> bool fails { Ex } {
+    !List.mem(V.int(p), frozen, vm)?
+}
+@overflow(wrap) pub fn System.linux_kill_tree_freeze(frozen: V, more: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (frozen: V = frozen, more: V = more) {
+        vm.root(sp, frozen)
+        vm.root(sp + 1, more)
+        if more == NIL { return List.rev(frozen, vm, sp) }
+        List.iter(fun(136956, "tlapm.System.linux_freeze"), more, vm, sp + 2)?
+        let frozen = List.rev_append(more, frozen, vm, sp + 2).keep(vm, sp + 2)
+        let children = linux_children(vm, sp + 3)?
+        let sons = vm.closure(398593, "linux_kill_tree_freeze_sons", [children], sp + 3)
+        let t1 = List.flatten(List.map(sons, frozen, vm, sp + 3)?, vm, sp + 3).keep(vm, sp + 3)
+        continue(frozen, List.find_all(vm.closure(398849, "linux_kill_tree_freeze_fun", [frozen], sp + 4), t1, vm, sp + 4)?)
+    }
+}
+pub fn System.linux_kill_tree_fun_kill(a1: i64, a2: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_kill(a1, a2, vm, sp)?
+}
+pub fn System.linux_kill_tree_fun(p: i64, vm: VM, sp: u64) needs { Os } {
+    try {
+        linux_kill_tree_fun_kill(p, Sys.sigcont, vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+        }
+    }
+}
+// linux_kill_tree : Intmap.key -> unit
+@overflow(wrap) pub fn System.linux_kill_tree(pid: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let all_ = linux_kill_tree_freeze(NIL, vm.cons(V.int(pid), NIL, sp), vm, sp)?.keep(vm, sp)
+    List.iter(fun(136796, "tlapm.System.unix_kill"), all_, vm, sp + 1)?
+    List.iter(fun(136960, "tlapm.System.linux_kill_tree_fun"), all_, vm, sp)?
 }
 
 pub fn System.ps_tree_scanline_fun(x: i64, y: i64, z: i64, vm: VM, sp: u64) -> V {
     vm.tuple3(V.int(x), V.int(y), V.int(z), sp)
 }
 pub fn System.ps_tree_scanline(l: V, ps_format: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    vm.apply1(Scanf.sscanf(l, ps_format, vm, sp)?, fun(136956, "tlapm.System.ps_tree_scanline_fun"), sp)?
+    vm.apply1(Scanf.sscanf(l, ps_format, vm, sp)?, fun(136964, "tlapm.System.ps_tree_scanline_fun"), sp)?
 }
 @overflow(wrap) pub fn System.ps_tree_mktree(tree: V, map: V, ps_format: V, psout: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, ps_format)
@@ -205,20 +294,19 @@ pub fn System.ps_tree_scanline(l: V, ps_format: V, vm: VM, sp: u64) -> V needs {
 // kill_tree : Intmap.key -> unit
 @overflow(wrap) pub fn System.kill_tree(pid: i64, vm: VM, sp: u64) needs { Os } {
     try {
-        let t = if caml_sys_file_exists(lit(136960, "/proc/self/stat"), vm) && vm.is(Sys.os_type(vm), "Unix") { vm.tuple2(fun(136796, "tlapm.System.unix_kill"), linux_tree(vm, sp)?, sp) } else {
+        if caml_sys_file_exists(lit(136968, "/proc/self/stat"), vm) && vm.is(Sys.os_type(vm), "Unix") { linux_kill_tree(pid, vm, sp)? } else {
             let t = {
                 let l = ps(vm)
                 if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp)? }
             }
-            let f = vm.f(t, 4).keep(vm, sp)
-            vm.tuple2(f, ps_tree(vm, sp + 1)?, sp + 1)
+            let kill_fn = vm.f(t, 4).keep(vm, sp)
+            let t = ps_tree(vm, sp + 1)?
+            let t1 = vm.f(t, 0).keep(vm, sp + 1)
+            let m = vm.f(t, 1).keep(vm, sp + 2)
+            let kill = vm.closure(399361, "kill_tree_kill", [kill_fn, t1, m, UNIT], sp + 3)
+            vm.patch(kill, 4, kill)
+            kill_tree_kill(pid, kill_fn, t1, m, kill, vm, sp + 3)?
         }
-        let kill_fn = vm.f(t, 0).keep(vm, sp)
-        let t1 = vm.f(vm.f(t, 1), 0).keep(vm, sp + 1)
-        let m = vm.f(vm.f(t, 1), 1).keep(vm, sp + 2)
-        let kill = vm.closure(398337, "kill_tree_kill", [kill_fn, t1, m, UNIT], sp + 3)
-        vm.patch(kill, 4, kill)
-        kill_tree_kill(pid, kill_fn, t1, m, kill, vm, sp + 3)?
     } catch {
         caught => {
             let exn = V.of(caught)
@@ -232,7 +320,7 @@ pub fn System.harvest_zombies_spin_waitpid(a1: V, a2: i64, vm: VM, sp: u64) -> V
 }
 pub fn System.harvest_zombies_spin(vm: VM, sp: u64) needs { Os } fails { Ex } {
     loop () {
-        let t = harvest_zombies_spin_waitpid(lit(136966, "[0]"), -1, vm, sp)?
+        let t = harvest_zombies_spin_waitpid(lit(136974, "[0]"), -1, vm, sp)?
         let pid: i64 = vm.f(t, 0).i()
         if pid != 0 { continue() } else { return }
     }
@@ -273,7 +361,7 @@ pub fn System.launch_process_close3(a1: V, vm: VM, sp: u64) needs { Os } fails {
     let t = launch_process_pipe2(NONE, vm, sp + 3)?
     let in_read = vm.f(t, 0).keep(vm, sp + 3)
     let in_write = vm.f(t, 1).keep(vm, sp + 4)
-    let pid: i64 = Unix.create_process(lit(136972, "/bin/sh"), vm.tuple3(lit(136972, "/bin/sh"), lit(136976, "-c"), cmd, sp + 5), in_read.i(), out_write.i(), out_write.i(), vm, sp + 5)?.i()
+    let pid: i64 = Unix.create_process(lit(136980, "/bin/sh"), vm.tuple3(lit(136980, "/bin/sh"), lit(136984, "-c"), cmd, sp + 5), in_read.i(), out_write.i(), out_write.i(), vm, sp + 5)?.i()
     launch_process_close(out_write, vm, sp + 5)?
     launch_process_close2(in_read, vm, sp + 5)?
     launch_process_close3(in_write, vm, sp + 5)?
@@ -306,7 +394,7 @@ pub fn System.rawbuf_init(vm: VM, sp: u64) fails { Ex } {
 @inline(always) pub fn System.rawbuf(vm: VM) -> V { vm.global(551) }
 
 pub fn System.read_lines_fun(x: V, vm: VM, sp: u64) -> V {
-    vm.new1(System.Line, vm.concat(x, lit(136980, "\n"), sp), sp)
+    vm.new1(System.Line, vm.concat(x, lit(136988, "\n"), sp), sp)
 }
 // read_lines : line_buffer -> line list
 @overflow(wrap) pub fn System.read_lines(buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -315,18 +403,18 @@ pub fn System.read_lines_fun(x: V, vm: VM, sp: u64) -> V {
     if n == 0 {
         let last = Buffer.contents(vm.f(buf_, System.buf_), vm, sp + 1)?.keep(vm, sp + 1)
         Buffer.reset(vm.f(buf_, System.buf_), vm, sp + 2)
-        if vm.is(last, "") { lit(136966, "[0]") } else { vm.cons(vm.new1(System.Line, last, sp + 2), lit(136966, "[0]"), sp + 2) }
+        if vm.is(last, "") { lit(136974, "[0]") } else { vm.cons(vm.new1(System.Line, last, sp + 2), lit(136974, "[0]"), sp + 2) }
     } else {
         Buffer.add_subbytes(vm.f(buf_, System.buf_), rawbuf(vm), 0, n, vm, sp + 1)?
         let data = Buffer.contents(vm.f(buf_, System.buf_), vm, sp + 1)?
         let lines = Ext.split(data, '\n', vm, sp + 1)?
         let x = List.rev(lines, vm, sp + 1)
-        if x == NIL { fail raise(vm.tuple2(Assert_failure, lit(136990, "(\"src/system.ml\", 159, 12)"), sp + 1)) } else {
+        if x == NIL { fail raise(vm.tuple2(Assert_failure, lit(136998, "(\"src/system.ml\", 189, 12)"), sp + 1)) } else {
             let last = vm.f(x, 0)
             let rest = vm.f(x, 1).keep(vm, sp + 1)
             Buffer.clear(vm.f(buf_, System.buf_), vm)
             Buffer.add_string(vm.f(buf_, System.buf_), last, vm, sp + 2)?
-            return List.map(fun(136998, "tlapm.System.read_lines_fun"), List.rev(rest, vm, sp + 2), vm, sp)?
+            return List.map(fun(137006, "tlapm.System.read_lines_fun"), List.rev(rest, vm, sp + 2), vm, sp)?
         }
     }
 }
@@ -347,25 +435,25 @@ pub fn System.parse_command_fun(id: i64, vm: VM, sp: u64) -> V {
     vm.root(sp, UNIT)
     if vm.con(l) == System.Line {
         let line = vm.f(l, 0).keep(vm, sp + 1)
-        if Ext.is_prefix(lit(137002, "stop"), line, vm, sp + 2)? {
+        if Ext.is_prefix(lit(137010, "stop"), line, vm, sp + 2)? {
             try {
-                vm.apply1(Scanf.sscanf(line, lit(137020, "(11(\"stop \", 4(0, 0, 0, 0)), \"stop %d\")"), vm, sp + 2)?, fun(137026, "tlapm.System.parse_command_fun"), sp + 2)?
+                vm.apply1(Scanf.sscanf(line, lit(137028, "(11(\"stop \", 4(0, 0, 0, 0)), \"stop %d\")"), vm, sp + 2)?, fun(137034, "tlapm.System.parse_command_fun"), sp + 2)?
             } catch {
                 caught => {
                     let exn = V.of(caught)
                     NIL
                 }
             }
-        } else if Ext.is_prefix(lit(137030, "kill"), line, vm, sp + 2)? { lit(136966, "[0]") } else { NIL }
+        } else if Ext.is_prefix(lit(137038, "kill"), line, vm, sp + 2)? { lit(136974, "[0]") } else { NIL }
     } else {
         // ignore unknown input
-        lit(137034, "[1]")
+        lit(137042, "[1]")
     }
 }
 
 // read_toolbox_commands : line_buffer -> toolbox_command list
 pub fn System.read_toolbox_commands(buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    List.flatten(List.map(fun(137040, "tlapm.System.parse_command"), read_lines(buf_, vm, sp)?, vm, sp)?, vm, sp)
+    List.flatten(List.map(fun(137048, "tlapm.System.parse_command"), read_lines(buf_, vm, sp)?, vm, sp)?, vm, sp)
 }
 
 // What runs when the program starts, in order.

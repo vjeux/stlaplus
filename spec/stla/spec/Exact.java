@@ -58,6 +58,26 @@ public final class Exact {
     tlc2.util.IdThread.setCurrentState(s);
     try { if (tool.isInModel(t) && tool.isInActions(s, t) || invariants) t.fingerPrint(tool); if (invariants) for (Action i : tool.getInvariants()) if (!tool.isValid(i, t)) return null; for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, s, t)) return null; return null; } catch (RuntimeException e) { return e; }
   }
+  /**
+   * How many expressions TLC works out for the first `next` next states of a state, all of them if that is 0; with the invariants for `unseen` new ones. For {@link Turns}: code doesn't count that. At most about `most`; -1 if somebody could notice that it is done once more. It ends before an error can come up again: that could
+   * change its text.
+   */
+  static long work(Tool tool, TLCState s, long next, long unseen, long most) {
+    Thread h = Thread.currentThread(); if (!(h instanceof tlc2.util.IdThread) || !pure(tool)) return -1; tlc2.util.IdThread me = (tlc2.util.IdThread) h; long had = me.work; long[] n = {0, 0, 0}; Set<Long> seen = new HashSet<>(); int hush = Hush.mute(); TLCState now = tlc2.util.IdThread.getCurrentState();
+    Few.end(tool); tool.tells(true); me.work = 0;
+    try {
+      tlc2.util.IdThread.setCurrentState(s);
+      tool.getNextStates(new INextStateFunctor() { @Override public Object addElement(TLCState x, Action a, TLCState t) {
+        n[0]++; if (tool.isGoodState(t) && tool.isInModel(t.setPredecessor(x).setAction(a)) && tool.isInActions(x, t)) {
+          long from = me.work; if (seen.add(t.fingerPrint(tool))) { n[1]++; for (Action i : tool.getInvariants()) if (!tool.isValid(i, t)) break; n[2] += me.work - from; }
+          for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, x, t)) break;
+        }
+        if (n[0] == next || me.work > most) throw new Found(); return this;
+      } }, s);
+    } catch (RuntimeException | StackOverflowError e) { } finally { tool.tells(false); tlc2.util.IdThread.setCurrentState(now); Hush.back(hush); }
+    long all = me.work; me.work = had; return n[1] == 0 ? all : all - n[2] + n[2] * Math.min(unseen, n[1]) / n[1];
+  }
+
   /** What TLC does with the next states of a state, until it fails. Without an error if it does not. `print`: the fingerprint of the one for which the invariants are asked for, or of the one that was new and has been written to a file before it failed (`show`). */
   private static Exact again(Tool tool, TLCState s, long print, boolean invariants, boolean show) {
     TLCState[] at = {null}; tlc2.util.IdThread.setCurrentState(s);

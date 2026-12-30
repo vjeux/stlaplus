@@ -903,6 +903,120 @@ index 7c3126f..6381961 100644
  val limit_reached: string
  val zenon: exec
  val isabelle_success_string: string
+diff --git a/src/system.ml b/src/system.ml
+index d3cc6d4..1e4cbd6 100644
+--- a/src/system.ml
++++ b/src/system.ml
+@@ -46,27 +46,59 @@ let ps = lazy (
+   List.find test ps_list)
+ 
+ 
+-(* sTLA+: on Linux, /proc has what `ps` says. *)
+-let linux_tree () =
+-  let parent d =
+-    let ic = open_in_bin ("/proc/" ^ d ^ "/stat") in
+-    let s = Fun.protect ~finally:(fun () -> close_in ic)
+-              (fun () -> Ext.Std.input_all ic) in
+-    (* "PID (NAME) STATE PARENT ...", and the name can have anything in it *)
+-    let i = String.rindex s ')' + 1 in
+-    Scanf.sscanf (String.sub s i (String.length s - i)) " %c %d" (fun _ p -> p)
+-  in
+-  let add (tree, map) d =
++(* sTLA+: on Linux, /proc has what `ps` says. The state of a process and its
++   parent: *)
++let linux_stat d =
++  let ic = open_in_bin ("/proc/" ^ d ^ "/stat") in
++  let s = Fun.protect ~finally:(fun () -> close_in ic)
++            (fun () -> Ext.Std.input_all ic) in
++  (* "PID (NAME) STATE PARENT ...", and the name can have anything in it *)
++  let i = String.rindex s ')' + 1 in
++  Scanf.sscanf (String.sub s i (String.length s - i)) " %c %d" (fun s p -> (s, p))
++
++(* All children of each process *)
++let linux_children () =
++  let add tree d =
+     match int_of_string_opt d with
+-    | None -> (tree, map)
++    | None -> tree
+     | Some pid ->
+-       match parent d with
+-       | ppid ->
++       match linux_stat d with
++       | (_, ppid) ->
+           let sons = try Intmap.find ppid tree with Not_found -> [] in
+-          (Intmap.add ppid (pid :: sons) tree, Intmap.add pid pid map)
+-       | exception _ -> (tree, map) (* it is over *)
++          Intmap.add ppid (pid :: sons) tree
++       | exception _ -> tree (* it is over *)
++  in
++  Array.fold_left add Intmap.empty (Sys.readdir "/proc")
++
++(* A process that stands still starts no other one. The signal can come while it
++   is just doing that, so wait until it stands. *)
++let linux_freeze pid =
++  let rec wait n =
++    match linux_stat (string_of_int pid) with
++    | (('T' | 't' | 'Z' | 'X'), _) -> ()
++    | _ -> if n > 0 then (ignore (Unix.select [] [] [] 0.0002); wait (n - 1))
++    | exception _ -> ()
++  in
++  try Unix.kill pid Sys.sigstop; wait 500 with _ -> ()
++
++(* This is quicker than the shell that starts a prover. If it only looked who the
++   children are and stopped them then, the shell could start the prover in
++   between, and that would run on without anybody who knows it. *)
++let linux_kill_tree pid =
++  let rec freeze frozen = function
++    | [] -> List.rev frozen
++    | more ->
++       List.iter linux_freeze more;
++       let frozen = List.rev_append more frozen in
++       let children = linux_children () in
++       let sons p = try Intmap.find p children with Not_found -> [] in
++       freeze frozen
++         (List.filter (fun p -> not (List.mem p frozen))
++            (List.concat (List.map sons frozen)))
+   in
+-  Array.fold_left add (Intmap.empty, Intmap.empty) (Sys.readdir "/proc")
++  let all = freeze [] [pid] in
++  List.iter unix_kill all;
++  List.iter (fun p -> try Unix.kill p Sys.sigcont with _ -> ()) all
+ 
+ 
+ let ps_tree () =
+@@ -91,20 +123,18 @@ let ps_tree () =
+ 
+ let kill_tree pid =
+   try
+-    let (kill_fn, (t, m)) =
+-      if Sys.file_exists "/proc/self/stat" && Sys.os_type = "Unix"
+-      then (unix_kill, linux_tree ())
+-      else
+-        let (_, _, _, _, f) = Lazy.force ps in
+-        (f, ps_tree ())
+-    in
+-    let rec kill pid =
+-      let kpid = Intmap.find pid m in
+-      kill_fn kpid;
+-      let sons = try Intmap.find pid t with Not_found -> [] in
+-      List.iter kill sons;
+-    in
+-    kill pid;
++    if Sys.file_exists "/proc/self/stat" && Sys.os_type = "Unix"
++    then linux_kill_tree pid
++    else
++      let (_, _, _, _, kill_fn) = Lazy.force ps in
++      let (t, m) = ps_tree () in
++      let rec kill pid =
++        let kpid = Intmap.find pid m in
++        kill_fn kpid;
++        let sons = try Intmap.find pid t with Not_found -> [] in
++        List.iter kill sons;
++      in
++      kill pid;
+   with _ -> ()
+ 
+ 
 diff --git a/src/util/inside.ml b/src/util/inside.ml
 new file mode 100644
 index 0000000..0f083af

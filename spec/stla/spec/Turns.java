@@ -54,6 +54,8 @@ public final class Turns {
   /** Whether one has failed. */ private volatile boolean counts;
   /** How far the others go on after the report, and until when they wait for it. */ private double after = -1; private long until;
 
+  /** What TLC does with a next state beside the expressions in it, for example its fingerprint, as so many expressions. */ private static final int EACH = 50;
+  /** With more than this nobody counts on: that takes the others longer than anybody waits for them. */ static final long ENOUGH = 2000000;
   /** One that has failed: the number of its state; what this took, in expressions, or, if it is below 0, for how many next states; the milliseconds for the text; and how many could be done side by side then: more of them later don't move its place. */
   private final class Failed {
     final int number, beside = side; final double work, time; Failed(int k, double w, double t) { number = k; work = w; time = t; }
@@ -105,9 +107,13 @@ public final class Turns {
   /**
    * With `-continue`, this worker prints something that is violated, with a trace of so many states, when so many were done, and goes on after that. In TLC that takes a while, too, and then the others go on, but an error can only be reported behind it. `prints`: before it has the right to print; until then it stands still. `goes`: it has it.
    */
-  public synchronized void prints(int me, long done, int states) { if (counts) { double n = now(), from = prints.isEmpty() ? n : Math.max(n, prints.get(prints.size() - 1)[1]); prints.add(new double[] {n, from + far(before * mean() + from, trace(states))}); in[(me << LINE) + 1] = 1; notifyAll(); } else { alones++; alone.add(new double[] {done, trace(states)}); if (alone.size() > ALONE) alone.remove(); } traced = true; }
-  /** This worker is about to wait for the right to print; it has it. */
-  public void waits(int me) { in[(me << LINE) + 1] = 1; }
+  public synchronized void prints(int me, long done, int states) { if (counts) { double n = now(), from = prints.isEmpty() ? n : Math.max(n, prints.get(prints.size() - 1)[1]); prints.add(new double[] {n, from + far(before * mean() + from, trace(states))}); in[(me << LINE) + 1] = WAITS; notifyAll(); } else { alones++; alone.add(new double[] {done, trace(states)}); if (alone.size() > ALONE) alone.remove(); } traced = true; }
+  /**
+   * This worker has come to something that fails or is violated, and says so in a moment, see `others`. Until then it still counts as one that has something to do: else whoever waits for its turn thinks that nobody can get in front of it any more. `waits`: it is about to wait for the right to print; `goes`: it has it.
+   */
+  public void comes(int me) { in[(me << LINE) + 1] = COMES; }
+  public void waits(int me) { in[(me << LINE) + 1] = WAITS; }
+  private static final int WAITS = 1, COMES = 2;
   public void goes(int me) { in[(me << LINE) + 1] = 0; }
   /**
    * With `-continue`, a worker that ends the run says that once more at its end, and that decides the exit code. In TLC, those that wait for the right to print by then get it first.
@@ -127,17 +133,19 @@ public final class Turns {
   private void through(int me, long next) { int k = in[me << LINE]; in[me << LINE] = LOOKS; if (k > 0) { took[k] = who[me].work + base(); line += took[k]; made += next; done++; while (full < begun && took[full + 1] > 0) { full++; sum[full] = sum[full - 1] + took[full]; } } else if (k == BEFORE) old += who[me].work + base(); }
 
   /**
-   * A state of this worker has failed, after so many nanoseconds. `e`: the error, or null if something is violated or there is no next state. `graph`: whether that is a temporal property. `next`: how many next states it had so far. `share`: the same for each one that others have. `states`: how many were done before, and with them this one and the one that is violated. `starts`: how many initial states there were. `run`: what this worker has of the compiler, or null. `over`: whether somebody has reported something.
+   * A state of this worker has failed, after so many nanoseconds. `e`: the error, or null if something is violated or there is no next state. `graph`: whether that is a temporal property. `next`: how many next states it had so far. `share`: the same for each one that others have. `states`: how many were done before, and with them this one and the one that is violated. `starts`: how many initial states there were. `run`: what this worker has of the compiler, or null. `cost`: how many expressions its state took, if the others have stood still meanwhile and code did it; below 0 if nobody knows. `over`: whether somebody has reported something.
    */
-  public void others(int me, Throwable e, boolean graph, long next, double share, long states, long starts, long took, Run run, BooleanSupplier over) throws java.io.IOException {
+  public void others(int me, Throwable e, boolean graph, long next, double share, long states, long starts, long took, Run run, java.util.function.LongSupplier cost, BooleanSupplier over) throws java.io.IOException {
     // With these two, TLC reports without evaluating anything again.
     if (e instanceof OutOfMemoryError || e instanceof INextStateFunctor.InvariantViolatedException) return;
     boolean first, still = run != null && run.still(); Failed f; long most = Math.min(1000000000L, 200000000L + 2 * took), end; double t = e != null ? time(e) : graph ? FOUND + READ * states : 0;
+    // Whoever reports at once lets the others go on all the same if they can find something: see `reported`. If they have stood still, nobody else can fail now.
+    if (!counts && e == null && (graphs > 0 && states + queue.size() > MANY || !graph && !finds && !(still && share >= WIDE))) return;
+    long exact = still && !counts ? cost.getAsLong() : -1;
     synchronized (this) {
-      // Whoever reports at once lets the others go on all the same if they can find something: see `reported`.
-      first = !counts; if (first && e == null && (graphs > 0 && states + queue.size() > MANY || !graph && !finds && !(still && share >= WIDE))) return;
-      int k = Math.max(0, in[me << LINE]); double w = first ? still ? -Math.max(1, next) : 0 : who[me].work + base(); if (first) for (IdThread x : who) if (x != null) x.work = 0; through(me, next); in[me << LINE] = FAILED;
-      if (first) { side = 1; side(); } failed.add(f = new Failed(k, w, t)); if (first) { before = states; wakes = states <= workers && starts < workers; until = Long.MAX_VALUE; for (Tool x : tools) x.tells(true); counts = true; } else notifyAll();
+      first = !counts;
+      int k = Math.max(0, in[me << LINE]); double w = first ? exact >= 0 ? Math.max(0, exact + EACH * next - (states <= workers && starts < workers ? WAKE : 0)) : still ? -Math.max(1, next) : 0 : who[me].work + base(); if (first) for (IdThread x : who) if (x != null) x.work = 0; through(me, next); in[me << LINE] = FAILED;
+      if (first) { side = 1; side(); } failed.add(f = new Failed(k, w, t)); if (first) { before = states; wakes = states <= workers && starts < workers; until = Long.MAX_VALUE; for (Tool x : tools) { Few.end(x); x.tells(true); } counts = true; } else notifyAll();
     }
     if (still) run.release(); // that can take long, and only then the others go on
     synchronized (this) {
@@ -145,6 +153,8 @@ public final class Turns {
       try { while (!over.getAsBoolean() && System.nanoTime() < end && !mine(f)) wait(1); } catch (InterruptedException x) { }
     }
   }
+  /** For `Worker`: what a state has cost up to its next state number `next`, or all of it if there are none; `unseen` of them were new. */
+  public static long cost(Tool t, tlc2.tool.TLCState s, long next, long unseen) { return Exact.work(t, s, next, unseen, ENOUGH); }
   /** Whether it is the turn of this one: nobody has a place in front of it, and nobody can get one any more. */
   private boolean mine(Failed f) {
     double p = f.place(), m = mean(), base = base(); for (Failed g : failed) if (g != f) { double q = g.place(); if (q < p || q == p && failed.indexOf(g) < failed.indexOf(f)) return false; }
@@ -172,7 +182,7 @@ public final class Turns {
     until = 0; for (Tool x : tools) x.tells(false); notifyAll();
   }
   /** Whether one of the others has something to do and doesn't wait until it can print, or can take something. Who only looks for a state may have one already, and has not said so yet: only those that stand still in the queue have none for certain. */
-  private boolean busy() { StateQueue q = disk(); int free = 0; for (int i = 0; i < workers; i++) { int k = in[i << LINE]; if ((k > 0 || k == BEFORE) && in[(i << LINE) + 1] == 0) return true; if (k == LOOKS) free++; } return free > 0 && !(q != null && q.idle(free - held)); }
+  private boolean busy() { StateQueue q = disk(); int free = 0; for (int i = 0; i < workers; i++) { int k = in[i << LINE]; if ((k > 0 || k == BEFORE) && in[(i << LINE) + 1] != WAITS) return true; if (k == LOOKS) free++; } return free > 0 && !(q != null && q.idle(free - held)); }
   private boolean finished() { StateQueue q = disk(); return q != null && q.finished(); }
   private StateQueue disk() { IStateQueue q = queue instanceof Store.Queue ? ((Store.Queue) queue).disk : queue; return q instanceof StateQueue ? (StateQueue) q : null; }
 }

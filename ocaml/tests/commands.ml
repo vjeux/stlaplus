@@ -138,12 +138,16 @@ let difference a b =
 
 let () =
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
+  (* tlapm stops its provers with this signal. Who was started with `nohup` ignores it, and so would all of them. *)
+  Sys.set_signal Sys.sighup Sys.Signal_default;
   let rec options = function "-w" :: d :: l -> dir := d; options l | "-k" :: l -> keep := true; options l | l -> l in
   match options (List.tl (Array.to_list Sys.argv)) with
   | reference :: port :: names ->
       let scenes = if names = [] then scenes else List.filter (fun (n, _, _) -> List.mem n names) scenes in
       if List.length scenes < List.length names then failwith "there is no such scene";
       if Filename.is_relative !dir then dir := Filename.concat (Sys.getcwd ()) !dir;
+      let program p = let p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p in if Sys.file_exists p then p else failwith ("there is no " ^ p) in
+      let reference = program reference and port = program port in
       if not (Sys.file_exists !dir) then Sys.mkdir !dir 0o755;
       let same = ref 0 in
       List.iteri
@@ -151,6 +155,8 @@ let () =
           let go side program = let o, e = run program opts actions ~base:(Filename.concat !dir (Printf.sprintf "%d.%s" i side)) in plain program o, e in
           let a = go "ref" reference in
           let b = go "prt" port in
+          (* Two programs that both can't start would be the same, too. *)
+          if String.starts_with ~prefix:"exit 126" (snd a) || fst a = "" then failwith ("the reference did not run in the scene " ^ name);
           if a = b then incr same;
           Printf.printf "%-7s %s: %s%s\n%!" (if a = b then "same" else "DIFFERS") name (snd a) (if snd a = snd b then "" else " / " ^ snd b);
           if fst a <> fst b then print_endline (difference (fst a) (fst b)))

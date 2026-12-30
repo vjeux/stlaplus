@@ -18,7 +18,7 @@ import java.util.*;
  *
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
  *
- * With a SYMMETRY or a VIEW the numbers of states can depend on the order. There they work in the order of one worker, see {@link #line}: the helpers only make the lists of next states, and the thread that has the store takes these one after the other, as they stand in the queue.
+ * With a SYMMETRY or a VIEW the numbers of states can depend on the order. There, and for the first states of all others, they work in the order of one worker, see {@link #line}: the helpers only make the lists of next states, and the thread that has the store takes these one after the other, as they stand in the queue.
  */
 final class Crew {
   private static final int BLOCK = 64;
@@ -39,6 +39,11 @@ final class Crew {
    * Whether the states are found in the order of one worker. Then the others only make the lists of next states, and the thread that has the store takes these in the order of the queue: it alone looks for the states and gives them their rows. So every run finds the same states in the same order, with the same numbers.
    */
   private final boolean order;
+  /**
+   * Without a SYMMETRY or VIEW, too, so many states are found in the order of one worker, and those behind them in any order. Most specifications with an error have it within that many. Then each run reports the same one, with the same trace: the one that TLC with one worker reports. For all states that would cost too much where they are cheap.
+   * `-Dstla.compile.crew.first=N`, for tests; with less than usual in `LEAST` it is 0.
+   */
+  static final int FIRST = Integer.getInteger("stla.compile.crew.first", LEAST < 4 * BLOCK ? 0 : 1 << 16);
   /** `-Dstla.compile.crew.order=true`, for tests: always so. */ static final boolean ORDER = Boolean.getBoolean("stla.compile.crew.order");
   Crew(Store s, int n) { this(s, n, false); }
   Crew(Store s, int n, boolean order) { this.order = order; ring = new Lists[order ? 4 * n : 0]; for (int i = 0; i < ring.length; i++) ring[i] = new Lists(); this.s = s; size = n; hands = new Hand[n]; for (int i = 0; i < n; i++) hands[i] = new Hand(i); list = new long[2 * front() + 64]; next = end = front(); }
@@ -355,6 +360,7 @@ final class Crew {
       long[] w = this.w; int n = s.width + 2; w[Loop.SIZE] = w[Loop.START] = top; w[Loop.ROOM] = room1(); from = base = top; deepest = 0; did = 0;
       while (!ending) {
         if ((taken & 7) == 0) { made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; synchronized (Crew.this) { Crew.this.look(); } if (ending) break; } if (END > 0 && ++tested > END) { give(TESTED); break; }
+        if (w[Loop.SIZE] >= s.upto()) { give(STOP); break; } // from now on they search in any order
         if (s.engine.terms.written) { give(STOP); break; } // from now on the store has to look at each page of TLC's queue, see `Store.turn`
         Lists l = null, mine = null; int more = 0;
         synchronized (Crew.this) {

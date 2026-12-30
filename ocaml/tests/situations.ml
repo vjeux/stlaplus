@@ -295,6 +295,8 @@ let () =
   match options (List.tl (Array.to_list Sys.argv)) with
   | reference :: port :: only ->
       if Filename.is_relative !dir then dir := Filename.concat (Sys.getcwd ()) !dir;
+      List.iter (fun p -> if Filename.is_relative p || not (Sys.file_exists p) then failwith ("no program with a full path: " ^ p)) [ reference; port ];
+      Sys.set_signal Sys.sighup Sys.Signal_default;
       if not (Sys.file_exists !dir) then Sys.mkdir !dir 0o755;
       let same = ref 0 and commands = ref 0 in
       let l = List.mapi (fun i s -> i, s) (match !tool with "zenon" -> zenon | "tlapm_lsp" -> server | _ -> situations) in

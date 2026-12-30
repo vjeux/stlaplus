@@ -10,7 +10,9 @@ import tlc2.tool.impl.Tool;
  * Whether it is time for code. To make it takes up to a second for a large specification, and TLC's evaluator is through with a small state space before that. So the evaluator works first, until it has generated some hundred states, or until it has worked out so many expressions that code would have been worth it: more
  * for a larger specification, where code takes longer. Both are counts and no times, so the same run always goes the same way.
  *
- * All that the evaluator does until then is what TLC does, on TLC's own states, in its own set, queue, file and graph. Afterwards the store takes them over ({@link Store#enter}), also if not even all initial states are there ({@link Store#first}). With several workers there is code from the start: the others work meanwhile.
+ * All that the evaluator does until then is what TLC does, on TLC's own states, in its own set, queue, file and graph. Afterwards the store takes them over ({@link Store#enter}), also if not even all initial states are there ({@link Store#first}).
+ *
+ * With several workers it is the same: the first one works alone until then, as it does while the code is made ({@link Run#of}). Nobody else counts meanwhile, so `Tool.work` can belong to all of them.
  */
 public final class Few {
   /** `-Dstla.compile.first=N`: so many states come first, 0 for code at once. */
@@ -21,24 +23,28 @@ public final class Few {
   private static final double EACH = Double.parseDouble(System.getProperty("stla.compile.first.work", "400")); private static final int ALWAYS = 5000;
   private Few() { }
   /** TLC has checked the assumptions, and comes to the first state. */
-  static void begin(Tool t) { t.work = 0; if (Run.COUNTS && !told) { told = true; Runtime.getRuntime().addShutdownHook(new Thread(() -> Run.count("work: " + t.work + " expressions, a budget of " + most(t)))); } } private static boolean told;
-  static boolean on() { return STATES > 0 && tlc2.TLCGlobals.getNumWorkers() == 1; }
+  static void begin(Tool t) { t.work = 0; if (t == alone) t.counts = true; if (Run.COUNTS && !told) { told = true; Runtime.getRuntime().addShutdownHook(new Thread(() -> Run.count("work: " + t.work + " expressions, a budget of " + most(t)))); } } private static boolean told;
+  static boolean on() { return STATES > 0; }
+  /** With several workers: the tool of the one that works alone until there is code, see `Run.of`. */ private static Tool alone;
+  static void alone(Tool t) { alone = t; }
+  /** With several workers: there is code now, or the others begin. From here on nobody writes `Tool.work`: they would all wait for each other at each expression. */
+  static void end(Tool t) { if (tlc2.TLCGlobals.getNumWorkers() != 1 && t.counts && t.most >= 0) t.counts = false; }
   /** `n`: states that were generated, the initial ones too. */
   static boolean over(Tool t, long n) { return n >= STATES || t.work > most(t); }
   private static long most(Tool t) { return ALWAYS + (long) (EACH * Large.size(t)); }
 
   private static final class Enough extends RuntimeException { Enough() { super("enough", null, false, false); } } private static final Enough ENOUGH = new Enough();
   /** Whether somebody was told to stop. Then what comes out may be another error, made from this one, and nothing that comes after it counts. */ private static boolean stopped;
-  /** How many warnings there were when the initial states began. */ private static long warned;
+  /** How many warnings there were when the initial states began. */ private static long warned; /** Whether TLC's evaluator makes the initial states now, see `inits`. No worker has begun then. */ private static boolean making;
   /**
-   * Whoever makes the initial states stops, also in the middle of an evaluation. But if there was a warning meanwhile, TLC makes all of them: code has to stop at a warning, and then TLC begins again from the first state. It prints its very first warning once more when it comes back, see `Hush`. With several workers it only counts, see `Turns`.
+   * Whoever makes the initial states stops, also in the middle of an evaluation. But if there was a warning meanwhile, TLC makes all of them: code has to stop at a warning, and then TLC begins again from the first state. It prints its very first warning once more when it comes back, see `Hush`. Everywhere else it only counts: that is after an error with several workers, see `Turns`. `most` can't tell the two apart, because another worker can take it back at any moment.
    */
-  public static void stop(Tool t) { if (tlc2.TLCGlobals.getNumWorkers() != 1) { Thread h = Thread.currentThread(); if (h instanceof tlc2.util.IdThread && ++((tlc2.util.IdThread) h).work == Turns.LONG) t.hurry(); return; } if (!stopped && tlc2.output.MP.warned != warned) { t.most = Long.MAX_VALUE; return; } stopped = true; throw ENOUGH; }
+  public static void stop(Tool t) { if (!making) { Thread h = Thread.currentThread(); if (h instanceof tlc2.util.IdThread && ++((tlc2.util.IdThread) h).work == Turns.LONG) t.hurry(); return; } if (!stopped && tlc2.output.MP.warned != warned) { t.most = Long.MAX_VALUE; return; } stopped = true; throw ENOUGH; }
   /** TLC makes initial states, as long as there are few. Answers how many `to` has got if there are more, else -1. The initial predicate must be one that can be evaluated again, see `Start.of`. */
   static long inits(Tool t, IStateFunctor to) {
-    long[] n = {0}; stopped = false; warned = tlc2.output.MP.warned; t.most = most(t);
+    long[] n = {0}; stopped = false; warned = tlc2.output.MP.warned; t.most = most(t); making = true;
     try { t.getInitStates(new IStateFunctor() { @Override public Object addElement(TLCState s) { if (stopped || n[0] == STATES) stop(t); long had = t.most; t.most = Long.MAX_VALUE; try { return to.addElement(s); } finally { t.most = had; n[0]++; } } }); return stopped ? n[0] : -1; }
-    catch (RuntimeException | StackOverflowError e) { if (stopped) return n[0]; throw e; } finally { t.most = Long.MAX_VALUE; }
+    catch (RuntimeException | StackOverflowError e) { if (stopped) return n[0]; throw e; } finally { t.most = Long.MAX_VALUE; making = false; }
   }
   /** Those behind the first `n` ones: somebody has these already. */
   static IStateFunctor behind(long n, IStateFunctor to) { if (n <= 0) return to; long[] left = {n}; return new IStateFunctor() { @Override public Object addElement(TLCState s) { if (left[0] > 0) { left[0]--; return null; } return to.addElement(s); } }; }

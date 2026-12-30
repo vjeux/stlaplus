@@ -48,7 +48,7 @@ public final class Run {
   /** Whether the store can have states with a view, or up to symmetry. */
   private boolean keyed() { return engine != null ? engine.keyed() : (keyed = Keys.can(tool)); }
   /** It is time for code. All that TLC has done until now is in `done`. */
-  private void begin() { waits = false; if (COUNTS) count("code after " + worker.generated() + " states and " + tool.work + " expressions"); try { engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); stop(); } }
+  private void begin() { waits = false; Few.end(tool); if (COUNTS) count("code after " + worker.generated() + " states and " + tool.work + " expressions"); try { engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); stop(); } }
   /** While the workers are made, one after the other: one that may get a store; one that works with code of its own; and one that gets this code only when it turns out that there will be no store. */
   private static final int ONE = 0, OWN = 1, LATE = 2; private static int kind;
   /**
@@ -63,6 +63,8 @@ public final class Run {
       r = of(tool, all, w, plain, one && l != null ? live : null);
       if (one && l != null) l.hope = r != null && r.host != null && r.done != null;
       if (one && live instanceof Live && (l == null || !l.hope || r.live == null)) ((Live) live).release();
+      // Without a store all of them begin at once.
+      if (one && r != null && r.waits) if (l != null && l.hope) Few.alone(tool); else r.begin();
       if (l == null || !l.hope) { if (r != null) r.full = true; if (one && l != null && ALONE >= 0) l.begin(w); return r; }
       if (r == null) { r = new Run(tool); r.off = true; } // it has nothing to do with code, but it has to keep its states
     } finally { kind = ONE; }
@@ -92,7 +94,7 @@ public final class Run {
     if (stored()) return; if (full || off) { line.hope = false; line.over = true; }
     if (!line.closed() || patient()) return;
     if (live != null) { live.release(); full = line.over = true; line.hope = false; }
-    line.open();
+    Few.end(tool); line.open();
   }
   /** Null if TLC shall do everything: also where it counts what it evaluates, or looks at each step. */
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live) {
