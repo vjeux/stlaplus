@@ -18,7 +18,7 @@ public final class Few {
   /** Whether there is another option for tests of the compiler: most models in these tests are small, and without code there would be nothing to test. Those that only look at what it does change nothing. */
   private static boolean tests() { List<String> looks = Arrays.asList("count", "deopt", "why", "size", "estimate", "sum", "first.work"); for (String k : System.getProperties().stringPropertyNames()) if (k.startsWith("stla.compile.") && !looks.contains(k.substring(13))) return true; return false; }
   /** `-Dstla.compile.first.work=N`: expressions that are worked out before that, for each one of the specification, and `ALWAYS` more. */
-  private static final double EACH = Double.parseDouble(System.getProperty("stla.compile.first.work", "100")); private static final int ALWAYS = 5000;
+  private static final double EACH = Double.parseDouble(System.getProperty("stla.compile.first.work", "400")); private static final int ALWAYS = 5000;
   private Few() { }
   /** TLC has checked the assumptions, and comes to the first state. */
   static void begin(Tool t) { t.work = 0; if (Run.COUNTS && !told) { told = true; Runtime.getRuntime().addShutdownHook(new Thread(() -> Run.count("work: " + t.work + " expressions, a budget of " + most(t)))); } } private static boolean told;

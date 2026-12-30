@@ -124,7 +124,8 @@ final class Terms {
     if (f.kind == V.TUPLE) return tuple(TUPLE, p, m); if (f.kind == V.INTERVAL) return function(INTERVAL, new int[] {((IntValue) f.dom[0]).val}, p);
     d = new int[m]; if (f.kind == V.RECORD) for (int i = 0; i < m; i++) d[i] = kept.add(((StringValue) f.dom[i]).val); else { long[] l = lists.of(f.dom).words; for (int i = 0; i < m; i++) d[i] = form(l[i]); } return function(f.kind == V.RECORD ? RECORD : FUNCTION, d, p);
   }
-  int atom(int kind, int x) { return add(kind, 1, new long[] {x}); }
+  int atom(int kind, int x) { int i = x + 64; if (i >>> 9 != 0) return add(kind, 1, new long[] {x}); i |= kind << 9; int f = atoms[i]; return f != 0 ? f : (atoms[i] = add(kind, 1, new long[] {x})); }
+  /** The forms of small numbers, and of names and model values with small numbers: they are asked for all the time, and a form never changes. */ private final int[] atoms = new int[SET << 9];
   /** TLC does not count more than so many members. */
   int range(int low, int high) { if ((long) high - low >= Integer.MAX_VALUE) throw no(); return low > high ? add(RANGE, 0, new long[] {1, 0}) : add(RANGE, high - low + 1, new long[] {low, high}); }
   /** A set of these members, or a tuple. */

@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.ut
  * If something is different, TLC runs once more. If that run is like ours, it isn't counted as a difference, but named.
  * Both outputs of each difference are kept in a folder, which it prints (`-Dkeep=FOLDER`: this one).
  *
- * `-Dall=OPTIONS`: options for TLC and for all versions. `-Dworkers=4`: only the numbers and the states count, in any order; after an error, and with a view or a symmetry, only the numbers. `-Dnames=N`: so many names of models are printed. Times, numbers of processes and seeds are left out, and the chance of a collision, which the store leaves out where there is none.
+ * `-Dall=OPTIONS`: options for TLC and for all versions. `-Dworkers=4`: only the numbers and the states count, in any order; after an error, and with a view or a symmetry, only the numbers. A model with numbers by chance, a counter (`TLCSet`) or the time is left out: with several workers TLC doesn't come to the same states each time. `-Dnames=N`: so many names of models are printed. Times, numbers of processes and seeds are left out, and the chance of a collision, which the store leaves out where there is none.
  * With another collector TLC's first warning is about that, and then no other one comes twice, see `Hush`: so all runs have the parallel one.
  * Java writes a file for each process with numbers about it, and warns if another process has that file. So it doesn't write any here.
  * An overflow of the stack, or a run that takes longer than 60 seconds, says nothing about the values, and counts apart.
@@ -39,6 +39,8 @@ public class Output {
   }
   /** With several workers only what doesn't depend on who comes first: how many states there are. If a run ends with an error, only that. */
   private static String several(String t) { if (t.contains("Parsing or semantic analysis failed")) return t; if (t.contains("Error:")) return "an error"; StringBuilder b = new StringBuilder(); t.lines().filter(l -> l.contains("states generated")).forEach(b::append); return b.toString(); }
+  /** Something whose value depends on what others have done before, or on the time. */ private static final Pattern MOMENT = Pattern.compile("\\b(RandomElement|RandomSubset\\w*|TLCSet|TLCGet|TLCEval|JavaTime)\\b");
+  private static boolean moment(Path dir, String model) throws Exception { try (var f = Files.list(dir)) { for (Path p : f.filter(q -> q.getFileName().toString().startsWith(model) && q.toString().endsWith(".tla")).toList()) if (MOMENT.matcher(Files.readString(p, StandardCharsets.ISO_8859_1)).find()) return true; } return false; }
   /** With several workers: whether it depends on the moment which states they find. After an error it does, and with a view or a symmetry the first state that somebody finds stands for all others of its kind. */
   private static boolean chance(CharSequence text, Path dir, String model) throws Exception { return WORKERS > 1 && (text.toString().contains("Error:") || Files.readString(dir.resolve(model + ".cfg"), StandardCharsets.ISO_8859_1).matches("(?s).*\\b(VIEW|SYMMETRY)\\b.*")); }
   private static String sorted(String states) { String[] l = states.split("State \\d+:"); Arrays.sort(l); return String.join("\n", l); }
@@ -67,6 +69,7 @@ public class Output {
   record Model(String end, Found[] of) {}
   public static void main(String[] a) throws Exception {
     String java = System.getProperty("java.home") + "/bin/java"; Path dir = Path.of(a[2]).toAbsolutePath(); List<String> all = new ArrayList<>(); try (var s = Files.list(dir)) { s.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".cfg")).sorted().forEach(n -> all.add(n.substring(0, n.length() - 4))); }
+    if (WORKERS > 1) { int n = all.size(); List<String> l = new ArrayList<>(all); for (String m : l) if (moment(dir, m)) all.remove(m); if (all.size() < n) System.out.println((n - all.size()) + " of " + n + " models left out: numbers by chance, counters or the time"); }
     Set<String> ways = new HashSet<>(List.of(System.getProperty("ways", "dump,plain,values").split(","))); List<String> set = System.getProperty("all", "").isEmpty() ? List.of() : List.of(System.getProperty("all").split(",")), jvm = List.of("-XX:-UsePerfData", "-XX:+UseParallelGC", "-XX:ParallelGCThreads=1", "-XX:TieredStopAtLevel=1", "-Xss16m", "-DTLA-Library=" + dir);
     List<String> tlc = new ArrayList<>(List.of(java)); tlc.addAll(jvm); tlc.addAll(set); tlc.addAll(List.of("-cp", a[0], "tlc2.TLC")); List<List<String>> what = new ArrayList<>();
     for (int i = 4; i < a.length; i++) { List<String> c = new ArrayList<>(), o = new ArrayList<>(List.of(a[i].split(","))); String w = o.remove(o.size() - 1); if (w.startsWith("java:")) { c.add(java); c.addAll(jvm); c.addAll(set); c.addAll(o); c.addAll(List.of("-cp", w.substring(5) + ":" + a[0], "InJava", a[1])); } else { c.addAll(List.of(w.substring(4), "-Xss16m", "-XX:+UseParallelGC", "-DTLA-Library=" + dir)); c.addAll(set); c.addAll(o); c.add("tlc2.TLC"); } what.add(c); }
