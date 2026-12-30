@@ -89,6 +89,8 @@ public final class Engine {
   /** Whether there is code that does not expect the first of these sets. */
   boolean surprised() { return codes != null && expects != terms.written; }
   void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
+  /** The same, and nobody uses it afterwards: its values can go, too. */
+  void leave() { drop(); if (comp.quiet.bodies instanceof Hot) ((Hot) comp.quiet.bodies).leave(); }
   /** Whether at least one action can do something. */
   boolean helps() { for (Code c : codes) if (!Code.always(c.all)) return true; return false; }
   /** Whether there is machine code, made for the forms as they are now. */

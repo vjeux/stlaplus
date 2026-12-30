@@ -343,6 +343,31 @@ Constants are sorted before the search begins, in TLC as well: the fields of a r
 
 `-terse` needs no rule of its own: it changes only the texts of functions that were kept without their values and of unlisted sets, and both ask.
 
+### What happens if somebody notices
+
+`Pure` says whether an expression can be worked out as often as somebody likes, at any time, and nobody notices. Whoever asks it does something else if not:
+
+| Who | What is asked | If somebody notices | A wrong answer there shows in |
+|---|---|---|---|
+| `Held.in`, `puts`, `symbol` | the body of a function or a filter that TLC keeps as it was written, and what an argument or an instance puts into one | TLC does everything | `found/WrittenFunctionBesideAView`, `WrittenByAnArgument`, `WrittenByAnInstance`, `WrittenFilterInAState` |
+| `Start.of` | the initial predicate, and the constraints and invariants for the initial states | TLC makes the initial states | nothing: the code for them can't do such an operator, and gives them back |
+| `Start.of`, second question | whether a constant in the initial predicate is still to be listed | TLC's evaluator doesn't make the first ones before the code makes all of them | a model of its own, and only with a small `-Dstla.compile.first` |
+| `Keys.can` | the view | there is no store with a view | `found/ViewPrints` |
+| `Compiler.hold` | an invariant | it is looked at for each state, also if nothing that it reads has changed | `found/PrintsInTwoInvariants` |
+| `Exact.always` | the whole specification | functions that TLC keeps as they were written stay like that in a row, because the text of an error can't be made again | `found/ErrorNamesTheFunction` |
+| `Exact.of`, `temporal` | the whole specification, when there is an error | the error stays as the code has it | `found/PrintAtTheEnd`, `PrintTemporal` and 12 more |
+| `Live.quiet` | the view; what the predicates say; actions and constraints, if there is a tableau | TLC keeps the behavior graph itself, or, if they only print or fail, each predicate is worked out as often as in TLC | `found/ViewPrintsLive`, `PrintAsMade` and 15 more, `PrintsWithATableauIn…` |
+| `Live.loud` | each predicate that prints | it is never taken from the one that is the same | `found/PrintAsMade` and 9 more |
+| `Live`, `orderedNodes` | a predicate in a tableau that can fail | the store doesn't begin with all initial states | nothing that was tried |
+| `Once`, for `ENABLED` and for predicates | the expression, and the constants in it | no answer is kept | `found/WrittenFunctionThatDraws`, `ViewPrintsLive`, `TheoremThatPrints` and 7 more |
+| `Again.holds` | the condition of a filter | nobody goes through its members a second time | `found/KeptMembersOfAFilterThatPrints` and 4 more |
+| `Quick.Kept.can` | a definition | it is worked out for each use | `found/AnswersThatPrint` |
+| `Live.spots`, `Store.spots` | only the places are taken, for warnings | | |
+
+For the last column each of them got the wrong answer on purpose, one at a time (`Pure` said yes where it says no), on all found cases and on some 12,000 models of other tests. So a row with a found case is protected by it. Two of the three places in `Held` where a name stands for a value, for an argument of a property (`found/LevelInArgument`) and of an action, showed nothing, also not together with the others.
+
+Five parts decide by the kind of a value without `Pure`. The same was done with them. `Shared` (`found/ComparedInFilter`), `Unsorted` (`found/HiddenInFilter` and 7 more) and `Steady` (`found/ConstOrder`, `ConstListsAnother` and 4 more) show it. That `Written` doesn't look into the body of a value, and that `Questions.foreign` lets a set through, changed nothing in the 100 and 5 models that come there.
+
 ### Constants that somebody goes through again
 
 TLC keeps the value of `K == {f \in [S -> T] : P(f)}`, but not its members. `K = L` and `Cardinality(K)` put a list into K. A quantifier over K, a `CHOOSE`, `{e : f \in K}` or a filter over K goes through all of `[S -> T]` each time and works out P for each function. Here the members of such a constant are kept when somebody has gone through all of them, for whoever comes next (`Again`). This is part of the evaluator, so it also works with `-Dstla.compile=false`; `-Dstla.again=false` turns it off. As in blood-tla (`force_closure` in `src/eval.blood` there).
@@ -506,7 +531,7 @@ TLC's classes for values compare with a call for each part. `Among` does the sam
   - The way to an error only needs fingerprints and where each state came from. The initial states that code has made are there as a whole, because a trace can begin with one of them (`fat`).
   - Another layout, or other forms, need the whole row. There is none after that: the store ends and begins again.
   - Temporal properties read rows of states that are done, and several workers that search together have pieces of their own. There it does not happen.
-- **A new store after one that was full** (`Run.again`). TLC has everything then, as after any other handover, so the new store takes it over in the same way as the first one, see `Store.begin`: the states that wait as rows, all others as fingerprints. What can be different from TLC: nothing that depends on the order, because the queue is TLC's; and two states with the same fingerprint are one, as in TLC. The engine is a new one, because its values and forms take memory, too; so it learns once more from some states that TLC does. The only thing that it has to have from the old one is that there is a VIEW or SYMMETRY: without the key, states that count as the same one would all be new.
+- **A new store after one that was full** (`Run.again`). TLC has everything then, as after any other handover, so the new store takes it over in the same way as the first one, see `Store.begin`: the states that wait as rows, all others as fingerprints. What can be different from TLC: nothing that depends on the order, because the queue is TLC's; and two states with the same fingerprint are one, as in TLC. The engine is a new one, because its values and forms take memory, too; so it learns once more from some states that TLC does. The only thing that it has to have from the old one is that there is a VIEW or SYMMETRY: without the key, states that count as the same one would all be new. Whether there is room for it has to be asked with the limit that the new store will have: when the old one has ended, the values have a smaller one for themselves. While the new engine learns, nothing may keep the values of the old one, or there are two of them (`Engine.leave`): the evaluator keeps the bodies of loops at their places in the specification, and these knew their engine (`Hot`). And if the memory isn't enough on the way, TLC goes on alone, as if nobody had tried: until the last step it still has all states in its queue. `found/AnotherStoreAfterAFullOne`
 - **How much room there is** (`Share.limit`) only decides when one of these things happens, and none of them changes a result. The number comes from the collector and depends on when it has run, so two runs of one specification can do them at different states.
 - When the store gives up (memory, a form that has no place, a checkpoint, the end of the time), TLC gets the fingerprints, the records of the trace file at the same places, and the open states in the same order. M4, M10, M20
 - **The end of a run with an error** (`Store.ends`). TLC prints the trace, the numbers of states and the depth. Its files stay in the directory for the states, but without a checkpoint nobody can read them, so there the one with the trace is shorter than TLC's, and the pages of the queue are missing. A checkpoint from before the error stays as it was. For the trace TLC goes back through the records from the last state to an initial one, and makes the states again from their fingerprints. Nothing else is read, so only these records are written. Why this can't be noticed:
@@ -637,7 +662,7 @@ In TLC the worker that comes first to a lock reports its error, and its exit cod
 | How long the first error takes | by what its text needs in Java: any text, a value in it, the place of an expression, a full stack. If something with a value or a place was printed before, that part falls away (`Values.printed`, `Hush.placed`). |
 | How much the others do in that time | so many expressions in a millisecond as measured with TLC's jar: more, the more was worked out before, because Java translates more and more of it, and hardly more with many workers than with a few |
 | Who reports | Each error has a place in the line of these expressions: where its state began, and what its text takes. A worker that has failed waits until nobody can get a place in front of it any more. Who has gone too far waits, too. |
-| A violated invariant and a deadlock | They have nearly no text, so they are reported at once, unless the state has many times as many next states as others have: in TLC the others take the first ones while this worker still makes the rest. |
+| A violated invariant and a deadlock | They have nearly no text, so they are reported at once, unless the state has many times as many next states as others have: in TLC the others take the first ones while this worker still makes the rest. In the first states of a run the others have yet to begin, and that takes Java about as long as one that works already needs for 1,250 expressions (`Turns.WAKE`). 1.27.0 did not know that, and reported a later violation in some models, with a longer trace (`ViolatedInTheFirstStates`). |
 | After the report | The others go on for as long as TLC takes for the trace. What they have found by then decides whether TLC fails again when it evaluates once more for the positions, and so between two exit codes. And one of them can come to a violated temporal property that a worker finds itself (`LiveCheck.addNextState`): TLC prints that as well, behind the first error. |
 | A violated temporal property | It has a place in the line like all others, with the time that TLC takes to find the way to it in the graph. |
 
@@ -648,11 +673,11 @@ This is a model of a race, so it can only be right in most cases. `tests/spec/Ra
 | Models | | Most common end is TLC's | Shares apart |
 |---|---|---|---|
 | Two errors, 490 models in which TLC, one of the programs or both have more than one end or different ones, 20 runs each | 1.24.0 | 37 % | 0.645 |
-| | with this rule | 68 % | 0.338 |
+| | 1.27.0 | 68 % | 0.338 |
 | The same, 900 models as they are written, 6 runs each | 1.24.0 | 79 % | 0.224 |
-| | with this rule | 90 % | 0.113 |
+| | 1.27.0 | 90 % | 0.113 |
 | An error and a violated temporal property, 1,200 models, 4 runs each | 1.24.0 | 67 % | 0.346 |
-| | with this rule | 93 % | 0.092 |
+| | 1.27.0 | 93 % | 0.092 |
 
 `FailsBesideOthers`, `FailsInFrontOfOthers`, `KeptSeenWorkers`, `FailsBehindOthers`, `ViolatedBehindOthers`, and the models in `tests/spec/howoften`. `-Dstla.turns=0` reports each error at once, `-Dstla.turns=N` lets the text of an error take N times as long.
 

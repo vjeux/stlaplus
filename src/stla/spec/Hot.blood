@@ -11,14 +11,16 @@ pub const Hot.null: Hot = Hot { r: 0 }
 @inline(always) pub fn Hot.keep(this: Hot, sf: u32, k: u64, vm: VM) -> Hot { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Hot.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Hot }
 @inline(always) pub fn Hot.cast(o: u32, vm: VM) -> Hot fails { Ex } { if o != 0 && !Hot.is(o, vm) { fail badCast(o, C_Hot, vm) }; Hot { r: o } }
-@inline(always) pub fn Hot.engine_(this: Hot, vm: VM) -> Engine { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Engine { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Hot.engine_set(this: Hot, v: Engine, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Hot.engine_(this: Hot, vm: VM) -> Engine { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Engine { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst) } }
+/// For an object that no other thread can see yet.
+@inline(always) pub fn Hot.engine_init(this: Hot, v: Engine, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Release) }
+@inline(always) pub fn Hot.engine_set(this: Hot, v: Engine, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.SeqCst) }
 @inline(always) @overflow(wrap) pub fn Hot.FIRST_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2233].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn Hot.FIRST_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[2233].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 pub const Hot.TIMES: i32 = 12
 
 @inline(always) pub fn Hot.init(this: Hot, e: Engine, vm: VM) {
-    this.engine_set(e, vm)
+    this.engine_init(e, vm)
     return ()
 }
 pub fn Hot.new(a0: Engine, vm: VM, mut th: Th) -> Hot needs { Os } fails { Ex } {
@@ -26,6 +28,12 @@ pub fn Hot.new(a0: Engine, vm: VM, mut th: Th) -> Hot needs { Os } fails { Ex } 
     this.init(a0, vm)
     published()
     return this
+}
+
+/// Nobody uses the engine any more. The evaluator keeps each body at its place in the specification, and that stays. So nothing may lead from here to the values any more: they can take a quarter of the memory.
+@inline(always) pub fn Hot.leave_(this: Hot, vm: VM) {
+    this.engine_set(Engine.null, vm)
+    return ()
 }
 
 // Members that the evaluator does before there is code for more like them. So often a body can get code: the members can have another form later on, and names from outside another value.
@@ -112,12 +120,13 @@ pub fn Hot_One.new(a0: Hot, a1: SemanticNode, a2: i32, vm: VM, mut th: Th) -> Ho
 
 @overflow(wrap)
 pub fn Hot_One.of(this: Hot_One, c: Context_util, control: i32, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
-    if this.no_(vm) {
-        return Value.null
+    let sf = th.enter(2, 2, vm)?
+    let e: Engine = this.this_0_(vm).engine_(vm).keep(sf, 0, vm)
+    if this.no_(vm) || (e.r == 0) {
+        return leave(Value.null, sf, mut th)
     }
     let r: Context_util = c
-    let sf = th.open(1, 1, vm)?
-    let v: Arr = Arr { r: this.some_(vm).at(irem(this.seen_(vm), this.some_(vm).len(0x5eca420, vm)?)?, 0x3adb037, vm)? }.keep(sf, 0, vm)
+    let v: Arr = Arr { r: this.some_(vm).at(irem(this.seen_(vm), this.some_(vm).len(0x5eca420, vm)?)?, 0x3adb037, vm)? }.keep(sf, 1, vm)
     {
         let i: i32 = 0
         while i < this.names_(vm) {
@@ -135,23 +144,23 @@ pub fn Hot_One.of(this: Hot_One, c: Context_util, control: i32, vm: VM, mut th: 
         this.code_set(Code.null, vm)
         return leave(Value.null, sf, mut th)
     }
-    if (this.code_(vm).r != 0) && Hot_One.write(this, v, vm, mut th)? {
-        return leave(Hot_One.run(this, vm, mut th)?, sf, mut th)
+    if (this.code_(vm).r != 0) && Hot_One.write(this, e, v, vm, mut th)? {
+        return leave(Hot_One.run(this, e, vm, mut th)?, sf, mut th)
     }
     // There is no code yet, or it is for members of another form.
-    if ((({ let t1: i32 = this.seen_(vm) + 1; this.seen_set(t1, vm); t1 }) < Hot.FIRST_(Hot.on(vm, mut th)?)) || this.this_0_(vm).engine_(vm).nn(0x605bd42)?.writing_(vm)) {
+    if ((({ let t1: i32 = this.seen_(vm) + 1; this.seen_set(t1, vm); t1 }) < Hot.FIRST_(Hot.on(vm, mut th)?)) || e.writing_(vm)) {
         return leave(Value.null, sf, mut th)
     }
-    if ((({ let t2: i32 = this.made_(vm); this.made_set(t2 + 1, vm); t2 }) >= Hot.TIMES) || !Hot_One.make(this, c, control, vm, mut th)?) {
+    if ((({ let t2: i32 = this.made_(vm); this.made_set(t2 + 1, vm); t2 }) >= Hot.TIMES) || !Hot_One.make(this, e, c, control, vm, mut th)?) {
         this.no_set(true, vm)
         return leave(Value.null, sf, mut th)
     }
     this.seen_set(0, vm)
-    return leave(if Hot_One.write(this, v, vm, mut th)? { Hot_One.run(this, vm, mut th)? } else { Value.null }, sf, mut th)
+    return leave(if Hot_One.write(this, e, v, vm, mut th)? { Hot_One.run(this, e, vm, mut th)? } else { Value.null }, sf, mut th)
 }
 
 @overflow(wrap)
-pub fn Hot_One.write(this: Hot_One, v: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Hot_One.write(this: Hot_One, engine: Engine, v: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     this.w_set(LongArr.new(this.slots_(vm), vm, mut th)?, vm)
     let sf = th.enter(1, 4, vm)?
     let to: IntArr = IntArr.from([1], vm, mut th)?.keep(sf, 0, vm)
@@ -161,7 +170,7 @@ pub fn Hot_One.write(this: Hot_One, v: Arr, vm: VM, mut th: Th) -> bool needs { 
             th.more(sf, 1, 4, vm)
             while i < this.names_(vm) {
                 th.poll(vm)
-                if (!({ let t1: Shape = Shape { r: this.shapes_(vm).at(i, 0xfba7565, vm)? }.keep(sf, 3, vm); let t2: Value = Value { r: v.at(i, 0x7de8ae2, vm)? }.keep(sf, 2, vm); let t3: LongArr = this.w_(vm).keep(sf, 1, vm); let t4: IntArr = to; let t5: Kept = this.this_0_(vm).engine_(vm).nn(0x21cf832)?.kept_(vm); Shape.write(t1.nn(0x157a345)?, t2, t3, t4, t5, vm, mut th)? })) {
+                if (!({ let t1: Shape = Shape { r: this.shapes_(vm).at(i, 0xfba7565, vm)? }.keep(sf, 3, vm); let t2: Value = Value { r: v.at(i, 0x7de8ae2, vm)? }.keep(sf, 2, vm); let t3: LongArr = this.w_(vm).keep(sf, 1, vm); let t4: IntArr = to; let t5: Kept = engine.nn(0x0cb95c6)?.kept_(vm); Shape.write(t1.nn(0x157a345)?, t2, t3, t4, t5, vm, mut th)? })) {
                     return leave(false, sf, mut th)
                 }
                 i = i + 1
@@ -182,11 +191,11 @@ pub fn Hot_One.write(this: Hot_One, v: Arr, vm: VM, mut th: Th) -> bool needs { 
     return false
 }
 
-pub fn Hot_One.run(this: Hot_One, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+pub fn Hot_One.run(this: Hot_One, engine: Engine, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
     let base1: u32 = th.sp
     try {
         let sf = th.enter(4, 4, vm)?
-        if (!(if this.at_(vm) == 0i64 { Code.run(this.code_(vm).keep(sf, 1, vm), this.w_(vm).keep(sf, 0, vm), List_java.null, List_java.null, this.this_0_(vm).engine_(vm).nn(0x7a18856)?.terms_(vm), Code.on(vm, mut th)?, mut th)? } else { Machine.go(this.at_(vm), this.w_(vm).keep(sf, 3, vm), this.out_(vm), this.this_0_(vm).engine_(vm).nn(0x7a18856)?.terms_(vm), this.code_(vm).keep(sf, 2, vm), vm, mut th)? == 1 })) {
+        if (!(if this.at_(vm) == 0i64 { Code.run(this.code_(vm).keep(sf, 1, vm), this.w_(vm).keep(sf, 0, vm), List_java.null, List_java.null, engine.nn(0x0c9f9f1)?.terms_(vm), Code.on(vm, mut th)?, mut th)? } else { Machine.go(this.at_(vm), this.w_(vm).keep(sf, 3, vm), this.out_(vm), engine.nn(0x0c9f9f1)?.terms_(vm), this.code_(vm).keep(sf, 2, vm), vm, mut th)? == 1 })) {
             return leave(Value.null, sf, mut th)
         }
         th.sp = sf
@@ -201,20 +210,20 @@ pub fn Hot_One.run(this: Hot_One, vm: VM, mut th: Th) -> Value needs { Os } fail
         } else { fail ee1 }
         th.sp = sf
     } }
-    return if this.bool_(vm) { if this.w_(vm).at(0, 0x75d753a, vm)? != 0i64 { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } } } else { { let t1: Terms = this.this_0_(vm).engine_(vm).nn(0x7a18856)?.terms_(vm); let t2: i64 = this.w_(vm).at(0, 0x75d753a, vm)?; Terms.value(t1.nn(0x182e6c7)?, t2, vm, mut th)? } }
+    return if this.bool_(vm) { if this.w_(vm).at(0, 0x75d753a, vm)? != 0i64 { Value { r: BoolValue.ValTrue_(BoolValue.on(vm, mut th)?).r } } else { Value { r: BoolValue.ValFalse_(BoolValue.on(vm, mut th)?).r } } } else { { let t1: Terms = engine.nn(0x0c9f9f1)?.terms_(vm); let t2: i64 = this.w_(vm).at(0, 0x75d753a, vm)?; Terms.value(t1.nn(0x17e5d6a)?, t2, vm, mut th)? } }
 }
 
 @overflow(wrap)
-pub fn Hot_One.make(this: Hot_One, c: Context_util, control: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let comp: Compiler = this.this_0_(vm).engine_(vm).nn(0x174dff4)?.comp_(vm)
+pub fn Hot_One.make(this: Hot_One, engine: Engine, c: Context_util, control: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let comp: Compiler = engine.nn(0x8600420)?.comp_(vm)
     let base1: u32 = th.sp
     try {
         {
             let sf = th.open(2, 2, vm)?
             let i_: Iterator = Iterable.iterator_v(Iterable { r: Map.keySet_v(Compiler.uses_SemanticNode(comp.nn(0x98687c0)?, this.expr_(vm), vm, mut th)?.nn(0x0688f3d)?.names_(vm).keep(sf, 0, vm).nn(0xd76525f)?, vm, mut th)?.r }.keep(sf, 1, vm).nn(0x1a69b72)?, vm, mut th)?.keep(sf, 0, vm)
-            while Iterator.hasNext_v(i_.nn(0x9ed179d)?, vm, mut th)? {
+            while Iterator.hasNext_v(i_.nn(0x2ee54a4)?, vm, mut th)? {
                 th.poll(vm)
-                let n: SymbolNode = SymbolNode.cast(Iterator.next_v(i_.nn(0xf0ac034)?, vm, mut th)?.r, vm)?
+                let n: SymbolNode = SymbolNode.cast(Iterator.next_v(i_.nn(0x80bfd3b)?, vm, mut th)?.r, vm)?
                 if (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind) {
                     return leave(false, sf, mut th)
                 }
@@ -224,12 +233,12 @@ pub fn Hot_One.make(this: Hot_One, c: Context_util, control: i32, vm: VM, mut th
         this.shapes_set(Arr.new(this.names_(vm), C_Shape, vm, mut th)?, vm)
         {
             let arr_: Arr = this.some_(vm)
-            let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+            let len_: i32 = arr_.len(0x2cfba65, vm)?
             let i_: i32 = 0
             let sf = th.open(4, 4, vm)?
             while i_ < len_ {
                 th.poll(vm)
-                let v: Arr = Arr { r: arr_.at(i_, 0xb485477, vm)? }.keep(sf, 0, vm)
+                let v: Arr = Arr { r: arr_.at(i_, 0x449917e, vm)? }.keep(sf, 0, vm)
                 {
                     let i: i32 = 0
                     while i < this.names_(vm) {
@@ -282,7 +291,7 @@ pub fn Hot_One.make(this: Hot_One, c: Context_util, control: i32, vm: VM, mut th
         }
         let in_: Compiler_Scope = s.keep(sf, 3, vm)
         let none: Arr = Arr.new(TLCState.getVars(TLCState.Empty_(vm).nn(0x26bfdf2)?, vm).len(0x5796428, vm)?, C_V, vm, mut th)?
-        let k: Code = ({ let t4: Engine = this.this_0_(vm).engine_(vm); let t5: Arr = none.keep(sf, 6, vm); let t6: i32 = n.at(0, 0xde2e726, vm)?; let t7: Engine_Part = Engine_Part { r: Hot_One_L1.new(this, comp, in_, none.keep(sf, 4, vm), control, vm, mut th)?.r }.keep(sf, 5, vm); Engine.extra(t4.nn(0x2aed8c5)?, t5, t6, t7, vm, mut th)? }).keep(sf, 4, vm)
+        let k: Code = ({ let t4: Engine = engine; let t5: Arr = none.keep(sf, 6, vm); let t6: i32 = n.at(0, 0xde2e726, vm)?; let t7: Engine_Part = Engine_Part { r: Hot_One_L1.new(this, comp, in_, none.keep(sf, 4, vm), control, vm, mut th)?.r }.keep(sf, 5, vm); Engine.extra(t4.nn(0x18ef6e8)?, t5, t6, t7, vm, mut th)? }).keep(sf, 4, vm)
         if k.r == 0 {
             return leave(false, sf, mut th)
         }

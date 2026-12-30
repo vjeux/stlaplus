@@ -69,7 +69,7 @@ public final class Start {
     int h = Hush.stop(), o = Run.doing(Run.START);
     try { engine = new Engine(tool); comp = engine.comp; make(); why(made + " by code, " + size + " of them new"); return give(to); }
     catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (e instanceof IllegalStateException && Run.MACHINE == 2) throw e; Run.mine(e); why(e.toString()); if (Deopt.ON) Deopt.once("initial states", "", "", String.valueOf(e.getMessage())); return false; }
-    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { if (rows != null) rows.leave(); rows = null; if (expect == null && engine != null) engine.drop(); } }
+    finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { if (rows != null) rows.leave(); rows = null; if (expect == null && engine != null) engine.leave(); } }
   }
   private boolean give(To to) {
     if (known > 0 || had > 0) {

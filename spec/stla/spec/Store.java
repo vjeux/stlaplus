@@ -748,7 +748,14 @@ final class Store implements States {
    *  any more, or is null if nobody knows them. */
   static Store enter(Run r, Engine e, Worker h, Set s, Queue q, Trace f, List<TLCState> done) throws IOException {
     // Whoever wants to stop the workers waits here until the store has all states or none.
-    synchronized (q) { boolean good = false; try { Store t = begin(r, e, h, s, q, f, done); good = t != null; return t; } catch (Terms.Full y) { why = "no room for more values"; r.full = true; return null; } finally { if (!good) none(r, e); } }
+    synchronized (q) {
+      boolean good = false; long all = q.tlc.size(); Store[] made = {null};
+      try { Store t = begin(r, e, h, s, q, f, done, made); good = t != null; return t; }
+      catch (Terms.Full y) { why = "no room for more values"; r.full = true; return null; }
+      // As long as no state has left TLC's queue, nothing has changed, and TLC can go on alone.
+      catch (OutOfMemoryError y) { if (q.tlc.size() != all) throw y; why = "no memory on the way"; r.full = true; return null; }
+      finally { if (!good) { if (made[0] != null) made[0].nothing(); none(r, e); } }
+    }
   }
   /** There is no store: the values have their quarter for themselves. The graph may know one that did not get that far. */
   private static void none(Run r, Engine e) { none(e); if (r.live != null) r.live.late(null); }
@@ -781,7 +788,9 @@ final class Store implements States {
     }
     return false;
   }
-  private static Store begin(Run r, Engine e, Worker h, Set s, Queue q, Trace f, List<TLCState> done) throws IOException {
+  /** This one has not begun: what it has taken outside of the heap goes back, or the heap would do with that much less until the end. */
+  private void nothing() { if (rows != null) rows.leave(); rows = null; if (old != null) old.leave(); old = null; }
+  private static Store begin(Run r, Engine e, Worker h, Set s, Queue q, Trace f, List<TLCState> done, Store[] made) throws IOException {
     if (!e.ready()) throw new IllegalStateException("no code for these forms");
     long all = q.tlc.size(); if (q.wanted() || all == 0 || all > 1 << 28) return null;
     // States that wait can have other forms than those that were learnt from. As long as it is not certain that there will be a store, they stay where they are: see `DiskStateQueue.each`.
@@ -798,7 +807,7 @@ final class Store implements States {
     // Those that are only known by their fingerprints have a part of the memory for as long as there is this store. Then some have been handed over before, so there is no other large thing beside it, and the states that wait may take more than at the first time.
     e.terms.share.later(s.later()); long number = s.tlc.size(), prints = done == null || done.size() + all != number ? Table.bytes(number) : 0, may = Math.min(prints == 0 ? most / 2 : (Share.all() - Blocks.BEYOND - Math.max(0, prints - Blocks.BEYOND)) / 2, e.terms.share.free(prints));
     if ((all + (done == null ? 0 : done.size())) * (80 + 16L * e.words) > may) { why = "no memory for the states"; r.full = true; return null; }
-    Store t = new Store(r, e, h, s, q, f);
+    Store t = made[0] = new Store(r, e, h, s, q, f);
     int n = e.words + 1; List<long[]> w = new ArrayList<>(); Pack.Seen seen = new Pack.Seen(e.words); // the words of the states, and their levels in front of them
     if (done != null && done.size() + all == s.tlc.size()) for (TLCState x : done) { long[] a = e.all(x); if (a == null) break; a[0] = x.getLevel(); w.add(a); seen.add(a, 1); }
     int first = w.size();
@@ -850,7 +859,7 @@ final class Store implements States {
    * Whether there was no more room, and there can be another store: with rows for the states that wait, and only the fingerprints of those that are done, see `old`. TLC has all states then, and goes on with fingerprints, too, so this takes nothing away. It has to be worth it: the rows of the
    * states that wait may take a quarter of the memory at most, so that there is room for as many again. And to begin takes a while, the longer the more states there are: a store that does few of them is the last one, for example if it is the values that take the memory.
    */
-  boolean anew() { return AGAIN && shut && waits * (width + 1) * 8 < share.most() / 4 && (ROWS > 0 || old == null || head - begun >= FEW + old.size() / 32); }
+  boolean anew() { return AGAIN && shut && waits * (width + 1) * 8 < share.next() / 4 && (ROWS > 0 || old == null || head - begun >= FEW + old.size() / 32); }
   private static final int FEW = 1000;
   /** Whether it was the memory, and how many states waited then. */ private boolean shut; private long waits; /** `-Dstla.compile.more=false`: no other store after one that was full. */ private static final boolean AGAIN = !"false".equals(System.getProperty("stla.compile.more"));
   /** Whether the search has ended with an error, and TLC has got nothing but the way to it. */
@@ -1032,7 +1041,8 @@ final class Store implements States {
   private static void join(Thread[] t) { for (Thread x : t) while (x != null && x.isAlive()) try { x.join(); } catch (InterruptedException e) { } }
   /** The same up to symmetry. The smallest states are found by one thread, while the others make the fingerprints of those that it has found before. */
   private void images(int from, long[] r, int k) {
-    int n = r.length, each = Math.min(n, 1 << 13), w = engine.words; boolean alone = ((Images) pack.front).numbered(); // new values can move those that the others are reading
+    // The words of so many states stand in the heap at once, twice. A store often ends because the memory is full, so with a small heap there are fewer.
+    int n = r.length, w = engine.words, each = Math.min(n, (int) Math.max(1 << 7, Math.min(1 << 13, Blocks.HEAP / 64 / (8L * w + 8)))); boolean alone = ((Images) pack.front).numbered(); // new values can move those that the others are reading
     long[] a = new long[each * w], b = new long[each * w], u = new long[w + 2]; Keys.Viewed[] v = new Keys.Viewed[k]; for (int j = 0; j < k; j++) v[j] = engine.keys.viewed(); int had = 0, at = 0;
     for (int i = 0; i < n || had > 0; ) {
       Thread[] t = new Thread[k]; int begin = at, many = had; long[] x = a; Throwable[] bad = new Throwable[1];

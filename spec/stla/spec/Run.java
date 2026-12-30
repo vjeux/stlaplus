@@ -232,14 +232,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean first(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q, tlc2.tool.ConcurrentTLCTrace t, Start x) {
     if (!first(s, q, t)) return false; Engine e = x.engine(); e.comp.keys = null;
     try { in = Store.first(this, e, host, (Store.Set) s, (Store.Queue) q, (Store.Trace) t, x); } catch (OutOfMemoryError | Terms.Full y) { in = null; }
-    if (in == null) return false; if (line != null) line.begin(host); if (engine != null) engine.drop(); waits = false; engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
+    if (in == null) return false; if (line != null) line.begin(host); if (engine != null) engine.leave(); waits = false; engine = e; Deopt.engine(e); done = null; machine = true; entered++; return true;
   }
   /**
    * The store had no more room, but TLC has all states now, and most of the memory was for states that are done and for values that only stood in those. So an engine begins anew, with no value, and learns from the next states; then there is another store with rows for the states that wait
    * and only fingerprints of the others, see `Store.old`. Then two states can count as the same one if they have the same fingerprint, but no more often than in TLC, which goes on in this way without the store.
    */
   private void again() {
-    Engine e = engine; in = null; tests = null; from = null; e.drop(); gone(e); if (Deopt.ON) Deopt.once("store", "", "", "it begins again, with fingerprints for the states that are done"); count("once more: after " + byCode + " states by code");
+    Engine e = engine; in = null; tests = null; from = null; e.leave(); gone(e); if (Deopt.ON) Deopt.once("store", "", "", "it begins again, with fingerprints for the states that are done"); count("once more: after " + byCode + " states by code");
     // With a view or symmetry the new one needs a way to the keys, too: without it, states that count as the same one would all be new.
     boolean keyed = e.keys != null; try { engine = null; engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); engine = e; stop(); return; }
     machine = false; seen = 0; next = FIRST; met = taught = 0; enter = 0; due = null; more = false;
@@ -368,7 +368,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     if (s.equals("memory")) throw new OutOfMemoryError("for a test"); if (s.equals("mistake")) throw new IllegalStateException("for a test"); throw new UnsupportedOperationException("for a test");
   }
   /** TLC goes on alone for good. So all that the engine has is free again: its values can take a quarter of the memory. The code of the invariants has them, too. */
-  private void stop() { off = full = true; machine = false; if (line == null) done = null; tests = null; from = null; Engine e = engine; if (e == null) return; e.drop(); gone(e); engine = null; had = true; if (line == null) Kept.none(); }
+  private void stop() { off = full = true; machine = false; if (line == null) done = null; tests = null; from = null; Engine e = engine; if (e == null) return; e.leave(); gone(e); engine = null; had = true; if (line == null) Kept.none(); }
   /** Whether there was one. */ private boolean had;
   /** The state after which code is to be made, and whether more of it is wanted. */
   private TLCState due; private boolean more;

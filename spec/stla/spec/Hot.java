@@ -10,7 +10,9 @@ import tlc2.value.impl.*;
  * code with the member in its registers, and everything else in it is known. For the rest of the members the evaluator only has to run that. Where the code asks, it works the member out itself.
  */
 final class Hot implements QuietTool.Bodies {
-  private final Engine engine; Hot(Engine e) { engine = e; }
+  private volatile Engine engine; Hot(Engine e) { engine = e; }
+  /** Nobody uses the engine any more. The evaluator keeps each body at its place in the specification, and that stays. So nothing may lead from here to the values any more: they can take a quarter of the memory. */
+  void leave() { engine = null; }
   /** Members that the evaluator does before there is code for more like them. So often a body can get code: the members can have another form later on, and names from outside another value. */
   private static final int FIRST = Run.MACHINE == 2 ? 20 : 500, TIMES = 12;
   @Override public QuietTool.Body body(SemanticNode e, int names) { return new One(e, names); }
@@ -21,19 +23,19 @@ final class Hot implements QuietTool.Bodies {
     /** What the evaluator has found for the last member: is it true or false? */
     @Override public void was(Value v) { truth = v instanceof BoolValue; }
     @Override public Value of(Context c, int control) {
-      if (no) return null; Context r = c; Value[] v = some[seen % some.length]; for (int i = 0; i < names; i++) { if (r.isEmpty() || !(r.getValue() instanceof Value)) return null; v[i] = (Value) r.getValue(); r = r.next(); }
+      Engine e = engine; if (no || e == null) return null; Context r = c; Value[] v = some[seen % some.length]; for (int i = 0; i < names; i++) { if (r.isEmpty() || !(r.getValue() instanceof Value)) return null; v[i] = (Value) r.getValue(); r = r.next(); }
       if (r != rest) { rest = r; seen = 0; code = null; return null; }
-      if (code != null && write(v)) return run();
+      if (code != null && write(e, v)) return run(e);
       // There is no code yet, or it is for members of another form.
-      if (++seen < FIRST || engine.writing) return null; if (made++ >= TIMES || !make(c, control)) { no = true; return null; } seen = 0; return write(v) ? run() : null;
+      if (++seen < FIRST || e.writing) return null; if (made++ >= TIMES || !make(e, c, control)) { no = true; return null; } seen = 0; return write(e, v) ? run(e) : null;
     }
     private long[] w;
-    private boolean write(Value[] v) { w = new long[slots]; int[] to = {1}; try { for (int i = 0; i < names; i++) if (!shapes[i].write(v[i], w, to, engine.kept)) return false; return true; } catch (Code.Ask e) { return false; } }
-    private Value run() {
+    private boolean write(Engine engine, Value[] v) { w = new long[slots]; int[] to = {1}; try { for (int i = 0; i < names; i++) if (!shapes[i].write(v[i], w, to, engine.kept)) return false; return true; } catch (Code.Ask e) { return false; } }
+    private Value run(Engine engine) {
       try { if (!(at == 0 ? Code.run(code, w, null, null, engine.terms) : Machine.go(at, w, out, engine.terms, code) == 1)) return null; } catch (Terms.Full e) { no = true; return null; }
       return bool ? w[0] != 0 ? BoolValue.ValTrue : BoolValue.ValFalse : engine.terms.value(w[0]);
     }
-    private boolean make(Context c, int control) {
+    private boolean make(Engine engine, Context c, int control) {
       Compiler comp = engine.comp;
       try {
         for (SymbolNode n : comp.uses(expr).names.keySet()) if (n.getKind() == ASTConstants.VariableDeclKind) return false;

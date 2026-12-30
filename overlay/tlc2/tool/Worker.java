@@ -163,7 +163,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 				
 				this.outDegree.addSample(unseenSuccessorStates);
 				unseenSuccessorStates = 0;
-				if (this.turns != null) { this.turns.end(this.myGetId()); } // sTLA+
+				if (this.turns != null) { this.turns.end(this.myGetId(), this.statesGenerated - this.generated); } // sTLA+
 				if (this.compiled != null) { this.compiled.finish(); } // sTLA+: code is made when TLC is through with a state
 				if (stla.spec.Run.PEEK != 0) { this.peek(); } // sTLA+: for tests
 			}
@@ -582,7 +582,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private boolean graph;
 	/** sTLA+: before an error is reported, or something that is violated (null): if the others have stood still so far, they do some states now, as they would have in TLC meanwhile. */
 	private void others(final Throwable e) throws IOException {
-		if (this.turns != null && this.tlc.errState != null) { this.turns.late(this.myGetId()); } else if (this.turns != null) { final long d = this.theFPSet.size() - this.squeue.size(), n = this.statesGenerated - this.generated; this.turns.others(this.myGetId(), e, this.graph, Math.max(1L, n) / Math.max(1., (this.tlc.getStatesGenerated() - this.tlc.getInitialStatesGenerated() - n) / (double) Math.max(1L, d - 1)), d, System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
+		if (this.turns != null && this.tlc.errState != null) { this.turns.late(this.myGetId(), this.statesGenerated - this.generated); } else if (this.turns != null) { final long d = this.theFPSet.size() - this.squeue.size(), n = this.statesGenerated - this.generated; this.turns.others(this.myGetId(), e, this.graph, n, Math.max(1L, n) / Math.max(1., (this.tlc.getStatesGenerated() - this.tlc.getInitialStatesGenerated() - n) / (double) Math.max(1L, d - 1)), d, this.tlc.getInitialStatesGenerated(), System.nanoTime() - this.onset, this.compiled, () -> this.tlc.errState != null || this.tlc.done); }
 	}
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {

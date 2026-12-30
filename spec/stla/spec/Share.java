@@ -58,6 +58,8 @@ final class Share {
   private long lent; synchronized boolean lend(long n) { if (!room(n, true)) return false; used += n; lent += n; return true; } synchronized void returned(long n) { back(n); } synchronized long lent() { return lent; }
   synchronized void most(long n) { look(); most = n; if (spare > 0 && used + spare > most) { spare = 0; forget.run(); } }
   synchronized long used() { return used; } synchronized long most() { return top(); }
+  /** What everything may have when there is another store: until then the values have the limit that they have alone. */
+  synchronized long next() { return Math.min(all(), limit()); }
   synchronized long left() { return Math.max(0, top() - used); }
   /** Whether more is in use than there may be. */
   synchronized boolean over() { return used > top(); }
