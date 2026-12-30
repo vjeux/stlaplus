@@ -243,7 +243,7 @@ final class Terms {
     classes[q] = f; many++; return f;
   }
   /** Whether a set has all numbers from its first one to its last one and nothing else, as an interval. */
-  private boolean solid(int f) {
+  boolean solid(int f) {
     if (kind(f) == RANGE) return true; int m = count(f); if (m == 0) return true;
     int x = member(f, 0), y = member(f, m - 1); return kind(x) == INT && kind(y) == INT && (long) atom(y) - atom(x) == m - 1;
   }
@@ -404,7 +404,7 @@ int token(int model) { if (tokens.length == 0) { ModelValue[] l = ModelValue.mvs
 private static boolean sets(int k) { return k == SET || k == RANGE; }
 private static boolean functions(int k) { return k >= TUPLE && k <= FUNCTION; }
 /** What comes before the arguments of a TUPLE or INTERVAL, one after the other: the first of them. */
-private long start(int f) { return low(domain(f)); }
+long start(int f) { return low(domain(f)); }
 /** All model values as they were when the first one got a number. A specification can make new ones (`TLCModelValue`): these have none. */ private ModelValue[] models;
 /** The type of a model value, 0 if it has none or if it is something else. */
 int model(int f) { return kind(f) == MOD ? ModelValue.mvs[atom(f)].type : 0; }

@@ -1,0 +1,945 @@
+diff --git a/src/backend/isabelle.ml b/src/backend/isabelle.ml
+index fa11077..a1a4cd9 100644
+--- a/src/backend/isabelle.ml
++++ b/src/backend/isabelle.ml
+@@ -447,6 +447,31 @@ and fmt_expr sd cx e = match e.core with
+           (pp_print_expr sd cx) oth
+       end
+   | String s ->
++      (* sTLA+: the string is over at the first two quotes, and Isabelle takes
++         what comes behind them for a part of the formula. With the right string
++         anything could be proved that way. So where a quote stands before
++         another one or at the end, it is written with a backslash, which is an
++         escape there: two of them here, because this text is in a string of the
++         theory. Isabelle has no way to write a backslash itself, and with
++         another character behind it, it means something else than in TLA+. *)
++      let n = String.length s in
++      let b = Buffer.create (n + 10) in
++      let rec write i =
++        if i < n then
++          match s.[i] with
++          | '\\' when i + 1 < n && s.[i + 1] = '"' ->
++             Buffer.add_string b "\\\"";
++             write (i + 2)
++          | '\\' ->
++             failwith "Unsupported string: Isabelle can't have a backslash in it\n"
++          | '\'' when i = n - 1 || s.[i + 1] = '\'' || (i > 0 && s.[i - 1] = '\'') ->
++             Buffer.add_string b "\\\\'";
++             write (i + 1)
++          | c when c < ' ' -> failwith "Unsupported character in a string\n"
++          | c -> Buffer.add_char b c; write (i + 1)
++      in
++      write 0;
++      let s = Buffer.contents b in
+       Fu.Atm (fun ff -> fprintf ff "''%s''" s)
+   | Num (m, "") ->
+       let rec uloop = function
+diff --git a/src/backend/launched.ml b/src/backend/launched.ml
+new file mode 100644
+index 0000000..cb11252
+--- /dev/null
++++ b/src/backend/launched.ml
+@@ -0,0 +1,31 @@
++(* sTLA+: a prover that works on an obligation. It is a process, or a part of this
++   program, see [Inside]. *)
++
++type how =
++  | Line of string
++  | Ask of (unit -> Inside.question * Unix.file_descr) * string ref
++
++type prover =
++  | Process of int
++  | Asked of Inside.question * string ref
++
++let launch how =
++  match how with
++  | Line line ->
++     System.harvest_zombies ();
++     if !Params.verbose then
++       Printf.eprintf "launching process: \"%s\"\n%!" line;
++     let (pid, out) = System.launch_process line in
++     (Process pid, out)
++  | Ask (ask, answer) ->
++     if !Params.verbose then
++       Printf.eprintf "asking a prover that is a part of this program\n%!";
++     let (question, out) = ask () in
++     (Asked (question, answer), out)
++
++let over prover ~finished =
++  match prover with
++  | Process pid -> if not finished then System.kill_tree pid
++  | Asked (question, answer) ->
++     if finished then answer := Inside.answer question
++     else Inside.stop question
+diff --git a/src/backend/launched.mli b/src/backend/launched.mli
+new file mode 100644
+index 0000000..9d65f23
+--- /dev/null
++++ b/src/backend/launched.mli
+@@ -0,0 +1,15 @@
++(** sTLA+: a prover that works on an obligation *)
++
++type how =
++  | Line of string  (** a process: a command line for the shell *)
++  | Ask of (unit -> Inside.question * Unix.file_descr) * string ref
++      (** a part of this program: how to ask it, and where its answer goes *)
++
++type prover
++
++(** It works from now on. What comes out of the descriptor is for the user, and
++    its end says that the prover is done. *)
++val launch : how -> prover * Unix.file_descr
++
++(** It is done, or nobody wants its answer any more. *)
++val over : prover -> finished:bool -> unit
+diff --git a/src/backend/prep.ml b/src/backend/prep.ml
+index 54b90c4..54d04f2 100644
+--- a/src/backend/prep.ml
++++ b/src/backend/prep.ml
+@@ -489,7 +489,7 @@ let zenon_prove ob org_ob time res_cont =
+       time_cont = mk_timec ob org_ob warnings time deadline (Some "zenon", Some timo)
+     in
+     Schedule.Todo {
+-      Schedule.line = line;
++      Schedule.how = Launched.Line line;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -530,7 +530,7 @@ let ls4_prove ob org_ob time res_cont =
+     let timo = Printf.sprintf "(%g s)" time in
+     let time_cont = mk_timec ob org_ob warnings time deadline (Some "ls4", Some timo) in
+     Schedule.Todo {
+-      Schedule.line = cmd;
++      Schedule.how = Launched.Line cmd;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -584,7 +584,7 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+       time_cont = mk_timec ob org_ob warnings tmo deadline prov_tac
+     in
+     Schedule.Todo {
+-      Schedule.line = cmdline;
++      Schedule.how = Launched.Line cmdline;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -636,7 +636,7 @@ let zipper_prove ob org_ob time res_cont =
+       time_cont = mk_timec ob org_ob warnings time time (Some "zipper", Some timo)
+     in
+     Schedule.Todo {
+-      Schedule.line = zcmd;
++      Schedule.how = Launched.Line zcmd;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -705,9 +705,78 @@ let spass_unsat_re = Str.regexp "SPASS beiseite: Proof found"
+ let eprover_unsat_re = Str.regexp "SZS status Theorem"
+ let generic_unsat_re = Str.regexp "^unsat"
+ 
+-let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_cont comm =
++(* What an SMT solver has printed, and what that means. *)
++let smt_answer res_cont warnings res time_used =
++  let contains re s =
++    try ignore (Str.search_forward re s 0); true
++    with Not_found -> false
++  in
++  let is_unsat res =
++    contains generic_unsat_re res
++    || contains spass_unsat_re res
++    || contains eprover_unsat_re res
++  in
++  if Ext.string_contains res Params.limit_reached then
++    res_cont warnings Method.Timedout time_used
++  else if is_unsat res then
++    res_cont warnings (Method.Proved "") time_used
++  else if Ext.is_prefix "sat" res
++          || Ext.is_prefix "unknown" res
++  then begin
++    let msg = "(* SMT failed with status = " ^ res ^ " *)\n" in
++    res_cont warnings (Method.Failed msg) time_used
++  end else begin
++    res_cont warnings (Method.Failed "") time_used
++  end
++
++
++(* sTLA+: the same as [gen_smt_solve] below for a Z3 that is a part of this
++   program. It gets no text, and no process is started. *)
++let ask_z3 ~solver ?rlimit suffix cleanup meth ob org_ob f res_cont =
++  let (limit, deadline) = Params.limit_inside f in
++  (* Whoever wants to see the questions gets them as files, with the answers. *)
++  let shown =
++    if Params.debugging "tempfiles" then Some (mk_temps cleanup suffix)
++    else None
++  in
++  let text = Buffer.create 100 in
++  let ff = Option.map (fun _ -> Format.formatter_of_buffer text) shown in
++  let (tokens, names) = Smtlib.tokens ~solver ?rlimit ?text:ff ob in
++  Option.iter begin fun (_, inc, _, _) ->
++    Option.iter (fun ff -> Format.pp_print_flush ff ()) ff;
++    pp_print_ob inc ob;
++    Option.iter (Printf.fprintf inc "(set-option :rlimit %d)\n") rlimit;
++    Buffer.output_buffer inc text;
++    flush inc
++  end shown;
++  let warnings = Errors.get_warnings () in
++  let answer = ref "" in
++  let finished time_used =
++    Option.iter begin fun (_, _, outf, _) ->
++      let oc = open_out_bin outf in
++      output_string oc !answer;
++      close_out oc
++    end shown;
++    !cleanup ();
++    smt_answer res_cont warnings !answer time_used
++  in
++  let prov_tac = Method.prover_meth_of_tac meth in
++  Schedule.Todo {
++    Schedule.how =
++      Launched.Ask ((fun () -> Inside.start_z3 tokens names limit), answer);
++    Schedule.timeout = float_of_int !Params.wait;
++    Schedule.timec = mk_timec ob org_ob warnings f deadline prov_tac;
++    Schedule.donec = mk_donec finished cleanup res_cont warnings;
++  }
++
++
++let gen_smt_solve ?(rlimit=None) ?z3 suffix exec desc fmt_expr meth ob org_ob f res_cont comm =
+   let cleanup = ref (fun () -> ()) in
+   try
++    match z3 with
++    | Some solver when Params.own exec ->
++        ask_z3 ~solver ?rlimit suffix cleanup meth ob org_ob f res_cont
++    | _ ->
+     let (inf, inc, outf, outc) = mk_temps cleanup suffix in
+     let solver = Params.solve_cmd exec inf in
+     let cmdline = Printf.sprintf "%s >%s" solver (Filename.quote outf) in
+@@ -728,36 +797,16 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+     output_string inc in_text;
+     flush inc;
+     let warnings = Errors.get_warnings () in
+-    let contains re s =
+-      try ignore (Str.search_forward re s 0); true
+-      with Not_found -> false
+-    in
+-    let is_unsat res =
+-      contains generic_unsat_re res
+-      || contains spass_unsat_re res
+-      || contains eprover_unsat_re res
+-    in
+     let finished time_used =
+       let res = Std.input_all outc in
+       !cleanup ();
+-      if Ext.string_contains res Params.limit_reached then
+-        res_cont warnings Method.Timedout time_used
+-      else if is_unsat res then
+-        res_cont warnings (Method.Proved "") time_used
+-      else if Ext.is_prefix "sat" res
+-              || Ext.is_prefix "unknown" res
+-      then begin
+-        let msg = "(* SMT failed with status = " ^ res ^ " *)\n" in
+-        res_cont warnings (Method.Failed msg) time_used
+-      end else begin
+-        res_cont warnings (Method.Failed "") time_used
+-      end
++      smt_answer res_cont warnings res time_used
+     in
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+     let prov_tac = Method.prover_meth_of_tac meth in
+     let time_cont = mk_timec ob org_ob warnings f deadline prov_tac in
+     Schedule.Todo {
+-      Schedule.line = cmdline;
++      Schedule.how = Launched.Line cmdline;
+       Schedule.timeout = float_of_int !Params.wait;
+       Schedule.timec = time_cont;
+       Schedule.donec = done_cont;
+@@ -782,7 +831,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+ 
+ 
+ let smt_solve ?(rlimit=None) ob org_ob f res_cont =
+-  gen_smt_solve ~rlimit ".smt" Params.smt "default SMT solver" Smtlib.pp_print_obligation
++  gen_smt_solve ~rlimit ~z3:"SMT" ".smt" Params.smt "default SMT solver" Smtlib.pp_print_obligation
+                 (Method.Smt3 (f, rlimit)) ob org_ob f res_cont ";;"
+ 
+ 
+@@ -797,7 +846,7 @@ let yices_solve ob org_ob f res_cont =
+ 
+ 
+ let z3_solve ?(rlimit=None) ob org_ob f res_cont =
+-  gen_smt_solve ~rlimit ".smt2" Params.z3 "Z3" (Smtlib.pp_print_obligation ~solver:"Z3")
++  gen_smt_solve ~rlimit ~z3:"Z3" ".smt2" Params.z3 "Z3" (Smtlib.pp_print_obligation ~solver:"Z3")
+                 (Method.Z33 (f, rlimit)) ob org_ob f res_cont ";;"
+ 
+ 
+diff --git a/src/backend/schedule.ml b/src/backend/schedule.ml
+index 38809eb..1dfdadb 100644
+--- a/src/backend/schedule.ml
++++ b/src/backend/schedule.ml
+@@ -13,7 +13,7 @@ and computation =
+   | Todo of command  (* must launch process *)
+ 
+ and command = {
+-    line: string;  (* shell command line *)
++    how: Launched.how;  (* sTLA+: a shell command line, or a question *)
+     timeout: float;  (* delay before running timec *)
+     timec: timeout_cont;  (* function to call after timeout *)
+     donec: result -> float -> bool;
+@@ -36,7 +36,7 @@ and result =
+ 
+ type process = {
+     refid: int;
+-    pid: int;
++    prover: Launched.prover;
+     ofd: file_descr;
+     start_time: float;
+     dl: float;
+@@ -58,16 +58,16 @@ let read_to_stdout fd =
+ (* Take a computation, launch the process and return the corresponding
+    [process] record. *)
+ let launch refid cmd t =
+-  System.harvest_zombies ();
+-  if !Params.verbose then begin
+-    Printf.eprintf "launching process: \"%s\"\n" cmd.line;
+-    flush Stdlib.stderr
+-  end;
+-  let (pid, out_read) = System.launch_process cmd.line in
++  (* sTLA+: a prover is a process, or a part of this program: [Launched] does
++     what was done here for a process. These lines are here so that everything
++     below stands in the same line as in the original: a message of this program
++     has the number of its line in it, "Assertion failed" for 0 or more than 99
++     provers at a time. *)
++  let (prover, out_read) = Launched.launch cmd.how in
+   let start_time = gettimeofday () in
+   {
+     refid = refid;
+-    pid = pid;
++    prover = prover;
+     ofd = out_read;
+     start_time = start_time;
+     dl = start_time +. cmd.timeout;
+@@ -92,9 +92,9 @@ let rec start_process refid comps =
+ (* Kill the process (or not, if reason = Finished) and return the success
+    code from its "done" continuation. *)
+ let kill_process now reason d =
+-  if reason <> Finished then begin
+-    System.kill_tree d.pid
+-  end;
++  (* sTLA+: *)
++  Launched.over d.prover ~finished:(reason = Finished);
++
+   close d.ofd;
+   d.dc reason (now -. d.start_time)
+ 
+diff --git a/src/backend/schedule.mli b/src/backend/schedule.mli
+index 725c1e3..82e9cf4 100644
+--- a/src/backend/schedule.mli
++++ b/src/backend/schedule.mli
+@@ -28,7 +28,8 @@ and computation =
+     | Todo of command  (* must launch process *)
+ 
+ and command = {
+-  line: string;  (* Shell command line *)
++  how: Launched.how;  (* sTLA+: a shell command line, or a question for a
++    prover that is a part of this program *)
+   timeout: float;  (* delay before running tc *)
+   timec: timeout_cont;  (* function to launch after timeout *)
+   donec: result -> float -> bool;
+diff --git a/src/backend/smtlib.ml b/src/backend/smtlib.ml
+index 5394413..67bf39e 100644
+--- a/src/backend/smtlib.ml
++++ b/src/backend/smtlib.ml
+@@ -58,11 +58,26 @@ let repls =
+   ; ' ',  "space_"
+   ]
+ 
+-let escaped =
+-  List.fold_right begin fun (c, repl) ->
+-    let rgx = Str.regexp (Str.quote (String.make 1 c)) in
+-    Str.global_replace rgx repl
+-  end repls
++let escaped s =
++  let s =
++    List.fold_right begin fun (c, repl) ->
++      let rgx = Str.regexp (Str.quote (String.make 1 c)) in
++      Str.global_replace rgx repl
++    end repls s
++  in
++  (* sTLA+: what is left and can't stand in a symbol. A string can have it. *)
++  let fine = function
++    | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | ',' | '~' -> true
++    | _ -> false
++  in
++  if String.for_all fine s then s
++  else begin
++    let b = Buffer.create 100 in
++    String.iter (fun c ->
++        if fine c then Buffer.add_char b c
++        else Printf.bprintf b "x%02x__" (Char.code c)) s;
++    Buffer.contents b
++  end
+ 
+ let format_smt s =
+   "smt__" ^ escaped s
+@@ -78,8 +93,9 @@ let bump cx =
+ let lookup_id cx n =
+   Ctx.string_of_ident (fst (Ctx.index cx n))
+ 
++(* sTLA+: nothing in it may end it. It is only a name for the reader. *)
+ let quoted_symbol s =
+-  "|" ^ s ^ "|"
++  "|" ^ String.map (function '|' | '\\' -> '_' | c -> c) s ^ "|"
+ 
+ 
+ (* {3 Expression Formatting} *)
+@@ -544,11 +560,27 @@ let pp_print_declarefun ff nm ins out =
+   end ff ();
+   pp_print_newline ff ()
+ 
+-let pp_print_obligation ?(solver="SMT") ff ob =
+-  (* Shape the sequent into a form that can be translated;
+-   * Append a top context containing additional declarations and axioms *)
+-  let sq = preprocess ~solver ob.Proof.T.obl.core in
++let logic_for solver =
++  if Params.debugging "disable_arithmetic" then "UF"
++  else if solver = "veriT" then "UFLIA"
++  else !Params.smt_logic (* default: UFNIA *)
++
++let is_sndord_fact e =
++  match e.core with
++  | Sequent sq ->
++      Option.is_some begin
++        Deque.find sq.context begin fun h ->
++          match h.core with
++          | Fresh (_, Shape_op n, _, _) when n > 0 ->
++              true
++          | _ ->
++              false
++        end
++      end
++  | _ ->
++      false
+ 
++let pp_print_shaped ~solver ff (ob : Proof.T.obligation) sq =
+   (* Print preample *)
+   fprintf ff ";; TLA+ Proof Manager %s@." (Params.rawversion ());
+   fprintf ff ";; Proof obligation #%d@." (Option.get ob.id);
+@@ -556,12 +588,7 @@ let pp_print_obligation ?(solver="SMT") ff ob =
+   pp_print_newline ff ();
+ 
+   (* Print options *)
+-  let logic =
+-    if Params.debugging "disable_arithmetic" then "UF"
+-    else if solver = "veriT" then "UFLIA"
+-    else !Params.smt_logic (* default: UFNIA *)
+-  in
+-  fprintf ff "(set-logic %s)@." logic;
++  fprintf ff "(set-logic %s)@." (logic_for solver);
+   pp_print_newline ff ();
+ 
+   (* Print sorts *)
+@@ -576,22 +603,6 @@ let pp_print_obligation ?(solver="SMT") ff ob =
+   (* Print hypotheses *)
+   fprintf ff ";; Hypotheses@.";
+ 
+-  let is_sndord_fact e =
+-    match e.core with
+-    | Sequent sq ->
+-        Option.is_some begin
+-          Deque.find sq.context begin fun h ->
+-            match h.core with
+-            | Fresh (_, Shape_op n, _, _) when n > 0 ->
+-                true
+-            | _ ->
+-                false
+-          end
+-        end
+-    | _ ->
+-        false
+-  in
+-
+   let rec spin cx hs =
+     match Deque.front hs with
+     | None ->
+@@ -681,3 +692,310 @@ let pp_print_obligation ?(solver="SMT") ff ob =
+ 
+   fprintf ff "(check-sat)@.";
+   fprintf ff "(exit)@."
++
++let pp_print_obligation ?(solver="SMT") ff ob =
++  (* Shape the sequent into a form that can be translated;
++   * Append a top context containing additional declarations and axioms *)
++  pp_print_shaped ~solver ff ob (preprocess ~solver ob.Proof.T.obl.core)
++
++
++(* {3 Questions for a Z3 inside of this program} *)
++
++(* sTLA+: the same question, but not as a text: the tokens that Z3 would find in
++   it. Its parser takes them as they are, see [scan_told] in Z3's
++   smt2scanner.cpp. So a name is a name whatever stands in it, also one that has
++   the text of a string. A text with [|] or [;] in it means something else to Z3,
++   and with the right string anything could be proved that way.
++
++   Each token is a number: two bits for its kind, and a number N.
++     0  a parenthesis that opens (N = 0) or closes (1), or the end (2)
++     1  the symbol number N
++     2  the number N
++     3  the keyword number N / 2 if N is even, else the digits number N / 2
++   Symbols, keywords and digits are numbered as they come. *)
++type told =
++  { codes : Buffer.t
++  ; names : Buffer.t (* each with a zero byte behind it *)
++  ; known : (string, int) Hashtbl.t
++  }
++
++let tokens ?(solver="SMT") ?rlimit ?text ob =
++  let sq = preprocess ~solver ob.Proof.T.obl.core in
++  Option.iter (fun ff -> pp_print_shaped ~solver ff ob sq) text;
++  let k =
++    { codes = Buffer.create 4096
++    ; names = Buffer.create 2048
++    ; known = Hashtbl.create 97
++    }
++  in
++  (* 7 bits in a byte, the lowest first; the 8th says that there are more *)
++  let rec code n =
++    if n < 128 then Buffer.add_char k.codes (Char.chr n)
++    else begin
++      Buffer.add_char k.codes (Char.chr (n land 127 lor 128));
++      code (n lsr 7)
++    end
++  in
++  let name s =
++    match Hashtbl.find_opt k.known s with
++    | Some n -> n
++    | None ->
++        if String.contains s '\000' then error "a name with a zero byte";
++        let n = Hashtbl.length k.known in
++        Hashtbl.add k.known s n;
++        Buffer.add_string k.names s;
++        Buffer.add_char k.names '\000';
++        n
++  in
++  let start () = code 0 in
++  let stop () = code 4 in
++  let sym s = code (1 lor (name s lsl 2)) in
++  let key s = code (3 lor (name s lsl 3)) in
++  let num n =
++    if n >= 0 && n < 100_000_000 then code (2 lor (n lsl 2))
++    else code (7 lor (name (string_of_int n) lsl 3))
++  in
++  let list f = start (); f (); stop () in
++
++  let sort ty =
++    match ty with
++    | TAtm TABol -> sym "Bool"
++    | TAtm TAInt -> sym "Int"
++    | _ -> sym (ty_to_string ty)
++  in
++  let binding (nm, ty) = list (fun () -> sym nm; sort ty) in
++
++  (* Each case is one of [pp_apply] and [fmt_expr] above. *)
++  let rec apply cx op args =
++    let app s =
++      match args with
++      | [] -> sym s
++      | _ -> list (fun () -> sym s; List.iter (expr cx) args)
++    in
++    match op.core with
++    | Ix n -> app (lookup_id cx n)
++    | Opaque _ when has op Smb.smb_prop ->
++        let smb = get op Smb.smb_prop in
++        begin match Smb.get_defn smb, args with
++        | T.TIntLit n, [] -> num n
++        | T.TIntPlus, [ _ ; _ ] -> app "+"
++        | T.TIntUminus, [ _ ] -> app "-"
++        | T.TIntMinus, [ _ ; _ ] -> app "-"
++        | T.TIntTimes, [ _ ; _ ] -> app "*"
++        | T.TIntQuotient, [ _ ; _ ] -> app "div"
++        | T.TIntRemainder, [ _ ; _ ] -> app "mod"
++        | T.TIntLteq, [ _ ; _ ] -> app "<="
++        | T.TIntLt, [ _ ; _ ] -> app "<"
++        | T.TIntGteq, [ _ ; _ ] -> app ">="
++        | T.TIntGt, [ _ ; _ ] -> app ">"
++        | _, _ ->
++            error ~at:op ("unknown native operator '" ^ Smb.get_name smb ^ "'")
++        end
++    | Opaque s ->
++        begin match args with
++        | [] ->
++            let s =
++              match String.split_on_char '#' s with
++              | [ s ; "prime" ] -> primed (format_smt s)
++              | _ -> s
++            in
++            sym (format_smt s)
++        | _ -> app s
++        end
++    | Internal b ->
++        begin match b with
++        | B.TRUE    -> app "true"
++        | B.FALSE   -> app "false"
++        | B.Implies -> app "=>"
++        | B.Equiv   -> app "="
++        | B.Conj    -> app "and"
++        | B.Disj    -> app "or"
++        | B.Neg     -> app "not"
++        | B.Eq      -> app "="
++        | B.Neq     -> app "distinct"
++        | _ ->
++            error ~at:op
++              ("Unexpected builtin encountered '" ^ B.builtin_to_string b ^ "'")
++        end
++    | _ -> error ~at:op "Unexpected operator encountered"
++
++  and expr cx oe =
++    if has oe pattern_prop then
++      let pats = get oe pattern_prop in
++      list begin fun () ->
++        sym "!";
++        expr cx (remove_pats oe);
++        List.iter begin fun es ->
++          key ":pattern";
++          list (fun () -> List.iter (expr cx) es)
++        end pats
++      end
++    else
++    match oe.core with
++    | Ix _ | Opaque _ | Internal _ -> apply cx oe []
++    | Lambda ([], e) -> expr cx e
++    | Lambda _ -> error ~at:oe "Unexpected lambda-abstraction"
++    | Apply ({ core = Internal B.Unprimable }, [ e ]) -> expr cx e
++    | Apply (op, args) -> apply cx op args
++    | Sequent sq ->
++        begin match Deque.front sq.context with
++        | None -> expr cx sq.active
++        | Some ({ core = Fact (e, Visible, _)}, hs) ->
++            let ncx = bump cx in
++            list begin fun () ->
++              sym "=>";
++              expr cx e;
++              expr ncx (Sequent { sq with context = hs } @@ oe)
++            end
++        | Some ({ core = Fact (e, Hidden, _)}, hs) ->
++            let ncx = bump cx in
++            expr ncx (Sequent { sq with context = hs } @@ oe)
++        | Some ({ core = Flex nm }, hs) ->
++            error ~at:oe "Nested variable declaration not supported"
++        | Some ({ core = Fresh (nm, _, _, _) }, hs) ->
++            let ty = get nm Props.ty0_prop in
++            let ncx, nm = adj cx nm in
++            list begin fun () ->
++              sym "forall";
++              list (fun () -> binding (nm, ty));
++              expr ncx (Sequent { sq with context = hs } @@ oe)
++            end
++        | _ -> error ~at:oe "Unsupported sequent expression"
++        end
++    | With (e, _) -> expr cx e
++    | If (e, f, g) ->
++        list (fun () -> sym "ite"; expr cx e; expr cx f; expr cx g)
++    | List (Refs, []) -> error ~at:oe "Empty LIST expression"
++    | List (q, [e]) -> expr cx e
++    | List (q, es) ->
++        list begin fun () ->
++          sym (match q with And | Refs -> "and" | Or -> "or");
++          List.iter (expr cx) es
++        end
++    | Let ([], e) -> expr cx e
++    | Let (ds, e) ->
++        let ncx, vs =
++          let rec f acc_cx acc_vs ds =
++            match ds with
++            | [] -> (acc_cx, acc_vs)
++            | { core = Operator (_, { core = Lambda _ }) } :: _ ->
++                error ~at:oe "Higher-order LET expression"
++            | { core = Operator (nm, e) } :: ds ->
++                let acc_cx, nm = adj acc_cx nm in
++                f acc_cx ((nm, e) :: acc_vs) ds
++            | _ ->
++                error ~at:oe "Unsupported LET expression"
++          in
++          f cx [] ds
++        in
++        list begin fun () ->
++          sym "let";
++          list begin fun () ->
++            List.iter (fun (nm, e) -> list (fun () -> sym nm; expr cx e)) vs
++          end;
++          expr ncx e
++        end
++    | Quant (q, bs, e) ->
++        let ncx, rbs =
++          List.fold_left begin fun (cx, rbs) (nm, _, _) ->
++            let ty = get nm Props.ty0_prop in
++            let cx, nm = adj cx nm in
++            (cx, (nm, ty) :: rbs)
++          end (cx, []) bs
++        in
++        list begin fun () ->
++          sym (match q with Forall -> "forall" | Exists -> "exists");
++          list (fun () -> List.iter binding (List.rev rbs));
++          expr ncx e
++        end
++    | Case (_, None) -> error ~at:oe "Incomplete CASE expression encountered"
++    | Case ([], _) -> error ~at:oe "Empty CASE expression"
++    | Case ([ (e1, e2) ], Some e3) -> expr cx (If (e1, e2, e3) @@ oe)
++    | Case ((e1, e2) :: ps, Some o) ->
++        expr cx (If (e1, e2, Case (ps, Some o) %% []) @@ oe)
++    | Parens (e, _) -> expr cx e
++    | _ -> error ~at:oe "Unsupported expression"
++  in
++
++  let assertion meta cx e =
++    list begin fun () ->
++      sym "assert";
++      match meta with
++      | None -> expr cx e
++      | Some m ->
++          list begin fun () ->
++            sym "!";
++            expr cx e;
++            key ":named";
++            sym m.name
++          end
++    end
++  in
++  let declare nm ins out =
++    list begin fun () ->
++      sym "declare-fun";
++      sym nm;
++      list (fun () -> List.iter sort ins);
++      sort out
++    end
++  in
++
++  (* Each case is one of [spin] in [pp_print_shaped]. *)
++  let rec spin cx hs =
++    match Deque.front hs with
++    | None -> cx
++    | Some ({ core = Fact (e, vis, _) }, hs) ->
++        let ncx = bump cx in
++        if vis <> Hidden && not (is_sndord_fact e) then
++          assertion (query e meta_prop) cx e;
++        spin ncx hs
++    | Some ({ core = Flex nm }, hs) ->
++        let ty = get nm Props.ty0_prop in
++        let ncx, nm = adj cx nm in
++        declare nm [] ty;
++        spin ncx hs
++    | Some ({ core = Fresh (nm, _, _, _) }, hs)
++    | Some ({ core = Defn ({ core = Operator (nm, _) }, _, _, _) }, hs)
++    | Some ({ core = Defn ({ core = Instance (nm, _) }, _, _, _) }, hs)
++    | Some ({ core = Defn ({ core = Recursive (nm, _) }, _, _, _) }, hs)
++    | Some ({ core = Defn ({ core = Bpragma (nm, _, _) }, _, _, _) }, hs) ->
++        let known =
++          if has nm Props.ty0_prop then Some ([], get nm Props.ty0_prop)
++          else if has nm Props.ty1_prop then
++            let Ty1 (ins, out) = get nm Props.ty1_prop in
++            Some (ins, out)
++          else if has nm Props.ty2_prop then
++            match safe_downcast_ty1 (get nm Props.ty2_prop) with
++            | None -> None
++            | Some (Ty1 (ins, out)) -> Some (ins, out)
++          else None
++        in
++        begin match known with
++        | Some (ins, out) ->
++            let ncx, nm = adj cx nm in
++            declare nm ins out;
++            spin ncx hs
++        | None -> spin (bump cx) hs
++        end
++    | Some ({core=FreshTuply (_, _); _ }, _) ->
++        failwith "unexpected case"
++  in
++
++  Option.iter begin fun n ->
++    list (fun () -> sym "set-option"; key ":rlimit"; num n)
++  end rlimit;
++  list (fun () -> sym "set-logic"; sym (logic_for solver));
++  List.iter begin fun s ->
++    list (fun () -> sym "declare-sort"; sym s; num 0)
++  end (collect_sorts sq);
++  let cx =
++    if Deque.size sq.context = 0 then Ctx.dot else spin Ctx.dot sq.context in
++  if is_sndord_fact sq.active then begin
++    if Option.is_none text then eprintf "; omitted goal (second-order)@."
++  end else
++    assertion (Some { hkind = Goal ; name = "Goal" }) cx
++      (Apply (Internal B.Neg %% [], [sq.active]) %% []);
++  list (fun () -> sym "check-sat");
++  list (fun () -> sym "exit");
++  code 8;
++  (Buffer.contents k.codes, Buffer.contents k.names)
+diff --git a/src/backend/smtlib.mli b/src/backend/smtlib.mli
+index 3b4e3b8..86cb416 100644
+--- a/src/backend/smtlib.mli
++++ b/src/backend/smtlib.mli
+@@ -14,3 +14,7 @@ val repls : (char * string) list
+ *)
+ val pp_print_obligation : ?solver:string -> Format.formatter -> Proof.T.obligation -> unit;;
+ 
++(** sTLA+: the same question for a Z3 inside of this program: its tokens, and the
++    names in them. [text] also gets it as a text. *)
++val tokens : ?solver:string -> ?rlimit:int -> ?text:Format.formatter ->
++  Proof.T.obligation -> string * string
+diff --git a/src/dune b/src/dune
+index 01a020d..9ec5e44 100644
+--- a/src/dune
++++ b/src/dune
+@@ -28,7 +28,7 @@
+  ; for inline tests only (ppx_assert).
+  (foreign_stubs
+   (language c)
+-  (names sysconf_stubs files_stubs))
++  (names sysconf_stubs files_stubs inside_stubs))
+  (inline_tests
+   (deps "../test/resources/module/m_save/TLC.tla"))
+  (preprocess
+diff --git a/src/encode/n_standardize.ml b/src/encode/n_standardize.ml
+index 66a8e25..44be763 100644
+--- a/src/encode/n_standardize.ml
++++ b/src/encode/n_standardize.ml
+@@ -411,6 +411,19 @@ let visitor = object (self : 'self)
+           Apply (opq, (ds @ [ Lambda (bs, e) %% [] ])) %% []
+ 
+     | String str ->
++        (* sTLA+: two strings are two values here if their texts are different.
++           That is right for the escapes that TLA+ has, and if a character for
++           which there is one is written with it. The parser lets others pass. *)
++        let rec check i =
++          if i < String.length str then
++            match str.[i] with
++            | '\\' when i + 1 < String.length str
++                        && String.contains "\"\\tnfr" str.[i + 1] -> check (i + 2)
++            | '\\' -> error ~at:oe "A string with an escape that TLA+ does not have"
++            | c when c < ' ' -> error ~at:oe "A string with a control character"
++            | _ -> check (i + 1)
++        in
++        check 0;
+         let smb = mk_smb (StrLit str) in
+         let opq = mk_opq smb in
+         opq
+diff --git a/src/inside_stubs.c b/src/inside_stubs.c
+new file mode 100644
+index 0000000..2a29e66
+--- /dev/null
++++ b/src/inside_stubs.c
+@@ -0,0 +1,19 @@
++/* sTLA+: tlapm as a program of OCaml has no provers in it. */
++#include <caml/mlvalues.h>
++#include <caml/fail.h>
++
++CAMLprim value ocaml_z3_inside (value unit) { (void) unit; return Val_false; }
++
++CAMLprim value ocaml_z3_start (value tokens, value names, value limit)
++{
++  (void) tokens; (void) names; (void) limit;
++  caml_failwith ("Z3 is not a part of this program");
++}
++
++CAMLprim value ocaml_z3_stop (value question) { (void) question; return Val_unit; }
++
++CAMLprim value ocaml_z3_answer (value question)
++{
++  (void) question;
++  caml_failwith ("Z3 is not a part of this program");
++}
+diff --git a/src/params.ml b/src/params.ml
+index afec8f7..8d6c499 100644
+--- a/src/params.ml
++++ b/src/params.ml
+@@ -123,7 +123,7 @@ let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"]
+    "isabelle". Nobody has to be started for them. If the installation has a
+    program of that name, or the user names one, that is the prover, as it always
+    was. *)
+-let built_in : string list = []
++let built_in = if Inside.z3 () then ["z3"] else []
+ 
+ (* What they say if they are asked for their version. It goes into the
+    fingerprints. *)
+@@ -609,21 +609,28 @@ let counts =
+ (* With the clock, a prover has [wait] seconds at least, see [Schedule]. *)
+ let seconds f = Float.max f (float_of_int !wait)
+ 
++(* The limit in thousandths of a second, 0 for none, and the deadline by the
++   clock, for a prover that is a part of this program. *)
++let limit_inside f =
++  if f = infinity then (0, f)
++  else
++    (int_of_float (Float.min 2e9 (Float.ceil (1000. *. seconds f))),
++     60. *. seconds f)
++
+ (* The command line with the limit, and the deadline by the clock. A prover that
+    counts has one, too, for the case that it hangs without doing anything. *)
+ let limited cmd f line =
+   if f = infinity || not (counts cmd) then (line, f)
+   else
+-    let limit =
+-      sprintf "%.0f" (Float.min 2e9 (Float.ceil (1000. *. seconds f))) in
++    let (limit, deadline) = limit_inside f in
++    let limit = string_of_int limit in
+     (* LS4 and Z3 take it as an option. *)
+     let as_option =
+       if cmd == zenon || cmd == isabelle then ""
+       else if cmd == ls4 then sprintf "ls4() { command ls4 -limit=%s; }; " limit
+       else sprintf "z3() { command z3 -limit:%s \"$@\"; }; " limit
+     in
+-    (sprintf "export STLA_LIMIT=%s; %s%s" limit as_option line,
+-     60. *. seconds f)
++    (sprintf "export STLA_LIMIT=%s; %s%s" limit as_option line, deadline)
+ 
+ let limit_reached = "sTLA+: the limit is reached"
+ 
+diff --git a/src/params.mli b/src/params.mli
+index 7c3126f..6381961 100644
+--- a/src/params.mli
++++ b/src/params.mli
+@@ -37,6 +37,9 @@ val seconds: float -> float
+ (** [limited prover seconds line]: the command line with a limit that counts
+     work, and the deadline by the clock *)
+ val limited: exec -> float -> string -> string * float
++(** [limit_inside seconds]: the same for a prover that is a part of this program:
++    its limit in thousandths of a second, 0 for none, and the deadline *)
++val limit_inside: float -> int * float
+ val limit_reached: string
+ val zenon: exec
+ val isabelle_success_string: string
+diff --git a/src/util/inside.ml b/src/util/inside.ml
+new file mode 100644
+index 0000000..0f083af
+--- /dev/null
++++ b/src/util/inside.ml
+@@ -0,0 +1,11 @@
++(* sTLA+: provers that are a part of this program. Each question gets a thread of
++   its own. In the port to Blood they are there, see cpp/z3/library/ask.c. If
++   tlapm is built with OCaml they are not, and nothing here is called. *)
++
++external z3 : unit -> bool = "ocaml_z3_inside"
++
++type question
++external start_z3 : string -> string -> int -> question * Unix.file_descr
++  = "ocaml_z3_start"
++external stop : question -> unit = "ocaml_z3_stop"
++external answer : question -> string = "ocaml_z3_answer"
+diff --git a/src/util/inside.mli b/src/util/inside.mli
+new file mode 100644
+index 0000000..16c2490
+--- /dev/null
++++ b/src/util/inside.mli
+@@ -0,0 +1,17 @@
++(** sTLA+: provers that are a part of this program *)
++
++(** whether Z3 is one *)
++val z3 : unit -> bool
++
++type question
++
++(** [start_z3 tokens names limit]: asks Z3, see [Smtlib.tokens]. The limit counts
++    work, in thousandths of a second, 0 is none. What comes out of the descriptor
++    is what Z3 writes to its error output. When it is at its end, Z3 is done. *)
++val start_z3 : string -> string -> int -> question * Unix.file_descr
++
++(** Nobody wants to know any more. *)
++val stop : question -> unit
++
++(** What Z3 has printed. It has to be done. *)
++val answer : question -> string

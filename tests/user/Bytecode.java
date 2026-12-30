@@ -67,6 +67,8 @@ public class Bytecode {
   static abstract class Named implements Shape, Comparable<Named> { final String name; Named(String n) { name = n; init(); } void init() {} public int compareTo(Named o) { return Double.compare(area(), o.area()); } @Override public String toString() { return "<" + name + ">"; } }
   static class Circle extends Named { double r = 1; Circle(double r) { super("circle"); this.r = r; } void init() { r = 99; } public double area() { return 3 * r * r; } @Override public String describe() { return super.describe() + "!"; } @Override public boolean equals(Object o) { return o instanceof Circle && ((Circle) o).r == r; } @Override public int hashCode() { return (int) r; } }
   static final class Square extends Named { final double a; Square(double a) { super("square"); this.a = a; } public double area() { return a * a; } }
+  /** Java's text for a null writes `StringBuffer` for a parameter, but `java.lang.StringBuffer` for the class of the method, and `java.lang.Integer` for both. */
+  interface Taker { void take(StringBuffer b, String s, Object o); int[] more(StringBuilder[][] b, int i, Integer... n); }
   class Inner { int v = i; class Deep { int w = v + Bytecode.this.i; } int twice() { return new Deep().w; } }
 
   /** Classes below ones that are part of the program. */
@@ -141,6 +143,7 @@ public class Bytecode {
     lambdas();
     reflection();
     System.out.println(error(() -> { Object o = "s"; Integer x = (Integer) o; }) + "; " + error(() -> { Object o = new Circle(1); Square x = (Square) o; }) + "; " + error(() -> { Named x = null; x.area(); }) + "; " + error(() -> System.out.println(1 / (si - si))));
+    System.out.println(error(() -> { Taker t = null; t.take(new StringBuffer(), "a", new Object()); }) + "; " + error(() -> { Taker t = null; t.more(null, 1, null); }) + "; " + error(() -> { StringBuffer t = null; t.append(new StringBuffer()); }));
     System.out.println(error(() -> deep(0)) + " " + (depth > 1000));
     System.out.println(error(() -> Broken.y()) + "; " + error(() -> Broken.y()));
     StringBuilder t = new StringBuilder();

@@ -34,6 +34,9 @@ public class Keyed {
       new Var("par", "[s \\in SUBSET Node |-> 0]", "par' = [par EXCEPT ![{i}] = 1 - @]", "par' = [par EXCEPT ![{i, j}] = 1]"),
       new Var("nm", "[x \\in Node |-> <<>>]", "Len(nm[i]) < 2 /\\ \\E s \\in {\"zz\", \"b\", \"a\"} : nm' = [nm EXCEPT ![i] = Append(@, s)]", "Len(nm[i]) > 1 /\\ nm' = [nm EXCEPT ![i] = Tail(@)]", "nm' = [nm EXCEPT ![i] = nm[j]]"),
       new Var("tag", "{}", "Cardinality(tag) < Top /\\ \\E s \\in {\"y\", \"x\"} : tag' = tag \\cup {<<s, i>>}", "tag' = {x \\in tag : x[2] # i}", "tag' = {<<\"x\", x[2]>> : x \\in tag}"),
+      // A function whose domain grows, as a bag of messages does: for the compiler that is a value with a number, and a permutation gives its arguments another order. With an odd value TLC can fail to compare two images, but only if these have the same arguments.
+      new Var("bag", "[x \\in {} |-> 0]", "Cardinality(DOMAIN bag) < Top /\\ bag' = bag @@ ([from |-> i, to |-> j] :> 1)", "Cardinality(DOMAIN bag) < Top /\\ bag' = bag @@ (<<i, v>> :> 2)", "\\E m \\in DOMAIN bag : bag' = [bag EXCEPT ![m] = 3 - @]", "\\E m \\in DOMAIN bag : bag' = [x \\in DOMAIN bag \\ {m} |-> bag[x]]", "bag' = [x \\in Node \\X up0 |-> 1]"),
+      new Var("mix", "[x \\in {} |-> 0]", "mix' = mix @@ (i :> 1)", "mix' = mix @@ (i :> " + (odd.equals("") ? "2" : odd) + ")", "\\E m \\in DOMAIN mix : mix' = [x \\in DOMAIN mix \\ {m} |-> mix[x]]", "mix' = [x \\in {i, j} |-> x]", "mix' = mix @@ (<<i, j>> :> i)"),
       new Var("ss", "{}", "Cardinality(ss) < 3 /\\ ss' = ss \\cup {{i, j}}", "Cardinality(ss) < 3 /\\ ss' = ss \\cup {{i}}", "\\E x \\in ss : ss' = ss \\ {x}")));
   }
   /**
@@ -68,13 +71,30 @@ public class Keyed {
       Files.writeString(d.resolve(N + ".tla"), b); Files.writeString(d.resolve(N + ".cfg"), c.append(j));
     }
   }
+  /**
+   * `-Dapart=true`: functions whose domain grows, with two values that TLC can compare or not, in many shapes: as values or arguments of functions, and inside of sets, tuples and records. To find the smallest state TLC compares two functions with the same arguments value by value. So it fails where a permutation brings a 1 to the place
+   * where an "s" was, but not where both stay at theirs. The code has to know that without making all of these functions, see `Mould`.
+   */
+  private static void apart(Path d, long seed, int count) throws Exception {
+    String[] atoms = {"1", "2", "\"s\"", "\"t\"", "TRUE", "{}", "1..0", "{1}", "{\"s\"}", "0..1", "<<1>>", "<<\"s\">>", "[x \\in {1} |-> 1]", "[x \\in {1} |-> \"s\"]", "[x \\in 1..1 |-> 2]", "[a |-> 1]", "[a |-> \"s\"]", "n1", "{n1}", "<<n1>>", "(n1 :> 1)", "(n1 :> \"s\")", "(1 :> 1)", "(1 :> \"s\")", "(\"a\" :> 1)", "(\"a\" :> 1 @@ \"b\" :> \"s\")", "(n1 :> 1 @@ n2 :> \"s\")", "[x \\in Node |-> 1]", "[x \\in {n1, n2} |-> IF x = n1 THEN 1 ELSE \"s\"]"};
+    String[] around = {"V", "V", "V", "{V}", "<<V>>", "<<0, V>>", "[a |-> V]", "(V :> 0)", "(1 :> V)", "(\"a\" :> V)", "(i :> V)", "[x \\in Node |-> V]", "{<<V, i>>}"};
+    for (int k = 0; k < count; k++) {
+      r = new Random(seed * 1000003 + k); String N = "A" + k, v = p(atoms), w = one(4) ? v : p(atoms), f = p(around), g = one(3) ? p(around) : f; int nodes = 2 + r.nextInt(2), far = 3 + r.nextInt(3); boolean named = one(4), late = one(2);
+      StringBuilder b = new StringBuilder("---- MODULE " + N + " ----\nEXTENDS Naturals, Sequences, FiniteSets, TLC\nCONSTANTS Node, n1, n2\nVARIABLES mix, up, n\nInit == mix = [x \\in {} |-> 0] /\\ up = {} /\\ n = 0\n"); List<String> acts = new ArrayList<>();
+      // Arguments that no permutation moves, or nodes.
+      if (named) { acts.add("mix' = mix @@ (\"x\" :> " + f.replace("V", v) + ")"); acts.add("mix' = mix @@ (\"y\" :> " + g.replace("V", w) + ")"); acts.add("mix' = mix @@ (\"z\" :> i)"); } else { acts.add("mix' = mix @@ (i :> " + f.replace("V", v) + ")"); acts.add((late ? "n > 1 /\\ " : "") + "mix' = mix @@ (i :> " + g.replace("V", w) + ")"); }
+      if (one(2)) acts.add("\\E m \\in DOMAIN mix : mix' = [x \\in DOMAIN mix \\ {m} |-> mix[x]]"); if (one(3)) acts.add("mix' = [x \\in {" + f.replace("V", v) + "} |-> i]"); acts.add("up' = up \\cup {i} /\\ mix' = mix"); acts.add("i \\in up /\\ up' = up \\ {i} /\\ mix' = [x \\in {} |-> 0]");
+      StringJoiner next = new StringJoiner(" \\/ "); int m = 0; for (String x : acts) { b.append("A" + m + "(i) == n < " + far + " /\\ n' = n + 1 /\\ " + x + (x.contains("up'") ? "" : " /\\ up' = up") + "\n"); next.add("(\\E i \\in Node : A" + m++ + "(i))"); }
+      b.append("Next == " + next + "\nSym == Permutations(Node)\n====\n"); StringBuilder c = new StringBuilder("SYMMETRY Sym\nINIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANTS\n"); StringJoiner j = new StringJoiner(", ", "  Node = {", "}\n"); for (int i = 1; i <= nodes; i++) { c.append("  n" + i + " = n" + i + "\n"); j.add("n" + i); } Files.writeString(d.resolve(N + ".tla"), b); Files.writeString(d.resolve(N + ".cfg"), c.append(j));
+    }
+  }
   public static void main(String[] a) throws Exception {
-    Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); if (Boolean.getBoolean("mixed")) { mixed(d, seed, n); return; } if (Boolean.getBoolean("written")) { written(d, seed, n); return; }
+    Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); if (Boolean.getBoolean("mixed")) { mixed(d, seed, n); return; } if (Boolean.getBoolean("written")) { written(d, seed, n); return; } if (Boolean.getBoolean("apart")) { apart(d, seed, n); return; }
     for (int k = 0; k < n; k++) {
       r = new Random(seed * 1000003 + k); String odd = one(3) ? p("\"s\"", "i", "{1}", "<<1>>", "none") : ""; List<Var> l = all(odd); Collections.shuffle(l, r); int m = 2 + r.nextInt(4); List<Var> use = new ArrayList<>(l.subList(0, m)); if (!odd.equals("") && use.stream().noneMatch(v -> v.name.equals("odd"))) for (Var v : l) if (v.name.equals("odd")) use.add(v); Var at = null; for (Var v : all(odd)) if (v.name.equals("at")) at = v;
       boolean needs = false; for (Var v : use) for (String s : v.steps) needs |= s.contains("at[") && !v.name.equals("at"); boolean has = false; for (Var v : use) has |= v.name.equals("at"); if (needs && !has) use.add(at); boolean up = false; for (Var v : use) up |= v.name.equals("up"); if (!up) for (int i = 0; i < use.size(); i++) if (use.get(i).name.equals("msgs")) for (Var v : l) if (v.name.equals("up")) { use.add(v); break; }
       int nodes = 2 + r.nextInt(3), vals = 1 + r.nextInt(3), far = one(4) ? 0 : (nodes > 3 ? 4 : 5) + r.nextInt(3); if (use.size() > 4) nodes = Math.min(nodes, 3); boolean count = far > 0; String N = "M" + k; StringBuilder b = new StringBuilder("---- MODULE " + N + " ----\nEXTENDS Naturals, Sequences, FiniteSets, TLC\nCONSTANTS Node, Val, none, n1, Top\nVARIABLES " + String.join(", ", use.stream().map(v -> v.name).toList()) + (count ? ", n" : "") + "\n"), c = new StringBuilder();
-      String vars = "<<" + String.join(", ", use.stream().map(v -> v.name).toList()) + ">>"; b.append("vars == " + vars + "\nat0 == Cardinality(Val)\nran0 == {CHOOSE x \\in Val : TRUE}\nn1x == " + (one(2) ? "none" : "CHOOSE x \\in Node : TRUE") + "\n");
+      String vars = "<<" + String.join(", ", use.stream().map(v -> v.name).toList()) + ">>"; b.append("vars == " + vars + "\nat0 == Cardinality(Val)\nran0 == {CHOOSE x \\in Val : TRUE}\nup0 == {n1}\nn1x == " + (one(2) ? "none" : "CHOOSE x \\in Node : TRUE") + "\n");
       b.append("Init == " + String.join(" /\\ ", use.stream().map(v -> v.name + " = " + v.init).toList()) + (count ? " /\\ n = 0" : "") + "\n"); int acts = 0; StringBuilder next = new StringBuilder();
       for (int q = 0; q < 2 + r.nextInt(4) || acts == 0; q++) {
         Var v = use.get(r.nextInt(use.size())), w = one(3) ? use.get(r.nextInt(use.size())) : v; StringBuilder s = new StringBuilder("A" + acts + "(i, j, v) == " + v.steps[r.nextInt(v.steps.length)]); Set<String> did = new HashSet<>(List.of(v.name)); if (w != v) { s.append(" /\\ " + w.steps[r.nextInt(w.steps.length)]); did.add(w.name); }

@@ -12,7 +12,7 @@ namespace tlapm
 //   | Todo of command  (* must launch process *)
 //
 // and command = {
-//     line: string;  (* shell command line *)
+//     how: Launched.how;  (* sTLA+: a shell command line, or a question *)
 //     timeout: float;  (* delay before running timec *)
 //     timec: timeout_cont;  (* function to call after timeout *)
 //     donec: result -> float -> bool;
@@ -33,7 +33,7 @@ namespace tlapm
 //   | Stopped_timeout
 pub const Schedule.Immediate: u64 = 0
 pub const Schedule.Todo: u64 = 2
-pub const Schedule.line: u64 = 0
+pub const Schedule.how: u64 = 0
 pub const Schedule.timeout: u64 = 1
 pub const Schedule.timec: u64 = 2
 pub const Schedule.donec: u64 = 3
@@ -45,7 +45,7 @@ pub const Schedule.Stopped_timeout: u64 = 5
 
 // type process = {
 //     refid: int;
-//     pid: int;
+//     prover: Launched.prover;
 //     ofd: file_descr;
 //     start_time: float;
 //     dl: float;
@@ -54,7 +54,7 @@ pub const Schedule.Stopped_timeout: u64 = 5
 //     rest: (unit -> computation) list;
 // }
 pub const Schedule.refid: u64 = 0
-pub const Schedule.pid: u64 = 1
+pub const Schedule.prover: u64 = 1
 pub const Schedule.ofd: u64 = 2
 pub const Schedule.start_time: u64 = 3
 pub const Schedule.dl: u64 = 4
@@ -63,9 +63,9 @@ pub const Schedule.dc: u64 = 6
 pub const Schedule.rest: u64 = 7
 
 pub fn Schedule.temp_buf_init(vm: VM, sp: u64) fails { Ex } {
-    vm.set_global(634, caml_create_bytes(4096i64, vm, sp)?)
+    vm.set_global(635, caml_create_bytes(4096i64, vm, sp)?)
 }
-@inline(always) pub fn Schedule.temp_buf(vm: VM) -> V { vm.global(634) }
+@inline(always) pub fn Schedule.temp_buf(vm: VM) -> V { vm.global(635) }
 
 pub fn Schedule.read_to_stdout_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
     caml_ml_flush(a1, vm, sp)?
@@ -87,9 +87,6 @@ pub fn Schedule.read_to_stdout(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex }
 
 // Take a computation, launch the process and return the corresponding
 // [process] record.
-pub fn Schedule.launch_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    caml_ml_flush(a1, vm, sp)?
-}
 pub fn Schedule.launch_gettimeofday() -> f64 needs { Os } {
     caml_unix_gettimeofday(V.int(0))
 }
@@ -97,20 +94,17 @@ pub fn Schedule.launch_gettimeofday() -> f64 needs { Os } {
 @overflow(wrap) pub fn Schedule.launch(refid: i64, cmd: V, t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, cmd)
     vm.root(sp + 1, t)
-    System.harvest_zombies(vm, sp + 2)?
-    if vm.f(Params.verbose(vm), 0).b() {
-        {
-            let t = vm.f(cmd, Schedule.line).keep(vm, sp + 2)
-            let _ = vm.apply1(Printf.eprintf(lit(156496, "(11(\"launching process: \\\"\", 2(0, 11(\"\\\"\\n\", 0))), \"launc..."), vm, sp + 3)?, t, sp + 3)?
-        }
-        launch_flush(Stdlib.stderr(vm), vm, sp + 2)?
-    }
-    let t1 = System.launch_process(vm.f(cmd, Schedule.line), vm, sp + 2)?
-    let pid: i64 = vm.f(t1, 0).i()
-    let out_read = vm.f(t1, 1).keep(vm, sp + 2)
+    // sTLA+: a prover is a process, or a part of this program: [Launched] does
+    // what was done here for a process. These lines are here so that everything
+    // below stands in the same line as in the original: a message of this program
+    // has the number of its line in it, "Assertion failed" for 0 or more than 99
+    // provers at a time.
+    let t1 = Launched.launch(vm.f(cmd, Schedule.how), vm, sp + 2)?
+    let prover = vm.f(t1, 0).keep(vm, sp + 2)
+    let out_read = vm.f(t1, 1).keep(vm, sp + 3)
     let start_time: f64 = launch_gettimeofday()
-    let t2 = vm.flt(start_time + vm.f(cmd, Schedule.timeout).fl(vm), sp + 3).keep(vm, sp + 3)
-    vm.tuple8(V.int(refid), V.int(pid), out_read, vm.flt(start_time, sp + 4), t2, vm.f(cmd, Schedule.timec), vm.f(cmd, Schedule.donec), t, sp + 4)
+    let t2 = vm.flt(start_time + vm.f(cmd, Schedule.timeout).fl(vm), sp + 4).keep(vm, sp + 4)
+    vm.tuple8(V.int(refid), prover, out_read, vm.flt(start_time, sp + 5), t2, vm.f(cmd, Schedule.timec), vm.f(cmd, Schedule.donec), t, sp + 5)
 }
 
 // Launch the first process of [comps], if any.
@@ -142,7 +136,8 @@ pub fn Schedule.kill_process_close(a1: V, vm: VM, sp: u64) needs { Os } fails { 
 @overflow(wrap) pub fn Schedule.kill_process(now: f64, reason: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, reason)
     vm.root(sp + 1, d)
-    if reason != V.con(Schedule.Finished) { System.kill_tree(vm.f(d, Schedule.pid).i(), vm, sp + 2) }
+    // sTLA+:
+    Launched.over(vm.f(d, Schedule.prover), reason == V.con(Schedule.Finished), vm, sp + 2)
     kill_process_close(vm.f(d, Schedule.ofd), vm, sp + 2)?
     let t1 = vm.flt(now - vm.f(d, Schedule.start_time).fl(vm), sp + 2)
     vm.apply2(vm.f(d, Schedule.dc), reason, t1, sp)?
@@ -152,7 +147,7 @@ pub fn Schedule.kill_process_close(a1: V, vm: VM, sp: u64) needs { Os } fails { 
 @overflow(wrap) pub fn Schedule.kill_and_start_next(now: f64, reason: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, d)
     let success = kill_process(now, reason, d, vm, sp + 1)?.b()
-    if success { lit(156502, "[0]") } else {
+    if success { lit(156572, "[0]") } else {
         vm.tuple2(NIL, vm.cons(vm.tuple2(vm.f(d, Schedule.refid), vm.f(d, Schedule.rest), sp + 1), NIL, sp + 1), sp + 1)
     }
 }
@@ -206,7 +201,7 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
             let tc = vm.f(x, 0).keep(vm, sp + 1)
             let tmo: f64 = vm.f(x, 1).fl(vm)
             let t1 = vm.flt(tmo + vm.f(d, Schedule.start_time).fl(vm), sp + 2)
-            vm.tuple2(vm.cons(vm.tuple8(vm.f(d, Schedule.refid), vm.f(d, Schedule.pid), vm.f(d, Schedule.ofd), vm.f(d, Schedule.start_time), t1, tc, vm.f(d, Schedule.dc), vm.f(d, Schedule.rest), sp + 2), NIL, sp + 2), NIL, sp + 2)
+            vm.tuple2(vm.cons(vm.tuple8(vm.f(d, Schedule.refid), vm.f(d, Schedule.prover), vm.f(d, Schedule.ofd), vm.f(d, Schedule.start_time), t1, tc, vm.f(d, Schedule.dc), vm.f(d, Schedule.rest), sp + 2), NIL, sp + 2), NIL, sp + 2)
         }
     } else { vm.tuple2(vm.cons(d, NIL, sp + 1), NIL, sp + 1) }
 }
@@ -232,12 +227,12 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
         let running = List.flatten(newruns, vm, sp + 5).keep(vm, sp + 5)
         let tl = Stdlib.op_at(List.flatten(addtasks, vm, sp + 6), tl, vm, sp + 6).keep(vm, sp + 6)
         // Then compute the next deadline.
-        let dl: f64 = List.fold_left(fun(156508, "tlapm.Schedule.run_spin_fun2"), Stdlib.infinity(vm), running, vm, sp + 7)?.fl(vm)
+        let dl: f64 = List.fold_left(fun(156578, "tlapm.Schedule.run_spin_fun2"), Stdlib.infinity(vm), running, vm, sp + 7)?.fl(vm)
         if tl != NIL && (List.length(running, vm) < max_threads && now < dl) {
             // Then launch new tasks from the task list. This can take time, so
             // do it only until the deadline is up.
             if tl == NIL {
-                fail raise(vm.tuple2(Assert_failure, lit(156520, "(\"src/backend/schedule.ml\", 142, 14)"), sp + 7))
+                fail raise(vm.tuple2(Assert_failure, lit(156590, "(\"src/backend/schedule.ml\", 142, 14)"), sp + 7))
             } else {
                 let refid: i64 = vm.f(vm.f(tl, 0), 0).i()
                 let comps = vm.f(vm.f(tl, 0), 1)
@@ -246,7 +241,7 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
             }
         } else if running != NIL {
             // Finally, call select and treat the outputs and deadlines.
-            let outs = List.map(fun(156528, "tlapm.Schedule.run_spin_fun3"), running, vm, sp + 7)?.keep(vm, sp + 7)
+            let outs = List.map(fun(156598, "tlapm.Schedule.run_spin_fun3"), running, vm, sp + 7)?.keep(vm, sp + 7)
             let t3 = vm.flt(60.0, sp + 8).keep(vm, sp + 8)
             let t2 = Stdlib.min(vm.flt(dl - run_spin_gettimeofday2(), sp + 9), t3, vm)?.keep(vm, sp + 8)
             let delay: f64 = Stdlib.max(vm.flt(0.0, sp + 9), t2, vm)?.fl(vm)
@@ -275,8 +270,8 @@ pub fn Schedule.run_spin_select(a1: V, a2: V, a3: V, a4: f64, vm: VM, sp: u64) -
 }
 // run : int -> (int * (unit -> computation) list) list -> unit
 pub fn Schedule.run(max_threads: i64, tl: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
-    if max_threads >= 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(156532, "(\"src/backend/schedule.ml\", 114, 2)"), sp)) }
-    if max_threads < 100 {} else { fail raise(vm.tuple2(Assert_failure, lit(156540, "(\"src/backend/schedule.ml\", 115, 2)"), sp)) }
+    if max_threads >= 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(156602, "(\"src/backend/schedule.ml\", 114, 2)"), sp)) }
+    if max_threads < 100 {} else { fail raise(vm.tuple2(Assert_failure, lit(156610, "(\"src/backend/schedule.ml\", 115, 2)"), sp)) }
     try {
         // else we are done.
         run_spin(NIL, tl, max_threads, vm, sp)?

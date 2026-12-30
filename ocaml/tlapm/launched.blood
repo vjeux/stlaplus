@@ -1,0 +1,62 @@
+namespace tlapm
+
+// Translated from src/backend/launched.ml
+
+// sTLA+: a prover that works on an obligation. It is a process, or a part of this
+// program, see [Inside].
+
+// type how =
+// | Line of string
+// | Ask of (unit -> Inside.question * Unix.file_descr) * string ref
+pub const Launched.Line: u64 = 0
+pub const Launched.Ask: u64 = 2
+
+// type prover =
+// | Process of int
+// | Asked of Inside.question * string ref
+pub const Launched.Process: u64 = 0
+pub const Launched.Asked: u64 = 2
+
+// launch : how -> prover * Unix.file_descr
+@overflow(wrap) pub fn Launched.launch(how: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, UNIT)
+    if vm.con(how) == Launched.Line {
+        let line = vm.f(how, 0).keep(vm, sp + 1)
+        System.harvest_zombies(vm, sp + 2)?
+        if vm.f(Params.verbose(vm), 0).b() {
+            let _ = vm.apply1(Printf.eprintf(lit(156524, "(11(\"launching process: \\\"\", 2(0, 11(\"\\\"\\n\", 10(0)))), \"l..."), vm, sp + 2)?, line, sp + 2)?
+        }
+        let t = System.launch_process(line, vm, sp + 2)?
+        let pid: i64 = vm.f(t, 0).i()
+        let out = vm.f(t, 1).keep(vm, sp + 2)
+        vm.tuple2(vm.new1(Launched.Process, V.int(pid), sp + 3), out, sp + 3)
+    } else {
+        let ask = vm.f(how, 0).keep(vm, sp + 1)
+        let answer = vm.f(how, 1).keep(vm, sp + 2)
+        if vm.f(Params.verbose(vm), 0).b() {
+            let _ = Printf.eprintf(lit(156566, "(11(\"asking a prover that is a part of this program\\n\", 1..."), vm, sp + 3)?
+        }
+        let t = vm.apply1(ask, V.int(0), sp + 3)?
+        let question = vm.f(t, 0)
+        let out = vm.f(t, 1).keep(vm, sp + 3)
+        vm.tuple2(vm.new2(Launched.Asked, question, answer, sp + 4), out, sp + 4)
+    }
+}
+
+pub fn Launched.over_answer(a1: V, vm: VM, sp: u64) -> V needs { Os } {
+    ocaml_z3_answer(a1, vm, sp)
+}
+pub fn Launched.over_stop(a1: V) needs { Os } {
+    ocaml_z3_stop(a1)
+}
+// over : prover -> finished:bool -> unit
+@overflow(wrap) pub fn Launched.over(prover: V, finished: bool, vm: VM, sp: u64) needs { Os } {
+    if vm.con(prover) == Launched.Process {
+        let pid: i64 = vm.f(prover, 0).i()
+        if !finished { System.kill_tree(pid, vm, sp) }
+    } else {
+        let question = vm.f(prover, 0)
+        let answer = vm.f(prover, 1).keep(vm, sp)
+        if finished { vm.set(answer, 0, over_answer(question, vm, sp + 1)) } else { over_stop(question) }
+    }
+}

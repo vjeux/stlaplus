@@ -50,7 +50,7 @@ final class NullText {
       if (i > 1) s.append(", ");
       int dims = 0;
       while (d.charAt(i) == '[') { i++; dims++; }
-      if (d.charAt(i) == 'L') { int e = d.indexOf(';', i); s.append(name(d.substring(i + 1, e))); i = e; } else s.append(primitive(d.charAt(i)));
+      if (d.charAt(i) == 'L') { int e = d.indexOf(';', i); s.append(d.startsWith("java/lang/Object", i + 1) || d.startsWith("java/lang/String", i + 1) ? d.substring(i + 11, e) : name(d.substring(i + 1, e))); i = e; } else s.append(primitive(d.charAt(i)));
       while (dims-- > 0) s.append("[]");
     }
     s.append(')');

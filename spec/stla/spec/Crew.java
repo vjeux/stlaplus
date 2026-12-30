@@ -17,6 +17,8 @@ import java.util.*;
  * - With a symmetry each worker makes the words that are compared, with tables of its own ({@link Images}, {@link Keys}). The numbers of values are the same for all, so all of them find the same smallest words.
  *
  * TLC with several workers also finds the states in an order that depends on the time. The states themselves, how many next states they have, and whether something is violated do not depend on it.
+ *
+ * With a SYMMETRY or a VIEW the numbers of states can depend on the order. There they work in the order of one worker, see {@link #line}: the helpers only make the lists of next states, and the thread that has the store takes these one after the other, as they stand in the queue.
  */
 final class Crew {
   private static final int BLOCK = 64;
@@ -25,11 +27,7 @@ final class Crew {
   /** For tests: the most rows in a piece; how many states have to wait before a phase begins; it ends after so many pieces; and tables with so many places grow by the work of all. */
   static final int LARGE = Integer.getInteger("stla.compile.crew.large", 1 << 16);
   static final int LEAST = Integer.getInteger("stla.compile.crew.least", 4 * BLOCK); private static final int MOST = Math.max(1, Math.min(BLOCK, Integer.getInteger("stla.compile.crew.piece", BLOCK))), END = Integer.getInteger("stla.compile.crew.end", 0);
-  /**
-   * With a SYMMETRY, or with a VIEW that is more than some variables, several workers do not search together yet: the store does all alone. There the first state that is found stands for all that count as the same one. If these differ in something that decides about the next states, the numbers of states depend on the
-   * order. That is so with a counter that the view leaves out, and also where CHOOSE takes one of two model values that can change places. TLC with several workers nearly always prints the numbers of a single worker there, and the threads of a crew printed others in half of the runs.
-   * `-Dstla.compile.crew.keyed=true`, for tests: they do so all the same.
-   */
+  /** `-Dstla.compile.crew.keyed=true`, for tests: with a SYMMETRY or a VIEW, too, they find the states in any order. Then the numbers of states can be others in each run, see `line`. */
   static final boolean KEYED = Boolean.getBoolean("stla.compile.crew.keyed");
   /** What stands there for a row without a state instead of the number of the row that it came from. */
   static final int HOLE = Rows.NONE;
@@ -37,7 +35,13 @@ final class Crew {
   private static final int LEFT = 0, GROW = 1, TLC = 2, TERMS = 3, STOP = 4, TESTED = 5, SLOW = 6; private static final String[] WHY = {"nothing left", "more room", "TLC", "answers", "stopped", "test", "slow"};
 
   private final Store s; private int size; private final Hand[] hands;
-  Crew(Store s, int n) { this.s = s; size = n; hands = new Hand[n]; for (int i = 0; i < n; i++) hands[i] = new Hand(i); list = new long[2 * front() + 64]; next = end = front(); }
+  /**
+   * Whether the states are found in the order of one worker. Then the others only make the lists of next states, and the thread that has the store takes these in the order of the queue: it alone looks for the states and gives them their rows. So every run finds the same states in the same order, with the same numbers.
+   */
+  private final boolean order;
+  /** `-Dstla.compile.crew.order=true`, for tests: always so. */ static final boolean ORDER = Boolean.getBoolean("stla.compile.crew.order");
+  Crew(Store s, int n) { this(s, n, false); }
+  Crew(Store s, int n, boolean order) { this.order = order; ring = new Lists[order ? 4 * n : 0]; for (int i = 0; i < ring.length; i++) ring[i] = new Lists(); this.s = s; size = n; hands = new Hand[n]; for (int i = 0; i < n; i++) hands[i] = new Hand(i); list = new long[2 * front() + 64]; next = end = front(); }
 
   // ---------------------------------------------------------------- the states that wait
 
@@ -121,7 +125,7 @@ final class Crew {
   /** The store does not need the helpers any more. */
   synchronized void close() {
     over = true; for (Hand h : hands) synchronized (h) { h.notify(); } if (phases == 0) return;
-    StringBuilder b = new StringBuilder("crew of " + size + ", at most " + highest + " at once: " + phases + " phases"); for (int i = 0; i < WHY.length; i++) if (ends[i] > 0) b.append(", ").append(WHY[i]).append(' ').append(ends[i]); Run.count(b.append("; ").append(pieces).append(" pieces, taken ").append(takes).append(" times").toString()); phases = 0;
+    StringBuilder b = new StringBuilder("crew of " + size + (order ? " in the order of one" : "") + ", at most " + highest + " at once: " + phases + " phases"); for (int i = 0; i < WHY.length; i++) if (ends[i] > 0) b.append(", ").append(WHY[i]).append(' ').append(ends[i]); Run.count(b.append("; ").append(pieces).append(" pieces, taken ").append(takes).append(" times").toString()); phases = 0;
   }
 
   /** So many parts of the work wait. If they are enough for more than the workers of now, others come. Those that have nothing to do come first, and somebody else has told them. */
@@ -175,6 +179,34 @@ final class Crew {
   private void judge(long t) {
     if (slow(done - before, t)) { pause = penalty; penalty = Math.min(penalty * 2, 1 << 24); together = nanos = 0; } else if (nanos + t > WHILE) { penalty = 1 << 12; together = nanos = 0; } else { together += done - before; nanos += t; }
     stale = FAST && why == GROW;
+  }
+
+  // ---------------------------------------------------------------- in the order of one worker
+
+  /** The lists of some states, one behind the other in the queue: for the first `n` of them they are there, and whoever takes them makes those of the others. */
+  private static final class Lists { long[] out; final long[] at = new long[Loop.MANY + 1]; int from, to, n, level; boolean ready; }
+  /** The lists that somebody makes or that wait: number k stands at the place k % length. So many were begun, and so many were taken. */
+  private final Lists[] ring; private long begun1, taken;
+  /** The next state that nobody makes a list for, and the end of those that are there; the level of the state that is taken now, and where the next level begins. */
+  private int next1, ready1, level1, turn1;
+  /** So many states get their lists together: as many as take about 50 microseconds. It is measured all the time: at the beginning everything is slower. */
+  private int share1 = 1; private long cost1, did1; /** Whether the thread that takes the lists waits for the next one. */ private boolean waits1;
+  /** One phase. The states from `head` to `end` wait; the first of them has the level `level`, and those from `turn` on the next one. Afterwards {@link #first} is the first state that is not done, and {@link #top} the end of all. */
+  void line(int head, int end, int level, int turn) {
+    next1 = first1 = head; ready1 = top = end; level1 = level; turn1 = turn; begun1 = taken = 0; waits1 = false; for (Lists l : ring) l.ready = false; states = end; done = before = head; tested = 0; s.engine.terms.again();
+    phases++; busy = true; begin = System.nanoTime(); synchronized (this) { moving = false; ending = false; idle = 0; joined = active = 1; }
+    try { hands[0].takes(); } catch (Throwable e) { failed(e); } synchronized (this) { if (!ending) finish(STOP); active--; while (active > 0) try { wait(); } catch (InterruptedException e) { } }
+    if (bad != null) throw new IllegalStateException("a worker has failed: " + bad, bad); ends[why]++; judge(System.nanoTime() - begin); if (FAST && done >= asks1) { asks1 = (long) done * 4; pause = 0; stale = true; } vain = why == GROW && done == before ? vain + 1 : 0;
+    if (Terms.TWICE) s.engine.terms.sound(); for (int i = 0; i < joined; i++) hands[i].through();
+  }
+  private int first1; int first() { return first1; }
+  /** After so many states the store does some alone again: at the beginning most of the time goes into what comes up for the first time, and what one worker does in a second is many times as much later. */ private long asks1 = 256;
+  /** The next states to make lists for; null if there are none now, or too many lists wait. */
+  private Lists claim() {
+    // From this level on fewer states may wait than TLC's queue has on a page, see `Store.cap`. The store does these alone.
+    if (ending || next1 == ready1 || begun1 - taken == ring.length || (next1 < turn1 ? level1 : level1 + 1) >= Store.DEEP) return null; Lists l = ring[(int) (begun1++ % ring.length)]; int z = next1 < turn1 ? Math.min(ready1, turn1) : ready1;
+    // Where few wait, all of them should get some.
+    l.from = next1; l.level = next1 < turn1 ? level1 : level1 + 1; l.to = next1 = Math.min(z, next1 + Math.max(1, Math.min(share1, (ready1 - next1) / (2 * joined)))); l.n = 0; l.ready = false; pieces++; return l;
   }
 
   // ---------------------------------------------------------------- what the workers share during a phase
@@ -275,7 +307,7 @@ final class Crew {
     void begin() {
       Store t = s; if (w == null) { w = new long[Loop.LENGTH + 32]; out = new long[4096]; } if (regs == null || regs.length != t.regs.length + 32) regs = new long[t.regs.length + 32]; if (tregs == null || tregs.length != t.tregs.length + 32) tregs = new long[t.tregs.length + 32];
       if (w.length != t.words.length + 32) w = Arrays.copyOf(w, t.words.length + 32); System.arraycopy(t.words, Loop.LENGTH, w, Loop.LENGTH, t.words.length - Loop.LENGTH); // which conditions of the invariants have to be looked at
-      t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out.length < 2 + 2 * t.mach.most) out = new long[2 + 2 * t.mach.most]; out[1] = out.length - t.mach.most;
+      t.rows.tell(w); w[Loop.CODE] = t.code; System.arraycopy(t.testAt, 0, w, Loop.TEST, 4); if (out == null || out.length < 2 + 2 * t.mach.most) out = new long[Math.max(4096, 2 + 2 * t.mach.most)]; out[1] = out.length - t.mach.most;
       credit = 0; if (view == null) view = new Terms(t.engine.terms); view.look(); answers = view.table; stuck = -1; left = stop = has = at = news = 0;
       Images.Rows r = t.images(); fills = r != null; if (fills) { if (keys == null || !keys.of(r)) keys = r.view(view, hands.length); keys.look(); }
     }
@@ -291,7 +323,74 @@ final class Crew {
     void rest() { while (has > at) { long p = mine[--has]; front(first(p), Crew.count(p), Crew.level(p)); } if (stuck < 0) { front(left, stop - left, deep); return; } front(stuck + 1, stop - stuck - 1, deep); front(left, stuck - left, deep); }
     void stuck() { if (stuck < 0) return; front(stuck, 1, deep); begun.put(stuck, found); }
 
-    void go() { if (moving) move(); else work(); }
+    void go() { if (moving) move(); else if (order) help1(); else work(); }
+
+    /** In the order of one worker: this one makes lists until the phase is over. */
+    private void help1() {
+      try { begin(); } catch (OutOfMemoryError e) { return; }
+      for (; ; ) {
+        Lists l; synchronized (Crew.this) { while ((l = claim()) == null) { if (ending) return; idle++; try { Crew.this.wait(); } catch (InterruptedException e) { } idle--; } }
+        make(l);
+      }
+    }
+    /** Makes these lists, as far as that is possible while the others go on. What is not possible is for whoever takes them. */
+    private void make(Lists l) {
+      int n = 0; long t = System.nanoTime(); try { n = make(l.from, l.to, l.level); if (n > 0) { long[] o = l.out; System.arraycopy(w, Loop.AT, l.at, 0, n + 1); l.out = out; out = o; } } catch (OutOfMemoryError e) { n = 0; }
+      t = System.nanoTime() - t;
+      synchronized (Crew.this) {
+        l.n = n; l.ready = true; cost1 += t; did1 += n; if (cost1 > 1000000) { share1 = (int) Math.max(1, Math.min(MOST, did1 * 50000 / cost1)); cost1 /= 2; did1 /= 2; }
+        if (waits1 && l == ring[(int) (taken % ring.length)]) { waits1 = false; Crew.this.notifyAll(); }
+      }
+    }
+    /** How many of these states have their lists now, from the first one on. */
+    private int make(int from, int to, int level) {
+      Run.fails(); long[] w = this.w; if (out == null || out.length < 2 + 2 * s.mach.most) out = new long[Math.max(4096, 2 + 2 * s.mach.most)]; out[1] = out.length - s.mach.most;
+      w[Loop.HEAD] = w[Loop.AHEAD] = from; w[Loop.LEVEL] = level; w[Loop.LISTS] = 0; w[Loop.LIMIT] = to; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; mild = true; try { return lists(from) && fill(from) ? (int) w[Loop.LISTS] : 0; } finally { mild = false; stuck = -1; }
+    }
+    /** Whether nothing ends if it can't do something: it only makes lists. */ private boolean mild;
+
+    /** The thread that has the store takes all lists, one after the other. */
+    private void takes() {
+      try { begin(); } catch (OutOfMemoryError e) { give(GROW); return; }
+      long[] w = this.w; int n = s.width + 2; w[Loop.SIZE] = w[Loop.START] = top; w[Loop.ROOM] = room1(); from = base = top; deepest = 0; did = 0;
+      while (!ending) {
+        if ((taken & 7) == 0) { made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; synchronized (Crew.this) { Crew.this.look(); } if (ending) break; } if (END > 0 && ++tested > END) { give(TESTED); break; }
+        if (s.engine.terms.written) { give(STOP); break; } // from now on the store has to look at each page of TLC's queue, see `Store.turn`
+        Lists l = null, mine = null; int more = 0;
+        synchronized (Crew.this) {
+          if (first1 == ready1) { finish(LEFT); break; } if (taken == begun1 && (first1 < turn1 ? level1 : level1 + 1) >= Store.DEEP) { finish(STOP); break; }
+          for (; ; ) {
+            if (taken < begun1 && ring[(int) (taken % ring.length)].ready) { l = ring[(int) (taken % ring.length)]; break; }
+            // The next one is not there yet. So this one makes lists, too, and somebody else comes if there is enough for all.
+            if (joined < size && idle == 0 && (ready1 - next1) / share1 > 2 * joined) { more = joined++; active++; highest = Math.max(highest, joined); } if ((mine = claim()) != null) break; if (ending) break;
+            waits1 = true; try { Crew.this.wait(); } catch (InterruptedException e) { }
+          }
+        }
+        if (more > 0) Crew.this.call(more, more + 1); if (mine != null) { make(mine); continue; } if (l == null) break;
+        int me = l.from, level = l.level; if (l.n > 0) { long[] o = out; out = l.out; l.out = o; System.arraycopy(l.at, 0, w, Loop.AT, l.n + 1); if (!in(me, l.n, level, false)) break; me += l.n; }
+        while (me < l.to && (l.n = make(me, l.to, level)) > 0) { if (!in(me, l.n, level, false)) break; me += l.n; } if (ending) break;
+        if (me < l.to) { w[Loop.HEAD] = w[Loop.AHEAD] = me; w[Loop.LISTS] = 0; w[Loop.LIMIT] = me + 1; w[Loop.PHASE] = 0; w[Loop.STOP] = 1; w[Loop.LEVEL] = level; if (!lists(me) || !fill(me)) break; if (!in(me, 1, level, false)) break; if (me + 1 < l.to) { synchronized (Crew.this) { l.from = me + 1; l.n = 0; } continue; } }
+        // Whoever has nothing to do comes back when there is room for many lists.
+        synchronized (Crew.this) { taken++; if (idle > 0 && begun1 - taken <= ring.length / 2 && next1 < ready1) Crew.this.notifyAll(); }
+      }
+      made += w[Loop.WORDS] / n; w[Loop.WORDS] = 0; if (stuck >= 0) Crew.this.begun.put(stuck, found);
+    }
+    private long room1() { return Math.min(Math.min(s.rows.rooms(), s.most), s.last()); }
+    /** Looks for the next states of `n` states from `me` on, whose lists are there. False if the phase is over. */
+    private boolean in(int me, int n, int level, boolean again) {
+      long[] w = this.w; int had = (int) w[Loop.SIZE]; long k = had + (out[0] - 2) / (s.width + 2);
+      if (k > w[Loop.ROOM]) { if (k > Math.min(s.most, s.last()) || !rows(k)) { asked1(k - had); return give(GROW); } w[Loop.ROOM] = room1(); }
+      if (me == turn1) { synchronized (Crew.this) { turn1 = had; level1++; } }
+      w[Loop.HEAD] = w[Loop.AHEAD] = me; w[Loop.COUNT] = w[Loop.NEXT] = w[Loop.LISTS] = n; w[Loop.LIMIT] = me + n; w[Loop.LEVEL] = level; w[Loop.STOP] = 0; w[Loop.PHASE] = fills ? 3 : 2; asked = -1;
+      boolean ok; try { ok = states(); } finally {
+        int z = (int) w[Loop.SIZE]; if (z > had) { s.rise(had, level + 1); deepest = Math.max(deepest, level + 1); Crew.this.deepest = Math.max(Crew.this.deepest, level + 1); }
+        synchronized (Crew.this) { first1 = (int) w[Loop.HEAD]; done = first1; states = ready1 = top = z; if (idle > 0 && z > had && begun1 - taken <= ring.length / 2) Crew.this.notifyAll(); }
+      }
+      return ok && !ending;
+    }
+    private void asked1(long n) { synchronized (Crew.this) { Crew.this.asked = Math.max(Crew.this.asked, n); } }
+    /** After a phase. */
+    void through() { if (view != null) view.gives(); answers = null; if (me == 0 && w != null) { s.host.done(made, w, Loop.DEGREE, deepest); made = 0; deepest = 0; } }
     private void work() {
       // Without memory for that, there is no such worker, and the store sees how it goes on.
       try { begin(); } catch (OutOfMemoryError e) { give(GROW); return; }
@@ -312,7 +411,7 @@ final class Crew {
       did += to - from;
     }
     private int search() { return Machine.search(s.shared, w, out, regs, tregs, answers, s.engine.terms.cells); }
-    private boolean give(int why) { synchronized (Crew.this) { finish(why); } return false; }
+    private boolean give(int why) { if (mild) return false; synchronized (Crew.this) { finish(why); } return false; }
     /** Makes the next states of the states from `head` on, of all or of the first ones. Nobody can see anything of that yet. */
     private boolean lists(int head) {
       long[] w = this.w; int most = s.mach.most;
@@ -321,7 +420,7 @@ final class Crew {
         if (k == Loop.CODE_SAYS + 3) { if (!answer(regs, s.whole.ask)) { stuck = head + (int) w[Loop.NEXT]; found = 0; return give(TERMS); } }
         else if (k == Loop.CODE_SAYS + 2) {
           // As in `Store.go`: too many for the lists means fewer states ahead. If those of one state are too many, TLC does it.
-          if (out.length * 2L > Math.max(1 << 14, Engine.WORDS / size)) { int i = (int) w[Loop.NEXT]; if (i == 0) { stuck = head; found = 0; return give(TLC); } out[0] = w[Loop.AT + i]; w[Loop.COUNT] = i; k = search2(); if (k == Loop.LISTED) return true; throw new IllegalStateException("lists that do not end"); }
+          if (out.length * 2L > Math.max(1 << 14, Engine.WORDS / (order ? 5 * size : size))) { int i = (int) w[Loop.NEXT]; if (i == 0) { stuck = head; found = 0; return give(TLC); } out[0] = w[Loop.AT + i]; w[Loop.COUNT] = i; k = search2(); if (k == Loop.LISTED) return true; throw new IllegalStateException("lists that do not end"); }
           try { out = Arrays.copyOf(out, Math.max(out.length * 2, (int) out[0] + 2 * most)); } catch (OutOfMemoryError e) { stuck = head + (int) w[Loop.NEXT]; found = 0; return give(TLC); } out[1] = out.length - most;
         } else throw new IllegalStateException("the code for a whole state asks");
       }

@@ -80,10 +80,12 @@ final class Nulls {
     for (String t : Model.descs(f, k.externalType(f.types).getParameterTypes())) s.append(i++ == 0 ? "" : ", ").append(type(t));
     s.append(')');
   }
+  /** Java leaves the package out wherever the type of a parameter begins with one of these two names, so in `StringBuffer`, too. The class of the method has to be one of them. */
+  private static String parameter(String flat) { return flat.startsWith("java.lang.Object") || flat.startsWith("java.lang.String") ? flat.substring(10) : flat; }
   private static String type(String t) {
     switch (t.charAt(0)) {
       case '[': return type(t.substring(1)) + "[]";
-      case 'L': return name(t.substring(1, t.length() - 1));
+      case 'L': return parameter(t.substring(1, t.length() - 1));
       case 'I': return "int";
       case 'J': return "long";
       case 'Z': return "boolean";

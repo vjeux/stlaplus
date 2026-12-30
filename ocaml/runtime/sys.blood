@@ -39,6 +39,10 @@ pub shareable extern service Os {
     fn rename(@ptr a: [u8], @ptr b: [u8]) -> i32 fails { std.os.Errno } = "stla_rename";
     fn chdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "oc_chdir";
     fn copy_file(@ptr from: [u8], @ptr to: [u8]) -> i32 = "oc_copy_file";
+    fn z3_start(tokens: [u8], names: [u8], work: u64, statistics: i32, mut fd: Int) -> u64 = "z3x_start";
+    fn z3_stop(question: u64) = "z3x_stop";
+    fn z3_length(question: u64) -> u64 = "z3x_length";
+    fn z3_answer(question: u64, @ptr mut to: [u8]) = "z3x_answer";
     fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_getdents64";
     fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_readlink";
     fn isatty(fd: i32) -> i32 = "stla_isatty";
@@ -184,6 +188,25 @@ pub fn caml_sys_file_exists(name: V, vm: VM) -> bool needs { Os } { vm.file_mode
 @inline(never) pub fn caml_sys_is_directory(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x4000 }
 pub fn caml_sys_is_regular_file(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x8000 }
 @inline(never) pub fn caml_sys_remove(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+/// What `Inside` of tlapm needs, see util/inside.ml: a Z3 that is a part of this program, see library/ask.c in its package. A question is an address there.
+// pure
+pub fn ocaml_z3_inside(u: V) -> bool { true }
+@inline(never) pub fn ocaml_z3_start(tokens: V, names: V, limit: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = vm.text(tokens, 0, vm.bytes(tokens))
+    let n = vm.text(names, 0, vm.bytes(names))
+    let fd = Int { n: 0 }
+    // A thousandth of a second of Z3's work, see `limit` in shell/main.cpp.
+    let q = Os.z3_start(t, n, limit.to_u64() * 14000000, 0, mut fd)
+    if q == 0 { fail vm.failwith("the system has no thread for Z3", sp) }
+    vm.tuple2(V.int(q.to_i64()), V.int(fd.n.to_i64()), sp)
+}
+pub fn ocaml_z3_stop(question: V) needs { Os } { Os.z3_stop(question.i().to_u64()) }
+@inline(never) pub fn ocaml_z3_answer(question: V, vm: VM, sp: u64) -> V needs { Os } {
+    let q = question.i().to_u64()
+    let b: Vec<u8> = std.Vec.zeroed_u8(Os.z3_length(q) + 1)
+    Os.z3_answer(q, mut b)
+    vm.string(b[0..b.len() - 1], sp)
+}
 /// What `Files` of tlapm needs, see util/files.ml: `cp -p`, and when a file was changed last, in seconds and nanoseconds.
 @inline(never) pub fn ocaml_copy_file(from: V, to: V, vm: VM) -> bool needs { Os } { if !vm.no_zero(from) || !vm.no_zero(to) { return false }; Os.copy_file(vm.c_string(from), vm.c_string(to)) != 0 }
 @inline(never) pub fn ocaml_path_time(path: V, vm: VM, sp: u64) -> V needs { Os } {

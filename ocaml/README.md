@@ -453,12 +453,15 @@ original ones have 15.7 MB for `tlapm` alone.
 
 ## Building
 
+Z3 is a part of `tlapm`, as a package, and Blood wants all packages of a program in one directory. So copy it here first:
+
 ```
-blood build main --lto thin --pgo use=ocaml.profdata -o stla_ocaml
+cp -r ../cpp/z3 z3
+blood build --lto thin --pgo use=ocaml.profdata -o stla_ocaml
 ./stla_ocaml ptl_to_trp -i formula.ptl
 ```
 
-The file `ocaml.profdata` says how often each part of the program runs, which saves a sixth of the time. It needs the version of
+The file `ocaml.profdata` says how often each part of the program runs, also of Z3, which saves a sixth of the time. It needs the version of
 Clang that wrote it (23), and the compiler warns when parts of it no longer fit. Without `--pgo` it works too. To make it again,
 build with `--pgo generate`, run the programs on typical files with `LLVM_PROFILE_FILE=%p.profraw`, and put the results together
 with `llvm-profdata merge -sparse -o ocaml.profdata *.profraw`. For that build, `"_exit"` in `runtime/sys.blood` and in
@@ -476,8 +479,8 @@ the proof (`SMTT(20)`) and in `--stretch`. That goes by the clock, so whether a 
 what else it does. [An issue of tlapm](https://github.com/tlaplus/tlapm/issues/281) is about that; for Z3 it has `SMTT("r5")`, which counts, and for
 the others nothing.
 
-Here the provers count what they do, and a limit is an amount of it. This is one of two places where the programs are not the originals, the
-other one is below. The changes are in three patches, which the translators read: `ocaml/limits.patch` for tlapm, `cpp/z3/limits.patch` and `cpp/ls4/limits.patch`. Zenon and
+Here the provers count what they do, and a limit is an amount of it. This is one of three places where the programs are not the originals, the
+others are below. The changes are in three patches, which the translators read: `ocaml/limits.patch` for tlapm, `cpp/z3/limits.patch` and `cpp/ls4/limits.patch`. Zenon and
 Isabelle need none, their runtimes count.
 
 | Prover | What is counted | A second is |
@@ -514,7 +517,7 @@ For one trivial theorem the original starts about 20 programs before and after t
 `cp`, `ls`, `tail` and `rm` for the history of the fingerprints, each prover for its version. It also reads its own file, for a checksum that
 is only needed with `TLAPM_CACHE`. Here it does the same itself: `ocaml/starts.patch`, behind `ocaml/limits.patch`. `tlapm --version` takes 5 ms instead of 49,
 and a run for that theorem without a prover (`--noproving`) 19 instead of 70 on the machine of these measurements. What is left is asking the provers for their versions.
-`built_in` in `src/params.ml` is for provers that are a part of the program, so that nobody has to be asked: with all of them it is 6 ms and no other program.
+Z3 is a part of the program, see below, so nobody has to ask it. With all four provers in it a run takes 6 ms and starts no other program; `built_in` in `src/params.ml` is the list.
 
 What the original does is kept: the same files with the same modes, owners, access lists and times to the nanosecond, also after errors, and the messages of
 `mkdir`, `ls` and `rm` in GNU's words. Four things are different, and are meant to be:
@@ -524,15 +527,65 @@ What the original does is kept: the same files with the same modes, owners, acce
 - With `` ` `` in the name of the cache, that line of the original also prints an error of the shell.
 - Without `ps` in `PATH` the original ends at once. Here it isn't needed on Linux.
 - The original starts `ps` each time it stops a prover, and that takes it about 10 ms. Here a prover is stopped at once. With several provers at a time, the messages
-  about other obligations can therefore come before those about the one that was stopped, instead of behind them. That shows in two of the 21 scenes of
-  `tests/commands.ml`, those with two provers at a time that are stopped one by one. In 12 runs of them the messages were the same as the original's each time, and in 8 their
-  order was another one. With 15 ms of waiting in front of each kill, in the same sources built with OCaml, all 21 scenes are as with the original.
+  about other obligations can therefore come before those about the one that was stopped, instead of behind them. That shows in one of the 21 scenes of
+  `tests/commands.ml`, "stop one of two". With 15 ms of waiting in front of each kill, in the same sources built with OCaml, it is as with the original. In "time limits, two provers"
+  the order changes, too, but there it also does from one run of the original to the next.
 
 Two tlapm at the same time in one directory can end with an error, here as well as in the original: they take turns with one file. In 40 runs of the original
 there were 2.
 
 `tests/history.ml` does 115 runs with each of the two programs, in 23 ways, and compares the cache after each: names, modes, owners, access lists, sizes, content without its
 dates, and the times of what is older than these runs. The only run that differs is the one with `` ` ``. All 582 modules print the same as the original's. On a Mac this was not tried.
+
+## Z3 is a part of the program
+
+The original writes each question for Z3 to a file and starts `/bin/sh`, and that starts `z3`, which reads the file. Here Z3 (`cpp/z3`) is a package of this program. `tlapm` gives it the question
+in memory, and it answers on a thread of its own: `ocaml/inside.patch`, behind the other two. A quick question (387 of them, one at a time) takes 2.7 ms of the processor on average, 4.9 with a process, and 9.6
+with the original's Z3.
+
+- **The question isn't a text any more.** Z3's parser is the same, but it gets its tokens from `Smtlib.tokens` instead of finding them in a text (`scan_told` in `cpp/z3/limits.patch`). They are the
+  ones that it would have found: 2,681 of 2,681 questions of the 582 modules have the same. So Z3 does the same steps: 3,237 of 3,477 questions get the same answer with the same statistics, 238 reach
+  the limit of one second in both, and two have another line number in a message, because there are no lines now.
+- **Each question has a memory of its own,** and they share nothing. What Z3 does before the first declaration is done once and copied for each question. When a question is over, its memory is given back.
+- **Stopping:** `stop` and `kill` from the Toolbox, a limit, and the end of `tlapm` end it at once. With several questions at a time each has its thread, as many as `--threads` says.
+- **Your own Z3** is still a program: if `lib/tlapm/backends/bin` has a `z3`, or with `--solver` or `TLAPM_SMT_SOLVER`, everything is as in the original.
+- What Z3 says about an unknown logic (`--smt-logic FOO`) has another line number, and `--verbose` says that a prover is asked instead of its command line. With `--debug tempfiles` the questions are there as
+  texts, with the answers.
+- If the memory of the machine is full, `tlapm` ends with Z3, because they are one program.
+
+## Strings with quotes
+
+The original writes the strings of a module into the questions as they are. For some of them the prover reads something else than what stands in the module, and then the original can prove what is wrong.
+Each of these modules ends with "All 7 obligations proved":
+
+```
+THEOREM Wrong == "a|))(assert false)(check-sat)(exit)" = "b" BY Z3
+THEOREM Worse == "a|))(assert false)(check-sat)(exit)" = "b" => FALSE BY Z3
+THEOREM False == FALSE BY Wrong, Worse
+```
+```
+THEOREM Wrong == "a'') = (''a'')) | ((''a" = "b" BY Isa
+THEOREM Worse == "a'') = (''a'')) | ((''a" = "b" => FALSE BY Zenon
+THEOREM False == FALSE BY Wrong, Worse
+```
+```
+THEOREM Wrong == "a\\'b" = "a'b" BY Isa
+THEOREM Other == "a\\'b" # "a'b" BY Zenon
+THEOREM False == FALSE BY Wrong, Other
+```
+
+In the first one the `|` ends a name in the question, and the rest of the string is a command for Z3. In the second one `''` ends the string for Isabelle. In the third one a backslash and a quote are only
+a quote for Isabelle. `tlapm -C` accepts the whole first module, and in the other two it accepts `Wrong` if that has an assumption (`BY T, Isa`). No prover has to be named: with `OBVIOUS` all three are proved as well.
+
+Here none of them is proved:
+
+- Z3 gets names, not texts, so nothing in a string can end one. Strings with `;`, `'`, `{` or `|`, for which the original's Z3 only reports an error, are proved now if they are different.
+- For Isabelle a quote is written as `\\'` where two would meet. It has no way to write a backslash, so an obligation with a string that has one fails with "Unsupported string", except for `\"`. `tlapm -C` says
+  that such a proof "cannot be checked", as with everything that it can't write for Isabelle, and goes on.
+- A string with an escape that TLA+ doesn't have (`"\q"`, `"\101"`) isn't sent to Z3. SANY refuses such a module, tlapm's own parser doesn't.
+
+`tests/strings.ml` makes pairs of strings from pieces that mean something in one of these languages and asks each prover whether they are the same and whether they are not. In 39 pairs the original proves 7 wrong
+theorems, this port none, and none in 240 other pairs.
 
 ## A proof manager with all of its provers
 
@@ -564,20 +617,20 @@ parentheses deep.
 `BPConProof` needs five minutes and was left out.
 
 To build it yourself: the proof manager looks for its library and its provers beside its own directory. These commands, from the
-root of a checkout, make a complete one in `$D`: `tlapm` and its language server, Zenon and `ptl_to_trp` from this directory, Z3
-and LS4 from `cpp`, Isabelle from `sml`. Nothing of the original is in it. The archives also have the two jars of tlapm's own
+root of a checkout, make a complete one in `$D`: `tlapm` with Z3 in it, its language server, Zenon and `ptl_to_trp` from this directory,
+LS4 from `cpp`, Isabelle from `sml`. Nothing of the original is in it. The archives also have the two jars of tlapm's own
 ones, `tla2tools.jar` for `--parser sany` and `CommunityModules.jar`.
 
 ```
 D=$HOME/stla; B=$D/lib/tlapm/backends; I=$B/Isabelle-install
 mkdir -p $D/bin $B/bin $I/poly $I/heaps $I/etc
 cp -r ocaml/library $D/lib/tlapm/stdlib
-(cd ocaml && blood build main --lto thin --pgo use=ocaml.profdata -o $D/bin/tlapm)
+cp -r cpp/z3 ocaml/z3
+(cd ocaml && blood build --lto thin --pgo use=ocaml.profdata -o $D/bin/tlapm)
 ln $D/bin/tlapm $D/bin/tlapm_lsp
 ln $D/bin/tlapm $B/bin/zenon
 ln $D/bin/tlapm $B/bin/ptl_to_trp
 (cd cpp/ls4 && blood build --lto thin --pgo use=ls4.profdata -o $B/bin/ls4)
-(cd cpp/z3 && blood build --lto thin --pgo use=z3.profdata -o $B/bin/z3)
 (cd sml && blood build --lto thin --pgo use=isabelle.profdata -o $I/poly/poly && $I/poly/poly --build isabelle --save $I/heaps/Options)
 printf Isabelle2025 > $I/etc/ISABELLE_IDENTIFIER
 $D/bin/tlapm Example.tla
@@ -608,6 +661,7 @@ directories it wants.
 - `tests/sany_answers.ml` damages what SANY answers and compares what tlapm and its port say about it.
 - `tests/messages.ml` writes the modules that tlapm refuses, `tests/broken.ml` damages modules and inputs of Zenon, and
   `tests/broken_sessions.ml` the messages to the language server.
+- `tests/strings.ml` asks each prover about strings that mean something in its language, see "Strings with quotes".
 - `tests/history.ml` runs tlapm many times in one directory, with a history that is old, damaged, read only, a link or full of other things, and
   compares all files in the cache with those of the original.
 - `tests/situations.ml` tries files, options, variables and outputs that are not as they should be, with all of these programs.

@@ -427,6 +427,10 @@ namespace z3
     errdefer svector_char.dtor(this + smt2.scanner.m_cache, mem, sp)
     svector_char.ctor(this + smt2.scanner.m_cache_result, mem, sp)
     errdefer svector_char.dtor(this + smt2.scanner.m_cache_result, mem, sp)
+    mem.set_u64(this, smt2.scanner.m_told, mem.u64(smt2.scanner.g_told))
+    mem.set_u64(this, smt2.scanner.m_told_names, mem.u64(smt2.scanner.g_told_names))
+    svector_symbol.ctor(this + smt2.scanner.m_told_symbols, mem, sp)
+    errdefer svector_symbol.dtor(this + smt2.scanner.m_told_symbols, mem, sp)
     {
         let i: i32 = 0
         while i < 256 {
@@ -478,11 +482,114 @@ namespace z3
     mem.set_i8(this, smt2.scanner.m_normalized + 63, 97)
     mem.set_i8(this, smt2.scanner.m_normalized + 47, 97)
     mem.set_i8(this, smt2.scanner.m_normalized + 44, 97)
-    smt2.scanner.next(this, mem, sp)?
+    if !(mem.u64(this, smt2.scanner.m_told) != 0) {
+        smt2.scanner.next(this, mem, sp)?
+    }
+}
+
+pub const smt2.scanner.g_told: u64 = 417168  // u64
+
+pub const smt2.scanner.g_told_names: u64 = 417176  // u64
+
+// sTLA+: each token is a number, 7 bits in a byte, the lowest first; the 8th bit says that there are more. Two bits are its kind, the others a number N:
+//   0  a parenthesis that opens (N = 0) or closes (1), or the end (2)
+//   1  the symbol with the number N
+//   2  the number N
+//   3  N / 2 is the number of a keyword (N even), or of the digits of a number (odd)
+// Names are numbered in the order in which they come for the first time, and lie one behind the other in that order, each with a zero byte behind it.
+@overflow(wrap) pub fn smt2.scanner.told_symbol(this: u64, n: u32, move mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 16
+    while n >= vector_symbol_false.size(this + smt2.scanner.m_told_symbols, mem) {
+        mem.set_u64(g_work, 0, mem.u64(g_work) + 200)
+        symbol.ctor_char_p(fp, mem.u64(this, smt2.scanner.m_told_names), mem, fp)
+        mem.set_u64(fp, 8, mem.u64(fp))
+        let _ = vector_symbol_false.push_back_symbol_r_2(this + smt2.scanner.m_told_symbols, fp + 8, mem, fp)
+        let t1: u64 = c.strlen(mem.u64(this, smt2.scanner.m_told_names), mem) + 1
+        mem.set_u64(this, smt2.scanner.m_told_names, mem.u64(this, smt2.scanner.m_told_names) + t1)
+    }
+    return mem.u64(vector_symbol_false.op_index_unsigned_int(this + smt2.scanner.m_told_symbols, n, mem))
+}
+
+@overflow(wrap) pub fn smt2.scanner.scan_told(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let c_: u32 = 0
+    let shift: u32 = 0
+    let begin: u64 = mem.u64(this, smt2.scanner.m_told)
+    let b: u8 = 0
+    loop {
+        let t1: u64 = mem.u64(this, smt2.scanner.m_told)
+        mem.set_u64(this, smt2.scanner.m_told, t1 + 1)
+        b = mem.u8(t1)
+        c_ |= (b.to_i32() & 127).to_u32() << shift
+        shift += 7
+        if !(b.to_i32() & 128 != 0) { break }
+    }
+    let n: u32 = c_ >> 2
+    match c_ & 3 {
+        0 => {
+            if n < 2 {
+                return if n == 0 { smt2.scanner.LEFT_PAREN } else { smt2.scanner.RIGHT_PAREN }
+            }
+            mem.set_u64(this, smt2.scanner.m_told, begin)
+            return smt2.scanner.EOF_TOKEN
+        }
+        1 => {
+            { let v = smt2.scanner.told_symbol(this, n, mem, fp); mem.set_u64(this, smt2.scanner.m_id, v) }
+            return smt2.scanner.SYMBOL_TOKEN
+        }
+        2 => {
+            {
+                rational.ctor_unsigned_int(fp, n, mem, fp)
+                defer rational.dtor(fp, mem, fp)
+                let _ = rational.op_assign_rational_r(this + smt2.scanner.m_number, fp, mem)
+            }
+            return smt2.scanner.INT_TOKEN
+        }
+        _ => {
+            {
+                let s: u64 = smt2.scanner.told_symbol(this, n / 2, mem, fp)
+                if n % 2 == 0 {
+                    mem.set_u64(this, smt2.scanner.m_id, s)
+                    return smt2.scanner.KEYWORD_TOKEN
+                }
+                let d: u64 = symbol.bare_str(s)
+                let neg: bool = mem.i8(d).to_i32() == 45
+                {
+                    rational.ctor_int(fp, 0, mem, fp)
+                    defer rational.dtor(fp, mem, fp)
+                    let _ = rational.op_assign_rational_r(this + smt2.scanner.m_number, fp, mem)
+                }
+                d += bool_i32(neg).to_u64()
+                while mem.i8(d) != 0 {
+                    mem.set_u64(g_work, 0, mem.u64(g_work) + 200)
+                    {
+                        rational.ctor_int(fp + 32, mem.i8(d).to_i32() - 48, mem, fp)
+                        defer rational.dtor(fp + 32, mem, fp)
+                        rational.ctor_int(fp + 96, 10, mem, fp)
+                        defer rational.dtor(fp + 96, mem, fp)
+                        op_mul_rational_r_rational_r(fp + 64, fp + 96, this + smt2.scanner.m_number, mem, fp)?
+                        defer rational.dtor(fp + 64, mem, fp)
+                        op_add_rational_r_rational_r(fp, fp + 64, fp + 32, mem, fp)?
+                        defer rational.dtor(fp, mem, fp)
+                        let _ = rational.op_assign_rational_r(this + smt2.scanner.m_number, fp, mem)
+                    }
+                    d += 1
+                }
+                if neg {
+                    rational.neg(this + smt2.scanner.m_number, mem, fp)
+                }
+                return smt2.scanner.INT_TOKEN
+            }
+        }
+    }
+    return 0
 }
 
 @overflow(wrap) pub fn smt2.scanner.scan(this: u64, move mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
     let fp = sp - 80
+    if mem.u64(this, smt2.scanner.m_told) != 0 {
+        return smt2.scanner.scan_told(this, mem, fp)?
+    }
     loop {
         mem.set_u64(g_work, 0, mem.u64(g_work) + 200)
         let c_: i8 = smt2.scanner.curr(this, mem)

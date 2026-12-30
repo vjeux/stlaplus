@@ -13,7 +13,13 @@ final class Mould {
   private final Terms terms; private final Known known; private final long own; private int kind; /** Of the members of sets or the arguments of functions. */ private Mould part; /** Of the values of functions, for each domain. */ private Map<Integer, Mould[]> values;
   /** Whether a value did not fit in. What came before it can still be compared with each other, but nothing new gets in any more. */
   boolean apart;
-  Mould(Terms t, Known k) { terms = t; known = k; own = (long) ++k.moulds << 32; }
+  Mould(Terms t, Known k) { this(t, k, true); }
+  /**
+   * `exact`: of functions with the same domain TLC only compares the values of the same argument, so there is a mould for each argument. To find it for all that the permutations make of a function, all of these have to be made, and there can be thousands. If this is false, the values of all functions
+   * have to fit in with each other, whatever they belong to: they nearly always do, and then nobody needs those functions. A function that does not fit in like this can still do so in an exact mould.
+   */
+  Mould(Terms t, Known k, boolean exact) { terms = t; known = k; own = (long) ++k.moulds << 32; this.exact = exact; }
+  private final boolean exact; /** All values of functions, if this is not exact. Functions whose domain says the order of their values have `values` in any case: there are either these or that one. */ private Mould one;
 
   /** Which forms fit into which of some moulds. */
   static final class Known {
@@ -39,24 +45,29 @@ final class Mould {
   }
   private boolean every(int f, IntBinaryOperator image, int n) {
     int k = terms.kind(f); boolean set = k == Terms.SET, fixed = k == Terms.TUPLE || k == Terms.INTERVAL || k == Terms.RECORD;
-    if (!set && !fixed) { for (int p = 0; p < n; p++) if (!takes(image.applyAsInt(f, p))) return false; return true; }
-    int of = set ? Terms.SET : Terms.FUNCTION; if (kind != 0 && kind != of) return false; kind = of; if (part == null) part = new Mould(terms, known); int m = terms.count(f);
+    if (!set && !fixed && (exact || k != Terms.FUNCTION)) { for (int p = 0; p < n; p++) if (!takes(image.applyAsInt(f, p))) return false; return true; }
+    int of = set ? Terms.SET : Terms.FUNCTION; if (kind != 0 && kind != of) return false; kind = of; if (part == null) part = new Mould(terms, known, exact); int m = terms.count(f);
     if (set) { for (int i = 0; i < m; i++) if (!part.takes(terms.member(f, i), image, n)) return false; return true; }
-    for (int i = 0; i < m; i++) if (!part.takes(terms.argument(f, i))) return false; if (m == 0) return true; if (!numbers(k)) return false; Mould[] l = values(f, m);
-    for (int i = 0; i < m; i++) { if (l[i] == null) l[i] = new Mould(terms, known); if (!l[i].takes(terms.entry(f, i), image, n)) return false; } return true;
+    if (!fixed) {
+      if (m == 0) return true; if (values != null) return false; if (one == null) one = new Mould(terms, known, false);
+      for (int i = 0; i < m; i++) if (!part.takes(terms.argument(f, i), image, n) || !one.takes(terms.entry(f, i), image, n)) return false; return true;
+    }
+    for (int i = 0; i < m; i++) if (!part.takes(terms.argument(f, i))) return false; if (m == 0) return true; if (!numbers(k)) return false; Mould[] l = values(f, m); if (l == null) return false;
+    for (int i = 0; i < m; i++) { if (l[i] == null) l[i] = new Mould(terms, known, exact); if (!l[i].takes(terms.entry(f, i), image, n)) return false; } return true;
   }
-  private Mould[] values(int f, int n) { if (values == null) values = new HashMap<>(); return values.computeIfAbsent((int) terms.word(terms.domain(f)), x -> new Mould[n]); }
+  /** Null if the values of some functions are in `one` already. */
+  private Mould[] values(int f, int n) { if (one != null) return null; if (values == null) values = new HashMap<>(); return values.computeIfAbsent((int) terms.word(terms.domain(f)), x -> new Mould[n]); }
   /** Whether there was a model value without a type; a tuple or a function over an interval: TLC takes only numbers for the arguments of the others then. */ private boolean model, interval;
   private boolean numbers(int k) { interval |= k == Terms.TUPLE || k == Terms.INTERVAL; return !interval || !part.model; }
   private boolean all(int f) {
     terms.looked++; int k = terms.kind(f); if (k == Terms.MOD) { int t = terms.model(f); if (t == 0) { model = true; return true; } if (kind != 0 && kind != 256 + t) return false; kind = 256 + t; return true; } boolean set = terms.set(f), map = terms.function(f); if (!set && !map && k > Terms.STR) return false;
     int of = set ? Terms.SET : map ? Terms.FUNCTION : k; if (kind != 0 && kind != of) return false; kind = of; if (!set && !map) return true;
-    if (part == null) part = new Mould(terms, known); int n = terms.count(f); terms.looked += 2L * n;
+    if (part == null) part = new Mould(terms, known, exact); int n = terms.count(f); terms.looked += 2L * n;
     if (k == Terms.RANGE) return n == 0 || part.takes(terms.member(f, 0));
     if (set) { for (int i = 0; i < n; i++) if (!part.takes(terms.member(f, i))) return false; return true; }
     for (int i = 0; i < n; i++) if (!part.takes(terms.argument(f, i))) return false; if (n == 0) return true; if (!numbers(k)) return false;
     // The values of two functions are only compared if they have the same domain.
-    Mould[] l = values(f, n);
-    for (int i = 0; i < n; i++) { if (l[i] == null) l[i] = new Mould(terms, known); if (!l[i].takes(terms.entry(f, i))) return false; } return true;
+    Mould[] l = values(f, n); if (l == null) return false;
+    for (int i = 0; i < n; i++) { if (l[i] == null) l[i] = new Mould(terms, known, exact); if (!l[i].takes(terms.entry(f, i))) return false; } return true;
   }
 }

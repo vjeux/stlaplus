@@ -973,7 +973,12 @@ struct Linker {
       ss << in.rdbuf();
       string t = ss.str();
       for (auto &q : {std::make_pair(string("namespace NAMESPACE"), "namespace " + ns), std::make_pair(string("\"PROGRAM\\0\""), "\"" + program + "\\0\"")}) for (size_t at; (at = t.find(q.first)) != string::npos;) t.replace(at, q.first.size(), q.second);
-      if (fs::path(r).filename() == "os.blood") for (auto &l : system) t.insert(t.rfind('}'), "    " + l + "\n");
+      if (fs::path(r).filename() == "os.blood") for (auto &l : system) {
+        // One of that name may be there already: then this one takes its place.
+        size_t at = t.find("\n    " + l.substr(0, l.find('(') + 1));
+        if (at == string::npos) t.insert(t.rfind('}'), "    " + l + "\n");
+        else t.replace(at + 5, t.find('\n', at + 1) - at - 5, l);
+      }
       writeFile("runtime/" + fs::path(r).filename().string(), t);
     }
   }

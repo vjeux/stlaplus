@@ -3,13 +3,16 @@
 The proof manager of TLA+ starts other programs to do its proofs. Two of them are written in C++, and this directory has their ports to Blood. Apalache asks an older Z3, which is here as well:
 
 - `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The proof manager runs `ptl_to_trp -i FILE | ls4`.
-- `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. It runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`.
+- `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. The original runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`. Here it is a part of the
+  proof manager, see [there](../ocaml/README.md#z3-is-a-part-of-the-program), and can still be built as this program.
 - `z3-4.14/`: Z3 4.14.1, the library that Apalache calls. [Its page](z3-4.14/README.md) says how to build and use it, how it was checked, and what is different there. This page is about the other two.
 
 ## What is where
 
 - `translator/` reads the syntax tree that Clang makes of a C++ file, with all types resolved and all templates filled in, and writes Blood.
 - `runtime/` is written by hand: `*.blood` is memory, exceptions and the C library; `include/` has the parts of the C++ standard library that the programs use, written for this project to behave like the ones of GCC.
+- `z3/library/` is what a program calls that Z3 is a part of: `ask.c` with threads and memory, `ask.cpp` with what `main` of Z3 does. `system fn ...` in `z3/translate.txt` sends `exit`, `write` and so on there, so
+  that a question can end without the program.
 - `ls4/`, `z3/` and `z3-4.14/` have one Blood file for each source file, with the same names, order and comments, and `gen/` for what belongs to no file: tables of virtual functions, strings, dispatch, and the functions that are not ported. `cxx/` comes from `runtime/include`, `runtime/` is a copy of the hand-written part.
 
 ## How the C++ is represented

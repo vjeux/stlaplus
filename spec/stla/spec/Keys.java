@@ -203,12 +203,37 @@ final class Keys {
   private int moved(int f, int p) {
     f = terms.list(f); if (terms.kind(f) <= Terms.STR) return f;
     long k = (long) f * to.length + p + 1; int i = (int) (k * Pack.MIX >>> 40) & key.length - 1; if (key[i] == k) return made[i];
-    int r = terms.kind(f) == Terms.SET ? set(f, p) : terms.permute(f, to[p], x -> moved(x, p)); key[i] = k; made[i] = r; return r;
+    int r = terms.kind(f) == Terms.SET ? set(f, p) : terms.kind(f) == Terms.FUNCTION && terms.count(f) > 3 ? function(f, p) : terms.permute(f, to[p], x -> moved(x, p)); key[i] = k; made[i] = r; return r;
   }
+  /**
+   * A number that says what a permutation makes of a value. Equal values have the same one, however they are written, and others nearly always have others. Nobody has to make that value for it, so it is cheap to find out which one of many permutations makes the smallest number, and only what that one makes is needed.
+   */
+  long mark(int f, int p) {
+    f = terms.list(f); int k = terms.kind(f); if (k <= Terms.MOD) return mix(k, k == Terms.MOD && p >= 0 ? to[p][terms.atom(f)] : terms.atom(f));
+    int m = terms.count(f); boolean set = k == Terms.SET || k == Terms.RANGE; if (m == 0) return set ? 11 : 13; if (set && terms.solid(f)) return mix(mix(11, k == Terms.RANGE ? terms.low(f) : terms.atom(terms.member(f, 0))), m); long h = m;
+    if (set) for (int i = 0; i < m; i++) h += mix(17, part(terms.member(f, i), p));
+    // All functions are sets of arguments with their values here, also tuples and records: one of them can be equal to a function that is written in another way.
+    else if (k == Terms.TUPLE || k == Terms.INTERVAL) { long s = terms.start(f); for (int i = 0; i < m; i++) h += mix(mix(Terms.INT, s + i), part(terms.entry(f, i), p)); }
+    else for (int i = 0; i < m; i++) h += mix(part(terms.argument(f, i), p), part(terms.entry(f, i), p));
+    return mix(set ? 19 : 23, h);
+  }
+  static long mix(long a, long b) { long h = (a ^ (b ^ b >>> 29) * 0xff51afd7ed558ccdL) * Pack.MIX; return (h ^ h >>> 32) * Pack.MIX; }
+  /** The same for what a value is made of, which is in many values: those that came last are kept. */
+  private long part(int f, int p) {
+    if (terms.kind(f) <= Terms.RANGE) return mark(f, p); if (marked == null) { int m = Math.min(1 << 18, key.length); marked = new long[m]; marks = new long[m]; }
+    long k = (long) f * (to.length + 1) + p + 2; int i = (int) (k * Pack.MIX >>> 40) & marked.length - 1; if (marked[i] == k) return marks[i]; long r = mark(f, p); marked[i] = k; return marks[i] = r;
+  }
+  private long[] marked, marks;
   /** The same for a set: a member at a time, and then in order. */
   private int set(int f, int p) {
     int m = terms.count(f); int[] v = new int[m]; boolean other = false; for (int i = 0; i < m; i++) { int x = terms.member(f, i); v[i] = moved(x, p); other |= v[i] != x; } if (!other) return f;
     if (m > 3) { int k = terms.kind(v[0]); if (orders[k] == null) orders[k] = new Order(); if (orders[k].sort(v)) return terms.tuple(Terms.SET, v, m); } return terms.listed(v, m);
+  }
+  /** The same for a function that says its arguments one by one: these get another order, and the values go with them. */
+  private int function(int f, int p) {
+    int m = terms.count(f); int[] d = new int[m], v = new int[m]; boolean moved = false, other = false; for (int i = 0; i < m; i++) { int x = terms.argument(f, i), y = terms.entry(f, i); d[i] = moved(x, p); v[i] = moved(y, p); moved |= d[i] != x; other |= v[i] != y; }
+    if (!moved && !other) return f; if (!moved) return terms.function(Terms.FUNCTION, d, v); int k = terms.kind(d[0]); if (orders[k] == null) orders[k] = new Order(); int[] by = orders[k].order(d); if (by == null) return terms.permute(f, to[p], x -> moved(x, p));
+    int[] a = new int[m], b = new int[m]; for (int i = 0; i < m; i++) { a[i] = d[by[i]]; b[i] = v[by[i]]; } return terms.function(Terms.FUNCTION, a, b);
   }
   /** By the kind of the first member, see `Terms`. */
   private final Order[] orders = new Order[Terms.FUNCTION + 1];
@@ -227,6 +252,11 @@ final class Keys {
       int lo = 0, hi = n; while (lo < hi) { int j = lo + hi >>> 1; if (terms.compare(f, form[sorted[j]]) < 0) hi = j; else lo = j + 1; }
       if (n == form.length) { form = java.util.Arrays.copyOf(form, 2 * n); place = java.util.Arrays.copyOf(place, 2 * n); sorted = java.util.Arrays.copyOf(sorted, 2 * n); }
       for (int j = n; j > lo; j--) place[sorted[j] = sorted[j - 1]] = j; sorted[lo] = n; place[n] = lo; form[n] = f; numbers.put(c, n); return n++;
+    }
+    /** For each place in the order which of these forms stands there. Null if it does not know that, or if two of them are equal. */
+    int[] order(int[] v) {
+      int m = v.length; long[] l = new long[m]; for (int i = 0; i < m; i++) if ((l[i] = number(v[i])) < 0) return null; for (int i = 0; i < m; i++) l[i] = (long) place[(int) l[i]] << 32 | i;
+      for (int i = 1; i < m; i++) { long x = l[i]; int j = i; for (; j > 0 && l[j - 1] > x; j--) l[j] = l[j - 1]; l[j] = x; } int[] r = new int[m]; for (int i = 0; i < m; i++) { if (i > 0 && l[i] >>> 32 == l[i - 1] >>> 32) return null; r[i] = (int) l[i]; } return r;
     }
     /** Puts forms in order. False if it does not know how, or if two of them are equal: then nothing has changed. */
     boolean sort(int[] v) {

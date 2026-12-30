@@ -29,7 +29,7 @@ final class Store implements States {
   private static final int EVERY = Integer.getInteger("stla.compile.every", 0), HAND = Integer.getInteger("stla.compile.hand", 0), NARROW = Integer.getInteger("stla.compile.narrow", 0);
   static final boolean TEST = LEAVE > 0 || HAND > 0;
   /** `-Dstla.compile.rows=N`, for tests: there is only room for so many new states, so that another store begins soon, see `anew`. */ private static final int ROWS = Integer.getInteger("stla.compile.rows", 0);
-  private int last() { return ROWS > 0 && used() ? Math.max(begun, roots) + ROWS : Integer.MAX_VALUE; }
+  int last() { return ROWS > 0 && used() ? Math.max(begun, roots) + ROWS : Integer.MAX_VALUE; }
   private int turn, hands;
   /**
    * TLC can't write states with a higher level to its queue on disk, and says so when it does. It writes a page only when one is full and another one is not empty yet. So from here on fewer states than a page has may wait: `cap` is the row that must
@@ -74,7 +74,7 @@ final class Store implements States {
    * needs of such a state is its fingerprint, and that follows from them, see `unpack`. The rows up to `fat` are the initial states that the code has made, with which a trace begins, and stay; those from there up to `thin` have no other words any more. After that, the rows can only get longer ones, see `longer`.
    */
   private void slim() {
-    if (moving || live != null || crew != null && crew.busy() || PROOF || over || compared == width || size == 0) return; int from = Math.max(thin, stays), to = until(); if (from >= to) return;
+    if (moving || live != null || crew != null && crew.busy() || line != null && line.busy() || PROOF || over || compared == width || size == 0) return; int from = Math.max(thin, stays), to = until(); if (from >= to) return;
     if (!bare) { some = new long[engine.words + 2]; pack.unpack(row(0), 0, some, 1); fat = thin = from; bare = true; if (Run.COUNTS) Run.count("thin rows from " + size + " states on: " + compared + " words of " + width); }
     if (FULL) { if (beside == null) beside = new ArrayList<>(); for (int k = beside.size(); k < to; k++) beside.add(row(k)); } rows.less(from, to); thin = to; count(rows.rooms(), width, rows.places());
   }
@@ -119,7 +119,7 @@ final class Store implements States {
   private Table old;
 
   /** Several workers that search on these rows together; null as long as there are none. So many there can be. */
-  private volatile Crew crew; private int crews = Crew.workers(); /** States that the store has done before there were any, and how long it took for them. */ private long single, spent;
+  private volatile Crew crew; /** The same where they find the states in the order of one worker: then `crew` stays null, and all is as with one worker between two phases. */ private volatile Crew line; private int crews = Crew.workers(); /** States that the store has done before there were any, and how long it took for them. */ private long single, spent;
   /**
    * With them, the states that wait are pieces of rows in `crew`. The one that the store has at the moment goes from `head` to `stop`, and `deep` is its level, or 0 if `levels` says that. After all of these come the rows from `tail` on: new states that the
    * store has found itself. So many rows have no state. Then a row can also come from one behind it, and `levels` knows nothing about the rows of the others.
@@ -135,6 +135,7 @@ final class Store implements States {
   private void hand(int from, int to) { while (from < to) { int l = level(from), z = step + 2 < steps ? Math.min(to, levels[step + 2]) : to; crew.add(from, z - from, l); from = z; } }
   /** Several workers search together, if that is possible and worth it. True if they did. */
   private boolean together() {
+    if (crews >= 2 && crew == null && (Crew.ORDER || line != null || !Crew.KEYED && (pack.front != null || pack.keyed))) return line();
     if (crews < 2 || !Crew.KEYED && (pack.keyed || pack.fills())) return false; long open = open(); Crew c = crew;
     if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; if (c == null) { if (old != null || live != null) { crews = 0; return false; } c = new Crew(this, crews); c.alone(single, spent); stop = tail = size; deep = 0; crew = c; }
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }
@@ -142,6 +143,14 @@ final class Store implements States {
     if (compared < width) more(Math.min(Rows.MOST, size + c.rows()));
     if (deep > 0) c.front(head, stop - head, deep); else hand(head, stop); hand(tail, size); stop = head;
     int o = Run.doing(Run.CODE); try { c.search(size, n); } finally { Run.doing(o); } size = c.top(); holes = (int) (size - c.states()); Run.byCode += c.finished(); if (c.stands()) crews = 0; head = stop = tail = size; deep = 0; c.rests(); if (THIN) slims(); return true;
+  }
+
+  /** The same in the order of one worker. With a SYMMETRY or VIEW the first state that is found stands for all that count as the same one, so the numbers of states can depend on the order. */
+  private boolean line() {
+    Crew c = line; long open = size - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null || live != null || engine.terms.written) return false;
+    if (c == null) { c = new Crew(this, crews, true); c.alone(single, spent); line = c; if (!c.ready(open)) return false; } if (!share()) { crews = 0; return false; }
+    long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; } more(Math.min(Rows.MOST, size + c.rows()));
+    int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0; words[Loop.LISTS] = 0; cant = null; c.rests(); if (THIN) slims(); return true;
   }
 
   /** Temporal properties, and what their predicates say; null if there are none. */
@@ -153,8 +162,8 @@ final class Store implements States {
   /** Whether there can be a second copy of the rows with another layout, and a table beside the one of now. */
   private boolean twice(Pack p) { return !bare && share.hasRows(Rows.needs(rows.rooms(), p.total, rows.places())); }
 
-  long distinct() { Crew c = crew; if (c != null) return c.busy() ? c.states() : size - holes + (fresh != null ? 1 : 0); return (old != null ? old.size() + size - roots : size) - ghosts + (fresh != null ? 1 : 0); }
-  long open() { Crew c = crew; if (c != null) return c.busy() ? c.open() : Math.max(0, stop - head + c.waiting() + size - tail); return Math.max(0, size - head - (ghosts - behind)); }
+  long distinct() { Crew c = line; if (c != null && c.busy()) return c.states() - ghosts; c = crew; if (c != null) return c.busy() ? c.states() : size - holes + (fresh != null ? 1 : 0); return (old != null ? old.size() + size - roots : size) - ghosts + (fresh != null ? 1 : 0); }
+  long open() { Crew c = line; if (c != null && c.busy()) return Math.max(0, c.open() - (ghosts - behind)); c = crew; if (c != null) return c.busy() ? c.open() : Math.max(0, stop - head + c.waiting() + size - tail); return Math.max(0, size - head - (ghosts - behind)); }
   /** Whether it had to end for want of memory. */
   boolean full;
   /** False as soon as everything was handed over. */
@@ -178,7 +187,7 @@ final class Store implements States {
     size = k + 1;
   }
   /** From row `k` on, all have this level. */
-  private void rise(int k, int level) { if (steps > 0 && levels[steps - 1] == level) return; if (steps + 2 > levels.length) levels = Arrays.copyOf(levels, steps * 2); levels[steps++] = k; levels[steps++] = level; }
+  void rise(int k, int level) { if (steps > 0 && levels[steps - 1] == level) return; if (steps + 2 > levels.length) levels = Arrays.copyOf(levels, steps * 2); levels[steps++] = k; levels[steps++] = level; }
   /** Makes room for `n` more rows; false if there is none. */
   private boolean room(int n) { if (space(n)) return !full; if ((long) size + n <= cap) return tight(); return !(full = true); } // beyond `cap` it is TLC's queue that ends
   /** There is no memory for more. */ private boolean tight() { full = shut = true; waits = open(); return false; }
@@ -191,7 +200,7 @@ final class Store implements States {
     while (n > most) {
       // Four times as large, as long as that is not much of the memory that is left: the fuller it is, the more places have to be looked at.
       long now = rows.places(); int by = now * 4 <= 1 << 30 && share.left() / 64 >= now * 4 ? 2 : 1; long need = now << by; if (need > 1L << 32 || !share.hasRows(need * 8)) return tight(n);
-      if (!count(rows.rooms(), width, need)) return tight(n); Crew c = crew;
+      if (!count(rows.rooms(), width, need)) return tight(n); Crew c = crew != null ? crew : line;
       boolean ok = rows.larger(need, (from, places, to, shift) -> {
         if (c != null && places >= Crew.LARGE) { for (long x : c.move(from, places, to, shift, by)) Rows.enter(to, need, shift, inside ? Pack.hash(x & Long.MAX_VALUE) : x, x); return; }
         if (places >= GROW && Grow.move(from, places, to, need, shift, inside)) return; for (long q = 0; q < places; q++) { long x = Machine.get(from + 8 * q); if (x != 0) Rows.enter(to, need, shift, inside ? Pack.hash(x & Long.MAX_VALUE) : x, x); }
@@ -464,11 +473,11 @@ final class Store implements States {
       if (live != null && live.soon() && live.early(host.generated())) { host.ask(true); try { queue.expect(host::asked); } finally { host.ask(false); } if (!used()) return; continue; }
       if (!tried && made == pack && Run.MACHINE == 1 && size - since >= SPLIT && !special()) { full = true; leave("the code for whole states gets too long"); return; }
       // Another worker has begun with this state, and has found so many new states: they are there, but nobody has counted them for it.
-      int n = width, p = 0, end = 0, had = crew == null ? -1 : crew.begun(me);
+      int n = width, p = 0, end = 0, had = crew != null ? crew.begun(me) : line != null ? line.begun(me) : -1;
       if (had < 0 && !alone && level < DEEP && whole() && together()) continue;
       if (had < 0 && !alone && whole() && !(cant != null && listed(me)) && batch(me, level, Run.PEEK != 0 ? 1 : LEAVE > 0 ? Math.min(BATCH, LEAVE - count + 1) : BATCH)) { if (given || !used()) return; count += head - me - 1; if (Run.PEEK != 0) { host.peek(); if (!used()) return; } continue; }
       long since = had < 0 && crews > 1 ? System.nanoTime() : 0;
-      if (!alone && !listed(me)) { if (!engine.terms.full) go(crew == null ? size : stop, true); if (engine.terms.full) { if (had >= 0) crew.again(me, had); continue; } if (!listed(me)) alone = true; }
+      if (!alone && !listed(me)) { if (!engine.terms.full) go(crew == null ? size : stop, true); if (engine.terms.full) { if (had >= 0) (crew != null ? crew : line).again(me, had); continue; } if (!listed(me)) alone = true; }
       if (!alone && cant != null && cant[me - (int) words[Loop.AHEAD]]) alone = true;
       if (!alone) {
         rows.get(me, now, 1); nowAt = level;
@@ -483,7 +492,7 @@ final class Store implements States {
       host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++; if (since != 0) alone(1, since);
       if (Run.PEEK != 0) { host.peek(); if (!used()) return; }
     }
-    if (crew != null) crew.close(); if (PROOF && old == null) { int o = Hush.mute(); try { proof(); } finally { Hush.back(o); } }
+    if (crew != null) crew.close(); if (line != null) line.close(); if (PROOF && old == null) { int o = Hush.mute(); try { proof(); } finally { Hush.back(o); } }
   }
   /**
    * `-Dstla.compile.proof=true`, for tests: at the end TLC works out the next states of all states once more. There have to be as many as all workers have counted, and each one that TLC would keep has to be there. All states but the first
@@ -560,7 +569,7 @@ final class Store implements States {
     host.done(generated, unseen, unseen > 0 ? level + 1 : 0); Run.byCode++; alone(1, t); return true;
   }
   /** The store has done so many states since then, all of them or their last part with an answer from TLC's evaluator. Whether several workers are worth it depends on how long that takes ({@link Crew#alone}). In some models each state asks something, and none is done without a stop. */
-  private long alone(int done, long since) { if (crews < 2) return 0; long t = System.nanoTime(); if (crew != null) crew.alone(done, t - since); else { single += done; spent += t - since; } return t; }
+  private long alone(int done, long since) { if (crews < 2) return 0; long t = System.nanoTime(); if (crew != null) crew.alone(done, t - since); else if (line != null) line.alone(done, t - since); else { single += done; spent += t - since; } return t; }
 
   // ---------------------------------------------------------------- temporal properties
 
@@ -872,7 +881,7 @@ final class Store implements States {
   @Override public void leave() throws IOException {
     if (live != null) live.settle();
     if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words, " + (size - head) + " of them wait");
-    share.last(null); try { give(); } finally { set.store = null; trace.store = null; try { free(); if (live != null) live.late(null); if (crew != null) crew.close(); if (rows != null) rows.leave(); rows = null; if (old != null) old.leave(); if (live == null) { none(engine); if (share.over()) engine.terms.much(); } } finally { queue.left(); } } // once, also if the disk or the memory is full
+    share.last(null); try { give(); } finally { set.store = null; trace.store = null; try { free(); if (live != null) live.late(null); if (crew != null) crew.close(); if (line != null) line.close(); if (rows != null) rows.leave(); rows = null; if (old != null) old.leave(); if (live == null) { none(engine); if (share.over()) engine.terms.much(); } } finally { queue.left(); } } // once, also if the disk or the memory is full
   }
   /**
    * The first state on the way to an error. TLC only has its fingerprint, and makes all initial states once more to find it, which can take longer than the whole search. The store only has initial states that code has made. That is only done if
@@ -900,7 +909,7 @@ final class Store implements States {
     while (n > 0) { int k = way[--n]; boolean had = k < known; if (had) { at = rootAt[k]; by = rootBy[k]; if (k >= stays) continue; } long fp = prints(k, k + 1)[0]; if (!had) { at = k < roots ? host.initial(fp) : host.record(at, by, fp); by = host.myGetId(); } if (k < roots) { TLCState s = state(k, TLCState.INIT_LEVEL, LATER, by); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); } }
     mine.uid = at; mine.workerId = (short) by; if (fresh != null) { fresh.uid = host.record(at, by, fresh.fingerPrint()); fresh.workerId = (short) host.myGetId(); }
     if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words");
-    over = true; if (live == null) rows.blind(); if (crew != null) crew.close(); Run.count("the end: only the way to the error");
+    over = true; if (live == null) rows.blind(); if (crew != null) crew.close(); if (line != null) line.close(); Run.count("the end: only the way to the error");
   }
   /** For tests, with `-Dstla.compile.proof=true`: at the very end TLC gets all states after all. It has to count as many as it was told, and as many have to wait. */
   private void counted() throws IOException {
@@ -1193,7 +1202,7 @@ final class Store implements States {
     /** Whether the workers shall stop, or wait. */
     boolean wanted() { return suspended || finished; }
     /** Those that search together stop soon. */
-    private void call() { Store s = store; Crew c = s == null ? null : s.crew; if (c != null) c.stop(); }
+    private void call() { Store s = store; Crew c = s == null ? null : s.crew != null ? s.crew : s.line; if (c != null) c.stop(); }
     /** The worker waits between two states as long as somebody wants that. Whoever it is may take everything for TLC meanwhile. */
     private boolean paused;
     synchronized void pause() { paused = true; notifyAll(); while (suspended && !finished) try { wait(); } catch (InterruptedException e) { } paused = false; }

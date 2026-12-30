@@ -10,6 +10,118 @@ diff a/ast/ast.h b/ast/ast.h
      void push_erase(ast * n);
      ast* pop_erase();
  };
+diff a/parsers/smt2/smt2scanner.cpp b/parsers/smt2/smt2scanner.cpp
+--- a/parsers/smt2/smt2scanner.cpp
++++ b/parsers/smt2/smt2scanner.cpp
+@@ -292,7 +292,9 @@
+         m_bpos(0),
+         m_bend(0),
+         m_stream(&stream),
+-        m_cache_input(false) {
++        m_cache_input(false),
++        m_told(g_told),
++        m_told_names(g_told_names) {
+ 
+ 
+         for (int i = 0; i < 256; ++i) {
+@@ -330,10 +332,70 @@
+         m_normalized[static_cast<int>('?')] = 'a';
+         m_normalized[static_cast<int>('/')] = 'a';
+         m_normalized[static_cast<int>(',')] = 'a';
+-        next();
++        if (!m_told)
++            next();
++    }
++
++    unsigned char const * scanner::g_told = nullptr;
++    char const * scanner::g_told_names = nullptr;
++
++    // sTLA+: each token is a number, 7 bits in a byte, the lowest first; the 8th bit says that there are more. Two bits are its kind, the others a number N:
++    //   0  a parenthesis that opens (N = 0) or closes (1), or the end (2)
++    //   1  the symbol with the number N
++    //   2  the number N
++    //   3  N / 2 is the number of a keyword (N even), or of the digits of a number (odd)
++    // Names are numbered in the order in which they come for the first time, and lie one behind the other in that order, each with a zero byte behind it.
++    symbol scanner::told_symbol(unsigned n) {
++        while (n >= m_told_symbols.size()) {
++            m_told_symbols.push_back(symbol(m_told_names));
++            m_told_names += strlen(m_told_names) + 1;
++        }
++        return m_told_symbols[n];
++    }
++
++    scanner::token scanner::scan_told() {
++        unsigned c = 0, shift = 0;
++        unsigned char const * begin = m_told;
++        unsigned char b;
++        do {
++            b = *m_told++;
++            c |= (unsigned)(b & 127) << shift;
++            shift += 7;
++        }
++        while (b & 128);
++        unsigned n = c >> 2;
++        switch (c & 3) {
++        case 0:
++            if (n < 2)
++                return n == 0 ? LEFT_PAREN : RIGHT_PAREN;
++            m_told = begin;
++            return EOF_TOKEN;
++        case 1:
++            m_id = told_symbol(n);
++            return SYMBOL_TOKEN;
++        case 2:
++            m_number = rational(n);
++            return INT_TOKEN;
++        default: {
++            symbol s = told_symbol(n / 2);
++            if (n % 2 == 0) {
++                m_id = s;
++                return KEYWORD_TOKEN;
++            }
++            char const * d = s.bare_str();
++            bool neg = *d == '-';
++            m_number = rational(0);
++            for (d += neg; *d; ++d)
++                m_number = rational(10)*m_number + rational(*d - '0');
++            if (neg)
++                m_number.neg();
++            return INT_TOKEN;
++        }}
+     }
+ 
+     scanner::token scanner::scan() {
++        if (m_told)
++            return scan_told();
+         while (true) {
+             signed char c = curr();
+             token t;
+diff a/parsers/smt2/smt2scanner.h b/parsers/smt2/smt2scanner.h
+--- a/parsers/smt2/smt2scanner.h
++++ b/parsers/smt2/smt2scanner.h
+@@ -54,6 +54,10 @@
+         bool               m_cache_input;
+         svector<char>      m_cache;
+         svector<char>      m_cache_result;
++        // sTLA+: a question of the program that Z3 is a part of, see `scan_told`. It never was a text.
++        unsigned char const * m_told;
++        char const *          m_told_names;
++        svector<symbol>       m_told_symbols;
+         
+         
+         char curr() const { return m_curr; }
+@@ -84,6 +88,11 @@
+         unsigned get_bv_size() const { return m_bv_size; }
+         char const * get_string() const { return m_string.begin(); }
+         token scan();
++        token scan_told();
++        symbol told_symbol(unsigned n);
++        // The tokens for the scanners that are made from now on, and the names in them, or null.
++        static unsigned char const * g_told;
++        static char const *          g_told_names;
+         
+         token read_symbol_core();
+         token read_symbol();
 diff a/shell/main.cpp b/shell/main.cpp
 --- a/shell/main.cpp
 +++ b/shell/main.cpp
