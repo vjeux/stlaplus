@@ -1,6 +1,7 @@
 package stla.spec;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 import tlc2.tool.fp.*;
@@ -10,9 +11,15 @@ import tlc2.tool.fp.*;
  * the same. TLC's set can't write the fingerprint 0, so some rounds have it, and then both have to fail in the same way. With `-Dstla.handful=0`, TLC's set gets everything at once, and with a small number the change comes early.
  */
 public class HandfulT {
-  private static MultiFPSet set(int bits, Path dir) throws Exception {
-    FPSetConfiguration c = new FPSetConfiguration(0.01, OffHeapDiskFPSet.class.getName().replace("OffHeap", "MSB")); c.setFpBits(bits); return (MultiFPSet) FPSetFactory.getFPSet(c);
-  }
+  private static FPSetConfiguration like(int bits) { FPSetConfiguration c = new FPSetConfiguration(0.01, OffHeapDiskFPSet.class.getName().replace("OffHeap", "MSB")); c.setFpBits(bits); return c; }
+  private static MultiFPSet set(int bits, Path dir) throws Exception { return (MultiFPSet) FPSetFactory.getFPSet(like(bits)); }
+  /** With the small table in front. Where that is possible, every other one is made without TLC's set, which has to come when it is needed. */
+  private static int late; private static FPSet handful(int bits, Path dir, Random r) throws Exception { Handful h = bits == 1 && r.nextBoolean() ? Handful.later(like(bits), dir.toString(), "M") : null; if (h != null) late++; return h != null ? h : new Handful(set(bits, dir)).init(1, dir.toString(), "M"); }
+  /** The files of a folder that this process has open, on Linux. A set that is closed has none, but for one that has failed to read a checkpoint: TLC doesn't close these files. */
+  private static long open(Path d) throws Exception { File[] l = new File("/proc/self/fd").listFiles(); long n = 0; if (l != null) for (File f : l) try { if (Files.readSymbolicLink(f.toPath()).startsWith(d)) n++; } catch (IOException e) { } return n; }
+  private static Set<String> files(Path d) { String[] l = d.toFile().list(); return l == null ? Set.of("no folder") : new TreeSet<>(Arrays.asList(l)); }
+  /** Somebody deletes the folder in the middle of a run. */
+  private static void lose(Path d) { File[] l = d.toFile().listFiles(); if (l != null) for (File g : l) g.delete(); d.toFile().delete(); }
   /** What an error says. If several parts of a set fail, the first one counts, and which one that is depends on the threads. So the text only counts with `-Djava.util.concurrent.ForkJoinPool.common.parallelism=0`. */
   private static final boolean ALONE = Integer.getInteger("java.util.concurrent.ForkJoinPool.common.parallelism", 1) == 0;
   private static String part(Throwable e) { return ALONE ? e.toString().replaceAll("handful\\d+", "") : "an error"; }
@@ -35,11 +42,12 @@ public class HandfulT {
     return all;
   }
   public static void main(String[] a) throws Exception {
-    Random r = new Random(Long.parseLong(a[0])); int count = Integer.parseInt(a[1]); long puts = 0, looks = 0, points = 0, asked = 0, failed = 0; long[] odd = {-1, 1, Long.MIN_VALUE + 1, Long.MAX_VALUE, 1L << 32, 1L << 62, 0, Long.MIN_VALUE};
+    Random r = new Random(Long.parseLong(a[0])); int count = Integer.parseInt(a[1]); long puts = 0, looks = 0, lost = 0, points = 0, asked = 0, failed = 0; long[] odd = {-1, 1, Long.MIN_VALUE + 1, Long.MAX_VALUE, 1L << 32, 1L << 62, 0, Long.MIN_VALUE};
     for (int round = 0; round < count; round++) {
-      int bits = 1 + r.nextInt(3), many = 1 << r.nextInt(16), odds = r.nextInt(8) == 0 ? odd.length : odd.length - 2; Path d = Files.createTempDirectory("handful"), e = Files.createTempDirectory("handful"); FPSet x = set(bits, d).init(1, d.toString(), "M"), y = new Handful(set(bits, e)).init(1, e.toString(), "M");
-      List<Long> all = new ArrayList<>(); String at = "round " + round + ", " + bits + " bits, " + many + " calls"; boolean over = false;
+      int bits = 1 + r.nextInt(3), many = 1 << r.nextInt(16), odds = r.nextInt(8) == 0 ? odd.length : odd.length - 2; Path d = Files.createTempDirectory("handful"), e = Files.createTempDirectory("handful"); FPSet x = set(bits, d).init(1, d.toString(), "M"), y = handful(bits, e, r); if (!files(d).equals(files(e))) throw new IllegalStateException("files: " + files(d) + ", " + files(e));
+      List<Long> all = new ArrayList<>(); int away = r.nextInt(6) == 0 ? r.nextInt(many) : -1; if (away >= 0) lost++; String at = "round " + round + ", " + bits + " bits, " + many + " calls"; boolean over = false;
       for (int i = 0; i < many && !over; i++) {
+        if (i == away) { lose(d); lose(e); }
         // Few different ones, neighbors, those that differ only in the first bit, and any.
         int k = r.nextInt(100); long f = k < 2 ? odd[r.nextInt(odds)] : k < 40 && !all.isEmpty() ? all.get(r.nextInt(all.size())) ^ (k < 4 ? Long.MIN_VALUE : k < 6 ? 1 : k < 8 ? 1L << r.nextInt(64) : 0) : r.nextLong(); if (f << 1 == 0 && odds < odd.length) f = 2; all.add(f); long g = f;
         if (r.nextInt(4) == 0) { looks++; over |= same(at + ", contains " + f, x, y, s -> s.contains(g)); } else { puts++; over |= same(at + ", put " + f, x, y, s -> s.put(g)); }
@@ -47,14 +55,15 @@ public class HandfulT {
         if (!over && r.nextInt(20000) == 0) { points++; over = same(at + ", checkpoint", x, y, HandfulT::point); }
         if (!over && r.nextInt(30000) == 0) { asked++; over = same(at + ", distance", x, y, FPSet::checkFPs); }
       }
-      over = over || same(at + ", size", x, y, FPSet::size); boolean point = r.nextInt(3) == 0;
+      boolean bad = false; over = over || same(at + ", size", x, y, FPSet::size); if (!over && !files(d).equals(files(e))) throw new IllegalStateException(at + ": files " + files(d) + ", " + files(e)); boolean point = r.nextInt(3) == 0;
       if (!over && !(point && r.nextBoolean())) { asked++; over = same(at + ", invariant", x, y, z -> z.checkInvariant()) || same(at + ", distance", x, y, FPSet::checkFPs); }
       if (!over && point) { // a checkpoint, read by another one; that one has the same files, so nobody asks the first one any more
         points++; over = same(at + ", checkpoint", x, y, HandfulT::point);
-        if (!over) { FPSet u = set(bits, d).init(1, d.toString(), "M"), w = new Handful(set(bits, e)).init(1, e.toString(), "M"); if (!same(at + ", read", u, w, s -> { s.recover("M"); return s.size(); })) for (long f : all) same(at + ", after the checkpoint " + f, u, w, s -> s.contains(f)); u.close(); w.close(); }
+        if (!over) { FPSet u = set(bits, d).init(1, d.toString(), "M"), w = handful(bits, e, r); bad = same(at + ", read", u, w, s -> { s.recover("M"); return s.size(); }); if (!bad) for (long f : all) same(at + ", after the checkpoint " + f, u, w, s -> s.contains(f)); u.close(); w.close(); }
       }
-      if (over) failed++; x.close(); y.close(); for (Path z : new Path[] {d, e}) { File[] l = z.toFile().listFiles(); if (l != null) for (File g : l) g.delete(); z.toFile().delete(); }
+      if (over) failed++; x.close(); y.close(); if (!over && !bad && open(e) != open(d)) throw new IllegalStateException(at + ": " + open(e) + " files are still open, " + open(d) + " of TLC's"); for (Path z : new Path[] {d, e}) { File[] l = z.toFile().listFiles(); if (l != null) for (File g : l) g.delete(); z.toFile().delete(); }
     }
-    System.out.println(puts + " put, " + looks + " looked for, " + points + " checkpoints, " + asked + " distances: the same, also the errors in " + failed + " of " + count + " rounds"); System.out.println(together(r, count / 4) + " put by four threads: each one is new once");
+    if (late == 0 && count >= 30) throw new IllegalStateException("no set was made late, so this proves nothing about it");
+    System.out.println(puts + " put, " + looks + " looked for, " + points + " checkpoints, " + asked + " distances: the same, also the errors in " + failed + " of " + count + " rounds; TLC's set made late " + late + " times, the folder deleted " + lost + " times"); System.out.println(together(r, count / 4) + " put by four threads: each one is new once");
   }
 }

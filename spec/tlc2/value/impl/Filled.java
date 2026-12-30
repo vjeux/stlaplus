@@ -97,6 +97,8 @@ public final class Filled {
   private static Value[] open(Value[] l) { Value[] r = l; for (int i = 0; i < l.length; i++) { Value x = open(l[i]); if (x != l[i]) { if (r == l) r = l.clone(); r[i] = x; } } return r; }
   /** The S of a Seq(S), TLC's own object; null for any other value. */
   public static Value range(Value v) { return v instanceof UserValue && ((UserValue) v).userObj instanceof tlc2.module.Sequences ? ((tlc2.module.Sequences) ((UserValue) v).userObj).range() : null; }
+  /** Whether a set that is an object in Java is one of TLC's own: Nat, Int, STRING, Any or Seq(S). Nobody notices when somebody looks for something in one of these. A class of the user can count that, print something, or say something else each time, also one that extends one of these. */
+  public static boolean own(Value v) { if (!(v instanceof UserValue)) return false; Class<?> c = ((UserValue) v).userObj.getClass(); return c == tlc2.module.Naturals.class || c == tlc2.module.Integers.class || c == tlc2.module.Strings.class || c == tlc2.module.AnySet.class || c == tlc2.module.Sequences.class; }
   /** The same value with objects of its own, so that nothing in the one that TLC has is listed or sorted if somebody asks this one. Null if there is something in it that can't be copied. */
   public static Value copy(Value v) {
     if (v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof BoolValue || v instanceof IntervalValue || v instanceof UserValue && range(v) == null) return v; Value[] l;

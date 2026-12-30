@@ -169,6 +169,12 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Repaired in 1.26.0, since 1.1.0:** a set that is an object of the user's own class in Java (`UserObj`) counted as finished, so its `member` could be asked less often than TLC does. Now only TLC's own five sets of that kind do (`Pure`, `Judged.java`).
+
+**Known, repaired next:** the compiler and `Quick` know operators in Java by the names of the class and the method. If a user has a class `tlc2.overrides.SequencesExt` of their own in front of the CommunityModules, TLC takes that one, and here eleven operators such as `FoldSeq` are worked out as those of the CommunityModules.
+
+**Changed in 1.26.0:** with one worker, TLC's set of fingerprints is made when it gets its first one. It needs a thread, twelve open files and two large arrays, and small runs never use it (`FPSetFactory`, `Handful`).
+
 **Changed in 1.25.0:** tlapm's limits count work and not time, see `ocaml/README.md`.
 
 **Repaired in 1.25.0:** the rest of what 1.23.0 had repaired. After an error, TLC's `doPostConditionCheck` looks a state up, and the code took a value without a place in its layout for one that nobody has had. That is wrong for an empty set that is written in another way (`1..0` where all others have `{}`): it has no members, so it needs no place. Now a state is only new if a value of it lies outside of everything that was there; otherwise its fingerprint is looked for among all states, as TLC does (`Store.known`, `KnownEmptyInterval` and three more; `Second.java` makes specifications with two errors).

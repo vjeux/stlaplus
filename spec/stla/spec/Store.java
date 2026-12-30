@@ -1100,8 +1100,9 @@ final class Store implements States {
 
   /** TLC's usual set, and what the rest of TLC sees of it: the table while the store is in use, and at the end. */
   static final class Set extends FPSet {
-    /** With one worker TLC's set has a small table in front, see {@link Handful}; with several this is TLC's set itself. */ final FPSet tlc; private final MultiFPSet all; private final int bits; volatile Store store;
-    private Set(MultiFPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); all = s; tlc = TLCGlobals.getNumWorkers() == 1 ? new Handful(s) : s; bits = s.getConfiguration().getFpBits(); }
+    /** With one worker TLC's set has a small table in front, see {@link Handful}; with several this is TLC's set itself. */ final FPSet tlc; private final int bits; volatile Store store;
+    private Set(MultiFPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); tlc = TLCGlobals.getNumWorkers() == 1 ? new Handful(s) : s; bits = s.getConfiguration().getFpBits(); }
+    Set(Handful h) throws java.rmi.RemoteException { super(h.getConfiguration()); tlc = h; bits = h.getConfiguration().getFpBits(); }
     static FPSet of(FPSet s) throws java.rmi.RemoteException {
       if (!(s instanceof MultiFPSet)) return s;
       for (FPSet x : ((MultiFPSet) s).getFPSets()) if (!(x instanceof MSBDiskFPSet)) return s;
@@ -1120,7 +1121,7 @@ final class Store implements States {
     /** Whether the store has found all states itself, or has got them from TLC one by one. */
     boolean exact() { Store s = store; return s != null && s.old == null; }
     /** What TLC's set may still take: it has a quarter of the heap, and each piece of 16 fingerprints is an array of its own. */
-    long later() { long n = Blocks.HEAP / 4; for (FPSet x : all.getFPSets()) n -= ((MSBDiskFPSet) x).getBucketCapacity() * 9; return Math.max(0, n); }
+    long later() { long n = Blocks.HEAP / 4; if (tlc instanceof Handful) { long m = ((Handful) tlc).room(); n -= m < 0 ? -Blocks.HEAP / 128 : m * 9; } else for (FPSet x : ((MultiFPSet) tlc).getFPSets()) n -= ((MSBDiskFPSet) x).getBucketCapacity() * 9; return Math.max(0, n); }
     public long checkFPs() throws IOException { Store s = store; return s != null ? s.distance(bits) : tlc.checkFPs(); }
     public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }
