@@ -143,7 +143,7 @@ final class Store implements States {
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }
     // During a phase no row can lose the words that are not compared. So there has to be room before.
     if (compared < width) more(Math.min(Rows.MOST, size + c.rows()));
-    if (deep > 0) c.front(head, stop - head, deep); else hand(head, stop); hand(tail, size); stop = head;
+    if (deep > 0) c.back(head, stop - head, deep); else hand(head, stop); hand(tail, size); stop = head;
     int o = Run.doing(Run.CODE); try { c.search(size, n); } finally { Run.doing(o); } size = c.top(); holes = (int) (size - c.states()); Run.byCode += c.finished(); if (c.stands()) crews = 0; head = stop = tail = size; deep = 0; c.rests(); if (THIN) slims(); return true;
   }
 
