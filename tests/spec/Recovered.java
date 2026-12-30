@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.ut
  * With another `-fp`, or with fewer workers, TLC does not know some of the states that wait. It does them twice then, and counts them twice. Here such a run ended with "a state that is there twice", or counted less than TLC.
  * Some models have a SYMMETRY, a VIEW, or a temporal property, and the property holds or not. After `-recover` TLC can miss the violation of a temporal property (https://github.com/tlaplus/tlaplus/issues/1527), or end with an exception with another `-fp`: then so has it to be here. With several workers
  * it can depend on the timing how such a run ends. So where the two are different, TLC goes on three times more, and one of these ends is good, too.
- * Some ask definitions that keep their answers (`Quick.Kept`) for strings and records. They go on with a specification whose constants make other strings first, and an invariant works the same out in another way. That is for TLC's evaluator, so they go on without the compiler, whose code would not ask for a kept answer.
+ * Some ask definitions with loops for strings and records. They go on with a specification whose constants make other strings first, and an invariant works the same out in another way. That is for TLC's evaluator, so they go on without the compiler, whose code would not ask for a kept answer.
  * `java -Djobs=16 -cp CLASSES tests/spec/Recovered.java ...`; `Points` has to be among the classes. `-Dkinds=symmetry,view` leaves only the kinds that begin with one of these. `-Dwriter=CLASSES`: these write the checkpoints, for a version with a mistake that would not get that far.
  */
 public class Recovered {

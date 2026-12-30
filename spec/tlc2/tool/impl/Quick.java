@@ -53,8 +53,6 @@ final class Quick implements ToolGlobals {
     private Def(SemanticNode e, SymbolNode[] p, boolean b, int t, int m, SymbolNode[] more) { text = e; tool = t; made = m; own = p.length; formals = Arrays.copyOf(p, own + more.length, SymbolNode[].class); System.arraycopy(more, 0, formals, own, more.length); still = b; }
     /** An expression that stands in no definition, or a definition without arguments that TLC works out by itself. */
     Def(SemanticNode e, boolean still, int t, int made) { this(e, NO_NAMES, still, t, made, NO_NAMES); }
-    /** Whether its answers can be kept, see `Kept`: 0 if nobody has asked, 1 if so, 2 if not; and its number then. Two threads can ask at once. */ private volatile int keeps; int number;
-    boolean keeps(Tool t) { if (keeps == 0) { synchronized (t) { if (keeps == 0) { boolean b = Kept.can(this, t); if (b) number = t.kept++; keeps = b ? 1 : 2; } } } return keeps == 1; }
     /** The same definition inside of instances, one for each list of names that are replaced. */ private volatile Def[] inside = {};
     /** For the definition as it is outside of an instance: the one that gets these names, too. */
     Def with(SymbolNode[] l) { if (l.length == 0) return this; Def d = find(l); return d != null ? d : add(l); }
@@ -70,7 +68,7 @@ final class Quick implements ToolGlobals {
   private static final SymbolNode[] NO_NAMES = {};
   /** Which constants and variables an expression can ask for, itself or in a definition that it comes to. Each definition is looked through once, and what it comes to is followed from there. */
   static final class Needs {
-    private final Tool tool; private final Map<SemanticNode, Own> known = new IdentityHashMap<>(); /** See `Kept.loops`. */ final Map<Object, Integer> loops = new IdentityHashMap<>(); Needs(Tool t) { tool = t; }
+    private final Tool tool; private final Map<SemanticNode, Own> known = new IdentityHashMap<>(); Needs(Tool t) { tool = t; }
     /** What stands in one definition itself: constants and variables, and the bodies of other definitions. `strange`: something of which nobody here knows what it asks for. */
     private static final class Own { final Set<SymbolNode> names = new LinkedHashSet<>(); final Set<SemanticNode> to = Collections.newSetFromMap(new IdentityHashMap<>()); boolean strange; }
     /** In an order that is always the same for the same expression. Null if it isn't known. */
@@ -116,16 +114,9 @@ final class Quick implements ToolGlobals {
    * The frames of a thread. One that is done is used again by the next call. Nobody holds on to it: TLC only gets values and chains of names (`Frame.context`), an argument for later stands in a frame further up, and that is done before. If something fails, `call` takes the frames back.
    */
   static final class Stack {
-    /** The deepest call since `Kept` has looked. */ int most; private Memory[] memories = new Memory[16];
-    /** What this thread has kept for a definition. As soon as another constant has its value, all definitions are made anew, and have no answers yet; the numbers start again then. */
-    Memory memory(Def d) { int i = d.number; if (i >= memories.length) memories = Arrays.copyOf(memories, Math.max(i + 1, 2 * memories.length)); Memory m = memories[i]; if (m != null && m.of == d) return m; if (m != null) parts -= m.all(); return memories[i] = new Memory(d); }
-    /** So many parts all of these answers have together, with what they are found by. A part takes 11 to 41 bytes, so that is at most 4% of the heap, for the workers and the thread that begins together. If it is too much, all are gone, but not the counts of who has asked again. */ private int parts; private final int room = (int) (Math.min(1 << 20, Runtime.getRuntime().maxMemory() >> 10) / (Math.max(1, tlc2.TLCGlobals.getNumWorkers()) + 1));
-    boolean fits(int n) { if (parts + n > room) { parts = 0; for (Memory m : memories) if (m != null) m.empty(); return false; } parts += n; return true; }
-    void gone(int n) { parts -= n; }
-    void forget(Memory m) { parts -= m.all(); m.empty(); }
     private Frame[] all = new Frame[64]; int top, high; final boolean several = tlc2.TLCGlobals.getNumWorkers() != 1;
     Frame next(int n, Env e, Context d, int deep, int control) {
-      if (deep > DEEP) throw new StackOverflowError(); if (deep > most) most = deep; if (e.counts) e.count(); int k = top; if (k == all.length) all = Arrays.copyOf(all, 2 * k); Frame f = all[k]; if (f == null || f.val.length < n) all[k] = f = new Frame(Math.max(n, 6)); if (n > f.used) f.used = n; top = ++k; if (k > high) high = k; f.env = e; f.base = d; f.deep = deep; f.control = control; return f;
+      if (deep > DEEP) throw new StackOverflowError(); if (e.counts) e.count(); int k = top; if (k == all.length) all = Arrays.copyOf(all, 2 * k); Frame f = all[k]; if (f == null || f.val.length < n) all[k] = f = new Frame(Math.max(n, 6)); if (n > f.used) f.used = n; top = ++k; if (k > high) high = k; f.env = e; f.base = d; f.deep = deep; f.control = control; return f;
     }
     /** How much of Java's stack the calls take that are not done yet. */
     int deep() { return top == 0 ? 0 : all[top - 1].deep; }
@@ -378,7 +369,7 @@ final class Quick implements ToolGlobals {
     /** What is worked out in any case if somebody asks for this, in its order. */
     private void go(Node n, boolean keep) {
       if (!open || n instanceof Const) return; if (n instanceof Name) { name(((Name) n).at, ((Name) n).def, keep); return; }
-      if (n instanceof Kept) { go(((Kept) n).in, keep); return; } if (n instanceof Same) { go(((Same) n).a, keep); return; } if (n instanceof Let) { go(((Let) n).body, keep); return; } if (n instanceof Instance) { go(((Instance) n).in, keep); return; } if (n instanceof Rcd) { all(((Rcd) n).l, keep); return; } if (n instanceof Tup) { all(((Tup) n).l, keep); return; } if (n instanceof Product && ((Product) n).op != OPCODE_sor) { all(((Product) n).l, keep); return; } if (n instanceof Enum) { all(((Enum) n).l, keep); return; }
+      if (n instanceof Same) { go(((Same) n).a, keep); return; } if (n instanceof Let) { go(((Let) n).body, keep); return; } if (n instanceof Instance) { go(((Instance) n).in, keep); return; } if (n instanceof Rcd) { all(((Rcd) n).l, keep); return; } if (n instanceof Tup) { all(((Tup) n).l, keep); return; } if (n instanceof Product && ((Product) n).op != OPCODE_sor) { all(((Product) n).l, keep); return; } if (n instanceof Enum) { all(((Enum) n).l, keep); return; }
       if (n instanceof Within) { Within w = (Within) n; for (int i = 0; i < w.at.length; i++) given.put(w.at[i], w.args[i]); for (int x : w.first) name(w.at[x >> 1], w.args[x >> 1], keep || (x & 1) != 0); go(w.body, keep); return; }
       // From here on, something can fail as soon as the parts have their values, or decides what comes next.
       if (n instanceof Field) go(((Field) n).r, keep); else if (n instanceof If) go(((If) n).a, keep); else if (n instanceof Two) go(((Two) n).a, keep); else if (n instanceof All) { if (((All) n).l.length > 0) go(((All) n).l[0], keep); } else if (n instanceof Not) go(((Not) n).a, keep); else if (n instanceof Domain) go(((Domain) n).a, keep); else if (n instanceof Product) all(((Product) n).l, keep); else if (n instanceof Part) { go(((Part) n).a, keep); go(((Part) n).b, keep); }
@@ -430,133 +421,6 @@ final class Quick implements ToolGlobals {
     @Apart Value of(Frame f, int control) { enter(f); return get(body, inner, f, control); }
     @Apart long num(Frame f, int control) { enter(f); return num(body, inner, f, control); }
     @Apart int test(Frame f, int control) { enter(f); return body.test(f, control); }
-  }
- /**
-   * The answers of one definition, for one thread: by the values of all that it can ask for. An old answer makes room for a new one with the same place.
-   */
-  static final class Memory {
-    final Def of; Memory(Def d) { of = d; }
-    static final int TRIAL = 512; private static final int FIRST = 256, LAST = 1 << 14, PARTS = 64, ANSWER = 1024;
-    /** A value as it stands there: what it is made of, one after the other, each with its kind. So two that TLC would call equal and that were written in another way are different here. */
-    private final int[] key = new int[4 * PARTS]; private int n, parts;
-    private int size = FIRST, crowd; private int[][] keys; private Value[] answers; private int[] depths, sizes; int asked, found;
-    /** So many calls come before the answers are kept once more, and how often it wasn't worth it: hardly anybody had asked again. */ int pause, tries;
-    private boolean number(int x) { key[n++] = x; return true; }
-    /** False if the value is too large, or if somebody could still change something in it. `fresh`: nobody else has this set, so it may be one that isn't sorted, and then its order counts, too. */
-    boolean add(Value v, boolean fresh) {
-      if (++parts > PARTS) return false;
-      if (v instanceof IntValue) { number(1); return number(((IntValue) v).val); } if (v instanceof BoolValue) return number(((BoolValue) v).val ? 2 : 3);
-      if (v instanceof StringValue) { number(4); return number(((StringValue) v).val.getTok()); } if (v instanceof ModelValue) { number(5); return number(((ModelValue) v).val.getTok()); }
-      if (v instanceof IntervalValue) { number(6); number(((IntervalValue) v).low); return number(((IntervalValue) v).high); }
-      if (v instanceof SetEnumValue) { SetEnumValue e = (SetEnumValue) v; boolean b = e.isNormalized(); ValueVec l = e.elems; int k = l.size(); if (!b && !fresh || k > PARTS) return false; number(b ? 7 : 8); number(k); for (int i = 0; i < k; i++) if (!add(l.elementAt(i), false)) return false; return true; }
-      if (v instanceof TupleValue) { number(9); return all(((TupleValue) v).elems); }
-      if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; if (!r.isNormalized()) return false; number(10); if (!all(r.values)) return false; for (UniqueString u : r.names) { if (++parts > PARTS) return false; number(u.getTok()); } return true; }
-      if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; if (!f.isNormalized()) return false; if (f.domain != null) { number(11); return all(f.domain) && all(f.values); } number(12); number(f.intv.low); number(f.intv.high); return all(f.values); }
-      return false;
-    }
-    private boolean all(Value[] l) { if (l.length > PARTS) return false; number(l.length); for (Value w : l) if (!add(w, false)) return false; return true; }
-    void begin() { n = parts = 0; }
-    /** Whether it is a value that can be in a question. */
-    boolean plain(Value v) { begin(); return add(v, false); }
-    /** The place for what has been added. */
-    int place() { return hash(key, n) & size - 1; }
-    private static int hash(int[] k, int n) { int h = n; for (int i = 0; i < n; i++) h = (h ^ h >>> 15) * 0x9E3779B1 + k[i]; h ^= h >>> 15; h *= 0x85EBCA6B; return h ^ h >>> 13; }
-    /** Whether there is an answer at this place, for just that. */
-    boolean here(int p) {
-      if (keys == null) return false; int[] k = keys[p]; if (k == null || k.length != n) return false; int[] l = key; for (int i = 0; i < n; i++) if (k[i] != l[i]) return false; found++; return true;
-    }
-    Value answer(int p) { return answers[p]; }
-    int depth(int p) { return depths[p]; }
-    /** What has been asked for is no longer in `key` when the answer is there: the body can have come to the same definition. */
-    int[] question() { return Arrays.copyOf(key, n); }
-    /** How many parts an answer has; more than `most` if it is too large. */
-    private static int parts(Value v, int most) {
-      if (most <= 0) return 1; int n = 1; Value[] l; if (v instanceof SetEnumValue) { ValueVec e = ((SetEnumValue) v).elems; int k = e.size(); if (k > most) return k; for (int i = 0; i < k && n <= most; i++) n += parts(e.elementAt(i), most - n); return n; }
-      if (v instanceof FcnRcdValue) { l = ((FcnRcdValue) v).values; if (((FcnRcdValue) v).domain != null) n += l.length; } else if (v instanceof TupleValue) l = ((TupleValue) v).elems; else if (v instanceof RecordValue) l = ((RecordValue) v).values; else return n; if (l.length > most) return l.length; for (int i = 0; i < l.length && n <= most; i++) n += parts(l[i], most - n); return n;
-    }
-    void keep(int[] k, Value v, int depth, Stack s) {
-      int n = parts(v, ANSWER); if (n > ANSWER || !s.fits(n += k.length / 4 + 4)) return; if (keys == null) { if (!s.fits(size / 2)) return; make(); } int p = hash(k, k.length) & size - 1;
-      if (keys[p] != null && ++crowd > size / 2 && size < LAST) { if (!s.fits(size * 3 / 2)) return; larger(); p = hash(k, k.length) & size - 1; }
-      if (keys[p] != null) s.gone(sizes[p]); keys[p] = k; answers[p] = v; depths[p] = depth; sizes[p] = n;
-    }
-    /** What all of it takes. */
-    int all() { if (keys == null) return 0; int n = size / 2; for (int i = 0; i < size; i++) if (keys[i] != null) n += sizes[i]; return n; }
-    void empty() { keys = null; answers = null; depths = sizes = null; size = FIRST; }
-    private void make() { keys = new int[size][]; answers = new Value[size]; depths = new int[size]; sizes = new int[size]; crowd = 0; }
-    private void larger() { int[][] k = keys; Value[] a = answers; int[] d = depths, z = sizes; size *= 4; make(); for (int i = 0; i < k.length; i++) if (k[i] != null) { int p = hash(k[i], k[i].length) & size - 1; keys[p] = k[i]; answers[p] = a[i]; depths[p] = d[i]; sizes[p] = z[i]; } }
-    /** If hardly anybody comes again, it isn't worth the time. */
-    boolean idle() { if (asked < TRIAL) return false; boolean b = found * 4 < asked; asked = found = 0; return b; }
-  }
-  /**
-   * The use of a definition that keeps its answers. If it is asked for with the same values again, the answer is there already. TLC works it out each time, and nobody can notice the difference, because all of this holds:
-   * - Nothing in the definition prints, stores, draws by chance, or asks for the time or the level, and all constants in it are listed and sorted (`Pure`), as for the members that `Again` keeps. It reads no variable, unless an instance puts something in its place, which counts like an argument. There was no warning.
-   * - The arguments have their values already, and these are listed and sorted; or they are made from such values without a loop and without a call. Then the value is made once more for the question, and nobody else sees it. If that fails, or if an argument is put off, the definition is worked out as always. So nothing is asked for that TLC doesn't
-   *   ask for, no error comes earlier, and nothing that somebody else has gets sorted or listed later than in TLC.
-   * - The answer is listed and sorted, so nobody can change it, and it doesn't matter that all get the same one.
-   * - A value counts as the same only if it was written in the same way, down to the order of a set that isn't sorted.
-   * - The call would not have come to the end of the stack here, see `DEEP`: how deep it goes is kept with the answer. So it doesn't depend on what has been asked before whether a run ends with an error there.
-   * Each thread has a memory of its own, and counts for itself. An answer that has got into a state is seen by others, but as nobody can change it, that doesn't matter.
-   * It only pays off if there is a loop inside of a loop in the definition, together with those that it uses, or if it uses itself. And if hardly anybody asks again, no answers are kept for a while (`idle`, `pause`).
-   *
-   * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: the evaluator's answer is remembered by all that the expression reads (src/recall.blood).
-   */
-  static final class Kept extends Node {
-    /** `-Dstla.kept=false`: each definition is worked out each time. */ private static final boolean ON = !"false".equals(System.getProperty("stla.kept"));
-    final Node in; private final Def d; private final Node[] args; /** As in `Call`: what the expressions around it take of the stack. */ private final int around; Kept(Node n, Def d, Node[] a, int i) { super(n.expr, n.scope); in = n; this.d = d; args = a; around = i; number = n.number; }
-    static boolean can(Def d, Tool t) {
-      if (!ON || !d.still || d.formals.length == 0 || loops(d.text, t, t.needs().loops) < 2) return false; SymbolNode[] l = d.needs(t); if (l == null) return false; Set<SymbolNode> own = new HashSet<>(Arrays.asList(d.formals)); for (SymbolNode n : l) if (n.getKind() == ASTConstants.VariableDeclKind && !own.contains(n)) return false;
-      try { return t.getSpecProcessor() != null ? stla.spec.Engine.still(t, d.text) : stla.spec.Engine.early(t, d.text); } catch (RuntimeException | StackOverflowError e) { return false; }
-    }
-    /** How many loops stand inside of each other, up to 2. A definition that uses itself counts as 2. */
-    private static int loops(SemanticNode e, Tool t, Map<Object, Integer> seen) {
-      if (e == null) return 0; int most = 0; SemanticNode[] l = e.getChildren(); if (l != null) for (SemanticNode x : l) most = Math.max(most, loops(x instanceof OpDefNode ? ((OpDefNode) x).getBody() : x, t, seen));
-      if (e instanceof OpApplNode) {
-        OpApplNode a = (OpApplNode) e; if (a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0) most++; SymbolNode n = a.getOperator();
-        if (BuiltInOPs.getOpCode(n.getName()) == 0) { Object v = t.lookup(n, Context.Empty, false); SemanticNode b = v instanceof SymbolNode ? text((SymbolNode) v) : null; if (b != null) { Integer k = seen.get(v); if (k == null) { seen.put(v, 2); seen.put(v, k = loops(b, t, seen)); } most = Math.max(most, k); } }
-      }
-      return Math.min(most, 2);
-    }
-    /** An argument that can be made for a question: nobody notices it, it takes no longer than its parts are large, and it makes no new string. */
-    static boolean simple(Node n) { return n instanceof Java && ((Java) n).kind == Java.RANGE ? simple(((Java) n).args) : made(n); }
-    /** The same for something that a set or a sequence is made of. An interval can have so many members that it takes long. */
-    private static boolean made(Node n) {
-      if (n instanceof Name || n instanceof Const) return true; if (n instanceof Field) return made(((Field) n).r); if (n instanceof Apply) return made(((Apply) n).g) && made(((Apply) n).a); if (n instanceof Enum) return made(((Enum) n).l); if (n instanceof Tup) return made(((Tup) n).l);
-      if (n instanceof Sets) return ((Sets) n).op != OPCODE_union && made(((Sets) n).a) && made(((Sets) n).b); if (n instanceof Java) { int k = ((Java) n).kind; return (k == 1 || k == 2 || k >= 7 && k <= 9 || k == Java.TIMES || k == Java.LEN) && made(((Java) n).args); } return false;
-    }
-    private static boolean made(Node[] l) { if (l.length > 8) return false; for (Node n : l) if (!made(n)) return false; return true; }
-    private static boolean simple(Node[] l) { if (l.length > 8) return false; for (Node n : l) if (!simple(n)) return false; return true; }
-    /** The value of a name if it is there; null if it is put off, and nobody has asked for it yet. */
-    private static Value value(Name n, Frame f, int control) { Value v = f.val[n.at]; if (v != null) return v; Later l = f.lat[n.at]; if (l == null) return null; Env e = f.env; return l.lazy == null ? l.value : l.lazy.getCachedValue(e.tool, e.s0, e.s1, control); }
-    /** Whether all names in it have their values, and nobody can change these any more. */
-    private static boolean ready(Node n, Frame f, int control, Memory m) {
-      if (n instanceof Name || n instanceof Const) { Value v = n instanceof Name ? value((Name) n, f, control) : ((Const) n).v; return v != null && m.plain(v) && !(v instanceof IntervalValue && (long) ((IntervalValue) v).high - ((IntervalValue) v).low >= Memory.PARTS); } if (n instanceof Field) return ready(((Field) n).r, f, control, m); if (n instanceof Apply) return ready(((Apply) n).g, f, control, m) && ready(((Apply) n).a, f, control, m);
-      if (n instanceof Sets) return ready(((Sets) n).a, f, control, m) && ready(((Sets) n).b, f, control, m); for (Node x : n instanceof Enum ? ((Enum) n).l : n instanceof Tup ? ((Tup) n).l : ((Java) n).args) if (!ready(x, f, control, m)) return false; return true;
-    }
-    /** The place for this question; -1 if the definition has to be worked out as always. */
-    private int ask(Frame f, int control, Memory m) {
-      if (EvalControl.isKeepLazy(control) || EvalControl.isEnabled(control) || EvalControl.isPrimed(control)) return -1; if (m.idle()) { m.pause = Memory.TRIAL << Math.min(m.tries++, 12); f.env.stack.forget(m); return -1; } m.asked++; for (Node n : args) if (!(n instanceof Name || n instanceof Const) && !ready(n, f, control, m)) return -1; m.begin();
-      for (Node n : args) {
-        if (n instanceof Name) { Value v = value((Name) n, f, control); if (v == null || !m.add(v, false)) return -1; } else if (n instanceof Const) { if (!m.add(((Const) n).v, false)) return -1; }
-        else { Value v; try { v = get(n, f, control); } catch (RuntimeException e) { return -1; } if (!m.add(v, true)) return -1; }
-      }
-      return m.place();
-    }
-    private Value kept(Frame f, Memory m, int p) { if (!m.here(p)) return null; Stack k = f.env.stack; int to = f.deep + around + m.depth(p); if (to > DEEP) return null; if (to > k.most) k.most = to; if (f.env.counts) f.env.count(); return m.answer(p); }
-    private void keep(Frame f, Memory m, int[] key, Value v, long warned) { Stack k = f.env.stack; if (MP.warned == warned && stla.spec.Engine.listed(v)) m.keep(key, v, k.most - f.deep - around, k); }
-    /** Behind an answer that was worked out, or an error: the deepest call is again the one of all. */
-    private static void back(Stack k, int had) { if (had > k.most) k.most = had; }
-    @Apart Value of(Frame f, int control) {
-      Stack k = f.env.stack; Memory m = k.memory(d); if (m.pause > 0) { m.pause--; return in.of(f, control); } int p = ask(f, control, m); if (p < 0) return in.of(f, control); Value v = kept(f, m, p); if (v != null) return v;
-      int[] key = m.question(); long w = MP.warned; int had = k.most; k.most = f.deep; try { v = in.of(f, control); keep(f, m, key, v, w); return v; } finally { back(k, had); }
-    }
-    @Apart long num(Frame f, int control) {
-      Stack k = f.env.stack; Memory m = k.memory(d); if (m.pause > 0) { m.pause--; return in.num(f, control); } int p = ask(f, control, m); if (p < 0) return in.num(f, control); Value v = kept(f, m, p); if (v != null) return num(f, v);
-      int[] key = m.question(); long w = MP.warned; int had = k.most; k.most = f.deep; try { long r = in.num(f, control); if (r != NONE) keep(f, m, key, IntValue.gen((int) r), w); return r; } finally { back(k, had); }
-    }
-    @Apart int test(Frame f, int control) {
-      Stack k = f.env.stack; Memory m = k.memory(d); if (m.pause > 0) { m.pause--; return in.test(f, control); } int p = ask(f, control, m); if (p < 0) return in.test(f, control); Value v = kept(f, m, p); if (v instanceof BoolValue) return ((BoolValue) v).val ? 1 : 0; if (v != null) { f.env.other = v; return 2; }
-      int[] key = m.question(); long w = MP.warned; int had = k.most; k.most = f.deep; try { int t = in.test(f, control); if (t < 2) keep(f, m, key, bool(t != 0), w); return t; } finally { back(k, had); }
-    }
   }
   /** An operator in Java that gets a LAMBDA, and only asks it while it works. */
   static final class Asking extends Node {
@@ -1070,15 +934,9 @@ final class Quick implements ToolGlobals {
       if (n.getKind() == ASTConstants.VariableDeclKind) { if (v != n) return false; l.add(n.getName()); return true; }
       return v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && ((OpDefNode) v).getParams().length == 0 && variables(((OpDefNode) v).getBody(), null, l, deep + 1);
     }
-    /** The same with the answers that it has kept, if that is possible. */
-    private Node kept(Node n, Scope s, Def q, Node[] l) {
-      if (!still || !q.still || n instanceof Const || !Kept.simple(l)) return n; SymbolNode[] needs = q.needs(tool); if (needs == null) return n; List<SymbolNode> more = new ArrayList<>(); List<Node> all = new ArrayList<>(Arrays.asList(l));
-      for (SymbolNode x : needs) { Scope i = replaced(x, s); if (i != null) { if (i.op != null) return n; more.add(x); all.add(new Name(n.expr, s, i.at, i.def)); } } Def d = q.with(more.toArray(NO_NAMES)); return all.size() > 0 && all.size() <= 12 && d.keeps(tool) ? new Kept(n, d, all.toArray(new Node[0]), around) : n;
-    }
     /** The use of a definition whose arguments are all expressions. A small one stands in its place. */
-    private Node use(OpApplNode e, Scope s, Def q, ExprOrOpArgNode[] a) { Node[] l = nodes(a, s); return kept(use(e, s, q, l), s, q, l); }
-    private Node use(OpApplNode e, Scope s, Def q, Node[] l) {
-      int n1 = count(q.text, 0); if (within >= 4 || size > 60 || n1 > SMALL || grown + n1 > 400) return call(e, s, q, l); grown += n1;
+    private Node use(OpApplNode e, Scope s, Def q, ExprOrOpArgNode[] a) {
+      Node[] l = nodes(a, s); int n1 = count(q.text, 0); if (within >= 4 || size > 60 || n1 > SMALL || grown + n1 > 400) return call(e, s, q, l); grown += n1;
       boolean shared = still && q.still, before = still; Scope in = outer(s); List<Node> own = new ArrayList<>(); List<Integer> at = new ArrayList<>();
       for (int i = 0; i < l.length; i++) if (shared && l[i] instanceof Name) in = new Scope(q.formals[i], ((Name) l[i]).at, in, ((Name) l[i]).def); else { in = add(in, q.formals[i]); own.add(l[i]); at.add(in.at); }
       int[] x = new int[at.size()]; for (int i = 0; i < x.length; i++) x[i] = at.get(i); within++; still = q.still; Node b = node(q.text, in); still = before; within--; return within(e, s, q.still, own, x, b, shared);

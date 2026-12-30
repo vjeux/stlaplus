@@ -39,6 +39,7 @@ pub const Rows.MOST: i64 = 1073741824i64
 @inline(always) @overflow(wrap) pub fn Rows.less_set(this: Rows, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 14].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 15].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Rows.gone_(this: Rows, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
 @inline(always) @overflow(wrap) pub fn Rows.gone_set(this: Rows, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 16].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 17].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+pub const Rows.SOME: i32 = 1024
 pub const Rows.NONE: i32 = -3
 
 // So many rows there can be: each number has 32 bits, and one bit less for what else has to fit into it.
@@ -163,6 +164,75 @@ pub fn Rows.drop(this: Rows, a: i64, b: i64, vm: VM, mut th: Th) needs { Os } fa
     return ()
 }
 
+// So many rows are read and written at once there.
+/// How many bytes of a row's other words nobody needs, with rows of so many words, if those from `fat` to `thin` have none of them any more.
+@inline(always) @overflow(wrap) pub fn Rows.none(this: Rows, width: i32, fat: i32, thin: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return Math.max_long_long(0i64, (((thin.to_i64() * 8i64) * (width - this.key_(vm)).to_i64()) & (-65536i64)) - ({ let t1: i64 = (fat.to_i64() * 8i64) * (width - this.key_(vm)).to_i64(); let _ = Blocks.on(vm, mut th)?; Blocks.units(t1) }))
+}
+
+/// Rows with `width` words, more than now, for the first `size` ones. What is compared, where each row came from and the table are the same as here, and stay where they are; `m` writes the other words. These move into a longer block, some rows at a time, and the memory of the old ones goes back at once.
+/// So this takes hardly more than what the longer rows need in the end. The rows from `fat` to `thin` have no such words. Null if there is not so much memory: then nothing has changed. After that, nobody may use this object any more.
+@overflow(wrap)
+pub fn Rows.longer(this: Rows, width: i32, size: i32, fat: i32, thin: i32, m: Rows_Rest, vm: VM, mut th: Th) -> Rows needs { Os } fails { Ex } {
+    let had: i32 = this.width_(vm) - this.key_(vm)
+    let now: i32 = width - this.key_(vm)
+    let sf = th.enter(3, 3, vm)?
+    let w: LongArr = LongArr.new(Rows.SOME * now, vm, mut th)?.keep(sf, 0, vm)
+    let most: i64 = this.limit_(vm)
+    let b: Blocks = Blocks.null
+    while (({ b = Blocks.of((most * 8i64) * now.to_i64(), Blocks.on(vm, mut th)?, mut th)?.keep(sf, 1, vm); b }).r == 0) {
+        most = most / 4i64
+        if most < this.rooms_(vm) {
+            return leave(Rows.null, sf, mut th)
+        }
+    }
+    let end: i64 = { let t1: i64 = (this.rooms_(vm) * 8i64) * now.to_i64(); let _ = Blocks.on(vm, mut th)?; Blocks.units(t1) }
+    let none: i64 = Rows.none(this, width, fat, thin, vm, mut th)?
+    let more: i64 = (end - none) - (if this.rest_(vm).r == 0 { 0i64 } else { Blocks.counted(this.rest_(vm).nn(0x73e375c)?, vm) })
+    let beside: i64 = 1179648i64 + (8i64 * w.len(0x5bd3e22, vm)?.to_i64())
+    // All of it is there and counts before anything has moved: from then on there is no way back.
+    let r: Rows = Rows.new(width, this.key_(vm), this.first_(vm), b, this.from__(vm), vm, mut th)?.keep(sf, 2, vm)
+    if !Blocks.take(more + beside, Blocks.on(vm, mut th)?, mut th)? {
+        Blocks.leave_(b.nn(0x60ba321)?, vm, mut th)?
+        return leave(Rows.null, sf, mut th)
+    }
+    Blocks.counted_long_long(b.nn(0x2f624d5)?, end, none, vm)
+    r.nn(0xbf6e94e)?.limit_set(most, vm)
+    r.nn(0xeb0220a)?.table_set(this.table_(vm), vm)
+    r.nn(0x1ef6867)?.places_set(this.places_(vm), vm)
+    r.nn(0xb8baf0a)?.shift_set(this.shift_(vm), vm)
+    r.nn(0x4cb284d)?.rooms_set(this.rooms_(vm), vm)
+    r.nn(0xc06fcbf)?.gone_set(none, vm)
+    if none > 0i64 {
+        r.nn(0xcd61815)?.less_set(((thin.to_i64() * 8i64) * now.to_i64()) & (-65536i64), vm)
+    }
+    let done: i64 = 0i64
+    {
+        let k: i32 = 0
+        while k < size {
+            th.poll(vm)
+            if (k >= fat) && (k < thin) {
+                k = thin
+                continue
+            }
+            let n: i32 = Math.min_int_int(Rows.SOME, (if k < fat { Math.min_int_int(fat, size) } else { size }) - k)
+            Rows_Rest.write_v(m.nn(0x218b7f0)?, k, n, w, vm, mut th)?
+            Rows.rest_longs_int_int(r.nn(0x6976572)?, w, k, n, vm)?
+            k = k + n
+            let to: i64 = ((k.to_i64() * 8i64) * had.to_i64()) & (-65536i64)
+            if (to - done) >= Blocks.PIECE {
+                Blocks.lose_long_long(this.rest_(vm).nn(0x368977f)?, done, to, vm)
+                done = to
+            }
+        }
+    }
+    if this.rest_(vm).r != 0 {
+        Blocks.lose(this.rest_(vm).nn(0xa5016f8)?, vm)
+    }
+    Blocks.back(beside, Blocks.on(vm, mut th)?, mut th)?
+    return leave(r, sf, mut th)
+}
+
 // ---------------------------------------------------------------- rows
 /// Where they stand, for the code.
 @overflow(wrap)
@@ -198,6 +268,12 @@ pub fn Rows.get(this: Rows, k: i32, to: LongArr, at: i32, vm: VM) needs { Os } f
 
 @inline(always) @overflow(wrap) pub fn Rows.key(this: Rows, k: i32, to: LongArr, at: i32, vm: VM) needs { Os } fails { Ex } {
     Machine.load(this.first_(vm).nn(0x420844a)?.at_(vm) + ((8i64 * this.key_(vm).to_i64()) * k.to_i64()), to, at, this.key_(vm), vm)
+    return ()
+}
+
+/// The words of `n` rows that are compared, one row behind the other.
+@inline(always) @overflow(wrap) pub fn Rows.keys(this: Rows, k: i32, n: i32, to: LongArr, vm: VM) needs { Os } fails { Ex } {
+    Machine.load(this.first_(vm).nn(0x420844a)?.at_(vm) + ((8i64 * this.key_(vm).to_i64()) * k.to_i64()), to, 0, n * this.key_(vm), vm)
     return ()
 }
 
@@ -326,13 +402,24 @@ pub fn Rows.enter_long_long_int_long_long(t: i64, places: i64, shift: i32, h: i6
     return ()
 }
 
+// Writes the words that are not compared of `n` rows, from row `k` on, into `to`.
+// interface stla.spec.Rows$Rest
+@derive(Copy, Eq) pub struct Rows_Rest { pub r: u32 }
+pub const Rows_Rest.null: Rows_Rest = Rows_Rest { r: 0 }
+@inline(always) pub fn Rows_Rest.nn(this: Rows_Rest, site: u64) -> Rows_Rest fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Rows_Rest.keep(this: Rows_Rest, sf: u32, k: u64, vm: VM) -> Rows_Rest { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Rows_Rest.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3052 || (k >= CLASS_COUNT && vm.isUser(k, C_Rows_Rest)) }
+@inline(always) pub fn Rows_Rest.cast(o: u32, vm: VM) -> Rows_Rest fails { Ex } { if o != 0 && !Rows_Rest.is(o, vm) { fail badCast(o, C_Rows_Rest, vm) }; Rows_Rest { r: o } }
+
+// abstract write(II[J)V
+
 // The same, and `move` brings what stands in the old one into the new one: their addresses, and where the new one is less.
 // interface stla.spec.Rows$Move
 @derive(Copy, Eq) pub struct Rows_Move { pub r: u32 }
 pub const Rows_Move.null: Rows_Move = Rows_Move { r: 0 }
 @inline(always) pub fn Rows_Move.nn(this: Rows_Move, site: u64) -> Rows_Move fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn Rows_Move.keep(this: Rows_Move, sf: u32, k: u64, vm: VM) -> Rows_Move { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn Rows_Move.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3032 || k == 3046 || k == 3050 || (k >= CLASS_COUNT && vm.isUser(k, C_Rows_Move)) }
+@inline(always) pub fn Rows_Move.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == 3033 || k == 3048 || k == 3053 || (k >= CLASS_COUNT && vm.isUser(k, C_Rows_Move)) }
 @inline(always) pub fn Rows_Move.cast(o: u32, vm: VM) -> Rows_Move fails { Ex } { if o != 0 && !Rows_Move.is(o, vm) { fail badCast(o, C_Rows_Move, vm) }; Rows_Move { r: o } }
 
 // abstract move(JJJI)V

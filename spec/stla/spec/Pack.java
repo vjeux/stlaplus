@@ -120,6 +120,28 @@ final class Pack {
     for (int i = 0; i < b.length; i++) if (more[group[i]]) { if (b[i] < 32) { b[i] = 32; l[i] = Integer.MIN_VALUE; } if (b[i] < 64 && w[from + i] - l[i] >>> b[i] != 0) { b[i] = 64; l[i] = 0; } } even(b, l, front); return new Pack(b, l, group, any, keyed, front, owns(own, any, group, i -> !first(w[from + i])));
   }
 
+  /** Whether `p` is this layout with places for more forms: then all other words of a row stay where they are, and with them all that is compared, and its hash. A row can have as many words as before, but its forms have other places. */
+  boolean longer(Pack p) { if (p.front != front || p.keyed != keyed || p.any != any || !Arrays.equals(p.bits, bits) || !Arrays.equals(p.low, low)) return false; for (int i = 0; i < own.length; i++) if (own[i] && !p.own[i] || p.own[i] && (bits[i] != 32 || low[i] != 0)) return false; return true; }
+  /**
+   * How the words that are not compared come from one layout into such a longer one. Everything that is needed for that is there before the first row moves, so nothing can go wrong in the middle.
+   */
+  static final class Longer {
+    private final int key, had, now, plain, n; private final int[] from, at; private final boolean[] in;
+    Longer(Pack a, Pack b) {
+      key = a.width; had = a.total - key; now = b.total - key; plain = a.body - key; n = 2 * (b.total - b.body); from = new int[n]; at = new int[n]; in = new boolean[n]; Arrays.fill(from, -1);
+      // A form that had no place was the first one of its class, and that number stands with the other words.
+      for (int i = 0; i < b.form.length; i++) if (b.form[i] >= 0) { int f = b.form[i], g = a.form[i]; in[f] = g >= 0 || a.word[i] >= key; from[f] = g >= 0 ? plain + g / 2 : in[f] ? a.word[i] - key : a.word[i]; at[f] = g >= 0 ? 32 * (g & 1) : a.shift[i]; }
+    }
+    /** For some rows, one behind the other: `keys` has what is compared, `rest` the other words that there are now, and `to` gets the new ones. */
+    void write(long[] keys, long[] rest, int rows, long[] to) {
+      for (int k = 0, r = 0, s = 0, q = 0; k < rows; k++, r += had, s += now, q += key) {
+        for (int j = 0; j < plain; j++) to[s + j] = rest[r + j];
+        for (int f = 0; f < n; f += 2) to[s + plain + f / 2] = form(keys, q, rest, r, f) | form(keys, q, rest, r, f + 1) << 32;
+      }
+    }
+    private long form(long[] keys, int q, long[] rest, int r, int f) { return from[f] < 0 ? 0 : (in[f] ? rest[r + from[f]] : keys[q + from[f]]) >>> at[f] & 0xffffffffL; }
+  }
+
   /** Whether all words have a place. */
   boolean fits(long[] w, int from) { for (int i = 0; i < bits.length; i++) if (any[i] ? !own[i] && !first(w[from + i]) : bits[i] < 64 && w[from + i] - low[i] >>> bits[i] != 0) return false; return true; }
   /** The same state, but each value the way it was written first, if the layout has no place for another way. Rows are compared by the values alone, so this is enough to look one up. */

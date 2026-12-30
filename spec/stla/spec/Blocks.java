@@ -47,6 +47,11 @@ public final class Blocks {
   boolean upto(long n) { n = units(n); if (n <= end) return true; if (n > most || !take(n - end)) return false; end = n; return true; }
   /** The bytes that are in use. */
   long end() { return end; }
+  /** The same without those that have gone back. */ long counted() { return end - dropped; }
+  /** The first `n` bytes of a new block are in use, but for `less` of them that nobody will use. Whoever says that has counted them before, see {@link #take}. */
+  void counted(long n, long less) { end = n; dropped = less; }
+  /** The memory of a part goes back, or that of all of it with its addresses. It counts for whoever has taken over what stood there. */
+  void lose(long from, long to) { Machine.drop(at + from, to - from); } void lose() { gone = true; Machine.leave(at, most); }
   /** The memory of a part goes back, but for what is not a whole unit; its addresses stay. Nobody reads it any more, and nobody gives it back again. Answers how many bytes that were. */
   long drop(long from, long to) { from = units(from); to = Math.min(to, end) & -UNIT; if (to <= from) return 0; Machine.drop(at + from, to - from); back(to - from); dropped += to - from; if (dropped > end) throw new IllegalStateException("memory that was given back twice"); return to - from; }
   private long dropped;

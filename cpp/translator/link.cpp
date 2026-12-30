@@ -858,8 +858,68 @@ struct Linker {
     return t.append(s, i);
   }
 
+  /// How much the program does, for a limit that does not depend on the clock. The configuration names a variable of the program with a number, and what
+  /// each round of a loop and each call of a function that calls itself adds to it. A loop that calls nothing with the memory only moves numbers around, and
+  /// whoever allocated them was counted. The program looks at the variable itself.
+  string countsAs;
+  vector<string> uncounted;
+  string countRounds(const string &name, const string &t) {
+    if (countsAs.empty() || name.compare(0, 8, "runtime/") == 0) return t;
+    for (auto &d : uncounted) if (name.compare(0, d.size(), d) == 0) return t;
+    vector<string> in, o;
+    { std::istringstream is(t); string l; while (std::getline(is, l)) in.push_back(l); }
+    auto word = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '.'; };
+    // Whether a line calls something with the memory. A line that begins with `mem.` only writes to it.
+    auto calls = [](const string &l) {
+      size_t k = l.find_first_not_of(' ');
+      if (k == string::npos || l.compare(k, 4, "mem.") == 0) return false;
+      for (const char *e : {", mem)", ", mem, sp)", ", mem, fp)"}) if (l.find(e) != string::npos) return true;
+      return false;
+    };
+    bool writes = false;
+    size_t body = 0;
+    string f;
+    auto close = [&] {
+      if (body && !f.empty()) {
+        bool itself = false;
+        for (size_t i = body; i < o.size() && !itself; i++)
+          for (size_t p = 0; (p = o[i].find(f + "(", p)) != string::npos; p++) if (!p || !word(o[i][p - 1])) { itself = true; break; }
+        if (itself) o.insert(o.begin() + body, "    " + countsAs);
+      }
+      body = 0;
+    };
+    for (size_t i = 0; i < in.size(); i++) {
+      const string &l = in[i];
+      size_t k = l[0] == ' ' || l[0] == '/' || l[0] == '}' ? string::npos : l.find("fn ");
+      o.push_back(l);
+      if (k != string::npos && (!k || l[k - 1] == ' ') && l.find('(', k) != string::npos) {
+        o.pop_back(); close(); o.push_back(l);
+        f = l.substr(k + 3, l.find('(', k) - k - 3);
+        writes = l.find("move mem: [u8]") != string::npos;
+        if (writes && l.back() == '{') body = o.size();
+        continue;
+      }
+      if (!writes || l.empty() || l.back() != '{') continue;
+      size_t at = l.find_first_not_of(' '), c = l.find(": ", at), from = at;
+      if (c != string::npos && std::all_of(l.begin() + at, l.begin() + c, [](char x) { return isalnum((unsigned char)x) || x == '_'; })) from = c + 2;
+      if (l.compare(from, string::npos, "loop {") != 0 && !(l.compare(from, 6, "while ") == 0 && l[l.size() - 2] == ' ')) continue;
+      bool any = false;
+      for (size_t j = i + 1; j < in.size() && !any; j++) {
+        size_t a = in[j].find_first_not_of(' ');
+        if (a != string::npos && a <= at && in[j][a] == '}') break;
+        any = calls(in[j]);
+      }
+      if (any) o.push_back(string(at + 4, ' ') + countsAs);
+    }
+    close();
+    string r;
+    r.reserve(t.size() + t.size() / 8);
+    for (auto &l : o) r += l + "\n";
+    return r;
+  }
+
   void writeFile(const string &name, const string &internal) {
-    const string t = name.compare(0, 8, "runtime/") == 0 ? internal : byValue(internal);
+    const string t = name.compare(0, 8, "runtime/") == 0 ? internal : countRounds(name, byValue(internal));
     fs::path p = fs::path(out) / name;
     fs::create_directories(p.parent_path());
     // Files that did not change keep their time.
@@ -1120,6 +1180,7 @@ struct Linker {
       else if (a == "--runtime") runtimeFiles.push_back(args[++i]);
       else if (a == "--program") program = args[++i];
       else if (a == "--stops") stops.insert(args[++i]);
+      else if (a == "--counts") { std::istringstream w(args[++i]); string v, n, d; w >> v >> n; while (w >> d) uncounted.push_back(d); countsAs = "mem.set_u64(" + v + ", 0, mem.u64(" + v + ") + " + n + ")"; }
       else if (a == "--instead") instead.insert(args[++i]);
       else if (a == "--absent") absentFile = args[++i];
       else if (a == "--export") { string n = args[++i]; exported.push_back({n, args[++i]}); }

@@ -38,6 +38,7 @@ pub shareable extern service Os {
     fn mkdir(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "stla_mkdir";
     fn rename(@ptr a: [u8], @ptr b: [u8]) -> i32 fails { std.os.Errno } = "stla_rename";
     fn chdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "oc_chdir";
+    fn copy_file(@ptr from: [u8], @ptr to: [u8]) -> i32 = "oc_copy_file";
     fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_getdents64";
     fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "stla_readlink";
     fn isatty(fd: i32) -> i32 = "stla_isatty";
@@ -183,6 +184,17 @@ pub fn caml_sys_file_exists(name: V, vm: VM) -> bool needs { Os } { vm.file_mode
 @inline(never) pub fn caml_sys_is_directory(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x4000 }
 pub fn caml_sys_is_regular_file(name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let m = vm.file_mode(name); if m < 0 { fail vm.sys_error(-m, name, sp) }; (m & 0xf000) == 0x8000 }
 @inline(never) pub fn caml_sys_remove(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
+/// What `Files` of tlapm needs, see util/files.ml: `cp -p`, and when a file was changed last, in seconds and nanoseconds.
+@inline(never) pub fn ocaml_copy_file(from: V, to: V, vm: VM) -> bool needs { Os } { if !vm.no_zero(from) || !vm.no_zero(to) { return false }; Os.copy_file(vm.c_string(from), vm.c_string(to)) != 0 }
+@inline(never) pub fn ocaml_path_time(path: V, vm: VM, sp: u64) -> V needs { Os } {
+    if !vm.no_zero(path) { return NONE }
+    let s = empty_stat()
+    let _ = try { Os.lstat(vm.c_string(path), mut s)? } catch { std.os.Errno { .. } => { return NONE } }
+    let t = vm.tuple2(V.int(s.mtime.s), V.int(s.mtime.n), sp)
+    vm.some(t, sp)
+}
+/// Whether a text is the same for C: it has no byte that is 0.
+fn VM.no_zero(vm: VM, x: V) -> bool { let b = vm.c_string(x); let i: u64 = 0; while i + 1 < b.len() { if b[i] == 0 { return false }; i += 1 }; true }
 @inline(never) pub fn caml_sys_rename(old: V, new: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let a = vm.path(old, sp)?; let b = vm.path(new, sp)?; let _ = try { Os.rename(a, b)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, NIL, sp) } } }
 pub fn caml_sys_chdir(name: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.chdir(p)? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }
 @inline(never) pub fn caml_sys_mkdir(name: V, perm: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let p = vm.path(name, sp)?; let _ = try { Os.mkdir(p, perm.to_u32())? } catch { std.os.Errno { code } => { fail vm.sys_error(code, name, sp) } } }

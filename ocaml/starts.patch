@@ -1,0 +1,590 @@
+diff --git a/src/backend/fpfile.ml b/src/backend/fpfile.ml
+index e600420..ac8cc2c 100644
+--- a/src/backend/fpfile.ml
++++ b/src/backend/fpfile.ml
+@@ -179,14 +179,14 @@ let fp_init fp_file sources =
+ 
+   (* Save context and "before" version of FP. *)
+   let tlasources = List.map (fun x -> x ^ ".tla") sources in
+-  let sourcefiles = String.concat " " (List.map FN.quote tlasources) in
+-  ignore (Sys.command ("mkdir -p " ^ FN.quote destdir));
+-  ignore (Sys.command ("cp -p " ^ FN.quote fp_file ^ " " ^ sourcefiles
+-                       ^ " " ^ FN.quote destdir ^ " 2>/dev/null"));
++  (* sTLA+: without a shell. *)
++  Files.make_dirs destdir;
++  Files.copy_all (fp_file :: tlasources) destdir;
+ 
+   (* Remove saved stuff beyond the 10th *)
+-  let hist_subdirs = FN.concat (FN.quote histdir) "*" in
+-  ignore (Sys.command ("rm -rf `ls -1td " ^ hist_subdirs ^ "| tail -n +11`"));
++  Files.newest (FN.concat histdir "*")
++    (List.map (FN.concat histdir) (Files.names histdir))
++  |> List.iteri (fun i p -> if i >= 10 then ignore (Files.erase p));
+ 
+   (* Open FP file for writing and output the old fingerprints. *)
+   let oc = open_out_bin fp_file in
+@@ -607,30 +607,30 @@ let load_fingerprints_aux file =
+ 
+ let previous_fp_file file =
+   let histdir = file ^ ".history" in
+-  let cmd = sprintf "ls -td %s/*/fingerprints" (FN.quote histdir) in
+-  let ic = Unix.open_process_in cmd in
+-  let prev =
+-    try
+-        input_line ic
+-    with End_of_file ->
+-        close_in_noerr ic;
+-        failwith ("`ls` returned no stdout \
+-            when looking for older fingerprints file, \
+-            so it appears that there are no older fingerprints files.")
+-  in
+-  let proc_st = Unix.close_process_in ic in
+-  begin match proc_st with
+-  | WEXITED exit_code -> begin
+-      match exit_code with
+-      | 0 -> ()
+-      | _ -> failwith ("`ls` exited with " ^ (string_of_int exit_code) ^
+-          " when looking for older fingerprints file, \
+-          so it appears that there are no older fingerprints files.")
+-      end
+-  | _ -> failwith ("`ls` stopped by a signal while \
+-      looking for older fingerprints file")
+-  end;
+-  prev
++  (* sTLA+: this was `ls -td HISTDIR/*/fingerprints`, by a shell. Its first line
++     is the file that was changed last. If there is none, `ls` says so, and
++     nothing comes out, so the message below is still right. It also had two for
++     an `ls` that finds something and fails nevertheless, or that a signal
++     stops. Neither can happen any more.
++
++     This comment is long, so that everything behind it stands in the same line as
++     in the original: one of the messages of this program has the number of its
++     line in it. That is "Assertion failed" for a file that is there, and can't
++     be read. *)
++
++
++
++
++
++
++
++  let file_in d = FN.concat (FN.concat histdir d) "fingerprints" in
++  match Files.newest (file_in "*") (List.map file_in (Files.names histdir)) with
++  | prev :: _ -> prev
++  | [] ->
++     failwith ("`ls` returned no stdout \
++         when looking for older fingerprints file, \
++         so it appears that there are no older fingerprints files.")
+ 
+ 
+ let load_fingerprints file =
+diff --git a/src/dune b/src/dune
+index 90510f8..01a020d 100644
+--- a/src/dune
++++ b/src/dune
+@@ -28,7 +28,7 @@
+  ; for inline tests only (ppx_assert).
+  (foreign_stubs
+   (language c)
+-  (names sysconf_stubs))
++  (names sysconf_stubs files_stubs))
+  (inline_tests
+   (deps "../test/resources/module/m_save/TLC.tla"))
+  (preprocess
+diff --git a/src/files_stubs.c b/src/files_stubs.c
+new file mode 100644
+index 0000000..8d59c41
+--- /dev/null
++++ b/src/files_stubs.c
+@@ -0,0 +1,81 @@
++/* sTLA+: see util/files.ml. */
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#if defined(__linux__)
++#include <sys/xattr.h>
++#endif
++#include <unistd.h>
++#include <caml/alloc.h>
++#include <caml/memory.h>
++#include <caml/mlvalues.h>
++
++#if defined(__APPLE__)
++#define ACCESSED(s) (s).st_atimespec
++#define CHANGED(s) (s).st_mtimespec
++#else
++#define ACCESSED(s) (s).st_atim
++#define CHANGED(s) (s).st_mtim
++#endif
++
++/* `cp -p`: the same bytes, times, owner, mode, and access list if there is one. If the file can't be given to
++   its owner, it must not have the bits that let it run as somebody else. */
++static int copy_file (const char *from, const char *to)
++{
++  static char b[1 << 16];
++  struct stat s, t;
++  ssize_t n = -1;
++  int ok = 0, o = -1, i = open (from, O_RDONLY | O_CLOEXEC);
++  if (i < 0) return 0;
++  if (fstat (i, &s) || S_ISDIR (s.st_mode)
++      /* its own name: nothing must happen to it */
++      || (!stat (to, &t) && t.st_dev == s.st_dev && t.st_ino == s.st_ino))
++    goto end;
++  o = open (to, O_WRONLY | O_TRUNC | O_CLOEXEC);
++  if (o < 0 && errno == ENOENT)
++    o = open (to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, s.st_mode & 0700);
++  if (o < 0 || fstat (o, &t)) goto end;
++  while ((n = read (i, b, sizeof b)) > 0)
++    for (ssize_t k = 0, w; k < n; k += w)
++      if ((w = write (o, b + k, (size_t) (n - k))) < 0) goto end;
++  if (n < 0) goto end;
++  mode_t m = s.st_mode & 07777;
++  if ((t.st_uid != s.st_uid || t.st_gid != s.st_gid)
++      && fchown (o, s.st_uid, s.st_gid)) {
++    m &= 0777;
++    if (fchown (o, (uid_t) -1, s.st_gid)) errno = 0;
++  }
++#if defined(__linux__)
++  static const char acl[] = "system.posix_acl_access";
++  /* Without its list, the bits of the group mean more than they did. */
++  if ((n = fgetxattr (i, acl, b, sizeof b)) > 0
++      && fsetxattr (o, acl, b, (size_t) n, 0))
++    m &= ~(mode_t) 070;
++#endif
++  struct timespec when[2] = { ACCESSED (s), CHANGED (s) };
++  ok = !futimens (o, when) & !fchmod (o, m);
++ end:
++  if (o >= 0) close (o);
++  close (i);
++  return ok;
++}
++
++CAMLprim value ocaml_copy_file (value from, value to)
++{
++  return Val_bool (caml_string_is_c_safe (from) && caml_string_is_c_safe (to)
++                   && copy_file (String_val (from), String_val (to)));
++}
++
++/* When a file, or a link itself, was changed last: seconds and nanoseconds. */
++CAMLprim value ocaml_path_time (value path)
++{
++  CAMLparam1 (path);
++  CAMLlocal1 (r);
++  struct stat s;
++  if (!caml_string_is_c_safe (path) || lstat (String_val (path), &s))
++    CAMLreturn (Val_none);
++  r = caml_alloc_tuple (2);
++  Store_field (r, 0, Val_long (CHANGED (s).tv_sec));
++  Store_field (r, 1, Val_long (CHANGED (s).tv_nsec));
++  CAMLreturn (caml_alloc_some (r));
++}
+diff --git a/src/module/m_save.ml b/src/module/m_save.ml
+index 470f26b..5d9c1ae 100644
+--- a/src/module/m_save.ml
++++ b/src/module/m_save.ml
+@@ -114,7 +114,7 @@ let validate mn inch =
+     let v: string = Marshal.from_channel inch in
+     if v = Params.rawversion () then
+         let h = Digest.input inch in
+-        if h = Params.self_sum then
++        if h = Lazy.force Params.self_sum then
+             let csum = Digest.input inch in
+             let mule: mule = Marshal.from_channel inch in
+             (close_in inch;
+@@ -332,7 +332,7 @@ let store_module ?clock mule =
+             let fnx = Filename.chop_extension fn ^ ".xtla" in
+             let fx = open_out_bin fnx in
+             Marshal.to_channel fx Params.rawversion [];
+-            Digest.output fx Params.self_sum;
++            Digest.output fx (Lazy.force Params.self_sum);
+             Digest.output fx (Digest.file fn);
+             Marshal.to_channel fx mule [];
+             close_out fx;
+diff --git a/src/params.ml b/src/params.ml
+index 5335df9..afec8f7 100644
+--- a/src/params.ml
++++ b/src/params.ml
+@@ -7,7 +7,9 @@ open Ext
+ open Printf
+ 
+ 
+-let self_sum = Digest.file Sys.executable_name
++(* sTLA+: only for the files of [TLAPM_CACHE], see below. It takes a while to read
++   the program. *)
++let self_sum = lazy (Digest.file Sys.executable_name)
+ 
+ (* must be a function because it must not be computed before all the
+    modules are loaded. *)
+@@ -104,6 +106,8 @@ type executable =
+   | Unchecked of string * string * string (* exec, command, version_command *)
+   | User of string                        (* command *)
+   | Checked of string * string list       (* command, version *)
++  | Own of string * string list           (* sTLA+: the same for a prover that
++                                             is a part of this program *)
+   | NotFound of string
+ 
+ 
+@@ -113,7 +117,59 @@ type exec = executable ref
+ let path_prefix =
+   sprintf "PATH='%s';" Paths.backend_path_string
+ 
++let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"]
++
++(* sTLA+: the provers that are a part of this program: "z3", "ls4", "zenon",
++   "isabelle". Nobody has to be started for them. If the installation has a
++   program of that name, or the user names one, that is the prover, as it always
++   was. *)
++let built_in : string list = []
++
++(* What they say if they are asked for their version. It goes into the
++   fingerprints. *)
++let versions =
++  [ "z3", ["Z3 version 5.4.1 - 64 bit - build hashcode \
++            145c0c51570a357cc558ce898ce77573ba9d4fbf"];
++    "ls4", ["unknown"];
++    "zenon", ["zenon version 0.8.4 [a268] 2017-11-14"];
++    "isabelle", ["Isabelle2025"] ]
++
++let own_version exec =
++  let is_program f =
++    match Unix.stat f with
++    | { Unix.st_kind = Unix.S_REG; st_perm = p; _ } -> p land 0o111 <> 0
++    | _ -> false
++    | exception Unix.Unix_error _ -> false
++  in
++  let installed n =
++    List.exists
++      (fun p -> is_program (List.fold_left Filename.concat p ["bin"; n]))
++      Paths.backend_paths
++  in
++  let (name, there) =
++    if exec = poly then ("isabelle", fun () -> is_program poly)
++    else if exec = "ls4" then
++      (exec, fun () -> installed "ls4" || installed "ptl_to_trp")
++    else (exec, fun () -> installed exec)
++  in
++  if List.mem name built_in && not (there ())
++  then Stdlib.List.assoc_opt name versions
++  else None
++
++let own e =
++  match !e with
++  | Own _ -> true
++  | Unchecked (exec, _, _) -> own_version exec <> None
++  | User _ | Checked _ | NotFound _ -> false
++
+ let get_exec err e =
++  begin match !e with
++  | Unchecked (exec, cmd, _) ->
++     Option.iter
++       (fun vers -> e := Own (sprintf "%s %s" path_prefix cmd, vers))
++       (own_version exec)
++  | _ -> ()
++  end;
+   match !e with
+   | Unchecked (exec, cmd, vers) ->
+     (*
+@@ -149,13 +205,13 @@ let get_exec err e =
+   | User (cmd) ->
+      e := Checked (cmd, []);
+      cmd
+-  | Checked (cmd, vers) -> cmd
++  | Checked (cmd, vers) | Own (cmd, vers) -> cmd
+   | NotFound msg -> failwith msg
+ 
+ 
+ let get_version e =
+   match !e with
+-  | Checked (cmd, vers) -> vers
++  | Checked (cmd, vers) | Own (cmd, vers) -> vers
+   | _ -> []
+ 
+ 
+@@ -193,7 +249,6 @@ let ml_string_bytes s =
+    (this is also what Isabelle itself does). *)
+ let isabelle =
+   let path sub = List.fold_left Filename.concat isabelle_base_path sub in
+-  let poly = path ["poly"; "poly"] in
+   let ml_home = path ["poly"] in
+   let heaps =
+     ["Pure"; "TLA+"; "Options"]
+@@ -445,6 +500,9 @@ let () =
+         xtla := false ;
+         use_xtla := false
+   with Not_found -> ()
++(* sTLA+: now, and not when it is needed, in case somebody replaces the program
++   while it runs. *)
++let () = if !xtla then ignore (Lazy.force self_sum)
+ 
+ (* The `cachedir` is where `tlapm`
+ stores fingerprint and auxiliary
+@@ -531,14 +589,14 @@ let counts =
+     ignore (Unix.close_process_in p);
+     answer = "sTLA+: this program counts its work"
+   in
+-  let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"] in
+   let zenon_counts = lazy (ask "STLA_LIMIT=ask zenon") in
+   let ls4_counts =
+     lazy (ask "STLA_LIMIT=ask ptl_to_trp" && ask "ls4 -counts-work") in
+   let isabelle_counts = lazy (ask (sprintf "STLA_LIMIT=ask '%s'" poly)) in
+   let z3_counts = lazy (ask "z3 -counts-work") in
+   fun cmd ->
+-    if cmd == zenon then Lazy.force zenon_counts
++    if own cmd then true
++    else if cmd == zenon then Lazy.force zenon_counts
+     else if cmd == ls4 then Lazy.force ls4_counts
+     else if cmd == isabelle then Lazy.force isabelle_counts
+     else
+@@ -575,9 +633,9 @@ let external_tool_config (err : Format.formatter) force (name, tool) =
+     try ignore (get_exec err tool) with Failure _ -> ()
+   end;
+   match !tool with
+-  | Checked (cmd, []) ->
++  | Checked (cmd, []) | Own (cmd, []) ->
+       [sprintf "%s == %S" name cmd]
+-  | Checked (cmd, v::_) ->
++  | Checked (cmd, v::_) | Own (cmd, v::_) ->
+       [sprintf "%s == %S" name cmd;
+        sprintf "%s version == %S" name v]
+   | NotFound msg ->
+diff --git a/src/params.mli b/src/params.mli
+index f66dbdf..7c3126f 100644
+--- a/src/params.mli
++++ b/src/params.mli
+@@ -27,6 +27,10 @@ val wait: int ref
+ (* backend/prep.ml *)
+ val zenon_version: (string * int * int) option ref
+ val solve_cmd: exec -> string -> string
++(** sTLA+: whether this prover is a part of this program, so that it needs no
++    process of its own. It is not if the installation has a program of that name,
++    or if the user chose another one. *)
++val own: exec -> bool
+ (** sTLA+: whether this prover counts its work *)
+ val counts: exec -> bool
+ val seconds: float -> float
+@@ -80,7 +84,7 @@ val configuration: Format.formatter -> bool -> bool -> string list
+ (* module/save.ml *)
+ val stdlib_search_paths : string list
+ val rev_search_path: string list ref
+-val self_sum: Digest.t
++val self_sum: Digest.t Lazy.t
+ val use_xtla: bool ref
+ val xtla: bool ref
+ 
+diff --git a/src/system.ml b/src/system.ml
+index ffb0fe1..d3cc6d4 100644
+--- a/src/system.ml
++++ b/src/system.ml
+@@ -31,7 +31,8 @@ let ps_list = [
+ ]
+ 
+ 
+-let (_, ps_cmd, _, ps_format, kill_fn) =
++(* sTLA+: only when it is needed. *)
++let ps = lazy (
+   let test (_, cmd, hd, _, _) =
+     let psout = Unix.open_process_in cmd in
+     let l = input_line psout in
+@@ -42,11 +43,34 @@ let (_, ps_cmd, _, ps_format, kill_fn) =
+     ignore (Unix.close_process_in psout);
+     result
+   in
+-  List.find test ps_list
++  List.find test ps_list)
++
++
++(* sTLA+: on Linux, /proc has what `ps` says. *)
++let linux_tree () =
++  let parent d =
++    let ic = open_in_bin ("/proc/" ^ d ^ "/stat") in
++    let s = Fun.protect ~finally:(fun () -> close_in ic)
++              (fun () -> Ext.Std.input_all ic) in
++    (* "PID (NAME) STATE PARENT ...", and the name can have anything in it *)
++    let i = String.rindex s ')' + 1 in
++    Scanf.sscanf (String.sub s i (String.length s - i)) " %c %d" (fun _ p -> p)
++  in
++  let add (tree, map) d =
++    match int_of_string_opt d with
++    | None -> (tree, map)
++    | Some pid ->
++       match parent d with
++       | ppid ->
++          let sons = try Intmap.find ppid tree with Not_found -> [] in
++          (Intmap.add ppid (pid :: sons) tree, Intmap.add pid pid map)
++       | exception _ -> (tree, map) (* it is over *)
++  in
++  Array.fold_left add (Intmap.empty, Intmap.empty) (Sys.readdir "/proc")
+ 
+ 
+-let kill_tree pid =
+-  try
++let ps_tree () =
++    let (_, ps_cmd, _, ps_format, _) = Lazy.force ps in
+     let scanline l = Scanf.sscanf l ps_format (fun x y z -> (x, y, z)) in
+     let psout = Unix.open_process_in ps_cmd in
+     let _ = input_line psout in
+@@ -60,8 +84,20 @@ let kill_tree pid =
+          let newmap = Intmap.add pid kpid map in
+          mktree newtree newmap
+     in
+-    let (t, m) = mktree Intmap.empty Intmap.empty in
++    let r = mktree Intmap.empty Intmap.empty in
+     ignore (Unix.close_process_in psout);
++    r
++
++
++let kill_tree pid =
++  try
++    let (kill_fn, (t, m)) =
++      if Sys.file_exists "/proc/self/stat" && Sys.os_type = "Unix"
++      then (unix_kill, linux_tree ())
++      else
++        let (_, _, _, _, f) = Lazy.force ps in
++        (f, ps_tree ())
++    in
+     let rec kill pid =
+       let kpid = Intmap.find pid m in
+       kill_fn kpid;
+diff --git a/src/util/files.ml b/src/util/files.ml
+new file mode 100644
+index 0000000..b40410f
+--- /dev/null
++++ b/src/util/files.ml
+@@ -0,0 +1,118 @@
++(* sTLA+: what tlapm asked shells for, without one: `mkdir -p`, `cp -p`, `ls -t`
++   and `rm -rf`. An error is reported with the words of these programs. *)
++
++module FN = Filename
++
++(* OCaml's library has the times of a file as numbers with a point, which have no
++   room for nanoseconds. *)
++external copy_file : string -> string -> bool = "ocaml_copy_file"
++external changed : string -> (int * int) option = "ocaml_path_time"
++
++(* GNU's programs say what they wanted to do, those of a Mac don't. *)
++let gnu = lazy (Sys.file_exists "/proc/self")
++
++let say program what quoted path text =
++  if Lazy.force gnu then
++    Printf.eprintf "%s: %s %s: %s\n%!" program what (quoted path) text
++  else Printf.eprintf "%s: %s: %s\n%!" program path text
++
++(* As a shell needs it: 'a b', "it's", 'it'\''s $5'. *)
++let quoted p =
++  let has c = String.contains p c in
++  if has '\'' && not (List.exists has ['"'; '$'; '`'; '\\'; '!'; '*'; '?'; '['])
++  then "\"" ^ p ^ "\""
++  else "'" ^ String.concat "'\\''" (String.split_on_char '\'' p) ^ "'"
++
++(* `mkdir` has the quotes of the language. *)
++let quoted_in_words p =
++  let set v = match Sys.getenv_opt v with Some "" -> None | s -> s in
++  let l = match List.filter_map set ["LC_ALL"; "LC_CTYPE"; "LANG"] with
++    | l :: _ -> String.lowercase_ascii l
++    | [] -> ""
++  in
++  let p = String.concat "\\\\" (String.split_on_char '\\' p) in
++  if String.ends_with ~suffix:"utf-8" l || String.ends_with ~suffix:"utf8" l
++  then "\u{2018}" ^ p ^ "\u{2019}"
++  else "'" ^ String.concat "\\'" (String.split_on_char '\'' p) ^ "'"
++
++let make_dirs dir =
++  let kind d = (Unix.stat d).Unix.st_kind in
++  let is_dir d = try kind d = Unix.S_DIR with Unix.Unix_error _ -> false in
++  let stop e d = raise (Unix.Unix_error (e, "mkdir", d)) in
++  let rec go last d =
++    if not (is_dir d) then begin
++      let up = FN.dirname d in
++      if up <> d then go false up;
++      match Unix.mkdir d 0o777 with
++      | () -> ()
++      | exception Unix.Unix_error (Unix.EEXIST, _, _) ->
++         (* A directory is there now if another tlapm was faster. *)
++         let e = match kind d with
++           | Unix.S_DIR -> None
++           | _ -> Some (if last then Unix.EEXIST else Unix.ENOTDIR)
++           | exception Unix.Unix_error (Unix.ELOOP, _, _) -> Some Unix.ELOOP
++           | exception Unix.Unix_error _ -> Some Unix.EEXIST
++         in
++         Option.iter (fun e -> stop e d) e
++      | exception Unix.Unix_error (Unix.EACCES, _, _) ->
++         (* Is it that nobody may write into the one above, or go into it? *)
++         stop Unix.EACCES
++           (match kind (FN.concat up ".") with
++            | _ -> d
++            | exception Unix.Unix_error _ -> up)
++    end
++  in
++  try go true dir
++  with Unix.Unix_error (e, _, d) ->
++    say "mkdir" "cannot create directory" quoted_in_words d
++      (Unix.error_message e)
++
++(* Whatever can't be copied is left out. Of two with the same name the first one
++   counts. *)
++let copy_all files dir =
++  let f had file =
++    let n = FN.basename file in
++    if not (List.mem n had) && copy_file file (FN.concat dir n)
++    then n :: had else had
++  in
++  ignore (List.fold_left f [] files)
++
++let names dir =
++  match Sys.readdir dir with
++  | l -> List.filter (fun n -> n.[0] <> '.') (Array.to_list l)
++  | exception Sys_error _ -> []
++
++let newest pattern paths =
++  let f p = Option.map (fun t -> (t, p)) (changed p) in
++  let order ((t1 : int * int), p1) (t2, p2) =
++    match compare t2 t1 with 0 -> String.compare p1 p2 | c -> c
++  in
++  let l = List.map snd (List.sort order (List.filter_map f paths)) in
++  if l = [] then begin
++    let e = match Unix.lstat pattern with
++      | _ -> Unix.ENOENT
++      | exception Unix.Unix_error (e, _, _) -> e
++    in
++    say "ls" "cannot access" quoted pattern (Unix.error_message e)
++  end;
++  l
++
++let rec erase p =
++  let failed text = say "rm" "cannot remove" quoted p text; false in
++  let gone f = match f p with
++    | () -> true
++    | exception Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) -> true
++    | exception Unix.Unix_error (e, _, _) -> failed (Unix.error_message e)
++  in
++  match (Unix.lstat p).Unix.st_kind with
++  | Unix.S_DIR ->
++     begin match Sys.readdir p with
++     | l -> Array.for_all Fun.id (Array.map (fun n -> erase (FN.concat p n)) l)
++            && gone Unix.rmdir
++     | exception Sys_error text ->
++        let i = String.length p + 2 in
++        failed (String.sub text i (String.length text - i))
++     end
++  | _ -> gone Unix.unlink
++  | exception Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) -> true
++  | exception Unix.Unix_error (e, _, _) -> failed (Unix.error_message e)
+diff --git a/src/util/files.mli b/src/util/files.mli
+new file mode 100644
+index 0000000..2d8d7f5
+--- /dev/null
++++ b/src/util/files.mli
+@@ -0,0 +1,13 @@
++(* sTLA+: files without a shell. *)
++
++(** `mkdir -p`; says why if that is not possible *)
++val make_dirs: string -> unit
++(** `cp -p FILES DIR`, without a word about those that can't be copied *)
++val copy_all: string list -> string -> unit
++(** what is in a directory, as a shell's `*` *)
++val names: string -> string list
++(** [newest pattern paths]: `ls -td`: those of the paths that are there, the
++    newest first. If there is none, it says that nothing fits [pattern]. *)
++val newest: string -> string list -> string list
++(** `rm -rf`; false if something is left *)
++val erase: string -> bool

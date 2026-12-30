@@ -172,7 +172,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
     else if (k == "runtime") { last.push_back("--runtime"); last.push_back((here / v).string()); }
     // A file with one function on each line that other programs call: its name here and there.
     else if (k == "exports") { std::ifstream f(here / v); std::string n, m; while (std::getline(f, v)) if (!v.empty() && v[0] != '#') { std::istringstream x(v); x >> n >> m; last.push_back("--export"); last.push_back(n); last.push_back(m); } }
-    else if (k == "namespace" || k == "program" || k == "stops" || k == "instead" || k == "escaped" || k == "system") { last.push_back("--" + k); last.push_back(v); }
+    else if (k == "namespace" || k == "program" || k == "stops" || k == "counts" || k == "instead" || k == "escaped" || k == "system") { last.push_back("--" + k); last.push_back(v); }
     else if (k == "out") out = (here / v).string();
     // What the original has in `__FILE__` in front of the name.
     else if (k == "files-as") as = v;

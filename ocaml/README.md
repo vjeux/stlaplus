@@ -476,8 +476,8 @@ the proof (`SMTT(20)`) and in `--stretch`. That goes by the clock, so whether a 
 what else it does. [An issue of tlapm](https://github.com/tlaplus/tlapm/issues/281) is about that; for Z3 it has `SMTT("r5")`, which counts, and for
 the others nothing.
 
-Here the provers count what they do, and a limit is an amount of it. This is the only place where the programs are not the originals. The
-changes are in three patches, which the translators read: `ocaml/limits.patch` for tlapm, `cpp/z3/limits.patch` and `cpp/ls4/limits.patch`. Zenon and
+Here the provers count what they do, and a limit is an amount of it. This is one of two places where the programs are not the originals, the
+other one is below. The changes are in three patches, which the translators read: `ocaml/limits.patch` for tlapm, `cpp/z3/limits.patch` and `cpp/ls4/limits.patch`. Zenon and
 Isabelle need none, their runtimes count.
 
 | Prover | What is counted | A second is |
@@ -485,22 +485,54 @@ Isabelle need none, their runtimes count.
 | Zenon, `ptl_to_trp` | words that it allocates | 110 million |
 | Isabelle | words that it allocates, and 4 for each function that starts | 1,000 million |
 | LS4 | propagations | 30 million |
-| Z3 | bytes and objects that it allocates, its own steps of `rlimit`, instructions of its matcher, and parents and pairs that it goes through | 10,000 million |
+| Z3 | bytes and objects that it allocates, its own steps of `rlimit`, digits of long numbers, each round of a loop, and each call of a function that calls itself | 14,000 million |
 
 - **A limit can only end a search.** No prover answers anything else because of it, so no wrong proof can come from it. Without a limit every
   prover does the same steps as before: 3,494 of the 3,505 questions that tlapm asks for its 582 modules give the same output, for Z3 with the same statistics. The other 11 are for
   Isabelle, and neither program answers them within five minutes.
 - **A second is what a fast machine does in that time, or more.** On a machine of 2024, every question that the programs without the limits
-  answer within tlapm's seconds is answered within the limit.
+  answer within tlapm's seconds is answered within the limit. Of 904 random questions about products of numbers, which tlapm does not ask, one is not: Z3 needs 1.6 seconds for it, and
+  gives up after 1.9.
 - **It ends at the same place in every run.** 127 questions that take Z3 longest were asked twice, 30 and 150 at a time: the same answer
   each time, and 99 of them end with the limit. All 582 modules print the same with 24 and with 160 of them at a time on a machine with 176
   processors.
-- **What it costs:** a question without an answer takes longer until it is given up. On that machine Z3 needs 4 to 32 seconds for its
-  limit of 5 (11 in the middle, 99 questions) and Isabelle 45 to 103 for its 30 (11 questions). On a slower one it is more.
-- `rlimit` alone is not enough for Z3. It does not see some long loops, so with the same number one question needs 8 seconds and another 400.
+- **What it costs:** a question without an answer takes longer until it is given up. On that machine Z3 needs 2 to 14 seconds for its
+  limit of 5 (4 in the middle, 102 questions) and Isabelle 45 to 103 for its 30 (11 questions). On a slower one it is more.
+- `rlimit` alone is not enough for Z3. It does not see some long loops, so with the same number one question needs 8 seconds and another 400. Up to version 1.28.0 six such
+  places were counted, which had been found one by one. Questions with products of variables came to others: of the 904 random ones, one was still going after 200 seconds, and giving up
+  took 28 seconds in the middle. Now it takes 7, and 17 at most. The translator counts 14,542 places: each round of a loop that calls something, and each call of a function that
+  calls itself, except in C++'s library and in Z3's directory `util`, see `counts` in `cpp/z3/translate.txt`.
+- Three questions that Z3 answered within its limit in 1.28.0 are given up now. All three are from `Bakery`, and the original needs 7 to 10 seconds for them, more than tlapm gives it.
+  All 76 obligations of this module are proved as before.
 - **For your own provers nothing changes.** `tlapm` asks each program whether it counts (`STLA_LIMIT=ask`, `-counts-work`). One that does not say so
   is stopped by the clock. The ones that count also have a deadline by the clock, 60 times as long, in case one hangs without doing anything.
 - `STLA_LIMIT=5000 zenon ...` gives a prover a limit by hand, in thousandths of a second; for LS4 it is `-limit=5000`, for Z3 `-limit:5000`.
+
+## tlapm starts nothing but provers
+
+For one trivial theorem the original starts about 20 programs before and after the prover: shells, `ps` to find out how it could kill a prover, `mkdir`,
+`cp`, `ls`, `tail` and `rm` for the history of the fingerprints, each prover for its version. It also reads its own file, for a checksum that
+is only needed with `TLAPM_CACHE`. Here it does the same itself: `ocaml/starts.patch`, behind `ocaml/limits.patch`. `tlapm --version` takes 5 ms instead of 49,
+and a run for that theorem without a prover (`--noproving`) 19 instead of 70 on the machine of these measurements. What is left is asking the provers for their versions.
+`built_in` in `src/params.ml` is for provers that are a part of the program, so that nobody has to be asked: with all of them it is 6 ms and no other program.
+
+What the original does is kept: the same files with the same modes, owners, access lists and times to the nanosecond, also after errors, and the messages of
+`mkdir`, `ls` and `rm` in GNU's words. Four things are different, and are meant to be:
+
+- From the eleventh run on, the original removes the oldest directory of the history with ``rm -rf `ls -1td … | tail -n +11` ``. The shell takes a name with a blank in it
+  for two. With `--cache-dir "/home/me/my work/cache"` that is `rm -rf /home/me/my work/cache/…`, and a directory `/home/me/my` is gone. Here only the old history goes.
+- With `` ` `` in the name of the cache, that line of the original also prints an error of the shell.
+- Without `ps` in `PATH` the original ends at once. Here it isn't needed on Linux.
+- The original starts `ps` each time it stops a prover, and that takes it about 10 ms. Here a prover is stopped at once. With several provers at a time, the messages
+  about other obligations can therefore come before those about the one that was stopped, instead of behind them. That shows in two of the 21 scenes of
+  `tests/commands.ml`, those with two provers at a time that are stopped one by one. In 12 runs of them the messages were the same as the original's each time, and in 8 their
+  order was another one. With 15 ms of waiting in front of each kill, in the same sources built with OCaml, all 21 scenes are as with the original.
+
+Two tlapm at the same time in one directory can end with an error, here as well as in the original: they take turns with one file. In 40 runs of the original
+there were 2.
+
+`tests/history.ml` does 115 runs with each of the two programs, in 23 ways, and compares the cache after each: names, modes, owners, access lists, sizes, content without its
+dates, and the times of what is older than these runs. The only run that differs is the one with `` ` ``. All 582 modules print the same as the original's. On a Mac this was not tried.
 
 ## A proof manager with all of its provers
 
@@ -517,7 +549,7 @@ What was compared for these archives, on December 30, 2026: 582 modules of tlapm
 the archive, against tlapm's own archive for Linux on x86-64 (version 1.6.0-pre of December 29). What is printed has to be the same, in any
 order, apart from traces of the stack. On a machine with 176 processors that was so for all 582, in four rounds with 24 and with 160 modules
 at a time. Each question that the provers of 1.24.0 answer there within the seconds that tlapm gives them is also answered within the limit:
-2,466 of 2,466 for Z3, where 6 more are answered now, 344 of 344 for Zenon, 140 of 140 for Isabelle, and all 218 for LS4. The
+2,467 of 2,467 for Z3, where 3 more are answered now, 344 of 344 for Zenon, 140 of 140 for Isabelle, and all 218 for LS4. The
 [page of each release](https://github.com/vjeux/stlaplus/releases) says on which other machines it was checked.
 
 Before the limits counted work, one to three modules differed on GitHub's machines with 3 or 4 processors, `Bakery`, `AtomicBakery` and
@@ -576,6 +608,8 @@ directories it wants.
 - `tests/sany_answers.ml` damages what SANY answers and compares what tlapm and its port say about it.
 - `tests/messages.ml` writes the modules that tlapm refuses, `tests/broken.ml` damages modules and inputs of Zenon, and
   `tests/broken_sessions.ml` the messages to the language server.
+- `tests/history.ml` runs tlapm many times in one directory, with a history that is old, damaged, read only, a link or full of other things, and
+  compares all files in the cache with those of the original.
 - `tests/situations.ml` tries files, options, variables and outputs that are not as they should be, with all of these programs.
 - `tests/wrong_proofs.ml` changes proofs of Zenon and lets Isabelle check them.
 - `tests/random_programs.ml` makes OCaml programs at random.

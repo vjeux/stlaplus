@@ -53,6 +53,14 @@ Both are the originals with one change, `limits.patch` in their directories: the
 (`patch -p1 < cpp/z3/limits.patch` in Z3's `src`, `patch -p1 < cpp/ls4/limits.patch` in LS4 after tlapm's own patch).
 [Why and how](../ocaml/README.md#limits-that-count-work). Without `-limit` nothing is different.
 
+Most of the places at which Z3 counts are not in its sources. `counts VARIABLE N DIRECTORY...` in `translate.txt` lets the translator add N to a variable of the program in each round of a loop that calls
+a function with the memory, and in each call of a function that calls itself, but not in the files of these directories. So no search can go on for long without being counted, and no place has
+to be found by hand. The program looks at the variable itself.
+
+One change makes Z3 quicker: the table with all of its terms begins with room for 10,240 of them and grows, as its other tables do. It had room for 532,480 from the
+beginning. With this, the counts and a new profile the 2,471 questions of the proof manager that it can answer take 82.0 seconds of processor time instead of 87.4, and the original's 88.3. Without the
+slowest 5 percent it is 14.6 instead of 19.1, and 26.8 with the original.
+
 ## How it is checked
 
 `tests/compare.cpp` runs an original and its port on the same files and compares what they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too: conflicts, decisions, instantiations, the count for `rlimit` and the others. The times are left out, and three statistics in which the port differs from the original: `memory`, `max-memory` and `num-allocs`. "The same" below means: the same except for these. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.

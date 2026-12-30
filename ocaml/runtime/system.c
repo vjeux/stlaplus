@@ -6,6 +6,9 @@
 #include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#if defined(__linux__)
+#include <sys/xattr.h>
+#endif
 #if !defined(__APPLE__)
 #include <sys/signalfd.h>
 #endif
@@ -17,6 +20,37 @@ int oc_open(const char *path, int flags, uint32_t mode) { return (int) said(open
 int oc_openat(int dir, const char *path, int flags, uint32_t mode) { return (int) said(openat(dir == -100 ? AT_FDCWD : dir, path, more_flags(flags), (mode_t) mode)); }
 int oc_chdir(const char *path) { return (int) said(chdir(path)); }
 /// Another descriptor (0, or 1030 if programs that are started do not get it), or the flags of this one (3 reads, 4 writes them).
+/// `cp -p`: the same bytes, times, owner and mode, and the access list if there is one. 1 if that was possible. If the file can't be given to its owner, it must not have the bits that let it run as somebody else.
+int oc_copy_file(const char *from, const char *to) {
+  static _Thread_local char b[1 << 16];
+  struct stat s, t;
+  int ok = 0, o = -1, i = open(from, O_RDONLY | O_CLOEXEC);
+  ssize_t n = -1;
+  if (i < 0) return 0;
+  // Under its own name nothing must happen to it.
+  if (fstat(i, &s) || S_ISDIR(s.st_mode) || (!stat(to, &t) && t.st_dev == s.st_dev && t.st_ino == s.st_ino)) goto end;
+  o = open(to, O_WRONLY | O_TRUNC | O_CLOEXEC);
+  if (o < 0 && errno == ENOENT) o = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, s.st_mode & 0700);
+  if (o < 0 || fstat(o, &t)) goto end;
+  while ((n = read(i, b, sizeof b)) > 0)
+    for (ssize_t k = 0, w; k < n; k += w) if ((w = write(o, b + k, (size_t) (n - k))) < 0) goto end;
+  if (n < 0) goto end;
+  mode_t m = s.st_mode & 07777;
+  if ((t.st_uid != s.st_uid || t.st_gid != s.st_gid) && fchown(o, s.st_uid, s.st_gid)) { m &= 0777; if (fchown(o, (uid_t) -1, s.st_gid)) errno = 0; }
+#if defined(__linux__)
+  // Without its list, the bits of the group mean more than they did.
+  static const char acl[] = "system.posix_acl_access";
+  if ((n = fgetxattr(i, acl, b, sizeof b)) > 0 && fsetxattr(o, acl, b, (size_t) n, 0)) m &= ~(mode_t) 070;
+  struct timespec when[2] = {s.st_atim, s.st_mtim};
+#else
+  struct timespec when[2] = {s.st_atimespec, s.st_mtimespec};
+#endif
+  ok = !futimens(o, when) & !fchmod(o, m);
+end:
+  if (o >= 0) close(o);
+  close(i);
+  return ok;
+}
 int oc_fcntl(int fd, int what, int x) {
   if (what == 0 || what == 1030) return (int) said(fcntl(fd, what ? F_DUPFD_CLOEXEC : F_DUPFD, x));
 #if defined(__APPLE__)

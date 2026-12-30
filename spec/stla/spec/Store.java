@@ -71,7 +71,7 @@ final class Store implements States {
   private boolean count(long n, int width, long places) { long x = need(n, width, places) - have; if (x > 0) { if (!share.lend(x)) return false; } else share.returned(-x); have += x; return true; } // `lend` can make rows thin, and then `have` is less than before
   /**
    * Nobody goes on from a state that is done: of its row only the words are needed that are compared. With a view or symmetry the others are often more than half of it. So when there is no more room, the memory of these goes back. Two states are still only the same if all words that are compared are. What TLC
-   * needs of such a state is its fingerprint, and that follows from them, see `unpack`. The rows up to `fat` are the initial states that the code has made, with which a trace begins, and stay; those from there up to `thin` have no other words any more. After that, the rows can't get another layout.
+   * needs of such a state is its fingerprint, and that follows from them, see `unpack`. The rows up to `fat` are the initial states that the code has made, with which a trace begins, and stay; those from there up to `thin` have no other words any more. After that, the rows can only get longer ones, see `longer`.
    */
   private void slim() {
     int from = Math.max(thin, stays), to = head - 1; if (moving || live != null || crew != null || crews > 1 && !pack.keyed && !pack.fills() || PROOF || over || compared == width || size == 0 || from >= to) return;
@@ -705,7 +705,22 @@ final class Store implements States {
   private void take(Rows a, Pack p, boolean in) { rows.leave(); rows = a; inside = in; pack = p; width = p.total; compared = p.width; count(rows.rooms(), width, rows.places()); }
   /** The bytes that the rows may have at most. */ static final long MOST = Runtime.getRuntime().maxMemory();
   /** Gives all rows this layout. */
-  private boolean moved(Pack p) { if (p == pack) return true; if (bare) return tight(); int o = Run.doing(Run.MOVING); moving = true; try { return widen1(p); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); } }
+  private boolean moved(Pack p) { if (p == pack) return true; if (!inside && pack.longer(p)) return longer(p); if (bare) return tight(); int o = Run.doing(Run.MOVING); moving = true; try { return widen1(p); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); } }
+  /** What longer rows need more than these ones, in bytes. */
+  private long more(Pack p) { return rows.rooms() * 8 * (p.total - width) - rows.none(p.total, fat, bare ? thin : fat) + rows.gone(); }
+  /**
+   * The same where only more forms get a place. What is compared, its hash and the table stay as they are, and nothing changes for a row that has only that any more. So the other words move alone, and there is no second copy of all rows, see `Rows.longer`. Where there is no room for that, the rows of the states that are done
+   * lose those words first.
+   */
+  private boolean longer(Pack p) {
+    if (!share.hasRows(more(p)) && !share.hasRows(more(p))) return tight(); int o = Run.doing(Run.MOVING); moving = true;
+    try {
+      Pack.Longer l = new Pack.Longer(pack, p); long[] a = new long[Rows.SOME * compared], b = new long[Rows.SOME * (width - compared)]; Rows had = rows, r = null; long x = more(p); if (x > 0 && !share.lend(x)) return tight();
+      try { r = rows.longer(p.total, size, bare ? fat : 0, bare ? thin : 0, (k, n, to) -> { had.keys(k, n, a); if (b.length > 0) had.rest(k, n, b); l.write(a, b, n, to); }); } finally { if (r == null) { if (x > 0) share.returned(x); } else { have += x; if (x < 0) share.returned(-x); } }
+      if (r == null) return tight(); if (Run.COUNTS) Run.count("longer rows: " + width + " to " + p.total + " words, " + size + " of them" + (bare ? ", without those from " + fat + " to " + thin : "")); rows = r; pack = p; width = p.total; count(rows.rooms(), width, rows.places());
+      if (beside != null) for (int k = 0; k < beside.size(); k++) { long[] d = beside.get(k), w = Arrays.copyOf(d, width), y = new long[width - compared]; l.write(d, Arrays.copyOfRange(d, compared, d.length), 1, y); System.arraycopy(y, 0, w, compared, y.length); beside.set(k, w); } return true;
+    } catch (OutOfMemoryError e) { return tight(); } finally { moving = false; Run.doing(o); }
+  }
   private boolean widen1(Pack p) {
     Pack q = pack; if (!twice(p)) return tight(); Rows a = other(p); if (a == null) return !(full = true); full = false; boolean in = inside(p);
     try {

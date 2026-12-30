@@ -38,6 +38,27 @@ final class Rows {
   /** Nobody needs the rows from `a` to `b` any more. Nobody may say that twice of a row: then more memory would go back than there is. */
   void drop(long a, long b) { first.drop(a * 8 * key, b * 8 * key); if (rest != null) rest.drop(Math.max(less, a * 8 * (width - key)), b * 8 * (width - key)); }
 
+  /** Writes the words that are not compared of `n` rows, from row `k` on, into `to`. */
+  interface Rest { void write(int k, int n, long[] to); }
+  /** So many rows are read and written at once there. */ static final int SOME = 1024;
+  /** How many bytes of a row's other words nobody needs, with rows of so many words, if those from `fat` to `thin` have none of them any more. */
+  long none(int width, int fat, int thin) { return Math.max(0, (thin * 8L * (width - key) & -Blocks.UNIT) - Blocks.units(fat * 8L * (width - key))); }
+  /**
+   * Rows with `width` words, more than now, for the first `size` ones. What is compared, where each row came from and the table are the same as here, and stay where they are; `m` writes the other words. These move into a longer block, some rows at a time, and the memory of the old ones goes back at once.
+   * So this takes hardly more than what the longer rows need in the end. The rows from `fat` to `thin` have no such words. Null if there is not so much memory: then nothing has changed. After that, nobody may use this object any more.
+   */
+  Rows longer(int width, int size, int fat, int thin, Rest m) {
+    int had = this.width - key, now = width - key; long[] w = new long[SOME * now]; long most = limit; Blocks b; while ((b = Blocks.of(most * 8 * now)) == null) { most /= 4; if (most < rooms) return null; }
+    long end = Blocks.units(rooms * 8 * now), none = none(width, fat, thin), more = end - none - (rest == null ? 0 : rest.counted()), beside = Blocks.PIECE + 2 * Blocks.UNIT + 8L * w.length;
+    // All of it is there and counts before anything has moved: from then on there is no way back.
+    Rows r = new Rows(width, key, first, b, from); if (!Blocks.take(more + beside)) { b.leave(); return null; } b.counted(end, none); r.limit = most; r.table = table; r.places = places; r.shift = shift; r.rooms = rooms; r.gone = none; if (none > 0) r.less = thin * 8L * now & -Blocks.UNIT; long done = 0;
+    for (int k = 0; k < size; ) {
+      if (k >= fat && k < thin) { k = thin; continue; } int n = Math.min(SOME, (k < fat ? Math.min(fat, size) : size) - k); m.write(k, n, w); r.rest(w, k, n); k += n;
+      long to = k * 8L * had & -Blocks.UNIT; if (to - done >= Blocks.PIECE) { rest.lose(done, to); done = to; }
+    }
+    if (rest != null) rest.lose(); Blocks.back(beside); return r;
+  }
+
   // ---------------------------------------------------------------- rows
 
   /** Where they stand, for the code. */
@@ -48,6 +69,8 @@ final class Rows {
   /** The words of a row, to an array and from it. */
   void get(int k, long[] to, int at) { Machine.load(first.at + 8L * key * k, to, at, key); if (rest != null) Machine.load(rest.at + 8L * (width - key) * k, to, at + key, width - key); }
   void key(int k, long[] to, int at) { Machine.load(first.at + 8L * key * k, to, at, key); }
+  /** The words of `n` rows that are compared, one row behind the other. */
+  void keys(int k, int n, long[] to) { Machine.load(first.at + 8L * key * k, to, 0, n * key); }
   void put(int k, long[] w, int at) { Machine.save(w, at, first.at + 8L * key * k, key); if (rest != null) Machine.save(w, at + key, rest.at + 8L * (width - key) * k, width - key); }
   /** The words of `n` rows that are not compared, one row behind the other: to an array, and from it. There have to be such words. */
   void rest(int k, int n, long[] to) { Machine.load(rest.at + 8L * (width - key) * k, to, 0, n * (width - key)); }
