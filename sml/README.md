@@ -1,8 +1,9 @@
 # Isabelle, as far as the proof manager uses it
 
 The TLA+ proof manager `tlapm` checks proofs with [Isabelle](https://isabelle.in.tum.de), which is written in Standard ML
-and runs on [Poly/ML](https://polyml.org). This directory has the part of Isabelle2025 that it needs in Blood: a program
-without an ML compiler that does what `tlapm` starts Poly/ML for.
+and runs on [Poly/ML](https://polyml.org). This directory has the part of Isabelle2025 that it needs in Blood, without an ML
+compiler. It is a part of the `tlapm` in this repository, which asks it in memory instead of starting a process, and a program of
+its own that does what the original `tlapm` starts Poly/ML for.
 
 > **Take commit `1f44ff01` or a later one.** The versions before it, up to 24 December 2026, are wrong in two ways that matter for proofs.
 > The translator had lost 46 calls that raise an error, ten of them in the kernel (`Thm.future_result`, `Thm.unconstrainT`), so they
@@ -27,8 +28,9 @@ Not here: the other logics, the parts in Scala, the editor, the network, C funct
 There is one Blood file for each ML file, with the same names, the same order and the comments. They are made by the translator
 in `translator`, which is written in Standard ML. It does not read ML itself: a Poly/ML with a small change writes the typed
 syntax tree of everything that it compiles, so the translator knows the type of every expression and what every name stands for.
-The only C is `runtime/system.c`: the functions of the system for Linux and for Macs, with the same numbers on both, and two about
-stacks. One gives threads larger stacks than Blood does, the other says how much of its stack a thread has left.
+The only C is `runtime/system.c`: the functions of the system for Linux and for Macs, with the same numbers on both, the threads,
+whose stacks are larger than those of Blood, and what makes a question of another program out of this one, see
+[As a part of tlapm](#as-a-part-of-tlapm).
 
 ## Use
 
@@ -54,8 +56,8 @@ export LLVM_PROFILE_FILE=%8m.profraw
 llvm-profdata merge -sparse -o isabelle.profdata *.profraw
 ```
 
-The memory is one array of 4 GiB of addresses, so the memory and the swap space of the machine have to be larger than that together,
-and `ulimit -v` must not be less than 7 GB. With less than 64 GB of it the stacks are smaller, a 64th for each thread: with 32 GB
+The memory is one array of 4 GiB of addresses. With `ulimit -v` it is as large as that allows: two thirds of it, if that is less than
+4 GiB. With 2 GB the third line works, and the second one, too. With less than 64 GB the stacks are smaller, a 64th for each thread: with 32 GB
 two modules of 7 and 7.8 MB are refused here, while the original accepts the larger one. With less than about 24 GB the original
 does not start. The limit for the stack (`ulimit -s`) makes no difference; it was tried down to 128 KB. What is not needed is never
 touched: half of the 941 theories below need less than 0.1 GB, long proofs about 0.2 GB, and a module of 7 MB 2.5 GB. When the array
@@ -72,10 +74,9 @@ which it needs more than a minute, eight are refused here because the memory or 
 to 185 seconds before equal objects were put together). The original ran for an hour on each of them: five were refused there as
 well, after 18 to 59 minutes and with 17.5 to 17.8 GB, since its memory was full, and three had not ended. So there is no proof from
 it either, but it gets further. Each step of these searches needs more memory. With 8 GiB instead of 4 (tried with commit
-`68b3bae0`) they were refused, too, after 98 to 482 seconds; so it stays at 4 GiB, since a machine needs as much memory and swap
-space to start this program at all.
+`68b3bae0`) they were refused, too, after 98 to 482 seconds; so it stays at 4 GiB.
 
-`tlapm` starts Poly/ML with two texts, and this program takes them as well:
+The original `tlapm` starts Poly/ML with two texts, and this program takes them as well:
 
 ```
 ./stla_isabelle --eval 'PolyML.SaveState.loadHierarchy ["Pure", "TLA+", "tla.state"]' \
@@ -83,11 +84,38 @@ space to start this program at all.
 ```
 
 It loads only the last file of that list. So as `lib/tlapm/backends/Isabelle-install/poly/poly`, with the state in
-`lib/tlapm/backends/Isabelle-install/heaps/Options`, it stands in for the original.
+`lib/tlapm/backends/Isabelle-install/heaps/Options`, it stands in for the original. The `tlapm` in this repository doesn't need such a
+program: it only wants the state, as `heaps/Isabelle`.
 
 More arguments: `-o NAME=VALUE` changes an option of Isabelle for what comes after it, `--facts FILE` writes all constants,
 axioms and theorems, `--threads` checks the functions for threads, `--refusals` asks functions of the kernel for things that they
 must refuse, `--options FROM TO` makes `etc/options.yxml` from `etc/options`.
+
+## As a part of tlapm
+
+The `tlapm` of this repository has this directory as a package (`ocaml/package.blood`). It is the same code, and three things are
+different in a question for it:
+
+- **It has a memory of its own,** the array of 4 GiB, and so have all others that run at the same time. They share nothing but the saved state. That
+  is a file with the memory as it was, from its first word on. The first question reads it, and each one gets it as pages that the
+  system copies only when somebody writes into them. (On Macs it is copied.) A memory whose question is over is cleared and used again.
+- **What a program shares with others belongs to the question.** `isax_ask` in `runtime/system.c` gets the theory as a text and gives
+  back what Isabelle prints, and its exit code. The theory looks like a file to Isabelle's code. What it prints is kept, a chdir is
+  refused, and the standard input is empty. `exit` ends the question, on all of its threads, wherever they are, and so does `isax_stop`,
+  which another thread can call at any time.
+- **It has one thread of ML** instead of up to 8. There is hardly anything in a single proof that could be done at the same time, and starting
+  threads and handing things over costs more than it saves. When a whole module is checked (`tlapm -C`) there are as many as before.
+
+A question that does nothing takes 0.2 milliseconds in this way, and 3 as a process. An empty theory takes 3.
+
+Under the name `isabelle` that `tlapm` is the program described above. So one build is enough to make the state, too:
+`ln -s /path/to/tlapm isabelle; ./isabelle --build isabelle --save FILE`.
+
+**How that was checked:** all 266 different questions that the 582 modules of tlapm ask Isabelle give the same text and the same exit
+code as this program does as a process, with 1 and with 8 threads, alone and up to 24 at a time, also with collections at every
+opportunity and in the same memory one after the other. In two of them a line comes only in some runs, in both. 5,700 questions were stopped, about 1 to 150
+milliseconds after their start; all of them ended, and the next answers were right. `tlapm -C` prints the same for all 582 modules. If a mistake is built in on purpose that ends a question
+in the middle, only that question fails.
 
 ## How it is checked
 
@@ -227,7 +255,7 @@ The first line is the time for the theories alone, since that is what both progr
 it needs 22 seconds, but about 15 of them are for compiling its own ML code, which this program has inside already. An earlier
 version of this text compared 30 seconds with 5.9 seconds and did not say that.
 
-It starts in 20 milliseconds, and 931 of the 941 theories are checked faster than by the original. Long proofs took about ten
+It starts in 3 milliseconds (it was 20 when these times were taken), and 931 of the 941 theories are checked faster than by the original. Long proofs took about ten
 percent less time than there on this machine, and as long as there on another one (AMD EPYC 9D64). The original sometimes ended
 after five seconds with "Run out of store", although there was enough; such runs were repeated. On this machine it also aborted in 8
 of 2,240 runs of four theories. The message was kept once: a check in its own collector had failed (`gc_mark_phase.cpp`, line 248).

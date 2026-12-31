@@ -5,7 +5,7 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 - `ls4/`: [LS4](https://github.com/quickbeam123/ls4) 1.0, for temporal logic, with the patch that tlapm applies. The original of the proof manager runs `ptl_to_trp -i FILE | ls4`. Here it is a part of the proof manager, too,
   and can still be built as this program.
 - `z3/`: [Z3](https://github.com/Z3Prover/z3) 5.4.1, everything that a file of the proof manager can reach. The original runs `z3 -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true FILE`. Here it is a part of the
-  proof manager, see [there](../ocaml/README.md#z3-zenon-and-ls4-are-parts-of-the-program), and can still be built as this program.
+  proof manager, see [there](../ocaml/README.md#the-provers-are-parts-of-the-program), and can still be built as this program.
 - `z3-4.14/`: Z3 4.14.1, the library that Apalache calls. [Its page](z3-4.14/README.md) says how to build and use it, how it was checked, and what is different there. This page is about the other two.
 
 ## What is where

@@ -382,28 +382,132 @@ double oc_strtod(const char *s) { return strtod(s, 0); }
 
 /// start.blood
 void oc_question(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, uint64_t);
+/// sml/runtime/system.c
+char *isax_ask(const char *, const char *, size_t, const char *, size_t, const char *, size_t, uint32_t, int, int, void (*)(void *, void *), void *, size_t *, int *);
+void isax_stop(void *);
 /// cpp/ls4/library/ask.c
 char *ls4x_ask(const uint8_t *, size_t, const char *, size_t, uint64_t, int, void (*)(void *, uint64_t *), void *, size_t *);
 
-/// If this thread has a question for one of these two, that ends here, and they don't come back.
-void z3x_over(void), ls4x_over(void);
+/// If this thread has a question for one of these three, that ends here, and they don't come back.
+void z3x_over(void), ls4x_over(void), isax_over(void);
 
-/// A question: Zenon, or `ptl_to_trp` and LS4 behind it. It has a thread of its own. Whoever asked gets a descriptor, out of which comes what the prover writes to its error output, and its end when the prover is done.
+/// A question: Zenon, `ptl_to_trp` and LS4 behind it, or Isabelle. It has a thread of its own. Whoever asked gets a descriptor, out of which comes what the prover writes to its error output, and its end when the prover is done.
 typedef struct Asked {
   pthread_mutex_t lock;
   /// How many still use this: the thread, and whoever asked.
   int users, stopped, out;
-  /// The limit of LS4 while that runs.
+  /// The limit of LS4 while that runs, and Isabelle's question.
   uint64_t *ls4;
+  void *isabelle;
   char *part[4];
   size_t n[4];
-  uint64_t limit, stack;
+  uint64_t limit;
+  size_t stack;
   char *said;
   size_t said_n, said_room;
+  /// The exit code that a process would have.
+  int code;
 } Asked;
 static _Thread_local Asked *question;
 /// Where this thread goes on if a prover ends itself.
 static _Thread_local sigjmp_buf *way_out;
+
+// Threads for questions. One that is done waits for the next question. Blood keeps some memory for each thread on which its code has run, and doesn't know when one ends that it hasn't made itself: with a new thread for each question that
+// would be lost each time. So there are only as many as there were questions at a time, and the next question begins sooner, too.
+typedef struct Worker {
+  struct Worker *next;
+  pthread_cond_t call;
+  void *(*run)(void *);
+  void *x;
+  /// How large its stack should be and is, and the lowest part of that which can be used.
+  size_t wanted, stack;
+  char *low;
+} Worker;
+static Worker *idle;
+static pthread_mutex_t waiting = PTHREAD_MUTEX_INITIALIZER;
+/// Something broke on this thread. Nobody uses it again.
+static _Thread_local int spent;
+/// Blood's own: gives back what its code had on this thread for things that don't live long. It does that itself when a function that C has called comes back, but a question can end in the middle of one. If it isn't there, no thread is used twice.
+extern void __blood_arena_foreign_exit(void) __attribute__((weak));
+/// With `ulimit -v`: no stack is larger than this.
+static size_t largest = SIZE_MAX;
+static void *worker(void *p) {
+  Worker *w = p;
+  char *here = __builtin_frame_address(0);
+#if defined(__APPLE__)
+  w->low = (char *) pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self()) + 65536;
+#else
+  pthread_attr_t a;
+  void *low = 0;
+  size_t n;
+  if (!pthread_getattr_np(pthread_self(), &a)) { if (pthread_attr_getstack(&a, &low, &n)) low = 0; pthread_attr_destroy(&a); }
+  w->low = low ? (char *) low + 65536 : here;
+#endif
+  for (;;) {
+    w->run(w->x);
+    if (spent || !__blood_arena_foreign_exit) break;
+    __blood_arena_foreign_exit();
+    // What a deep recursion took of the stack goes back to the system, but for the last 256 KB.
+    char *end = (char *) (((uintptr_t) here - (256 << 10)) & ~(uintptr_t) 65535), *from = (char *) (((uintptr_t) w->low + 65535) & ~(uintptr_t) 65535);
+#if defined(__APPLE__)
+    if (from < end) madvise(from, (size_t) (end - from), MADV_FREE);
+#else
+    if (from < end) madvise(from, (size_t) (end - from), MADV_DONTNEED);
+#endif
+    pthread_mutex_lock(&waiting);
+    w->run = 0;
+    w->next = idle;
+    idle = w;
+    while (!w->run) pthread_cond_wait(&w->call, &waiting);
+    pthread_mutex_unlock(&waiting);
+  }
+  pthread_cond_destroy(&w->call);
+  free(w);
+  return 0;
+}
+/// Runs `run(x)` on a thread with so large a stack, or a smaller one if there is no room for it; `got` is set to its size before that. Answers whether it failed.
+static int on_thread(void *(*run)(void *), void *x, size_t stack, size_t *got) {
+  if (stack > largest) stack = largest;
+  pthread_mutex_lock(&waiting);
+  for (Worker **p = &idle; *p; p = &(*p)->next) {
+    Worker *w = *p;
+    if (w->wanted != stack) continue;
+    *p = w->next;
+    if (got) *got = w->stack;
+    w->run = run;
+    w->x = x;
+    pthread_cond_signal(&w->call);
+    pthread_mutex_unlock(&waiting);
+    return 0;
+  }
+  pthread_mutex_unlock(&waiting);
+  Worker *w = calloc(1, sizeof *w);
+  if (!w) return 1;
+  pthread_cond_init(&w->call, 0);
+  w->run = run;
+  w->x = x;
+  w->wanted = stack;
+  // Signals are for the threads of the program around this one. Those that a mistake of this thread brings come here all the same.
+  sigset_t all, old;
+  sigfillset(&all);
+  int own[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT};
+  for (int i = 0; i < 6; i++) sigdelset(&all, own[i]);
+  pthread_sigmask(SIG_BLOCK, &all, &old);
+  pthread_attr_t t;
+  pthread_attr_init(&t);
+  pthread_attr_setdetachstate(&t, PTHREAD_CREATE_DETACHED);
+  pthread_t id;
+  int e = EAGAIN;
+  for (; e && stack >= 8 << 20; stack /= 2) {
+    w->stack = stack;
+    if (got) *got = stack;
+    if (!pthread_attr_setstacksize(&t, stack)) e = pthread_create(&id, &t, worker, w);
+  }
+  pthread_attr_destroy(&t);
+  pthread_sigmask(SIG_SETMASK, &old, 0);
+  if (e) { pthread_cond_destroy(&w->call); free(w); }
+  return e != 0;
+}
 
 /// Runs something that may end itself: then this is not the end of the program.
 int oc_guard(int (*run)(void *), void *x) {
@@ -414,7 +518,7 @@ int oc_guard(int (*run)(void *), void *x) {
   return r;
 }
 /// Blood's runtime ends the program with this function when something happens that must not, after it has said what. In a question that is the end of the question only.
-__attribute__((noreturn)) void _exit(int code) { if (way_out) siglongjmp(*way_out, 1); z3x_over(); ls4x_over(); _Exit(code); }
+__attribute__((noreturn)) void _exit(int code) { spent = code == 101; if (way_out) siglongjmp(*way_out, 1); z3x_over(); ls4x_over(); isax_over(); _Exit(code); }
 void oc_exit(int code) { _exit(code); }
 int64_t oc_write(int fd, const void *b, size_t n) {
   Asked *q = question;
@@ -432,12 +536,16 @@ int64_t oc_write(int fd, const void *b, size_t n) {
 /// `ulimit -v` counts for the whole program, and the provers are parts of it. So with such a limit all questions have to fit into what the program itself leaves, each into the same share of that. If there is none, all ones: then each takes
 /// what it may need.
 static size_t share = SIZE_MAX;
-void z3x_share(size_t), ls4x_share(size_t);
-/// How many questions there can be at a time, if there were to be `n`. Each should have 4 GB, so that it ends in the same way as without a limit.
-int64_t oc_most(int64_t n) {
+void z3x_share(size_t), ls4x_share(size_t), isax_share(size_t);
+/// They get their threads from here.
+void z3x_threads(int (*)(void *(*)(void *), void *, size_t, size_t *)), isax_threads(int (*)(void *(*)(void *), void *, size_t, size_t *));
+enum { MB = 1 << 20 };
+/// What `ulimit -v` leaves of the addresses at this moment, but for the last 128 MB, and in `all` how many there may be. All ones if there is no limit.
+static size_t left(size_t *all) {
+  *all = SIZE_MAX;
 #if defined(__linux__)
   struct rlimit l;
-  if (getrlimit(RLIMIT_AS, &l) || l.rlim_cur == RLIM_INFINITY) return n;
+  if (getrlimit(RLIMIT_AS, &l) || l.rlim_cur == RLIM_INFINITY) return SIZE_MAX;
   // The first number there says how many pages of addresses are taken. `fscanf` and `strtoul` have new names in new headers, which older systems don't know.
   char b[64];
   int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
@@ -445,19 +553,36 @@ int64_t oc_most(int64_t n) {
   if (fd >= 0) close(fd);
   size_t pages = 0;
   for (ssize_t i = 0; i < k && b[i] >= '0' && b[i] <= '9'; i++) pages = pages * 10 + (size_t) (b[i] - '0');
-  if (!pages) return n;
-  size_t used = pages * (size_t) sysconf(_SC_PAGESIZE) + (128 << 20), rest = used < l.rlim_cur ? l.rlim_cur - used : 0;
+  if (!pages) return SIZE_MAX;
+  size_t used = pages * (size_t) sysconf(_SC_PAGESIZE) + 128 * (size_t) MB;
+  *all = l.rlim_cur;
+  return used < l.rlim_cur ? l.rlim_cur - used : 0;
+#else
+  return SIZE_MAX;
+#endif
+}
+/// How many questions there can be at a time, if there were to be `n`. Each should have 4 GB, so that it ends in the same way as without a limit.
+int64_t oc_most(int64_t n) {
+  z3x_threads(on_thread);
+  isax_threads(on_thread);
+  // It stays as it was the first time: what the provers keep for the next question counts as used after that.
+  static int64_t known;
+  if (known) return known < n ? known : n;
+  size_t all, rest = left(&all);
+  if (all == SIZE_MAX) return n;
   int64_t most = (int64_t) (rest >> 32);
   if (n > most) n = most < 1 ? 1 : most;
   share = rest / (size_t) n;
+  // A thread keeps its stack, whichever prover it had, and all of them ask for the largest one.
+  largest = share / 8 & ~(size_t) 65535;
   z3x_share(share);
   ls4x_share(share);
+  isax_share(share / 4 * 3);
 #if defined(__GLIBC__)
   // Otherwise each thread takes 64 MB of addresses for its small pieces.
   mallopt(M_ARENA_MAX, 1);
 #endif
-#endif
-  return n;
+  return known = n;
 }
 int oc_wanted(void) { return !question || !__atomic_load_n(&question->stopped, __ATOMIC_RELAXED); }
 /// How many of `n` bytes there are addresses for. The heap takes them, and with what belongs to it that is a quarter more.
@@ -487,8 +612,34 @@ static void place(void *x, uint64_t *limit) {
   if (limit && q->stopped) *limit = 1;
   pthread_mutex_unlock(&q->lock);
 }
+static void place_isabelle(void *x, void *question) {
+  Asked *q = x;
+  pthread_mutex_lock(&q->lock);
+  q->isabelle = question;
+  if (question && q->stopped) isax_stop(question);
+  pthread_mutex_unlock(&q->lock);
+}
+/// Isabelle: the name of the theory's file without its folder, the theory, and the arguments and variables, each with a zero at its end and one more between them. With no name it reads a real file, has as many threads as it likes, and what
+/// it prints comes at once and not at the end.
+static void ask_isabelle(Asked *q) {
+  const char *args = q->part[3], *vars = args;
+  while (*vars) vars += strlen(vars) + 1;
+  size_t n = (size_t) (vars - args);
+  int real = !q->n[1];
+  // With `-C` this is the last question, and the only one. It has up to eight threads of ML and some others, each with a 64th of all addresses for its stack (`sm_fork` in sml/runtime/system.c), and its memory gets the rest.
+  size_t all, rest = left(&all);
+  if (real && all != SIZE_MAX) isax_share(rest > all / 64 * 12 ? rest - all / 64 * 12 : 0);
+  q->said = isax_ask(q->part[1], real ? 0 : q->part[2], q->n[2], args, n, vars + 1, q->n[3] - n - 1, real ? 0 : 1, q->out, real, place_isabelle, q, &q->said_n, &q->code);
+}
 static void *answer(void *x) {
-  Asked *q = question = x;
+  Asked *q = x;
+  if (q->n[0] == 8 && !memcmp(q->part[0], "isabelle", 8)) {
+    ask_isabelle(q);
+    close(q->out);
+    drop(q);
+    return 0;
+  }
+  question = q;
 #define PART(i) (const uint8_t *) q->part[i], q->n[i]
   oc_question(PART(0), PART(1), PART(2), PART(3), q->limit, q->stack);
   // The clauses for LS4 in tokens, see `trp_tokens`. If there is anything else, that is the answer. A thousandth of a second is 30,000 for LS4, see core/Main.cc there, and 110,000 here.
@@ -518,7 +669,7 @@ Asked *oc_ask(const char *a, size_t an, const char *b, size_t bn, const char *c,
   Asked *q = calloc(1, sizeof *q);
   const char *l[] = {a, b, c, d};
   size_t n[] = {an, bn, cn, dn};
-  int p[2], e = EAGAIN;
+  int p[2], e;
   if (!q) return 0;
   if (pipe(p)) return free(q), (Asked *) 0;
   fcntl(p[0], F_SETFD, FD_CLOEXEC);
@@ -527,25 +678,9 @@ Asked *oc_ask(const char *a, size_t an, const char *b, size_t bn, const char *c,
   q->users = 2;
   q->limit = limit;
   q->out = p[1];
-  for (int i = 0; i < 4; i++) { q->part[i] = malloc(n[i] + 1); memcpy(q->part[i], l[i], n[i]); q->n[i] = n[i]; }
-  // Signals are for the threads of the program around this one. Those that a mistake of this thread brings come here all the same.
-  sigset_t all, old;
-  sigfillset(&all);
-  int own[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT};
-  for (int i = 0; i < 6; i++) sigdelset(&all, own[i]);
-  pthread_sigmask(SIG_BLOCK, &all, &old);
-  pthread_attr_t t;
-  pthread_attr_init(&t);
-  pthread_attr_setdetachstate(&t, PTHREAD_CREATE_DETACHED);
-  pthread_t id;
-  // The C library keeps the stack of the thread that ended last for the next one, so there can be two for each question.
-  if (stack > share / 8) stack = share / 8 & ~(size_t) 65535;
-  for (; e && stack >= 8 << 20; stack /= 2) {
-    q->stack = stack;
-    if (!pthread_attr_setstacksize(&t, stack)) e = pthread_create(&id, &t, answer, q);
-  }
-  pthread_attr_destroy(&t);
-  pthread_sigmask(SIG_SETMASK, &old, 0);
+  for (int i = 0; i < 4; i++) { q->part[i] = malloc(n[i] + 1); memcpy(q->part[i], l[i], n[i]); q->part[i][n[i]] = 0; q->n[i] = n[i]; }
+  // Isabelle makes its own threads. This one only waits for them.
+  e = on_thread(answer, q, an == 8 && !memcmp(a, "isabelle", 8) ? 16 * (size_t) MB : stack, &q->stack);
   if (e) { close(p[0]); close(p[1]); q->users = 1; drop(q); return 0; }
   *fd = p[0];
   return q;
@@ -554,8 +689,10 @@ void oc_asked_stop(Asked *q) {
   pthread_mutex_lock(&q->lock);
   __atomic_store_n(&q->stopped, 1, __ATOMIC_RELAXED);
   if (q->ls4) __atomic_store_n(q->ls4, 1, __ATOMIC_RELAXED);
+  if (q->isabelle) isax_stop(q->isabelle);
   pthread_mutex_unlock(&q->lock);
   drop(q);
 }
+int oc_asked_code(const Asked *q) { return q->code; }
 size_t oc_asked_length(const Asked *q) { return q->said_n; }
 void oc_asked_answer(Asked *q, char *to) { if (q->said_n) memcpy(to, q->said, q->said_n); drop(q); }

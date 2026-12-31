@@ -6,7 +6,7 @@
 
    REFERENCE and PORT are directories with complete installations, Isabelle included. Under the name `zenon` this program
    asks the zenon of REFERENCE and changes the answer. Under the name `poly` it starts Isabelle with one thread: with more of
-   them it is chance which of two mistakes is named. *)
+   them it is chance which of two mistakes is named. If Isabelle is a part of tlapm, the variable SML_THREADS says the same to it. *)
 
 let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> ""
 let write f s = Out_channel.with_open_bin f (fun oc -> output_string oc s)
@@ -96,8 +96,9 @@ let install from here =
   link (from / "lib/tlapm/stdlib") (here / "lib/tlapm/stdlib");
   let isabelle = "lib/tlapm/backends/Isabelle-install" in
   List.iter (fun d -> link (from / isabelle / d) (here / isabelle / d)) [ "etc"; "heaps" ];
-  link (from / isabelle / "poly/poly") (here / isabelle / "poly/real");
-  copy Sys.executable_name (here / isabelle / "poly/poly");
+  if Sys.file_exists (from / isabelle / "poly/poly") then (
+    link (from / isabelle / "poly/poly") (here / isabelle / "poly/real");
+    copy Sys.executable_name (here / isabelle / "poly/poly"));
   Array.iter (fun x -> if x <> "zenon" then link (from / "lib/tlapm/backends/bin" / x) (here / "lib/tlapm/backends/bin" / x)) (Sys.readdir (from / "lib/tlapm/backends/bin"));
   copy Sys.executable_name (here / "lib/tlapm/backends/bin/zenon")
 
@@ -131,7 +132,7 @@ let () =
             Sys.mkdir work 0o755;
             write (Filename.concat work "Wrong.tla") text;
             let out = Filename.concat here "out" in
-            let code = run (Filename.concat here "bin/tlapm") [ "-C"; "--nofp"; "--threads"; "1"; "Wrong.tla" ] ~env:[| "PATH=/usr/bin:/bin"; "HOME=" ^ here; "WRONG_ZENON=" ^ real; "WRONG_CHANGE=" ^ name; Printf.sprintf "WRONG_NUMBER=%d" number |] ~out ~dir:work in
+            let code = run (Filename.concat here "bin/tlapm") [ "-C"; "--nofp"; "--threads"; "1"; "Wrong.tla" ] ~env:[| "PATH=/usr/bin:/bin"; "HOME=" ^ here; "WRONG_ZENON=" ^ real; "WRONG_CHANGE=" ^ name; Printf.sprintf "WRONG_NUMBER=%d" number; "SML_THREADS=1" |] ~out ~dir:work in
             plain here (read out) ^ Printf.sprintf "exit %d\n" code
           in
           match List.map go sides with

@@ -1672,12 +1672,13 @@ final class Compiler implements ToolGlobals {
         op = BuiltInOPs.getOpCode(d.getName());
         if (op == 0) { if (!itself(d) && args.length == 0 && d.getArity() == 0) { Lazy z = named(d, c, s0, s1); if (z != null) return toward(g, () -> lazy(z, s0, s1, want)); } if (!itself(d)) return toward(g, () -> eval(d.getBody(), call(d, args, c), s0, s1, want)); V k = tried(e, c, s0, s1); return k != null ? k : self(d, e, c, s0, s1, want, () -> toward(g, () -> eval(d.getBody(), call(d, args, c), s0, s1, want))); }
       }
-      else if (v instanceof OpValue) return java((OpValue) v, e, c, s0, s1, want);
+      else if (v instanceof OpValue) { intoForm = g != null && g.kind == Shape.SEQ; try { return java((OpValue) v, e, c, s0, s1, want); } finally { intoForm = false; } }
       else if (v instanceof Value) return constant((Value) v, n, s0, s1); // also with arguments: TLC does not look at them
       else throw ask("the name " + n.getName(), true);
     }
     return builtin(op, e, args, c, s0, s1, want, g);
   }
+  /** Whether a variable gets what an operator in Java makes now, and its form is a sequence: if that is too long, the variable needs another form in any case. */ private boolean intoForm;
   /** What TLC has for a name of the specification. */
   private V constant(Value v, SymbolNode n, V[] s0, V[] s1) {
     Value w = Questions.sorted(v); if (w != null) return new V.Known(w);
@@ -1922,7 +1923,8 @@ final class Compiler implements ToolGlobals {
   }
   interface Two { int of(int a, int b); default int first(Reg r) { return r.get(); } default int second(Reg r) { return r.get(); } }
   static V.Fcn tuple(V v) { V.Fcn f = v instanceof V.Fcn ? (V.Fcn) v : v instanceof V.Known && ((V.Known) v).v instanceof TupleValue ? V2.open(((V.Known) v).v) : null; return f != null && f.kind == V.TUPLE ? f : null; }
-  V.Seq seq(int len, V[] vals) { if (vals.length > 16) throw ask("a long sequence"); if (code.known(len) == null) code.most.merge(len, vals.length, Math::min); return new V.Seq(len, vals); }
+  /** So many places a sequence may have in registers. */ private static final int PLACES = 16;
+  V.Seq seq(int len, V[] vals) { if (vals.length > PLACES) throw ask("a long sequence"); if (code.known(len) == null) code.most.merge(len, vals.length, Math::min); return new V.Seq(len, vals); }
   /** Any tuple as a sequence. */
   V.Seq seq(V v) { return seq(v, null); }
   /**
@@ -2092,10 +2094,22 @@ final class Compiler implements ToolGlobals {
   /** Whether a value of a list is in a set. What TLC says for each of the values is a table; where it fails, the code asks. */
   private int within(V.Place p, V s) {
     if (s instanceof V.Set) { V.Set t = (V.Set) s; if (t.list.length == 0) return code.constant(0); long[] k = equals(p.list, t.list); if (k == null) return -1; for (int i = 0; i < k.length; i++) if (k[i] >= 0) k[i] = V.place((int) k[i]); int at = code.table(k, p.r); return lazily(code.not(code.op(Code.LT, at, code.constant(0))), () -> at(t, at), 0); }
-    if (!(s instanceof V.Known) || kind(s) != 5) return -1; Value v = ((V.Known) s).v; long[] in = new long[p.list.length], ok = new long[in.length]; boolean some = false;
+    if (s instanceof V.Other) return among(p, (V.Other) s); if (!(s instanceof V.Known) || kind(s) != 5) return -1; Value v = ((V.Known) s).v; long[] in = new long[p.list.length], ok = new long[in.length]; boolean some = false;
     for (int i = 0; i < in.length; i++) try { in[i] = tlc2.value.impl.Filled.member(v, p.list[i]) ? 1 : 0; ok[i] = 1; some = true; } catch (RuntimeException e) { }
     if (!some) throw ask("a member that can't be compared"); code.need(code.table(ok, p.r), "a member that can't be compared"); return code.table(in, p.r);
   }
+  /**
+   * The same for a set that TLC does not list, such as the S of a Seq(S): the code finds out for each value of the list what it would say if it were that one, and the answers are a table. -1 if one of them needs a question or asks. Without this, each element of a sequence would be a question of its own. That is too much, so the whole sequence is one, and in
+   * some models it gets a new answer for nearly each state.
+   */
+  private int among(V.Place p, V.Other s) {
+    Map<Lists.One, long[]> m = whether.computeIfAbsent(s.v, k -> new IdentityHashMap<>()); Lists.One l = terms.lists.of(p.list); long[] in = m.get(l);
+    if (in == null) {
+      long[] w = new long[p.list.length]; in = code.attempt(() -> { Code.Ins had = code.cur.last; for (int i = 0; i < w.length; i++) { Long k = code.known(contains(known(p.list[i]), s)); if (k == null) throw ask("a member that is only known later"); w[i] = k; } if (Code.asks(had == null ? code.cur.first : had.next)) throw ask("a member that asks"); }) ? w : NEVER; m.put(l, in);
+    }
+    return in == NEVER ? -1 : code.table(in, p.r);
+  }
+  /** For each set that TLC does not list and each list the answers for all values. */ private final Map<Value, Map<Lists.One, long[]>> whether = new IdentityHashMap<>(); private static final long[] NEVER = new long[0];
   /** What one of some functions gives for an argument that is known; null if there is no short way. */
   private V applied(V.Place f, Value a) {
     Lists.Given g = terms.lists.given(f.list, a, x -> kind(new V.Known(x)) == 6 ? V2.open(x) : null); if (g == null) return null; code.need(code.table(g.ok, f.r), "an argument outside of the domain"); return column(g.vals, f.r);
@@ -3541,7 +3555,7 @@ final class Compiler implements ToolGlobals {
   private V java(OpValue m, OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
     if (QuietTool.gets(m)) { V l = level(e, c, s0, s1); if (l != null) return l; }
     if (!QuietTool.pure(m)) throw ask("the method " + QuietTool.method(m), true);
-    ExprOrOpArgNode[] args = e.getArgs(); boolean ops = false; for (ExprOrOpArgNode x : args) ops |= x instanceof OpArgNode;
+    boolean end = intoForm; intoForm = false; ExprOrOpArgNode[] args = e.getArgs(); boolean ops = false; for (ExprOrOpArgNode x : args) ops |= x instanceof OpArgNode;
     if (!(m instanceof MethodValue)) { if (!QuietTool.evaluates(m) || args.length != 1) throw ask("an operator in Java"); }
     {
       V t = tried(e, c, s0, s1); if (t != null) return t;
@@ -3551,7 +3565,7 @@ final class Compiler implements ToolGlobals {
         List<SemanticNode> n = new ArrayList<>(); List<V> v = new ArrayList<>(); for (int i = 0; i < a.length; i++) if (a[i] != null) { n.add(args[i]); v.add(a[i]); } return recalled(e, c, s0, s1, want, ask("an operator as an argument"), n.toArray(new SemanticNode[0]), v.toArray(new V[0]));
       }
       if (!(m instanceof MethodValue)) return evaluated(a[0], m);
-      return method((MethodValue) m, a, want);
+      intoForm = end; return method((MethodValue) m, a, want);
     }
   }
   /** What TLCEval makes of a value: a set gets a list of its members, also an interval, and a tuple or a record becomes a function. They are printed alike, but some errors tell what kind of value it is. */
@@ -3620,9 +3634,14 @@ final class Compiler implements ToolGlobals {
     int r = code.get(x); code.span(r, 0, Integer.MAX_VALUE); return new V.Int(r);
   }
   V method(MethodValue m, V[] a, int want) {
-    String n = QuietTool.method(m); V[] r = {null}; boolean any = false; if (!inside() && want != Questions.BOOL || QuietTool.folds(m) || QuietTool.finite(m)) for (V x : a) if (x instanceof V.Lam && (QuietTool.folds(m) || QuietTool.finite(m) || !listed((V.Lam) x))) throw ask("a function that TLC keeps without its values"); for (int i = 0; i < a.length; i++) { a[i] = opened(listed(a[i])); any |= a[i] instanceof V.Any || opens(a[i]); }
+    boolean end = intoForm; intoForm = false; String n = QuietTool.method(m); V[] r = {null}; boolean any = false; if (!inside() && want != Questions.BOOL || QuietTool.folds(m) || QuietTool.finite(m)) for (V x : a) if (x instanceof V.Lam && (QuietTool.folds(m) || QuietTool.finite(m) || !listed((V.Lam) x))) throw ask("a function that TLC keeps without its values"); for (int i = 0; i < a.length; i++) { a[i] = opened(listed(a[i])); any |= a[i] instanceof V.Any || opens(a[i]); }
     boolean std = n.startsWith("tlc2.module.") && !n.startsWith("tlc2.module.Bags."), number = !any || std && (n.startsWith("tlc2.module.Naturals.") || n.startsWith("tlc2.module.Integers.")) || n.equals("tlc2.module.FiniteSets.Cardinality") && open(a[0]);
     if (std && number && code.attempt(() -> r[0] = method(n.substring(n.lastIndexOf('.') + 1), n, a))) return r[0];
+    // A sequence that has all places that there can be: only a full one gets too long. If a variable gets what comes out, it needs another form then, and TLC does this one state. Anywhere else that is one question, and the code does all others.
+    if (std && number && n.equals("tlc2.module.Sequences.Append") && a[0] instanceof V.Seq && ((V.Seq) a[0]).vals.length == PLACES) {
+      int full = code.not(code.op(Code.LT, ((V.Seq) a[0]).len, code.constant(PLACES))); if (end && code.attempt(() -> { code.need(code.not(full), "a long sequence"); r[0] = append(seq(a[0]), a[1]); })) return r[0];
+      if (!end && code.attempt(() -> r[0] = new V.Any(lazily(full, () -> box(made("java " + n, Questions.ANY, v -> quiet.called(m, v), a)), () -> box(append(seq(a[0]), a[1])))))) return r[0];
+    }
     if (n.equals("tlc2.module.Sequences.Seq")) return new V.Lots(V.Lots.SEQUENCES, a, null);
     if (n.equals("tlc2.module.TLC.Assert")) { code.need(bool(a[0]), "an assertion that fails"); return known(BoolValue.ValTrue); }
     java.util.function.Supplier<V> ask = () -> n.equals("tlc2.module.FiniteSets.Cardinality") && sieved(a[0]) ? of(q.sieve(this, "java " + n, Questions.INT, v -> quiet.called(m, v), (V.Filter) a[0]), Questions.INT) : made("java " + n, want == Questions.BOOL ? want : n.equals("tlc2.module.FiniteSets.Cardinality") || n.equals("tlc2.module.Sequences.Len") ? Questions.INT : Questions.ANY, v -> quiet.called(m, v), a);
@@ -3640,6 +3659,12 @@ final class Compiler implements ToolGlobals {
     return f == null || f.kind != V.INTERVAL && f.kind != V.FUNCTION || !V2.same(f.dom, V2.numbers(1, f.vals.length)) ? v : new V.Fcn(V.TUPLE, V2.numbers(1, f.vals.length), f.vals);
   }
   private static final Set<String> SEQUENCES = Set.of("Concat", "Len", "Head", "Tail", "Append", "SubSeq");
+  /** `Append(s, x)`; nothing if it has all places that there can be, and all of them are taken. */
+  private V append(V.Seq s, V x) {
+    V[] w = Arrays.copyOf(s.vals, Math.min(PLACES, s.vals.length + 1)); if (!zeros(x)) throw ask("a sequence of such values"); for (V y : s.vals) if (!alike(y, x)) throw ask("a sequence of such values");
+    for (int i = 0; i < w.length; i++) { int k = code.op(Code.EQ, s.len, code.constant(i)); w[i] = merge(x, i < s.vals.length ? s.vals[i] : zero(x), (p, q) -> code.pick(k, p, q), null, before(s, i)); }
+    return seq(code.op(Code.ADD, s.len, code.constant(1)), w);
+  }
   private V method(String op, String name, V[] given) {
     V[] a = given; if (SEQUENCES.contains(op)) { a = given.clone(); a[0] = sequence(a[0]); if (op.equals("Concat")) a[1] = sequence(a[1]); }
     boolean all = true; for (V v : a) all &= v instanceof V.Known; if (all) throw ask("a constant that can't be worked out");
@@ -3668,10 +3693,7 @@ final class Compiler implements ToolGlobals {
       case "Len": if (a[0] instanceof V.Seq) return new V.Int(seq(a[0]).len); { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE) throw ask("a sequence"); return known(IntValue.gen(f.vals.length)); }
       case "Head": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); if (s.vals.length == 0) throw ask("an empty sequence", true); code.need(code.op(Code.LT, code.constant(0), s.len), "an empty sequence"); return s.vals[0]; } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE || f.vals.length == 0) throw ask("a sequence"); return f.vals[0]; }
       case "Tail": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); int n = s.vals.length; if (n == 0) throw ask("an empty sequence", true); code.need(code.op(Code.LT, code.constant(0), s.len), "an empty sequence"); V[] w = Arrays.copyOfRange(s.vals, 1, n); int l = code.op(Code.SUB, s.len, code.constant(1)); return seq(l, w); } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE || f.vals.length == 0) throw ask("a sequence"); return pack(new V.Fcn(V.TUPLE, V2.numbers(1, f.vals.length - 1), Arrays.copyOfRange(f.vals, 1, f.vals.length))); }
-      case "Append": if (a[0] instanceof V.Seq) {
-        V.Seq s = seq(a[0]); V[] w = Arrays.copyOf(s.vals, s.vals.length + 1); if (!zeros(a[1])) throw ask("a sequence of such values"); for (V x : s.vals) if (!alike(x, a[1])) throw ask("a sequence of such values");
-        for (int i = 0; i < w.length; i++) { int k = code.op(Code.EQ, s.len, code.constant(i)); w[i] = merge(a[1], i < s.vals.length ? s.vals[i] : zero(a[1]), (x, y) -> code.pick(k, x, y), null, before(s, i)); }
-        return seq(code.op(Code.ADD, s.len, code.constant(1)), w);
+      case "Append": if (a[0] instanceof V.Seq) { V.Seq s = seq(a[0]); if (s.vals.length == PLACES) throw ask("a long sequence"); return append(s, a[1]);
       } { V.Fcn f = fcn(a[0]); if (f.kind != V.TUPLE) throw ask("a sequence"); V[] v = Arrays.copyOf(f.vals, f.vals.length + 1); v[v.length - 1] = a[1]; return pack(new V.Fcn(V.TUPLE, V2.numbers(1, v.length), v)); }
       case "DotDot": return new V.Range(num(a[0]), num(a[1]));
       case "SubSeq": {

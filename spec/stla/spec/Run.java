@@ -258,6 +258,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
+  /** The same for a next state outside of the constraints, for which TLC never asks. */
+  public void outside(TLCState s) { if (stored()) in.outside(s); }
   /** For `Worker`: whether the code knows that all invariants hold for the state that was just looked for, or, if `step`, all implied actions for the step to it. */
   public boolean holds(TLCState s, boolean step) { return stored() && in.holds(s, step); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }

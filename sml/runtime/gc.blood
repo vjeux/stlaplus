@@ -103,7 +103,9 @@ pub const G_NO_ROOM: u32 = 38 * 16
 /// Lines that objects needed when equal ones were looked for the last time, and after that.
 pub const G_TRIED: u32 = 39 * 16
 pub const G_LEFT: u32 = 40 * 16
-pub const CTL_WORDS: u64 = 41 * 16
+/// Set when this is a part of another program and the question is over: then all threads end.
+pub const G_OVER: u32 = 41 * 16
+pub const CTL_WORDS: u64 = 42 * 16
 
 pub const H_MARK: u32 = 1
 pub const H_MOVE: u32 = 2
@@ -120,14 +122,14 @@ pub const POOL_WORDS: u32 = 262144
 /// So many objects go into the pool or out of it at once.
 const SHARE: u32 = 256
 
-@inline(always) pub fn at(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
-@inline(always) pub fn set_at(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn seq_at(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.SeqCst) }
-@inline(always) pub fn seq_set(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.SeqCst) }
-@inline(always) @overflow(wrap) pub fn take_from(v: Vec<std.sync.Atomic<u32>>, i: u32, d: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); let _ = s[i].fetch_sub(d, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn at(v: Words, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
+@inline(always) pub fn set_at(v: Words, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn seq_at(v: Words, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.SeqCst) }
+@inline(always) pub fn seq_set(v: Words, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn take_from(v: Words, i: u32, d: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); let _ = s[i].fetch_sub(d, std.sync.Ordering.SeqCst) }
 /// Adds, and answers what was there before.
-@inline(always) pub fn add_at(v: Vec<std.sync.Atomic<u32>>, i: u32, d: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_add(d, std.sync.Ordering.SeqCst) }
-@inline(always) pub fn cas_at(v: Vec<std.sync.Atomic<u32>>, i: u32, a: u32, b: u32) -> bool { let s: [std.sync.Atomic<u32>] = v.view_of(); let (_, ok) = s[i].compare_exchange(a, b, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
+@inline(always) pub fn add_at(v: Words, i: u32, d: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_add(d, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn cas_at(v: Words, i: u32, a: u32, b: u32) -> bool { let s: [std.sync.Atomic<u32>] = v.view_of(); let (_, ok) = s[i].compare_exchange(a, b, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
 
 // ---------------------------------------------------------------- allocation
 
@@ -210,7 +212,7 @@ const SHARE: u32 = 256
 }
 /// Ends the program when it has done more than it may. The proof manager looks for this line, also behind a proof: at the end, too, the
 /// program looks whether it was too much. So it does not matter when it looks in between.
-pub fn VM.within_budget(vm: VM) needs { Os } { if vm.w.budget != 0 && vm.work() > vm.w.budget { say(1, "\nsTLA+: the limit is reached\n"); Os.exit(0) } }
+pub fn VM.within_budget(vm: VM) needs { Os } { if vm.w.budget != 0 && vm.work() > vm.w.budget { say(1, "\nsTLA+: the limit is reached\n"); vm.w.quit(0) } }
 
 /// Counts lines that were handed out, and asks for a collection when there were enough. The common counter hears of them only
 /// now and then.
@@ -252,7 +254,8 @@ pub fn VM.within_budget(vm: VM) needs { Os } { if vm.w.budget != 0 && vm.work() 
 @cold fn World.no_room(w: World) {
     seq_set(w.ctl, G_NO_ROOM, 1)
     w.gates[GATE_START].release(1)
-    while !NEVER { w.nap(100000) }
+    while !w.is_over() { w.nap(100000) }
+    let _ = panic("no memory")
 }
 /// Blocks that were never used.
 @overflow(wrap) fn World.new_blocks(w: World, n: u32, kind: u32) -> u32 {
@@ -337,7 +340,7 @@ fn VM.log_object(vm: VM, o: u32) {
     i = 0
     while i < top {
         let spins: u32 = 0
-        while i != vm.id && vm.w.t(i, T_STATE) == RUNNING { spins += 1; if spins > 2000 { vm.w.nap(20) } }
+        while i != vm.id && vm.w.t(i, T_STATE) == RUNNING && !vm.w.is_over() { spins += 1; if spins > 2000 { vm.w.nap(20) } }
         i += 1
     }
     if vm.w.stop != 0 && at(vm.w.ctl, G_ROUNDS) == vm.w.stop { vm.w.show_state() }
@@ -366,6 +369,7 @@ fn VM.log_object(vm: VM, o: u32) {
     set_at(vm.w.ctl, G_TIME + 1, (time >> 32).to_u32())
     // The other threads put their limits back at their next look.
     vm.set_limit(vm.next_limit())
+    if vm.w.is_over() { vm.set_limit(0) }
     seq_set(vm.w.ctl, G_STOP, 0)
     vm.check_store()
 }
@@ -383,7 +387,7 @@ fn VM.log_object(vm: VM, o: u32) {
         let _ = Rts.PolyThreadBroadcastInterrupt(mut vm)
     } else if times > 3 {
         say(2, "Failed to recover - exiting\n")
-        Os.exit(1)
+        vm.w.quit(1)
     }
 }
 /// Lines of all blocks that new objects can have.
@@ -725,7 +729,7 @@ fn VM.leave_gaps(mut vm: VM) {
     b
 }
 
-@inline(always) fn or_at(v: Vec<std.sync.Atomic<u32>>, i: u32, bits: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_or(bits, std.sync.Ordering.Relaxed) }
+@inline(always) fn or_at(v: Words, i: u32, bits: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].fetch_or(bits, std.sync.Ordering.Relaxed) }
 
 // Marking with several threads. Each has its own list of objects that were reached and that it has to look at. When another one
 // has nothing to do, it puts a part of its list into the pool. All is done when no thread has work and the pool is empty.
@@ -771,7 +775,7 @@ fn VM.leave_gaps(mut vm: VM) {
                 let _ = add_at(w.ctl, G_BUSY, 1)
                 more = w.take(mut work)
                 if !more { take_from(w.ctl, G_BUSY, 1) }
-            } else if seq_at(w.ctl, G_BUSY) == 0 && seq_at(w.ctl, G_POOL) == 0 && seq_at(w.ctl, G_BUSY) == 0 { break } else {
+            } else if seq_at(w.ctl, G_BUSY) == 0 && seq_at(w.ctl, G_POOL) == 0 && seq_at(w.ctl, G_BUSY) == 0 || w.is_over() { break } else {
                 spins += 1
                 let k: u32 = 0
                 while k < 64 { let _ = at(w.ctl, G_MARKERS); k += 1 }
@@ -1033,7 +1037,7 @@ pub const PINNED: u32 = 0x80000000
     vm.on_blocks(kind)
     seq_set(w.ctl, G_HELP, 0)
     let spins: u32 = 0
-    while seq_at(w.ctl, G_DONE) != last - first { spins += 1; if spins > 1000 { w.nap(10) } }
+    while seq_at(w.ctl, G_DONE) != last - first && !w.is_over() { spins += 1; if spins > 1000 { w.nap(10) } }
     seq_set(vm.w.ctl, G_NEXT, 0)
 }
 /// Takes blocks until there are none left. The kind of work is in the counter, too: a thread that comes too late takes nothing.

@@ -497,7 +497,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			boolean unseen = true;
 			if (inModel) {
 				unseen = !isSeenState(curState, succState, action);
-			} else if (allStateWriter.isConstrained()) {
+			} else {
+			if (this.compiled != null) { this.compiled.outside(succState); } // sTLA+
+			if (allStateWriter.isConstrained()) {
 				final ExprNode[] sConstraints = this.tool.getModelConstraints();
 				for (int i = 0; i < sConstraints.length; i++) {
 					if (!this.tool.isInModel(sConstraints[i], succState)) {
@@ -512,6 +514,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 								aConstraints[i]);
 					}
 				}
+			}
 			}
 			
 			// Check if succState violates any invariant:

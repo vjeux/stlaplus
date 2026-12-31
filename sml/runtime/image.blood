@@ -6,14 +6,18 @@ namespace isabelle
 //
 //   16 words      a mark, the version of this format, the program (SHA-1, 5 words), SLOTS_END, first word of the objects,
 //                 their size, the thread
+//   ..            nothing, up to 65536 bytes
 //   SLOTS_END     values at the top level
-//   ..            objects
+//   ..            the constants
+//   IMAGE_AT      objects
 //
-// All words are little-endian.
+// Behind the first part stands what the memory has from its first word on. So the system can put it there in one piece. All words are little-endian.
 
 const MARK: u32 = 0x4c425349
-const FORMAT: u32 = 4
+const FORMAT: u32 = 5
 const HEAD: u32 = 16
+/// Words before the memory, see `sm_load` in system.c.
+const BEFORE: u64 = 16384
 /// In place of the first word of an object that has a new place already: the place, above these three bits.
 const MOVED: u32 = 7
 /// Where the objects start: the first block behind the constants.
@@ -162,12 +166,14 @@ fn Image.grow(mut im: Image, vm: VM) {
     let me = im.place(vm.self_.r, vm)
     let head: Vec<u32> = [MARK, FORMAT]
     for w in program_words() { head.push(w) }
-    for w in [SLOTS_END, IMAGE_AT, im.out.len().to_u32(), me, 0, 0, 0, 0, 0] { head.push(w) }
+    for w in [SLOTS_END, IMAGE_AT, im.out.len().to_u32(), me] { head.push(w) }
+    while head.len() < BEFORE { head.push(0) }
     write_all(fd, head, mut vm)?
+    while i < IMAGE_AT { slots.push(vm.ld(i)); i += 1 }
     write_all(fd, slots, mut vm)?
     write_all(fd, im.out, mut vm)?
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
-    Os.exit(0)
+    vm.w.quit(0)
     unit
 }
 fn write_all(fd: i32, w: Vec<u32>, mut vm: VM) needs { Os } fails { Ex } {
@@ -200,10 +206,17 @@ fn hex_low(c: u8) -> u32 { if c >= 'a' { (c - 'a').to_u32() + 10 } else { (c - '
     while i < 5 { if head[2 + i] != me[i] { return "of another version of this program" }; i += 1 }
     let n = head[9]
     if n / BLOCK + IMAGE_AT / BLOCK + 2 > at(vm.w.ctl, G_END) { return "too large for this machine" }
-    if !vm.read_words(fd, 0, SLOTS_END) || !vm.read_words(fd, IMAGE_AT, n) { return "cut off" }
+    if Os.load(fd, (IMAGE_AT + n).to_u64()) == 0 { return "cut off" }
     vm.set_thread(V { r: head[10] })
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
     vm.place_heap(IMAGE_AT + n)
+    if vm.w.inside {
+        // For the next question: the thread, where the state ends, and the two lists with the length of the first one before them.
+        let t: Vec<u32> = [head[10], IMAGE_AT + n, vm.w.next.len().to_u32()]
+        for x in vm.w.next { t.push(x) }
+        for x in vm.w.next_at { t.push(x) }
+        Os.keep(t)
+    }
     ""
 }
 /// What the basis library wants to be done at the start of a program: the functions of a list, the last one first.
@@ -212,21 +225,6 @@ pub fn VM.enter_state(mut vm: VM) needs { Os } fails { Ex } {
     let fs: Vec<V> = Vec.new()
     while l.ptr() { fs.push(l.field(0, vm)); l = l.field(1, vm) }
     while fs.len() > 0 { let f = fs.try_pop() ?? unit; let _ = ap_0(f, mut vm)? }
-}
-/// Fills a part of the memory.
-@overflow(wrap) fn VM.read_words(vm: VM, fd: i32, from_: u32, n: u32) -> bool needs { Os } {
-    let part: Vec<u32> = std.Vec.filled<u32>(262144, 0)
-    let have: u32 = 0
-    while have < n {
-        let want = std.num.min<u32>(n - have, 262144)
-        let k = read_part(fd, mut part, want)
-        if k == 0 { return false }
-        let at_ = from_ + have
-        let i: u32 = 0
-        while i < k { vm.st(at_ + i, part[i.to_u64()]); i += 1 }
-        have += k
-    }
-    true
 }
 /// Up to n words, but whole ones; 0 at the end of the file.
 @overflow(wrap) fn read_part(fd: i32, mut b: Vec<u32>, n: u32) -> u32 needs { Os } {

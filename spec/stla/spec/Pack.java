@@ -52,6 +52,7 @@ final class Pack {
   static final class Seen {
     final long[] min, max; final boolean[] odd; long states;
     Seen(int words) { min = new long[words]; max = new long[words]; odd = new boolean[words]; }
+    Seen copy() { Seen s = new Seen(min.length); System.arraycopy(min, 0, s.min, 0, min.length); System.arraycopy(max, 0, s.max, 0, max.length); System.arraycopy(odd, 0, s.odd, 0, odd.length); s.states = states; return s; }
     void add(long[] w, int from) { for (int i = 0; i < min.length; i++) { long x = w[from + i]; if (states == 0 || x < min[i]) min[i] = x; if (states == 0 || x > max[i]) max[i] = x; odd[i] |= !first(x); } states++; }
   }
   /** Bits that a word needs whatever happens, or 0 where its form says nothing: names, model values and the ends of intervals. */
@@ -69,6 +70,11 @@ final class Pack {
       default: at[0] += s.words();
     }
   }
+  /** For tests: whether each word lies at the same place in both. */ boolean same(Pack p) { return Arrays.equals(word, p.word) && Arrays.equals(shift, p.shift) && Arrays.equals(bits, p.bits) && Arrays.equals(low, p.low) && Arrays.equals(form, p.form) && total == p.total && width == p.width; }
+  /** The words for which it depends on the rows how much room they need: those whose form says nothing, and those of {@link Terms}, whose own form may need a place. */
+  static boolean[] asks(Shape[] shapes, int n) { int[] bits = new int[n], at = {0}; boolean[] r = new boolean[n]; for (Shape s : shapes) fixed(s, at, bits, new long[n]); at[0] = 0; for (Shape s : shapes) any(s, at, r); for (int i = 0; i < n; i++) r[i] |= bits[i] == 0; return r; }
+  /** Whether each value that this word has had is the first form of its class: it has no place for another one. */
+  boolean plain(int i) { return any[i] && !own[i]; }
   private static void any(Shape s, int[] at, boolean[] any) { if (s == null) return; if (s.kind == Shape.ANY) any[at[0]] = true; if (s.kind == Shape.SEQ) at[0]++; if (s.kind == Shape.SEQ || s.kind == Shape.FCN) { for (Shape p : s.parts) any(p, at, any); return; } at[0] += s.words(); }
   /** The place of a word in a form, whatever the entry of a function or sequence is that it belongs to. */
   private static final class Kind { int number = -1; private Kind each; private final Map<Integer, Kind> parts = new HashMap<>(); Kind each() { return each == null ? each = new Kind() : each; } Kind part(int i) { return parts.computeIfAbsent(i, x -> new Kind()); } }

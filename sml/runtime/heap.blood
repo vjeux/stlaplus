@@ -20,7 +20,7 @@ namespace isabelle
 /// two; with 0x80000000 it is twice as much.
 pub const MEMORY: u32 = 0x40000000
 pub const BITS: u32 = MEMORY - 1
-/// With what may follow the last index.
+/// With what may follow the last index. If a question may not have so many addresses, its memory ends earlier, see `World.size`: what lies behind that isn't its own, and nothing leads there.
 pub const SPAN: u64 = 0x40000000 + 1024
 /// Words of the first segment of a second stack, and of the following ones, or less if there is no room for that.
 pub const STACK: u32 = 0x400000
@@ -32,35 +32,47 @@ pub struct Limit { pub at: std.sync.Atomic<u32>, pub pad: [u32; 15] }
 @inline(always) pub fn Limit.get(l: Limit) -> u32 { l.at.load(std.sync.Ordering.Relaxed) }
 pub fn Limit.set(l: Limit, x: u32) { l.at.store(x, std.sync.Ordering.SeqCst) }
 
+/// Memory of the system, as words: `system.c` has the address and the length. All copies of it mean the same words.
+@derive(Copy) pub struct Words { pub at: [std.sync.Atomic<u32>] }
+@inline(always) pub fn Words.view_of(w: Words) -> [std.sync.Atomic<u32>] { w.at }
+
 /// What all threads share. The fields never change, only what they lead to.
 pub struct World {
-    pub mem: Vec<std.sync.Atomic<u32>>
+    pub mem: Words
     /// Counters and flags, see gc.blood, each on a cache line of its own.
-    pub ctl: Vec<std.sync.Atomic<u32>>
+    pub ctl: Words
     pub limits: Vec<Limit>
     /// 16 words for each thread, see thread.blood.
-    pub threads: Vec<std.sync.Atomic<u32>>
+    pub threads: Words
     pub gates: Vec<std.sync.Semaphore>
     /// What each block is used for.
-    pub blocks: Vec<std.sync.Atomic<u32>>
+    pub blocks: Words
+    /// How many blocks there are.
+    pub size: u32
     /// One bit for each line: something in it is alive.
-    pub lines: Vec<std.sync.Atomic<u32>>
+    pub lines: Words
     /// One bit for each word: the start of an object that was reached.
-    pub marks: Vec<std.sync.Atomic<u32>>
+    pub marks: Words
     /// Blocks to fill, found by the last collection: those that are partly used, and free ones.
-    pub part: Vec<std.sync.Atomic<u32>>
-    pub free: Vec<std.sync.Atomic<u32>>
+    pub part: Words
+    pub free: Words
     /// Words of small objects in each block, as the last collection of everything found them.
-    pub live: Vec<std.sync.Atomic<u32>>
+    pub live: Words
     /// Old objects that were written since the last collection.
-    pub log: Vec<std.sync.Atomic<u32>>
+    pub log: Words
     /// Objects that were reached, for threads that have no other work in a collection.
-    pub pool: Vec<std.sync.Atomic<u32>>
+    pub pool: Words
+    /// Where the tables begin that only a collection writes, see `clean` in start.blood.
+    pub after: u64
     /// Programs that ran because a theory asked for them, one bit each.
-    pub ran: Vec<std.sync.Atomic<u32>>
+    pub ran: Words
     /// Code words of functions that got one more argument, and where each shape begins in there.
     pub next: Vec<u32>
     pub next_at: Vec<u32>
+    /// Whether this is a part of another program, see `question` in start.blood.
+    pub inside: bool
+    /// How many threads of ML there may be, or 0: as many as the options say.
+    pub ml_threads: u32
     pub args: Vec<str>
     pub env: Vec<str>
     pub started: i64

@@ -282,16 +282,114 @@ pub fn Lltoisar.disjoint_fun(x: V, l1: V, vm: VM) -> bool fails { Ex } {
     NIL
 }
 
-pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+// sTLA+: a string as Isabelle reads it, see [isabelle_string] in tlapm. If there is
+// something else in it, the text is what it always was.
+@overflow(wrap) pub fn Lltoisar.tr_string_text(i: i64, s: V, n: i64, b: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, b)
+    loop (i: i64 = i) {
+        if i < n {
+            let c: i64 = vm.char_at(s, i)?
+            if c == '\\' {
+                if i63(i + 1) < n && vm.char_at(s, i63(i + 1))? == '"' {
+                    Buffer.add_string(b, lit(58926, "\\\""), vm, sp + 2)?
+                    continue(i63(i + 2))
+                }
+                fail raise(Stdlib.Exit)
+            } else if c == '\'' {
+                if i == i63(n - 1) || (vm.char_at(s, i63(i + 1))? == '\'' || i > 0 && vm.char_at(s, i63(i - 1))? == '\'') {
+                    Buffer.add_string(b, lit(58930, "\\\\'"), vm, sp + 2)?
+                    continue(i63(i + 1))
+                }
+            }
+            if c < ' ' { fail raise(Stdlib.Exit) }
+            Buffer.add_char(b, c, vm, sp + 2)?
+            continue(i63(i + 1))
+        } else { return }
+    }
+}
+@overflow(wrap) pub fn Lltoisar.tr_string_digit(k: i64, vm: VM, sp: u64) -> V {
+    vm.deeper(sp)
+    vm.root(sp, UNIT)
+    if k == 0 { lit(58934, "0") } else {
+        vm.concat(lit(58942, "Integers.succ["), vm.concat(tr_string_digit(i63(k - 1), vm, sp + 1), lit(58938, "]"), sp + 1), sp + 1)
+    }
+}
+@overflow(wrap) pub fn Lltoisar.tr_string_char(c: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let c: i64 = c
+    if c > 127 { fail raise(Stdlib.Exit) }
+    let t1 = vm.concat(lit(58952, ","), vm.concat(tr_string_digit(V.rem(c, 16)?, vm, sp), lit(58948, ")"), sp), sp).keep(vm, sp)
+    vm.concat(lit(58956, "Strings.char("), vm.concat(tr_string_digit(V.div(c, 16)?, vm, sp + 1), t1, sp + 1), sp + 1)
+}
+@overflow(wrap) pub fn Lltoisar.tr_string_chars(i: i64, s: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.deep(sp)?
+    vm.root(sp, s)
+    if i >= n { NIL } else if vm.char_at(s, i)? != '\\' {
+        let t1 = tr_string_chars(i63(i + 1), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+        vm.cons(tr_string_char(vm.char_at(s, i)?, vm, sp + 2)?, t1, sp + 2)
+    } else {
+        let c: i64 = if i63(i + 1) < n { vm.char_at(s, i63(i + 1))? } else { ' ' }
+        match c {
+            '"' | '\\' => {
+                let t1 = tr_string_chars(i63(i + 2), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+                return vm.cons(tr_string_char(c, vm, sp + 2)?, t1, sp + 2)
+            }
+            't' => {
+                let t1 = tr_string_chars(i63(i + 2), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+                return vm.cons(tr_string_char('\t', vm, sp + 2)?, t1, sp + 2)
+            }
+            'n' => {
+                let t1 = tr_string_chars(i63(i + 2), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+                return vm.cons(tr_string_char('\n', vm, sp + 2)?, t1, sp + 2)
+            }
+            'f' => {
+                let t1 = tr_string_chars(i63(i + 2), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+                return vm.cons(tr_string_char(12, vm, sp + 2)?, t1, sp + 2)
+            }
+            'r' => {
+                let t1 = tr_string_chars(i63(i + 2), s, n, vm, sp + 1)?.keep(vm, sp + 1)
+                return vm.cons(tr_string_char('\r', vm, sp + 2)?, t1, sp + 2)
+            }
+            _ => {}
+        }
+        fail raise(Stdlib.Exit)
+    }
+}
+// tr_string : string -> string
+@overflow(wrap) pub fn zenon.Lltoisar.tr_string(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let n: i64 = vm.len(s)
+    let b = Buffer.create(n + 10, vm, sp + 1)?.keep(vm, sp + 1)
+    try {
+        tr_string_text(0, s, n, b, vm, sp + 2)?
+        vm.concat(lit(58962, "''"), vm.concat(Buffer.contents(b, vm, sp + 2)?, lit(58962, "''"), sp + 2), sp + 2)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Stdlib.Exit {
+                try {
+                    vm.concat(lit(58970, "<<"), vm.concat(String.concat(lit(58952, ","), tr_string_chars(0, s, n, vm, sp + 2)?, vm, sp + 2)?, lit(58966, ">>"), sp + 2), sp + 2)
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if exn == Stdlib.Exit { vm.concat(lit(58962, "''"), vm.concat(s, lit(58962, "''"), sp + 2), sp + 2) } else { fail raise(exn) }
+                    }
+                }
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn zenon.Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     Printf.fprintf(oc, fmt, vm, sp)?
 }
 // p_expr_1 : string list -> Dict.t -> out_channel -> Expr.expr -> unit
-@overflow(wrap) pub fn Lltoisar.p_expr_1(env: V, dict: V, oc: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+@overflow(wrap) pub fn zenon.Lltoisar.p_expr_1(env: V, dict: V, oc: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, env)
     vm.root(sp + 1, dict)
     vm.root(sp + 2, oc)
     vm.root(sp + 3, e)
-    if dict_mem(vname(e, vm, sp + 4)?, dict, vm, sp + 4)?.b() && disjoint(env, Expr.get_fv(e, vm), vm, sp + 4)? {
+    if dict_mem(vname(e, vm, sp + 4)?, dict, vm, sp + 4)?.b() && disjoint(env, zenon.Expr.get_fv(e, vm), vm, sp + 4)? {
         let t = vname(e, vm, sp + 4)?.keep(vm, sp + 4)
         return vm.apply1(p_expr_1_poc(lit(58732, "(2(0, 0), \"%s\")"), oc, vm, sp + 5)?, t, sp)?
     }
@@ -299,7 +397,7 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
         Expr.Evar => {
             let v = vm.f(e, 0)
             if Mltoll.is_meta(v, vm, sp + 4)? {
-                return p_expr_1_poc(lit(58940, "(11(\"(CHOOSE x : TRUE)\", 0), \"(CHOOSE x : TRUE)\")"), oc, vm, sp)?
+                return p_expr_1_poc(lit(58988, "(11(\"(CHOOSE x : TRUE)\", 0), \"(CHOOSE x : TRUE)\")"), oc, vm, sp)?
             }
             let v = vm.f(e, 0)
             let t = tr_constant(v, vm, sp + 4)?.keep(vm, sp + 4)
@@ -316,40 +414,40 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
                         if x == NIL {
                             let s = vm.f(x1, 0)
                             if vm.len(s) >= 2 {
-                                let t = String.sub(s, 1, vm.len(s) - 2, vm, sp + 5)?.keep(vm, sp + 5)
-                                return vm.apply1(p_expr_1_poc(lit(58972, "(11(\"''\", 2(0, 11(\"''\", 0))), \"''%s''\")"), oc, vm, sp + 6)?, t, sp)?
+                                let t = tr_string(String.sub(s, 1, vm.len(s) - 2, vm, sp + 5)?, vm, sp + 5)?.keep(vm, sp + 5)
+                                return vm.apply1(p_expr_1_poc(lit(58732, "(2(0, 0), \"%s\")"), oc, vm, sp + 6)?, t, sp)?
                             }
                         }
                     }
                 }
             }
-            if vm.is(f, "$$string") { fail raise(vm.tuple2(Assert_failure, lit(58978, "(\"lltoisar.ml\", 143, 30)"), sp + 5)) }
+            if vm.is(f, "$$string") { fail raise(vm.tuple2(Assert_failure, lit(58994, "(\"lltoisar.ml\", 184, 30)"), sp + 5)) }
             if vm.is(f, "TLA.set") {
                 let l = vm.f(e, 1).keep(vm, sp + 5)
-                let t = vm.closure(406786, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply2(p_expr_1_poc(lit(59006, "(12(123, 15(12(125, 0))), \"{%a}\")"), oc, vm, sp + 7)?, t, l, sp)?
+                let t = vm.closure(407042, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply2(p_expr_1_poc(lit(59022, "(12(123, 15(12(125, 0))), \"{%a}\")"), oc, vm, sp + 7)?, t, l, sp)?
             }
             if vm.is(f, "TLA.tuple") {
                 let l = vm.f(e, 1).keep(vm, sp + 5)
-                let t = vm.closure(406786, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply2(p_expr_1_poc(lit(59040, "(11(\"<<\", 15(11(\">>\", 0))), \"<<%a>>\")"), oc, vm, sp + 7)?, t, l, sp)?
+                let t = vm.closure(407042, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply2(p_expr_1_poc(lit(59048, "(11(\"<<\", 15(11(\">>\", 0))), \"<<%a>>\")"), oc, vm, sp + 7)?, t, l, sp)?
             }
             if vm.is(f, "TLA.record") {
                 let l = vm.f(e, 1)
                 let t = make_pairs(l, vm, sp + 5).keep(vm, sp + 5)
-                let t1 = vm.closure(407042, "p_list", [dict, lit(58864, ""), vm.closure(148227, "p_record_field", [env], sp + 6), lit(58860, " @@ ")], sp + 6).keep(vm, sp + 6)
-                return vm.apply2(p_expr_1_poc(lit(59066, "(12(40, 15(12(41, 0))), \"(%a)\")"), oc, vm, sp + 7)?, t1, t, sp)?
+                let t1 = vm.closure(407298, "p_list", [dict, lit(58864, ""), vm.closure(148739, "p_record_field", [env], sp + 6), lit(58860, " @@ ")], sp + 6).keep(vm, sp + 6)
+                return vm.apply2(p_expr_1_poc(lit(59074, "(12(40, 15(12(41, 0))), \"(%a)\")"), oc, vm, sp + 7)?, t1, t, sp)?
             }
             if vm.is(f, "TLA.recordset") {
                 let l = vm.f(e, 1)
                 let t = make_pairs(l, vm, sp + 5).keep(vm, sp + 5)
-                let t1 = vm.closure(407042, "p_list", [dict, lit(58864, ""), vm.closure(148483, "p_recordset_field", [env], sp + 6), lit(59072, ", ")], sp + 6).keep(vm, sp + 6)
-                return vm.apply2(p_expr_1_poc(lit(59096, "(12(91, 15(12(93, 0))), \"[%a]\")"), oc, vm, sp + 7)?, t1, t, sp)?
+                let t1 = vm.closure(407298, "p_list", [dict, lit(58864, ""), vm.closure(148995, "p_recordset_field", [env], sp + 6), lit(59080, ", ")], sp + 6).keep(vm, sp + 6)
+                return vm.apply2(p_expr_1_poc(lit(59104, "(12(91, 15(12(93, 0))), \"[%a]\")"), oc, vm, sp + 7)?, t1, t, sp)?
             }
             if vm.is(f, "TLA.CASE") {
                 let l = vm.f(e, 1).keep(vm, sp + 5)
-                let t = vm.closure(407298, "p_case_arms", [env, dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply2(p_expr_1_poc(lit(59118, "(11(\"(CASE \", 15(12(41, 0))), \"(CASE %a)\")"), oc, vm, sp + 7)?, t, l, sp)?
+                let t = vm.closure(407554, "p_case_arms", [env, dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply2(p_expr_1_poc(lit(59126, "(11(\"(CASE \", 15(12(41, 0))), \"(CASE %a)\")"), oc, vm, sp + 7)?, t, l, sp)?
             }
             if vm.is(f, "TLA.fapply") {
                 let x = vm.f(e, 1)
@@ -365,7 +463,7 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
                                     let x = vm.f(x, 0)
                                     if is_nat(x, 14, vm) {
                                         let t: i64 = get_nat(e, vm, sp + 5)?
-                                        return vm.apply1(p_expr_1_poc(lit(59138, "(4(0, 0, 0, 0), \"%d\")"), oc, vm, sp + 5)?, V.int(t), sp)?
+                                        return vm.apply1(p_expr_1_poc(lit(59146, "(4(0, 0, 0, 0), \"%d\")"), oc, vm, sp + 5)?, V.int(t), sp)?
                                     }
                                 }
                             }
@@ -382,9 +480,9 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
                         if x2 == NIL {
                             let f = vm.f(x, 0).keep(vm, sp + 5)
                             let x = vm.f(x1, 0).keep(vm, sp + 6)
-                            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-                            let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
-                            return vm.apply4(p_expr_1_poc(lit(59180, "(12(40, 15(12(91, 15(11(\"])\", 0))))), \"(%a[%a])\")"), oc, vm, sp + 9)?, t1, f, t, x, sp)?
+                            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+                            let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
+                            return vm.apply4(p_expr_1_poc(lit(59188, "(12(40, 15(12(91, 15(11(\"])\", 0))))), \"(%a[%a])\")"), oc, vm, sp + 9)?, t1, f, t, x, sp)?
                         }
                     }
                 }
@@ -398,17 +496,17 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
                         let e1 = vm.f(l, 0).keep(vm, sp + 6)
                         let e2 = vm.f(x, 0).keep(vm, sp + 7)
                         if is_infix(f, vm) {
-                            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
+                            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
                             let t1 = tr_infix(f, vm).keep(vm, sp + 9)
-                            let t2 = vm.closure(407554, "p_expr_1", [env, dict], sp + 10).keep(vm, sp + 10)
-                            return vm.apply5(p_expr_1_poc(lit(59208, "(12(40, 15(2(0, 15(12(41, 0))))), \"(%a%s%a)\")"), oc, vm, sp + 11)?, t2, e1, t1, t, e2, sp)?
+                            let t2 = vm.closure(407810, "p_expr_1", [env, dict], sp + 10).keep(vm, sp + 10)
+                            return vm.apply5(p_expr_1_poc(lit(59216, "(12(40, 15(2(0, 15(12(41, 0))))), \"(%a%s%a)\")"), oc, vm, sp + 11)?, t2, e1, t1, t, e2, sp)?
                         }
                     }
                 }
             } else if l == NIL { return vm.apply1(p_expr_1_poc(lit(58732, "(2(0, 0), \"%s\")"), oc, vm, sp + 6)?, f, sp)? }
-            let t = vm.closure(406786, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
+            let t = vm.closure(407042, "p_expr_list_1", [env, dict], sp + 6).keep(vm, sp + 6)
             let t1 = tr_prefix(f, vm, sp + 7)?.keep(vm, sp + 7)
-            return vm.apply3(p_expr_1_poc(lit(59224, "(2(0, 12(40, 15(12(41, 0)))), \"%s(%a)\")"), oc, vm, sp + 8)?, t1, t, l, sp)?
+            return vm.apply3(p_expr_1_poc(lit(59232, "(2(0, 12(40, 15(12(41, 0)))), \"%s(%a)\")"), oc, vm, sp + 8)?, t1, t, l, sp)?
         }
         Expr.Enot => {
             let e1 = vm.f(e, 0).keep(vm, sp + 4)
@@ -423,88 +521,88 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
                             if x2 == NIL {
                                 let e1 = vm.f(x, 0).keep(vm, sp + 5)
                                 let e2 = vm.f(x1, 0).keep(vm, sp + 6)
-                                let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-                                let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
-                                return vm.apply4(p_expr_1_poc(lit(59256, "(12(40, 15(11(\"~=\", 15(12(41, 0))))), \"(%a~=%a)\")"), oc, vm, sp + 9)?, t1, e1, t, e2, sp)?
+                                let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+                                let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 8).keep(vm, sp + 8)
+                                return vm.apply4(p_expr_1_poc(lit(59264, "(12(40, 15(11(\"~=\", 15(12(41, 0))))), \"(%a~=%a)\")"), oc, vm, sp + 9)?, t1, e1, t, e2, sp)?
                             }
                         }
                     }
                 }
             }
-            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
-            return vm.apply2(p_expr_1_poc(lit(59276, "(11(\"(~\", 15(12(41, 0))), \"(~%a)\")"), oc, vm, sp + 6)?, t, e1, sp)?
+            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
+            return vm.apply2(p_expr_1_poc(lit(59284, "(11(\"(~\", 15(12(41, 0))), \"(~%a)\")"), oc, vm, sp + 6)?, t, e1, sp)?
         }
         Expr.Eand => {
             let e1 = vm.f(e, 0).keep(vm, sp + 4)
             let e2 = vm.f(e, 1).keep(vm, sp + 5)
-            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-            let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-            return vm.apply4(p_expr_1_poc(lit(59302, "(12(40, 15(12(38, 15(12(41, 0))))), \"(%a&%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
+            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+            let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+            return vm.apply4(p_expr_1_poc(lit(59310, "(12(40, 15(12(38, 15(12(41, 0))))), \"(%a&%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
         }
         Expr.Eor => {
             let e1 = vm.f(e, 0).keep(vm, sp + 4)
             let e2 = vm.f(e, 1).keep(vm, sp + 5)
-            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-            let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-            return vm.apply4(p_expr_1_poc(lit(59328, "(12(40, 15(12(124, 15(12(41, 0))))), \"(%a|%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
+            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+            let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+            return vm.apply4(p_expr_1_poc(lit(59336, "(12(40, 15(12(124, 15(12(41, 0))))), \"(%a|%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
         }
         Expr.Eimply => {
             let e1 = vm.f(e, 0).keep(vm, sp + 4)
             let e2 = vm.f(e, 1).keep(vm, sp + 5)
-            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-            let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-            return vm.apply4(p_expr_1_poc(lit(59360, "(12(40, 15(11(\"=>\", 15(12(41, 0))))), \"(%a=>%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
+            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+            let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+            return vm.apply4(p_expr_1_poc(lit(59368, "(12(40, 15(11(\"=>\", 15(12(41, 0))))), \"(%a=>%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
         }
         Expr.Eequiv => {
             let e1 = vm.f(e, 0).keep(vm, sp + 4)
             let e2 = vm.f(e, 1).keep(vm, sp + 5)
-            let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-            let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-            return vm.apply4(p_expr_1_poc(lit(59392, "(12(40, 15(11(\"<=>\", 15(12(41, 0))))), \"(%a<=>%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
+            let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+            let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+            return vm.apply4(p_expr_1_poc(lit(59400, "(12(40, 15(11(\"<=>\", 15(12(41, 0))))), \"(%a<=>%a)\")"), oc, vm, sp + 8)?, t1, e1, t, e2, sp)?
         }
-        Expr.Etrue => { return p_expr_1_poc(lit(59408, "(11(\"TRUE\", 0), \"TRUE\")"), oc, vm, sp)? }
-        Expr.Efalse => { return p_expr_1_poc(lit(59424, "(11(\"FALSE\", 0), \"FALSE\")"), oc, vm, sp)? }
+        Expr.Etrue => { return p_expr_1_poc(lit(59416, "(11(\"TRUE\", 0), \"TRUE\")"), oc, vm, sp)? }
+        Expr.Efalse => { return p_expr_1_poc(lit(59432, "(11(\"FALSE\", 0), \"FALSE\")"), oc, vm, sp)? }
         Expr.Eall => {
             let x = vm.f(e, 0)
             if vm.con(x) == Expr.Evar {
                 let e = vm.f(e, 2).keep(vm, sp + 4)
                 let x = vm.f(x, 0).keep(vm, sp + 5)
-                let t = vm.closure(407554, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply3(p_expr_1_poc(lit(59458, "(11(\"(\\\\\\\\A \", 2(0, 12(58, 15(12(41, 0))))), \"(\\\\\\\\A %s:%..."), oc, vm, sp + 7)?, x, t, e, sp)?
+                let t = vm.closure(407810, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply3(p_expr_1_poc(lit(59466, "(11(\"(\\\\\\\\A \", 2(0, 12(58, 15(12(41, 0))))), \"(\\\\\\\\A %s:%..."), oc, vm, sp + 7)?, x, t, e, sp)?
             }
-            fail raise(vm.tuple2(Assert_failure, lit(59464, "(\"lltoisar.ml\", 181, 14)"), sp + 4))
+            fail raise(vm.tuple2(Assert_failure, lit(59472, "(\"lltoisar.ml\", 222, 14)"), sp + 4))
         }
         Expr.Eex => {
             let x = vm.f(e, 0)
             if vm.con(x) == Expr.Evar {
                 let e = vm.f(e, 2).keep(vm, sp + 4)
                 let x = vm.f(x, 0).keep(vm, sp + 5)
-                let t = vm.closure(407554, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply3(p_expr_1_poc(lit(59488, "(11(\"(\\\\\\\\E \", 2(0, 12(58, 15(12(41, 0))))), \"(\\\\\\\\E %s:%..."), oc, vm, sp + 7)?, x, t, e, sp)?
+                let t = vm.closure(407810, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply3(p_expr_1_poc(lit(59496, "(11(\"(\\\\\\\\E \", 2(0, 12(58, 15(12(41, 0))))), \"(\\\\\\\\E %s:%..."), oc, vm, sp + 7)?, x, t, e, sp)?
             }
-            fail raise(vm.tuple2(Assert_failure, lit(59494, "(\"lltoisar.ml\", 184, 13)"), sp + 4))
+            fail raise(vm.tuple2(Assert_failure, lit(59502, "(\"lltoisar.ml\", 225, 13)"), sp + 4))
         }
         Expr.Elam => {
             let x = vm.f(e, 0)
             if vm.con(x) == Expr.Evar {
                 let e = vm.f(e, 2).keep(vm, sp + 4)
                 let x = vm.f(x, 0).keep(vm, sp + 5)
-                let t = vm.closure(407554, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply3(p_expr_1_poc(lit(59538, "(11(\"(\\\\<lambda>\", 2(0, 11(\". \", 15(12(41, 0))))), \"(\\\\<l..."), oc, vm, sp + 7)?, x, t, e, sp)?
+                let t = vm.closure(407810, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply3(p_expr_1_poc(lit(59546, "(11(\"(\\\\<lambda>\", 2(0, 11(\". \", 15(12(41, 0))))), \"(\\\\<l..."), oc, vm, sp + 7)?, x, t, e, sp)?
             }
-            fail raise(vm.tuple2(Assert_failure, lit(59544, "(\"lltoisar.ml\", 187, 14)"), sp + 4))
+            fail raise(vm.tuple2(Assert_failure, lit(59552, "(\"lltoisar.ml\", 228, 14)"), sp + 4))
         }
         Expr.Etau => {
             let x = vm.f(e, 0)
             if vm.con(x) == Expr.Evar {
                 let e = vm.f(e, 2).keep(vm, sp + 4)
                 let x = vm.f(x, 0).keep(vm, sp + 5)
-                let t = vm.closure(407554, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
-                return vm.apply3(p_expr_1_poc(lit(59570, "(11(\"(CHOOSE \", 2(0, 12(58, 15(12(41, 0))))), \"(CHOOSE %s..."), oc, vm, sp + 7)?, x, t, e, sp)?
+                let t = vm.closure(407810, "p_expr_1", [vm.cons(x, env, sp + 6), dict], sp + 6).keep(vm, sp + 6)
+                return vm.apply3(p_expr_1_poc(lit(59578, "(11(\"(CHOOSE \", 2(0, 12(58, 15(12(41, 0))))), \"(CHOOSE %s..."), oc, vm, sp + 7)?, x, t, e, sp)?
             }
-            fail raise(vm.tuple2(Assert_failure, lit(59576, "(\"lltoisar.ml\", 190, 14)"), sp + 4))
+            fail raise(vm.tuple2(Assert_failure, lit(59584, "(\"lltoisar.ml\", 231, 14)"), sp + 4))
         }
-        _ => { fail raise(vm.tuple2(Assert_failure, lit(59584, "(\"lltoisar.ml\", 191, 15)"), sp + 4)) } // zenon.Expr.Emeta
+        _ => { fail raise(vm.tuple2(Assert_failure, lit(59592, "(\"lltoisar.ml\", 232, 15)"), sp + 4)) } // zenon.Expr.Emeta
     }
 }
 
@@ -513,7 +611,7 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
     vm.root(sp, dict)
     vm.root(sp + 1, oc)
     vm.root(sp + 2, l)
-    p_list(dict, lit(58864, ""), vm.closure(148739, "p_expr_1", [env], sp + 3), lit(59072, ", "), oc, l, vm, sp)?
+    p_list(dict, lit(58864, ""), vm.closure(149251, "p_expr_1", [env], sp + 3), lit(59080, ", "), oc, l, vm, sp)?
 }
 
 // p_case_arms : string list -> Dict.t -> out_channel -> Expr.expr list -> unit
@@ -522,27 +620,27 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
     vm.root(sp + 1, dict)
     vm.root(sp + 2, oc)
     loop (l: V = l) {
-        if l == NIL { fail raise(vm.tuple2(Assert_failure, lit(59592, "(\"lltoisar.ml\", 197, 10)"), sp + 3)) } else {
+        if l == NIL { fail raise(vm.tuple2(Assert_failure, lit(59600, "(\"lltoisar.ml\", 238, 10)"), sp + 3)) } else {
             let x = vm.f(l, 1)
             if x == NIL {
                 let e = vm.f(l, 0).keep(vm, sp + 3)
-                let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 4).keep(vm, sp + 4)
-                return vm.apply2(Printf.fprintf(oc, lit(59618, "(11(\"OTHER -> \", 15(0)), \"OTHER -> %a\")"), vm, sp + 5)?, t, e, sp)?
+                let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 4).keep(vm, sp + 4)
+                return vm.apply2(Printf.fprintf(oc, lit(59626, "(11(\"OTHER -> \", 15(0)), \"OTHER -> %a\")"), vm, sp + 5)?, t, e, sp)?
             } else {
                 let t = vm.f(x, 1).keep(vm, sp + 3)
                 if t == NIL {
                     let c = vm.f(l, 0).keep(vm, sp + 4)
                     let e = vm.f(x, 0).keep(vm, sp + 5)
-                    let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-                    let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-                    return vm.apply4(Printf.fprintf(oc, lit(59644, "(15(11(\" -> \", 15(0))), \"%a -> %a\")"), vm, sp + 8)?, t1, c, t, e, sp)?
+                    let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+                    let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+                    return vm.apply4(Printf.fprintf(oc, lit(59652, "(15(11(\" -> \", 15(0))), \"%a -> %a\")"), vm, sp + 8)?, t1, c, t, e, sp)?
                 }
                 let c = vm.f(l, 0).keep(vm, sp + 4)
                 let e = vm.f(x, 0).keep(vm, sp + 5)
                 {
-                    let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-                    let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
-                    let _ = vm.apply4(Printf.fprintf(oc, lit(59680, "(15(11(\" -> \", 15(11(\" [] \", 0)))), \"%a -> %a [] \")"), vm, sp + 8)?, t1, c, t, e, sp + 8)?
+                    let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+                    let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 7).keep(vm, sp + 7)
+                    let _ = vm.apply4(Printf.fprintf(oc, lit(59688, "(15(11(\" -> \", 15(11(\" [] \", 0)))), \"%a -> %a [] \")"), vm, sp + 8)?, t1, c, t, e, sp + 8)?
                 }
                 continue(t)
             }
@@ -557,9 +655,9 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
     vm.root(sp + 2, oc)
     let l = vm.f(p, 0).keep(vm, sp + 3)
     let e = vm.f(p, 1).keep(vm, sp + 4)
-    let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
-    let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-    vm.apply4(Printf.fprintf(oc, lit(59706, "(15(11(\" :> (\", 15(12(41, 0)))), \"%a :> (%a)\")"), vm, sp + 7)?, t1, l, t, e, sp)?
+    let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+    vm.apply4(Printf.fprintf(oc, lit(59714, "(15(11(\" :> (\", 15(12(41, 0)))), \"%a :> (%a)\")"), vm, sp + 7)?, t1, l, t, e, sp)?
 }
 
 // p_recordset_field : string list -> Dict.t -> out_channel -> Expr.expr * Expr.expr -> unit
@@ -569,9 +667,9 @@ pub fn Lltoisar.p_expr_1_poc(fmt: V, oc: V, vm: VM, sp: u64) -> V needs { Os } f
     vm.root(sp + 2, oc)
     let l = vm.f(p, 0).keep(vm, sp + 3)
     let e = vm.f(p, 1).keep(vm, sp + 4)
-    let t = vm.closure(407554, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
-    let t1 = vm.closure(407554, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
-    vm.apply4(Printf.fprintf(oc, lit(59732, "(15(11(\" : (\", 15(12(41, 0)))), \"%a : (%a)\")"), vm, sp + 7)?, t1, l, t, e, sp)?
+    let t = vm.closure(407810, "p_expr_1", [env, dict], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.closure(407810, "p_expr_1", [env, dict], sp + 6).keep(vm, sp + 6)
+    vm.apply4(Printf.fprintf(oc, lit(59740, "(15(11(\" : (\", 15(12(41, 0)))), \"%a : (%a)\")"), vm, sp + 7)?, t1, l, t, e, sp)?
 }
 
 // p_expr : Dict.t -> out_channel -> Expr.expr -> unit
@@ -592,8 +690,8 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     let arg = vm.f(p, 1).keep(vm, sp + 3)
     let n_lam = vname(lam, vm, sp + 4)?.keep(vm, sp + 4)
     if dict_mem(n_lam, dict, vm, sp + 5)?.b() {
-        let t = vm.closure(407810, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
-        return vm.apply3(Printf.fprintf(oc, lit(59224, "(2(0, 12(40, 15(12(41, 0)))), \"%s(%a)\")"), vm, sp + 6)?, n_lam, t, arg, sp)?
+        let t = vm.closure(408066, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
+        return vm.apply3(Printf.fprintf(oc, lit(59232, "(2(0, 12(40, 15(12(41, 0)))), \"%s(%a)\")"), vm, sp + 6)?, n_lam, t, arg, sp)?
     } else { return p_expr(dict, oc, apply(lam, arg, vm, sp + 5)?, vm, sp)? }
 }
 
@@ -603,10 +701,10 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     vm.root(sp + 1, e)
     if vm.con(e) == Expr.Evar {
         let v = vm.f(e, 0)
-        if !Mltoll.is_meta(v, vm, sp + 2)? { return vm.tuple2(lit(59738, "_"), dict, sp + 2) }
+        if !Mltoll.is_meta(v, vm, sp + 2)? { return vm.tuple2(lit(59746, "_"), dict, sp + 2) }
     }
     let n = vname(e, vm, sp + 2)?.keep(vm, sp + 2)
-    if dict_mem(n, dict, vm, sp + 3)?.b() { vm.tuple2(lit(59738, "_"), dict, sp + 3) } else { vm.tuple2(n, dict_add(n, dict, vm, sp + 3)?, sp + 3) }
+    if dict_mem(n, dict, vm, sp + 3)?.b() { vm.tuple2(lit(59746, "_"), dict, sp + 3) } else { vm.tuple2(n, dict_add(n, dict, vm, sp + 3)?, sp + 3) }
 }
 
 // mk_pairs : 'a list -> ('a * 'a) list
@@ -623,7 +721,7 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
             return vm.cons(vm.tuple2(a, b, sp + 4), t1, sp + 4)
         }
     }
-    Error.warn(lit(59742, "record or record set with odd number of fields"), vm, sp + 1)?
+    Error.warn(lit(59750, "record or record set with odd number of fields"), vm, sp + 1)?
     NIL
 }
 
@@ -639,8 +737,8 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     let t = mk_pat(dict1, e2, vm, sp + 6)?
     let p2 = vm.f(t, 0).keep(vm, sp + 6)
     let dict2 = vm.f(t, 1).keep(vm, sp + 7)
-    if vm.is(p1, "_") && vm.is(p2, "_") { let _ = Printf.fprintf(oc, lit(59766, "(12(10, 0), \"\\n\")"), vm, sp + 8)? } else {
-        let _ = vm.apply5(Printf.fprintf(oc, lit(59830, "(11(\" (is \\\"\", 2(0, 2(0, 2(0, 2(0, 2(0, 11(\"\\\")\\n\", 0))))..."), vm, sp + 8)?, pre, p1, op, p2, post, sp + 8)?
+    if vm.is(p1, "_") && vm.is(p2, "_") { let _ = Printf.fprintf(oc, lit(59774, "(12(10, 0), \"\\n\")"), vm, sp + 8)? } else {
+        let _ = vm.apply5(Printf.fprintf(oc, lit(59838, "(11(\" (is \\\"\", 2(0, 2(0, 2(0, 2(0, 2(0, 11(\"\\\")\\n\", 0))))..."), vm, sp + 8)?, pre, p1, op, p2, post, sp + 8)?
     }
     dict2
 }
@@ -651,8 +749,8 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     let t = mk_pat(dict, e, vm, sp + 3)?
     let p = vm.f(t, 0).keep(vm, sp + 3)
     let dict1 = vm.f(t, 1).keep(vm, sp + 4)
-    if vm.is(p, "_") { let _ = Printf.fprintf(oc, lit(59766, "(12(10, 0), \"\\n\")"), vm, sp + 5)? } else {
-        let _ = vm.apply3(Printf.fprintf(oc, lit(59848, "(11(\" (is \\\"\", 2(0, 2(0, 2(0, 11(\"\\\")\\n\", 0))))), \" (is \\..."), vm, sp + 5)?, pre, p, post, sp + 5)?
+    if vm.is(p, "_") { let _ = Printf.fprintf(oc, lit(59774, "(12(10, 0), \"\\n\")"), vm, sp + 5)? } else {
+        let _ = vm.apply3(Printf.fprintf(oc, lit(59856, "(11(\" (is \\\"\", 2(0, 2(0, 2(0, 11(\"\\\")\\n\", 0))))), \" (is \\..."), vm, sp + 5)?, pre, p, post, sp + 5)?
     }
     dict1
 }
@@ -664,22 +762,22 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
         Expr.Eand => {
             let e1 = vm.f(h, 0)
             let e2 = vm.f(h, 1)
-            return p_is_binary(lit(58864, ""), e1, lit(59854, "&"), e2, lit(58864, ""), dict, oc, vm, sp)?
+            return p_is_binary(lit(58864, ""), e1, lit(59862, "&"), e2, lit(58864, ""), dict, oc, vm, sp)?
         }
         Expr.Eor => {
             let e1 = vm.f(h, 0)
             let e2 = vm.f(h, 1)
-            return p_is_binary(lit(58864, ""), e1, lit(59858, "|"), e2, lit(58864, ""), dict, oc, vm, sp)?
+            return p_is_binary(lit(58864, ""), e1, lit(59866, "|"), e2, lit(58864, ""), dict, oc, vm, sp)?
         }
         Expr.Eimply => {
             let e1 = vm.f(h, 0)
             let e2 = vm.f(h, 1)
-            return p_is_binary(lit(58864, ""), e1, lit(59334, "=>"), e2, lit(58864, ""), dict, oc, vm, sp)?
+            return p_is_binary(lit(58864, ""), e1, lit(59342, "=>"), e2, lit(58864, ""), dict, oc, vm, sp)?
         }
         Expr.Eequiv => {
             let e1 = vm.f(h, 0)
             let e2 = vm.f(h, 1)
-            return p_is_binary(lit(58864, ""), e1, lit(59366, "<=>"), e2, lit(58864, ""), dict, oc, vm, sp)?
+            return p_is_binary(lit(58864, ""), e1, lit(59374, "<=>"), e2, lit(58864, ""), dict, oc, vm, sp)?
         }
         Expr.Enot => {
             let x = vm.f(h, 0)
@@ -687,22 +785,22 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
                 Expr.Eand => {
                     let e1 = vm.f(x, 0)
                     let e2 = vm.f(x, 1)
-                    return p_is_binary(lit(59862, "~("), e1, lit(59854, "&"), e2, lit(59866, ")"), dict, oc, vm, sp)?
+                    return p_is_binary(lit(59870, "~("), e1, lit(59862, "&"), e2, lit(58948, ")"), dict, oc, vm, sp)?
                 }
                 Expr.Eor => {
                     let e1 = vm.f(x, 0)
                     let e2 = vm.f(x, 1)
-                    return p_is_binary(lit(59862, "~("), e1, lit(59858, "|"), e2, lit(59866, ")"), dict, oc, vm, sp)?
+                    return p_is_binary(lit(59870, "~("), e1, lit(59866, "|"), e2, lit(58948, ")"), dict, oc, vm, sp)?
                 }
                 Expr.Eimply => {
                     let e1 = vm.f(x, 0)
                     let e2 = vm.f(x, 1)
-                    return p_is_binary(lit(59862, "~("), e1, lit(59334, "=>"), e2, lit(59866, ")"), dict, oc, vm, sp)?
+                    return p_is_binary(lit(59870, "~("), e1, lit(59342, "=>"), e2, lit(58948, ")"), dict, oc, vm, sp)?
                 }
                 Expr.Eequiv => {
                     let e1 = vm.f(x, 0)
                     let e2 = vm.f(x, 1)
-                    return p_is_binary(lit(59862, "~("), e1, lit(59366, "<=>"), e2, lit(59866, ")"), dict, oc, vm, sp)?
+                    return p_is_binary(lit(59870, "~("), e1, lit(59374, "<=>"), e2, lit(58948, ")"), dict, oc, vm, sp)?
                 }
                 _ => {}
             }
@@ -711,13 +809,13 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
             let v = vm.f(h, 0)
             let t = vm.f(h, 1)
             let e1 = vm.f(h, 2)
-            return p_is_unary(lit(59870, "\\\\A x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59876, "(x)"), dict, oc, vm, sp)?
+            return p_is_unary(lit(59874, "\\\\A x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59880, "(x)"), dict, oc, vm, sp)?
         }
         Expr.Eex => {
             let v = vm.f(h, 0)
             let t = vm.f(h, 1)
             let e1 = vm.f(h, 2)
-            return p_is_unary(lit(59880, "\\\\E x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59876, "(x)"), dict, oc, vm, sp)?
+            return p_is_unary(lit(59884, "\\\\E x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59880, "(x)"), dict, oc, vm, sp)?
         }
         _ => {}
     }
@@ -728,17 +826,17 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
                 let v = vm.f(x, 0)
                 let t = vm.f(x, 1)
                 let e1 = vm.f(x, 2)
-                return p_is_unary(lit(59886, "~(\\\\A x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59892, "(x))"), dict, oc, vm, sp)?
+                return p_is_unary(lit(59890, "~(\\\\A x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59896, "(x))"), dict, oc, vm, sp)?
             }
             Expr.Eex => {
                 let v = vm.f(x, 0)
                 let t = vm.f(x, 1)
                 let e1 = vm.f(x, 2)
-                return p_is_unary(lit(59896, "~(\\\\E x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59892, "(x))"), dict, oc, vm, sp)?
+                return p_is_unary(lit(59900, "~(\\\\E x : "), Expr.elam(v, t, e1, vm, sp + 2)?, lit(59896, "(x))"), dict, oc, vm, sp)?
             }
             Expr.Enot => {
                 let e1 = vm.f(x, 0)
-                return p_is_unary(lit(59902, "~~"), e1, lit(58864, ""), dict, oc, vm, sp)?
+                return p_is_unary(lit(59906, "~~"), e1, lit(58864, ""), dict, oc, vm, sp)?
             }
             _ => {}
         }
@@ -772,13 +870,13 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
                         if x2 == NIL {
                             let e1 = vm.f(x, 0)
                             let e2 = vm.f(x1, 0)
-                            return p_is_binary(lit(58864, ""), e1, lit(59230, "~="), e2, lit(58864, ""), dict, oc, vm, sp)?
+                            return p_is_binary(lit(58864, ""), e1, lit(59238, "~="), e2, lit(58864, ""), dict, oc, vm, sp)?
                         }
                     }
                 }
             }
         }
-        return p_is_unary(lit(59906, "~"), e1, lit(58864, ""), dict, oc, vm, sp)?
+        return p_is_unary(lit(59910, "~"), e1, lit(58864, ""), dict, oc, vm, sp)?
     }
     p_is_unary(lit(58864, ""), h, lit(58864, ""), dict, oc, vm, sp)?
 }
@@ -792,8 +890,8 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     let p = vm.f(t, 0).keep(vm, sp + 3)
     let dict1 = vm.f(t, 1).keep(vm, sp + 4)
     if !vm.is(p, "_") {
-        let t = vm.closure(407810, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
-        let _ = vm.apply3(iprintf(i, oc, lit(59956, "(11(\"let \", 2(0, 11(\" = \\\"\", 15(11(\"\\\"\\n\", 0))))), \"let %..."), vm, sp + 6)?, p, t, e, sp + 6)?
+        let t = vm.closure(408066, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
+        let _ = vm.apply3(iprintf(i, oc, lit(59960, "(11(\"let \", 2(0, 11(\" = \\\"\", 15(11(\"\\\"\\n\", 0))))), \"let %..."), vm, sp + 6)?, p, t, e, sp + 6)?
     }
     dict1
 }
@@ -805,9 +903,9 @@ pub fn Lltoisar.p_expr_list(dict: V, oc: V, l: V, vm: VM, sp: u64) -> V needs { 
     vm.root(sp + 2, oc)
     vm.root(sp + 3, h)
     {
-        let t = vm.closure(407810, "p_expr", [dict], sp + 4).keep(vm, sp + 4)
+        let t = vm.closure(408066, "p_expr", [dict], sp + 4).keep(vm, sp + 4)
         let t1 = hname(hyps, h, vm, sp + 5)?.keep(vm, sp + 5)
-        let _ = vm.apply3(iprintf(i, oc, lit(60004, "(11(\"assume \", 2(0, 11(\":\\\"\", 15(12(34, 0))))), \"assume %..."), vm, sp + 6)?, t1, t, h, sp + 6)?
+        let _ = vm.apply3(iprintf(i, oc, lit(60008, "(11(\"assume \", 2(0, 11(\":\\\"\", 15(12(34, 0))))), \"assume %..."), vm, sp + 6)?, t1, t, h, sp + 6)?
     }
     p_is(dict, oc, h, vm, sp)?
 }
@@ -825,11 +923,11 @@ pub fn Lltoisar.p_sequent_fun(dict: V, h: V, hyps: V, i: i64, oc: V, vm: VM, sp:
 // tla_succ : Expr.expr -> Expr.expr
 @overflow(wrap) pub fn Lltoisar.tla_succ(n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, n)
-    Expr.eapp(lit(60016, "TLA.fapply"), vm.list([Expr.evar(lit(60010, "TLA.Succ"), vm, sp + 1)?, n], NIL, sp + 1), vm, sp)?
+    Expr.eapp(lit(60020, "TLA.fapply"), vm.list([Expr.evar(lit(60014, "TLA.Succ"), vm, sp + 1)?, n], NIL, sp + 1), vm, sp)?
 }
 
 pub fn Lltoisar.tla_zero_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
-    vm.set_global(267, Expr.evar(lit(60022, "0"), vm, sp)?)
+    vm.set_global(267, Expr.evar(lit(58934, "0"), vm, sp)?)
 }
 @inline(always) pub fn Lltoisar.tla_zero(vm: VM) -> V { vm.global(267) }
 
@@ -841,7 +939,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
 @overflow(wrap) pub fn Lltoisar.p_tree_p_arg(dict: V, oc: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, oc)
     vm.root(sp + 1, e)
-    let t = vm.closure(407810, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
+    let t = vm.closure(408066, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
     vm.apply2(Printf.fprintf(oc, lit(60036, "(12(34, 15(12(34, 0))), \"\\\"%a\\\"\")"), vm, sp + 3)?, t, e, sp)?
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_p_con(dict: V, oc: V, e: V, hyps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -852,7 +950,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
 @overflow(wrap) pub fn Lltoisar.p_tree_p_arg2(dict: V, oc: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, oc)
     vm.root(sp + 1, e)
-    let t = vm.closure(407810, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
+    let t = vm.closure(408066, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
     vm.apply2(Printf.fprintf(oc, lit(60036, "(12(34, 15(12(34, 0))), \"\\\"%a\\\"\")"), vm, sp + 3)?, t, e, sp)?
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_p_con2(dict: V, oc: V, e: V, hyps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -872,14 +970,14 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
     let j: i64 = vm.f(p, 1).i()
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         {
-            let t = vm.closure(407810, "p_expr", [dict], sp + 8).keep(vm, sp + 8)
+            let t = vm.closure(408066, "p_expr", [dict], sp + 8).keep(vm, sp + 8)
             let t1 = hname(hyps, h, vm, sp + 9)?.keep(vm, sp + 9)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 10)?, t1, t, h, sp + 10)?
         }
         let dict2 = p_is(dict, oc, h, vm, sp + 8)?.keep(vm, sp + 8)
         {
-            let t = vm.closure(407042, "p_list", [dict2, lit(58864, ""), p_con, lit(60080, " ")], sp + 9).keep(vm, sp + 9)
-            let t1 = vm.closure(407042, "p_list", [dict2, lit(58864, ""), fun(60084, "zenon.Lltoisar.p_tree_p_arg2"), lit(60080, " ")], sp + 10).keep(vm, sp + 10)
+            let t = vm.closure(407298, "p_list", [dict2, lit(58864, ""), p_con, lit(60080, " ")], sp + 9).keep(vm, sp + 9)
+            let t1 = vm.closure(407298, "p_list", [dict2, lit(58864, ""), fun(60084, "zenon.Lltoisar.p_tree_p_arg2"), lit(60080, " ")], sp + 10).keep(vm, sp + 10)
             let _ = vm.apply6(iprintf(i, oc, lit(60170, "(11(\"by (rule \", 2(0, 12(95, 4(0, 0, 0, 11(\" [of \", 15(11..."), vm, sp + 11)?, name, V.int(j), t1, args, t, con, sp + 11)?
         }
         vm.tuple2(dict2, V.int(i63(j + 1)), sp + 9)
@@ -888,7 +986,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
 @overflow(wrap) pub fn Lltoisar.p_tree_p_arg3(dict: V, oc: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, oc)
     vm.root(sp + 1, e)
-    let t = vm.closure(407810, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
+    let t = vm.closure(408066, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
     vm.apply2(Printf.fprintf(oc, lit(60036, "(12(34, 15(12(34, 0))), \"\\\"%a\\\"\")"), vm, sp + 3)?, t, e, sp)?
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_p_con3(dict: V, oc: V, e: V, hyps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -917,7 +1015,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
                 continue(hs, ts)
             }
         } else if l1 == NIL { if l2 == NIL { return } }
-        fail raise(vm.tuple2(Assert_failure, lit(60200, "(\"lltoisar.ml\", 672, 17)"), sp + 3))
+        fail raise(vm.tuple2(Assert_failure, lit(60200, "(\"lltoisar.ml\", 713, 17)"), sp + 3))
     }
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_print_hyp(dict1: V, nhl: V, t: V, hyps: V, i: i64, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -936,19 +1034,19 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
                 }
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60208, "(\"lltoisar.ml\", 610, 16)"), sp + 4))
+        fail raise(vm.tuple2(Assert_failure, lit(60208, "(\"lltoisar.ml\", 651, 16)"), sp + 4))
     }
     let h = vm.f(t1, 0).keep(vm, sp + 4)
     let nh = vm.f(t1, 1).keep(vm, sp + 5)
     {
-        let t = vm.closure(407810, "p_expr", [dict1], sp + 6).keep(vm, sp + 6)
+        let t = vm.closure(408066, "p_expr", [dict1], sp + 6).keep(vm, sp + 6)
         let t1 = hname(hyps, h, vm, sp + 7)?.keep(vm, sp + 7)
         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 8)?, t1, t, h, sp + 8)?
     }
     let dict2 = p_is(dict1, oc, h, vm, sp + 6)?.keep(vm, sp + 6)
     let _ = iprintf(i, oc, lit(60232, "(11(\"proof (rule zenon_nnpp)\\n\", 0), \"proof (rule zenon_n..."), vm, sp + 7)?
     {
-        let t = vm.closure(407810, "p_expr", [dict2], sp + 7).keep(vm, sp + 7)
+        let t = vm.closure(408066, "p_expr", [dict2], sp + 7).keep(vm, sp + 7)
         let t1 = hname(hyps, nh, vm, sp + 8)?.keep(vm, sp + 8)
         let t2: i64 = i63(i + 1)
         let _ = vm.apply3(iprintf(t2, oc, lit(60250, "(11(\"assume \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"assume ..."), vm, sp + 9)?, t1, t, nh, sp + 9)?
@@ -971,7 +1069,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
                 }
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60272, "(\"lltoisar.ml\", 626, 56)"), sp + 1))
+        fail raise(vm.tuple2(Assert_failure, lit(60272, "(\"lltoisar.ml\", 667, 56)"), sp + 1))
     }
     let t = hname(hyps, h, vm, sp + 1)?.keep(vm, sp + 1)
     vm.apply1(Printf.fprintf(oc, lit(60296, "(2(0, 12(32, 0)), \"%s \")"), vm, sp + 2)?, t, sp)?
@@ -983,7 +1081,7 @@ pub fn Lltoisar.tla_one_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp + 3, dict2)
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         let t = hname(hyps, c, vm, sp + 4)?.keep(vm, sp + 4)
-        let t1 = vm.closure(407810, "p_expr", [dict2], sp + 5).keep(vm, sp + 5)
+        let t1 = vm.closure(408066, "p_expr", [dict2], sp + 5).keep(vm, sp + 5)
         let t2 = hname(hyps, h, vm, sp + 6)?.keep(vm, sp + 6)
         return vm.apply4(iprintf(i, oc, lit(60364, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\" using \", 2(0, 11(\"..."), vm, sp + 7)?, t2, t1, h, t, sp)?
     } else { V.int(0) }
@@ -1007,14 +1105,14 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         let indom = Expr.eapp(lit(60376, "TLA.in"), vm.list([n, Expr.eapp(lit(60370, "TLA.DOMAIN"), vm.cons(doms, NIL, sp + 9), vm, sp + 9)?], NIL, sp + 9), vm, sp + 9)?.keep(vm, sp + 9)
         {
-            let t = vm.closure(407810, "p_expr", [dict4], sp + 10).keep(vm, sp + 10)
+            let t = vm.closure(408066, "p_expr", [dict4], sp + 10).keep(vm, sp + 10)
             let t1 = hname(hyps, indom, vm, sp + 11)?.keep(vm, sp + 11)
             let _ = vm.apply3(iprintf(i, oc, lit(60422, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\" by auto\\n\", 0)))))..."), vm, sp + 12)?, t1, t, indom, sp + 12)?
         }
-        let t1 = Expr.eapp(lit(60016, "TLA.fapply"), vm.list([rngs, n], NIL, sp + 10), vm, sp + 10)?.keep(vm, sp + 10)
-        let hh = Expr.eapp(lit(60376, "TLA.in"), vm.list([Expr.eapp(lit(60016, "TLA.fapply"), vm.list([e1, Expr.eapp(lit(60016, "TLA.fapply"), vm.list([doms, n], NIL, sp + 11), vm, sp + 11)?], NIL, sp + 11), vm, sp + 11)?, t1], NIL, sp + 11), vm, sp + 11)?.keep(vm, sp + 10)
+        let t1 = Expr.eapp(lit(60020, "TLA.fapply"), vm.list([rngs, n], NIL, sp + 10), vm, sp + 10)?.keep(vm, sp + 10)
+        let hh = Expr.eapp(lit(60376, "TLA.in"), vm.list([Expr.eapp(lit(60020, "TLA.fapply"), vm.list([e1, Expr.eapp(lit(60020, "TLA.fapply"), vm.list([doms, n], NIL, sp + 11), vm, sp + 11)?], NIL, sp + 11), vm, sp + 11)?, t1], NIL, sp + 11), vm, sp + 11)?.keep(vm, sp + 10)
         {
-            let t = vm.closure(407810, "p_expr", [dict4], sp + 11).keep(vm, sp + 11)
+            let t = vm.closure(408066, "p_expr", [dict4], sp + 11).keep(vm, sp + 11)
             let t1 = hname(hyps, hh, vm, sp + 12)?.keep(vm, sp + 12)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 13)?, t1, t, hh, sp + 13)?
         }
@@ -1025,7 +1123,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
             let _ = vm.apply2(iprintf(i, oc, lit(60478, "(11(\"by (rule zenon_in_recordset_field [OF \", 2(0, 12(32,..."), vm, sp + 14)?, t1, t, sp + 14)?
         }
         {
-            let t = vm.closure(407810, "p_expr", [dict5], sp + 12).keep(vm, sp + 12)
+            let t = vm.closure(408066, "p_expr", [dict5], sp + 12).keep(vm, sp + 12)
             let t1 = hname(hyps, h, vm, sp + 13)?.keep(vm, sp + 13)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 14)?, t1, t, h, sp + 14)?
         }
@@ -1045,7 +1143,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
     vm.root(sp + 4, c)
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         {
-            let t = vm.closure(407810, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
+            let t = vm.closure(408066, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
             let t1 = hname(hyps, h, vm, sp + 6)?.keep(vm, sp + 6)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 7)?, t1, t, h, sp + 7)?
         }
@@ -1073,19 +1171,19 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
                 }
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60508, "(\"lltoisar.ml\", 512, 16)"), sp + 4))
+        fail raise(vm.tuple2(Assert_failure, lit(60508, "(\"lltoisar.ml\", 553, 16)"), sp + 4))
     }
     let h = vm.f(t1, 0).keep(vm, sp + 4)
     let nh = vm.f(t1, 1).keep(vm, sp + 5)
     {
-        let t = vm.closure(407810, "p_expr", [dict1], sp + 6).keep(vm, sp + 6)
+        let t = vm.closure(408066, "p_expr", [dict1], sp + 6).keep(vm, sp + 6)
         let t1 = hname(hyps, h, vm, sp + 7)?.keep(vm, sp + 7)
         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 8)?, t1, t, h, sp + 8)?
     }
     let dict2 = p_is(dict1, oc, h, vm, sp + 6)?.keep(vm, sp + 6)
     let _ = iprintf(i, oc, lit(60232, "(11(\"proof (rule zenon_nnpp)\\n\", 0), \"proof (rule zenon_n..."), vm, sp + 7)?
     {
-        let t = vm.closure(407810, "p_expr", [dict2], sp + 7).keep(vm, sp + 7)
+        let t = vm.closure(408066, "p_expr", [dict2], sp + 7).keep(vm, sp + 7)
         let t1 = hname(hyps, nh, vm, sp + 8)?.keep(vm, sp + 8)
         let t2: i64 = i63(i + 1)
         let _ = vm.apply3(iprintf(t2, oc, lit(60250, "(11(\"assume \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"assume ..."), vm, sp + 9)?, t1, t, nh, sp + 9)?
@@ -1108,7 +1206,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
                 }
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60516, "(\"lltoisar.ml\", 526, 56)"), sp + 1))
+        fail raise(vm.tuple2(Assert_failure, lit(60516, "(\"lltoisar.ml\", 567, 56)"), sp + 1))
     }
     let t = hname(hyps, h, vm, sp + 1)?.keep(vm, sp + 1)
     vm.apply1(Printf.fprintf(oc, lit(60296, "(2(0, 12(32, 0)), \"%s \")"), vm, sp + 2)?, t, sp)?
@@ -1120,7 +1218,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
     vm.root(sp + 3, dict2)
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         let t = hname(hyps, c, vm, sp + 4)?.keep(vm, sp + 4)
-        let t1 = vm.closure(407810, "p_expr", [dict2], sp + 5).keep(vm, sp + 5)
+        let t1 = vm.closure(408066, "p_expr", [dict2], sp + 5).keep(vm, sp + 5)
         let t2 = hname(hyps, h, vm, sp + 6)?.keep(vm, sp + 6)
         return vm.apply4(iprintf(i, oc, lit(60364, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\" using \", 2(0, 11(\"..."), vm, sp + 7)?, t2, t1, h, t, sp)?
     } else { V.int(0) }
@@ -1139,14 +1237,14 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
         let t1 = Expr.eapp(lit(60524, "TLA.Len"), vm.cons(e2, NIL, sp + 9), vm, sp + 9)?
         let inlen = Expr.eapp(lit(60376, "TLA.in"), vm.list([n, Expr.eapp(lit(60528, "arith.natrange"), vm.list([tla_one(vm), t1], NIL, sp + 9), vm, sp + 9)?], NIL, sp + 9), vm, sp + 9)?.keep(vm, sp + 9)
         {
-            let t = vm.closure(407810, "p_expr", [dict2], sp + 10).keep(vm, sp + 10)
+            let t = vm.closure(408066, "p_expr", [dict2], sp + 10).keep(vm, sp + 10)
             let t1 = hname(hyps, inlen, vm, sp + 11)?.keep(vm, sp + 11)
             let _ = vm.apply3(iprintf(i, oc, lit(60422, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\" by auto\\n\", 0)))))..."), vm, sp + 12)?, t1, t, inlen, sp + 12)?
         }
-        let t2 = Expr.eapp(lit(60016, "TLA.fapply"), vm.list([e2, n], NIL, sp + 10), vm, sp + 10)?.keep(vm, sp + 10)
-        let hh = Expr.eapp(lit(60376, "TLA.in"), vm.list([Expr.eapp(lit(60016, "TLA.fapply"), vm.list([e1, n], NIL, sp + 11), vm, sp + 11)?, t2], NIL, sp + 11), vm, sp + 11)?.keep(vm, sp + 10)
+        let t2 = Expr.eapp(lit(60020, "TLA.fapply"), vm.list([e2, n], NIL, sp + 10), vm, sp + 10)?.keep(vm, sp + 10)
+        let hh = Expr.eapp(lit(60376, "TLA.in"), vm.list([Expr.eapp(lit(60020, "TLA.fapply"), vm.list([e1, n], NIL, sp + 11), vm, sp + 11)?, t2], NIL, sp + 11), vm, sp + 11)?.keep(vm, sp + 10)
         {
-            let t = vm.closure(407810, "p_expr", [dict2], sp + 11).keep(vm, sp + 11)
+            let t = vm.closure(408066, "p_expr", [dict2], sp + 11).keep(vm, sp + 11)
             let t1 = hname(hyps, hh, vm, sp + 12)?.keep(vm, sp + 12)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 13)?, t1, t, hh, sp + 13)?
         }
@@ -1158,7 +1256,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
             let _ = vm.apply3(iprintf(i, oc, lit(60578, "(11(\"by (rule zenon_in_product_i [OF \", 2(0, 12(32, 2(0, ..."), vm, sp + 15)?, t2, t1, t, sp + 15)?
         }
         {
-            let t = vm.closure(407810, "p_expr", [dict3], sp + 12).keep(vm, sp + 12)
+            let t = vm.closure(408066, "p_expr", [dict3], sp + 12).keep(vm, sp + 12)
             let t1 = hname(hyps, h, vm, sp + 13)?.keep(vm, sp + 13)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 14)?, t1, t, h, sp + 14)?
         }
@@ -1178,7 +1276,7 @@ pub fn Lltoisar.p_tree_snd(a1: V, vm: VM) -> V {
     vm.root(sp + 4, c)
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         {
-            let t = vm.closure(407810, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
+            let t = vm.closure(408066, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
             let t1 = hname(hyps, h, vm, sp + 6)?.keep(vm, sp + 6)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 7)?, t1, t, h, sp + 7)?
         }
@@ -1210,7 +1308,7 @@ pub fn Lltoisar.p_tree_loop_(l: V, vm: VM, sp: u64) -> bool fails { Ex } {
             let t = vm.f(l, 1)
             continue(t)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60584, "(\"lltoisar.ml\", 325, 16)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(60584, "(\"lltoisar.ml\", 366, 16)"), sp))
     }
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_p_sub2(dict: V, l1: V, l2: V, hyps: V, i: i64, oc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
@@ -1234,7 +1332,7 @@ pub fn Lltoisar.p_tree_loop_(l: V, vm: VM, sp: u64) -> bool fails { Ex } {
                 continue(hs, ts)
             }
         } else if l1 == NIL { if l2 == NIL { return } }
-        fail raise(vm.tuple2(Assert_failure, lit(60592, "(\"lltoisar.ml\", 340, 14)"), sp + 3))
+        fail raise(vm.tuple2(Assert_failure, lit(60592, "(\"lltoisar.ml\", 381, 14)"), sp + 3))
     }
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_filter_vars(l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -1252,7 +1350,7 @@ pub fn Lltoisar.p_tree_loop_(l: V, vm: VM, sp: u64) -> bool fails { Ex } {
                 continue(t)
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(60600, "(\"lltoisar.ml\", 695, 13)"), sp + 1))
+        fail raise(vm.tuple2(Assert_failure, lit(60600, "(\"lltoisar.ml\", 736, 13)"), sp + 1))
     }
 }
 @overflow(wrap) pub fn Lltoisar.p_tree_pr(dict: V, oc: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -1285,7 +1383,7 @@ pub fn Lltoisar.p_tree_loop_(l: V, vm: VM, sp: u64) -> bool fails { Ex } {
                 continue(hs, ts)
             }
         } else if l1 == NIL { if l2 == NIL { return } }
-        fail raise(vm.tuple2(Assert_failure, lit(60636, "(\"lltoisar.ml\", 717, 14)"), sp + 3))
+        fail raise(vm.tuple2(Assert_failure, lit(60636, "(\"lltoisar.ml\", 758, 14)"), sp + 3))
     }
 }
 pub fn Lltoisar.p_tree_pr2(d: V, x: V, y: V, z: V, hyps: V, i: i64, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -1401,7 +1499,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                     let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 12)?
                                     {
                                         let t = hname(hyps, con, vm, sp + 12)?.keep(vm, sp + 12)
-                                        let t1 = vm.closure(407810, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
+                                        let t1 = vm.closure(408066, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
                                         let t2 = (if other { lit(60698, "other") } else { lit(58864, "") }).keep(vm, sp + 14)
                                         let _ = vm.apply5(iprintf(i, oc, lit(60770, "(11(\"proof (rule zenon_case\", 2(0, 4(0, 0, 0, 11(\" [of \\\"..."), vm, sp + 15)?, t2, V.int(arity), t1, p, t, sp + 15)?
                                     }
@@ -1412,7 +1510,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_case") { fail raise(vm.tuple2(Assert_failure, lit(60776, "(\"lltoisar.ml\", 343, 45)"), sp + 9)) }
+                if vm.is(name, "zenon_case") { fail raise(vm.tuple2(Assert_failure, lit(60776, "(\"lltoisar.ml\", 384, 45)"), sp + 9)) }
                 if vm.is(name, "zenon_stringequal") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1429,7 +1527,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                             let con = vm.f(x, 0).keep(vm, sp + 9)
                                             let v1nev2 = Expr.enot(con, vm, sp + 10)?.keep(vm, sp + 10)
                                             {
-                                                let t = vm.closure(407810, "p_expr", [dict], sp + 11).keep(vm, sp + 11)
+                                                let t = vm.closure(408066, "p_expr", [dict], sp + 11).keep(vm, sp + 11)
                                                 let t1 = hname(hyps, v1nev2, vm, sp + 12)?.keep(vm, sp + 12)
                                                 let _ = vm.apply3(iprintf(i, oc, lit(60808, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"have ..."), vm, sp + 13)?, t1, t, v1nev2, sp + 13)?
                                             }
@@ -1449,7 +1547,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_stringequal") { fail raise(vm.tuple2(Assert_failure, lit(60970, "(\"lltoisar.ml\", 356, 52)"), sp + 9)) }
+                if vm.is(name, "zenon_stringequal") { fail raise(vm.tuple2(Assert_failure, lit(60970, "(\"lltoisar.ml\", 397, 52)"), sp + 9)) }
                 if vm.is(name, "zenon_stringdiffll") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1490,19 +1588,19 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                                     break t
                                                                                 }
                                                                             }
-                                                                            fail raise(vm.tuple2(Assert_failure, lit(60978, "(\"lltoisar.ml\", 358, 51)"), sp + 12))
+                                                                            fail raise(vm.tuple2(Assert_failure, lit(60978, "(\"lltoisar.ml\", 399, 51)"), sp + 12))
                                                                         }
                                                                     }
                                                                     vm.root(sp + 12, t)
                                                                     let s1nes2 = Expr.enot(Expr.eapp(lit(58800, "="), vm.list([s1, s2], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?.keep(vm, sp + 13)
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, s1nes2, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60808, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"have ..."), vm, sp + 16)?, t1, t, s1nes2, sp + 16)?
                                                                     }
                                                                     let _ = iprintf(i, oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp + 14)?
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, h, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, t1, t, h, sp + 16)?
                                                                     }
@@ -1527,7 +1625,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_stringdiffll") { fail raise(vm.tuple2(Assert_failure, lit(61042, "(\"lltoisar.ml\", 367, 53)"), sp + 9)) }
+                if vm.is(name, "zenon_stringdiffll") { fail raise(vm.tuple2(Assert_failure, lit(61042, "(\"lltoisar.ml\", 408, 53)"), sp + 9)) }
                 if vm.is(name, "zenon_stringdifflr") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1568,19 +1666,19 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                                     break t
                                                                                 }
                                                                             }
-                                                                            fail raise(vm.tuple2(Assert_failure, lit(61050, "(\"lltoisar.ml\", 369, 51)"), sp + 12))
+                                                                            fail raise(vm.tuple2(Assert_failure, lit(61050, "(\"lltoisar.ml\", 410, 51)"), sp + 12))
                                                                         }
                                                                     }
                                                                     vm.root(sp + 12, t)
                                                                     let s1nes2 = Expr.enot(Expr.eapp(lit(58800, "="), vm.list([s1, s2], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?.keep(vm, sp + 13)
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, s1nes2, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60808, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"have ..."), vm, sp + 16)?, t1, t, s1nes2, sp + 16)?
                                                                     }
                                                                     let _ = iprintf(i, oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp + 14)?
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, h, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, t1, t, h, sp + 16)?
                                                                     }
@@ -1605,7 +1703,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_stringdifflr") { fail raise(vm.tuple2(Assert_failure, lit(61096, "(\"lltoisar.ml\", 378, 53)"), sp + 9)) }
+                if vm.is(name, "zenon_stringdifflr") { fail raise(vm.tuple2(Assert_failure, lit(61096, "(\"lltoisar.ml\", 419, 53)"), sp + 9)) }
                 if vm.is(name, "zenon_stringdiffrl") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1646,19 +1744,19 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                                     break t
                                                                                 }
                                                                             }
-                                                                            fail raise(vm.tuple2(Assert_failure, lit(61104, "(\"lltoisar.ml\", 380, 51)"), sp + 12))
+                                                                            fail raise(vm.tuple2(Assert_failure, lit(61104, "(\"lltoisar.ml\", 421, 51)"), sp + 12))
                                                                         }
                                                                     }
                                                                     vm.root(sp + 12, t)
                                                                     let s1nes2 = Expr.enot(Expr.eapp(lit(58800, "="), vm.list([s1, s2], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?.keep(vm, sp + 13)
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, s1nes2, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60808, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"have ..."), vm, sp + 16)?, t1, t, s1nes2, sp + 16)?
                                                                     }
                                                                     let _ = iprintf(i, oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp + 14)?
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, h, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, t1, t, h, sp + 16)?
                                                                     }
@@ -1683,7 +1781,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_stringdiffrl") { fail raise(vm.tuple2(Assert_failure, lit(61150, "(\"lltoisar.ml\", 389, 53)"), sp + 9)) }
+                if vm.is(name, "zenon_stringdiffrl") { fail raise(vm.tuple2(Assert_failure, lit(61150, "(\"lltoisar.ml\", 430, 53)"), sp + 9)) }
                 if vm.is(name, "zenon_stringdiffrr") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1724,19 +1822,19 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                                     break t
                                                                                 }
                                                                             }
-                                                                            fail raise(vm.tuple2(Assert_failure, lit(61158, "(\"lltoisar.ml\", 391, 51)"), sp + 12))
+                                                                            fail raise(vm.tuple2(Assert_failure, lit(61158, "(\"lltoisar.ml\", 432, 51)"), sp + 12))
                                                                         }
                                                                     }
                                                                     vm.root(sp + 12, t)
                                                                     let s1nes2 = Expr.enot(Expr.eapp(lit(58800, "="), vm.list([s1, s2], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?.keep(vm, sp + 13)
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, s1nes2, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60808, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"have ..."), vm, sp + 16)?, t1, t, s1nes2, sp + 16)?
                                                                     }
                                                                     let _ = iprintf(i, oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp + 14)?
                                                                     {
-                                                                        let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                        let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                         let t1 = hname(hyps, h, vm, sp + 15)?.keep(vm, sp + 15)
                                                                         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, t1, t, h, sp + 16)?
                                                                     }
@@ -1761,7 +1859,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_stringdiffrr") { fail raise(vm.tuple2(Assert_failure, lit(61204, "(\"lltoisar.ml\", 400, 53)"), sp + 9)) }
+                if vm.is(name, "zenon_stringdiffrr") { fail raise(vm.tuple2(Assert_failure, lit(61204, "(\"lltoisar.ml\", 441, 53)"), sp + 9)) }
                 if vm.is(name, "zenon_tuple_eq_match") {
                     let x = vm.f(rule, 2)
                     if x == NIL {
@@ -1785,7 +1883,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                         break t
                                                     }
                                                 }
-                                                fail raise(vm.tuple2(Assert_failure, lit(61212, "(\"lltoisar.ml\", 403, 51)"), sp + 10))
+                                                fail raise(vm.tuple2(Assert_failure, lit(61212, "(\"lltoisar.ml\", 444, 51)"), sp + 10))
                                             }
                                         }
                                         vm.root(sp + 10, t)
@@ -1798,7 +1896,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_tuple_eq_match") { fail raise(vm.tuple2(Assert_failure, lit(61220, "(\"lltoisar.ml\", 414, 55)"), sp + 9)) }
+                if vm.is(name, "zenon_tuple_eq_match") { fail raise(vm.tuple2(Assert_failure, lit(61220, "(\"lltoisar.ml\", 455, 55)"), sp + 9)) }
                 if vm.is(name, "zenon_tuple_eq_mismatch") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1820,7 +1918,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_tuple_eq_mismatch") { fail raise(vm.tuple2(Assert_failure, lit(61228, "(\"lltoisar.ml\", 418, 58)"), sp + 9)) }
+                if vm.is(name, "zenon_tuple_eq_mismatch") { fail raise(vm.tuple2(Assert_failure, lit(61228, "(\"lltoisar.ml\", 459, 58)"), sp + 9)) }
                 if vm.is(name, "zenon_tuple_access") || vm.is(name, "zenon_tuple_len") || vm.is(name, "zenon_record_domain") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1857,20 +1955,20 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                             break t
                                                                         }
                                                                     }
-                                                                    fail raise(vm.tuple2(Assert_failure, lit(61236, "(\"lltoisar.ml\", 422, 51)"), sp + 12))
+                                                                    fail raise(vm.tuple2(Assert_failure, lit(61236, "(\"lltoisar.ml\", 463, 51)"), sp + 12))
                                                                 }
                                                             }
                                                             vm.root(sp + 12, t)
                                                             let eqn = Expr.eapp(lit(58800, "="), vm.list([olde, newe], NIL, sp + 13), vm, sp + 13)?.keep(vm, sp + 13)
                                                             {
-                                                                let t = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                                                                let t = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                                                                 let t1 = hname(hyps, eqn, vm, sp + 15)?.keep(vm, sp + 15)
                                                                 let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, t1, t, eqn, sp + 16)?
                                                             }
                                                             let dict2 = p_is(dict, oc, eqn, vm, sp + 14)?.keep(vm, sp + 14)
                                                             let _ = iprintf(i, oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp + 15)?
                                                             {
-                                                                let t = vm.closure(407810, "p_expr", [dict2], sp + 15).keep(vm, sp + 15)
+                                                                let t = vm.closure(408066, "p_expr", [dict2], sp + 15).keep(vm, sp + 15)
                                                                 let t1 = hname(hyps, h, vm, sp + 16)?.keep(vm, sp + 16)
                                                                 let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 17)?, t1, t, h, sp + 17)?
                                                             }
@@ -1878,7 +1976,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                             {
                                                                 let t = hname(hyps, c, vm, sp + 16)?.keep(vm, sp + 16)
                                                                 let t1 = hname(hyps, eqn, vm, sp + 17)?.keep(vm, sp + 17)
-                                                                let t2 = vm.closure(407810, "p_expr", [dict], sp + 18).keep(vm, sp + 18)
+                                                                let t2 = vm.closure(408066, "p_expr", [dict], sp + 18).keep(vm, sp + 18)
                                                                 let _ = vm.apply4(iprintf(i, oc, lit(61284, "(11(\"by (rule subst [where P=\\\"\", 15(11(\"\\\", OF \", 2(0, 1..."), vm, sp + 19)?, t2, p, t1, t, sp + 19)?
                                                             }
                                                             continue(i, dict3, t)
@@ -1893,7 +1991,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_tuple_access") || vm.is(name, "zenon_tuple_len") || vm.is(name, "zenon_record_domain") { fail raise(vm.tuple2(Assert_failure, lit(61290, "(\"lltoisar.ml\", 434, 5)"), sp + 9)) }
+                if vm.is(name, "zenon_tuple_access") || vm.is(name, "zenon_tuple_len") || vm.is(name, "zenon_record_domain") { fail raise(vm.tuple2(Assert_failure, lit(61290, "(\"lltoisar.ml\", 475, 5)"), sp + 9)) }
                 if vm.is(name, "zenon_record_access") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -1930,7 +2028,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                             break t
                                                                         }
                                                                     }
-                                                                    fail raise(vm.tuple2(Assert_failure, lit(61298, "(\"lltoisar.ml\", 436, 51)"), sp + 14))
+                                                                    fail raise(vm.tuple2(Assert_failure, lit(61298, "(\"lltoisar.ml\", 477, 51)"), sp + 14))
                                                                 }
                                                             }
                                                             vm.root(sp + 14, t)
@@ -1959,7 +2057,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                         }
                                                                     }
                                                                 }
-                                                                fail raise(vm.tuple2(Assert_failure, lit(61306, "(\"lltoisar.ml\", 441, 14)"), sp + 15))
+                                                                fail raise(vm.tuple2(Assert_failure, lit(61306, "(\"lltoisar.ml\", 482, 14)"), sp + 15))
                                                             }
                                                             let r = vm.f(t1, 0)
                                                             let fld = vm.f(t1, 1).keep(vm, sp + 15)
@@ -1969,7 +2067,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                             let eqn = Expr.eapp(lit(58800, "="), vm.list([olde, newe], NIL, sp + 17), vm, sp + 17)?.keep(vm, sp + 17)
                                                             let eqx = Expr.eand(indom, eqn, vm, sp + 18)?.keep(vm, sp + 18)
                                                             {
-                                                                let t = vm.closure(407810, "p_expr", [dict], sp + 19).keep(vm, sp + 19)
+                                                                let t = vm.closure(408066, "p_expr", [dict], sp + 19).keep(vm, sp + 19)
                                                                 let t1 = hname(hyps, eqx, vm, sp + 20)?.keep(vm, sp + 20)
                                                                 let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 21)?, t1, t, eqx, sp + 21)?
                                                             }
@@ -1988,7 +2086,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                 let _ = Printf.fprintf(oc, lit(61422, "(11(\"rule zenon_recfield_3b, auto)\\n\", 0), \"rule zenon_re..."), vm, sp + 20)?
                                                             }
                                                             {
-                                                                let t = vm.closure(407810, "p_expr", [dict], sp + 20).keep(vm, sp + 20)
+                                                                let t = vm.closure(408066, "p_expr", [dict], sp + 20).keep(vm, sp + 20)
                                                                 let t1 = hname(hyps, eqn, vm, sp + 21)?.keep(vm, sp + 21)
                                                                 let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 22)?, t1, t, eqn, sp + 22)?
                                                             }
@@ -1998,7 +2096,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                 let _ = vm.apply1(iprintf(i, oc, lit(61452, "(11(\"by (rule conjD2 [OF \", 2(0, 11(\"])\\n\", 0))), \"by (ru..."), vm, sp + 22)?, t, sp + 22)?
                                                             }
                                                             {
-                                                                let t = vm.closure(407810, "p_expr", [dict], sp + 21).keep(vm, sp + 21)
+                                                                let t = vm.closure(408066, "p_expr", [dict], sp + 21).keep(vm, sp + 21)
                                                                 let t1 = hname(hyps, h, vm, sp + 22)?.keep(vm, sp + 22)
                                                                 let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 23)?, t1, t, h, sp + 23)?
                                                             }
@@ -2006,7 +2104,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                             {
                                                                 let t = hname(hyps, c, vm, sp + 22)?.keep(vm, sp + 22)
                                                                 let t1 = hname(hyps, eqn, vm, sp + 23)?.keep(vm, sp + 23)
-                                                                let t2 = vm.closure(407810, "p_expr", [dict], sp + 24).keep(vm, sp + 24)
+                                                                let t2 = vm.closure(408066, "p_expr", [dict], sp + 24).keep(vm, sp + 24)
                                                                 let _ = vm.apply4(iprintf(i, oc, lit(61284, "(11(\"by (rule subst [where P=\\\"\", 15(11(\"\\\", OF \", 2(0, 1..."), vm, sp + 25)?, t2, p, t1, t, sp + 25)?
                                                             }
                                                             continue(i, dict, t)
@@ -2021,7 +2119,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_record_access") { fail raise(vm.tuple2(Assert_failure, lit(61458, "(\"lltoisar.ml\", 467, 5)"), sp + 9)) }
+                if vm.is(name, "zenon_record_access") { fail raise(vm.tuple2(Assert_failure, lit(61458, "(\"lltoisar.ml\", 508, 5)"), sp + 9)) }
                 if vm.is(name, "zenon_in_product") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -2057,7 +2155,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                         break t
                                                                     }
                                                                 }
-                                                                fail raise(vm.tuple2(Assert_failure, lit(61466, "(\"lltoisar.ml\", 469, 51)"), sp + 15))
+                                                                fail raise(vm.tuple2(Assert_failure, lit(61466, "(\"lltoisar.ml\", 510, 51)"), sp + 15))
                                                             }
                                                         }
                                                         vm.root(sp + 15, t)
@@ -2067,7 +2165,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                         let _ = p_tree_p_simple_hyp2(h1, hyps, i, oc, c, t, dict2, vm, sp + 17)?
                                                         let isseq = Expr.eapp(lit(61474, "TLA.isASeq"), vm.cons(e2, NIL, sp + 17), vm, sp + 17)?.keep(vm, sp + 17)
                                                         {
-                                                            let t = vm.closure(407810, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
+                                                            let t = vm.closure(408066, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
                                                             let t1 = hname(hyps, isseq, vm, sp + 19)?.keep(vm, sp + 19)
                                                             let _ = vm.apply3(iprintf(i, oc, lit(60422, "(11(\"have \", 2(0, 11(\": \\\"\", 15(11(\"\\\" by auto\\n\", 0)))))..."), vm, sp + 20)?, t1, t, isseq, sp + 20)?
                                                         }
@@ -2085,7 +2183,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_in_product") { fail raise(vm.tuple2(Assert_failure, lit(61480, "(\"lltoisar.ml\", 505, 51)"), sp + 9)) }
+                if vm.is(name, "zenon_in_product") { fail raise(vm.tuple2(Assert_failure, lit(61480, "(\"lltoisar.ml\", 546, 51)"), sp + 9)) }
                 if vm.is(name, "zenon_notin_product") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -2111,7 +2209,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                         let print_hyp_name = vm.closure(98050, "p_tree_print_hyp_name2", [hyps], sp + 14)
                                         List.iter(vm.partial(print_hyp_name, [oc], sp + 14), hs, vm, sp + 14)?
                                         {
-                                            let t = vm.closure(407810, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
+                                            let t = vm.closure(408066, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
                                             let _ = vm.apply2(Printf.fprintf(oc, lit(61554, "(11(\"inProductI[where s=\\\"\", 15(11(\"\\\"] \", 0))), \"inProdu..."), vm, sp + 15)?, t, e2, sp + 15)?
                                         }
                                         return Printf.fprintf(oc, lit(60998, "(11(\"by auto\\n\", 0), \"by auto\\n\")"), vm, sp)?
@@ -2121,7 +2219,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_notin_product") { fail raise(vm.tuple2(Assert_failure, lit(61560, "(\"lltoisar.ml\", 532, 54)"), sp + 9)) }
+                if vm.is(name, "zenon_notin_product") { fail raise(vm.tuple2(Assert_failure, lit(61560, "(\"lltoisar.ml\", 573, 54)"), sp + 9)) }
                 if vm.is(name, "zenon_tuple_notisaseq") {
                     let x = vm.f(rule, 2)
                     if x == NIL {
@@ -2139,7 +2237,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_tuple_notisaseq") { fail raise(vm.tuple2(Assert_failure, lit(61590, "(\"lltoisar.ml\", 535, 56)"), sp + 9)) }
+                if vm.is(name, "zenon_tuple_notisaseq") { fail raise(vm.tuple2(Assert_failure, lit(61590, "(\"lltoisar.ml\", 576, 56)"), sp + 9)) }
                 if vm.is(name, "zenon_record_eq_match") {
                     let x = vm.f(rule, 2)
                     if x == NIL {
@@ -2163,7 +2261,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                         break t
                                                     }
                                                 }
-                                                fail raise(vm.tuple2(Assert_failure, lit(61598, "(\"lltoisar.ml\", 538, 51)"), sp + 10))
+                                                fail raise(vm.tuple2(Assert_failure, lit(61598, "(\"lltoisar.ml\", 579, 51)"), sp + 10))
                                             }
                                         }
                                         vm.root(sp + 10, t)
@@ -2176,7 +2274,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_record_eq_match") { fail raise(vm.tuple2(Assert_failure, lit(61606, "(\"lltoisar.ml\", 549, 56)"), sp + 9)) }
+                if vm.is(name, "zenon_record_eq_match") { fail raise(vm.tuple2(Assert_failure, lit(61606, "(\"lltoisar.ml\", 590, 56)"), sp + 9)) }
                 if vm.is(name, "zenon_record_eq_mismatch") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -2198,7 +2296,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_record_eq_mismatch") { fail raise(vm.tuple2(Assert_failure, lit(61614, "(\"lltoisar.ml\", 553, 59)"), sp + 9)) }
+                if vm.is(name, "zenon_record_eq_mismatch") { fail raise(vm.tuple2(Assert_failure, lit(61614, "(\"lltoisar.ml\", 594, 59)"), sp + 9)) }
                 if vm.is(name, "zenon_record_neq_match") { return iprintf(i, oc, lit(61632, "(11(\"sorry\\n\", 0), \"sorry\\n\")"), vm, sp)? }
                 if vm.is(name, "zenon_neq_record") {
                     let x = vm.f(rule, 2)
@@ -2227,7 +2325,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 }
                 if vm.is(name, "zenon_neq_record") {
                     // FIXME TODO
-                    fail raise(vm.tuple2(Assert_failure, lit(61638, "(\"lltoisar.ml\", 558, 51)"), sp + 9))
+                    fail raise(vm.tuple2(Assert_failure, lit(61638, "(\"lltoisar.ml\", 599, 51)"), sp + 9))
                 }
                 if vm.is(name, "zenon_record_neq") {
                     let x = vm.f(rule, 2)
@@ -2253,7 +2351,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 }
                 if vm.is(name, "zenon_record_neq") {
                     // FIXME TODO
-                    fail raise(vm.tuple2(Assert_failure, lit(61646, "(\"lltoisar.ml\", 561, 51)"), sp + 9))
+                    fail raise(vm.tuple2(Assert_failure, lit(61646, "(\"lltoisar.ml\", 602, 51)"), sp + 9))
                 }
                 if vm.is(name, "zenon_in_recordset") {
                     let x = vm.f(rule, 2)
@@ -2290,7 +2388,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                         break t
                                                                     }
                                                                 }
-                                                                fail raise(vm.tuple2(Assert_failure, lit(61654, "(\"lltoisar.ml\", 564, 51)"), sp + 15))
+                                                                fail raise(vm.tuple2(Assert_failure, lit(61654, "(\"lltoisar.ml\", 605, 51)"), sp + 15))
                                                             }
                                                         }
                                                         vm.root(sp + 15, t)
@@ -2305,7 +2403,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                                                     break args
                                                                 }
                                                             }
-                                                            fail raise(vm.tuple2(Assert_failure, lit(61662, "(\"lltoisar.ml\", 574, 68)"), sp + 17))
+                                                            fail raise(vm.tuple2(Assert_failure, lit(61662, "(\"lltoisar.ml\", 615, 68)"), sp + 17))
                                                         }
                                                         let l_args = mk_pairs(args, vm, sp + 17)?.keep(vm, sp + 17)
                                                         let doms = Expr.eapp(lit(61674, "TLA.tuple"), List.map(fun(61670, "zenon.Lltoisar.p_tree_fst"), l_args, vm, sp + 18)?, vm, sp + 18)?.keep(vm, sp + 18)
@@ -2326,7 +2424,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_in_recordset") { fail raise(vm.tuple2(Assert_failure, lit(61684, "(\"lltoisar.ml\", 603, 53)"), sp + 9)) }
+                if vm.is(name, "zenon_in_recordset") { fail raise(vm.tuple2(Assert_failure, lit(61684, "(\"lltoisar.ml\", 644, 53)"), sp + 9)) }
                 if vm.is(name, "zenon_notin_recordset") {
                     let x = vm.f(rule, 2)
                     if x != NIL {
@@ -2361,7 +2459,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_notin_recordset") { fail raise(vm.tuple2(Assert_failure, lit(61806, "(\"lltoisar.ml\", 631, 56)"), sp + 9)) }
+                if vm.is(name, "zenon_notin_recordset") { fail raise(vm.tuple2(Assert_failure, lit(61806, "(\"lltoisar.ml\", 672, 56)"), sp + 9)) }
                 if vm.is(name, "zenon_record_notisafcn") {
                     let x = vm.f(rule, 2)
                     if x == NIL {
@@ -2379,15 +2477,15 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                if vm.is(name, "zenon_record_notisafcn") { fail raise(vm.tuple2(Assert_failure, lit(61814, "(\"lltoisar.ml\", 634, 57)"), sp + 9)) }
+                if vm.is(name, "zenon_record_notisafcn") { fail raise(vm.tuple2(Assert_failure, lit(61814, "(\"lltoisar.ml\", 675, 57)"), sp + 9)) }
                 let hs = vm.f(rule, 4).keep(vm, sp + 9)
                 if hs == NIL {
                     let args = vm.f(rule, 2).keep(vm, sp + 10)
                     let con = vm.f(rule, 3).keep(vm, sp + 11)
                     let p_con = vm.closure(27139, "p_tree_p_con", [hyps], sp + 12).keep(vm, sp + 12)
                     let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 13)?
-                    let t = vm.closure(407042, "p_list", [dict, lit(58864, ""), p_con, lit(60080, " ")], sp + 13).keep(vm, sp + 13)
-                    let t1 = vm.closure(407042, "p_list", [dict, lit(58864, ""), fun(61822, "zenon.Lltoisar.p_tree_p_arg"), lit(60080, " ")], sp + 14).keep(vm, sp + 14)
+                    let t = vm.closure(407298, "p_list", [dict, lit(58864, ""), p_con, lit(60080, " ")], sp + 13).keep(vm, sp + 13)
+                    let t1 = vm.closure(407298, "p_list", [dict, lit(58864, ""), fun(61822, "zenon.Lltoisar.p_tree_p_arg"), lit(60080, " ")], sp + 14).keep(vm, sp + 14)
                     return vm.apply5(iprintf(i, oc, lit(61848, "(11(\"by (rule \", 2(0, 11(\" [of \", 15(11(\", OF \", 15(11(\"]..."), vm, sp + 15)?, name, t1, args, t, con, sp)?
                 } else if hs != NIL {
                     let x = vm.f(hs, 1)
@@ -2405,7 +2503,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                         break t
                                     }
                                 }
-                                fail raise(vm.tuple2(Assert_failure, lit(61854, "(\"lltoisar.ml\", 643, 51)"), sp + 13))
+                                fail raise(vm.tuple2(Assert_failure, lit(61854, "(\"lltoisar.ml\", 684, 51)"), sp + 13))
                             }
                         }
                         vm.root(sp + 13, t)
@@ -2421,8 +2519,8 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 let p_con = vm.closure(28163, "p_tree_p_con3", [hyps], sp + 12).keep(vm, sp + 12)
                 let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 13)?
                 {
-                    let t = vm.closure(407042, "p_list", [dict, lit(58864, ""), p_con, lit(60080, " ")], sp + 13).keep(vm, sp + 13)
-                    let t1 = vm.closure(407042, "p_list", [dict, lit(58864, ""), fun(61862, "zenon.Lltoisar.p_tree_p_arg3"), lit(60080, " ")], sp + 14).keep(vm, sp + 14)
+                    let t = vm.closure(407298, "p_list", [dict, lit(58864, ""), p_con, lit(60080, " ")], sp + 13).keep(vm, sp + 13)
+                    let t1 = vm.closure(407298, "p_list", [dict, lit(58864, ""), fun(61862, "zenon.Lltoisar.p_tree_p_arg3"), lit(60080, " ")], sp + 14).keep(vm, sp + 14)
                     let _ = vm.apply5(iprintf(i, oc, lit(61888, "(11(\"proof (rule \", 2(0, 11(\" [of \", 15(11(\", OF \", 15(11..."), vm, sp + 15)?, name, t1, args, t, con, sp + 15)?
                 }
                 p_tree_p_sub(dict, hs, vm.f(proof, Llproof.hyps), hyps, i, oc, vm, sp + 13)?
@@ -2442,7 +2540,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let e1 = vm.f(conc, 2)
                     return vm.apply6(delta, lit(61898, "ex_choose"), V.int(0), Expr.elam(x, t, e1, vm, sp + 10)?, e2, conc, vm.f(proof, Llproof.hyps), sp)?
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(61904, "(\"lltoisar.ml\", 679, 13)"), sp + 9))
+                fail raise(vm.tuple2(Assert_failure, lit(61904, "(\"lltoisar.ml\", 720, 13)"), sp + 9))
             }
             Llproof.Rnotall => {
                 let nconc = vm.f(rule, 0)
@@ -2454,7 +2552,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let t1 = Expr.enot(nconc, vm, sp + 12)?.keep(vm, sp + 12)
                     return vm.apply6(delta, lit(61912, "notall_choose"), V.int(1), Expr.elam(x, t, e1, vm, sp + 13)?, e2, t1, vm.f(proof, Llproof.hyps), sp)?
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(61918, "(\"lltoisar.ml\", 682, 17)"), sp + 8))
+                fail raise(vm.tuple2(Assert_failure, lit(61918, "(\"lltoisar.ml\", 723, 17)"), sp + 8))
             }
             Llproof.Rall => {
                 let conc = vm.f(rule, 0).keep(vm, sp + 8)
@@ -2465,7 +2563,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let e1 = vm.f(conc, 2)
                     return vm.apply6(gamma, lit(61926, "all"), V.int(0), Expr.elam(x, t, e1, vm, sp + 10)?, e2, conc, vm.f(proof, Llproof.hyps), sp)?
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(61930, "(\"lltoisar.ml\", 685, 14)"), sp + 9))
+                fail raise(vm.tuple2(Assert_failure, lit(61930, "(\"lltoisar.ml\", 726, 14)"), sp + 9))
             }
             Llproof.Rnotex => {
                 let nconc = vm.f(rule, 0)
@@ -2477,7 +2575,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let t1 = Expr.enot(nconc, vm, sp + 12)?.keep(vm, sp + 12)
                     return vm.apply6(gamma, lit(61938, "notex"), V.int(1), Expr.elam(x, t, e1, vm, sp + 13)?, e2, t1, vm.f(proof, Llproof.hyps), sp)?
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(61942, "(\"lltoisar.ml\", 688, 16)"), sp + 8))
+                fail raise(vm.tuple2(Assert_failure, lit(61942, "(\"lltoisar.ml\", 729, 16)"), sp + 8))
             }
             Llproof.Rlemma => {
                 let l = vm.f(rule, 0).keep(vm, sp + 8)
@@ -2489,20 +2587,20 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let vs = p_tree_filter_vars(a, vm, sp + 11)?.keep(vm, sp + 11)
                     loop {
                         if vs == NIL { break }
-                        let t = vm.closure(407042, "p_list", [dict, lit(58864, ""), fun(61984, "zenon.Lltoisar.p_tree_pr"), lit(61988, " and ")], sp + 12).keep(vm, sp + 12)
+                        let t = vm.closure(407298, "p_list", [dict, lit(58864, ""), fun(61984, "zenon.Lltoisar.p_tree_pr"), lit(61988, " and ")], sp + 12).keep(vm, sp + 12)
                         let _ = vm.apply2(Printf.fprintf(oc, lit(62018, "(11(\"where \", 15(11(\", \", 0))), \"where %a, \")"), vm, sp + 13)?, t, vs, sp + 13)?
                         break
                     }
                 }
                 let t = vm.f(proof, Llproof.conc).keep(vm, sp + 11)
-                let t1 = vm.closure(407042, "p_list", [dict, lit(58864, ""), pr_hyp, lit(60080, " ")], sp + 12).keep(vm, sp + 12)
+                let t1 = vm.closure(407298, "p_list", [dict, lit(58864, ""), pr_hyp, lit(60080, " ")], sp + 12).keep(vm, sp + 12)
                 return vm.apply2(Printf.fprintf(oc, lit(62040, "(11(\"OF \", 15(11(\"])\\n\", 0))), \"OF %a])\\n\")"), vm, sp + 13)?, t1, t, sp)?
             }
             Llproof.Rcut => {
                 let e1 = vm.f(rule, 0).keep(vm, sp + 8)
                 let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 9)?
                 {
-                    let t = vm.closure(407810, "p_expr", [dict], sp + 9).keep(vm, sp + 9)
+                    let t = vm.closure(408066, "p_expr", [dict], sp + 9).keep(vm, sp + 9)
                     let _ = vm.apply2(iprintf(i, oc, lit(62088, "(11(\"proof (rule zenon_em [of \\\"\", 15(11(\"\\\"])\\n\", 0))), ..."), vm, sp + 10)?, t, e1, sp + 10)?
                 }
                 let t1 = vm.cons(Expr.enot(e1, vm, sp + 9)?, NIL, sp + 9).keep(vm, sp + 9)
@@ -2525,8 +2623,8 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let n_conc = hname(hyps, conc, vm, sp + 11)?.keep(vm, sp + 11)
                     let n_hyp = hname(hyps, hyp, vm, sp + 12)?.keep(vm, sp + 12)
                     {
-                        let t = vm.closure(407810, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
-                        let t1 = vm.closure(407810, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
+                        let t = vm.closure(408066, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
+                        let t1 = vm.closure(408066, "p_expr", [dict], sp + 14).keep(vm, sp + 14)
                         let _ = vm.apply6(iprintf(i, oc, lit(62146, "(11(\"have \", 2(0, 12(95, 2(0, 11(\": \\\"\", 15(11(\" == \", 15..."), vm, sp + 15)?, n_hyp, n_conc, t1, hyp, t, conc, sp + 15)?
                     }
                     let t = mk_pat(dict, hyp, vm, sp + 13)?
@@ -2538,7 +2636,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                     let _ = vm.apply2(Printf.fprintf(oc, lit(62178, "(11(\" (is \\\"\", 2(0, 11(\" == \", 2(0, 11(\"\\\")\\n\", 0))))), \"..."), vm, sp + 16)?, p_h, p_c, sp + 16)?
                     let _ = vm.apply1(iprintf(i, oc, lit(62218, "(11(\"by (unfold \", 2(0, 11(\")\\n\", 0))), \"by (unfold %s)\\n\")"), vm, sp + 16)?, name, sp + 16)?
                     {
-                        let t = vm.closure(407810, "p_expr", [dict2], sp + 16).keep(vm, sp + 16)
+                        let t = vm.closure(408066, "p_expr", [dict2], sp + 16).keep(vm, sp + 16)
                         let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 17)?, n_hyp, t, hyp, sp + 17)?
                     }
                     let dict3 = p_is(dict2, oc, hyp, vm, sp + 16)?.keep(vm, sp + 16)
@@ -2553,12 +2651,12 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                     break t
                                 }
                             }
-                            fail raise(vm.tuple2(Assert_failure, lit(62274, "(\"lltoisar.ml\", 736, 51)"), sp + 17))
+                            fail raise(vm.tuple2(Assert_failure, lit(62274, "(\"lltoisar.ml\", 777, 51)"), sp + 17))
                         }
                     }
                     continue(i, dict3, t)
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(62282, "(\"lltoisar.ml\", 738, 21)"), sp + 8))
+                fail raise(vm.tuple2(Assert_failure, lit(62282, "(\"lltoisar.ml\", 779, 21)"), sp + 8))
             }
             Llproof.Rnotequal => {
                 let e1 = vm.f(rule, 0)
@@ -2569,11 +2667,11 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         let args1 = vm.f(e1, 1).keep(vm, sp + 10)
                         let g = vm.f(e2, 0)
                         let args2 = vm.f(e2, 1).keep(vm, sp + 11)
-                        if vm.str_equal(f, g) {} else { fail raise(vm.tuple2(Assert_failure, lit(62290, "(\"lltoisar.ml\", 740, 5)"), sp + 12)) }
+                        if vm.str_equal(f, g) {} else { fail raise(vm.tuple2(Assert_failure, lit(62290, "(\"lltoisar.ml\", 781, 5)"), sp + 12)) }
                         let e = Expr.enot(Expr.eapp(lit(58800, "="), vm.list([e1, e2], NIL, sp + 12), vm, sp + 12)?, vm, sp + 12)?.keep(vm, sp + 12)
                         let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 13)?
                         {
-                            let t = vm.closure(407810, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
+                            let t = vm.closure(408066, "p_expr", [dict], sp + 13).keep(vm, sp + 13)
                             let _ = vm.apply2(iprintf(i, oc, lit(62326, "(11(\"proof (rule zenon_noteq [of \\\"\", 15(11(\"\\\"])\\n\", 0))..."), vm, sp + 14)?, t, e2, sp + 14)?
                         }
                         let pr = vm.closure(9732, "p_tree_pr2", [hyps, V.int(i), oc], sp + 13)
@@ -2582,7 +2680,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         return p_subst(hyps, i, dict2, oc, mk, args1, args2, NIL, e, vm, sp)?
                     }
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(62332, "(\"lltoisar.ml\", 748, 19)"), sp + 8))
+                fail raise(vm.tuple2(Assert_failure, lit(62332, "(\"lltoisar.ml\", 789, 19)"), sp + 8))
             }
             Llproof.Rpnotp => {
                 let pp = vm.f(rule, 0).keep(vm, sp + 8)
@@ -2595,7 +2693,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                             let args1 = vm.f(pp, 1).keep(vm, sp + 11)
                             let q = vm.f(x, 0)
                             let args2 = vm.f(x, 1).keep(vm, sp + 12)
-                            if vm.str_equal(p, q) {} else { fail raise(vm.tuple2(Assert_failure, lit(62340, "(\"lltoisar.ml\", 750, 5)"), sp + 13)) }
+                            if vm.str_equal(p, q) {} else { fail raise(vm.tuple2(Assert_failure, lit(62340, "(\"lltoisar.ml\", 791, 5)"), sp + 13)) }
                             let _ = iprintf(i, oc, lit(60692, "(11(\"show FALSE\\n\", 0), \"show FALSE\\n\")"), vm, sp + 13)?
                             {
                                 let t = hname(hyps, np, vm, sp + 13)?.keep(vm, sp + 13)
@@ -2608,7 +2706,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                         }
                     }
                 }
-                fail raise(vm.tuple2(Assert_failure, lit(62378, "(\"lltoisar.ml\", 757, 16)"), sp + 9))
+                fail raise(vm.tuple2(Assert_failure, lit(62378, "(\"lltoisar.ml\", 798, 16)"), sp + 9))
             }
             Llproof.Rnoteq => {
                 let e1 = vm.f(rule, 0)
@@ -2651,7 +2749,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                 break t
                             }
                         }
-                        fail raise(vm.tuple2(Assert_failure, lit(62504, "(\"lltoisar.ml\", 777, 51)"), sp + 11))
+                        fail raise(vm.tuple2(Assert_failure, lit(62504, "(\"lltoisar.ml\", 818, 51)"), sp + 11))
                     }
                 }
                 vm.root(sp + 11, t)
@@ -2659,7 +2757,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 let h1 = apply(p, a, vm, sp + 13)?.keep(vm, sp + 13)
                 let c = apply(p, b, vm, sp + 14)?.keep(vm, sp + 14)
                 {
-                    let t = vm.closure(407810, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
+                    let t = vm.closure(408066, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
                     let t1 = hname(hyps, c, vm, sp + 16)?.keep(vm, sp + 16)
                     let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 17)?, t1, t, c, sp + 17)?
                 }
@@ -2667,7 +2765,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 {
                     let t = hname(hyps, h1, vm, sp + 16)?.keep(vm, sp + 16)
                     let t1 = hname(hyps, h0, vm, sp + 17)?.keep(vm, sp + 17)
-                    let t2 = vm.closure(407810, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
+                    let t2 = vm.closure(408066, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
                     let _ = vm.apply4(iprintf(i, oc, lit(61284, "(11(\"by (rule subst [where P=\\\"\", 15(11(\"\\\", OF \", 2(0, 1..."), vm, sp + 19)?, t2, p, t1, t, sp + 19)?
                 }
                 continue(i, dict2, t)
@@ -2686,7 +2784,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                                 break t
                             }
                         }
-                        fail raise(vm.tuple2(Assert_failure, lit(62512, "(\"lltoisar.ml\", 787, 51)"), sp + 11))
+                        fail raise(vm.tuple2(Assert_failure, lit(62512, "(\"lltoisar.ml\", 828, 51)"), sp + 11))
                     }
                 }
                 vm.root(sp + 11, t)
@@ -2694,7 +2792,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 let h1 = apply(p, a, vm, sp + 13)?.keep(vm, sp + 13)
                 let c = apply(p, b, vm, sp + 14)?.keep(vm, sp + 14)
                 {
-                    let t = vm.closure(407810, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
+                    let t = vm.closure(408066, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
                     let t1 = hname(hyps, c, vm, sp + 16)?.keep(vm, sp + 16)
                     let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 17)?, t1, t, c, sp + 17)?
                 }
@@ -2702,7 +2800,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 {
                     let t = hname(hyps, h1, vm, sp + 16)?.keep(vm, sp + 16)
                     let t1 = hname(hyps, h0, vm, sp + 17)?.keep(vm, sp + 17)
-                    let t2 = vm.closure(407810, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
+                    let t2 = vm.closure(408066, "p_expr", [dict2], sp + 18).keep(vm, sp + 18)
                     let _ = vm.apply4(iprintf(i, oc, lit(62550, "(11(\"by (rule ssubst [where P=\\\"\", 15(11(\"\\\", OF \", 2(0, ..."), vm, sp + 19)?, t2, p, t1, t, sp + 19)?
                 }
                 continue(i, dict2, t)
@@ -2721,7 +2819,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
     let j: i64 = vm.f(p, 1).i()
     if List.memq(h, vm.f(t, Llproof.conc), vm) {
         {
-            let t = vm.closure(407810, "p_expr", [dict], sp + 6).keep(vm, sp + 6)
+            let t = vm.closure(408066, "p_expr", [dict], sp + 6).keep(vm, sp + 6)
             let t1 = hname(hyps, h, vm, sp + 7)?.keep(vm, sp + 7)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 8)?, t1, t, h, sp + 8)?
         }
@@ -2745,7 +2843,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 break t
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(62612, "(\"lltoisar.ml\", 798, 41)"), sp + 5))
+        fail raise(vm.tuple2(Assert_failure, lit(62612, "(\"lltoisar.ml\", 839, 41)"), sp + 5))
     }
     vm.root(sp + 5, t)
     let n_h0 = hname(hyps, h0, vm, sp + 6)?
@@ -2775,7 +2873,7 @@ pub fn Lltoisar.p_tree_mk2(l: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails 
                 continue(hs, ts)
             }
         } else if l1 == NIL { if l2 == NIL { return } }
-        fail raise(vm.tuple2(Assert_failure, lit(62620, "(\"lltoisar.ml\", 823, 11)"), sp + 3))
+        fail raise(vm.tuple2(Assert_failure, lit(62620, "(\"lltoisar.ml\", 864, 11)"), sp + 3))
     }
 }
 // p_beta : string Hypdict.t -> int -> Dict.t -> out_channel -> string -> Expr.expr -> Expr.expr list list -> Llproof.prooftree list -> unit
@@ -2812,24 +2910,24 @@ pub fn Lltoisar.p_gamma_fun(x: V) -> V {
                 break t
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(62664, "(\"lltoisar.ml\", 828, 41)"), sp + 7))
+        fail raise(vm.tuple2(Assert_failure, lit(62664, "(\"lltoisar.ml\", 869, 41)"), sp + 7))
     }
     vm.root(sp + 7, t)
-    let t1 = if neg { vm.tuple2(fun(62672, "zenon.Expr.enot"), lit(59906, "~"), sp + 8) } else { vm.tuple2(fun(62676, "zenon.Lltoisar.p_gamma_fun"), lit(58864, ""), sp + 8) }
+    let t1 = if neg { vm.tuple2(fun(62672, "zenon.Expr.enot"), lit(59910, "~"), sp + 8) } else { vm.tuple2(fun(62676, "zenon.Lltoisar.p_gamma_fun"), lit(58864, ""), sp + 8) }
     let ng = vm.f(t1, 0).keep(vm, sp + 8)
     let negs = vm.f(t1, 1).keep(vm, sp + 9)
     let body = vm.apply1(ng, apply(lam, e, vm, sp + 10)?, sp + 10)?.keep(vm, sp + 10)
     let n_body = hname(hyps, body, vm, sp + 11)?.keep(vm, sp + 11)
     {
         let t = vm.tuple2(lam, e, sp + 12).keep(vm, sp + 12)
-        let t1 = vm.closure(408066, "p_apply", [dict], sp + 13).keep(vm, sp + 13)
+        let t1 = vm.closure(408322, "p_apply", [dict], sp + 13).keep(vm, sp + 13)
         let _ = vm.apply4(iprintf(i, oc, lit(62710, "(11(\"have \", 2(0, 11(\": \\\"\", 2(0, 15(12(34, 0)))))), \"hav..."), vm, sp + 14)?, n_body, negs, t1, t, sp + 14)?
     }
     let dict2 = p_is(dict, oc, body, vm, sp + 12)?.keep(vm, sp + 12)
     {
         let t = hname(hyps, conc, vm, sp + 13)?.keep(vm, sp + 13)
-        let t1 = vm.closure(407810, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
-        let t2 = vm.closure(407810, "p_expr", [dict2], sp + 15).keep(vm, sp + 15)
+        let t1 = vm.closure(408066, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
+        let t2 = vm.closure(408066, "p_expr", [dict2], sp + 15).keep(vm, sp + 15)
         let _ = vm.apply6(iprintf(i, oc, lit(62768, "(11(\"by (rule zenon_\", 2(0, 11(\"_0 [of \\\"\", 15(11(\"\\\" \\\"\"..."), vm, sp + 16)?, lem, t2, lam, t1, e, t, sp + 16)?
     }
     p_tree(hyps, i, dict2, oc, t, vm, sp)?
@@ -2855,23 +2953,23 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
                 break t
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(62774, "(\"lltoisar.ml\", 839, 41)"), sp + 7))
+        fail raise(vm.tuple2(Assert_failure, lit(62774, "(\"lltoisar.ml\", 880, 41)"), sp + 7))
     }
     vm.root(sp + 7, t)
-    let t1 = if neg { vm.tuple2(fun(62672, "zenon.Expr.enot"), lit(59906, "~"), sp + 8) } else { vm.tuple2(fun(62782, "zenon.Lltoisar.p_delta_fun"), lit(58864, ""), sp + 8) }
+    let t1 = if neg { vm.tuple2(fun(62672, "zenon.Expr.enot"), lit(59910, "~"), sp + 8) } else { vm.tuple2(fun(62782, "zenon.Lltoisar.p_delta_fun"), lit(58864, ""), sp + 8) }
     let ng = vm.f(t1, 0).keep(vm, sp + 8)
     let negs = vm.f(t1, 1).keep(vm, sp + 9)
     let body = vm.apply1(ng, apply(lam, e, vm, sp + 10)?, sp + 10)?.keep(vm, sp + 10)
     let n_body = hname(hyps, body, vm, sp + 11)?.keep(vm, sp + 11)
     {
         let t = vm.tuple2(lam, e, sp + 12).keep(vm, sp + 12)
-        let t1 = vm.closure(408066, "p_apply", [dict], sp + 13).keep(vm, sp + 13)
+        let t1 = vm.closure(408322, "p_apply", [dict], sp + 13).keep(vm, sp + 13)
         let _ = vm.apply4(iprintf(i, oc, lit(62710, "(11(\"have \", 2(0, 11(\": \\\"\", 2(0, 15(12(34, 0)))))), \"hav..."), vm, sp + 14)?, n_body, negs, t1, t, sp + 14)?
     }
     let dict2 = p_is(dict, oc, body, vm, sp + 12)?.keep(vm, sp + 12)
     {
         let t = hname(hyps, conc, vm, sp + 13)?.keep(vm, sp + 13)
-        let t1 = vm.closure(407810, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
+        let t1 = vm.closure(408066, "p_expr", [dict2], sp + 14).keep(vm, sp + 14)
         let _ = vm.apply4(iprintf(i, oc, lit(62816, "(11(\"by (rule zenon_\", 2(0, 11(\"_0 [of \\\"\", 15(11(\"\\\", OF..."), vm, sp + 15)?, lem, t1, lam, t, sp + 15)?
     }
     p_tree(hyps, i, dict2, oc, t, vm, sp)?
@@ -2886,21 +2984,21 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
     vm.root(sp + 4, e2)
     vm.root(sp + 5, prf)
     let eq = Expr.eapp(lit(58800, "="), vm.list([e1, e2], NIL, sp + 6), vm, sp + 6)?.keep(vm, sp + 6)
-    if Expr.equal(e1, e2) || List.exists(vm.closure(966657, "equal", [eq], sp + 7), vm.f(prf, Llproof.conc), vm, sp + 7)? { dict } else {
+    if Expr.equal(e1, e2) || List.exists(vm.closure(969473, "equal", [eq], sp + 7), vm.f(prf, Llproof.conc), vm, sp + 7)? { dict } else {
         let n_eq = Expr.enot(eq, vm, sp + 7)?.keep(vm, sp + 7)
         {
-            let t = vm.closure(407810, "p_expr", [dict], sp + 8).keep(vm, sp + 8)
+            let t = vm.closure(408066, "p_expr", [dict], sp + 8).keep(vm, sp + 8)
             let t1 = hname(hyps, eq, vm, sp + 9)?.keep(vm, sp + 9)
             let _ = vm.apply3(iprintf(i, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 10)?, t1, t, eq, sp + 10)?
         }
         let dict2 = p_is(dict, oc, eq, vm, sp + 8)?.keep(vm, sp + 8)
         let rev_eq = Expr.eapp(lit(58800, "="), vm.list([e2, e1], NIL, sp + 9), vm, sp + 9)?.keep(vm, sp + 9)
-        if List.exists(vm.closure(966657, "equal", [rev_eq], sp + 10), vm.f(prf, Llproof.conc), vm, sp + 10)? {
+        if List.exists(vm.closure(969473, "equal", [rev_eq], sp + 10), vm.f(prf, Llproof.conc), vm, sp + 10)? {
             let t = hname(hyps, rev_eq, vm, sp + 10)?.keep(vm, sp + 10)
             let _ = vm.apply1(iprintf(i, oc, lit(62844, "(11(\"by (rule sym [OF \", 2(0, 11(\"])\\n\", 0))), \"by (rule ..."), vm, sp + 11)?, t, sp + 11)?
         } else {
             {
-                let t = vm.closure(407810, "p_expr", [dict2], sp + 10).keep(vm, sp + 10)
+                let t = vm.closure(408066, "p_expr", [dict2], sp + 10).keep(vm, sp + 10)
                 let _ = vm.apply2(iprintf(i, oc, lit(62878, "(11(\"proof (rule zenon_nnpp [of \\\"\", 15(11(\"\\\"])\\n\", 0)))..."), vm, sp + 11)?, t, eq, sp + 11)?
             }
             let dict3 = p_sequent(hyps, iinc(i), dict2, oc, vm.cons(n_eq, NIL, sp + 10), vm, sp + 10)?
@@ -2923,7 +3021,7 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
         if l1 == NIL {
             if l2 == NIL {
                 {
-                    let t = vm.closure(407810, "p_expr", [dict], sp + 6).keep(vm, sp + 6)
+                    let t = vm.closure(408066, "p_expr", [dict], sp + 6).keep(vm, sp + 6)
                     let t1: i64 = iinc(i)
                     let _ = vm.apply2(iprintf(t1, oc, lit(62914, "(11(\"thus \\\"\", 15(11(\"\\\" .\\n\", 0))), \"thus \\\"%a\\\" .\\n\")"), vm, sp + 7)?, t, prev, sp + 7)?
                 }
@@ -2942,7 +3040,7 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
                     let e = apply(p, h2, vm, sp + 13)?.keep(vm, sp + 13)
                     let n_e = hname(hyps, e, vm, sp + 14)?.keep(vm, sp + 14)
                     {
-                        let t = vm.closure(407810, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
+                        let t = vm.closure(408066, "p_expr", [dict], sp + 15).keep(vm, sp + 15)
                         let t1: i64 = iinc(i)
                         let _ = vm.apply3(iprintf(t1, oc, lit(60074, "(11(\"have \", 2(0, 11(\": \\\"\", 15(12(34, 0))))), \"have %s: ..."), vm, sp + 16)?, n_e, t, e, sp + 16)?
                     }
@@ -2951,7 +3049,7 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
                     {
                         let t = hname(hyps, prev, vm, sp + 17)?.keep(vm, sp + 17)
                         let t1 = hname(hyps, eq, vm, sp + 18)?.keep(vm, sp + 18)
-                        let t2 = vm.closure(407810, "p_expr", [dict2], sp + 19).keep(vm, sp + 19)
+                        let t2 = vm.closure(408066, "p_expr", [dict2], sp + 19).keep(vm, sp + 19)
                         let t3: i64 = iinc(i)
                         let _ = vm.apply4(iprintf(t3, oc, lit(62968, "(11(\"by (rule subst [where P=\\\"\", 15(11(\"\\\", OF \", 2(0, 1..."), vm, sp + 20)?, t2, p, t1, t, sp + 20)?
                     }
@@ -2959,7 +3057,7 @@ pub fn Lltoisar.p_delta_fun(x: V) -> V {
                 }
             }
         }
-        fail raise(vm.tuple2(Assert_failure, lit(62974, "(\"lltoisar.ml\", 890, 12)"), sp + 6))
+        fail raise(vm.tuple2(Assert_failure, lit(62974, "(\"lltoisar.ml\", 931, 12)"), sp + 6))
     }
 }
 
@@ -2969,12 +3067,12 @@ pub fn Lltoisar.p_lemma_f(p: V, accu: V, vm: VM, sp: u64) -> V fails { Ex } {
         let x = vm.f(e, 0)
         return vm.cons(x, accu, sp)
     } else if vm.con(e) == Expr.Etau { return accu }
-    fail raise(vm.tuple2(Assert_failure, lit(62982, "(\"lltoisar.ml\", 899, 11)"), sp))
+    fail raise(vm.tuple2(Assert_failure, lit(62982, "(\"lltoisar.ml\", 940, 11)"), sp))
 }
 @overflow(wrap) pub fn Lltoisar.p_lemma_fun(x: V, dict: V, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, x)
     vm.root(sp + 1, oc)
-    let t = vm.closure(407810, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
+    let t = vm.closure(408066, "p_expr", [dict], sp + 2).keep(vm, sp + 2)
     vm.apply2(Printf.fprintf(oc, lit(63008, "(15(11(\" ==> \", 0)), \"%a ==> \")"), vm, sp + 3)?, t, x, sp)?
 }
 @overflow(wrap) pub fn Lltoisar.p_lemma_f2(p: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -2999,10 +3097,10 @@ pub fn Lltoisar.p_lemma_op_eq(a1: V, a2: V, vm: VM) -> bool {
     vm.root(sp + 2, hyps)
     vm.root(sp + 3, oc)
     {
-        let t = vm.closure(407810, "p_expr", [dict], sp + 4).keep(vm, sp + 4)
+        let t = vm.closure(408066, "p_expr", [dict], sp + 4).keep(vm, sp + 4)
         let t1 = hname(hyps, x, vm, sp + 5)?.keep(vm, sp + 5)
         let t2: i64 = iinc(i)
-        let _ = vm.apply3(iprintf(t2, oc, lit(60004, "(11(\"assume \", 2(0, 11(\":\\\"\", 15(12(34, 0))))), \"assume %..."), vm, sp + 6)?, t1, t, x, sp + 6)?
+        let _ = vm.apply3(iprintf(t2, oc, lit(60008, "(11(\"assume \", 2(0, 11(\":\\\"\", 15(12(34, 0))))), \"assume %..."), vm, sp + 6)?, t1, t, x, sp + 6)?
     }
     p_is(dict, oc, x, vm, sp)?
 }
@@ -3023,7 +3121,7 @@ pub fn Lltoisar.p_lemma_op_eq(a1: V, a2: V, vm: VM) -> bool {
     let t = List.fold_left(fun(63124, "zenon.Lltoisar.p_lemma_f2"), vm.tuple2(NIL, dict, sp + 5), vm.f(vm.f(lem, Llproof.proof), Llproof.conc), vm, sp + 5)?
     let pats = vm.f(t, 0).keep(vm, sp + 5)
     let dict1 = vm.f(t, 1).keep(vm, sp + 6)
-    if List.for_all(vm.closure(977409, "p_lemma_op_eq", [lit(59738, "_")], sp + 7), pats, vm, sp + 7)? { let _ = Printf.fprintf(oc, lit(59766, "(12(10, 0), \"\\n\")"), vm, sp + 7)? } else {
+    if List.for_all(vm.closure(980225, "p_lemma_op_eq", [lit(59746, "_")], sp + 7), pats, vm, sp + 7)? { let _ = Printf.fprintf(oc, lit(59774, "(12(10, 0), \"\\n\")"), vm, sp + 7)? } else {
         let _ = Printf.fprintf(oc, lit(63134, "(11(\" (is \\\"\", 0), \" (is \\\"\")"), vm, sp + 7)?
         let t1 = List.rev(pats, vm, sp + 7).keep(vm, sp + 7)
         List.iter(Printf.fprintf(oc, lit(63150, "(2(0, 11(\" ==> \", 0)), \"%s ==> \")"), vm, sp + 8)?, t1, vm, sp + 8)?
@@ -3100,7 +3198,7 @@ pub fn Lltoisar.get_nary_rules_loop_(l: V, vm: VM, sp: u64) -> bool fails { Ex }
             let t = vm.f(l, 1)
             continue(t)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(63196, "(\"lltoisar.ml\", 961, 18)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(63196, "(\"lltoisar.ml\", 1002, 18)"), sp))
     }
 }
 // get_nary_rules : nary_rule list -> Llproof.prooftree -> nary_rule list
@@ -3167,7 +3265,7 @@ pub fn Lltoisar.p_theorem_fun(x: V, ngoal: V, vm: VM) -> bool fails { Ex } {
     vm.root(sp + 3, realhypnames)
     vm.root(sp + 4, hypnames)
     {
-        let t = vm.closure(407810, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
+        let t = vm.closure(408066, "p_expr", [dict], sp + 5).keep(vm, sp + 5)
         let t1 = hname(hypnames, x, vm, sp + 6)?.keep(vm, sp + 6)
         let _ = vm.apply3(iprintf(i, oc, lit(63232, "(11(\"have \", 2(0, 11(\":\\\"\", 15(12(34, 0))))), \"have %s:\\\"..."), vm, sp + 7)?, t1, t, x, sp + 7)?
     }
@@ -3191,7 +3289,7 @@ pub fn Lltoisar.p_theorem_fun(x: V, ngoal: V, vm: VM) -> bool fails { Ex } {
             let e1 = vm.f(ngoal, 0)
             break e1
         }
-        fail raise(vm.tuple2(Assert_failure, lit(63294, "(\"lltoisar.ml\", 990, 11)"), sp + 4))
+        fail raise(vm.tuple2(Assert_failure, lit(63294, "(\"lltoisar.ml\", 1031, 11)"), sp + 4))
     }
     vm.root(sp + 4, goal)
     let hyps = List.find_all(vm.closure(180737, "p_theorem_fun", [ngoal], sp + 5), vm.f(vm.f(thm, Llproof.proof), Llproof.conc), vm, sp + 5)?.keep(vm, sp + 5)
@@ -3202,7 +3300,7 @@ pub fn Lltoisar.p_theorem_fun(x: V, ngoal: V, vm: VM) -> bool fails { Ex } {
     let i: i64 = iinc(0)
     let p_asm = vm.closure(100866, "p_theorem_p_asm", [oc, realhypnames, hypnames, V.int(i)], sp + 8)
     let dict3 = List.fold_left(p_asm, dict_empty(vm), hyps, vm, sp + 8)?.keep(vm, sp + 8)
-    List.iter(vm.closure(977665, "p_lemma", [hypnames, V.int(i), dict3, oc], sp + 9), lemmas, vm, sp + 9)?
+    List.iter(vm.closure(980481, "p_lemma", [hypnames, V.int(i), dict3, oc], sp + 9), lemmas, vm, sp + 9)?
     let dict4 = p_sequent(hypnames, i, dict3, oc, vm.cons(Expr.enot(goal, vm, sp + 9)?, NIL, sp + 9), vm, sp + 9)?
     let _ = p_tree(hypnames, i, dict4, oc, vm.f(thm, Llproof.proof), vm, sp + 9)?
     iprintf(0, oc, lit(60266, "(11(\"qed\\n\", 0), \"qed\\n\")"), vm, sp)?
@@ -3213,7 +3311,7 @@ pub fn Lltoisar.p_theorem_fun(x: V, ngoal: V, vm: VM) -> bool fails { Ex } {
     vm.root(sp, oc)
     vm.root(sp + 1, phrases)
     loop (llp: V = llp, lemmas: V = lemmas) {
-        if llp == NIL { fail raise(vm.tuple2(Assert_failure, lit(63302, "(\"lltoisar.ml\", 1017, 10)"), sp + 2)) } else {
+        if llp == NIL { fail raise(vm.tuple2(Assert_failure, lit(63302, "(\"lltoisar.ml\", 1058, 10)"), sp + 2)) } else {
             let t = vm.f(llp, 1).keep(vm, sp + 2)
             if t == NIL {
                 let x = vm.f(llp, 0).keep(vm, sp + 3)
@@ -3235,7 +3333,7 @@ pub fn Lltoisar.output_f_fun(p: V, p1: V, p2: V) {
             if vm.is(name, "") { return V.int(0) }
             let e = vm.f(p, 1).keep(vm, sp + 2)
             if !vm.str_equal(name, Namespace.goal_name(vm)) {
-                let t = vm.closure(407810, "p_expr", [dict_empty(vm)], sp + 3).keep(vm, sp + 3)
+                let t = vm.closure(408066, "p_expr", [dict_empty(vm)], sp + 3).keep(vm, sp + 3)
                 return vm.apply3(Printf.fprintf(oc, lit(63328, "(11(\"axioms \", 2(0, 11(\": \\\"\", 15(11(\"\\\"\\n\", 0))))), \"axi..."), vm, sp + 4)?, name, t, e, sp)?
             } else { V.int(0) }
         }
@@ -3250,18 +3348,18 @@ pub fn Lltoisar.output_f_fun(p: V, p1: V, p2: V) {
                     let body = vm.f(x, 3).keep(vm, sp + 3)
                     let isym = tr_prefix(sym, vm, sp + 4)?.keep(vm, sp + 4)
                     {
-                        let t = vm.closure(407042, "p_list", [dict_empty(vm), lit(63334, "c"), fun(63338, "zenon.Lltoisar.output_f_fun"), lit(63342, ",")], sp + 5).keep(vm, sp + 5)
-                        let _ = vm.apply3(Printf.fprintf(oc, lit(63404, "(11(\"consts \\\"\", 2(0, 11(\"\\\" :: \\\"[\", 15(11(\"] \\\\<Rightar..."), vm, sp + 6)?, isym, t, args, sp + 6)?
+                        let t = vm.closure(407298, "p_list", [dict_empty(vm), lit(63334, "c"), fun(63338, "zenon.Lltoisar.output_f_fun"), lit(58952, ",")], sp + 5).keep(vm, sp + 5)
+                        let _ = vm.apply3(Printf.fprintf(oc, lit(63400, "(11(\"consts \\\"\", 2(0, 11(\"\\\" :: \\\"[\", 15(11(\"] \\\\<Rightar..."), vm, sp + 6)?, isym, t, args, sp + 6)?
                     }
-                    let t = vm.closure(407810, "p_expr", [dict_empty(vm)], sp + 5).keep(vm, sp + 5)
-                    let t1 = vm.closure(407042, "p_list", [dict_empty(vm), lit(58864, ""), fun(63410, "zenon.Lltoisar.p_expr"), lit(63342, ",")], sp + 6).keep(vm, sp + 6)
-                    return vm.apply6(Printf.fprintf(oc, lit(63480, "(11(\"defs \\\"\", 2(0, 11(\"\\\": \\\"\", 2(0, 12(40, 15(11(\") \\\\<..."), vm, sp + 7)?, name, isym, t1, args, t, body, sp)?
+                    let t = vm.closure(408066, "p_expr", [dict_empty(vm)], sp + 5).keep(vm, sp + 5)
+                    let t1 = vm.closure(407298, "p_list", [dict_empty(vm), lit(58864, ""), fun(63406, "zenon.Lltoisar.p_expr"), lit(58952, ",")], sp + 6).keep(vm, sp + 6)
+                    return vm.apply6(Printf.fprintf(oc, lit(63476, "(11(\"defs \\\"\", 2(0, 11(\"\\\": \\\"\", 2(0, 12(40, 15(11(\") \\\\<..."), vm, sp + 7)?, name, isym, t1, args, t, body, sp)?
                 }
             }
-            fail raise(vm.tuple2(Assert_failure, lit(63486, "(\"lltoisar.ml\", 1039, 24)"), sp + 1))
+            fail raise(vm.tuple2(Assert_failure, lit(63482, "(\"lltoisar.ml\", 1080, 24)"), sp + 1))
         }
-        Phrase.Sig => { return Stdlib.failwith(lit(63494, "signatures not implemented in isar output"), vm, sp)? }
-        _ => { return Stdlib.failwith(lit(63508, "inductives not implemented in isar output"), vm, sp)? } // zenon.Phrase.Inductive
+        Phrase.Sig => { return Stdlib.failwith(lit(63490, "signatures not implemented in isar output"), vm, sp)? }
+        _ => { return Stdlib.failwith(lit(63504, "inductives not implemented in isar output"), vm, sp)? } // zenon.Phrase.Inductive
     }
 }
 @overflow(wrap) pub fn Lltoisar.output_f2(p: V, oc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -3270,8 +3368,8 @@ pub fn Lltoisar.output_f_fun(p: V, p1: V, p2: V) {
         let x = vm.f(p, 0)
         if vm.is(x, "") {
             let e = vm.f(p, 1).keep(vm, sp + 1)
-            let t = vm.closure(407810, "p_expr", [dict_empty(vm)], sp + 2).keep(vm, sp + 2)
-            return vm.apply2(Printf.fprintf(oc, lit(63540, "(11(\"assumes \\\"\", 15(11(\"\\\"\\n\", 0))), \"assumes \\\"%a\\\"\\n\")"), vm, sp + 3)?, t, e, sp)?
+            let t = vm.closure(408066, "p_expr", [dict_empty(vm)], sp + 2).keep(vm, sp + 2)
+            return vm.apply2(Printf.fprintf(oc, lit(63536, "(11(\"assumes \\\"\", 15(11(\"\\\"\\n\", 0))), \"assumes \\\"%a\\\"\\n\")"), vm, sp + 3)?, t, e, sp)?
         }
     }
     V.int(0)
@@ -3284,8 +3382,8 @@ pub fn Lltoisar.output_f_fun(p: V, p1: V, p2: V) {
             let name = vm.f(p, 0)
             let e = vm.f(x, 0).keep(vm, sp + 1)
             if vm.str_equal(name, Namespace.goal_name(vm)) {
-                let t = vm.closure(407810, "p_expr", [dict_empty(vm)], sp + 2).keep(vm, sp + 2)
-                return vm.apply2(Printf.fprintf(oc, lit(63562, "(11(\"shows \\\"\", 15(11(\"\\\"\\n\", 0))), \"shows \\\"%a\\\"\\n\")"), vm, sp + 3)?, t, e, sp)?
+                let t = vm.closure(408066, "p_expr", [dict_empty(vm)], sp + 2).keep(vm, sp + 2)
+                return vm.apply2(Printf.fprintf(oc, lit(63558, "(11(\"shows \\\"\", 15(11(\"\\\"\\n\", 0))), \"shows \\\"%a\\\"\\n\")"), vm, sp + 3)?, t, e, sp)?
             }
         }
     }
@@ -3297,23 +3395,23 @@ pub fn Lltoisar.output_f_fun(p: V, p1: V, p2: V) {
     vm.root(sp + 1, phrases)
     vm.root(sp + 2, llp)
     if vm.f(Globals.ctx_flag(vm), 0).b() {
-        let _ = Printf.fprintf(oc, lit(63582, "(11(\"(* BEGIN-CONTEXT *)\\n\", 0), \"(* BEGIN-CONTEXT *)\\n\")"), vm, sp + 3)?
-        let _ = Printf.fprintf(oc, lit(63610, "(11(\"theory zenon_tmp_theory imports Constant Zenon begin..."), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63578, "(11(\"(* BEGIN-CONTEXT *)\\n\", 0), \"(* BEGIN-CONTEXT *)\\n\")"), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63606, "(11(\"theory zenon_tmp_theory imports Constant Zenon begin..."), vm, sp + 3)?
         let f = vm.closure(180993, "output_f", [oc], sp + 3)
         List.iter(f, phrases, vm, sp + 3)?
-        let _ = Printf.fprintf(oc, lit(63630, "(11(\"theorem zenon_tmp_thm:\\n\", 0), \"theorem zenon_tmp_th..."), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63626, "(11(\"theorem zenon_tmp_thm:\\n\", 0), \"theorem zenon_tmp_th..."), vm, sp + 3)?
         let f = vm.closure(181249, "output_f2", [oc], sp + 3)
         List.iter(f, phrases, vm, sp + 3)?
         let f = vm.closure(181505, "output_f3", [oc], sp + 3)
         List.iter(f, phrases, vm, sp + 3)?
-        let _ = Printf.fprintf(oc, lit(63650, "(11(\"(* END-CONTEXT *)\\n\", 0), \"(* END-CONTEXT *)\\n\")"), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63646, "(11(\"(* END-CONTEXT *)\\n\", 0), \"(* END-CONTEXT *)\\n\")"), vm, sp + 3)?
     }
     if !vm.f(Globals.quiet_flag(vm), 0).b() {
-        let _ = Printf.fprintf(oc, lit(63670, "(11(\"(* BEGIN-PROOF *)\\n\", 0), \"(* BEGIN-PROOF *)\\n\")"), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63666, "(11(\"(* BEGIN-PROOF *)\\n\", 0), \"(* BEGIN-PROOF *)\\n\")"), vm, sp + 3)?
     }
     let _ = p_lemmas(oc, llp, phrases, NIL, vm, sp + 3)?
     if !vm.f(Globals.quiet_flag(vm), 0).b() {
-        let _ = Printf.fprintf(oc, lit(63690, "(11(\"(* END-PROOF *)\\n\", 0), \"(* END-PROOF *)\\n\")"), vm, sp + 3)?
+        let _ = Printf.fprintf(oc, lit(63686, "(11(\"(* END-PROOF *)\\n\", 0), \"(* END-PROOF *)\\n\")"), vm, sp + 3)?
     }
     vm.f(Coqterm.constants_used(vm), 0)
 }

@@ -145,7 +145,7 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 
 A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
-`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 10,740 runs for the versions up to 1.20.0, and 1,698 for this one, which count three times as much: the found cases in `tests/spec/found`, models of public projects, random ones, and models made from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 10,740 runs for the versions up to 1.20.0, and 1,703 for this one, which count three times as much: the found cases in `tests/spec/found`, models of public projects, random ones, and models made from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 
@@ -162,7 +162,7 @@ curl -L https://github.com/vjeux/stlaplus/releases/latest/download/tlapm-macos-a
 
 The others are `tlapm-macos-x86_64.tar.gz`, `tlapm-linux-x86_64.tar.gz` and `tlapm-linux-arm64.tar.gz`. They are laid out like tlapm's own archives, with the language server for VS Code in `tlapm/bin/tlapm_lsp`. [Their page](ocaml/README.md#a-proof-manager-with-all-of-its-provers) says how they were checked. There is none for Windows, and tlapm has none either.
 
-Each is a program of its own, translated from its original sources in the same way:
+Each was translated from its original sources in the same way. tlapm has all of its provers in it and starts no other program for them ([more](ocaml/README.md#the-provers-are-parts-of-the-program)); each can also be built as a program of its own:
 
 - [`ocaml/`](ocaml/README.md): tlapm, its translator for temporal logic, and Zenon.
 - [`cpp/`](cpp/README.md): Z3 and LS4, and the older Z3 that Apalache calls.

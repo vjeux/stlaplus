@@ -18,6 +18,10 @@ final class Fit {
   /** Words of the row. */
   final int words;
 
+  /** Whether it makes numbers of values: then only one thread may use it. */ boolean makes() { return !boxes.isEmpty(); }
+  /** Whether word `i` of the row is always a value that stands in `q` as it is, and there each one is the first form of its class. */
+  boolean plain(int i, Pack q) { for (int j = 0; j < n; j += length(j)) if (p[j] == COPY && p[j + 2] == i) return q.plain(p[j + 1]); return false; }
+  private int length(int j) { switch (p[j]) { case COPY: case CONST: case MOST: case SAME: case RANGE: return 3; case MAP: case LIMIT: return 4; case SPREAD: case OTHER: return 6; case BOX: return 7; default: return 5; } }
   /** Null if no state of this form can be written, or if a value would have to be kept as it is. */
   static Fit of(V[] state, Shape[] shapes, Kept kept) { return of(state, shapes, kept, false); }
   /** `box`: whether a value of any form can become a number. */

@@ -32,29 +32,45 @@ struct Lines { at: u64 }
 }
 fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').to_u32() } }
 
-/// Whether there is room for the memory and what belongs to it. Linux refuses more than memory and swap together, and more than
-/// `ulimit -v` leaves.
-fn room_for_memory() -> bool needs { Os } {
-    let n = SPAN * 4 + SPAN / 4 + 268435456
-    Os.room(n) != 0
-}
-/// Memory for all threads. What is not used yet takes no room in the machine.
-pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
-    let blocks = (MEMORY / BLOCK).to_u64()
+/// The memory and all tables that belong to it are one piece. The system gives it page by page when it is used first, with zeros in it. Here it is taken apart: `at` is the first word that nobody has yet. Each table begins at a page, and
+/// the largest pages that a system has are 64 KB, or 16384 words.
+struct Pieces { at: u64 }
+fn Pieces.take(mut p: Pieces, n: u64) -> Words needs { Os, std.Unsafe } { let w = Pieces.look(p.at, n); p.at += (n + 16383) / 16384 * 16384; w }
+fn Pieces.look(at: u64, n: u64) -> Words needs { Os, std.Unsafe } { std.ffi.Ptr.from_raw<Words>(Os.piece(at, n)).read() }
+/// A little more than what all of them need, in bytes: for each block 32 KB, and 1168 in the tables; and for what has always the same size.
+const BLOCK_BYTES: u64 = 34048
+const OTHER_BYTES: u64 = 100663296
+/// The least that makes sense: 256 MB.
+const LEAST: u64 = 8192
+/// Memory for all threads, or nothing if the system has no room for it, for example because of `ulimit -v`. What is not used yet takes no room in the machine.
+/// `tables` are lists that an earlier question has read, see `Os.keep`, or nothing.
+pub fn World.new(args: Vec<str>, env: Vec<str>, inside: bool, ml_threads: u32, tables: [u32]) -> Option<World> needs { Os, std.Unsafe } {
+    // With `ulimit -v` it can be less.
+    let room = if setting(env, "SML_SIZE") == 0 { Os.room() } else { setting(env, "SML_SIZE").to_u64() * 1048576 }
+    let blocks = std.num.min<u64>((MEMORY / BLOCK).to_u64(), if room < OTHER_BYTES { 0 } else { (room - OTHER_BYTES) / BLOCK_BYTES })
+    while blocks >= LEAST && Os.memory(blocks * BLOCK_BYTES + OTHER_BYTES) == 0 { blocks = blocks / 2 }
+    if blocks < LEAST { return .None }
     // At most half of the memory of this machine.
     let memory = std.num.max<i64>(Os.sysconf(85), 1).to_u64() * Os.sysconf(30).to_u64()
     let next: Vec<u32> = Vec.new()
     let next_at: Vec<u32> = Vec.new()
-    for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { next.push(l.number(s, 16)) } }
-    for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { next_at.push(l.number(s, 10)) } }
+    if tables.len() == 0 {
+        for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { next.push(l.number(s, 16)) } }
+        for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { next_at.push(l.number(s, 10)) } }
+    } else {
+        let end = 3 + tables[2].to_u64()
+        for x in tables[3..end] { next.push(x) }
+        for x in tables[end..tables.len()] { next_at.push(x) }
+    }
+    let p = Pieces { at: blocks * BLOCK.to_u64() + 16384 }
     let w = World {
-        mem: std.Vec.zeroed_atomic_u32(SPAN), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS)
-        threads: std.Vec.zeroed_atomic_u32((THREADS * T_WORDS).to_u64())
+        mem: Pieces.look(0, SPAN), size: blocks.to_u32(), ctl: p.take(CTL_WORDS), threads: p.take((THREADS * T_WORDS).to_u64()), ran: p.take(256), blocks: p.take(blocks), after: p.at
+        // Only collections need these.
+        part: p.take(blocks), free: p.take(blocks), live: p.take(blocks), pool: p.take(POOL_WORDS.to_u64())
+        lines: p.take(blocks * LINE_WORDS.to_u64()), marks: p.take(blocks * 256), log: p.take(LOG_WORDS)
         limits: Vec.from_fn(THREADS.to_u64()) { i => Limit { at: std.sync.Atomic.new(0), pad: [0; 15] } }
         gates: Vec.from_fn((THREADS + 2).to_u64()) { i => std.sync.Semaphore.new(0) }
-        blocks: std.Vec.zeroed_atomic_u32(blocks), lines: std.Vec.zeroed_atomic_u32(blocks * LINE_WORDS.to_u64()), marks: std.Vec.zeroed_atomic_u32(blocks * 256)
-        part: std.Vec.zeroed_atomic_u32(blocks), free: std.Vec.zeroed_atomic_u32(blocks), live: std.Vec.zeroed_atomic_u32(blocks), log: std.Vec.zeroed_atomic_u32(LOG_WORDS), pool: std.Vec.zeroed_atomic_u32(POOL_WORDS.to_u64())
-        ran: std.Vec.zeroed_atomic_u32(256), next: next, next_at: next_at, args: args.clone(), env: env.clone(), started: now(1)
+        next: next, next_at: next_at, inside: inside, ml_threads: if inside && setting(env, "SML_THREADS") != 0 { setting(env, "SML_THREADS") } else { ml_threads }, args: args.clone(), env: env.clone(), started: now(1)
         // In tests a collection comes at every Nth look at the limit, or after so many kilobytes. Then old places are overwritten.
         stress: setting(env, "SML_STRESS"), every: setting(env, "SML_EVERY") * (256 / LINE)
         report: std.num.min<u32>(32768 / LINE, if setting(env, "SML_EVERY") == 0 { 32768 / LINE } else { setting(env, "SML_EVERY") * (256 / LINE) }), stop: setting(env, "SML_STOP"), trap: setting(env, "SML_TRAP")
@@ -69,14 +85,14 @@ pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
     set_at(w.ctl, G_GAP, 8)
     set_at(w.ctl, G_WIDE, 1)
     set_at(w.ctl, G_ACTIVE, 1)
-    set_at(w.ctl, G_LOW, MEMORY / BLOCK)
+    set_at(w.ctl, G_LOW, w.size)
     // For tests: fewer megabytes.
     let store = setting(env, "SML_STORE").to_u64()
     set_at(w.ctl, G_END, std.num.min<u64>(std.num.min<u64>(memory / 8 / BLOCK.to_u64(), if store == 0 { blocks } else { store * 262144 / BLOCK.to_u64() }), blocks).to_u32())
     let _ = w.add_stack(0)
     w.set_t(0, T_SEGMENT, w.t(0, T_STACK))
     w.set_t(0, T_SP, w.t(0, T_STACK) + S_WORDS)
-    w
+    .Some(w)
 }
 
 /// New objects come behind this place.
@@ -228,46 +244,99 @@ fn image_of(args: Vec<str>) -> str {
 
 /// Loads a saved state or the whole program, and does what the command line says.
 pub fn main() -> u8 needs { std.sys.Env } {
-    let args = std.os.args()
     let env: Vec<str> = Vec.new()
     for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
-    provide { Os } {
-        // The proof manager asks its provers whether they count their work.
-        if variable(env, "STLA_LIMIT") == "ask" { say(1, "sTLA+: this program counts its work\n"); return 0 }
-        // What this program is for the ML code: the version of Poly/ML that it was translated from, with numbers of 32 bits.
-        set_default(mut env, "ML_SYSTEM", "polyml-5.9.1")
-        set_default(mut env, "ML_PLATFORM", "x86_64_32-linux")
-        // `--build DIRECTORY`
-        let k: u64 = 1
-        while k < args.len() { if args[k - 1] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[k])) }; k += 1 }
-        let home = variable(env, "ISABELLE_HOME")
-        if home != "" { set_default(mut env, "ISABELLE_PROCESS_OPTIONS", "${home}/etc/options.yxml") }
-        if !room_for_memory() {
-            say(2, "no room for memory: ${(SPAN * 4 + SPAN / 4) >> 20} MB of addresses are needed; memory and swap together have to be that large, and `ulimit -v` not smaller\n")
-            return 1
-        }
-        let w = World.new(args, env)
-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-            scope {
-                // The first thread has a stack from system.c, too: the one of the process may be limited to 8 MB, and other memory
-                // may come soon below it. When it ends, others may still wait for something: they end with the process.
-                let first = fork { Os.exit(thread_main(0, image_of(args), w)) }
-                starter(w)
-                first.join_ok()
-            }
-        }
-    }
+    provide { Os } { let made = provide { std.Unsafe } { run(std.os.args(), mut env) }; made }
+}
+/// The same as a part of another program that was started under the name `isabelle`: `args` and `vars` are its arguments and its environment, each with a zero at its end.
+@export("isabelle_program") pub fn program(args: [u8], vars: [u8]) -> i32 {
+    let env = texts(vars)
+    provide { Os } { let code = provide { std.Unsafe } { run(texts(args), mut env) }; code.to_i32() }
+}
+fn run(args: Vec<str>, mut env: Vec<str>) -> u8 needs { Os, std.Unsafe } {
+    // The proof manager asks its provers whether they count their work.
+    if variable(env, "STLA_LIMIT") == "ask" { say(1, "sTLA+: this program counts its work\n"); return 0 }
+    set_system(mut env)
+    // `--build DIRECTORY`
+    let k: u64 = 1
+    while k < args.len() { if args[k - 1] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[k])) }; k += 1 }
+    let home = variable(env, "ISABELLE_HOME")
+    if home != "" { set_default(mut env, "ISABELLE_PROCESS_OPTIONS", "${home}/etc/options.yxml") }
+    let nothing: Vec<u32> = Vec.new()
+    let made = World.new(args, env, false, 0, nothing)
+    let w = made ?? { say_no_room(); return 1 }
+    let image = image_of(args)
+    // The first thread has a stack from system.c, too: the one of the process may be limited to 8 MB, and other memory
+    // may come soon below it. When it ends, others may still wait for something: they end with the process.
+    Os.threads({ id, c => on_thread(id, image, nothing, w) }, std.ffi.Ctx.null())
     0
 }
 
+/// What each thread does: the one that called `Os.threads` starts the others.
+fn on_thread(id: i32, image: str, kept: [u32], w: World) -> i32 needs { Os } {
+    if id == -1 { w.fork(0); starter(w); return 0 }
+    if id == -2 { w.finish(); return 0 }
+    let code = thread_main(id.to_u32(), image, kept, w)
+    if id == 0 { w.quit(code) }
+    0
+}
+
+/// What this program is for the ML code: the version of Poly/ML that it was translated from, with numbers of 32 bits.
+fn set_system(mut env: Vec<str>) { set_default(mut env, "ML_SYSTEM", "polyml-5.9.1"); set_default(mut env, "ML_PLATFORM", "x86_64_32-linux") }
+fn say_no_room() needs { Os } { say(2, "no room for memory: at least ${(LEAST * BLOCK_BYTES + OTHER_BYTES) >> 20} MB of addresses are needed, perhaps `ulimit -v` is smaller\n") }
+
+/// This program as a part of another one, on the thread that calls: see `isax_ask` in system.c, which has what it prints and how it ends. `args` and `vars` are the arguments and the environment, each with a zero at its end.
+/// `tables` is what `Os.keep` got in the first question, which reads the saved state from its file, or nothing in that one. Then `Os.place` has the state as it was in the memory. Each question has a memory of its own, so several of
+/// them share nothing.
+@export("isabelle_question") pub fn question(tables: [u32], args: [u8], vars: [u8], threads: u32) {
+    let env: Vec<str> = Vec.new()
+    for t in texts(vars) { if t != "" { env.push(t.clone()) } }
+    set_system(mut env)
+    provide { Os } {
+        let args = texts(args)
+        let made = provide { std.Unsafe } { World.new(args, env, true, threads, tables) }
+        let w = made ?? { say_no_room(); return }
+        let image = image_of(args)
+        Os.threads({ id, c => on_thread(id, image, tables, w) }, std.ffi.Ctx.null())
+        w.clean()
+    }
+}
+/// The next question can have this memory. Most questions need little of it, and the system would have to clear new pages each time. What is in the tables goes away, and memory behind the first part of the heap, too. In the heap old words
+/// may stay: whoever makes an object writes all of it.
+fn World.clean(w: World) needs { Os } {
+    let top = seq_at(w.ctl, G_TOP)
+    let end = (seq_at(w.ctl, G_FIRST) + KEEP / BLOCK + 1) / 2 * 2
+    let i: u32 = 0
+    while i <= top && i < w.size { set_at(w.blocks, i, 0); i += 1 }
+    i = 0
+    while i < THREADS * T_WORDS { set_at(w.threads, i, 0); i += 1 }
+    i = 0
+    while i < 256 { set_at(w.ran, i, 0); i += 1 }
+    i = 0
+    while i < CTL_WORDS.to_u32() { set_at(w.ctl, i, 0); i += 1 }
+    Os.again(end.to_u64() * BLOCK.to_u64(), w.size.to_u64() * BLOCK.to_u64() - STACK.to_u64(), w.after)
+}
+/// Words of the heap that stay for the next question: 16 MB.
+const KEEP: u32 = 4194304
+fn texts(b: [u8]) -> Vec<str> {
+    let r: Vec<str> = Vec.new()
+    let from_: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0 { let t = try { b[from_..i].to_str()? } catch { std.Malformed { .. } => "" }; r.push(t); from_ = i + 1 }
+        i += 1
+    }
+    r
+}
+
 /// What the first thread does; its answer is the exit code.
-fn first_thread(image: str, mut vm: VM) -> i32 needs { Os } {
-    vm.constants()
-    if image != "" {
+fn first_thread(image: str, kept: [u32], mut vm: VM) -> i32 needs { Os } {
+    if kept.len() == 0 && image == "" { vm.constants() }
+    if kept.len() != 0 { Os.place(); vm.set_thread(V { r: kept[0] }); vm.place_heap(kept[1]) } else if image != "" {
         let wrong = vm.load_image(image)
         if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }
     } else { vm.fresh() }
-    try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
+    try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; if vm.w.ml_threads != 0 { Multithreading.max_threads_update(num(vm.w.ml_threads.to_i32()), mut vm) }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
         let e = closed(v)
         say(2, "exception ${vm.text(e.field(1, vm))}")
         say(2, " ${vm.show(e.field(2, vm), 4)}")

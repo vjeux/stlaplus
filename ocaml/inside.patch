@@ -1,39 +1,248 @@
 diff --git a/src/backend/isabelle.ml b/src/backend/isabelle.ml
-index fa11077..a1a4cd9 100644
+index fa11077..b2abce8 100644
 --- a/src/backend/isabelle.ml
 +++ b/src/backend/isabelle.ml
-@@ -447,6 +447,31 @@ and fmt_expr sd cx e = match e.core with
+@@ -64,6 +64,54 @@ let print_shape ff shp =
+ 
+ 
+ exception Unsupported of string
++
++(* sTLA+: a string as Isabelle reads it. There it is over at the first two quotes,
++   and what comes behind them is taken for a part of the formula. With the right
++   string anything could be proved that way. So where a quote stands before another
++   one or at the end, it is written with a backslash, which is an escape there: two
++   of them here, because this text is in a string of the theory. For a backslash
++   there is no way to write it, and it means something else than in TLA+ if another
++   character is behind it. So a string that has one is written as what it is for
++   Isabelle, too: the sequence of its characters, which are two numbers up to 15
++   each. *)
++let isabelle_string s =
++  let n = String.length s in
++  let b = Buffer.create (n + 10) in
++  let rec text i =
++    if i < n then
++      match s.[i] with
++      | '\\' when i + 1 < n && s.[i + 1] = '"' ->
++         Buffer.add_string b "\\\""; text (i + 2)
++      | '\\' -> raise Exit
++      | '\'' when i = n - 1 || s.[i + 1] = '\'' || (i > 0 && s.[i - 1] = '\'') ->
++         Buffer.add_string b "\\\\'"; text (i + 1)
++      | c when c < ' ' -> raise Exit
++      | c -> Buffer.add_char b c; text (i + 1)
++  in
++  let rec digit = function
++    | 0 -> "0"
++    | k -> "Integers.succ[" ^ digit (k - 1) ^ "]"
++  in
++  let char c =
++    let c = Char.code c in
++    if c > 127 then failwith "Unsupported character in a string\n";
++    "Strings.char(" ^ digit (c / 16) ^ ", " ^ digit (c mod 16) ^ ")"
++  in
++  let rec chars i =
++    if i >= n then []
++    else if s.[i] <> '\\' then char s.[i] :: chars (i + 1)
++    else
++      match if i + 1 < n then s.[i + 1] else ' ' with
++      | '"' | '\\' as c -> char c :: chars (i + 2)
++      | 't' -> char '\t' :: chars (i + 2)
++      | 'n' -> char '\n' :: chars (i + 2)
++      | 'f' -> char '\012' :: chars (i + 2)
++      | 'r' -> char '\r' :: chars (i + 2)
++      | _ -> failwith "Unsupported string: TLA+ doesn't have this escape\n"
++  in
++  try text 0; "\'\'" ^ Buffer.contents b ^ "\'\'"
++  with Exit -> "<<" ^ String.concat ", " (chars 0) ^ ">>"
++
+ let failwith_unsupp op = failwith ("Unsupported operator `" ^ op ^ "`.\n")
+ 
+ 
+@@ -447,7 +495,7 @@ and fmt_expr sd cx e = match e.core with
            (pp_print_expr sd cx) oth
        end
    | String s ->
-+      (* sTLA+: the string is over at the first two quotes, and Isabelle takes
-+         what comes behind them for a part of the formula. With the right string
-+         anything could be proved that way. So where a quote stands before
-+         another one or at the end, it is written with a backslash, which is an
-+         escape there: two of them here, because this text is in a string of the
-+         theory. Isabelle has no way to write a backslash itself, and with
-+         another character behind it, it means something else than in TLA+. *)
-+      let n = String.length s in
-+      let b = Buffer.create (n + 10) in
-+      let rec write i =
-+        if i < n then
-+          match s.[i] with
-+          | '\\' when i + 1 < n && s.[i + 1] = '"' ->
-+             Buffer.add_string b "\\\"";
-+             write (i + 2)
-+          | '\\' ->
-+             failwith "Unsupported string: Isabelle can't have a backslash in it\n"
-+          | '\'' when i = n - 1 || s.[i + 1] = '\'' || (i > 0 && s.[i - 1] = '\'') ->
-+             Buffer.add_string b "\\\\'";
-+             write (i + 1)
-+          | c when c < ' ' -> failwith "Unsupported character in a string\n"
-+          | c -> Buffer.add_char b c; write (i + 1)
-+      in
-+      write 0;
-+      let s = Buffer.contents b in
-       Fu.Atm (fun ff -> fprintf ff "''%s''" s)
+-      Fu.Atm (fun ff -> fprintf ff "''%s''" s)
++      Fu.Atm (fun ff -> pp_print_string ff (isabelle_string s))
    | Num (m, "") ->
        let rec uloop = function
+         | 0 -> "0"
+@@ -588,11 +636,11 @@ and pp_print_sequent_inner cx ff sq = match Deque.front sq.context with
+ 
+ type obx = obligation * string list * int * int
+ 
+-let thy_header ?(verbose=true) modname oc =
+-  Printf.fprintf oc "(* automatically generated -- do not edit manually *)\n";
+-  Printf.fprintf oc "theory %s imports Constant Zenon begin\n" modname;
++let thy_header ?(verbose=true) modname b =
++  Printf.bprintf b "(* automatically generated -- do not edit manually *)\n";
++  Printf.bprintf b "theory %s imports Constant Zenon begin\n" modname;
+   if verbose then
+-    Printf.fprintf oc
++    Printf.bprintf b
+                    "ML_command \\<open> writeln (\"*** TLAPS PARSED\\n\"); \\<close>\n";
+   let tdoms_table = [
+     cook "Real"     , 0, None;
+@@ -605,34 +653,36 @@ let thy_header ?(verbose=true) modname oc =
+     cook "<>"       , 1, None;
+   ] in
+   let ax_table = [] in
+-  Printf.fprintf oc "consts\n";
++  Printf.bprintf b "consts\n";
+   let f (p, arity, _) =
+-    Printf.fprintf oc "  \"%s\" :: " p;
++    Printf.bprintf b "  \"%s\" :: " p;
+     if arity > 0 then begin
+-      Printf.fprintf oc "\"[c";
+-      for i = 2 to arity do Printf.fprintf oc ",c" done;
+-      Printf.fprintf oc "] => c\"\n";
++      Printf.bprintf b "\"[c";
++      for i = 2 to arity do Printf.bprintf b ",c" done;
++      Printf.bprintf b "] => c\"\n";
+     end else
+-      Printf.fprintf oc "c\n";
++      Printf.bprintf b "c\n";
+   in
+   List.iter f tdoms_table;
+   if ax_table <> [] then begin
+-    Printf.fprintf oc "\naxioms\n" ;
++    Printf.bprintf b "\naxioms\n" ;
+     List.iter begin
+       fun (axname, cookie, axbod) -> match cookie with
+-        | None -> Printf.fprintf oc "  %s : \"%s\"\n" axname axbod
++        | None -> Printf.bprintf b "  %s : \"%s\"\n" axname axbod
+         | Some cookie ->
+-            Printf.fprintf oc "  %s [%s] : \"%s\"\n" axname cookie axbod
++            Printf.bprintf b "  %s [%s] : \"%s\"\n" axname cookie axbod
+     end ax_table;
+   end;
+-  Printf.fprintf oc "\n"
++  Printf.bprintf b "\n"
+ 
+ 
+ let thy_init modname thy =
+   begin try Sys.remove thy with _ -> () end ;
+   if !Params.verbose then Util.printf "(* removing %S *)" thy;
+   let thyout = open_out thy in
+-  thy_header modname thyout;
++  let b = Buffer.create 1000 in
++  thy_header modname b;
++  Buffer.output_buffer thyout b;
+   thyout
+ 
+ 
+@@ -665,15 +715,15 @@ let thy_close thy thyout =
+   Util.printf "(* created new %S *)" thy
+ 
+ 
+-(* Make theory file for proving (isabelle as normal back-end). *)
+-(* FIXME get rid of the buffer and write directly to the file *)
+-let thy_temp ob tac tempname thyout =
+-  thy_header ~verbose:false tempname thyout;
++(* Make a theory for proving (isabelle as normal back-end). *)
++let thy_temp ob tac tempname =
++  let b = Buffer.create 4000 in
++  thy_header ~verbose:false tempname b;
+   let obid = Option.get ob.id in
+   let obfp = Option.default "no fingerprint" ob.fingerprint in
+-  Printf.fprintf thyout "(* Generated from %s *)\n" (Util.location ~cap:false ob.obl);
+-  Printf.fprintf thyout "lemma ob'%d: (* %s *)\n" obid obfp;
+-  let ff = Format.formatter_of_out_channel thyout in
++  Printf.bprintf b "(* Generated from %s *)\n" (Util.location ~cap:false ob.obl);
++  Printf.bprintf b "lemma ob'%d: (* %s *)\n" obid obfp;
++  let ff = Format.formatter_of_buffer b in
+   begin try
+     emitted_assumptions := false;
+     pp_print_expr true Ctx.dot ff (Sequent ob.obl.core @@ nowhere);
+@@ -681,15 +731,16 @@ let thy_temp ob tac tempname thyout =
+     failwith ("isabelle : unsupported operator " ^ msg)
+   end;
+   Format.pp_print_flush ff ();
+-  Printf.fprintf thyout "(is \"PROP ?ob'%d\")\n" obid;
+-  Printf.fprintf thyout "proof -\n";
+-  Printf.fprintf thyout "show \"PROP ?ob'%d\"\n" obid;
++  Printf.bprintf b "(is \"PROP ?ob'%d\")\n" obid;
++  Printf.bprintf b "proof -\n";
++  Printf.bprintf b "show \"PROP ?ob'%d\"\n" obid;
+   if !emitted_assumptions then
+-    Printf.fprintf thyout "using assms by %s\n" tac
++    Printf.bprintf b "using assms by %s\n" tac
+   else
+-    Printf.fprintf thyout "by %s\n" tac;
+-  Printf.fprintf thyout "qed\n";
+-  Printf.fprintf thyout "end\n"
++    Printf.bprintf b "by %s\n" tac;
++  Printf.bprintf b "qed\n";
++  Printf.bprintf b "end\n";
++  Buffer.contents b
+ 
+ 
+ let success_banner modname nmiss =
+@@ -763,7 +814,24 @@ let recheck (modname, nmiss, thy) =
+          Printf.fprintf logout "%s\n%!" msg
+     with _ -> (fun _ -> ())
+   in
+-  let (pid, iout) = System.launch_process isacmd in
++  (* sTLA+: Isabelle may be a part of this program, and prints into a pipe, too. *)
++  let (kill, wait, iout) =
++    if Params.own Params.isabelle then
++      let (question, iout) =
++        Inside.start_isabelle ~name:"" "" ~args:(Params.isabelle_args isa_mod)
++          ~vars:(Params.isabelle_vars 0)
++      in
++      let wait () =
++        let code = Inside.code question in
++        ignore (Inside.answer question);
++        code = 0
++      in
++      ((fun () -> Inside.stop question), wait, iout)
++    else
++      let (pid, iout) = System.launch_process isacmd in
++      let wait () = snd (Unix.waitpid [] pid) = Unix.WEXITED 0 in
++      ((fun () -> System.kill_tree pid), wait, iout)
++  in
+   let failure_line = ref (-1) in
+   let inprog = ref IntSet.empty in
+   let finished = ref IntSet.empty in
+@@ -823,7 +891,7 @@ let recheck (modname, nmiss, thy) =
+     match cmd with
+     | System.Eof -> fds := [iout];
+     | System.Killall ->
+-       System.kill_tree pid;
++       kill ();
+        stopped := true;
+        raise Exit;
+     | _ -> ()
+@@ -870,11 +938,11 @@ let recheck (modname, nmiss, thy) =
+     end else begin
+       Errors.err "Proof checking done. No errors found.";
+     end;
+-    let (_, status) = Unix.waitpid [] pid in
+-    if status <> Unix.WEXITED 0 then
++    let fine = wait () in
++    if not fine then
+       Errors.warn "Warning: Isabelle/TLA+ returned non-zero exit code";
+     List.iter (fun fn -> fn ()) !teardown;
+     if !failure_line = 0 then success_banner modname nmiss;
+     (* Same status as a failed obligation under --strict. *)
+-    if !failure_line > 0 || status <> Unix.WEXITED 0 then exit 10
++    if !failure_line > 0 || not fine then exit 10
+   end
+diff --git a/src/backend/isabelle.mli b/src/backend/isabelle.mli
+index caafa1a..9aa5b8c 100644
+--- a/src/backend/isabelle.mli
++++ b/src/backend/isabelle.mli
+@@ -21,9 +21,9 @@ val extend_bound:
+ (* backend/prep.ml *)
+ val thy_temp:
+     Proof.T.obligation -> string ->
+-    string -> out_channel -> unit
++    string -> string
+ (** [thy_temp obligation tactic
+-isabelle_module_name out_file]
++isabelle_module_name]: the theory
+ *)
+ 
+ (* backend/server.ml *)
 diff --git a/src/backend/launched.ml b/src/backend/launched.ml
 new file mode 100644
 index 0000000..2d658d2
@@ -213,27 +422,22 @@ index 97fce1e..da08787 100644
 +    [Told.contents] gives. Raises [Told.Text] if it has to be the text. *)
 +val tokens: Proof.T.obligation -> string * string
 diff --git a/src/backend/prep.ml b/src/backend/prep.ml
-index 54b90c4..57bc649 100644
+index 54b90c4..46997d8 100644
 --- a/src/backend/prep.ml
 +++ b/src/backend/prep.ml
-@@ -452,9 +452,76 @@ let mk_temps cleanup suffix =
+@@ -452,9 +452,77 @@ let mk_temps cleanup suffix =
    (inf, inc, outf, outc)
  
  
 +(* sTLA+: asks a prover that is a part of this program. It gets no text, and no
 +   process is started. Whoever wants to see the questions (`--debug tempfiles`) gets
 +   them as files, with the answers. *)
-+let ask_inside ~start ~tokens ~text suffix cleanup ob org_ob time name finish res_cont =
++let ask_inside ~start ~tokens ~text suffix cleanup ob org_ob time prover finish res_cont =
 +  let (limit, deadline) = Params.limit_inside time in
 +  let shown =
 +    if Params.debugging "tempfiles" then Some (mk_temps cleanup suffix)
 +    else None
 +  in
-+  let told =
-+    try let (codes, names) = tokens ob in Inside.Tokens (codes, names)
-+    with Told.Text -> Inside.Text (text ())
-+  in
-+  Option.iter (fun (_, inc, _, _) -> output_string inc (text ()); flush inc) shown;
 +  let file =
 +    match shown with
 +    | Some (inf, _, _, _) -> inf
@@ -241,6 +445,13 @@ index 54b90c4..57bc649 100644
 +       Filename.concat !Params.output_dir
 +         (Printf.sprintf "tlapm_%06x%s" (Option.default 0 ob.id) suffix)
 +  in
++  let text = lazy (text ~file) in
++  let told =
++    try let (codes, names) = tokens ob in Inside.Tokens (codes, names)
++    with Told.Text -> Inside.Text (Lazy.force text)
++  in
++  Option.iter
++    (fun (_, inc, _, _) -> output_string inc (Lazy.force text); flush inc) shown;
 +  let warnings = Errors.get_warnings () in
 +  let answer = ref "" in
 +  let finished time_used =
@@ -252,13 +463,12 @@ index 54b90c4..57bc649 100644
 +    !cleanup ();
 +    finish ~file warnings !answer time_used
 +  in
-+  let timo = Printf.sprintf "(%g s)" time in
 +  Schedule.Todo {
 +    Schedule.how =
 +      Launched.Ask ((fun () -> start ~file told limit), answer);
 +    Schedule.timeout = float_of_int !Params.wait;
 +    Schedule.timec =
-+      mk_timec ob org_ob warnings time deadline (Some name, Some timo);
++      mk_timec ob org_ob warnings time deadline prover;
 +    Schedule.donec = mk_donec finished cleanup res_cont warnings;
 +  }
 +
@@ -287,13 +497,13 @@ index 54b90c4..57bc649 100644
 +          res_cont warnings (Method.Failed "") time_used
 +      in
 +      ask_inside ~start:Inside.start_zenon ~tokens:Zenon.tokens
-+        ~text:(fun () -> Lazy.force text) ".znn" cleanup ob org_ob time "zenon"
-+        finish res_cont
++        ~text:(fun ~file:_ -> Lazy.force text) ".znn" cleanup ob org_ob time
++        (Some "zenon", Some (Printf.sprintf "(%g s)" time)) finish res_cont
 +    else
      let (inf, inc, outf, outc) = mk_temps cleanup ".znn" in
      let zcmd =
        Printf.sprintf "%s >%s" (Params.solve_cmd Params.zenon inf) (Filename.quote outf)
-@@ -489,7 +556,7 @@ let zenon_prove ob org_ob time res_cont =
+@@ -489,7 +557,7 @@ let zenon_prove ob org_ob time res_cont =
        time_cont = mk_timec ob org_ob warnings time deadline (Some "zenon", Some timo)
      in
      Schedule.Todo {
@@ -302,12 +512,12 @@ index 54b90c4..57bc649 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -503,6 +570,23 @@ let zenon_prove ob org_ob time res_cont =
+@@ -503,6 +571,24 @@ let zenon_prove ob org_ob time res_cont =
  let ls4_prove ob org_ob time res_cont =
    let cleanup = ref (fun () -> ()) in
    try
 +    if Params.own Params.ls4 then
-+      let text () =
++      let text ~file:_ =
 +        ignore (Format.flush_str_formatter ());
 +        Ls4.pp_print_obligation Format.str_formatter ob;
 +        Format.flush_str_formatter ()
@@ -321,12 +531,13 @@ index 54b90c4..57bc649 100644
 +          res_cont warnings (Method.Failed "") time_used
 +      in
 +      ask_inside ~start:(fun ~file:_ -> Inside.start_ls4) ~tokens:Ls4.tokens
-+        ~text ".ls4" cleanup ob org_ob time "ls4" finish res_cont
++        ~text ".ls4" cleanup ob org_ob time
++        (Some "ls4", Some (Printf.sprintf "(%g s)" time)) finish res_cont
 +    else
      let (inf, inc, outf, outc) = mk_temps cleanup ".ls4" in
      let cmd =
        Printf.sprintf "%s >%s" (Params.solve_cmd Params.ls4 inf) (Filename.quote outf)
-@@ -530,7 +614,7 @@ let ls4_prove ob org_ob time res_cont =
+@@ -530,7 +616,7 @@ let ls4_prove ob org_ob time res_cont =
      let timo = Printf.sprintf "(%g s)" time in
      let time_cont = mk_timec ob org_ob warnings time deadline (Some "ls4", Some timo) in
      Schedule.Todo {
@@ -335,16 +546,93 @@ index 54b90c4..57bc649 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -584,7 +668,7 @@ let isabelle_prove ob org_ob tmo tac res_cont =
-       time_cont = mk_timec ob org_ob warnings tmo deadline prov_tac
+@@ -543,11 +629,42 @@ let ls4_prove ob org_ob time res_cont =
+ 
+ let isabelle_prove ob org_ob tmo tac res_cont =
+   let cleanup = ref (fun () -> ()) in
++  let prover = Method.prover_meth_of_tac (Method.Isabelle (tmo, tac)) in
++  let finish warnings result time_used =
++    let rec proved = function
++      | l :: _ when Ext.is_prefix Params.isabelle_success_string l -> true
++      | _ :: rest -> proved rest
++      | [] -> false
++    in
++    (* It can come after the line that says that the proof is complete. *)
++    if Ext.string_contains result Params.limit_reached then
++      res_cont warnings Method.Timedout time_used
++    else if proved (String.split_on_char '\n' result) then
++      let proof = Printf.sprintf "using assms by %s\n" tac in
++      res_cont warnings (Method.Proved proof) time_used
++    else
++      res_cont warnings (Method.Failed "") time_used
++  in
++  let theory file =
++    Isabelle.thy_temp ob tac (Filename.chop_extension (Filename.basename file))
++  in
+   try
++    if Params.own Params.isabelle then
++      let start ~file told limit =
++        match told with
++        | Inside.Text theory ->
++           Inside.start_isabelle ~name:(Filename.basename file) theory
++             ~args:(Params.isabelle_args (Filename.chop_extension file))
++             ~vars:(Params.isabelle_vars limit)
++        | Inside.Tokens _ -> assert false
++      in
++      ask_inside ~start ~tokens:(fun _ -> raise Told.Text)
++        ~text:(fun ~file -> theory file) ".thy" cleanup ob org_ob tmo prover
++        (fun ~file:_ -> finish) res_cont
++    else
+     let (inf, inc, outf, outc) = mk_temps cleanup ".thy" in
+     let thy_path = Filename.chop_extension inf in
+-    let thy_mod_name = Filename.basename thy_path in
+-    Isabelle.thy_temp ob tac thy_mod_name inc;
++    output_string inc (theory inf);
+     flush inc;
+     let cmdline =
+       Printf.sprintf "%s >%s" (Params.solve_cmd Params.isabelle thy_path) (Filename.quote outf)
+@@ -555,36 +672,14 @@ let isabelle_prove ob org_ob tmo tac res_cont =
+     let (cmdline, deadline) = Params.limited Params.isabelle tmo cmdline in
+     let warnings = Errors.get_warnings () in
+     let finished time_used =
+-      (* It can come after the line that says that the proof is complete. *)
+-      let limit =
+-        Ext.string_contains (Std.input_all outc) Params.limit_reached in
+-      seek_in outc 0;
+-      let rec spin log =
+-        let line = try Some (input_line outc) with End_of_file -> None in
+-        match line with
+-        | None -> (false, List.rev log)
+-        | Some l when Ext.is_prefix "Loading theory" l -> spin []
+-        | Some l when Ext.is_prefix Params.isabelle_success_string l ->
+-           (true, [])
+-        | Some l -> spin (l :: log)
+-      in
+-      let (result, log) = spin [] in
++      let result = Std.input_all outc in
+       !cleanup ();
+-      if limit then
+-        res_cont warnings Method.Timedout time_used
+-      else if result then
+-        let proof = Printf.sprintf "using assms by %s\n" tac in
+-        res_cont warnings (Method.Proved proof) time_used
+-      else
+-        res_cont warnings (Method.Failed "") time_used
++      finish warnings result time_used
      in
+     let done_cont = mk_donec finished cleanup res_cont warnings in
+-    let prov_tac = Method.prover_meth_of_tac (Method.Isabelle (tmo, tac)) in
+-    let
+-      time_cont = mk_timec ob org_ob warnings tmo deadline prov_tac
+-    in
++    let time_cont = mk_timec ob org_ob warnings tmo deadline prover in
      Schedule.Todo {
 -      Schedule.line = cmdline;
 +      Schedule.how = Launched.Line cmdline;
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -636,7 +720,7 @@ let zipper_prove ob org_ob time res_cont =
+@@ -636,7 +731,7 @@ let zipper_prove ob org_ob time res_cont =
        time_cont = mk_timec ob org_ob warnings time time (Some "zipper", Some timo)
      in
      Schedule.Todo {
@@ -353,7 +641,7 @@ index 54b90c4..57bc649 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -705,9 +789,78 @@ let spass_unsat_re = Str.regexp "SPASS beiseite: Proof found"
+@@ -705,9 +800,78 @@ let spass_unsat_re = Str.regexp "SPASS beiseite: Proof found"
  let eprover_unsat_re = Str.regexp "SZS status Theorem"
  let generic_unsat_re = Str.regexp "^unsat"
  
@@ -433,7 +721,7 @@ index 54b90c4..57bc649 100644
      let (inf, inc, outf, outc) = mk_temps cleanup suffix in
      let solver = Params.solve_cmd exec inf in
      let cmdline = Printf.sprintf "%s >%s" solver (Filename.quote outf) in
-@@ -728,36 +881,16 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+@@ -728,36 +892,16 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
      output_string inc in_text;
      flush inc;
      let warnings = Errors.get_warnings () in
@@ -472,7 +760,7 @@ index 54b90c4..57bc649 100644
        Schedule.timeout = float_of_int !Params.wait;
        Schedule.timec = time_cont;
        Schedule.donec = done_cont;
-@@ -782,7 +915,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
+@@ -782,7 +926,7 @@ let gen_smt_solve ?(rlimit=None) suffix exec desc fmt_expr meth ob org_ob f res_
  
  
  let smt_solve ?(rlimit=None) ob org_ob f res_cont =
@@ -481,7 +769,7 @@ index 54b90c4..57bc649 100644
                  (Method.Smt3 (f, rlimit)) ob org_ob f res_cont ";;"
  
  
-@@ -797,7 +930,7 @@ let yices_solve ob org_ob f res_cont =
+@@ -797,7 +941,7 @@ let yices_solve ob org_ob f res_cont =
  
  
  let z3_solve ?(rlimit=None) ob org_ob f res_cont =
@@ -1342,10 +1630,10 @@ index 66a8e25..44be763 100644
          opq
 diff --git a/src/inside_stubs.c b/src/inside_stubs.c
 new file mode 100644
-index 0000000..4630792
+index 0000000..adaa2e4
 --- /dev/null
 +++ b/src/inside_stubs.c
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +/* sTLA+: tlapm as a program of OCaml has no provers in it. */
 +#include <caml/mlvalues.h>
 +#include <caml/fail.h>
@@ -1381,20 +1669,149 @@ index 0000000..4630792
 +  (void) question;
 +  caml_failwith ("this prover is not a part of this program");
 +}
++
++CAMLprim value ocaml_inside_code (value question) { (void) question; return Val_int (0); }
 diff --git a/src/params.ml b/src/params.ml
-index afec8f7..3bb8cf1 100644
+index afec8f7..d490bff 100644
 --- a/src/params.ml
 +++ b/src/params.ml
-@@ -123,7 +123,7 @@ let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"]
+@@ -119,22 +119,45 @@ let path_prefix =
+ 
+ let poly = List.fold_left Filename.concat isabelle_base_path ["poly"; "poly"]
+ 
++(* sTLA+: what Isabelle has proved already, if it is a part of this program. This
++   file has another name than those for a program [poly], which may still be there
++   from an older version, together with a file that only that one can read. *)
++let isabelle_state =
++  List.fold_left Filename.concat isabelle_base_path ["heaps"; "Isabelle"]
++
+ (* sTLA+: the provers that are a part of this program: "z3", "ls4", "zenon",
     "isabelle". Nobody has to be started for them. If the installation has a
     program of that name, or the user names one, that is the prover, as it always
     was. *)
 -let built_in : string list = []
-+let built_in = if Inside.provers () then ["z3"; "ls4"; "zenon"] else []
++let built_in =
++  if Inside.provers () then ["z3"; "ls4"; "zenon"; "isabelle"] else []
++
++(* Isabelle's version is in a file. *)
++let isabelle_identifier () =
++  let f =
++    List.fold_left Filename.concat isabelle_base_path
++      ["etc"; "ISABELLE_IDENTIFIER"]
++  in
++  try
++    let ic = open_in_bin f in
++    let lines = Std.input_list ic in
++    close_in ic;
++    lines
++  with Sys_error msg -> Printf.eprintf "cat: %s\n%!" msg; []
  
  (* What they say if they are asked for their version. It goes into the
     fingerprints. *)
-@@ -609,21 +609,28 @@ let counts =
+ let versions =
+-  [ "z3", ["Z3 version 5.4.1 - 64 bit - build hashcode \
+-            145c0c51570a357cc558ce898ce77573ba9d4fbf"];
+-    "ls4", ["unknown"];
+-    "zenon", ["zenon version 0.8.4 [a268] 2017-11-14"];
+-    "isabelle", ["Isabelle2025"] ]
+-
+-let own_version exec =
++  let known v () = [v] in
++  [ "z3", known "Z3 version 5.4.1 - 64 bit - build hashcode \
++                 145c0c51570a357cc558ce898ce77573ba9d4fbf";
++    "ls4", known "unknown";
++    "zenon", known "zenon version 0.8.4 [a268] 2017-11-14";
++    "isabelle", isabelle_identifier ]
++
++(* The name of a prover here, if it is a part of this program and the installation has
++   none that comes before it. *)
++let own_name exec =
+   let is_program f =
+     match Unix.stat f with
+     | { Unix.st_kind = Unix.S_REG; st_perm = p; _ } -> p land 0o111 <> 0
+@@ -147,27 +170,31 @@ let own_version exec =
+       Paths.backend_paths
+   in
+   let (name, there) =
+-    if exec = poly then ("isabelle", fun () -> is_program poly)
++    if exec = poly then
++      (* What it has proved already is in a file, and without that it is not
++         installed. *)
++      ("isabelle",
++       fun () -> is_program poly || not (Sys.file_exists isabelle_state))
+     else if exec = "ls4" then
+       (exec, fun () -> installed "ls4" || installed "ptl_to_trp")
+     else (exec, fun () -> installed exec)
+   in
+-  if List.mem name built_in && not (there ())
+-  then Stdlib.List.assoc_opt name versions
+-  else None
++  if List.mem name built_in && not (there ()) then Some name else None
+ 
+ let own e =
+   match !e with
+   | Own _ -> true
+-  | Unchecked (exec, _, _) -> own_version exec <> None
++  | Unchecked (exec, _, _) -> own_name exec <> None
+   | User _ | Checked _ | NotFound _ -> false
+ 
+ let get_exec err e =
+   begin match !e with
+   | Unchecked (exec, cmd, _) ->
+      Option.iter
+-       (fun vers -> e := Own (sprintf "%s %s" path_prefix cmd, vers))
+-       (own_version exec)
++       (fun name ->
++          let version = Stdlib.List.assoc name versions in
++          e := Own (sprintf "%s %s" path_prefix cmd, version ()))
++       (own_name exec)
+   | _ -> ()
+   end;
+   match !e with
+@@ -247,14 +274,28 @@ let ml_string_bytes s =
+    build time, so `loadState` on the top heap breaks once the installation
+    is moved. `loadHierarchy` takes the whole chain explicitly instead
+    (this is also what Isabelle itself does). *)
++let isabelle_load heaps =
++  sprintf "PolyML.SaveState.loadHierarchy [%s]"
++    (String.concat ", " (List.map ml_string_bytes heaps))
++
++let isabelle_use file =
++  sprintf "(use_thy %s; writeln \"%s\")" (ml_string_bytes file)
++    isabelle_success_string
++
++(* sTLA+: the arguments and the environment of Isabelle if it is a part of this
++   program: the same as those of the process below. *)
++let isabelle_args file =
++  ["--eval"; isabelle_load [isabelle_state]; "--eval"; isabelle_use file]
++let isabelle_vars limit =
++  ("ISABELLE_HOME=" ^ isabelle_base_path)
++  :: ("ML_HOME=" ^ Filename.concat isabelle_base_path "poly")
++  :: sprintf "STLA_LIMIT=%s" (if limit = 0 then "" else string_of_int limit)
++  :: Array.to_list (Unix.environment ())
++
+ let isabelle =
+   let path sub = List.fold_left Filename.concat isabelle_base_path sub in
+   let ml_home = path ["poly"] in
+-  let heaps =
+-    ["Pure"; "TLA+"; "Options"]
+-    |> List.map (fun h -> ml_string_bytes (path ["heaps"; h]))
+-    |> String.concat ", "
+-  in
++  let heaps = List.map (fun h -> path ["heaps"; h]) ["Pure"; "TLA+"; "Options"] in
+   let identifier_file = path ["etc"; "ISABELLE_IDENTIFIER"] in
+   let cmd =
+     Printf.sprintf
+@@ -263,7 +304,7 @@ let isabelle =
+        '%s' --eval %s \
+             --eval \"(use_thy $file_ml; writeln \\\"%s\\\")\" </dev/null"
+       isabelle_base_path ml_home poly
+-      (Filename.quote (sprintf "PolyML.SaveState.loadHierarchy [%s]" heaps))
++      (Filename.quote (isabelle_load heaps))
+       isabelle_success_string
+   in
+   make_exec poly cmd (sprintf "cat '%s'" identifier_file)
+@@ -609,21 +650,28 @@ let counts =
  (* With the clock, a prover has [wait] seconds at least, see [Schedule]. *)
  let seconds f = Float.max f (float_of_int !wait)
  
@@ -1428,10 +1845,10 @@ index afec8f7..3bb8cf1 100644
  let limit_reached = "sTLA+: the limit is reached"
  
 diff --git a/src/params.mli b/src/params.mli
-index 7c3126f..6381961 100644
+index 7c3126f..c054c22 100644
 --- a/src/params.mli
 +++ b/src/params.mli
-@@ -37,6 +37,9 @@ val seconds: float -> float
+@@ -37,10 +37,17 @@ val seconds: float -> float
  (** [limited prover seconds line]: the command line with a limit that counts
      work, and the deadline by the clock *)
  val limited: exec -> float -> string -> string * float
@@ -1441,6 +1858,14 @@ index 7c3126f..6381961 100644
  val limit_reached: string
  val zenon: exec
  val isabelle_success_string: string
+ val isabelle: exec
++(** The arguments and the environment of Isabelle for a file, without [.thy], and a
++    limit in thousandths of a second *)
++val isabelle_args: string -> string list
++val isabelle_vars: int -> string list
+ val smt: exec
+ val cvc5: exec
+ val yices: exec
 diff --git a/src/system.ml b/src/system.ml
 index d3cc6d4..1e4cbd6 100644
 --- a/src/system.ml
@@ -1557,13 +1982,13 @@ index d3cc6d4..1e4cbd6 100644
  
 diff --git a/src/util/inside.ml b/src/util/inside.ml
 new file mode 100644
-index 0000000..038c2e6
+index 0000000..cd5be66
 --- /dev/null
 +++ b/src/util/inside.ml
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,63 @@
 +(* sTLA+: provers that are a part of this program. Each question gets a thread of
 +   its own. In the port to Blood they are there, see cpp/z3/library/ask.c for Z3,
-+   and the end of ocaml/runtime/system.c for Zenon and LS4. If tlapm is built with OCaml they are not,
++   and the end of ocaml/runtime/system.c for the others. If tlapm is built with OCaml they are not,
 +   and nothing here is called. *)
 +
 +external provers : unit -> bool = "ocaml_z3_inside"
@@ -1585,6 +2010,7 @@ index 0000000..038c2e6
 +  = "ocaml_inside_start"
 +external stop_other : handle -> unit = "ocaml_inside_stop"
 +external answer_other : handle -> string = "ocaml_inside_answer"
++external code_other : handle -> int = "ocaml_inside_code"
 +
 +let start_z3 tokens names limit =
 +  let (h, out) = ask_z3 tokens names limit in
@@ -1607,6 +2033,15 @@ index 0000000..038c2e6
 +let start_zenon = start "zenon"
 +let start_ls4 = start "ptl_to_trp" ~file:""
 +
++let start_isabelle ~name theory ~args ~vars =
++  let zeros l = String.concat "" (List.map (fun s -> s ^ "\000") l) in
++  let (h, out) = ask [| "isabelle"; name; theory; zeros args ^ "\000" ^ zeros vars |] 0 in
++  (Other h, out)
++
++let code = function
++  | Z3 _ -> 0
++  | Other h -> code_other h
++
 +let stop = function
 +  | Z3 h -> stop_z3 h
 +  | Other h -> stop_other h
@@ -1616,13 +2051,13 @@ index 0000000..038c2e6
 +  | Other h -> answer_other h
 diff --git a/src/util/inside.mli b/src/util/inside.mli
 new file mode 100644
-index 0000000..8742d5a
+index 0000000..32b374c
 --- /dev/null
 +++ b/src/util/inside.mli
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,44 @@
 +(** sTLA+: provers that are a part of this program *)
 +
-+(** whether Z3, Zenon and LS4 are *)
++(** whether Z3, Zenon, LS4 and Isabelle are *)
 +val provers : unit -> bool
 +
 +(** How many questions there can be at a time, if there were to be so many: fewer if
@@ -1646,6 +2081,18 @@ index 0000000..8742d5a
 +
 +(** The same for [ptl_to_trp] and LS4, see [Ls4.tokens]. *)
 +val start_ls4 : told -> int -> question * Unix.file_descr
++
++(** The same for Isabelle, which gets a theory as a text: with the name of its file,
++    which has no folder and need not exist. If there is no name, the arguments name a
++    real one, and what Isabelle prints comes out of the descriptor at once. [args] and
++    [vars] are what a process would have got. *)
++val start_isabelle :
++  name:string -> string -> args:string list -> vars:string list ->
++  question * Unix.file_descr
++
++(** The exit code that a process would have had. It has to be done, and [answer] comes
++    behind this. *)
++val code : question -> int
 +
 +(** Nobody wants to know any more. *)
 +val stop : question -> unit
@@ -1893,6 +2340,67 @@ index f033a17..62d0789 100644
  
  let he_merge k =
    try HE.find tbl k
+diff --git a/zenon/lltoisar.ml b/zenon/lltoisar.ml
+index 585e9df..b19661d 100644
+--- a/zenon/lltoisar.ml
++++ b/zenon/lltoisar.ml
+@@ -129,6 +129,47 @@ let rec make_pairs l =
+   | _ -> []
+ ;;
+ 
++(* sTLA+: a string as Isabelle reads it, see [isabelle_string] in tlapm. If there is
++   something else in it, the text is what it always was. *)
++let tr_string s =
++  let n = String.length s in
++  let b = Buffer.create (n + 10) in
++  let rec text i =
++    if i < n then
++      match s.[i] with
++      | '\\' when i + 1 < n && s.[i + 1] = '"' ->
++         Buffer.add_string b "\\\""; text (i + 2)
++      | '\\' -> raise Exit
++      | '\'' when i = n - 1 || s.[i + 1] = '\'' || (i > 0 && s.[i - 1] = '\'') ->
++         Buffer.add_string b "\\\\'"; text (i + 1)
++      | c when c < ' ' -> raise Exit
++      | c -> Buffer.add_char b c; text (i + 1)
++  in
++  let rec digit k =
++    if k = 0 then "0" else "Integers.succ[" ^ digit (k - 1) ^ "]" in
++  let char c =
++    let c = Char.code c in
++    if c > 127 then raise Exit;
++    "Strings.char(" ^ digit (c / 16) ^ "," ^ digit (c mod 16) ^ ")"
++  in
++  let rec chars i =
++    if i >= n then []
++    else if s.[i] <> '\\' then char s.[i] :: chars (i + 1)
++    else
++      match if i + 1 < n then s.[i + 1] else ' ' with
++      | '"' | '\\' as c -> char c :: chars (i + 2)
++      | 't' -> char '\t' :: chars (i + 2)
++      | 'n' -> char '\n' :: chars (i + 2)
++      | 'f' -> char '\012' :: chars (i + 2)
++      | 'r' -> char '\r' :: chars (i + 2)
++      | _ -> raise Exit
++  in
++  try text 0; "\'\'" ^ Buffer.contents b ^ "\'\'"
++  with Exit ->
++    try "<<" ^ String.concat "," (chars 0) ^ ">>"
++    with Exit -> "\'\'" ^ s ^ "\'\'"
++;;
++
+ let rec p_expr env dict oc e =
+   let poc fmt = fprintf oc fmt in
+   match e with
+@@ -139,7 +180,7 @@ let rec p_expr env dict oc e =
+   | Evar (v, _) ->
+       poc "%s" (tr_constant v);
+   | Eapp ("$string", [Evar (s, _)], _) when String.length s >= 2 ->
+-      poc "''%s''" (String.sub s 1 (String.length s - 2))
++      poc "%s" (tr_string (String.sub s 1 (String.length s - 2)))
+   | Eapp ("$string", _, _) -> assert false
+   | Eapp ("TLA.set", l, _) ->
+       poc "{%a}" (p_expr_list env dict) l;
 diff --git a/zenon/main.ml b/zenon/main.ml
 index dfad639..1a0b11d 100644
 --- a/zenon/main.ml

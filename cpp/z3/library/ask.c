@@ -214,6 +214,31 @@ static void *run(void *a) {
   return 0;
 }
 
+/// The program around this one has threads for questions, which it uses again and again: a function that runs something on one of them, and answers whether that failed.
+static int (*threads)(void *(*)(void *), void *, size_t, size_t *);
+void z3x_threads(int (*f)(void *(*)(void *), void *, size_t, size_t *)) { threads = f; }
+/// Without that, each question has a new one.
+static int own_thread(Question *q) {
+  // Signals are for the threads of the program around this one. Those that a mistake of this thread brings come here all the same.
+  sigset_t all, old;
+  sigfillset(&all);
+  sigdelset(&all, SIGSEGV);
+  sigdelset(&all, SIGBUS);
+  sigdelset(&all, SIGFPE);
+  sigdelset(&all, SIGILL);
+  sigdelset(&all, SIGTRAP);
+  sigdelset(&all, SIGABRT);
+  pthread_sigmask(SIG_BLOCK, &all, &old);
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_t t;
+  int e = EAGAIN;
+  for (size_t n = frames(); e && n >= 8 << 20; n /= 2) if (!pthread_attr_setstacksize(&a, n)) e = pthread_create(&t, &a, run, q);
+  pthread_attr_destroy(&a);
+  pthread_sigmask(SIG_SETMASK, &old, 0);
+  return e;
+}
 /// `work` is the limit in units of g_work, 0 for none. Gives back 0 if there is no thread to be had.
 Question *z3x_start(const uint8_t *tokens, size_t tokens_n, const char *names, size_t names_n, uint64_t work, int32_t statistics, int32_t *fd) {
   Question *q = calloc(1, sizeof *q);
@@ -235,24 +260,7 @@ Question *z3x_start(const uint8_t *tokens, size_t tokens_n, const char *names, s
   q->names = malloc(q->names_n = names_n);
   memcpy(q->tokens, tokens, tokens_n);
   memcpy(q->names, names, names_n);
-  // Signals are for the threads of the program around this one. Those that a mistake of this thread brings come here all the same.
-  sigset_t all, old;
-  sigfillset(&all);
-  sigdelset(&all, SIGSEGV);
-  sigdelset(&all, SIGBUS);
-  sigdelset(&all, SIGFPE);
-  sigdelset(&all, SIGILL);
-  sigdelset(&all, SIGTRAP);
-  sigdelset(&all, SIGABRT);
-  pthread_sigmask(SIG_BLOCK, &all, &old);
-  pthread_attr_t a;
-  pthread_attr_init(&a);
-  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-  pthread_t t;
-  int e = EAGAIN;
-  for (size_t n = frames(); e && n >= 8 << 20; n /= 2) if (!pthread_attr_setstacksize(&a, n)) e = pthread_create(&t, &a, run, q);
-  pthread_attr_destroy(&a);
-  pthread_sigmask(SIG_SETMASK, &old, 0);
+  int e = threads ? threads(run, q, frames(), 0) : own_thread(q);
   if (e) {
     close(p[0]);
     close(p[1]);

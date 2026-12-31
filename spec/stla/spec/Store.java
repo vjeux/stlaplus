@@ -706,6 +706,17 @@ final class Store implements States {
     if (live != null) saw(size, r, 0, pack, s); // it will get this number
     fresh = s; counts = false; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
   }
+  /**
+   * TLC has made a next state outside of the constraints. It never asks for such a state, so nobody would notice if a value in it has no place in the forms: then TLC does every state that leads to one like it, and in one model that were 21,000 of 480,000. So after a few of them the forms get room for these values, too.
+   */
+  void outside(TLCState s) {
+    if (fresh != null || mine == null || strange >= STRANGE) return; TLCState t = apart(s); if (t == null || engine.read(t) != null || ++strange < STRANGE) return; strange = 0; if (!reform(t)) strange = STRANGE;
+  }
+  /** The same state with sorted values that nobody else has. TLC only sorts what is in a state for its fingerprint, and it takes none of this one: if its own objects were sorted here, a text or an error could show them in another way later. Null if one of them can't be copied or sorted. */
+  private TLCState apart(TLCState s) {
+    TLCState t = s.copy(); try { for (int i = 0; i < engine.shapes.length; i++) { tlc2.value.impl.Value v = Engine.value(s, i); if (Compiler.plain(v)) continue; tlc2.value.impl.Value w = tlc2.value.impl.Filled.copy(v); if (w == null) return null; w.deepNormalize(); t.bind(TLCState.Empty.getVars()[i].getName(), w); } return t; } catch (RuntimeException | StackOverflowError e) { return null; }
+  }
+  private int strange; private static final int STRANGE = 16;
   /** The state that TLC has just asked for, and whether the code knows that all invariants and all implied actions hold for it. Only then: else TLC evaluates them itself, one after the other. */
   private TLCState judged; private boolean valid, implied;
   private void judge(TLCState s, long[] r, boolean fresh) {
@@ -768,16 +779,48 @@ final class Store implements States {
   private boolean reform(TLCState s) {
     Shape[] to = engine.wider(s); if (to == null) return false; int o = Run.doing(Run.MOVING); moving = true; try { return reform1(to, s); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); }
   }
+  /** `-Dstla.compile.parts=N`, for tests: rows are written again in parts of N rows, each by a thread of its own if there are several workers. */ private static final int PARTS = Integer.getInteger("stla.compile.parts", 20000);
+  /**
+   * Writes all rows into `a` with other forms; false if one has no place there. Each row depends on nothing but itself, and has its own place. So with several workers as many threads do it, each one its part of the rows. Only the table is filled by this one: a state goes to the first place that is free. If numbers for values are made on the way, or the smallest
+   * words of a state, there is one thread. `sure`: it is known that each row has a place.
+   */
+  private boolean written(Rows a, Pack p, Fit f, boolean in, boolean sure) {
+    int n = Math.max(1, Math.min(size, 1 << 18)), most = f.makes() || p.fills() || pack.fills() ? 1 : Math.min(Crew.workers(), Runtime.getRuntime().availableProcessors()); long[] h = new long[n];
+    if (Run.COUNTS) Run.count("rows again: " + size + " of them, by " + Math.max(1, Math.min(most, Math.min(size, n) / PARTS)) + " threads" + (sure ? ", and all were looked at before" : ""));
+    for (int from = 0; from < size; from += n) {
+      int b = from, e = Math.min(size - from, n), k = Math.max(1, Math.min(most, e / PARTS)); Thread[] t = new Thread[k]; Throwable[] bad = new Throwable[1]; boolean[] no = new boolean[1];
+      // Whatever happens here, nobody leaves before the others are done: they write into memory that goes back then.
+      try {
+        for (int j = 0; j < k; j++) {
+          int lo = b + (int) ((long) e * j / k), hi = b + (int) ((long) e * (j + 1) / k); Runnable x = () -> { if (!written(a, p, f, in, lo, hi, h, b)) no[0] = true; };
+          if (j < k - 1) { Thread y = new Thread(x, "rows"); y.setUncaughtExceptionHandler((q, z) -> bad[0] = z); try { y.start(); t[j] = y; continue; } catch (OutOfMemoryError z) { } } x.run(); // there can be no room for another thread
+        }
+      } finally { join(t); }
+      if (bad[0] != null) throw new IllegalStateException("rows that can't be written again", bad[0]); if (no[0]) { if (p.fills() || !sure) return false; throw wrong("a row without a place in other forms"); }
+      for (int i = 0; i < e; i++) if (!hole(b + i)) a.enter(h[i], entry(in, a, h[i], b + i));
+    }
+    return true;
+  }
+  /** What stands in the table of `a` for its row `k`. If the table has the states themselves, that is their only word. */
+  private static long entry(boolean inside, Rows a, long h, int k) { return inside ? a.word(k) | Long.MIN_VALUE : h & 0xffffffff00000000L | k + 1; }
+  /** The rows from `lo` to `hi`, and their hashes from `h[lo - base]` on. False if one has no place. */
+  private boolean written(Rows a, Pack p, Fit f, boolean in, int lo, int hi, long[] h, int base) {
+    Pack q = pack; long[] y = new long[q.total], u = new long[engine.words + 2], w = new long[f.words + 2], r = new long[p.total];
+    for (int k = lo; k < hi; k++) { a.from(k, rows.from(k)); if (hole(k)) continue; rows.get(k, y, 0); q.unpack(y, 0, u, 1); if (!f.of(u, 1, w, 1)) return false; w[f.words + 1] = u[engine.words + 1]; if (!p.pack(w, 1, r, 0)) return false; h[k - base] = p.hash(r, 0); a.put(k, r, 0); }
+    return true;
+  }
   private boolean reform1(Shape[] to, TLCState s) {
     if (bare) return tight(); Fit f = Fit.of(engine.old, to, engine.kept, true); if (f == null) return false;
     long[] u = new long[engine.words + 2], w = new long[f.words + 2]; Pack.Seen seen = new Pack.Seen(f.words); Pack q = pack;
     int[] at = {1}; for (int i = 0; i < to.length; i++) if (!to[i].write(engine.given(s, i), w, at, engine.kept)) return false; seen.add(w, 1);
-    long[] y = new long[q.total]; for (int k = 0; k < size; k++) { if (hole(k)) continue; rows.get(k, y, 0); q.unpack(y, 0, u, 1); if (!f.of(u, 1, w, 1)) return false; seen.add(w, 1); }
+    // How much room a word needs can depend on what the rows have. Mostly the forms say it, and then nobody has to look at all rows for that first.
+    boolean[] asks = Pack.asks(to, f.words); boolean look = false; for (int i = 0; i < f.words; i++) look |= asks[i] && !f.plain(i, q); boolean check = !look && Run.STRICT; Pack.Seen had = check ? seen.copy() : null;
+    long[] y = new long[q.total]; if (look || check) for (int k = 0; k < size; k++) { if (hole(k)) continue; rows.get(k, y, 0); q.unpack(y, 0, u, 1); if (!f.of(u, 1, w, 1)) return false; seen.add(w, 1); }
     Pack p = Pack.of(to, seen, q.keyed, engine.keys == null ? null : engine.keys.front(to)); if (!twice(p)) return tight();
+    if (check && !p.same(Pack.of(to, had, q.keyed, engine.keys == null ? null : engine.keys.front(to)))) throw new IllegalStateException("another layout without a look at all rows");
     Rows a = other(p); if (a == null) return false; boolean in = inside(p);
     try {
-      long[] r = new long[p.total];
-      for (int k = 0; k < size; k++) { a.from(k, rows.from(k)); if (hole(k)) continue; rows.get(k, y, 0); q.unpack(y, 0, u, 1); f.of(u, 1, w, 1); w[f.words + 1] = u[engine.words + 1]; if (!p.pack(w, 1, r, 0)) { if (p.fills()) return false; throw wrong("a row without a place in other forms"); } long h = p.hash(r, 0); a.put(k, r, 0); a.enter(h, entry(in, r, 0, h, k)); }
+      if (!written(a, p, f, in, look)) return false;
       List<TLCState> l = new ArrayList<>(); List<Integer> of = new ArrayList<>();
       if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (whole(i)) { l.add(null); of.add(out[i] < 0 ? (int) (-1 - out[i]) : action(out[i])); i = behind(i, end); } else { made.unpack(out, i + 1, u, 1); int x = action(out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.total + 2; }
       if (rest == null) { rest = l; restOf = of; }

@@ -468,7 +468,7 @@ with `llvm-profdata merge -sparse -o ocaml.profdata *.profraw`. For that build, 
 has to call `exit` instead of `_exit`, since the results are written at the end of the program.
 
 The program to run is the name under which the file is called, or else the first argument. So one file can be `tlapm`,
-`tlapm_lsp`, `zenon` and `ptl_to_trp`.
+`tlapm_lsp`, `zenon`, `ptl_to_trp` and `isabelle`.
 
 For Linux on ARM and for Macs it is made on Linux with `--target linux-arm64`, `macos-arm64` or `macos-x64`, like the main program.
 
@@ -511,13 +511,13 @@ Isabelle need none, their runtimes count.
   is stopped by the clock. The ones that count also have a deadline by the clock, 60 times as long, in case one hangs without doing anything.
 - `STLA_LIMIT=5000 zenon ...` gives a prover a limit by hand, in thousandths of a second, if it runs as a program; for LS4 it is `-limit=5000`, for Z3 `-limit:5000`.
 
-## tlapm starts nothing but Isabelle
+## tlapm starts no other program
 
 For one trivial theorem the original starts about 20 programs before and after the prover: shells, `ps` to find out how it could kill a prover, `mkdir`,
 `cp`, `ls`, `tail` and `rm` for the history of the fingerprints, each prover for its version. It also reads its own file, for a checksum that
 is only needed with `TLAPM_CACHE`. Here it does the same itself: `ocaml/starts.patch`, behind `ocaml/limits.patch`. `tlapm --version` takes 5 ms instead of 49,
-and a run for that theorem without a prover (`--noproving`) 19 instead of 70 on the machine of these measurements. Z3, Zenon and LS4 are parts of the program, see below, so nobody
-has to ask them for their versions; `built_in` in `src/params.ml` is the list. What is left is Isabelle: two shells and a `cat` ask for its version in each run.
+and a run for that theorem without a prover (`--noproving`) 19 instead of 70 on the machine of these measurements. The provers are parts of the program, see below, so nobody
+has to ask them for their versions; `built_in` in `src/params.ml` is the list. What is left are provers of your own, and Java for `--parser sany`.
 
 What the original does is kept: the same files with the same modes, owners, access lists and times to the nanosecond, also after errors, and the messages of
 `mkdir`, `ls` and `rm` in GNU's words. Four things are different, and are meant to be:
@@ -539,39 +539,45 @@ there were 2.
 `tests/history.ml` does 115 runs with each of the two programs, in 23 ways, and compares the cache after each: names, modes, owners, access lists, sizes, content without its
 dates, and the times of what is older than these runs. The only run that differs is the one with `` ` ``. All 582 modules print the same as the original's. On a Mac this was not tried.
 
-## Z3, Zenon and LS4 are parts of the program
+## The provers are parts of the program
 
-The original writes each question for one of these provers to a file and starts `/bin/sh`, and that starts the prover, which reads the file; for LS4 there are two, `ptl_to_trp -i FILE | ls4`. Here they are
-parts of this program: Z3 and LS4 as packages (`cpp/z3`, `cpp/ls4`), Zenon and `ptl_to_trp` as they always were in this directory. `tlapm` gives them the question in memory, and they answer on a thread:
-`ocaml/inside.patch`, behind the other two. No process is started for them, and no file is written. Isabelle is still a program of its own.
+The original writes each question for a prover to a file and starts `/bin/sh`, and that starts the prover, which reads the file; for LS4 there are two, `ptl_to_trp -i FILE | ls4`. Here all of them are
+parts of this program: Z3, LS4 and Isabelle as packages (`cpp/z3`, `cpp/ls4`, `sml`), Zenon and `ptl_to_trp` as they always were in this directory. `tlapm` gives them the question in memory, and they answer on
+a thread: `ocaml/inside.patch`, behind the other two. No process is started for them, and no file is written.
 
 | | Original | 1.29.0, with processes | Here |
 |---|---:|---:|---:|
-| A quick question for Zenon, from `tlapm`'s side of it to the answer | 19.0 ms | 16.7 ms | 6.4 ms |
-| The same for LS4 | 7.2 ms | 9.3 ms | 3.5 ms |
-| The same for Z3 | 14.7 ms | 11.3 ms | 7.1 ms |
-| `THEOREM TRUE OBVIOUS`, everything together, by the clock | 82.7 ms | 28.4 ms | 9.4 ms |
-| Programs that are started for that | 24 | 14 | 4 |
-| Programs that are started for all 582 modules | 20,028 | 14,554 | 2,917 |
+| A quick question for Zenon, from `tlapm`'s side of it to the answer | 19.1 ms | 17.0 ms | 6.6 ms |
+| The same for LS4 | 7.1 ms | 9.3 ms | 3.5 ms |
+| The same for Z3 | 15.0 ms | 11.3 ms | 7.2 ms |
+| The same for Isabelle | 227.3 ms | 35.6 ms | 22.1 ms |
+| `THEOREM TRUE OBVIOUS`, everything together, by the clock | 83.3 ms | 28.0 ms | 6.6 ms |
+| Programs that are started for that | 24 | 14 | 1, `tlapm` itself |
+| Programs that are started for all 582 modules | 20,028 | 14,554 | 583 |
 
-The first three are the processor time of a module with 100 small theorems, one at a time, less that of the same module without proofs. All 582 modules together need about a fifth less processor time than with the original, and
-about 3 % less than when only Z3 was a part of the program: most of it goes into long searches.
+The first four are the processor time of a module with 100 small theorems, one at a time, less that of the same module without proofs. All 582 modules together, 12 at a time, need 1,079 seconds of the processor instead of 1,431, and 1,109 with 1.29.0:
+most of that goes into long searches. The 583rd program is a shell that looks for `cvc3`, which one module asks for and which isn't installed.
 
-- **The question isn't a text any more.** The parsers are the same, but they get their tokens from `tlapm` instead of finding them in a text: `Smtlib.tokens`, `Zenon.tokens` and `Ls4.tokens` write them,
+- **The question isn't a text any more, except for Isabelle.** The parsers are the same, but they get their tokens from `tlapm` instead of finding them in a text: `Smtlib.tokens`, `Zenon.tokens` and `Ls4.tokens` write them,
   `scan_told` (`cpp/z3/limits.patch`), `told_token` in Zenon and in `ptl_to_trp`, and `nextTold` (`cpp/ls4/limits.patch`) read them. They are the ones that the prover would have found itself: for the 582 modules
   that is so in all 2,682 questions for Z3, 464 for Zenon and 240 for `ptl_to_trp`. If Zenon would refuse something, such as a letter outside of ASCII in a string, it gets the text, so that its message is the same.
-- **The answers.** For Z3, 3,237 of 3,477 questions get the same answer with the same statistics, 238 reach the limit of one second in both, and two have another line number in a message, because there are no lines now.
+- **Isabelle** gets the same theory as before, as a text in memory. What it has proved already, Pure and the TLA+ theory, is in the file `heaps/Isabelle`. It is read once, and each question sees it in a memory of its own, where the
+  system copies a page when somebody writes into it. A question has one thread of ML here, instead of up to 8: it needs less in this way and isn't slower, since hardly anything in a single proof can be done at the same time. `tlapm -C`, which
+  checks a whole module, has as many as before. All 266 different questions of the 582 modules get the same answer as from the program that Isabelle was before, with the same text, but for one line in two of them that is chance there, too.
+- **The answers of the others.** For Z3, 3,237 of 3,477 questions get the same answer with the same statistics, 238 reach the limit of one second in both, and two have another line number in a message, because there are no lines now.
   All 223 different questions for LS4 get the same text as before. Of 456 for Zenon all get the same verdict as from the program that this directory had before. 434 proofs are the same as the original's apart from the
   names of bound variables, which depend on when a collector runs (see "Zenon" above), and three times Zenon reaches its limit where the original goes on and then says that it has no proof.
-- **Each question has a memory of its own,** and they share nothing. What Z3 does before the first declaration is done once and copied for each question. When a question is over, its memory is given back.
+- **Each question has a memory of its own,** and they share nothing. What Z3 does before the first declaration is done once and copied for each question. When a question is over, its memory is given back, or for Isabelle it is
+  cleared for the next one.
 - **Zenon begins with a smaller table.** Its table for expressions had room for a million of them from the beginning, and filling that with zeros took most of the time of a small question. Now it begins with
   9,973 places and grows, as OCaml's tables do.
 - **Stopping:** `stop` and `kill` from the Toolbox, a limit, and the end of `tlapm` end them at once. With several questions at a time each has its thread, as many as `--threads` says.
-- **Your own provers** are still programs: if `lib/tlapm/backends/bin` has a `z3`, a `zenon`, an `ls4` or a `ptl_to_trp`, or with `--solver` or `TLAPM_SMT_SOLVER`, everything is as in the original for that one.
+- **Your own provers** are still programs: if `lib/tlapm/backends/bin` has a `z3`, a `zenon`, an `ls4` or a `ptl_to_trp`, or `Isabelle-install/poly` a `poly`, or with `--solver` or `TLAPM_SMT_SOLVER`, everything is as in the original
+  for that one.
 - What Z3 says about an unknown logic (`--smt-logic FOO`) has another line number, and `--verbose` says that a prover is asked instead of its command line. With `--debug tempfiles` the questions are there as
   texts, with the answers. `tlapm -C` has Zenon's question in its theory, as before.
-- `ulimit -v` counts for `tlapm` and these provers together. So with such a limit fewer questions run at a time, each with its share, but at least one. With 8 GB and more all 582 modules print the same as the original's
-  do without a limit. Isabelle needs 7 GB, and without it 2.5 GB are enough for small modules. Versions 1.32.0 to 1.36.0 didn't do that: with less than 16 GB, and sometimes with more, Z3 found no memory, and its proofs failed.
+- `ulimit -v` counts for `tlapm` and these provers together. So with such a limit fewer questions run at a time, each with its share, but at least one. With 6 GB and more all 582 modules print the same as the original's
+  do without a limit, with 5 GB all but one, and with 4 GB all but seven. Small modules need 3 GB. Versions 1.32.0 to 1.36.0 didn't do that: with less than 16 GB, and sometimes with more, Z3 found no memory, and its proofs failed.
 - If the memory of the machine is full, `tlapm` ends with its provers, because they are one program. If something happens in a prover that must not (an index outside of an array, for example), only that question ends, and
   what happened is printed.
 
@@ -602,8 +608,9 @@ a quote for Isabelle. `tlapm -C` accepts the whole first module, and in the othe
 Here none of them is proved:
 
 - Z3 gets names, not texts, so nothing in a string can end one. Strings with `;`, `'`, `{` or `|`, for which the original's Z3 only reports an error, are proved now if they are different.
-- For Isabelle a quote is written as `\\'` where two would meet. It has no way to write a backslash, so an obligation with a string that has one fails with "Unsupported string", except for `\"`. `tlapm -C` says
-  that such a proof "cannot be checked", as with everything that it can't write for Isabelle, and goes on.
+- For Isabelle a quote is written as `\\'` where two would meet. It has no way to write a backslash. So a string that has one is written as what it is for Isabelle as well, the sequence of its characters, each of them two numbers
+  up to 15: `<<Strings.char(6, 1), ..>>` with `Integers.succ[..[0]]` for the numbers. Zenon writes its proofs in the same way, so `tlapm -C` accepts a right one. The original can prove nothing about such a string with Isabelle, unless it is
+  wrong. A letter outside of ASCII is refused, as in the original.
 - A string with an escape that TLA+ doesn't have (`"\q"`, `"\101"`) isn't sent to Z3. SANY refuses such a module, tlapm's own parser doesn't.
 
 `tests/strings.ml` makes pairs of strings from pieces that mean something in one of these languages and asks each prover whether they are the same and whether they are not. In 39 pairs the original proves 7 wrong
@@ -639,17 +646,18 @@ parentheses deep.
 `BPConProof` needs five minutes and was left out.
 
 To build it yourself: the proof manager looks for its library and its provers beside its own directory. These commands, from the
-root of a checkout, make a complete one in `$D`: `tlapm` with Z3, Zenon and LS4 in it, its language server, and Isabelle from `sml`. Nothing of the original is in it. The archives also have the two jars of tlapm's own
+root of a checkout, make a complete one in `$D`: `tlapm` with all of its provers, and its language server. Nothing of the original is in it. The archives also have the two jars of tlapm's own
 ones, `tla2tools.jar` for `--parser sany` and `CommunityModules.jar`.
 
 ```
-D=$HOME/stla; B=$D/lib/tlapm/backends; I=$B/Isabelle-install
-mkdir -p $D/bin $I/poly $I/heaps $I/etc
+D=$HOME/stla; I=$D/lib/tlapm/backends/Isabelle-install
+mkdir -p $D/bin $I/heaps $I/etc
 cp -r ocaml/library $D/lib/tlapm/stdlib
-cp -r cpp/z3 cpp/ls4 cpp/memory ocaml/
+cp -r cpp/z3 cpp/ls4 cpp/memory ocaml/; cp -r sml ocaml/isabelle
 (cd ocaml && blood build --lto thin --pgo use=ocaml.profdata -o $D/bin/tlapm)
 ln $D/bin/tlapm $D/bin/tlapm_lsp
-(cd sml && blood build --lto thin --pgo use=isabelle.profdata -o $I/poly/poly && $I/poly/poly --build isabelle --save $I/heaps/Options)
+ln -s $D/bin/tlapm $D/isabelle
+(cd sml && $D/isabelle --build isabelle --save $I/heaps/Isabelle)
 printf Isabelle2025 > $I/etc/ISABELLE_IDENTIFIER
 $D/bin/tlapm Example.tla
 ```
@@ -662,7 +670,7 @@ mkdir $D/sany; blood build --lto=thin -o $D/sany/java
 PATH=$D/sany:$PATH $D/bin/tlapm --parser sany Example.tla
 ```
 
-Building takes about ten minutes and 9 GB of memory, the state of Isabelle half a minute. `cpp/README.md` says what the
+Building takes about ten minutes and 16 GB of memory. Under the name `isabelle` the program is the one that `sml/README.md` describes, which makes Isabelle's state in ten seconds. `cpp/README.md` says what the
 `.profdata` files are and which version of Clang they need; without `--pgo` it works too, but Z3 is slower.
 
 To make the Blood files again, build `translator` with dune and call it with `programs.txt`; the head of that file says which

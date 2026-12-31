@@ -55,10 +55,26 @@ pub const GATE_START: u32 = THREADS + 1
 /// Waits for a moment.
 pub fn World.nap(w: World, micros: i64) { let _ = w.gates[GATE_NEVER].acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
 /// Locks that are held for a few instructions only, never across a wait.
-pub fn World.lock(w: World, l: u32) { let spins: u32 = 0; while !cas_at(w.ctl, l, 0, 1) { spins += 1; if spins > 1000 { w.nap(5) } } }
+pub fn World.lock(w: World, l: u32) { let spins: u32 = 0; while !cas_at(w.ctl, l, 0, 1) { spins += 1; if spins > 1000 { if w.is_over() { break }; w.nap(5) } } }
 pub fn World.unlock(w: World, l: u32) { seq_set(w.ctl, l, 0) }
 
 pub fn World.set_limit(w: World, id: u32, x: u32) { w.limits[id].set(x) }
+
+// If this is a part of another program, it cannot end the process. Then all threads of the question end, each at the next place where it looks at its limit or
+// comes back from waiting. No thread holds a lock at these places.
+
+@inline(always) pub fn World.is_over(w: World) -> bool { seq_at(w.ctl, G_OVER) != 0 }
+/// Tells all threads that they have to end.
+pub fn World.finish(w: World) {
+    seq_set(w.ctl, G_OVER, 1)
+    let i: u32 = 0
+    while i < THREADS { w.set_limit(i, 0); w.gates[i].release(1); i += 1 }
+    w.gates[GATE_START].release(1)
+}
+/// Ends the program, or the question.
+pub fn World.quit(w: World, code: i32) needs { Os } { Os.exit(code); w.finish(); Os.leave() }
+/// Ends this thread, because all is over.
+@cold fn VM.depart(vm: VM) needs { Os } { vm.w.set_t(vm.id, T_STATE, FREE); Os.leave() }
 
 // ---------------------------------------------------------------- the second stack
 
@@ -164,19 +180,19 @@ pub fn VM.next_limit(vm: VM) -> u32 needs { Os } {
 }
 
 /// A thread from its start to its end: the first one, with a file for its state, or one that ML code started.
-@overflow(wrap) pub fn thread_main(id: u32, image: str, w: World) -> i32 needs { Os } {
+@overflow(wrap) pub fn thread_main(id: u32, image: str, kept: [u32], w: World) -> i32 needs { Os } {
     // What it has for itself.
     let vm = VM {
         limit: w.limits[id], stack: w.t(id, T_STACK), stack_end: w.t(id, T_STACK) + STACK
         sp: w.t(id, T_SP), hp: 0, hl: 0, made: 0, calls: 0, counted: 0, line: 0, line_end: 0, spent: 0, big: 0, big_end: 0, to: 0, to_end: 0, tight: false, far: 0, far_end: 0, gap_line: 0, gap_last: 0, start: at(w.ctl, G_FIRST) * BLOCK
         id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, mem: w.mem.view_of(), program: 0, base: stack_address(), native: Os.stack_left(), deep: false, low: stack_address()
     }
-    any_thread(image, mut vm)
+    any_thread(image, kept, mut vm)
 }
-fn any_thread(image: str, mut vm: VM) -> i32 needs { Os } {
+fn any_thread(image: str, kept: [u32], mut vm: VM) -> i32 needs { Os } {
     vm.set_limit(vm.next_limit())
     vm.inside()
-    if vm.id == 0 { first_thread(image, mut vm) } else { other_thread(mut vm); 0 }
+    if vm.id == 0 { first_thread(image, kept, mut vm) } else { other_thread(mut vm); 0 }
 }
 
 // ---------------------------------------------------------------- stopping for a collection
@@ -190,8 +206,10 @@ pub fn VM.inside(mut vm: VM) needs { Os } {
         if seq_at(vm.w.ctl, G_STOP) == 0 { break }
         vm.w.set_t(vm.id, T_STATE, OUTSIDE)
         let spins: u32 = 0
-        while seq_at(vm.w.ctl, G_STOP) != 0 { vm.help(); spins += 1; if spins > 2000 { vm.w.nap(20) } }
+        while seq_at(vm.w.ctl, G_STOP) != 0 && !vm.w.is_over() { vm.help(); spins += 1; if spins > 2000 { vm.w.nap(20) } }
+        if vm.w.is_over() { break }
     }
+    if vm.w.is_over() { vm.depart() }
     if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps(); vm.give_back() }
 }
 
@@ -205,6 +223,7 @@ pub fn VM.inside(mut vm: VM) needs { Os } {
     let stuck = n != 0 && vm.sp >= vm.stack_end - 2 * MARGIN && !vm.next_segment(n)
     loop {
         vm.set_limit(vm.next_limit())
+        if vm.w.is_over() { vm.depart() }
         if seq_at(vm.w.ctl, G_STOP) == 0 { break }
         vm.outside()
         vm.inside()
@@ -237,7 +256,7 @@ fn VM.flags(vm: VM) -> u32 { vm.self_.field(O_FLAGS, vm).w() }
     if (vm.flags() & P_STATE) == P_ASYNCH_ONCE { vm.st(o + 1 + O_FLAGS, word((vm.flags() & ~P_STATE) | P_SYNCH).r) }
     vm.w.unlock(G_THREAD_LOCK)
     vm.set_limit(vm.next_limit())
-    if seq_at(vm.w.ctl, G_STOP) != 0 { vm.set_limit(0) }
+    if seq_at(vm.w.ctl, G_STOP) != 0 || vm.w.is_over() { vm.set_limit(0) }
     fault(EX_INTERRUPT, S_Interrupt, unit, mut vm)
 }
 
@@ -450,26 +469,30 @@ pub fn World.add_stack(w: World, id: u32) -> bool {
 /// The list of new threads: number i is in the row i of the table.
 pub const T_FRESH: u32 = 6
 
-/// Starts threads: only code inside of a `scope` can do that.
-pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
-    scope {
-        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let i: u32 = 0
-        loop {
-            w.gates[GATE_START].acquire(1)
-            if seq_at(w.ctl, G_NO_ROOM) != 0 {
-                say(2, "Run out of store in a function that cannot be interrupted - exiting\n")
-                Os.exit(1)
-            }
-            let id: u32 = 0
-            while id == 0 { id = w.t(i % THREADS, T_FRESH) }
-            w.set_t(i % THREADS, T_FRESH, 0)
-            i += 1
-            if id > THREADS { break }
-            tasks.push_linear(fork { let _ = thread_main(id - 1, "", w) })
+/// Starts threads. It is also the one that says something when there is no memory left.
+pub fn starter(w: World) needs { Os } {
+    let i: u32 = 0
+    loop {
+        w.gates[GATE_START].acquire(1)
+        if w.is_over() { break }
+        if seq_at(w.ctl, G_NO_ROOM) != 0 {
+            say(2, "Run out of store in a function that cannot be interrupted - exiting\n")
+            w.quit(1)
         }
-        tasks.drain_with() { move t => t.join_ok() }
+        let id: u32 = 0
+        while id == 0 { id = w.t(i % THREADS, T_FRESH) }
+        w.set_t(i % THREADS, T_FRESH, 0)
+        i += 1
+        if id > THREADS { break }
+        w.fork((id - 1).to_i32())
     }
+}
+
+/// A thread of the system for the one with this number.
+pub fn World.fork(w: World, id: i32) needs { Os } {
+    if Os.fork(id) == 0 { return () }
+    say(2, "There is no room for the stack of another thread: the limit on address space (ulimit -v) is too low.\n")
+    w.quit(1)
 }
 
 /// Calls the first thing on the second stack.
