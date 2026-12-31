@@ -3,7 +3,7 @@
    end has to be 0 there: q and r come to the same sequence in several ways, so a state would count twice if something were left behind its end. *)
 EXTENDS Integers, Sequences
 VARIABLES q, r, n
-\* form of q: sequence of 8 x one of 6
+\* form of q: sequence of 4 x one of 6
 \* form of r: sequence of 2 x one of 6
 Rec(i, j) == [val |-> i % 3, at |-> j % 2]
 Init == q = <<>> /\ r = <<>> /\ n = 0

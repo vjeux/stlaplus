@@ -210,7 +210,8 @@ class Descriptions {
       case SET: { if (v instanceof IntervalValue) { int n = v.size(); return n <= d.most && (n == 0 || n > LONGEST || fits(IntValue.gen(((IntervalValue) v).low), d.e) && fits(IntValue.gen(((IntervalValue) v).high), d.e)); } if (!(v instanceof SetEnumValue)) return false; Value[] l = elements(v); if (l.length > d.most) return false; for (Value x : l) if (!fits(x, d.e)) return false; return true; }
       // A function on 1..n is a sequence, too: TLC finds it in Seq(S).
       case SEQ: { if (v instanceof TupleValue) { if (((TupleValue) v).elems.length > d.most) return false; for (Value x : ((TupleValue) v).elems) if (!fits(x, d.e)) return false; return true; } if (!(v instanceof FcnRcdValue)) return false; D l = lift(know(v)); if (!row(l) || l.parts.length > d.most) return false; for (D q : l.parts) if (!known(q) || !fits(q.v, d.e)) return false; return true; }
-      default: { D l = lift(know(v)); if (l.kind != FCN || !over(l, d)) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !fits(l.parts[i].v, d.parts[i])) return false; return true; }
+      // A frame says where an invariant can say something, and not what is allowed: <<0, 0>> goes with one that <<-1, -1, -1>> gave.
+      default: { D l = lift(know(v)); if (l.kind != FCN || !over(l, d)) return d.loose; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !fits(l.parts[i].v, d.parts[i])) return false; return true; }
     }
   }
   /** Whether TLC would write it in this way in a state: 1..2 is equal to {1, 2}, and a condition with the one says nothing about how a variable has the other. */
@@ -219,7 +220,7 @@ class Descriptions {
       case ANY: case NUM: return true; case SAME: return d.lazy || word(v) == word(d.v); case LIST: { Lists.One l = among(d); long w = word(v); return l != null && w != 0 && l.place(w) >= 0; }
       case SET: if (v instanceof IntervalValue) return d.how == INTERVAL; if (d.how != LISTED || !(v instanceof SetEnumValue)) return false; for (Value x : elements(v)) if (!written(x, d.e)) return false; return true;
       case SEQ: if (!(v instanceof TupleValue)) return false; for (Value x : ((TupleValue) v).elems) if (!written(x, d.e)) return false; return true;
-      default: { D l = lift(know(v)); if (l.kind != FCN || l.form != d.form) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !written(l.parts[i].v, d.parts[i])) return false; return true; }
+      default: { D l = lift(know(v)); if (d.loose && !(l.kind == FCN && over(l, d))) return true; if (l.kind != FCN || l.form != d.form) return false; for (int i = 0; i < l.parts.length; i++) if (!known(l.parts[i]) || !written(l.parts[i].v, d.parts[i])) return false; return true; }
     }
   }
   private Lists.One among(D d) { Lists.One l = d.of; if (l == null) l = d.of = list(d.list); return l; }

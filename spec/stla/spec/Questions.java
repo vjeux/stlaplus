@@ -459,9 +459,10 @@ final class Questions {
   private int direct(Code code, String name, Terms.Question q, int a, int b) { Terms.Question o = made.get(name); if (o == null) { made.put(name, o = q); terms.number(o); } return code.look(o, a, b); }
 
   // Sets and functions as numbers.
+  /** Whether a state can have a set that TLC keeps as it was written, see `Engine.expects`: then the code looks whether one is. */ boolean expects;
   /** For a set that TLC keeps as it was written, and that is a part of a state, the set with a list of its members: TLC goes through them in that order. */
   int listed(Code code, int set) {
-    if (!terms.written || !Terms.READS) return set; Long k = code.known(set); if (k != null) return code.constant(terms.word(terms.list(Terms.form(k))));
+    if (!expects || !Terms.READS) return set; Long k = code.known(set); if (k != null) return code.constant(terms.word(terms.list(Terms.form(k))));
     int r = code.regs++; Code.Text a = code.block(() -> code.set(r, code.read(set, code.constant(0), 2))), b = code.block(() -> code.set(r, set)); code.branch(code.op(Code.EQ, code.kind(set), code.constant(Terms.WRITTEN)), a, b); Integer of = code.domains.get(set); if (of != null) code.domains.put(r, of); return r;
   }
   int count(Code code, int set) {

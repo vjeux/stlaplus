@@ -194,7 +194,8 @@ public final class Shape {
     if (kind == INT && v instanceof IntValue) { int k = ((IntValue) v).val; long l = Math.min(lo, k), h = Math.max(hi, k); if (first && l >= 0 && h <= 255) return number(0, 255); if (first && l >= -128 && h <= 127) return number(-128, 127); return new Shape(INT); }
     if (first && kind == ONE) return one(few(both(list, v)));
     if (first && kind == SET && v instanceof SetEnumValue) { Value[] l = join(list, elements((SetEnumValue) v)); if (l != null) { Shape s = new Shape(SET); s.list = l; return s; } }
-    if (first && kind == SEQ && v instanceof TupleValue && parts.length > 0 && parts[0] != null) { int n = Math.max(((TupleValue) v).elems.length, 2 * parts.length); if (row(n, parts[0])) { Shape s = new Shape(SEQ); s.parts = new Shape[n]; Arrays.fill(s.parts, parts[0]); return s; } }
+    // A sequence gets twice the room, and the same once more: the first form is often a guess.
+    if (times < 2 && kind == SEQ && v instanceof TupleValue && parts.length > 0 && parts[0] != null) { int n = Math.max(((TupleValue) v).elems.length, 2 * parts.length); if (row(n, parts[0])) { Shape s = new Shape(SEQ); s.parts = new Shape[n]; Arrays.fill(s.parts, parts[0]); return s; } }
     if (kind == SETS && v instanceof SetEnumValue && (of ? inner == 0 : first)) { Value[] e = elements((SetEnumValue) v), l = list; int n = of ? most : Math.max(e.length, 2 * most); if (of) { Value[] y = inner(e); l = y == null ? null : join(list, y); } if (l != null && l.length <= V.EACH && room(n, l.length)) return few(l, n); }
     return new Shape(ANY);
   }

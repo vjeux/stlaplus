@@ -83,11 +83,11 @@ public final class Engine {
   }
   /** Drops all code. */
   /** The code is made again when somebody needs it. */
-  void anew() { free(); codes = null; }
-  /** Whether there was a set in a state that TLC keeps as it was written when the code was made, see `Terms.kept`. The code for these is another one. */
-  private boolean expects;
+  void anew() { if (codes != null) Run.anew++; free(); codes = null; }
+  /** Whether there was a set in a state that TLC keeps as it was written when the code was made, see `Terms.kept`, or there can be one, as far as the analysis knows: `keeps`. The code for these is another one, and else all of it would be written once more as soon as the first one comes. */
+  private boolean expects; boolean keeps;
   /** Whether there is code that does not expect the first of these sets. */
-  boolean surprised() { return codes != null && expects != terms.written; }
+  boolean surprised() { return codes != null && terms.written && !expects; }
   void drop() { try { free(); } finally { codes = null; tests = null; later = null; machs = null; comp.code = null; } }
   /** The same, and nobody uses it afterwards: its values can go, too. */
   void leave() { drop(); if (comp.quiet.bodies instanceof Hot) ((Hot) comp.quiet.bodies).leave(); }
@@ -219,7 +219,7 @@ public final class Engine {
   }
   private static Tool idle; private static Shape[] idleFor; private static long idleRoom; private static boolean idleKeys;
   private void compile1() {
-    layout(); comp.forget(); expects = terms.written; comp.unsure = expects ? "a set that TLC keeps as it was written" : null; V[] old = this.old; left = room; tries = 8 * room;
+    layout(); comp.forget(); expects = comp.q.expects = terms.written || keeps; comp.unsure = expects ? "a set that TLC keeps as it was written" : null; V[] old = this.old; left = room; tries = 8 * room;
     // All actions are written in the same way, and together they have the room of one piece of code.
     //
     // Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `ways`, from src/code.blood.

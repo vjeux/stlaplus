@@ -2481,7 +2481,7 @@ final class Compiler implements ToolGlobals {
     // For \cup it looks into a list first, on whichever side that is: `Nat \cup {"none"}` is {"none"} \cup Nat, and to look for a number in it fails.
     if (op == OPCODE_cup && open(a) && reduced(a) < 1 && reduced(b) != 0) { if (reduced(a) != 0 || reduced(b) < 0) throw ask(SIDE);
       // A number can also stand for a set of a state that TLC keeps as it was written, see `Terms.kept`. Then it leaves both where they are.
-      if (b instanceof V.Any && Terms.READS) { if (terms.written && !(a instanceof V.Other)) return made("s" + op, Questions.ANY, v -> reduce(op, v[0], v[1]), a, b); code.need(code.not(code.op(Code.EQ, code.kind(((V.Any) b).r), code.constant(Terms.WRITTEN))), SIDE); }
+      if (b instanceof V.Any && Terms.READS) { if (q.expects && !(a instanceof V.Other)) return made("s" + op, Questions.ANY, v -> reduce(op, v[0], v[1]), a, b); code.need(code.not(code.op(Code.EQ, code.kind(((V.Any) b).r), code.constant(Terms.WRITTEN))), SIDE); }
       return sets(op, b, a, known);
     }
     if (open(a) ? op != OPCODE_cap || open(b) || reduced(a) != 0 : open(b) && op == OPCODE_cup) return soon(new V.Lots(op == OPCODE_cup ? V.Lots.CUP : op == OPCODE_cap ? V.Lots.CAP : V.Lots.DIFF, new V[] {a, b}, null));

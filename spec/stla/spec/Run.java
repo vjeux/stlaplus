@@ -138,6 +138,7 @@ public final class Run {
   /** `-Dstla.compile.live=false`: TLC keeps its own graph, and all states of models with temporal properties stay with it. */
   private static final String LIVE = System.getProperty("stla.compile.live", "");
   Live live; private Worker host;
+  /** How often all code was written once more for the same forms. */ static int anew;
   /** With constraints and temporal properties, only the store may use the code: see `of`. */
   private boolean alone;
   /** `-Dstla.compile.peek=N`: for tests, with and without the compiler: temporal properties are checked after every N-th state, in turns if there are enough new states and in any case. `-N`: only once, after N states, in any case. */
@@ -152,7 +153,7 @@ private static int doing; private static long since = System.nanoTime(); private
 /** Goes on with something else. Answers what it was before. */
 static int doing(int k) { if (COUNT == null) return 0; long t = System.nanoTime(); spent[doing] += t - since; since = t; int o = doing; doing = k; times[k]++; return o; }
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { doing(OTHER); StringBuilder b = new StringBuilder("time:"); for (int i = 0; i < spent.length; i++) b.append(' ').append(DOING[i]).append(' ').append(spent[i] / 1000000).append(" ms (").append(times[i]).append(")").append(i < spent.length - 1 ? "," : ""); count(b.toString()); })); }
-static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"))); }
+static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"); count("all code written once more: " + anew + " times"); })); }
   /** The same for what TLC's evaluator had to work out: the model, microseconds, how often, why, and what. */
   static void report(Engine e) { if (COUNT != null) synchronized (reports) { reports.add(e); } }
   private static final java.util.List<Engine> reports = new ArrayList<>(); static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { java.util.List<Engine> l; synchronized (reports) { l = new ArrayList<>(reports); } for (Engine e : l) says(e); })); }
@@ -380,7 +381,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
    */
   public void finish() {
     TLCState s = due; due = null; boolean m = more; more = false; if (engine == null || off) return;
-    if (s != null) try { engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
+    if (s != null) try { if (live != null && engine.codes == null) Tests.fair(live, engine); engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
     else if (m) try { engine.make(); } catch (OutOfMemoryError | Terms.Full e) { stop(); }
   }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {

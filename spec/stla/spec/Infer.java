@@ -23,7 +23,7 @@ final class Infer extends Guess {
   private Infer(Engine e) { super(e.comp); tool = e.tool; vars = TLCState.Empty.getVars().length; left = WORK; }
 
   /** The forms of all variables; null where nothing is known, and null as a whole if nothing came out. */
-  static Shape[] of(Engine e) { Infer x = new Infer(e); try { try { x.search(); } catch (Enough y) { x.open(); } x.spent = x.left; x.left = WORK / 5; x.fuel = PLENTY; return x.forms(); } catch (Enough | Code.Ask | Terms.Full y) { return null; } catch (RuntimeException | StackOverflowError y) { Run.mine(y); return null; } finally { if (WHY) System.err.println("forms: " + (WORK - x.spent) + " units of work, " + x.cases.size() + " cases"); } }
+  static Shape[] of(Engine e) { Infer x = new Infer(e); try { try { x.search(); } catch (Enough y) { x.open(); } x.spent = x.left; x.left = WORK / 5; x.fuel = PLENTY; Shape[] r = x.forms(); e.keeps |= x.keeps; return r; } catch (Enough | Code.Ask | Terms.Full y) { return null; } catch (RuntimeException | StackOverflowError y) { Run.mine(y); return null; } finally { if (WHY) System.err.println("forms: " + (WORK - x.spent) + " units of work, " + x.cases.size() + " cases"); } }
   static final boolean WHY = Boolean.getBoolean("stla.compile.shapes");
   private D[] blank(D d) { D[] r = new D[vars]; Arrays.fill(r, d); return r; }
 
@@ -136,16 +136,15 @@ final class Infer extends Guess {
   // ---------------------------------------------------------------- from a description to a form
 
   private static final int GUESSED = 4;
-  /** 2 while a guess is tried with twice as many. */
-  private int roomy = 1;
+  /** Whether a variable can have a set that TLC keeps as it was written, see `Terms.kept`. */ private boolean keeps;
   /**
-   * A guess gets twice the room if a state takes no more words then. So does a state that breaks a claim of an invariant: else all would begin again only to report it.
+   * A state that breaks a claim of an invariant gets room, too, if a state takes no more words then: else all would begin again only to report it. In blood-tla a guess gets twice the room in the same way. Here it doesn't: each place of a sequence is more code wherever somebody reads or writes it, and of 555 public models that got it, three needed it. One that is too small grows when a value shows it, see `Shape.wider`.
    *
    * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `make_roots` and `roomier`, from src/infer.blood.
    */
   private Shape[] forms() {
     Shape[] r = new Shape[vars]; D[] all = new D[vars]; for (int i = 0; i < vars; i++) { all[i] = outside[i] == null ? now[i] : join(now[i], outside[i]); r[i] = all[i] == null ? null : shape(all[i], limit[i]); }
-    long least = Shape.place(r); roomy = 2; for (int i = 0; i < vars; i++) if (runs(all[i])) roomier(r, i, all[i], least); roomy = 1; for (int i = 0; i < vars; i++) if (all[i] != null && beyond[i] != null) roomier(r, i, join(all[i], beyond[i]), least);
+    long least = Shape.place(r); for (int i = 0; i < vars; i++) if (all[i] != null && beyond[i] != null) roomier(r, i, join(all[i], beyond[i]), least);
     if (WHY) for (int i = 0; i < vars; i++) System.err.println("form of " + TLCState.Empty.getVars()[i].getName() + ": " + show(r[i]) + (r[i] == null ? "   " + say(all[i]) + "   now " + say(now[i]) + ", limit " + say(limit[i]) : "")); return r;
   }
   private void roomier(Shape[] r, int i, D d, long least) { Shape old = r[i], s = shape(d, limit[i]); if (old == null || s == null || held(s) > held(old)) return; r[i] = s; if (Shape.place(r) > least) r[i] = old; }
@@ -175,8 +174,8 @@ final class Infer extends Guess {
     switch (l.kind) {
       case LIST: return one(l.list); case NUM: return numbered(l);
       case FCN: { if (l.parts.length == 0) return null; boolean s = limit != null && limit.kind == FCN && limit.form == l.form && terms.lists.same(limit.dom, l.dom); Shape r = kind(Shape.FCN); r.form = l.form; r.list = l.dom; r.parts = new Shape[l.parts.length]; boolean some = false; for (int i = 0; i < r.parts.length; i++) some |= (r.parts[i] = shape(l.parts[i], s ? limit.parts[i] : null)) != null; return some ? r : null; }
-      case SET: { if (l.how == INTERVAL) return kind(Shape.RANGE); if (l.e == null) return null; if (l.how != LISTED) return number(); Value[] x = l.e.kind == NUM && unbounded(l.e) ? null : list(l.e); if (x == null) { Shape q = sets(l, limit); return q == null ? number() : q; } Value[] y = terms.lists.good(x); if (y == null) return number(); Shape r = kind(Shape.SET); r.list = y; return r; }
-      case SEQ: { if (l.e == null || l.most == 0) return null; int n = l.most < MANY ? l.most : limit != null && limit.kind == SEQ && limit.most < MANY ? limit.most : Math.max(GUESSED, l.first) * roomy; Value[] x = l.e.kind == NUM || l.e.kind == ANY ? null : list(l.e); Shape e = x != null && lift(l.e).kind != SET ? one(x) : shape(l.e, null); if (e == null) return null; if (!Shape.row(n, e)) return number(); Shape r = kind(Shape.SEQ); r.parts = new Shape[n]; Arrays.fill(r.parts, e.element()); return r; }
+      case SET: { if (l.how == INTERVAL) return kind(Shape.RANGE); if (l.e == null) return null; if ((l.how & WRITTEN) != 0 && NUMBERS) keeps = true; if (l.how != LISTED) return number(); Value[] x = l.e.kind == NUM && unbounded(l.e) ? null : list(l.e); if (x == null) { Shape q = sets(l, limit); return q == null ? number() : q; } Value[] y = terms.lists.good(x); if (y == null) return number(); Shape r = kind(Shape.SET); r.list = y; return r; }
+      case SEQ: { if (l.e == null || l.most == 0) return null; int n = l.most < MANY ? l.most : limit != null && limit.kind == SEQ && limit.most < MANY ? limit.most : Math.max(GUESSED, l.first); Value[] x = l.e.kind == NUM || l.e.kind == ANY ? null : list(l.e); Shape e = x != null && lift(l.e).kind != SET ? one(x) : shape(l.e, null); if (e == null) return null; if (!Shape.row(n, e)) return number(); Shape r = kind(Shape.SEQ); r.parts = new Shape[n]; Arrays.fill(r.parts, e.element()); return r; }
       case ANY: return number();
       default: return null;
     }
@@ -193,7 +192,7 @@ final class Infer extends Guess {
   /** The form for a set of sets, if each of them has a bit for each member. How many there are is a guess where nothing says it, as for sequences: a larger set needs another form. */
   private Shape sets(D l, D limit) {
     D e = lift(l.e); if (!SETS || e.kind != SET || e.how != LISTED || e.e == null || e.e.kind == NUM && unbounded(e.e)) return null; Value[] x = list(e.e); if (x == null || x.length > V.EACH || !Shape.all(x)) return null; for (Value v : x) if (Shape.wide(v)) return null; x = terms.lists.good(x);
-    int n = l.most < MANY ? l.most : limit != null && limit.kind == SET && limit.most < MANY ? limit.most : Math.max(GUESSED, l.first) * roomy; return x == null || !Shape.room(n, x.length) ? null : Shape.few(x, n);
+    int n = l.most < MANY ? l.most : limit != null && limit.kind == SET && limit.most < MANY ? limit.most : Math.max(GUESSED, l.first); return x == null || !Shape.room(n, x.length) ? null : Shape.few(x, n);
   }
   static String show(Shape s) {
     if (s == null) return "unknown"; switch (s.kind) { case Shape.INT: return !s.bounded() ? "number" : (s.lo == LOWEST ? "" : s.lo) + ".." + (s.hi == HIGHEST ? "" : s.hi); case Shape.BOOL: return "boolean"; case Shape.STR: return "string"; case Shape.MOD: return "model value"; case Shape.HELD: return "held"; case Shape.LOOSE: return "set, " + s.list.length + " bits, not listed, of " + s.from.length; case Shape.ANY: return "any"; case Shape.RANGE: return "interval"; case Shape.ONE: return "one of " + s.list.length; case Shape.SET: return "bits " + s.list.length; case Shape.SETS: return "at most " + s.most + " x bits " + s.list.length; case Shape.SEQ: return "sequence of " + s.parts.length + " x " + show(s.parts.length == 0 ? null : s.parts[0]); }
