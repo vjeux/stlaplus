@@ -122,6 +122,23 @@ public class LazyValue extends Value {
    */
   private volatile Cache cache;
   private int cacheCount = 0;
+  /**
+   * sTLA+: whether everybody who can ask for the value asks in the same states and in the same way, see `tlc2.tool.impl.Calls`. Then TLC's entry always holds, and there is no need to keep the states with it, nor to compare them: `kept` is the value, once there is one.
+   */
+  private boolean calm; private byte how;
+  private volatile Value kept;
+  /** sTLA+: for such a one: what the evaluator has to do for `expr`. */ private tlc2.tool.impl.Expr work;
+  /** sTLA+: such a one. */
+  public static LazyValue calm(final tlc2.tool.impl.Expr e, final Context con, final int control, final CostModel cm) { final LazyValue v = new LazyValue(e.node, con, true, cm); v.work = e; v.calm = true; v.how = (byte) (control & SAME); return v; }
+  /** sTLA+: with one of these, TLC works it out once more for somebody who asks without it, or the other way round. */
+  public static final int SAME = EvalControl.Primed | EvalControl.Enabled;
+  public final boolean isCalm() { return this.calm; }
+  /** sTLA+: the same for somebody who asks in the way in which it was made. */
+  public final boolean isCalm(final int control) { return this.calm && this.how == (control & SAME); }
+  /** sTLA+: its value, if it is such a one and somebody has asked for it already, else null. */
+  public final Value there(final int control) { return this.how == (control & SAME) ? this.kept : null; }
+  /** sTLA+: somebody asks for it in ENABLED, and it was made outside: a function or a filter that TLC keeps as it was written can be used there, and has the names of the place where it was made. TLC works it out once more then, and from then on this is one of TLC's own. */
+  private boolean calm(final int control) { if (this.calm && this.how != (control & SAME)) { this.calm = false; this.kept = null; } return this.calm; }
 
   public LazyValue(SemanticNode expr, Context con, final CostModel cm) {
 	  this(expr, con, true, coverage ? cm.get(expr) : cm);
@@ -140,6 +157,7 @@ public class LazyValue extends Value {
   }
 
   private Value val() {
+    if (this.calm) return this.kept; // sTLA+
     final Cache cache = this.cache;
     return cache == null ? null : cache.val;
   }
@@ -162,6 +180,7 @@ public class LazyValue extends Value {
    *         computing the requested value would require work
    */
   public Value getCachedValue(Tool tool, TLCState s0, TLCState s1, int control) {
+    if (this.calm(control)) return this.kept; // sTLA+
     final Cache cache = this.cache;
     if (cache != null &&
             cache != UNCACHABLE &&
@@ -192,22 +211,21 @@ public class LazyValue extends Value {
     Value res = getCachedValue(tool, s0, s1, control);
     if (res == null) {
       res = tool.eval(this.expr, this.con, s0, s1, control, getCostModel());
+      if (this.calm) { this.kept = res; return res; } // sTLA+
       if (this.cache != UNCACHABLE) {
         // Workers that race here each publish a whole entry, and whichever entry
         // stays, getCachedValue returns its value only for its states.
-        this.cache = new Cache(res, tool.getId(), s0 != null ? s0.copy() : null,
-            s1 != null ? s1.copy() : null, control);
+        this.cache = new Cache(res, tool.getId(), s0 != null ? s0.twin() : null,
+            s1 != null ? s1.twin() : null, control); // sTLA+: `twin`
         ++cacheCount;
       }
     }
     return res;
   }
 
-  /** sTLA+: whether TLC works it out again each time that somebody asks: for what an instance puts in place of a constant or a variable, in an action or the initial predicate. */
-  public final boolean again() { return this.cache == UNCACHABLE; }
-  /** sTLA+: somebody else has worked it out, in TLC's order, see `tlc2.tool.impl.Quick`. */
-  public final void keep(final Value v, final Tool tool, final TLCState s0, final TLCState s1, final int control) {
-    if (this.cache != UNCACHABLE) { this.cache = new Cache(v, tool.getId(), s0 != null ? s0.copy() : null, s1 != null ? s1.copy() : null, control); ++cacheCount; }
+  /** sTLA+: the same for the evaluator itself. */
+  public final Value getValue(final Tool tool, final tlc2.tool.impl.Moment m) {
+    if (coverage || !this.calm(m.control)) return getValue(tool, m.s0, m.s1, m.control); Value v = this.kept; if (v == null) this.kept = v = tool.worked(this.work, this.con, this.cm == m.cm ? m : new tlc2.tool.impl.Moment(m.s0, m.s1, m.control, this.cm)); return v;
   }
 
   @Override

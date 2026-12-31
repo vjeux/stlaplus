@@ -55,13 +55,13 @@ public final class Once {
 
   /** For ENABLED: whether the answer is the same for the same state, and nobody notices if it isn't worked out again. */
   public static boolean quiet(ITool t, Context c, ExprNode... l) {
-    if (!Quick.ON || TLCGlobals.isCoverageEnabled() || !(t instanceof FastTool)) return false; for (; c != null && !c.isEmpty(); c = c.next()) { Object v = c.getValue(); if (v != null && !(v instanceof Value && stla.spec.Engine.listed((Value) v))) return false; }
+    if (LazyValue.LAZYEVAL_OFF || TLCGlobals.isCoverageEnabled() || !(t instanceof FastTool)) return false; for (; c != null && !c.isEmpty(); c = c.next()) { Object v = c.getValue(); if (v != null && !(v instanceof Value && stla.spec.Engine.listed((Value) v))) return false; }
     for (ExprNode e : l) if (e != null && !stla.spec.Engine.still((Tool) t, e)) return false; return true;
   }
 
   /** Finds the expressions in the temporal formulas. Before there are any workers. */
   public static void mark(ITool i) {
-    if (!(i instanceof FastTool) || !Quick.ON || TLCGlobals.isCoverageEnabled()) return; Tool t = (Tool) i; // `-coverage` counts how often TLC works something out
+    if (!(i instanceof FastTool) || LazyValue.LAZYEVAL_OFF || TLCGlobals.isCoverageEnabled()) return; Tool t = (Tool) i; // `-coverage` counts how often TLC works something out
     if (t.getSpecProcessor().getSpecObj() == null) return; Marks m = new Marks(t);
     for (Action[] l : new Action[][] {t.getTemporals(), t.getImpliedTemporals()}) for (Action a : l) m.walk(a.pred);
   }

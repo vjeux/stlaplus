@@ -12,7 +12,7 @@ import java.io.*; import java.lang.reflect.*; import java.nio.charset.StandardCh
  * The last lines say for which kinds something is different. A version without `Foreign` has thousands of these. With Java 21: `java -cp JAR tests/user/Kinds.java OUT java JAR ./stla 16`.
  */
 public class Kinds {
-  static Path out; static String java, jar, stla; static final String[] HOW = {"", "-Dstla.compile.first=0", "-Dstla.compile=false", "-Dstla.compile=false -Dstla.quick=false"};
+  static Path out; static String java, jar, stla; static final String[] HOW = {"", "-Dstla.compile.first=0", "-Dstla.compile=false"};
   record Case(String cp, String name, String module, String cfg) {} static final List<Case> all = Collections.synchronizedList(new ArrayList<>());
   static final Set<String> PLUMBING = Set.of("getSource", "setSource", "hasSource", "getCostModel", "setCostModel", "getData", "hasData", "setData", "getKind", "getKindString", "getTypeString", "mutates", "getTLCVariables", "toTLCVariable", "getNonEnumerableErrorMsg"); static final boolean EVERY = Boolean.getBoolean("every"), DISK = Boolean.getBoolean("disk");
   static final String HEAD = "import tlc2.value.impl.*; import tlc2.value.*; import tlc2.tool.*; import tlc2.tool.impl.*; import tlc2.util.*; import tlc2.tool.coverage.*; import tla2sany.semantic.*; import util.*;\npublic class Objs {\n  private static int n; static int how;\n  public static synchronized Value Asked(final Value z) { return IntValue.gen(n); }\n"

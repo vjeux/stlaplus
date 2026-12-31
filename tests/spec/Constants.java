@@ -56,7 +56,7 @@ public class Constants {
     last = made; return t.toString();
   }
   /**
-   * What `Quick` has to forget: definitions with arguments that TLC uses while a definition that they need has no value yet, and again when it has one. The names of definitions that come before a value: those in place of constants (`C <- Op`) are first of all, in the order of the
+   * What the evaluator has to forget (`Forms.young`): definitions with arguments that TLC uses while a definition that they need has no value yet, and again when it has one. The names of definitions that come before a value: those in place of constants (`C <- Op`) are first of all, in the order of the
    * constants, and after them the definitions as they stand; RECURSIVE puts one in front of others that it needs. The arguments aren't constants for the evaluator, so each use goes through the definition.
    */
   String early(StringBuilder cfg) {

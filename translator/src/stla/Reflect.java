@@ -204,6 +204,7 @@ final class Reflect {
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
+      if (m.ctor) e.again = "self_";
       return e.call(m, self(e, c), as, null);
     });
   }

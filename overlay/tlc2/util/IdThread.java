@@ -35,8 +35,6 @@ public class IdThread extends Thread {
 	}
 	
     private final int id;
-    /** sTLA+: for `tlc2.tool.impl.Quick`. */
-    public Object quick;
     /** sTLA+: for `stla.spec.Turns`: how many expressions this worker has worked out for its state, after an error of another one; and whether it has written a value for a message. */
     public long work; public boolean pretty;
 	// Registers are written (e.g. TLCSet in PERIODIC, see Simulator#setAllValues)

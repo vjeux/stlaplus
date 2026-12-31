@@ -39,13 +39,16 @@ public final class Context implements Iterator<Context> {
 
 	private final SymbolNode name;
 	private final Object value;
+	/** sTLA+: the value, if it is there already and no operator; else null. So whoever looks for it doesn't have to look at the object itself, which lies somewhere else in the memory. */
+	private Value now;
 	private final Context next;
 	/**
 	 * sTLA+: one bit for the name of this context and of all behind it. If the bit of a name is not set, it is in none of them, and nobody has to walk through the
-	 * chain. TLC does that for each use of an operator, and in a deep recursion the chain is long.
+	 * chain. TLC does that for each use of an operator, and in a deep recursion the chain is long. The last two bits say something else, see `isOpen` and `isMixed`: there are very many of these objects, so each of them is small.
 	 */
-	private final long names;
-	private static long bit(final SymbolNode name) { return name == null ? 0 : 1L << name.getUid(); }
+	private final int names;
+	private static final int OPEN = 1 << 30, MIXED = 1 << 31;
+	private static int bit(final SymbolNode name) { if (name == null) return 0; final int k = name.getUid() & 31; return 1 << (k < 30 ? k : k - 8); }
 
 	public final static Context Empty = new Context(null, null, null);
 	
@@ -54,11 +57,9 @@ public final class Context implements Iterator<Context> {
 	/**
 	 * sTLA+: whether a definition of a module could find a name here that it uses: a constant or a variable that an instance puts something in place of, or a definition that has got a value. The names of arguments, of quantifiers and of LET stand in no definition of a module but their own.
 	 */
-	private final boolean open;
-	public final boolean isOpen() { return open; }
+	public final boolean isOpen() { return (names & OPEN) != 0; }
 	/** sTLA+: whether one of these is something else than a constant or a variable. */
-	private final boolean mixed;
-	public final boolean isMixed() { return mixed; }
+	public final boolean isMixed() { return (names & MIXED) != 0; }
 	/** sTLA+: what a definition of a module sees instead of the names of whoever uses it. It is not empty, because TLCEval keeps what it has worked out where there is no name at all. */
 	private static Context shut;
 	public final Context shut() {
@@ -66,17 +67,20 @@ public final class Context implements Iterator<Context> {
 		Context c = shut; if (c == null) shut = c = Empty.let(tlc2.tool.ToolGlobals.EXCEPT_AT, tlc2.value.impl.IntValue.ValOne); return c; // no such definition has an @ outside of its own EXCEPT
 	}
 
+	/**
+	 * sTLA+: the same if one of the names is open: all that a definition can see stays, as in TLC, and the arguments, quantifiers and tuples in front of it go. Nobody looks for these in another definition than their own. Stopping early is always right, so only the plain ones are left out.
+	 */
+	public final Context seen() { Context c = this; while (c.name instanceof tla2sany.semantic.FormalParamNode) c = c.next; return c; }
+
 	private Context(SymbolNode name, Object value, final Context next) {
 		this(name, value, next, !(name == null || name instanceof tla2sany.semantic.FormalParamNode));
 	}
 	private Context(SymbolNode name, Object value, final Context next, final boolean opens) {
 		this.name = name;
-		this.value = value;
+		this.value = value; this.now = plain(value);
 		this.next = next;
-		this.names = (next == null ? 0 : next.names) | bit(name);
-		this.open = opens || next != null && next.open;
-		this.mixed = opens && !(name instanceof tla2sany.semantic.OpDeclNode) || next != null && next.mixed;
-		if (name != null && !name.bound) name.bound = true;
+		this.names = (next == null ? 0 : next.names) | bit(name) | (opens ? name instanceof tla2sany.semantic.OpDeclNode ? OPEN : OPEN | MIXED : 0);
+		if (name != null && !name.bound) name.bind();
 	}
 
 	// This method is only called within the context of the ENABLED (temporal)
@@ -95,6 +99,41 @@ public final class Context implements Iterator<Context> {
 		return new Context(name, value, this);
 	}
 
+	/**
+	 * sTLA+: somebody has worked out what the name stands for: `lazy` has its value now. From now on `near` has it, too. It is the same for everybody who asks: TLC would only work it out once more for somebody who asks in ENABLED or with a prime, in the same states, and in a specification that can't notice that nobody does so. With several workers another one can
+	 * have the same link. It sees the value or not, and both are right.
+	 */
+	public final void settle(final Object n, final Object lazy, final Value v) { Context c = this; for (int left = 16; c.name != n; left--) { c = c.next; if (c == null || left == 0) return; } if (c.value == lazy) c.now = v; }
+	/** sTLA+: the value of this very name if it is one of the last sixteen here and is there already, else null. Nearly all are, and then nobody has to look at the name itself. Two of three are one of the last two: these stand in whoever asks, and nothing else does, so the evaluator stays small enough for the processor to have all of it at hand. */
+	public final Value near(final Object n) { if (this.name == n) return this.now; final Context c = this.next; return c == null ? null : c.name == n ? c.now : c.farther(n); }
+	private Value farther(final Object n) {
+		Context c = this.next; if (c == null) return null; for (int left = 14; c.name != n; left--) { c = c.next; if (c == null || left == 0) return null; } return c.now;
+	}
+	private static Value plain(final Object v) { return v instanceof Value && !(v instanceof tlc2.value.impl.LazyValue) && !(v instanceof tlc2.value.impl.OpValue) ? (Value) v : null; }
+
+	/**
+	 * sTLA+: `let` for an argument of a definition that sees nothing but its own names, on top of `shut` or of its other arguments. None of these is open or mixed, and there are so few that whoever looks for something else may walk through them. The name has to be known as `bound` already.
+	 */
+	public final Context arg(final SymbolNode name, final Object value) { return new Context(name, value, plain(value), this, ALL); }
+	private static final int ALL = ~(OPEN | MIXED);
+	/** sTLA+: the first argument of such a definition. With at least one of them, the chain is never empty (see `shut`), so nothing has to stand behind it. */
+	public static Context first(final SymbolNode name, final Object value) { return new Context(name, value, plain(value), Empty, ALL); }
+	/** sTLA+: the same for the name of a LET or of a loop, or for the @ of an EXCEPT: it can stand on top of any other name. It has to be known as `bound`, too. */
+	public final Context with(final SymbolNode name, final Object value) { final int n = this.names; return new Context(name, value, plain(value), this, (n & ALL) == ALL ? n : n | bit(name)); }
+	private Context(final SymbolNode name, final Object value, final Value now, final Context next, final int names) { this.name = name; this.value = value; this.now = now; this.next = next; this.names = names; }
+	/** sTLA+: the same three for a value that is there already, as whoever has just worked it out knows. */
+	public final Context arg(final SymbolNode name, final Value value) { return new Context(name, value, value, this, ALL); }
+	public static Context first(final SymbolNode name, final Value value) { return new Context(name, value, value, Empty, ALL); }
+	public final Context with(final SymbolNode name, final Value value) { final int n = this.names; return new Context(name, value, value, this, (n & ALL) == ALL ? n : n | bit(name)); }
+
+	/**
+	 * sTLA+: `cons` for somebody who only wants to know of which level an expression is, see `SymbolNodeValueLookupProvider.getLevelBoundAsWritten`. TLC marks the definitions that it is in the middle of like that, with a value that means nothing. Nobody ever evaluates anything with such a chain, so its names don't count as names that a context has had
+	 * (`SymbolNode.bound`): else no definition that an instance has would be called on a short way.
+	 */
+	public final Context mark(final SymbolNode name, final Object value) { return new Context(name, value, plain(value), this, ANY); }
+	/** All bits: every name can be in there, also one that isn't `bound`. */
+	private static final int ANY = -1;
+
 	/** sTLA+: the same for a name of a LET, or for the @ of an EXCEPT. */
 	public final Context let(SymbolNode name, Object value) {
 		return new Context(name, value, this, false);
@@ -105,7 +144,7 @@ public final class Context implements Iterator<Context> {
 	 * context does not contain var.
 	 */
 	public final Object lookup(SymbolNode var) {
-		if (var == null || !var.bound || (names & bit(var)) == 0) return null; // sTLA+: a branch has no name and no value
+		if (var == null || (names & bit(var)) == 0 || !var.bound && names != ANY) return null; // sTLA+: a branch has no name and no value
 		Context cur = this;
 		// Follow the linked list of Contexts (chain) starting at this context
 		// until a Context has been reached whose name (SymbolNode) is identical
@@ -155,7 +194,7 @@ public final class Context implements Iterator<Context> {
 	 *         could not be found in the search along the Context "chain"
 	 */
 	public final Object lookup(final SymbolNode var, final boolean cutoff) {
-		if (var == null || !var.bound || (names & bit(var)) == 0) return null; // sTLA+: the same
+		if (var == null || (names & bit(var)) == 0 || !var.bound && names != ANY) return null; // sTLA+: the same
 		Context cur = this;
 		// Follow the linked list of Contexts (chain) starting at this context until a Context has been
 		// reached whose name (SymbolNode) is identical to the searched for var. Stop if the Context's

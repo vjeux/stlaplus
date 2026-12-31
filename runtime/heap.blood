@@ -22,9 +22,11 @@ pub const EX_ABSTRACT: u32 = 9
 /// The first reference that is an object.
 pub const FIRST_REF: u32 = 16
 
-// The first word of an object: class number, color of the last collection that reached it, monitor.
+// The first word of an object: class number, two bits that say whether it is old, monitor.
 pub const CLASS_MASK: u32 = 0x3fff
-pub const COLOR_BIT: u32 = 0x4000
+/// An old object has one of these: a collection has reached it, and nobody has written a reference into it since then. Which one of the two it is changes when a collection goes through everything, see `mark` in runtime/gc.blood. New ones have none.
+pub const OLD_BITS: u32 = 0x04004000
+pub const OLD_ONE: u32 = 0x4000
 
 // Class numbers of arrays, by element type.
 pub const A_INT: u32 = 1
@@ -120,7 +122,6 @@ pub struct Th {
     pub count: u32
     pub gapAt: u32
     pub gapEnd: u32
-    pub color: u32
     /// Set while a StackOverflowError is made: that may use the last part of the stacks.
     pub spare: u32
     /// How far the shadow stack went when a stack was full, the last time.
@@ -153,6 +154,10 @@ pub struct Th {
 @inline(always) pub fn VM.sub(vm: VM, a: u32, d: u32) -> u32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[a].fetch_sub(d, std.sync.Ordering.SeqCst) }
 pub fn VM.spin(vm: VM, a: u32) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; spinLock(m[a]) }
 pub fn VM.unspin(vm: VM, a: u32) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; spinUnlock(m[a]) }
+/// Somebody has written a reference into this object. Whoever does that without a setter has to say so, before the collector can run again; only an object that was made since it could run last can do without. Static fields and the stacks need nothing: each collection looks at all of them.
+@inline(always) pub fn VM.wrote(vm: VM, o: u32) { if (vm.ld(o) & OLD_BITS) != 0 { vm.written(o) } }
+/// The same right before a constructor begins, if something can have been collected since its object was made. No constructor asks before it does something itself where that can happen, see `fresh` in the translator.
+pub fn VM.again(vm: VM, o: u32) -> view VM from { vm } { if o != 0 { vm.wrote(o) }; vm }
 /// Class number of an object, 0 for null.
 @inline(always) pub fn VM.cls(vm: VM, o: u32) -> u32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[o].load(std.sync.Ordering.Relaxed) & CLASS_MASK }
 /// Whether a class was initialized.
@@ -333,7 +338,7 @@ pub fn frem(a: f32, b: f32) -> f32 { a % b }
     if n > th.end - p { return allocSlow(cls, n, vm, mut th)? }
     th.cur = p + n
     let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
-    m[p].store(cls | th.color, std.sync.Ordering.Relaxed)
+    m[p].store(cls, std.sync.Ordering.Relaxed)
     p
 }
 
@@ -489,6 +494,7 @@ pub const Arr.null: Arr = Arr { r: 0 }
     if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, site, vm) }
     if m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != own { vm.stores(this.r, v)? }
     m[this.r.to_u64() + k.to_u64() + 3].store(v, std.sync.Ordering.Relaxed)
+    vm.wrote(this.r)
 }
 /// Whether an object may go into an array.
 @overflow(wrap) fn VM.stores(vm: VM, a: u32, v: u32) fails { Ex } {
@@ -496,7 +502,7 @@ pub const Arr.null: Arr = Arr { r: 0 }
     if v != 0 && elem != C_Object && elem != vm.cls(v) && !vm.fits(v, elem) { fail noted(EX_STORE, vm.named(v), 0, vm) }
 }
 /// Stores without the check of the element's class, for arrays that cannot have a narrower one.
-@inline(always) @overflow(wrap) pub fn Arr.put(this: Arr, i: i32, v: u32, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, 0, vm) }; m[this.r.to_u64() + k.to_u64() + 3].store(v, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Arr.put(this: Arr, i: i32, v: u32, vm: VM) fails { Ex } { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let k = i.to_u32(); if k >= m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) { fail badIndex(this.r, i, 0, vm) }; m[this.r.to_u64() + k.to_u64() + 3].store(v, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
 
 // len, nn, keep, is, cast for every array type
 @inline(always) pub fn IntArr.len(this: IntArr, site: u64, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, site, vm)? }
@@ -583,6 +589,7 @@ pub fn Arr.clone_(this: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex 
     while i < n {
         let b = nested(dims, k + 1, inner, leaf, vm, mut th)?
         vm.st(a.r + 3 + i.to_u32(), b.r)
+        vm.wrote(a.r)
         i += 1
     }
     leave(a, sf, mut th)

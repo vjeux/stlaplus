@@ -4,7 +4,7 @@ import java.lang.reflect.Method;
 import java.util.*;
 
 /**
- * Whether the class of an operator in Java is one that is known here. TLC calls such an operator as often as it comes to it. The compiler and `Quick` leave calls out, keep answers, and have code of their own for some of them, and all that is only right if they know what the method does. They have lists for it, with the names of
+ * Whether the class of an operator in Java is one that is known here. TLC calls such an operator as often as it comes to it. The compiler leaves calls out, keeps answers, and has code of its own for some of them, and all that is only right if it knows what the method does. It has lists for that, with the names of
  * classes and methods. But a name alone says nothing: a user can have a class `tlc2.overrides.SequencesExt` of his own in front of the CommunityModules, a class `Sequences` beside his specification, or one of his own in TLC's package `tlc2.module`, and TLC takes it. So the class counts, and a method of any other one has no name
  * here that is in one of these lists, see `QuietTool.method`.
  *
@@ -17,7 +17,7 @@ public final class Ours {
   /** TLC has made `v` for a method in Java. */
   static <V> V of(Method m, V v) { brings(m); if (is(m.getDeclaringClass())) all.add(v); return v; }
   /** The same for a method that shares an operator with others. */
-  static void brings(Method m) { if (!is(m.getDeclaringClass())) { tlc2.value.impl.Foreign.brings = true; look(m); } }
+  static void brings(Method m) { if (!is(m.getDeclaringClass())) { tlc2.value.impl.Claims.brings = true; look(m); } }
   /** An operator of the user's: whether its class can bring values that nobody here knows. If so, TLC does everything itself, from before the first evaluation on. In Java nobody asks: that is only for tests. */
   static void look(Method m) {
     final Class<?> c = m.getDeclaringClass(); if (tlc2.value.impl.Foreign.any || is(c)) return; String s = looked.get(c); if (s == null) { try { s = (String) Class.forName("java.lang.Harmless").getMethod("not", Class.class).invoke(null, c); } catch (ReflectiveOperationException e) { return; } looked.put(c, s == null ? s = "" : s); stla.spec.Run.said(c, s); }

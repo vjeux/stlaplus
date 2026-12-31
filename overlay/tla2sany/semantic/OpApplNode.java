@@ -61,6 +61,13 @@ public class OpApplNode extends ExprNode implements ExploreNode {
      // the operands. For an op with no operands
      //   this is a zero-length array
 
+  /** sTLA+: whether TLC would make a set for it that nobody else sees, see `tlc2.tool.impl.Loops`. */ public byte loop;
+  /** sTLA+: in how many copies this one stands, see `tlc2.tool.impl.Small`. */ public byte deep;
+  /** sTLA+: a copy with other arguments, for TLC's evaluator. It stands at the same place of the specification. */
+  public OpApplNode(final OpApplNode of, final ExprOrOpArgNode[] args) {
+    super(OpApplKind, of.stn); this.operator = of.operator; this.operands = args; this.unboundedBoundSymbols = of.unboundedBoundSymbols; this.boundedBoundSymbols = of.boundedBoundSymbols; this.ranges = of.ranges; this.tupleOrs = of.tupleOrs; this.subExpressionOf = of.subExpressionOf;
+  }
+
 
 //  protected boolean           isATuple;
      // indicates whether bound vars are in form of a tuple,
@@ -274,7 +281,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   /**
    * Sets the operands array that is returned by getArgs()
    */
-  public final void setArgs(ExprOrOpArgNode[] args) { this.operands = args; }
+  public final void setArgs(ExprOrOpArgNode[] args) { this.operands = args; final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.form = 0; }
 
 	public final boolean argsContainOpArgNodes() {
 		for (ExprOrOpArgNode o : operands) {

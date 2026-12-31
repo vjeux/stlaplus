@@ -2,7 +2,8 @@ namespace stla
 
 // Memory management. The heap consists of blocks of 8192 words, and blocks of lines of 8 words. A thread takes a
 // block and fills the free lines in it. A collection stops all threads, marks what can be reached, and finds out
-// which lines are free again. Objects never move.
+// which lines are free again. Objects never move. Most collections only go through what is new since the last one,
+// see `mark`.
 
 pub const BLOCK: u32 = 8192
 /// An object keeps all lines that it touches, so short ones waste less.
@@ -35,9 +36,19 @@ pub struct Mem {
     pub most: u32
     pub max: u32
     pub blocks: Vec<std.sync.Atomic<u32>>
-    /// One bit for each line: it has something of a live object in it.
+    /// One bit for each line: it has something of a live object in it, or a thread has taken it since the last collection.
     pub lines: Vec<std.sync.Atomic<u32>>
-    /// Blocks to fill, found by the last collection: first those that are partly used, then free ones.
+    /// The same without those that a thread has taken: what the last collection has found, and the next one goes on from.
+    pub kept: Vec<std.sync.Atomic<u32>>
+    /// How many objects `G_WROTE` and `G_BUSY` may have in their lists: `LIST`, but for tests.
+    pub list: u32
+    /// `-Xwhole`, for tests: every collection goes through everything.
+    pub whole: bool
+    /// How many lines may be used up before the next collection if the heap is large enough: `START_BUDGET`, but for tests.
+    pub round: u32
+    /// Whether it saves memory where there is little of it, see `tight`. Not with `-Xstress`, and not in most tests: they shall find what is wrong with collections that leave something out, and the less memory there is, the more of them come.
+    pub spares: bool
+    /// Blocks to fill, found by the last collection: first those that are partly used and have much room, see `least`, then free ones.
     pub part: Vec<std.sync.Atomic<u32>>
     pub free: Vec<std.sync.Atomic<u32>>
     /// For each block in `part`: it has no gap with more lines than that. See `gap`.
@@ -61,8 +72,19 @@ pub const G_FREE_END: u32 = CONTROL + 4 * 16
 /// Lines handed out since the last collection, and how many may be before the next one.
 pub const G_SPENT: u32 = CONTROL + 5 * 16
 pub const G_BUDGET: u32 = CONTROL + 6 * 16
-/// The bit that live and new objects have in their first word.
-pub const G_COLOR: u32 = CONTROL + 7 * 16
+/// The one of `OLD_BITS` that old objects have now.
+pub const G_LIVE: u32 = CONTROL + 7 * 16
+/// How many old objects somebody has written a reference into since the last collection. They are at `WROTE_AT`. If there are more than find room there, the next collection goes through everything.
+pub const G_WROTE: u32 = CONTROL + 28 * 16 + 4
+/// How many objects the collector looks at each time, because nobody says so when he writes into one, see `busy` in gen/classes.blood. They are at `BUSY_AT`. If there are more than find room there, every collection goes through everything.
+pub const G_BUSY: u32 = CONTROL + 28 * 16 + 5
+/// Lines with live objects when a collection has gone through everything the last time.
+pub const G_BASE: u32 = CONTROL + 11 * 16 + 1
+/// Blocks with fewer free lines than that are not in `part`.
+pub const G_LEAST: u32 = CONTROL + 11 * 16 + 2
+/// Whether the last collection has left out what is old; and whether somebody wants the next one to go through everything.
+pub const G_SHORT: u32 = CONTROL + 11 * 16 + 3
+pub const G_ALL: u32 = CONTROL + 11 * 16 + 4
 /// Number of collections.
 pub const G_ROUNDS: u32 = CONTROL + 8 * 16
 pub const G_LARGE_LOCK: u32 = CONTROL + 9 * 16
@@ -105,7 +127,7 @@ pub const G_LENT: u32 = CONTROL + 31 * 16 + 14
 pub const G_BEFORE: u32 = CONTROL + 31 * 16 + 13
 
 /// A heap that ends at the word `size`, and `more` blocks of addresses behind it.
-pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool) -> Mem {
+pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool, whole: bool, list: u32 = LIST, round: u32 = START_BUDGET, spares: bool = true) -> Mem {
     let n = (size / BLOCK + more).to_u64()
     Mem {
         first: first / BLOCK
@@ -113,6 +135,11 @@ pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool) -> Me
         max: size / BLOCK + more
         blocks: Vec.zeroed_atomic_u32(n)
         lines: Vec.zeroed_atomic_u32(n * MARKS.to_u64())
+        kept: Vec.zeroed_atomic_u32(n * MARKS.to_u64())
+        list: list
+        whole: whole
+        round: round
+        spares: spares
         part: Vec.zeroed_atomic_u32(n)
         free: Vec.zeroed_atomic_u32(n)
         room: Vec.zeroed_atomic_u32(n)
@@ -139,7 +166,7 @@ pub const START_BUDGET: u32 = 134217728 / LINE
             if n > th.gapEnd - th.gapAt && !th.stressGap(vm) { fail Ex { v: EX_MEMORY.to_u64() } }
             let p = th.gapAt
             th.gapAt = p + n
-            vm.st(p, cls | th.color)
+            vm.st(p, cls)
             return p
         }
     }
@@ -148,13 +175,13 @@ pub const START_BUDGET: u32 = 134217728 / LINE
         while n > th.bigEnd - th.big && !th.refillBig(n, false, vm) { if th.collectFor(n, B_SMALL, vm) == NONE { fail Ex { v: EX_MEMORY.to_u64() } } }
         let p = th.big
         th.big = p + n
-        vm.st(p, cls | th.color)
+        vm.st(p, cls)
         return p
     }
     while n > th.end - th.cur && !th.refill(vm) { if th.collectFor(n, B_SMALL, vm) == NONE { fail Ex { v: EX_MEMORY.to_u64() } } }
     let p = th.cur
     th.cur = p + n
-    vm.st(p, cls | th.color)
+    vm.st(p, cls)
     p
 }
 
@@ -170,17 +197,17 @@ pub const START_BUDGET: u32 = 134217728 / LINE
     }
     end
 }
-/// Marks the lines from `a` to `z` as used.
-@inline(always) @overflow(wrap) fn use(a: u32, z: u32, vm: VM) {
+/// Marks the lines from `a` to `z` as used, in `lines` or `kept`.
+@inline(always) @overflow(wrap) fn use(v: Vec<std.sync.Atomic<u32>>, a: u32, z: u32) {
     let i = a >> 5
     let end = z >> 5
     let first = 0xffffffffu32 << (a & 31)
     let last = 0xffffffffu32 >> (31 - (z & 31))
-    if i == end { setAt(vm.gc.lines, i, at(vm.gc.lines, i) | (first & last)); return () }
-    setAt(vm.gc.lines, i, at(vm.gc.lines, i) | first)
+    if i == end { setAt(v, i, at(v, i) | (first & last)); return () }
+    setAt(v, i, at(v, i) | first)
     i += 1
-    while i < end { setAt(vm.gc.lines, i, 0xffffffff); i += 1 }
-    setAt(vm.gc.lines, end, at(vm.gc.lines, end) | last)
+    while i < end { setAt(v, i, 0xffffffff); i += 1 }
+    setAt(v, end, at(v, end) | last)
 }
 @inline(always) @overflow(wrap) fn VM.live(vm: VM, line: u32) -> bool { ((at(vm.gc.lines, line >> 5) >> (line & 31)) & 1) != 0 }
 
@@ -257,7 +284,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
             if l != 0 {
                 // The whole gap. From now on its lines count as used.
                 let e = seek(l, (b + 1) * LINES, 0, vm)
-                use(l, e - 1, vm)
+                use(vm.gc.lines, l, e - 1)
                 seqSet(vm.gc.blocks, b, B_SMALL)
                 vm.st(place, i)
                 let _ = vm.add(G_SPENT, e - l)
@@ -284,18 +311,19 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
 /// An empty, cleared block, or 0 if it is time to collect.
 @overflow(wrap) fn freeBlock(vm: VM) -> u32 needs { Os } {
     if spent(vm) { return 0 }
-    let _ = vm.add(G_SPENT, LINES)
     while vm.ld(G_FREE_AT) < vm.ld(G_FREE_END) {
         let i = vm.add(G_FREE_AT, 1)
         if i >= vm.ld(G_FREE_END) { break }
         let b = at(vm.gc.free, i)
         // A large object may have taken it.
         if !casAt(vm.gc.blocks, b, B_FREE, B_SMALL) { continue }
+        let _ = vm.add(G_SPENT, LINES)
         vm.clear(b * BLOCK, (b + 1) * BLOCK)
         return b
     }
     let b = fresh(1, vm)
-    if b != 0 { setAt(vm.gc.blocks, b, B_SMALL) }
+    // Only what somebody gets counts: after a try without one, the heap can get more blocks, see `wider`.
+    if b != 0 { let _ = vm.add(G_SPENT, LINES); setAt(vm.gc.blocks, b, B_SMALL) }
     b
 }
 
@@ -316,7 +344,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
         if r == NONE { fail Ex { v: EX_MEMORY.to_u64() } }
         b = if r != OTHER { r } else if spent(vm) { 0 } else { largeRun(blocksOf(n), n, B_LARGE, vm) }
     }
-    vm.st(b * BLOCK, cls | th.color)
+    vm.st(b * BLOCK, cls)
     b * BLOCK
 }
 
@@ -377,28 +405,41 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
         while id != th.id && vm.t(id, T_STATE) == RUNNING { spins += 1; if spins > 2000 { vm.nap(20) } }
         id += 1
     }
-    mark(vm)
-    vm.settle(sweep(busy, vm))
+    let whole = vm.wholly()
+    mark(whole, vm)
+    if !whole && vm.gc.stress != 0 && vm.ld(G_ROUNDS) % 4 == 1 { assert vm.lossless() }
+    // How long the next round gets decides which blocks it fills, so this comes first.
+    vm.pace(clockNanos(1) - began, began - vm.ld64(G_ENDED).to_i64())
+    vm.settle(sweep(busy, false, vm))
     if vm.gc.counts.len() > 0 { report(vm) }
     let _ = vm.add(G_ROUNDS, 1)
     th.sync(vm)
     let r = th.place(n, kind, vm)
+    // Some of the old objects may not be needed any more, and there may be gaps that the threads don't get. So before anybody hears that there is no memory, also if it's only because all objects together have too many words, it goes through everything, and takes every gap.
+    if r == NONE && (!whole || vm.ld(G_LEAST) > 1) || !whole && n != 0 && kind != B_STACK && vm.ld(G_MOST) > vm.own() && !vm.enough(n) {
+        if !whole { mark(true, vm); whole = true }
+        vm.settle(sweep(busy, true, vm))
+        let _ = vm.add(G_ROUNDS, 1)
+        th.sync(vm)
+        r = th.place(n, kind, vm)
+    }
+    vm.stv(G_SHORT, if whole { 0 } else { 1 })
+    if whole { vm.stv(G_ALL, 0); vm.st(G_BASE, vm.ld(G_ALIVE)) }
     if r == NONE && vm.wider(n) { r = th.place(n, kind, vm) }
     // Like Java's collector: after five collections in a row that took over 98 % of the time and left less than 2 % of the heap free, it
     // is the end of the memory too.
     let ended = clockNanos(1)
     let lines = vm.own() * LINES
     let alive = vm.ld(G_ALIVE)
-    let tight = (alive >= lines || lines - alive < lines / 50) && (ended - began) / 98 > (ended - vm.ld64(G_ENDED).to_i64()) / 100
+    let tight = whole && (alive >= lines || lines - alive < lines / 50) && (ended - began) / 98 > (ended - vm.ld64(G_ENDED).to_i64()) / 100
     if n != 0 { vm.st(G_TIGHT, if tight { vm.ld(G_TIGHT) + 1 } else { 0 }) }
-    vm.pace(ended - began, began - vm.ld64(G_ENDED).to_i64())
     vm.st64(G_ENDED, ended.to_u64())
     // Blocks that it has beyond that are only for the gaps between objects, not for more of them.
     let full = vm.ld(G_MOST) > vm.own() && !vm.enough(n)
     if n != 0 && kind != B_STACK && (full || vm.ld(G_TIGHT) >= 5) {
         vm.st(G_TIGHT, 0)
         // The block that it got has no object yet.
-        if r < ROOM { vm.st(r * BLOCK, A_BYTE | th.color) }
+        if r < ROOM { vm.st(r * BLOCK, A_BYTE) }
         r = NONE
     }
     if r == NONE && vm.gc.counts.len() > 0 { let _ = try { Os.write(2, "no room for $n words\n")? } catch { std.os.Errno { .. } => 0 } }
@@ -413,12 +454,12 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     if on && had == 0 {
         let b = vm.ldv(G_BUDGET)
         vm.stv(G_BEFORE, b)
-        vm.stv(G_BUDGET, std.num.max<u32>(b, std.num.min<u32>(START_BUDGET * 4, vm.own() * LINES / 3)))
+        vm.stv(G_BUDGET, std.num.max<u32>(b, std.num.min<u32>(vm.gc.round * 4, vm.own() * LINES / 3)))
     }
     if !on && had != 0 && had != NONE {
         vm.stv(G_BEFORE, NONE)
         let s = vm.ldv(G_SPENT)
-        vm.stv(G_BUDGET, std.num.max<u32>(had, std.num.min<u32>(s + START_BUDGET, std.num.max<u32>(s, vm.own() * LINES / 2))))
+        vm.stv(G_BUDGET, std.num.max<u32>(had, std.num.min<u32>(s + vm.gc.round, std.num.max<u32>(s, vm.own() * LINES / 2))))
     }
 }
 /// Each collection goes through all objects that are alive. If there are many of them and most new ones die soon, that takes a large part of the time: 29 % with 600 MB alive and 512 MiB between two collections. So when a collection has taken more than a tenth of
@@ -427,7 +468,6 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     let had = std.num.max<u32>(vm.ld(G_PACE), 1)
     let now = if took > since / 10 { std.num.min<u32>(had * 2, 64) } else if took < since / 40 { std.num.max<u32>(had / 2, 1) } else { had }
     vm.st(G_PACE, now)
-    vm.stv(G_BUDGET, std.num.max<u32>(vm.ld(G_BUDGET), std.num.min<u32>(START_BUDGET * now, vm.own() * LINES / 3)))
 }
 /// Takes room for `n` words after a collection, if there is any.
 @overflow(wrap) fn Th.place(mut th: Th, n: u32, kind: u32, vm: VM) -> u32 needs { Os } {
@@ -438,7 +478,8 @@ pub fn Th.collect(mut th: Th, vm: VM) needs { Os } { let _ = th.collectFor(0, B_
     if b == 0 { b = elsewhere(blocksOf(n), words, kind, vm) }
     if b == 0 { NONE } else { b }
 }
-pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } { th.collect(vm) }
+/// Whoever asks for a collection wants to know what is really alive, or needs the memory of all the rest. Another thread can have stopped this one, to collect or to lend blocks to somebody. All threads stand still when it is decided what a collection goes through, so it knows of `G_ALL` then.
+pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } { vm.stv(G_ALL, 1); while vm.ldv(G_ALL) != 0 { th.collect(vm) } }
 /// Forgets what this thread knew about free memory if there was a collection.
 @inline(always) pub fn Th.sync(mut th: Th, vm: VM) needs { Os } {
     let r = vm.ldv(G_ROUNDS)
@@ -452,100 +493,197 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.bigEnd = 0
     th.line = 0
     th.lineEnd = 0
-    th.color = vm.ldv(G_COLOR)
 }
 
-/// Marks everything that a static field, a class object or a thread leads to.
-@overflow(wrap) fn mark(vm: VM) {
-    let color = vm.ld(G_COLOR) ^ COLOR_BIT
-    let top = vm.ldv(G_TOP)
-    let i = vm.gc.first * MARKS
-    while i < top * MARKS { setAt(vm.gc.lines, i, 0); i += 1 }
-    let work: Vec<u32> = Vec.with_capacity(65536)
+// Most objects die soon, and those that have survived a collection mostly stay: the nodes of the specification, its values, tables. To go through all of these again each time took up to a tenth of the time of a run. So a collection
+// leaves out what is old: what the one before has reached. An old object can only lead to a new one if somebody has written a reference into it since then. Whoever does that takes the bit away that says that it is old, and puts it into a list, and the next collection begins there as well. So old objects
+// that nobody needs any more keep their memory, and what they lead to, until a collection goes through everything.
+
+/// Somebody has written into an old object, see `wrote`. Two threads can come here with the same one at once: the first one puts it into the list.
+@cold @overflow(wrap) pub fn VM.written(vm: VM, o: u32) {
+    loop {
+        let h = vm.ldv(o)
+        if (h & OLD_BITS) == 0 { return () }
+        if vm.cas(o, h, h & ~OLD_BITS) { break }
+    }
+    let i = vm.add(G_WROTE, 1)
+    if i < vm.gc.list { vm.st(WROTE_AT + i, o) }
+}
+/// Whether this collection has to go through everything: if there were too many old objects, see `grown`; if the list of those that were written into is too short; and for those who want to know what is really alive.
+@overflow(wrap) fn VM.wholly(vm: VM) -> bool {
+    if vm.gc.whole || vm.ldv(G_ALL) != 0 || vm.ld(G_ROUNDS) == 0 || vm.ldv(G_WEAK) != 0 || vm.gc.counts.len() > 0 || vm.ld(G_WROTE) > vm.gc.list || vm.ld(G_BUSY) > vm.gc.list { return true }
+    // The stress mode takes both ways.
+    if vm.gc.stress != 0 && vm.ld(G_ROUNDS) % 7 == 0 { return true }
+    vm.tight(vm.ld(G_ALIVE)) || vm.grown(vm.ld(G_ALIVE), vm.ld(G_BASE))
+}
+/// Whether the heap has little room: less than two rounds, or more than a quarter of it is alive. Then every collection goes through everything, and every gap is filled. That needs the least memory: what is old and not needed any more goes at once, and more blocks stay free for large objects and for those who lend some.
+@overflow(wrap) fn VM.tight(vm: VM, alive: u32) -> bool {
+    let own = (vm.own() * LINES).to_u64()
+    vm.gc.spares && (own < vm.gc.round.to_u64() * 2 || alive.to_u64() * 4 > own)
+}
+/// Whether old objects have so many lines now that some of them should be looked through again: more than three quarters of the heap; or if the heap needs a tenth more than it would if every collection went through everything. Then the next one would come when as much again as is alive has been used up, but not before `few`.
+@overflow(wrap) fn VM.grown(vm: VM, alive_: u32, base_: u32) -> bool {
+    let alive = alive_.to_u64()
+    let base = base_.to_u64()
+    let few = std.num.min<u32>(vm.gc.round, vm.own() * LINES / 2).to_u64()
+    alive * 4 > (vm.own() * LINES).to_u64() * 3 || (alive + few) * 10 > (base + std.num.max<u64>(base, few)) * 11
+}
+
+/// What static fields, class objects and threads refer to.
+@overflow(wrap) fn roots(vm: VM) -> Vec<u32> {
+    let r: Vec<u32> = Vec.with_capacity(65536)
     // The last number is none.
     let l: [u32] = STATIC_REFS
     let k: u64 = 1
-    while k < l.len() { reach(vm.ld(l[k - 1]), color, vm, mut work); k += 1 }
+    while k < l.len() { r.push(vm.ld(l[k - 1])); k += 1 }
     let c: u32 = 16
-    while c < CLASS_COUNT { children(classOf(c).r, C_Class, color, vm, mut work); c += 1 }
+    let f: [u32] = CLASS_REFS
+    while c < CLASS_COUNT { let i = fact(C_Class, F_REFS); while i < fact(C_Class + 1, F_REFS) { r.push(vm.ld(classOf(c).r + f[i.to_u64()])); i += 1 }; c += 1 }
     let users: [std.sync.Atomic<u32>] = vm.user.view_of()
     let u: u64 = 0
-    while u < users.len() && users[u].load(std.sync.Ordering.Relaxed) != 0 { reach(users[u].load(std.sync.Ordering.Relaxed), color, vm, mut work); u += 1 }
+    while u < users.len() && users[u].load(std.sync.Ordering.Relaxed) != 0 { r.push(users[u].load(std.sync.Ordering.Relaxed)); u += 1 }
     let id: u32 = 1
     while id < THREADS {
         if vm.t(id, T_STATE) != FREE {
-            reach(vm.t(id, T_OBJ), color, vm, mut work)
-            reach(vm.t(id, T_WAITS), color, vm, mut work)
+            r.push(vm.t(id, T_OBJ))
+            r.push(vm.t(id, T_WAITS))
             let a = vm.t(id, T_BASE)
             let end = vm.t(id, T_SP)
-            while a < end { reach(vm.ld(a), color, vm, mut work); a += 1 }
+            while a < end { r.push(vm.ld(a)); a += 1 }
         }
         id += 1
     }
-    trace(color, vm, mut work)
-    vm.stv(G_COLOR, color)
+    r
 }
-@inline(always) @overflow(wrap) fn reach(o: u32, color: u32, vm: VM, mut work: Vec<u32>) {
-    if o < vm.start { return () }
-    let h = vm.ld(o)
-    if (h & COLOR_BIT) == color { return () }
-    vm.st(o, h ^ COLOR_BIT)
-    work.push(o)
-}
-@inline(always) @overflow(wrap) fn children(o: u32, c: u32, color: u32, vm: VM, mut work: Vec<u32>) {
-    let l: [u32] = CLASS_REFS
-    let k = fact(c, F_REFS)
-    let end = fact(c + 1, F_REFS)
-    while k < end { reach(vm.ld(o + l[k.to_u64()]), color, vm, mut work); k += 1 }
-}
-@overflow(wrap) fn trace(color: u32, vm: VM, mut work: Vec<u32>) {
+/// For tests: whether a collection that has left out what is old has lost something. Goes through everything once more, with a table of its own: each object has to be old now, its lines have to count as used, and so do its words.
+@cold @overflow(wrap) pub fn VM.lossless(vm: VM) -> bool {
+    let seen: Vec<u32> = Vec.new()
+    let i: u32 = 0
+    while i < vm.ldv(G_TOP) * (BLOCK / 32) { seen.push(0); i += 1 }
+    let work = roots(vm)
     let words: u64 = 0
-    let weak = vm.ldv(G_WEAK)
     while work.len() > 0 {
         let o = work[work.len() - 1]
         work.truncate(work.len() - 1)
-        let c = vm.ld(o) & CLASS_MASK
+        if o < vm.start || ((seen[(o >> 5).to_u64()] >> (o & 31)) & 1) != 0 { continue }
+        seen[(o >> 5).to_u64()] |= 1u32 << (o & 31)
+        if (vm.ld(o) & OLD_BITS) != vm.ld(G_LIVE) { return false }
+        let c = vm.cls(o)
         let n: u32 = 0
         if c >= CLASS_COUNT {
             let u = userClass(c, vm)
             n = u.words_(vm).to_u32()
-            let l = u.refs_(vm).r
-            let k = vm.ld(l + 1)
-            while k > 0 { k -= 1; reach(vm.ld(o + vm.ld(l + 2 + k)), color, vm, mut work) }
+            let k = vm.ld(u.refs_(vm).r + 1)
+            while k > 0 { k -= 1; work.push(vm.ld(o + vm.ld(u.refs_(vm).r + 2 + k))) }
         } else if c > A_REF {
             n = fact(c, F_WORDS)
-            children(o, c, color, vm, mut work)
-        } else if c == A_REF {
-            let l = vm.ld(o + 1)
-            n = l + 3
-            let i: u32 = if o == weak { l } else { 0 }
-            while i < l { reach(vm.ld(o + 3 + i), color, vm, mut work); i += 1 }
-        } else { n = arrayWords(c, vm.ld(o + 1)).to_u32() }
+            let l: [u32] = CLASS_REFS
+            let k = fact(c, F_REFS)
+            while k < fact(c + 1, F_REFS) { work.push(vm.ld(o + l[k.to_u64()])); k += 1 }
+        } else if c == A_REF { n = vm.ld(o + 1) + 3; let k: u32 = 3; while k < n { work.push(vm.ld(o + k)); k += 1 } } else { n = arrayWords(c, vm.ld(o + 1)).to_u32() }
         words += n.to_u64()
-        if vm.gc.counts.len() > 0 { let k = if c >= CLASS_COUNT { 0 } else { c * 2 }; setAt(vm.gc.counts, k, at(vm.gc.counts, k) + 1); setAt(vm.gc.counts, k + 1, at(vm.gc.counts, k + 1) + n) }
-        // A large object can also lie in a block for small ones, if it fitted into a gap.
         if n >= LARGE && at(vm.gc.blocks, o / BLOCK) == B_LARGE { continue }
-        use(o / LINE, (o + n - 1) / LINE, vm)
+        let line = o / LINE
+        while line <= (o + n - 1) / LINE { if ((at(vm.gc.kept, line >> 5) >> (line & 31)) & 1) == 0 { return false }; line += 1 }
     }
-    vm.st64(G_WORDS, words)
+    words <= vm.ld64(G_WORDS)
+}
+
+/// Marks everything new that a static field, a class object, a thread or a written object leads to; or, with `whole`, everything.
+@overflow(wrap) fn mark(whole: bool, vm: VM) {
+    // With the other bit, all old objects look as if nobody had reached them. New ones and those in the list have none, so it's the same for them.
+    let live = if whole { vm.ld(G_LIVE) ^ OLD_BITS } else { vm.ld(G_LIVE) }
+    let work: Vec<u32> = Vec.with_capacity(65536)
+    let words: u64 = 0
+    if whole {
+        let top = vm.ldv(G_TOP)
+        let i = vm.gc.first * MARKS
+        while i < top * MARKS { setAt(vm.gc.kept, i, 0); i += 1 }
+        vm.st(G_BUSY, 0)
+    } else {
+        words = vm.ld64(G_WORDS)
+        let n = vm.ld(G_WROTE)
+        let i: u32 = 0
+        while i < n { let o = vm.ld(WROTE_AT + i); vm.st(o, (vm.ld(o) & ~OLD_BITS) | live); i += 1 }
+        i = 0
+        while i < n { let _ = look(vm.ld(WROTE_AT + i), live, 0, vm, mut work); i += 1 }
+        i = 0
+        let many = vm.ld(G_BUSY)
+        while i < many { let _ = look(vm.ld(BUSY_AT + i), live, 0, vm, mut work); i += 1 }
+    }
+    vm.st(G_WROTE, 0)
+    for o in roots(vm) { reach(o, live, vm, mut work) }
+    let weak = vm.ldv(G_WEAK)
+    vm.st64(G_WORDS, words + trace(live, weak, vm, mut work))
+    vm.stv(G_LIVE, live)
     if weak == 0 { return () }
     let i: u32 = 0
     while i < vm.ld(weak + 1) {
         let o = vm.ld(weak + 3 + i)
-        if o >= vm.start && (vm.ld(o) & COLOR_BIT) != color { vm.st(weak + 3 + i, 0) }
+        if o >= vm.start && (vm.ld(o) & live) == 0 { vm.st(weak + 3 + i, 0) }
         i += 1
     }
+}
+@inline(always) @overflow(wrap) fn reach(o: u32, live: u32, vm: VM, mut work: Vec<u32>) {
+    if o < vm.start { return () }
+    let h = vm.ld(o)
+    if (h & live) != 0 { return () }
+    vm.st(o, (h & ~OLD_BITS) | live)
+    work.push(o)
+}
+@inline(always) @overflow(wrap) fn children(o: u32, c: u32, live: u32, vm: VM, mut work: Vec<u32>) {
+    let l: [u32] = CLASS_REFS
+    let k = fact(c, F_REFS)
+    let end = fact(c + 1, F_REFS)
+    while k < end { reach(vm.ld(o + l[k.to_u64()]), live, vm, mut work); k += 1 }
+}
+/// Goes to all objects that this one refers to, and answers how many words it has. `weak`: an array that doesn't keep its elements, or 0.
+@inline(always) @overflow(wrap) fn look(o: u32, live: u32, weak: u32, vm: VM, mut work: Vec<u32>) -> u32 {
+    let c = vm.ld(o) & CLASS_MASK
+    if c >= CLASS_COUNT {
+        let u = userClass(c, vm)
+        let l = u.refs_(vm).r
+        let k = vm.ld(l + 1)
+        while k > 0 { k -= 1; reach(vm.ld(o + vm.ld(l + 2 + k)), live, vm, mut work) }
+        return u.words_(vm).to_u32()
+    }
+    if c > A_REF { children(o, c, live, vm, mut work); return fact(c, F_WORDS) }
+    if c < A_REF { return arrayWords(c, vm.ld(o + 1)).to_u32() }
+    let l = vm.ld(o + 1)
+    let i: u32 = if o == weak { l } else { 0 }
+    while i < l { reach(vm.ld(o + 3 + i), live, vm, mut work); i += 1 }
+    l + 3
+}
+@inline(always) fn isBusy(c: u32, vm: VM) -> bool { if c >= CLASS_COUNT { busyUser(c, vm) } else { busy(c) } }
+/// Goes on until nothing is left to look at. Answers how many words all of these objects have.
+@overflow(wrap) fn trace(live: u32, weak: u32, vm: VM, mut work: Vec<u32>) -> u64 {
+    let words: u64 = 0
+    while work.len() > 0 {
+        let o = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let n = look(o, live, weak, vm, mut work)
+        words += n.to_u64()
+        // From now on it's old, and it stays in the list as long as it's there. What goes through everything makes the list anew.
+        if isBusy(vm.ld(o) & CLASS_MASK, vm) { let k = vm.ld(G_BUSY); vm.st(G_BUSY, k + 1); if k < vm.gc.list { vm.st(BUSY_AT + k, o) } }
+        if vm.gc.counts.len() > 0 { let c = vm.ld(o) & CLASS_MASK; let k = if c >= CLASS_COUNT { 0 } else { c * 2 }; setAt(vm.gc.counts, k, at(vm.gc.counts, k) + 1); setAt(vm.gc.counts, k + 1, at(vm.gc.counts, k + 1) + n) }
+        // A large object can also lie in a block for small ones, if it fitted into a gap.
+        if n >= LARGE && at(vm.gc.blocks, o / BLOCK) == B_LARGE { continue }
+        use(vm.gc.kept, o / LINE, (o + n - 1) / LINE)
+    }
+    words
 }
 
 /// Finds out which blocks are free, and which have room. All threads stand still during a collection, and `busy` of them use up the memory that it finds. So the more there are, the more
 /// they get before the next one: otherwise 16 threads would stand still 16 times as often as one, 5 to 20 % of the time. A third of the heap is what Java's collectors use for new objects.
-/// Answers how many blocks have no memory.
-@overflow(wrap) fn sweep(busy: u32, vm: VM) -> u32 {
-    let color = vm.ld(G_COLOR)
+/// Answers how many blocks have no memory. `all`: takes every gap.
+@overflow(wrap) fn sweep(busy: u32, all: bool, vm: VM) -> u32 {
+    let live = vm.ld(G_LIVE)
     let top = vm.ldv(G_TOP)
-    let parts: u32 = 0
     let frees: u32 = 0
     let alive: u32 = 0
+    // How many free lines there are in blocks with 1 to 63 of them, 64 to 127, and so on.
+    let rooms: Vec<u32> = Vec.with_capacity(LINES.to_u64() / 64)
+    while rooms.len() < LINES.to_u64() / 64 { rooms.push(0) }
     let gone: u32 = 0
     // Some of those without memory get it again, for small objects: else these would use up the addresses behind the others, which large ones need.
     // And as many as the heap has got back from somebody who had their memory: see `unlend`.
@@ -555,16 +693,19 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     while b < top {
         let s = at(vm.gc.blocks, b)
         if s == B_SMALL || s == B_FREE || s == B_TAKEN {
-            let used = marked(b, vm)
+            let used: u32 = 0
+            let k = b * MARKS
+            while k < (b + 1) * MARKS { let w = at(vm.gc.kept, k); setAt(vm.gc.lines, k, w); used += std.u32.popcount(w); k += 1 }
             alive += used
             if used == 0 { setAt(vm.gc.blocks, b, B_FREE); setAt(vm.gc.free, frees, b); frees += 1 } else {
                 setAt(vm.gc.blocks, b, B_SMALL)
-                if used < LINES { setAt(vm.gc.part, parts, b); setAt(vm.gc.room, b, LINES); parts += 1 }
+                setAt(vm.gc.room, b, LINES - used)
+                rooms[((LINES - used) / 64).to_u64()] += LINES - used
             }
             if vm.gc.stress != 0 { poison(b, vm) }
         } else if s == B_LARGE {
             let h = vm.ld(b * BLOCK)
-            let kept = (h & COLOR_BIT) == color
+            let kept = (h & live) != 0
             let n: u32 = 1
             while b + n < top && at(vm.gc.blocks, b + n) == B_MORE { n += 1 }
             if kept { alive += n * LINES } else {
@@ -575,6 +716,16 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         } else if s == B_GONE { if back > 0 { back -= 1; setAt(vm.gc.blocks, b, B_FREE); setAt(vm.gc.free, frees, b); frees += 1 } else { gone += 1 } }
         b += 1
     }
+    let whole = vm.own() * LINES
+    let few = std.num.min<u32>(vm.gc.round, whole / 2)
+    let budget = std.num.max<u32>(few, std.num.min<u32>(vm.gc.round * std.num.max<u32>(std.num.min<u32>(busy, 32), vm.ld(G_PACE)), whole / 3))
+    // If the next one has to go through everything, it has to be worth it.
+    if vm.gc.whole || vm.gc.counts.len() > 0 || vm.tight(alive) || vm.grown(alive, if alive < vm.ld(G_BASE) { alive } else { vm.ld(G_BASE) }) { budget = std.num.max<u32>(budget, alive) }
+    let least = if all { 1u32 } else { vm.least(rooms, frees, alive, budget, gone) }
+    vm.st(G_LEAST, least)
+    let parts: u32 = 0
+    b = vm.gc.first
+    while b < top { if at(vm.gc.blocks, b) == B_SMALL && at(vm.gc.room, b) >= least { setAt(vm.gc.part, parts, b); parts += 1 }; b += 1 }
     vm.stv(G_PART_AT, 0)
     vm.stv(G_PART_END, parts)
     let c: u32 = 0
@@ -585,11 +736,22 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     vm.stv(G_ALIVE, alive)
     vm.stv(G_SPENT, 0)
     if vm.ldv(G_BEFORE) != 0 { vm.stv(G_BEFORE, NONE) }
-    let all = vm.own() * LINES
-    let few = std.num.min<u32>(START_BUDGET, all / 2)
-    vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.max<u32>(few, std.num.min<u32>(START_BUDGET * std.num.min<u32>(busy, 32), all / 3))))
+    vm.stv(G_BUDGET, budget)
     if vm.own() > vm.ld(G_MOST) { vm.stv(G_MOST, std.num.max<u32>(vm.ld(G_MOST), std.num.min<u32>(vm.own(), vm.gc.max - vm.gc.first - gone))) }
     gone
+}
+/// How many free lines a block must have so that a thread fills it. Nearly all objects die soon, but the few that stay lie in most of the blocks that a round has used. To fill all gaps between them, 800 bytes each on average, took up to a tenth of the time of a run. So the emptiest blocks come first,
+/// and only as many as the next round needs, together with the free ones and with some that were never used: the heap gets at most half as many blocks again as it needs, and at most half of those that it may have. If that isn't enough, it's 1, and every gap counts.
+/// So it is when the heap already has all blocks that it may have: a large object needs some of them in a row, nothing ever moves, and with a few objects in every block the heap would need more memory than it may have, see `wider`.
+@overflow(wrap) fn VM.least(vm: VM, rooms: Vec<u32>, frees: u32, alive: u32, budget: u32, gone: u32) -> u32 {
+    let had = vm.ldv(G_TOP) - vm.gc.first - gone
+    if had >= vm.own() || vm.tight(alive) { return 1 }
+    let may = std.num.min<u32>((alive / LINES + budget / LINES) / 2 * 3, vm.own() / 2)
+    let have = (frees + (if may > had { std.num.min<u32>(may - had, vm.ld(G_LIMIT) - vm.ldv(G_TOP)) } else { 0 })).to_u64() * LINES.to_u64()
+    let k = rooms.len()
+    // Below that there are too few lines for a try.
+    while k > 1 { if have >= budget.to_u64() { return k.to_u32() * 64 }; k -= 1; have += rooms[k].to_u64() }
+    if have >= budget.to_u64() { 64 } else { 1 }
 }
 /// Says up to where blocks can be used, if `gone` of them have no memory: so many more can lie behind the others. There are never more of them than addresses for that, see `elsewhere`.
 @overflow(wrap) fn VM.settle(vm: VM, gone: u32) needs { Os } {

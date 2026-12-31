@@ -223,7 +223,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 		if (opDefEvaluator != null) {
 			for (final ModuleNode m : Tool.modules(this.moduleTbl.getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) { Ours.look(d, this.defns.get(d.getName())); } } // sTLA+
 			specObj.processConstantDefns(this.defns);
-			this.quick(Tool.modules(this.moduleTbl.getModuleNodes())); // sTLA+
+			this.constants(Tool.modules(this.moduleTbl.getModuleNodes())); // sTLA+
 
 			// Pre-evaluate all the definitions in the spec that are constants.
 			processConstantDefns();
@@ -257,14 +257,12 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> constantDefns = new HashMap<>();
 
     /** sTLA+: see `Tool.constants`. */
-    private void quick(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all); }
-    /** sTLA+: the value of a definition without arguments. */
-    private IValue whole(final ExprNode e) { return this.debugged || !(this.opDefEvaluator instanceof Tool) ? opDefEvaluator.eval(e, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD) : ((Tool) this.opDefEvaluator).whole(e, tlc2.tool.EvalControl.Clear); }
+    private void constants(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all); }
     /** sTLA+: one more definition has its value: what anybody has found out about it, or about one that uses it, need not hold any more. */
-    private void valued() { tlc2.value.impl.Again.valued(); this.quick(null); }
+    private void valued(final tla2sany.semantic.SymbolNode... l) { tlc2.value.impl.Again.valued(); for (final tla2sany.semantic.SymbolNode n : l) n.valued(); }
     // All workers share the value, so it has to be normalized before they read it.
     private IValue evalConstantDefn(final ExprNode body) {
-        final IValue val = this.whole(body); // sTLA+
+        final IValue val = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
         val.deepNormalize();
         if (!this.debugged) tlc2.value.impl.Again.constant(val); // sTLA+
         return val;
@@ -309,7 +307,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
           if (opDef.getArity() == 0) {
             try {
             	// sTLA+: as `evalConstantDefn`, with a look at the value before it is normalized: each use of the constant gets it like that
-            	final IValue defVal = this.whole(opDef.getBody()); // sTLA+
+            	final IValue defVal = opDefEvaluator.eval(opDef.getBody(), Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
             	final boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
             	defVal.deepNormalize();
             	opDef.setToolObject(toolId, defVal);
@@ -353,7 +351,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             	}
             	// sTLA+: the lookup still finds the definition, but the evaluation of the constant takes this value, see `Tool.evalApplImpl`
             	if (steady) { steadies.put(consts[i], (tlc2.value.impl.Value) defVal); if (opDefEvaluator instanceof Tool) ((Tool) opDefEvaluator).begins(this); } else { steadies.remove(consts[i]); }
-            	this.valued(); // sTLA+
+            	this.valued(consts[i], opDef); // sTLA+
 
             	constantDefns.computeIfAbsent(mod, key -> new HashMap<OpDefOrDeclNode, Object>()).put(opDef, defVal);
             } catch (Assert.TLCRuntimeException | EvalException e) {
@@ -400,7 +398,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 // System.err.println(opName);
                 final Object val = evalConstantDefn(opDef.getBody());
                 opDef.setToolObject(toolId, val);
-                this.valued(); // sTLA+
+                this.valued(opDef); // sTLA+
                 Object def = this.defns.get(opName);
                 if (def == opDef) {
 					this.defns.put(opName, val);

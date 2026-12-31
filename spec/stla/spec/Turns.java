@@ -176,9 +176,15 @@ public final class Turns {
   }
   /** A worker has come to an error, but somebody has reported one already, and it has to wait for that. */
   public void late(int me, long next) { if (!counts) return; boolean again; synchronized (this) { again = in[me << LINE] == FAILED; through(me, next); in[me << LINE] = FAILED; notifyAll(); } if (again) last(me); }
+  /** How large the stack of a thread is. */
+  private static final double MEGABYTES = stack() / 1048576.;
+  private static long stack() {
+    long b = 0; try { for (String s : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) if (s.startsWith("-Xss")) b = size(s.substring(4)); else if (s.startsWith("-XX:ThreadStackSize=")) b = 1024 * size(s.substring(20)); } catch (RuntimeException e) { } return Math.min(1 << 30, b <= 0 ? 1 << 20 : b);
+  }
+  private static long size(String s) { int n = s.length() - 1; int k = "kKmMgG".indexOf(s.charAt(n)); return Long.parseLong(k < 0 ? s : s.substring(0, n)) << (k < 0 ? 0 : 10 * (k / 2 + 1)); }
   private double time(Throwable e) {
     // Java has to come back out of all calls, one after the other: that takes longer with a larger stack.
-    if (e instanceof StackOverflowError) return (TEXT + PLACE) * Math.max(1, Tool.megabytes());
+    if (e instanceof StackOverflowError) return (TEXT + PLACE) * Math.max(1, MEGABYTES);
     boolean place = e instanceof util.Assert.TLCDetailedRuntimeException;
     return TEXT + (place && !Hush.placed ? PLACE : 0) + (((IdThread) Thread.currentThread()).pretty && !tlc2.value.Values.printed ? VALUE : 0);
   }

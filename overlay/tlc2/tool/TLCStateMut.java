@@ -43,6 +43,8 @@ public final class TLCStateMut extends TLCState implements Serializable {
    * is always the same one as long as no variable gets another value. Only with a VIEW it is worked out each time: that evaluates an expression, and it can print something.
    */
   private volatile long print;
+  /** sTLA+: see `twin`. */
+  private transient TLCStateMut twin;
   private static ITool mytool = null;
 
   /**
@@ -65,7 +67,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
   {
       vars = variables;
       IValue[] vals = new IValue[vars.length];
-      Empty = new TLCStateMut(vals);
+      Empty = new TLCStateMut(vals); none = still(new TLCStateMut(new IValue[vars.length])); // sTLA+: `none`
 
       // SZ 10.04.2009: since this method is called exactly one from Spec#processSpec
       // moved the call of UniqueString#setVariables to that place
@@ -110,7 +112,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
   public final TLCState bind(UniqueString name, IValue value) {
 	  // Note, tla2sany.semantic.OpApplNode.toString(Value) relies on this ordering.
     int loc = name.getVarLoc();
-    this.values[loc] = value; this.print = 0;
+    this.values[loc] = value; this.print = 0; if (this.twin != null) this.twin = null;
     return this;
   }
 
@@ -120,7 +122,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
   
   public final TLCState unbind(UniqueString name) {
     int loc = name.getVarLoc();
-    this.values[loc] = null; this.print = 0;
+    this.values[loc] = null; this.print = 0; if (this.twin != null) this.twin = null;
     return this;
   }
 
@@ -163,6 +165,13 @@ public final class TLCStateMut extends TLCState implements Serializable {
     System.arraycopy(this.values, 0, vals, 0, len);
     return copy(new TLCStateMut(vals));
   }
+
+  /** sTLA+: a state gets its level from the one before it, and `TLCGet("level")` asks for that. The empty state belongs to all workers, so its copy is made before there are any. */
+  @Override public final TLCState twin() {
+    if (this == Empty) return none; TLCStateMut t = this.twin; if (t == null || t.getLevel() != this.getLevel()) this.twin = t = still((TLCStateMut) this.copy()); return t;
+  }
+  private static TLCStateMut none; private static TLCStateMut still(final TLCStateMut t) { t.twin = t; return t; }
+  @Override public final void rest() { this.twin = null; }
 
   public final TLCState deepCopy() {
     int len = this.values.length;
@@ -346,7 +355,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
 
   public final void read(IValueInputStream vis) throws IOException {
     super.read(vis);
-    int len = this.values.length; this.print = 0;
+    int len = this.values.length; this.print = 0; this.twin = null;
     for (int i = 0; i < len; i++) {
       this.values[i] = vis.read();
     }

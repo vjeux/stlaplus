@@ -82,6 +82,10 @@ public abstract class TLCState implements Serializable {
   public abstract IValue lookup(UniqueString var);
   public abstract boolean containsKey(UniqueString var);
   public abstract TLCState copy();
+  /** sTLA+: a copy for somebody who only looks at it. As long as this state doesn't change, all of them get the same one. */
+  public TLCState twin() { return copy(); }
+  /** sTLA+: it waits now, and nobody asks for values in it until it is taken out. So it lets go of what it only has for these. */
+  public void rest() { }
   public abstract TLCState deepCopy();
   public abstract StateVec addToVec(StateVec states);
   public abstract void deepNormalize();

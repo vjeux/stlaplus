@@ -5,13 +5,13 @@ namespace stla
 // After each step the objects that are still in use must be whole, no two of them may share a word, and new memory must be clean.
 
 /// An object as the test knows it: where it is, its words, and the number that all its words have.
-@derive(Copy) struct Known { at: u32, words: u32, mark: u32 }
+@derive(Copy) struct Piece { at: u32, words: u32, mark: u32 }
 
 struct Lab { vm: VM, stacks: u32, lends: u32 }
 
 /// A heap with room for `blocks` blocks, and `more` blocks of addresses. There can be only one in a process, as in the program: memory.c gives its block away once.
 /// Class objects and statics are left empty: there is nothing in them that could be reached.
-@overflow(wrap) fn Lab.new(blocks: u32, more: u32, stress: u32) -> Lab needs { Os, std.Unsafe } {
+@overflow(wrap) fn Lab.new(blocks: u32, more: u32, stress: u32, list: u32 = LIST, round: u32 = START_BUDGET, spares: bool = false) -> Lab needs { Os, std.Unsafe } {
     let words = (HEAP_START + blocks * BLOCK).to_u64()
     let bytes = words * 4
     assert Os.reserve(WHOLE * 4, bytes) == 0
@@ -30,7 +30,7 @@ struct Lab { vm: VM, stacks: u32, lends: u32 }
         longLocks: Vec.zeroed_atomic_u32(1024)
         raw: Pairs.outside(65536)
         start: HEAP_START
-        gc: Mem.new(HEAP_START, words.to_u32(), more, stress, false)
+        gc: Mem.new(HEAP_START, words.to_u32(), more, stress, false, false, list, round, spares)
         park: Park.new()
         options: Vec.new()
         env: Vec.new()
@@ -51,16 +51,17 @@ struct Lab { vm: VM, stacks: u32, lends: u32 }
     let top = vm.ld(G_TOP)
     if top > vm.gc.first { vm.clear(vm.gc.first * BLOCK, top * BLOCK) }
     let b = vm.gc.first
-    while b < vm.gc.max { setAt(vm.gc.blocks, b, B_FRESH); let k: u32 = 0; while k < MARKS { setAt(vm.gc.lines, b * MARKS + k, 0); k += 1 }; b += 1 }
+    while b < vm.gc.max { setAt(vm.gc.blocks, b, B_FRESH); let k: u32 = 0; while k < MARKS { setAt(vm.gc.lines, b * MARKS + k, 0); setAt(vm.gc.kept, b * MARKS + k, 0); k += 1 }; b += 1 }
     let reached = vm.ld(G_REACH)
     let a = CONTROL
     while a < CONTROL + 32 * 16 { vm.st(a, 0); a += 1 }
+    vm.st(G_LIVE, OLD_ONE)
     vm.st(G_TOP, vm.gc.first)
     vm.st(G_LARGE_AT, vm.gc.first)
     vm.st(G_MOST, vm.gc.most)
     vm.st(G_LIMIT, vm.gc.first + vm.gc.most)
     vm.st(G_REACH, std.num.max<u32>(reached, vm.gc.first + vm.gc.most))
-    vm.st(G_BUDGET, std.num.min<u32>(START_BUDGET, vm.gc.most * LINES / 2))
+    vm.st(G_BUDGET, std.num.min<u32>(vm.gc.round, vm.gc.most * LINES / 2))
     vm.st(G_STOP, 0)
     let id: u32 = 1
     while id < 16 { let k: u32 = 0; while k < T_WORDS { vm.setT(id, k, 0); k += 1 }; id += 1 }
@@ -74,13 +75,13 @@ const KEEP: u32 = 4096
     lab.vm.setT(id, T_BASE, base)
     lab.vm.setT(id, T_SP, base)
     lab.vm.setT(id, T_STATE, OUTSIDE)
-    let th = Th { sp: base, limit: base + KEEP, low: 0, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0, full: 0 }
+    let th = Th { sp: base, limit: base + KEEP, low: 0, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, spare: 0, full: 0 }
     th.inside(lab.vm)
     th
 }
 
 /// Takes memory for an array of bytes with `n` words in all, and writes its number into all of them. False if there is no more memory.
-@overflow(wrap) fn VM.make(vm: VM, n: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool needs { Os } {
+@overflow(wrap) fn VM.make(vm: VM, n: u32, mark: u32, mut have: Vec<Piece>, mut th: Th) -> bool needs { Os } {
     let p = try { alloc(A_BYTE, n, vm, mut th)? } catch { x => 0 }
     if p == 0 { return false }
     assert p >= vm.start && p + n <= vm.gc.max * BLOCK
@@ -92,12 +93,12 @@ const KEEP: u32 = 4096
     while i < n { vm.st(p + i, mark); i += 1 }
     // The place on the shadow stack says that it is in use.
     vm.st(vm.t(th.id, T_BASE) + have.len().to_u32(), p)
-    have.push(Known { at: p, words: n, mark: mark })
+    have.push(Piece { at: p, words: n, mark: mark })
     th.sp = vm.t(th.id, T_BASE) + have.len().to_u32()
     true
 }
 /// Forgets one of the objects.
-@overflow(wrap) fn VM.lose(vm: VM, k: u64, mut have: Vec<Known>, mut th: Th) {
+@overflow(wrap) fn VM.lose(vm: VM, k: u64, mut have: Vec<Piece>, mut th: Th) {
     let last = have.len() - 1
     let base = vm.t(th.id, T_BASE)
     have[k] = have[last]
@@ -107,7 +108,7 @@ const KEEP: u32 = 4096
     th.sp = base + last.to_u32()
 }
 /// Whether all objects are what they were.
-@overflow(wrap) fn VM.whole(vm: VM, have: Vec<Known>) -> bool {
+@overflow(wrap) fn VM.whole(vm: VM, have: Vec<Piece>) -> bool {
     for o in have {
         if (vm.ld(o.at) & CLASS_MASK) != A_BYTE || vm.ld(o.at + 1) != (o.words - 2) * 4 { return false }
         let i: u32 = 2
@@ -120,7 +121,7 @@ const KEEP: u32 = 4096
 const SIZES: [u32; 6] = [3, 9, 200, 4095, 4096, 16500]
 
 /// One step of a program. 0 to 5 make an object, 6 forgets the oldest, 7 the newest, 8 collects.
-fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool needs { Os } {
+fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Piece>, mut th: Th) -> bool needs { Os } {
     // The end of the memory by time is not what this is about.
     vm.st(G_TIGHT, 0)
     if s < 6 { return vm.make(SIZES[s.to_u64()], mark, mut have, mut th) }
@@ -141,7 +142,7 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
     while p < last {
         lab.empty()
         let th = lab.thread(1)
-        let have: Vec<Known> = Vec.new()
+        let have: Vec<Piece> = Vec.new()
         let left = p
         k = 0
         while k < length {
@@ -169,7 +170,7 @@ fn VM.step(vm: VM, s: u32, mark: u32, mut have: Vec<Known>, mut th: Th) -> bool 
     top <= vm.ld(G_LIMIT) && vm.ld(G_LIMIT) <= vm.ld(G_REACH) && vm.ld(G_LIMIT) <= vm.gc.max && have + (vm.ld(G_LIMIT) - top) == vm.ld(G_MOST) && gone <= vm.gc.max - vm.gc.first - vm.ld(G_MOST) && vm.ld(G_MOST) <= 2 * vm.gc.most
 }
 /// Whether there would have been room for `n` words: looks at every place of the heap, and knows only the objects in use.
-@overflow(wrap) fn VM.fits_(vm: VM, n: u32, have: Vec<Known>, th: Th) -> bool {
+@overflow(wrap) fn VM.fits_(vm: VM, n: u32, have: Vec<Piece>, th: Th) -> bool {
     let used: Vec<bool> = Vec.new()
     let lines = (vm.gc.max - vm.gc.first) * LINES
     let i: u32 = 0
@@ -220,7 +221,7 @@ test "every program of 5 steps, a collection at every second step" { let (n, ful
 @overflow(wrap) fn Lab.work(lab: Lab, id: u32, steps: u32, seed: u64) -> u64 needs { Os } {
     let vm = lab.vm
     let th = lab.thread(id)
-    let have: Vec<Known> = Vec.new()
+    let have: Vec<Piece> = Vec.new()
     let r = seed * 1000003 + id.to_u64() * 7919 + 1
     let full: u64 = 0
     let i: u32 = 0
@@ -278,16 +279,20 @@ const LENDER: u32 = CONTROL + 31 * 16 + 15
 const LENT_HERE: u32 = CONTROL + 30 * 16 + 15
 const LENT_EVER: u32 = CONTROL + 30 * 16 + 14
 
-/// Long random programs of one thread, where a failure must be right.
-@overflow(wrap) fn alone(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u32) needs { Os, std.Unsafe } {
-    let lab = Lab.new(blocks, more, stress)
+/// Long random programs of one thread, where a failure must be right. `missing`: so many blocks more the heap could have, but it doesn't get them. Then it isn't as large as it may be, and it has to come to the small gaps all the same before it says that there is no memory. `round`: how many blocks may be used up between two collections, if not as many as usual.
+@overflow(wrap) fn alone(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64, missing: u32 = 0, round: u32 = 0) -> (u64, u32) needs { Os, std.Unsafe } {
+    let made = Lab.new(blocks, more, stress, 65536, if round == 0 { START_BUDGET } else { round * LINES })
+    let vm = made.vm
+    vm.gc.most += missing
+    let lab = Lab { vm: vm, stacks: made.stacks, lends: made.lends }
     let full: u64 = 0
     let rounds: u32 = 0
     let seed: u64 = 0
     while seed < seeds {
         lab.empty()
+        if missing > 0 { lab.vm.st(G_MOST, blocks); lab.vm.st(G_LIMIT, lab.vm.gc.first + blocks); lab.vm.st(G_REACH, lab.vm.gc.first + blocks) }
         let th = lab.thread(1)
-        let have: Vec<Known> = Vec.new()
+        let have: Vec<Piece> = Vec.new()
         let r = seed * 1000003 + 5
         let i: u32 = 0
         while i < steps {
@@ -311,6 +316,40 @@ const LENT_EVER: u32 = CONTROL + 30 * 16 + 14
     (full, rounds)
 }
 
+/// The system doesn't give the heap all of its blocks. Nearly empty ones have something every 168 lines, and one is half full, with 512 free lines in a row. They leave more than enough room for a round, so that one isn't filled again. But an object of 300 lines only fits there, and has to get that place before anybody hears that there is no memory.
+@overflow(wrap) fn squeezed() needs { Os, std.Unsafe } {
+    let lab = Lab.new(8, 0, 0, 65536, LINES)
+    let vm = lab.vm
+    vm.gc.most += 8
+    let half: u32 = 0
+    while half < 8 {
+        lab.empty()
+        vm.st(G_MOST, 8)
+        vm.st(G_LIMIT, vm.gc.first + 8)
+        vm.st(G_REACH, vm.gc.first + 8)
+        let th = lab.thread(1)
+        let have: Vec<Piece> = Vec.new()
+        while have.len() < 2048 { vm.st(G_TIGHT, 0); assert vm.make(4 * LINE, 1, mut have, mut th) }
+        let i = have.len()
+        while i > 0 {
+            i -= 1
+            let l = have[i].at / LINE
+            let k = l % LINES
+            if !(if l / LINES == vm.gc.first + half { k < LINES / 2 } else { k % 168 == 0 }) { vm.lose(i, mut have, mut th) }
+        }
+        vm.st(G_TIGHT, 0)
+        let rounds = vm.ld(G_ROUNDS)
+        assert vm.make(300 * LINE, 2, mut have, mut th)
+        assert have[have.len() - 1].at / BLOCK == vm.gc.first + half
+        // It has come to this in the second try, or the test shows nothing.
+        assert vm.ld(G_ROUNDS) == rounds + 2 && vm.ld(G_LEAST) == 1
+        assert vm.whole(have)
+        assert vm.within()
+        half += 1
+    }
+}
+test "a place that only every gap has, where the heap doesn't get all of its blocks" { provide { Os, std.Unsafe } { squeezed(); } }
+
 /// The same with somebody who takes the memory of free blocks for something outside of the heap, and gives it back. What they have has to be missing here, and nothing else.
 @overflow(wrap) fn lending(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u64) needs { Os, std.Unsafe } {
     let lab = Lab.new(blocks, more, stress)
@@ -321,7 +360,7 @@ const LENT_EVER: u32 = CONTROL + 30 * 16 + 14
     while seed < seeds {
         lab.empty()
         let th = lab.thread(1)
-        let have: Vec<Known> = Vec.new()
+        let have: Vec<Piece> = Vec.new()
         let r = seed * 1000003 + 7
         let i: u32 = 0
         while i < steps {
@@ -367,6 +406,8 @@ test "2 to 8 threads and blocks that are lent, 40 blocks and 40 more, forced col
 test "one thread, long random programs, 4 blocks" { let (full, rounds) = provide { Os, std.Unsafe } { alone(4, 0, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
 test "one thread, long random programs, 12 blocks" { let (full, rounds) = provide { Os, std.Unsafe } { alone(12, 0, 0, 20000, 10) }; assert full > 0 && rounds > 0 }
 test "one thread, long random programs, 30 blocks, forced collections" { let (full, rounds) = provide { Os, std.Unsafe } { alone(30, 0, 50, 20000, 5) }; assert rounds > 0 }
+test "one thread, long random programs, 12 blocks of 20, 3 for each round" { let (full, rounds) = provide { Os, std.Unsafe } { alone(12, 0, 0, 20000, 10, 8, 3) }; assert full > 0 && rounds > 0 }
+test "one thread, long random programs, 30 blocks of 50, 4 for each round" { let (full, rounds) = provide { Os, std.Unsafe } { alone(30, 0, 0, 20000, 10, 20, 4) }; assert full > 0 && rounds > 0 }
 test "2 to 8 threads, long random programs, 12 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(12, 0, 0, 20000, 14) }; assert rounds > 0 }
 test "2 to 8 threads, long random programs, 50 blocks" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(50, 0, 0, 20000, 14) }; assert rounds > 0 }
 test "2 to 8 threads, long random programs, 40 blocks, forced collections" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(40, 0, 50, 20000, 7) }; assert rounds > 0 }
@@ -381,3 +422,698 @@ test "one thread, long random programs, 30 blocks and 9 more, forced collections
 test "2 to 8 threads, long random programs, 12 blocks and 12 more" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(12, 12, 0, 20000, 14) }; assert rounds > 0 }
 test "2 to 8 threads, long random programs, 50 blocks and 20 more" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(50, 20, 0, 20000, 14) }; assert rounds > 0 }
 test "2 to 8 threads, long random programs, 40 blocks and 40 more, forced collections" { let (full, rounds) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { together(40, 40, 50, 20000, 7) }; assert rounds > 0 }
+
+// ---------------------------------------------------------------- old and new objects
+
+/// The collector goes through everything only now and then, and else through what is new. So here are objects that refer to each other, and random programs that make some, let go of some and write into old ones, in every way that the runtime has. The test knows for each array what is in it.
+struct Web { at: Vec<u32>, to: Vec<Vec<u64>>, live: Vec<bool> }
+const NOBODY: u64 = 1u64 << 40
+fn Web.empty() -> Web { Web { at: Vec.new(), to: Vec.new(), live: Vec.new() } }
+/// Which ones can be reached from these, by what the test knows.
+@overflow(wrap) fn Web.reached(w: Web, held: Vec<u64>) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.new()
+    for _ in w.at { seen.push(false) }
+    let work: Vec<u64> = Vec.new()
+    for h in held { if h != NOBODY { work.push(h) } }
+    while work.len() > 0 { let k = work[work.len() - 1]; work.truncate(work.len() - 1); if seen[k] { continue }; seen[k] = true; for b in w.to[k] { if b != NOBODY { work.push(b) } } }
+    seen
+}
+/// Whether each of these is what it was. The last thing in each array is another one, with the array's number.
+@overflow(wrap) fn Web.whole(w: Web, vm: VM, seen: Vec<bool>) -> bool {
+    let k: u64 = 0
+    while k < w.at.len() {
+        if seen[k] {
+            let o = w.at[k]
+            let n = w.to[k].len()
+            if vm.cls(o) != A_REF || vm.ld(o + 1) != n.to_u32() + 1 { return false }
+            let i: u64 = 0
+            while i < n { let x = w.to[k][i]; if vm.ld(o + 3 + i.to_u32()) != (if x == NOBODY { 0 } else { w.at[x] }) { return false }; i += 1 }
+            let v = vm.ld(o + 3 + n.to_u32())
+            if vm.cls(v) != A_INT || vm.ld(v + 2) != k.to_u32() * 7 + 1 { return false }
+        }
+        k += 1
+    }
+    true
+}
+/// An array with room for `n` others and its number, some of which it gets at once.
+@overflow(wrap) fn Web.node(mut w: Web, vm: VM, mut r: u64, held: Vec<u64>, base: u32, mut th: Th) -> u64 needs { Os } fails { Ex } {
+    let id = w.at.len()
+    let n = if next(mut r) % 40 == 0 { LARGE + next(mut r) % LARGE } else { next(mut r) % 12 }
+    let a = Arr.new(n.to_i32() + 1, C_Object, vm, mut th)?.keep(base, 0, vm)
+    let v = IntArr.new(1 + (next(mut r) % 20).to_i32(), vm, mut th)?
+    vm.st(v.r + 2, id.to_u32() * 7 + 1)
+    // `a` can be old by now: making `v` may have collected.
+    a.put(n.to_i32(), v.r, vm)?
+    let to: Vec<u64> = Vec.new()
+    let i: u32 = 0
+    while i < n {
+        let x = if i < 12 && held.len() > 0 && next(mut r) % 3 == 0 { held[next(mut r).to_u64() % held.len()] } else { NOBODY }
+        if x != NOBODY { a.put(i.to_i32(), w.at[x], vm)? }
+        to.push(x)
+        i += 1
+    }
+    w.at.push(a.r)
+    w.to.push(to)
+    w.live.push(true)
+    id
+}
+/// Writes `x` into one place of `k`, in one of the ways that the runtime has.
+@overflow(wrap) fn Web.write(mut w: Web, vm: VM, mut r: u64, k: u64, x: u64, way: u32, base: u32, mut th: Th) needs { Os } fails { Ex } {
+    let n = w.to[k].len()
+    if n == 0 { return () }
+    let i = next(mut r).to_u64() % (if n > 12 { 12 } else { n })
+    let o = Object { r: w.at[k] }
+    let v = Object { r: if x == NOBODY { 0 } else { w.at[x] } }
+    let p = 3 + i.to_i32()
+    match way {
+        0 => Arr { r: o.r }.put(i.to_i32(), v.r, vm)?,
+        1 => Arr { r: o.r }.set(i.to_i32(), v.r, C_Object, 0, vm)?,
+        2 => Raw.putObject(o, p, v, vm),
+        3 => Raw.putObjectV(o, p, v, vm),
+        4 => {
+            // Once with what isn't there: then nothing may change.
+            assert !Raw.casObject(o, p, Object { r: 12345 }, v, vm)
+            assert Raw.casObject(o, p, Object { r: vm.ld(o.r + p.to_u32()) }, v, vm)
+        },
+        5 => {
+            // From a new array, into the middle of this one.
+            let a = Arr.new(3, C_Object, vm, mut th)?
+            a.put(1, v.r, vm)?
+            assert System.copy_(Object { r: a.r }, 1, o, i.to_i32(), 1, vm)
+        },
+        _ => {
+            // The same between arrays that aren't made for the same elements.
+            let a = Arr.new(2, C_Object + 0x10000, vm, mut th)?
+            vm.st(a.r + 3, v.r)
+            let _ = System.copy_(Object { r: a.r }, 0, o, i.to_i32(), 1, vm)
+            // If it refuses, nothing has changed; the test writes it in the plain way then.
+            if vm.ld(o.r + p.to_u32()) != v.r { Arr { r: o.r }.put(i.to_i32(), v.r, vm)? }
+        },
+    }
+    w.to[k][i] = x
+}
+const WAYS: u32 = 7
+/// How many of these the next collection would leave out, and how many are in the list of those that were written into.
+@overflow(wrap) fn Web.old(w: Web, vm: VM, seen: Vec<bool>) -> u64 { let n: u64 = 0; let k: u64 = 0; while k < seen.len() { if seen[k] && (vm.ld(w.at[k]) & OLD_BITS) == vm.ld(G_LIVE) { n += 1 }; k += 1 }; n }
+/// Answers how many collections went through everything and how many didn't, how many old objects these left out, and how many old ones that nobody needed were given away.
+@overflow(wrap) fn aging(blocks: u32, more: u32, stress: u32, steps: u32, seeds: u64, list: u32 = LIST) -> (u64, u64, u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, more, stress, list)
+    let vm = lab.vm
+    let all: u64 = 0
+    let few: u64 = 0
+    let left: u64 = 0
+    let gone: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        th.sp = base + 48
+        let w = Web.empty()
+        let held: Vec<u64> = Vec.new()
+        while held.len() < 40 { held.push(NOBODY) }
+        let r = seed * 7919 + 5
+        let i: u32 = 0
+        while i < steps {
+            let k = next(mut r) % 100
+            vm.st(G_TIGHT, 0)
+            let h = next(mut r).to_u64() % 40
+            if k < 35 {
+                let live: Vec<u64> = Vec.new()
+                for x in held { if x != NOBODY { live.push(x) } }
+                let id = try { w.node(vm, mut r, live, base, mut th)? } catch { x => NOBODY }
+                if id != NOBODY { held[h] = id; vm.st(base + 4 + h.to_u32(), w.at[id]) }
+            } else if k < 50 {
+                held[h] = NOBODY
+                vm.st(base + 4 + h.to_u32(), 0)
+            } else if k < 75 {
+                let o = held[h]
+                let x = held[next(mut r).to_u64() % 40]
+                let way = next(mut r) % WAYS
+                if o != NOBODY { let _ = try { w.write(vm, mut r, o, x, way, base, mut th)?; true } catch { e => false } }
+            } else if k < 92 { let _ = try { alloc(A_BYTE, anySize(mut r), vm, mut th)? } catch { x => 0 } } else {
+                let seen = w.reached(held)
+                let before = w.old(vm, seen)
+                let round = vm.ld(G_ROUNDS)
+                let whole = vm.wholly()
+                th.collect(vm)
+                if whole { all += 1 } else { few += 1; left += before }
+                // Everything that is there now is old, and nothing is in the list.
+                let there: u64 = 0
+                for x in seen { if x { there += 1 } }
+                assert w.old(vm, seen) == there
+                assert vm.lossless()
+                assert vm.ld(G_WROTE) == 0
+                // After a collection that goes through everything, nobody has a line but what can be reached.
+                if whole { let k: u64 = 0; while k < seen.len() { if !seen[k] && (vm.ld(w.at[k]) & CLASS_MASK) == A_REF { gone += 1 }; k += 1 } }
+            }
+            i += 1
+            assert w.whole(vm, w.reached(held))
+            assert vm.within()
+        }
+        seed += 1
+    }
+    (all, few, left, gone)
+}
+
+/// `Lasting.forget`: a list that keeps its objects in every collection but one, `Raw.collect`. Then it loses those that nobody else has, and the others stay, with all that they lead to. Before and after that there are collections of both kinds, and the list gets new entries, as `Lasting.add` makes them.
+/// Answers how many entries went and how many stayed.
+@overflow(wrap) fn forgetting(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let went: u64 = 0
+    let stayed: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        th.sp = base + 48
+        let w = Web.empty()
+        let held: Vec<u64> = Vec.new()
+        while held.len() < 40 { held.push(NOBODY) }
+        let r = seed * 104729 + 3
+        // The list, and what is in it by what the test knows.
+        let all = try { Arr.new(steps.to_i32(), C_Object, vm, mut th)?.keep(base, 2, vm) } catch { x => Arr.null }
+        assert all.r != 0
+        let there: Vec<u64> = Vec.new()
+        let i: u32 = 0
+        while i < steps {
+            let k = next(mut r) % 100
+            vm.st(G_TIGHT, 0)
+            let h = next(mut r).to_u64() % 40
+            if k < 45 {
+                let live: Vec<u64> = Vec.new()
+                for x in held { if x != NOBODY { live.push(x) } }
+                let id = try { w.node(vm, mut r, live, base, mut th)? } catch { x => NOBODY }
+                if id != NOBODY {
+                    held[h] = id
+                    vm.st(base + 4 + h.to_u32(), w.at[id])
+                    let ok = try { all.set(there.len().to_i32(), w.at[id], C_Object, 0, vm)?; true } catch { x => false }
+                    assert ok
+                    there.push(id)
+                }
+            } else if k < 60 { held[h] = NOBODY; vm.st(base + 4 + h.to_u32(), 0) } else if k < 80 {
+                let o = held[h]
+                let x = held[next(mut r).to_u64() % 40]
+                let way = next(mut r) % WAYS
+                if o != NOBODY { let _ = try { w.write(vm, mut r, o, x, way, base, mut th)?; true } catch { e => false } }
+            } else if k < 95 { th.collect(vm) } else {
+                // What was made last is still on the stack, although the test may have let go of it.
+                vm.st(base, 0)
+                let ok = try { Raw.collect(all, vm, mut th)?; true } catch { x => false }
+                assert ok
+                assert vm.lossless()
+                let seen = w.reached(held)
+                let rest: Vec<u64> = Vec.new()
+                let j: u64 = 0
+                while j < there.len() {
+                    let x = vm.ld(all.r + 3 + j.to_u32())
+                    if seen[there[j]] { assert x == w.at[there[j]]; rest.push(there[j]); stayed += 1 } else { assert x == 0; went += 1 }
+                    j += 1
+                }
+                // Then `forget` moves them together.
+                j = 0
+                while j < there.len() { let x = if j < rest.len() { w.at[rest[j]] } else { 0 }; let ok = try { all.set(j.to_i32(), x, C_Object, 0, vm)?; true } catch { e => false }; assert ok; j += 1 }
+                there = rest
+            }
+            // Everything in the list is there, too, although nobody else may have it.
+            let roots_: Vec<u64> = Vec.new()
+            for x in held { roots_.push(x) }
+            for x in there { roots_.push(x) }
+            assert w.whole(vm, w.reached(roots_))
+            i += 1
+        }
+        seed += 1
+    }
+    (went, stayed)
+}
+test "a list that forgets, 60 blocks" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 0, 1500, 20) }; assert went > 1000 && stayed > 1000 }
+test "a list that forgets, forced collections" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 25, 1000, 10) }; assert went > 300 && stayed > 300 }
+
+/// Several threads write into the same old objects at the same time, while others collect. Each has places of its own there, and all of them make new objects for these. Answers how many collections didn't go through everything.
+@overflow(wrap) fn Lab.sharing(lab: Lab, id: u32, from: u32, many: u32, steps: u32, seed: u64) -> u64 needs { Os } {
+    let vm = lab.vm
+    let th = lab.thread(id)
+    let base = vm.t(id, T_BASE)
+    th.sp = base + 2
+    let r = seed * 31337 + id.to_u64() * 977
+    let mine: Vec<u32> = Vec.new()
+    let i: u32 = 0
+    while i < many { mine.push(0); i += 1 }
+    i = 0
+    let few: u64 = 0
+    while i < steps {
+        th.poll(vm)
+        vm.st(G_TIGHT, 0)
+        let k = next(mut r) % many
+        let o = vm.ld(from + k)
+        let mark = next(mut r) | 1
+        let v = try { IntArr.new(2 + (next(mut r) % 6).to_i32(), vm, mut th)?.r } catch { x => 0 }
+        if v != 0 {
+            vm.st(v + 2, mark)
+            // Without a look at the clock in between, so that `v` needs no place on the stack.
+            let ok = try { match next(mut r) % 3 { 0 => { Arr { r: o }.put(id.to_i32(), v, vm)?; true }, 1 => { Raw.putObjectV(Object { r: o }, 3 + id.to_i32(), Object { r: v }, vm); true }, _ => { let had = vm.ld(o + 3 + id); Raw.casObject(Object { r: o }, 3 + id.to_i32(), Object { r: had }, Object { r: v }, vm) } } } catch { x => false }
+            assert ok
+            mine[k.to_u64()] = mark
+        }
+        if next(mut r) % 400 == 0 { if !vm.wholly() { few += 1 }; th.collect(vm) }
+        // What this thread has written is still there, wherever somebody has collected meanwhile.
+        let j = next(mut r) % many
+        let x = vm.ld(vm.ld(from + j) + 3 + id)
+        if mine[j.to_u64()] == 0 { assert x == 0 } else { assert vm.cls(x) == A_INT && vm.ld(x + 2) == mine[j.to_u64()] }
+        i += 1
+    }
+    th.outside(vm)
+    vm.setT(id, T_STATE, FREE)
+    few
+}
+@overflow(wrap) fn shared(blocks: u32, stress: u32, steps: u32, seeds: u64) -> u64 needs { std.tasks.Tasks, Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let few = std.sync.Atomic.new(0u64)
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let threads = 3 + (seed % 6).to_u32()
+        // The objects that all of them write into, old from the start.
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        let many: u32 = 1 + (seed % 5).to_u32() * 9
+        th.sp = base + many
+        let i: u32 = 0
+        while i < many { let a = try { Arr.new(20, C_Object, vm, mut th)?.r } catch { x => 0 }; assert a != 0; vm.st(base + i, a); i += 1 }
+        th.collect(vm)
+        th.outside(vm)
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 2
+            while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let _ = few.fetch_add(lab.sharing(me, base, many, steps, s), std.sync.Ordering.SeqCst) }); id += 1 }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        assert vm.ld(G_WROTE) <= many
+        assert vm.within()
+        seed += 1
+    }
+    few.load(std.sync.Ordering.SeqCst)
+}
+test "old and new objects, 60 blocks" { let (all, few, left, gone) = provide { Os, std.Unsafe } { aging(60, 0, 0, 4000, 30) }; assert all > 200 && few > 2000 && left > 10000 }
+test "old and new objects, 8 blocks and 8 more" { let (all, few, left, gone) = provide { Os, std.Unsafe } { aging(8, 8, 0, 4000, 30) }; assert all > 200 && few > 200 && left > 1000 }
+test "old and new objects, forced collections" { let (all, few, left, gone) = provide { Os, std.Unsafe } { aging(40, 0, 30, 2000, 20) }; assert all > 100 && few > 500 && left > 3000 }
+test "old and new objects, room for two in the list" { let (all, few, left, gone) = provide { Os, std.Unsafe } { aging(60, 0, 0, 4000, 30, 2) }; assert all > 1000 && few > 200 }
+test "3 to 8 threads write into the same old objects" { let few = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { shared(60, 0, 20000, 30) }; assert few > 500 }
+test "3 to 8 threads write into the same old objects, forced collections" { let few = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { shared(40, 60, 5000, 12) }; assert few > 50 }
+
+/// Objects of a class that the collector looks at each time (`busy` in gen/classes.blood). Nobody says so when he writes into one, and with collections of both kinds nothing that it leads to may get lost, nor what these lead to. `list`: how much room there is for them.
+/// Some of them go now and then, and new ones come. Answers how many collections left out what is old, and how many objects there were at most.
+@overflow(wrap) fn hurried(blocks: u32, stress: u32, steps: u32, seeds: u64, many: u64, list: u32 = LIST) -> (u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress, list)
+    let vm = lab.vm
+    // Its words with references, and one of the class for a chain.
+    let l: [u32] = CLASS_REFS
+    let c = C_TLAplusParser_JJCalls
+    let refs = fact(c + 1, F_REFS) - fact(c, F_REFS)
+    assert refs > 1 && fact(c, F_WORDS) < 100
+    let short: u64 = 0
+    let most: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        th.sp = base + 2
+        let r = seed * 32452843 + 3
+        // An old array holds all of them, and what the test knows of each: the numbers behind its words.
+        let all = try { Arr.new(many.to_i32(), C_Object, vm, mut th)?.keep(base, 0, vm) } catch { x => Arr.null }
+        assert all.r != 0
+        let mine: Vec<Vec<u32>> = Vec.new()
+        while mine.len() < many { mine.push(Vec.new()) }
+        let i: u32 = 0
+        while i < steps {
+            vm.st(G_TIGHT, 0)
+            let k = next(mut r).to_u64() % many
+            let o = vm.ld(all.r + 3 + k.to_u32())
+            let way = next(mut r) % 100
+            if way < 10 || o == 0 && way < 70 {
+                let n = try { alloc(c, fact(c, F_WORDS), vm, mut th)? } catch { x => 0 }
+                assert n != 0
+                let ok = try { all.put(k.to_i32(), n, vm)?; true } catch { x => false }
+                assert ok
+                let v: Vec<u32> = Vec.new()
+                while v.len() < refs.to_u64() { v.push(0) }
+                mine[k] = v
+            } else if way < 14 {
+                let ok = try { all.put(k.to_i32(), 0, vm)?; true } catch { x => false }
+                assert ok
+                mine[k] = Vec.new()
+            } else if way < 90 && o != 0 {
+                // A new array with a new one in it, and the object gets it without a word to the collector.
+                let mark = next(mut r) | 1
+                let a = try { let a = Arr.new(1, C_Object, vm, mut th)?.keep(base, 1, vm); let x = IntArr.new(1, vm, mut th)?; vm.st(x.r + 2, mark); a.put(0, x.r, vm)?; a.r } catch { x => 0 }
+                assert a != 0
+                let w = next(mut r) % refs
+                vm.st(o + l[(fact(c, F_REFS) + w).to_u64()], a)
+                mine[k][w.to_u64()] = mark
+                vm.st(base + 1, 0)
+            } else {
+                let whole = vm.wholly()
+                th.collect(vm)
+                if !whole { short += 1 }
+                assert vm.lossless()
+                let there: u64 = 0
+                for v in mine { if v.len() > 0 { there += 1 } }
+                if whole { assert vm.ld(G_BUSY).to_u64() == there } else { assert vm.ld(G_BUSY).to_u64() >= there }
+                most = std.num.max<u64>(most, there)
+            }
+            let k: u64 = 0
+            while k < many {
+                let o = vm.ld(all.r + 3 + k.to_u32())
+                assert (o != 0) == (mine[k].len() > 0)
+                let w: u32 = 0
+                while o != 0 && w < refs {
+                    let a = vm.ld(o + l[(fact(c, F_REFS) + w).to_u64()])
+                    let m = mine[k][w.to_u64()]
+                    if m == 0 { assert a == 0 } else { assert vm.cls(o) == c && vm.cls(a) == A_REF && vm.cls(vm.ld(a + 3)) == A_INT && vm.ld(vm.ld(a + 3) + 2) == m }
+                    w += 1
+                }
+                k += 1
+            }
+            i += 1
+        }
+        seed += 1
+    }
+    (short, most)
+}
+test "objects that the collector looks at each time" { let (short, most) = provide { Os, std.Unsafe } { hurried(60, 0, 3000, 20, 12) }; assert short > 2000 && most > 6 }
+test "objects that the collector looks at each time, forced collections" { let (short, most) = provide { Os, std.Unsafe } { hurried(40, 25, 2000, 10, 12) }; assert short > 500 && most > 6 }
+test "more objects than there is room for in the list of those that the collector looks at each time" { let (short, most) = provide { Os, std.Unsafe } { hurried(60, 0, 2000, 10, 12, 6) }; assert most > 6 }
+
+/// Old arrays that take nothing but arrays of numbers. Whoever copies from an array of any objects has to look at each one then, and stops at the first that doesn't fit: what was copied before that stays. Answers how many copies went through, and how many stopped behind at least one element.
+@overflow(wrap) fn narrow(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let through: u64 = 0
+    let stopped_: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        th.sp = base + 3
+        let r = seed * 15485863 + 9
+        let a = try { Arr.new(16, A_INT, vm, mut th)?.keep(base, 0, vm) } catch { x => Arr.null }
+        assert a.r != 0
+        let mine: Vec<u32> = Vec.new()
+        while mine.len() < 16 { mine.push(0) }
+        let i: u32 = 0
+        while i < steps {
+            vm.st(G_TIGHT, 0)
+            let n = 1 + next(mut r) % 3
+            let to = next(mut r) % (17 - n)
+            // The place of the one that doesn't fit, if it is one of these.
+            let bad = next(mut r) % 6
+            let from_ = try { Arr.new(n.to_i32(), C_Object, vm, mut th)?.keep(base, 1, vm) } catch { x => Arr.null }
+            assert from_.r != 0
+            let marks: Vec<u32> = Vec.new()
+            let k: u32 = 0
+            while k < n {
+                let mark = next(mut r) | 1
+                let ok = try { let v = if k == bad { Arr.new(1, C_Object, vm, mut th)?.r } else { let x = IntArr.new(1, vm, mut th)?; vm.st(x.r + 2, mark); x.r }; from_.put(k.to_i32(), v, vm)?; true } catch { x => false }
+                assert ok
+                marks.push(mark)
+                k += 1
+            }
+            assert System.copy_(Object { r: from_.r }, 0, Object { r: a.r }, to.to_i32(), n.to_i32(), vm) == (bad >= n)
+            if bad >= n { through += 1 } else if bad > 0 { stopped_ += 1 }
+            k = 0
+            while k < n && k < bad { mine[(to + k).to_u64()] = marks[k.to_u64()]; k += 1 }
+            // Now nobody else has them.
+            vm.st(base + 1, 0)
+            if next(mut r) % 3 != 0 { th.collect(vm); assert vm.lossless() }
+            k = 0
+            while k < 16 { let x = vm.ld(a.r + 3 + k); if mine[k.to_u64()] == 0 { assert x == 0 } else { assert vm.cls(x) == A_INT && vm.ld(x + 2) == mine[k.to_u64()] }; k += 1 }
+            i += 1
+        }
+        seed += 1
+    }
+    (through, stopped_)
+}
+test "copies into old arrays of a narrower class" { let (through, stopped_) = provide { Os, std.Unsafe } { narrow(60, 0, 2000, 10) }; assert through > 3000 && stopped_ > 1000 }
+
+/// The monitor of an object and its age are in the same word. An even thread enters the monitors of old objects, now and then more often than the word can count, and counts under them. An odd one writes references into the same objects without that. Collections make all of them old again, also while somebody is in a monitor. Answers how often it has counted.
+@overflow(wrap) fn Lab.locks(lab: Lab, id: u32, from: u32, many: u32, steps: u32, seed: u64) -> u64 needs { Os } {
+    let vm = lab.vm
+    let th = lab.thread(id)
+    th.sp = vm.t(id, T_BASE) + 2
+    let r = seed * 2654435761 + id.to_u64() * 7877
+    let counted: u64 = 0
+    let i: u32 = 0
+    while i < steps {
+        th.poll(vm)
+        vm.st(G_TIGHT, 0)
+        // Only the old array leads to them, so a collection that leaves it out doesn't come to them by itself.
+        let o = Object { r: vm.ld(vm.ld(from) + 3 + next(mut r) % many) }
+        if id % 2 == 0 {
+            let deep = if next(mut r) % 50 == 0 { 14 + next(mut r) % 6 } else { 1 + next(mut r) % 3 }
+            let k: u32 = 0
+            while k < deep { let ok = try { o.enter(vm, mut th)?; true } catch { x => false }; assert ok; k += 1 }
+            assert vm.owns(o.r, th)
+            let c = vm.ld(o.r + 3) + 2
+            let v = vm.ldv(c)
+            if next(mut r) % 200 == 0 { th.collect(vm) }
+            // Some time between the two, so that another thread that is in here as well shows.
+            let j: u32 = 0
+            while j < 20 { let _ = vm.ldv(G_STOP); j += 1 }
+            vm.stv(c, v + 1)
+            while k > 0 { o.exit(vm, mut th); k -= 1 }
+            counted += 1
+        } else {
+            let v = try { IntArr.new(1, vm, mut th)?.r } catch { x => 0 }
+            if v != 0 { let ok = try { Arr { r: o.r }.put(id.to_i32(), v, vm)?; true } catch { x => false }; assert ok }
+        }
+        if next(mut r) % 300 == 0 { th.collect(vm) }
+        i += 1
+    }
+    th.outside(vm)
+    vm.setT(id, T_STATE, FREE)
+    counted
+}
+@overflow(wrap) fn locked(blocks: u32, stress: u32, steps: u32, seeds: u64) needs { std.tasks.Tasks, Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let counted = std.sync.Atomic.new(0u64)
+        let threads = 4 + (seed % 5).to_u32()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        let many: u32 = 1 + (seed % 3).to_u32()
+        th.sp = base + 2
+        let i: u32 = 0
+        let list = try { Arr.new(many.to_i32(), C_Object, vm, mut th)?.keep(base, 0, vm).r } catch { x => 0 }
+        assert list != 0
+        while i < many {
+            let a = try { let a = Arr.new(20, C_Object, vm, mut th)?.keep(base, 1, vm); let c = IntArr.new(1, vm, mut th)?; a.put(0, c.r, vm)?; Arr { r: list }.put(i.to_i32(), a.r, vm)?; a.r } catch { x => 0 }
+            assert a != 0
+            i += 1
+        }
+        vm.st(base + 1, 0)
+        th.collect(vm)
+        th.outside(vm)
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 2
+            while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let _ = counted.fetch_add(lab.locks(me, base, many, steps, s), std.sync.Ordering.SeqCst) }); id += 1 }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        let sum: u64 = 0
+        i = 0
+        while i < many { let o = vm.ld(list + 3 + i); assert (vm.ld(o) & M_ALL) == 0; sum += vm.ld(vm.ld(o + 3) + 2).to_u64(); i += 1 }
+        assert sum == counted.load(std.sync.Ordering.SeqCst)
+        seed += 1
+    }
+}
+test "monitors of old objects that others write into" { provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { locked(60, 0, 20000, 15) } }
+test "monitors of old objects that others write into, forced collections" { provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { locked(60, 60, 4000, 10) } }
+
+/// Arrays of arrays: the outer one can get old while the inner ones are made.
+@overflow(wrap) fn nesting(stress: u32, steps: u32) needs { Os, std.Unsafe } {
+    let lab = Lab.new(60, 0, stress)
+    let vm = lab.vm
+    let th = lab.thread(1)
+    let base = vm.t(1, T_BASE)
+    th.sp = base + 1
+    let r: u64 = 271828183
+    let i: u32 = 0
+    while i < steps {
+        vm.st(G_TIGHT, 0)
+        let n = 1 + next(mut r) % 9
+        let m = 1 + next(mut r) % 9
+        let k = 1 + next(mut r) % 5
+        let a = try { newMulti([n.to_i32(), m.to_i32(), k.to_i32()], A_INT + 0x10000, A_INT, vm, mut th)?.keep(base, 0, vm).r } catch { x => 0 }
+        assert a != 0
+        th.collect(vm)
+        assert vm.lossless()
+        assert vm.cls(a) == A_REF && vm.ld(a + 1) == n
+        let x: u32 = 0
+        while x < n {
+            let b = vm.ld(a + 3 + x)
+            assert vm.cls(b) == A_REF && vm.ld(b + 1) == m
+            let y: u32 = 0
+            while y < m { let c = vm.ld(b + 3 + y); assert vm.cls(c) == A_INT && vm.ld(c + 1) == k; let z: u32 = 0; while z < k { assert vm.ld(c + 2 + z) == 0; z += 1 }; y += 1 }
+            x += 1
+        }
+        i += 1
+    }
+}
+test "arrays of arrays, forced collections" { provide { Os, std.Unsafe } { nesting(4, 400); } }
+
+/// Which blocks the threads fill until the next collection, worked out once more in a plain way: all blocks with at least so many free lines, for the largest number of them that gives a round enough to use, together with the free blocks and those that may still be used for the first time. Answers false if the collector has chosen others.
+@overflow(wrap) fn VM.chosen(vm: VM) -> bool {
+    let top = vm.ld(G_TOP)
+    let own = vm.own()
+    let alive: u32 = 0
+    let free: u32 = 0
+    let have: u32 = 0
+    let b = vm.gc.first
+    while b < top {
+        let s = at(vm.gc.blocks, b)
+        if s != B_GONE { have += 1 }
+        if s == B_FREE { free += LINES }
+        if s == B_LARGE || s == B_MORE { alive += LINES }
+        if s == B_SMALL { let l: u32 = 0; while l < LINES { if ((at(vm.gc.kept, b * MARKS + l / 32) >> (l % 32)) & 1) != 0 { alive += 1 }; l += 1 } }
+        b += 1
+    }
+    let budget = vm.ld(G_BUDGET)
+    // Half as many blocks again as it needs, but no more than half of all, may be used for the first time.
+    let blocks = std.num.min<u32>((alive / LINES + budget / LINES) / 2 * 3, own / 2)
+    let fresh_ = if blocks > have { std.num.min<u32>(blocks - have, vm.ld(G_LIMIT) - top) * LINES } else { 0 }
+    // The heap has all that it may have, or it shall save memory and has little: every gap.
+    let least: u32 = if have >= own || vm.gc.spares && vm.little(alive) { 1 } else { LINES }
+    loop {
+        let sum = free + fresh_
+        let n: u32 = 0
+        b = vm.gc.first
+        while b < top {
+            let room: u32 = 0
+            if at(vm.gc.blocks, b) == B_SMALL { let l: u32 = 0; while l < LINES { if ((at(vm.gc.kept, b * MARKS + l / 32) >> (l % 32)) & 1) == 0 { room += 1 }; l += 1 } }
+            if room >= least { sum += room; n += 1 }
+            b += 1
+        }
+        if sum >= budget || least == 1 { return vm.ld(G_LEAST) == least && vm.ld(G_PART_END) == n }
+        least = if least == 64 { 1 } else { least - 64 }
+    }
+}
+/// Whether the heap has little memory: less than two rounds, or a quarter of its lines are alive.
+@overflow(wrap) fn VM.little(vm: VM, alive: u32) -> bool { let own = vm.own() * LINES; own / 2 < vm.gc.round || alive > own / 4 }
+/// Heaps with old objects between new ones, so that most blocks have some of them. Answers how often the threads get every gap, how often only blocks with much room, and how often none that is partly used. With `spares` the heap saves memory: then a collection goes through everything if there was little of it after the one before.
+@overflow(wrap) fn choosing(blocks: u32, round: u32, steps: u32, seeds: u64, spares: bool = false) -> (u64, u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, 0, 65536, round * LINES, spares)
+    let vm = lab.vm
+    let every_: u64 = 0
+    let some: u64 = 0
+    let none: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let have: Vec<Piece> = Vec.new()
+        let r = seed * 6700417 + 77
+        // How many of a hundred objects stay for a while differs from seed to seed.
+        let stay = 1 + next(mut r) % 40
+        let i: u32 = 0
+        while i < steps {
+            vm.st(G_TIGHT, 0)
+            let k = next(mut r) % 1000
+            if k == 0 {
+                let little = spares && vm.ld(G_ROUNDS) > 0 && vm.little(vm.ld(G_ALIVE))
+                th.collect(vm)
+                assert vm.chosen()
+                assert !little || vm.ld(G_SHORT) == 0
+                assert !spares || !vm.little(vm.ld(G_ALIVE)) || vm.ld(G_LEAST) == 1 && vm.ld(G_BUDGET) >= vm.ld(G_ALIVE)
+                let l = vm.ld(G_LEAST)
+                if l == 1 { every_ += 1 } else if vm.ld(G_PART_END) == 0 { none += 1 } else { some += 1 }
+            } else if k < 10 * stay && have.len() < 4000 { let _ = vm.make(3 + next(mut r) % 40, i + 1, mut have, mut th) } else if k < 10 * stay + 20 && have.len() > 0 { vm.lose((next(mut r).to_u64()) % have.len(), mut have, mut th) } else { let _ = try { alloc(A_BYTE, 3 + next(mut r) % 60, vm, mut th)? } catch { x => 0 } }
+            i += 1
+        }
+        assert vm.whole(have)
+        assert vm.within()
+        seed += 1
+    }
+    (every_, some, none)
+}
+test "which blocks get filled first, 200 blocks, 20 for each round" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(200, 20, 60000, 40) }; assert some > 300 }
+test "which blocks get filled first, 200 blocks, 60 for each round" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(200, 60, 60000, 40) }; assert some > 100 }
+test "which blocks get filled first, 48 blocks, 20 for each round, where little memory is saved" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(48, 20, 60000, 40, true) }; assert some + none > 100 && every_ > 100 }
+test "which blocks get filled first, 30 blocks, 20 for each round, where little memory is saved" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(30, 20, 60000, 20, true) }; assert some + none == 0 && every_ > 100 }
+test "which blocks get filled first, 30 blocks, 5 for each round, where little memory is saved" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(30, 5, 60000, 40, true) }; assert some + none > 100 && every_ > 100 }
+test "which blocks get filled first, 24 blocks" { let (every_, some, none) = provide { Os, std.Unsafe } { choosing(24, START_BUDGET / LINES, 60000, 20) }; assert some + every_ > 100 }
+
+/// `System.gc`: goes through everything, whatever the collection before has done, and also if another thread collects or lends blocks at the same time. So an old object that nobody needs any more is gone afterwards. Answers how often the collection before had left out what was old, and how often the third thread was lending a block just when somebody asked: it only lends, and never collects. The others go on until the one that asks is through.
+@overflow(wrap) fn Lab.asking(lab: Lab, id: u32, steps: u32, seed: u64, over: std.sync.Atomic<u64>) -> (u64, u64) needs { Os } {
+    let vm = lab.vm
+    let th = lab.thread(id)
+    let base = vm.t(id, T_BASE)
+    th.sp = base + 2
+    let r = seed * 49979687 + id.to_u64() * 131
+    let short: u64 = 0
+    let busy: u64 = 0
+    let i: u32 = 0
+    while i < steps || id != 2 && over.load(std.sync.Ordering.SeqCst) == 0 {
+        th.poll(vm)
+        vm.st(G_TIGHT, 0)
+        if id == 2 {
+            // An object of two blocks that gets old, and that nobody has any more then.
+            let o = try { alloc(A_BYTE, 9000 + next(mut r) % 5000, vm, mut th)? } catch { x => 0 }
+            if o != 0 {
+                vm.st(o + 1, 8)
+                vm.st(base, o)
+                th.collect(vm)
+                th.collect(vm)
+                if vm.ld(G_SHORT) != 0 { short += 1 }
+                // Often it waits until the third one wants to lend a block and all others have to stop. Then nobody collects before this one has asked, and whoever only tries once gets nothing.
+                let j: u32 = if next(mut r) % 4 == 0 { 0 } else { 100000 }
+                while j > 0 && vm.ldv(G_STOP) != 3 { if vm.ldv(G_STOP) != 0 { th.poll(vm) }; j -= 1 }
+                vm.st(base, 0)
+                if vm.ldv(G_STOP) == 3 { busy += 1 }
+                let ok = try { Runtime.gc(Runtime.null, vm, mut th)?; true } catch { x => false }
+                assert ok
+                // Somebody else can have the place by now, but not an old one with the same number of words.
+                let b = o / BLOCK
+                assert at(vm.gc.blocks, b) != B_LARGE || (vm.ld(o) & OLD_BITS) != vm.ld(G_LIVE) || vm.ld(o + 1) != 8
+            }
+        } else if id == 3 {
+            if th.lend(1, vm) { vm.unlend(1) }
+            // Without a pause the others would hardly ever get on.
+            let j: u32 = 3000
+            while j > 0 { th.poll(vm); j -= 1 }
+        } else if next(mut r) % 40 == 0 { th.collect(vm) } else { let _ = try { alloc(A_INT, 3 + next(mut r) % 200, vm, mut th)? } catch { x => 0 } }
+        i += 1
+    }
+    if id == 2 { over.store(1, std.sync.Ordering.SeqCst) }
+    th.outside(vm)
+    vm.setT(id, T_STATE, FREE)
+    (short, busy)
+}
+@overflow(wrap) fn asked(blocks: u32, steps: u32, seeds: u64) -> (u64, u64) needs { std.tasks.Tasks, Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, 0)
+    let short = std.sync.Atomic.new(0u64)
+    let busy = std.sync.Atomic.new(0u64)
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let over = std.sync.Atomic.new(0u64)
+        let threads = 2 + (seed % 4).to_u32()
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 2
+            while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let (a, b) = lab.asking(me, steps, s, over); let _ = short.fetch_add(a, std.sync.Ordering.SeqCst); let _ = busy.fetch_add(b, std.sync.Ordering.SeqCst) }); id += 1 }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        assert lab.vm.ld(G_ALL) == 0
+        seed += 1
+    }
+    (short.load(std.sync.Ordering.SeqCst), busy.load(std.sync.Ordering.SeqCst))
+}
+test "whoever asks for a collection gets one that goes through everything" { let (short, busy) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { asked(100, 100, 8) }; assert short > 100 && busy > 40 }

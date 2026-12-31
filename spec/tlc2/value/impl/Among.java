@@ -12,7 +12,7 @@ import util.UniqueString;
  * comparisons that are left out can't be noticed: none of them sorts something in a value ({@link Itself}), and none of them fails. And the list has to be in order in truth: some operators in Java only say so about a list that they have made. That is looked at once for each list, when somebody has found something in it a few
  * times, and the answer holds for as long as there is the list, because what is sorted never changes.
  *
- * Why none of the others can fail then: each two that stand beside each other have been compared. If TLC can compare a value with the one in front of it, and that one with the one before, it can compare all three, but for the values in `Filled.apart`; and if there is one of these anywhere, everything goes TLC's way.
+ * Why none of the others can fail then: each two that stand beside each other have been compared. If TLC can compare a value with the one in front of it, and that one with the one before, it can compare all three, but for the values in `Mixed.apart`; and if there is one of these anywhere, everything goes TLC's way.
  */
 public final class Among {
   private Among() { }
@@ -22,6 +22,8 @@ public final class Among {
     else if (a instanceof StringValue && b instanceof StringValue) { final UniqueString s = ((StringValue) a).val, t = ((StringValue) b).val; return s == t || s.equals(t); }
     return a.equals(b);
   }
+  /** The same for the evaluator, which only asks without -coverage. */
+  public static boolean apart() { return Mixed.apart; }
   /** `a.compareTo(b)`. */
   @Here static int order(final Value a, final Value b) {
     if (a instanceof IntValue) { if (b instanceof IntValue) return Integer.compare(((IntValue) a).val, ((IntValue) b).val); }
@@ -35,7 +37,7 @@ public final class Among {
   private static final int MOST = 128;
   /** The place of this very object, or -1. Numbers and strings are compared as fast as they are found. With `-coverage`, TLC counts how often it lists an interval, and it does that to compare one with a set. */
   static int place(final Value[] l, final int n, final Value x) {
-    if (n < 2 || n > MOST || x instanceof IntValue || x instanceof StringValue || Filled.apart || Value.coverage) return -1; for (int i = 0; i < n; i++) if (l[i] == x) return i; return -1;
+    if (n < 2 || n > MOST || x instanceof IntValue || x instanceof StringValue || Mixed.apart || Value.coverage) return -1; for (int i = 0; i < n; i++) if (l[i] == x) return i; return -1;
   }
   /** What is known about a sorted list after one more question. */
   static byte asked(final byte known, final Value[] l, final int n) { return known >= SURE ? known : known < ASKED ? (byte) (known + 1) : sure(l, n) ? SURE : NOT; }

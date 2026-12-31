@@ -1,9 +1,9 @@
 import java.nio.file.*; import java.util.*;
 /**
  * Turns DIR SEED COUNT: random models in which the order counts: small definitions with two to four arguments that use them in every way that TLA+ has, and calls of them whose arguments print a line, fail, or both. So each run shows which arguments TLC works out, in which order, and how far it gets. For the question whether an
- * argument may be worked out at the call, because the definition asks for it before anything else that somebody could notice (`Asks` in `Quick`). An error ends a run. So first each of the small definitions is called with arguments that print and can't fail,
+ * argument may be worked out at the call, because the definition asks for it before anything else that somebody could notice (`Asks` in `Calls`). An error ends a run. So first each of the small definitions is called with arguments that print and can't fail,
  * then larger ones that are made of them, and at the end there is one call with an argument that fails, or that is of another kind: TLC can see that before or after it works out the others. A sequence can be a function whose values print: then it shows whether TLC has all of them worked out, or only the one that is asked for.
- * Each call stands in a definition of its own (J0, J1, ...): what stands in an invariant itself is worked out by TLC's evaluator, and not by `Quick`. These have arguments that print, too, and pass them on.
+ * Each call stands in a definition of its own (J0, J1, ...): what stands in an invariant itself has no arguments. These have arguments that print, too, and pass them on.
  * Some definitions are too large to stand in their callers, and some ask for an argument in the next state, with ENABLED, before they pass it on.
  *
  * Kinds of values: n a number, b a truth value, q a sequence, r a record with ra (n), rb (b) and rq (q), s a set of numbers.

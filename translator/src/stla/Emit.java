@@ -27,6 +27,8 @@ abstract class Emit {
   final Set<Symbol> taken = new HashSet<>();
   /** Counts places where the collector can run and places that can throw, in evaluation order. */
   int gcSeq, thrSeq, spinSeq;
+  /** The object that is there already when reflection runs a constructor on it. */
+  String again;
   /** Counts calls that let the collector run only before they end with an exception. */
   int lastSeq;
   boolean arith;
@@ -1167,6 +1169,8 @@ static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.
         q.pre += "let _ = " + on + "; ";
       }
     }
+    // It can be old, and no constructor asks for that at its start, see Out.fresh.
+    if (again != null && k.ctor && recv != null) on = "vm.again(" + again + ".r)";
     if (recv != null && !k.ctor && !recv.nn) {
       boolean plain = true;
       for (X a : args) plain &= a.pure;

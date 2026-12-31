@@ -10,7 +10,7 @@ import tlc2.TLCGlobals;
  *
  * Nobody can notice that there is no list, because all of this holds:
  * - All parts are listed and sorted with everything in them (`Itself`), intervals, or sets of that kind themselves. So nothing prints, warns or fails while the members are made, and it doesn't matter when that is.
- * - The order of the parts is looked at, and not only what they say about it: some operators in Java say of a list that it is sorted when nobody has done that. If TLC can compare two neighbors, it can compare all of them, but for the values in `Filled.apart`; so with these, or with model values that have a type, TLC does it.
+ * - The order of the parts is looked at, and not only what they say about it: some operators in Java say of a list that it is sorted when nobody has done that. If TLC can compare two neighbors, it can compare all of them, but for the values in `Mixed.apart`; so with these, or with model values that have a type, TLC does it.
  * - A list with more than `TLCGlobals.setBound` members is an error in TLC. So then TLC does it as well.
  * - With `-coverage`, TLC counts how long its lists are.
  * - The members have nothing in them that somebody could change, so it doesn't matter that they are other objects when somebody goes through the set once more. From the third time on they come from a list, see `Pass`.
@@ -24,7 +24,7 @@ final class Ordered {
 
   /** The members in order; null if TLC has to do it, or has its list already. */
   static ValueEnumeration of(final EnumerableValue s) {
-    if (!ON || Foreign.any || Value.coverage || Filled.itself(s) || Filled.apart || Filled.types() != 1) return null;
+    if (!ON || Foreign.any || Value.coverage || Filled.itself(s) || Mixed.apart || Filled.types() != 1) return null;
     if (s instanceof UnionValue) return union((UnionValue) s) ? new Pass(s.elements()) : null;
     final long n = members(s, DEEP); return n < 0 || n > TLCGlobals.setBound ? null : new Pass(s.elements());
   }

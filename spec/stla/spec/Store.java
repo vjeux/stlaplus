@@ -665,12 +665,12 @@ final class Store implements States {
   /** TLC's worker does what is left of its state. False if that is none of the store. */
   boolean next(Tool tool, Worker to, TLCState s) {
     if (s != mine) return false;
-    if (alone) { if (unseen > 0) to.some(0, unseen, mineLevel + 1); tool.getNextStates(to, s); rest = null; return true; }
+    if (alone) { if (unseen > 0) to.some(0, unseen, mineLevel + 1); does(tool, to, s, null); rest = null; return true; }
     to.some(generated, unseen, mineLevel + 1);
     long[] l = out, w = new long[engine.words + 2]; int end = last; Pack q = made; tlc2.tool.Action[] a = tool.getActions(); rest = null;
     while (place < end && rest == null) {
       int p = place;
-      if (whole(p)) { place = behind(p, end); tool.getNextStates(to, s, a[l[p] < 0 ? (int) (-1 - l[p]) : action(l[p])]); continue; }
+      if (whole(p)) { place = behind(p, end); does(tool, to, s, a[l[p] < 0 ? (int) (-1 - l[p]) : action(l[p])]); continue; }
       place += q.total + 2; int k = 1, i = action(l[p]); long[] r = l; int o = p + 1; long h = l[p + q.total + 1];
       if (used()) {
         boolean there = true; if (pack != q) { q.unpack(l, p + 1, w, 1); r = new long[width]; o = 0; there = packed(w, r); h = pack.hash(r, 0); }
@@ -708,16 +708,26 @@ final class Store implements States {
     fresh = s; counts = false; freshRow = r; freshHash = h; fresh.uid = LATER; return false;
   }
   /**
-   * TLC has made a next state outside of the constraints. It never asks for such a state, so nobody would notice if a value in it has no place in the forms: then TLC does every state that leads to one like it, and in one model that were 21,000 of 480,000. So after a few of them the forms get room for these values, too.
+   * TLC has made a next state outside of the constraints. It never asks for such a state, so nobody would notice if a value in it has no place in the forms: then TLC does every state that leads to one like it, and in one model that were 21,000 of 480,000. So the forms get room for these values, too, but only if that is worth it: all rows and all
+   * code have to be written again. What counts is what TLC has worked out for such states so far, and what it will for those that are waiting if they come as often there. If the forms change for another reason before that, they get room for these values at once.
    */
   void outside(TLCState s) {
-    if (fresh != null || mine == null || strange >= STRANGE) return; TLCState t = apart(s); if (t == null || engine.read(t) != null || ++strange < STRANGE) return; strange = 0; if (!reform(t)) strange = STRANGE;
+    if (fresh != null || mine == null || closed) return; TLCState t = apart(s); if (t == null || engine.read(t) != null) return; strays = true; if (many++ == 0) stray0 = mineRow; Shape[] w = engine.wider(t, wish); if (w != null) wish = w;
+    if ((many > STRAYS || OUTSIDE >= 0) && (double) lost * (size - stray0) / (mineRow - stray0 + 1) > price() && !reform(t)) closed = true;
+  }
+  /** Forms that have room for all such states that came since the forms changed the last time, or null. */ private Shape[] wish; /** The first state that led to one, and how many of them came: a few say nothing about how often they do. */ private int stray0, many; private static final int STRAYS = 16; /** Whether the present state leads to one, how much TLC's evaluator has worked out for those before, and whether there is no use in other forms. */ private boolean strays, closed; private long lost;
+  /** What it takes to write all rows and all code again, in expressions of TLC's evaluator: a row takes about as long as `ROW` of them. */
+  private double price() { return OUTSIDE >= 0 ? OUTSIDE : Few.again(engine.tool) + (double) size * ROW / Math.max(1, Math.min(Crew.workers(), size / PARTS)); } private static final int ROW = 19;
+  /** `-Dstla.compile.outside=N`, for tests: another price; with 0 the second such state gets other forms. */ private static final long OUTSIDE = Long.getLong("stla.compile.outside", -1);
+  /** TLC does the present state, or one action of it. Nobody else works out anything for TLC meanwhile, so it can count here with several workers, too. */
+  private void does(Tool tool, Worker to, TLCState s, tlc2.tool.Action a) {
+    tool.alone(true); long had = tool.work(); strays = false;
+    try { if (a == null) tool.getNextStates(to, s); else tool.getNextStates(to, s, a); } finally { tool.alone(false); if (strays) lost += tool.work() - had; strays = false; }
   }
   /** The same state with sorted values that nobody else has. TLC only sorts what is in a state for its fingerprint, and it takes none of this one: if its own objects were sorted here, a text or an error could show them in another way later. Null if one of them can't be copied or sorted. */
   private TLCState apart(TLCState s) {
     TLCState t = s.copy(); try { for (int i = 0; i < engine.shapes.length; i++) { tlc2.value.impl.Value v = Engine.value(s, i); if (Compiler.plain(v)) continue; tlc2.value.impl.Value w = tlc2.value.impl.Filled.copy(v); if (w == null) return null; w.deepNormalize(); t.bind(TLCState.Empty.getVars()[i].getName(), w); } return t; } catch (RuntimeException | StackOverflowError e) { return null; }
   }
-  private int strange; private static final int STRANGE = 16;
   /** The state that TLC has just asked for, and whether the code knows that all invariants and all implied actions hold for it. Only then: else TLC evaluates them itself, one after the other. */
   private TLCState judged; private boolean valid, implied;
   private void judge(TLCState s, long[] r, boolean fresh) {
@@ -778,7 +788,10 @@ final class Store implements States {
 
   /** Gives all rows forms that have room for `s`, too. False if that is not possible; then nothing has changed. */
   private boolean reform(TLCState s) {
-    Shape[] to = engine.wider(s); if (to == null) return false; int o = Run.doing(Run.MOVING); moving = true; try { return reform1(to, s); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); }
+    if (wish != null) { Shape[] to = engine.wider(s, wish); wish = null; if (to != null && reformed(to, s)) return true; } Shape[] to = engine.wider(s, null); return to != null && reformed(to, s);
+  }
+  private boolean reformed(Shape[] to, TLCState s) {
+    int o = Run.doing(Run.MOVING); moving = true; try { return reform1(to, s); } catch (Terms.Full | Code.Ask e) { return false; } finally { moving = false; Run.doing(o); }
   }
   /** `-Dstla.compile.parts=N`, for tests: rows are written again in parts of N rows, each by a thread of its own if there are several workers. */ private static final int PARTS = Integer.getInteger("stla.compile.parts", 20000);
   /**
@@ -825,7 +838,7 @@ final class Store implements States {
       List<TLCState> l = new ArrayList<>(); List<Integer> of = new ArrayList<>();
       if (!alone && rest == null) for (int i = place, end = last; i < end; ) if (whole(i)) { l.add(null); of.add(out[i] < 0 ? (int) (-1 - out[i]) : action(out[i])); i = behind(i, end); } else { made.unpack(out, i + 1, u, 1); int x = action(out[i]); l.add(engine.next(mine, engine.actions[x], u)); of.add(x); i += made.total + 2; }
       if (rest == null) { rest = l; restOf = of; }
-      if (kin != null) kin.read(); if (hand != null) hand.read(); engine.take(to); take(a, p, in); a = null; printer = null; free(); made = null; return true;
+      if (kin != null) kin.read(); if (hand != null) hand.read(); engine.take(to); take(a, p, in); a = null; printer = null; free(); made = null; wish = null; many = 0; lost = 0; strays = false; return true;
     } catch (OutOfMemoryError e) { return false; } finally { if (a != null) a.leave(); }
   }
 

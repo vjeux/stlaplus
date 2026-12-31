@@ -175,7 +175,7 @@ public interface SymbolNodeValueLookupProvider {
 				for (int i = 0; i < letLen; i++) {
 					OpDefNode opDef = letDefs[i];
 					level = Math.max(level, getLevelBoundAsWritten(opDef.getBody(), c1, forToolId));
-					c1 = c1.cons(opDef, IntValue.ValOne);
+					c1 = c1.mark(opDef, IntValue.ValOne);
 				}
 				return Math.max(level, getLevelBoundAsWritten(expr1.getBody(), c1, forToolId));
 			}
@@ -186,7 +186,7 @@ public interface SymbolNodeValueLookupProvider {
 				Context c1 = c;
 				for (int i = 0; i < slen; i++) {
 					final Subst sub = subs[i];
-					c1 = c1.cons(sub.getOp(), getVal(sub.getExpr(), c, true, forToolId));
+					c1 = c1.mark(sub.getOp(), getVal(sub.getExpr(), c, true, forToolId));
 				}
 				return getLevelBoundAsWritten(expr1.getBody(), c1, forToolId);
 			}
@@ -199,7 +199,7 @@ public interface SymbolNodeValueLookupProvider {
 				Context c1 = c;
 				for (int i = 0; i < slen; i++) {
 					final Subst sub = subs[i];
-					c1 = c1.cons(sub.getOp(), getVal(sub.getExpr(), c, true, forToolId));
+					c1 = c1.mark(sub.getOp(), getVal(sub.getExpr(), c, true, forToolId));
 				}
 				return getLevelBoundAsWritten(expr1.getBody(), c1, forToolId);
 			}
@@ -248,7 +248,7 @@ public interface SymbolNodeValueLookupProvider {
 			// For recursive function, don't compute level of the function body
 			// again in the recursive call.
 			SymbolNode fname = expr.getUnbdedQuantSymbols()[0];
-			c = c.cons(fname, IntValue.ValOne);
+			c = c.mark(fname, IntValue.ValOne);
 		}
 
 		final ExprOrOpArgNode[] args = expr.getArgs();
@@ -267,7 +267,7 @@ public interface SymbolNodeValueLookupProvider {
 			final Object val = lookup(opNode, c, false, forToolId);
 			if (val instanceof OpDefNode) {
 				final OpDefNode opDef = (OpDefNode) val;
-				c = c.cons(opNode, IntValue.ValOne);
+				c = c.mark(opNode, IntValue.ValOne);
 				level = Math.max(level, getLevelBoundAsWritten(opDef.getBody(), c, forToolId));
 			} else if (val instanceof LazyValue) {
 				final LazyValue lv = (LazyValue) val;

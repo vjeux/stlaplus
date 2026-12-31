@@ -39,6 +39,8 @@ final class Machine {
   /** What the last collection has found alive, in bytes, and how many collections there were. In Java there is no such thing. */
   @Fx("vm") static native long alive();
   @Fx("vm") static native int rounds();
+  /** Whether the last one has left out what was old. Then some of what counts as alive may not be needed any more; `System.gc()` finds that out. */
+  @Fx("vm") static native boolean partly();
   /** Calls it with the addresses of the first elements of three arrays. */
   @Fx("vm io") static native int run(long at, long[] regs, long[] out, long[] table);
   /** The same for code that reads values: the second word of `table` has the address of `cells`. */

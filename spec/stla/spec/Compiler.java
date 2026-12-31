@@ -715,7 +715,7 @@ final class Compiler implements ToolGlobals {
   static boolean plain(Value v) {
     if (tlc2.value.impl.Foreign.any && tlc2.value.impl.Foreign.is(v)) return false;
     if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true;
-    if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v) || !tlc2.value.impl.Foreign.sorted(v)) return false; tlc2.value.impl.Itself.found(v); return true;
+    if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v) || !tlc2.value.impl.Claims.sorted(v)) return false; tlc2.value.impl.Itself.found(v); return true;
   }
   private static boolean plainly(Value v) {
     if (v instanceof TupleValue) return plain(((TupleValue) v).elems);
@@ -1436,9 +1436,11 @@ final class Compiler implements ToolGlobals {
    */
   private Shape goal, aim;
   private <T> T toward(Shape g, Supplier<T> r) { goal = g; try { return r.get(); } finally { goal = null; } }
+  private static boolean branches(OpApplNode e) { int op = BuiltInOPs.getOpCode(e.getOperator().getName()); return op == OPCODE_ite || op == OPCODE_case; }
   V eval(SemanticNode e, Scope c, V[] s0, V[] s1, int want0) {
     // Only a question about this very expression may be answered with a list: whatever a name stands for can be used for something else, too, where it counts whether TLC has a list.
-    int want = want0 == Questions.LIST && e instanceof OpApplNode ? Questions.ANY : want0, asked = want0;
+    // An IF has the value of one of its ways, and that is a question about this very expression, too.
+    int want = want0 == Questions.LIST && e instanceof OpApplNode && !branches((OpApplNode) e) ? Questions.ANY : want0, asked = want0;
     Shape g = goal; goal = null; if (deep >= 400) throw ask("too deep"); code.look(); deep++; SemanticNode at = Deopt.now; if (Deopt.ON) Deopt.now = e;
     try {
       switch (e.getKind()) {
@@ -1939,7 +1941,9 @@ final class Compiler implements ToolGlobals {
   /** Whether a place of a sequence is before its end. */
   private Reg before(V.Seq s, int i) { return () -> i < s.vals.length ? code.op(Code.LT, code.constant(i), s.len) : code.constant(0); }
   /** The number of a value, 0 if it is not there. */
-  private int box(V v, Reg there) { return there == null || v instanceof V.Any ? box(v) : lazily(there.get(), () -> box(v), 0); }
+  private int box(V v, Reg there) { return there == null || v instanceof V.Any ? box(v) : behindEnd(v) ? code.constant(0) : lazily(there.get(), () -> box(v), 0); }
+  /** Whether this is what stands behind the end of a sequence, see `zero`, with a string in it: no string has the number 0. Nobody ever takes such an element, so nobody has to ask for its number either. */
+  private boolean behindEnd(V v) { if (v instanceof V.Str) return code.is(((V.Str) v).r, 0); if (v instanceof V.Seq) return false; V.Fcn f = v instanceof V.Fcn ? (V.Fcn) v : null; if (f != null) for (V x : f.vals) if (behindEnd(x)) return true; return false; }
   /** What stands behind the end of a sequence with elements of this form. */
   V zero(V v) {
     int k = kind(v);
@@ -3553,8 +3557,16 @@ final class Compiler implements ToolGlobals {
     if (!(a instanceof V.Known) || !(((V.Known) a).v instanceof StringValue) || ((StringValue) ((V.Known) a).v).val != tlc2.module.TLCGetSet.LEVEL) return null; if (roots) return known(IntValue.gen(TLCState.INIT_LEVEL)); code.leveled = true; return new V.Int(s0 == old ? code.level : code.op(Code.ADD, code.level, code.constant(1)));
   }
   /** The next state, where it stands beside the present one in a test; else null. */ V[] then; /** Whether a test is about initial states. */ boolean roots;
+  /**
+   * `ToString` of a number, a boolean, a string or a model value. Their text is always the same, while that of anything larger shows how it was written. The string has a number in the order in which TLC makes strings, so there is only an answer if TLC has it already, as for `\o`. Null if TLC has to do it. Where it is only known later what kind of value it is, the answer says so.
+   */
+  private V text(MethodValue m, OpApplNode e, Scope c, V[] s0, V[] s1) {
+    if (e.getArgs().length != 1 || e.getArgs()[0] instanceof OpArgNode) return null; V[] a = {null}; if (!code.attempt(() -> { a[0] = opened(eval(e.getArgs()[0], c, s0, s1)); int k = kind(a[0]); if (!(a[0] instanceof V.Any || k >= 1 && k <= 4 || Shape.model(k))) throw BRANCH; })) return null;
+    return made("java " + QuietTool.method(m), Questions.ANY, v -> quiet.called(m, v), a[0]);
+  }
   private V java(OpValue m, OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
     if (QuietTool.gets(m)) { V l = level(e, c, s0, s1); if (l != null) return l; }
+    if (QuietTool.writes(m)) { V t = text((MethodValue) m, e, c, s0, s1); if (t != null) return t; }
     if (!QuietTool.pure(m)) throw ask("the method " + QuietTool.method(m), true);
     boolean end = intoForm; intoForm = false; ExprOrOpArgNode[] args = e.getArgs(); boolean ops = false; for (ExprOrOpArgNode x : args) ops |= x instanceof OpArgNode;
     if (!(m instanceof MethodValue)) { if (!QuietTool.evaluates(m) || args.length != 1) throw ask("an operator in Java"); }

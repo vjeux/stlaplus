@@ -148,13 +148,13 @@ public final class Filled {
    * Then it depends on the order of the members whether TLC gets to the one that it can't compare. As soon as there can be such values, whoever looks for something in a set or a domain while the evaluator works that knows nothing of TLC's order
    * (`QuietTool`) compares it with all members, and whoever sorts something looks whether all of it can be compared. If not, TLC has to do it.
    */
-  static volatile boolean apart; public static boolean mixed() { return apart; }
+  public static boolean mixed() { return Mixed.apart; }
   /** Whether that evaluator is at work in this thread. */ private static final ThreadLocal<int[]> quiet = ThreadLocal.withInitial(() -> new int[1]);
   /** It begins. Answers with what `end` and `sure` want to have: -1 if there are no such values so far. */
-  public static int begin() { if (types() != 1) apart = true; if (!apart) return -1; int[] q = quiet.get(); int o = q[0]; q[0] = 1; return o; }
+  public static int begin() { if (types() != 1) Mixed.apart = true; if (!Mixed.apart) return -1; int[] q = quiet.get(); int o = q[0]; q[0] = 1; return o; }
   public static void end(int was) { if (was >= 0) quiet.get()[0] = was; }
   /** After an answer: it only counts if somebody has looked all the time. */
-  public static void sure(int was) { if (was < 0 && apart) throw new Late(); }
+  public static void sure(int was) { if (was < 0 && Mixed.apart) throw new Late(); }
   /** The first such value came while an answer was worked out. Whoever has begun does it once more: then somebody looks from the start. */
   public static final class Late extends tlc2.tool.impl.QuietTool.Stop { Late() { super("values that TLC can't all compare"); } }
   private static final int MANY = 1 << 17;
@@ -168,7 +168,7 @@ public final class Filled {
    * For operators in Java that look for something with a loop of their own, from the first one on, until two are equal. What is compared there, in one order or another, has to be fit for that; what TLC never compares doesn't count. `name`: the method.
    */
   public static void loops(String name, Value[] a) {
-    if (!apart) return;
+    if (!Mixed.apart) return;
     switch (name) {
       case "tlc2.module.TLC.CombineFcn": case "tlc2.module.Bags.BagCup": case "tlc2.module.Bags.BagDiff": case "tlc2.module.Bags.SqSubseteq": pairs(kinds(arguments(a[0])), kinds(arguments(a[1]))); return;
       case "tlc2.module.Bags.BagIn": case "tlc2.module.Bags.CopiesIn": pairs(new Value[] {a[0]}, kinds(arguments(a[1]))); return;

@@ -46,6 +46,7 @@ public abstract class StateQueue implements IStateQueue {
 	 * @see tlc2.tool.queue.IStateQueue#enqueue(tlc2.tool.TLCState)
 	 */
 	public final void enqueue(final TLCState state) {
+		state.rest(); // sTLA+
 		this.enqueueInner(state);
 		this.len++;
 		// trace(Action.Enqueue);
@@ -70,6 +71,7 @@ public abstract class StateQueue implements IStateQueue {
 	 * @see tlc2.tool.queue.IStateQueue#sEnqueue(tlc2.tool.TLCState)
 	 */
 	public final synchronized void sEnqueue(final TLCState state) {
+		state.rest(); // sTLA+
 		// trace(Action.SEnqueueBegin);
 		this.enqueueInner(state);
 		this.len++;

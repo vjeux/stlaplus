@@ -52,14 +52,14 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
 //  private int[] indexTbl;  // speed up function application
   public static final Value EmptyFcn = new FcnRcdValue(new Value[0], new Value[0], true);
 
-  /** sTLA+: how many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: see `Filled.apart`. */
+  /** sTLA+: how many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: see `Mixed.apart`. */
   private static volatile long listed, named;
   private static void note(final Value[] d, final boolean sorted) {
     final long b = 1L << Math.min(d.length, 63); if (d[0] instanceof IntValue && (listed & b) == 0) add(b, 0);
     if ((named & b) != 0) return; if (d[0] instanceof ModelValue) { add(0, b); return; }
     if (!sorted) for (final Value v : d) if (v instanceof ModelValue) { add(0, b); return; } // in a sorted list they stand first
   }
-  private static synchronized void add(final long l, final long m) { listed |= l; named |= m; if ((listed & named) != 0) Filled.apart = true; }
+  private static synchronized void add(final long l, final long m) { listed |= l; named |= m; if ((listed & named) != 0) Mixed.apart = true; }
 
   /* Constructor */
   public FcnRcdValue(Value[] domain, Value[] values, boolean isNorm) {
@@ -457,7 +457,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   }
 
   final Value selectBinarySearch(final Value arg) {
-	  if (Filled.apart) Filled.look(this.domain, this.domain.length, arg); // sTLA+
+	  if (Mixed.apart) Filled.look(this.domain, this.domain.length, arg); // sTLA+
 	  final int at = this.place(arg); if (at >= 0) return this.values[at]; // sTLA+
 	  // The value 32 has been determined empirically (see FcnRcdBenachmark).
 	  // In older versions of TLC this the threshold was 10.
@@ -564,7 +564,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
       }
       else {
         // domain is represented as an array of values:
-        if (Filled.apart) Filled.look(f.domain, flen, arg); // sTLA+
+        if (Mixed.apart) Filled.look(f.domain, flen, arg); // sTLA+
         for (int i = Math.max(0, f.place(arg)); i < flen; i++) { // sTLA+: from its place on, if that is known
           if (Among.equal(arg, f.domain[i])) {
             ex.idx++;
@@ -745,7 +745,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   private final void sort() {
         // Assert.check(this.domain != null)
         int dlen = this.domain.length;
-        if (Filled.apart) Filled.sorts(this.domain, dlen); // sTLA+
+        if (Mixed.apart) Filled.sorts(this.domain, dlen); // sTLA+
         if (Among.ordered(this.domain, dlen)) return; // sTLA+
         for (int i = 1; i < dlen; i++) {
           int cmp = Among.order(this.domain[0], this.domain[i]); // sTLA+: the same

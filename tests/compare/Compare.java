@@ -363,13 +363,29 @@ static void tests(Path base, List<Case> out) throws IOException {
     } finally { delete(work); }
   }
 
+  /**
+   * The value in a file that TLC has written for a trace, as TLC itself reads and prints it; null if it is none. TLC writes a reference where the same object comes again, so two files can have the same value and other bytes: here `{}` in a specification is one object, there it is a new one each time. A model value is only a number in there, and its name belongs to the specification, so each gets one with its number.
+   */
+  static String value(Path p) {
+    if (jar == null || !jar.endsWith(".jar")) return null;
+    try {
+      if (reads == null) reads = new java.net.URLClassLoader(new java.net.URL[] {Path.of(jar).toUri().toURL()}, null) {{ Class<?> m = loadClass("tlc2.value.impl.ModelValue"); for (int i = 0; i < 1000; i++) m.getMethod("make", String.class).invoke(null, "model value " + i); m.getMethod("setValues").invoke(null); }};
+      synchronized (Compare.class) {
+        Class<?> c = reads.loadClass("tlc2.value.ValueInputStream"); Object in = c.getConstructor(File.class, boolean.class).newInstance(p.toFile(), true);
+        try { return "the value " + reads.loadClass("tlc2.value.IValue").getMethod("toString").invoke(c.getMethod("read").invoke(in)) + "\n"; } finally { c.getMethod("close").invoke(in); }
+      }
+    } catch (ReflectiveOperationException | IOException | LinkageError | RuntimeException e) { return null; }
+  }
+  private static ClassLoader reads;
+
   static Map<String, String> files(Path root) throws IOException {
     Map<String, String> m = new TreeMap<>();
     try (Stream<Path> s = Files.walk(root)) {
       for (Path p : s.filter(Files::isRegularFile).collect(Collectors.toList())) {
         byte[] b = Files.readAllBytes(p);
+        String v = p.toString().endsWith(".bin") ? value(p) : null;
         if (b.length > 18 && b[0] == 31 && b[1] == -117) try { b = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(b)).readAllBytes(); } catch (IOException e) { b = new byte[0]; } // any compressor will do
-        String t = b.length > 20000000 ? "a file with " + b.length + " bytes" : new String(b, StandardCharsets.ISO_8859_1);
+        String t = v != null ? v : b.length > 20000000 ? "a file with " + b.length + " bytes" : new String(b, StandardCharsets.ISO_8859_1);
         m.put(root.relativize(p).toString(), t);
       }
     }
@@ -423,7 +439,13 @@ static void tests(Path base, List<Case> out) throws IOException {
 
   static String normal(String s) {
     s = names(s); for (int i = 0; i < RULES.length; i++) s = FROM[i].matcher(s).replaceAll(RULES[i][1]);
-    return s;
+    return operators(s);
+  }
+  /** Java lists the methods of a class in any order, and TLC says a line for each that stands for an operator: lines of that kind that follow each other are sorted. */
+  static String operators(String s) {
+    if (!s.contains(" operator override from ")) return s; List<String> l = new ArrayList<>(Arrays.asList(s.split("\n", -1)));
+    for (int i = 0; i < l.size(); ) { int j = i; while (j < l.size() && l.get(j).matches("Loading .* operator override from .*")) j++; Collections.sort(l.subList(i, j)); i = Math.max(j, i + 1); }
+    return String.join("\n", l);
   }
   /**
    * A checkpoint has a file with all names of TLC's table, in the order in which they stand there: a number, another one, how long the name is, and the name. The path of the program is one of them, and where it gets to moves others around. So a program can have another order only because its

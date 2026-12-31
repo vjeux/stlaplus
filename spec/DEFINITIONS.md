@@ -1,10 +1,10 @@
 # Compiled definitions: measured, and not built
 
-Large specifications, such as programs that were translated from TypeScript, spend most of their time in `Quick`, TLC's evaluator for definitions, because they are too large for the compiler. This is what machine code for whole definitions would bring there. It was measured in December 2026, so that nobody has to do it twice.
+Large specifications, such as programs that were translated from TypeScript, spend most of their time in TLC's evaluator, because they are too large for the compiler. This is what machine code for whole definitions would bring there. It was measured in December 2026, so that nobody has to do it twice. At that time this program had an evaluator of its own for definitions, `Quick`, with a frame for the names instead of TLC's chain; it is gone, and TLC's own does the work.
 
 ## What was measured
 
-The definitions that a run needs were written out as Java code, one function for each large part, with the frames of `Quick` and in the same order, and built into the program. So the code was there from the start, and Clang had optimized it. Machine code that the program makes itself is not likely to be better, but that was not tried. The output was the same as before, but for the estimate that depends on fingerprints. Two specifications, one with 183,062 generated states and one with 13,411; one worker, seconds of the whole run, each number is one run on the same machine:
+The definitions that a run needs were written out as Java code, one function for each large part, with the frames of `Quick` and in the same order, and built into the program. (`Quick` was a second evaluator for the bodies of definitions, with a small array for the names instead of TLC's chain. Version 1.45.0 has only TLC's own one any more, and that is faster.) So the code was there from the start, and Clang had optimized it. Machine code that the program makes itself is not likely to be better, but that was not tried. The output was the same as before, but for the estimate that depends on fingerprints. Two specifications, one with 183,062 generated states and one with 13,411; one worker, seconds of the whole run, each number is one run on the same machine:
 
 | | 183,062 states | 13,411 states |
 |---|---|---|

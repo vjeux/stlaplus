@@ -511,7 +511,7 @@ boolean equal(int f, int c) {
  */
 private void each(int s, int m, int x) { if (apart()) for (int i = 0; i < m; i++) compare(x, member(s, i)); }
 /**
- * Whether there can be three values of which TLC can compare the second one with both others, but not the first one with the third one: model values with and without a type, or functions over 0..2, {0, 1, 2} and {m, 1, 2}, see `Filled.apart`.
+ * Whether there can be three values of which TLC can compare the second one with both others, but not the first one with the third one: model values with and without a type, or functions over 0..2, {0, 1, 2} and {m, 1, 2}, see `Mixed.apart`.
  */
 private boolean apart() { return ((base == null ? this : base).numbers & (base == null ? this : base).named) != 0 || types() == 3; }
 /** How many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: only functions with equally many are compared further. Whoever finds a value also finds what stands here about it. */ private volatile long numbers, named;

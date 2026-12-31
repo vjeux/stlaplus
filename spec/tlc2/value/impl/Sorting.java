@@ -7,7 +7,7 @@ import tlc2.TLCGlobals;
  * gets moved around in memory.
  *
  * What TLC compares can be noticed: a comparison sorts the parts of a value that nobody has sorted yet, and it fails if two values can't be compared. So this only takes values for which that can't happen, see {@link Itself}, and none if there can be three of which two can't be compared though each of them can be compared
- * with the third one, see `Filled.apart`. If a comparison fails, TLC does it in its own way, and fails with its own text. Of equal members, the first one stays, as in TLC.
+ * with the third one, see `Mixed.apart`. If a comparison fails, TLC does it in its own way, and fails with its own text. Of equal members, the first one stays, as in TLC.
  *
  * Ported from blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `set`, `merge_sort` and `by_size` in src/value.blood.
  */
@@ -18,7 +18,7 @@ final class Sorting {
   /** How many members there are now, in order; 0 if TLC has to do it, and then nothing has changed. */
   static int sort(final Value[] l, final int n) {
     if (Value.coverage || Foreign.any) return 0; if (l[0] instanceof SetOfFcnsValue) return sizes(l, n) ? n : 0;
-    if (n < LEAST || Filled.apart || Filled.types() != 1) return 0; for (int i = 0; i < n; i++) if (!Itself.clear(l[i])) return 0;
+    if (n < LEAST || Mixed.apart || Filled.types() != 1) return 0; for (int i = 0; i < n; i++) if (!Itself.clear(l[i])) return 0;
     try {
       int i = 1; while (i < n && Among.order(l[i - 1], l[i]) < 0) i++; if (i == n) return n;
       final Value[] a = new Value[n], b = new Value[n]; System.arraycopy(l, 0, a, 0, n); merge(a, 0, n, b);

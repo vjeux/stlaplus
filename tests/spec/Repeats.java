@@ -2,7 +2,7 @@ import java.nio.file.*; import java.util.*;
 /**
  * Repeats DIR SEED COUNT: writes specifications whose definitions have loops inside of each other and are asked for again and again, with the same arguments and with ones that TLC calls equal and that were written in another way: `{1, 2}` and `{2, 1, 1}`, `<<1, 2>>` and `[i \in 1..2 |-> i]`, `1..3` and `{1, 2, 3}`, `<<>>` and an empty function.
  * What they give is a number, a condition, a set, a function or a record. Somebody goes through it, prints it, compares it, or changes it with EXCEPT. Some have a constant in them that TLC keeps as it was written, some use themselves, some are in an instance, and some print, warn or fail, or give something that can't be listed: these may not be kept.
- * All of it is asked for in definitions, because only there the second evaluator is at work. Between two questions, somebody compares an argument, which sorts it. In one model in three, the last state fails with an error whose text shows in which order a set stands, or whether something was written as a sequence or as a function.
+ * All of it is asked for in definitions, because only there answers could be kept. Between two questions, somebody compares an argument, which sorts it. In one model in three, the last state fails with an error whose text shows in which order a set stands, or whether something was written as a sequence or as a function.
  * Answers are applied, and stand in ENABLED, where TLC looks at the expression of an argument itself. One in two arguments is made at the call, `F(s \cup {x})`, and some of these fail. In one model in four, the depth of the stack counts: a definition that has its answer already is asked for at the bottom of another one that calls itself.
  */
 public class Repeats {

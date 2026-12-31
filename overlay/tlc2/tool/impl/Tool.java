@@ -23,12 +23,14 @@ import tla2sany.semantic.LabelNode;
 import tla2sany.semantic.LevelNode;
 import tla2sany.semantic.LetInNode;
 import tla2sany.semantic.ModuleNode;
+import tla2sany.semantic.NumeralNode;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDeclNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.OpDefOrDeclNode;
 import tla2sany.semantic.SemanticNode;
+import tla2sany.semantic.StringNode;
 import tla2sany.semantic.Subst;
 import tla2sany.semantic.SubstInNode;
 import tla2sany.semantic.SymbolNode;
@@ -65,6 +67,7 @@ import tlc2.value.IMVPerm;
 import tlc2.value.IValue;
 import tlc2.value.ValueConstants;
 import tlc2.value.Values;
+import tlc2.value.impl.Among;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.Enumerable;
 import tlc2.value.impl.Enumerable.Ordering;
@@ -73,6 +76,7 @@ import tlc2.value.impl.FcnParams;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.FunctionValue;
 import tlc2.value.impl.IntValue;
+import tlc2.value.impl.Itself; // sTLA+
 import tlc2.value.impl.LazyValue;
 import tlc2.value.impl.MVPerm;
 import tlc2.value.impl.MVPerms;
@@ -214,7 +218,8 @@ public abstract class Tool
       this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies; this.early = null;
 
       this.toolMode = mode;
-      if (mode != Mode.MC_DEBUG) this.close(); // sTLA+: the debugger shows all names
+      if (mode != Mode.MC_DEBUG) this.close(); else { this.settled = false; this.calm = false; } this.stirs = null; // sTLA+: the debugger shows all names
+      this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this instanceof FastTool && !coverage && mode != Mode.MC_DEBUG; this.young = false; if (this.swift) Forms.ready(); // sTLA+
 		// set variables to the static filed in the state
 		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG || Boolean.getBoolean(TLCSTATEMUTEXT_KEY)) {
 			assert TLCState.Empty instanceof TLCStateMutExt;
@@ -248,64 +253,469 @@ public abstract class Tool
    * sTLA+: the names for the body of a definition. TLC puts its arguments in front of all names that there are where it is used, although a definition of a module can only see its own: each call makes the chain longer, and whoever looks for a name that is not in it goes through all of it.
    * So it gets a chain of its own. That holds if no argument is an operator, since that one looks for its names in the chain of whoever applies it, and if no constant, variable or definition has a value in the chain, as in an instance and in ENABLED.
    */
-  private final Context scope(final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final CostModel cm) {
-    if (d.closed == 0 || c.isOpen() || tlc2.value.impl.Foreign.any) return this.getOpContext(d, args, c, true, cm, toolId);
-    final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, cm, toolId)); return c1;
+  private final Context scope(final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
+    final ExprOrOpArgNode[] args = e.getArgs();
+    if (d.closed == 0 || tlc2.value.impl.Foreign.any) return this.getOpContext(d, args, c, true, m.cm, toolId);
+    if (d.still && this.calm && this.once(m)) return args.length == 0 ? base(c) : this.call(d, e, c, m); if (c.isOpen()) return this.getOpContext(d, args, c, true, m.cm, toolId);
+    final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, m.cm, toolId)); return c1;
   }
+  /** sTLA+: the same if everybody who can ask for an argument asks in the same states and in the same way, see `Calls`. */
+  /**
+   * sTLA+: whether an argument may be worked out once for all who ask for it. TLC keeps its value, but not where it works something out for the next state, as for D(x)' or for a property with the names of another module: there each one who asks gets it worked out again, and if that stands in more calls, each of these doubles it. The value is the same each time,
+   * because in a definition that is `still` all of them ask in the same state. So nobody can notice it unless something prints, counts or draws.
+   */
+  private final boolean once(final Moment m) { return m.s1 != null || this.hushed; }
+  /** sTLA+: what a definition sees of the names at its call: none of them, or in an instance what that has put in place of constants and variables, see `Context.seen`. */
+  private static Context base(final Context c) { return c.isOpen() ? c.seen() : c.shut(); }
+  private final Context call(final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
+    final int[] first = Calls.first(this, d); if (this.loud) return this.loudly(d, first, e, c, m); final ExprOrOpArgNode[] args = e.getArgs(); final FormalParamNode[] formals = d.getParams(); final boolean open = c.isOpen(); Context c1 = base(c);
+    for (int i = 0; i < args.length; i++) { final int h = first[i]; Object v = null; if (h != Calls.LATER) v = this.part(args[i], c, h == Calls.LISTLESS ? m.lazy() : m); if (v == null) v = Calls.given(this, Expr.of(args[i]), c, m); c1 = open ? c1.with(formals[i], v) : c1.arg(formals[i], v); }
+    return c1;
+  }
+  /** sTLA+: the same where somebody could notice that an argument is worked out once more. TLC does that if the value is asked for in ENABLED later: by a function that it keeps as it was written, and that has these names. So each one is there as in TLC. */
+  private final Context loudly(final OpDefNode d, final int[] first, final OpApplNode e, final Context c, final Moment m) {
+    final ExprOrOpArgNode[] args = e.getArgs(); final FormalParamNode[] formals = d.getParams(); final Object[] l = new Object[args.length]; final boolean open = c.isOpen(); Context c1 = base(c); for (int i = 0; i < l.length; i++) l[i] = Calls.given(this, Expr.of(args[i]), c, m);
+    for (int i = 0; i < l.length; i++) if (first[i] != Calls.LATER && l[i] instanceof LazyValue) ((LazyValue) l[i]).getValue(this, first[i] == Calls.LISTLESS ? m.lazy() : m);
+    for (int i = 0; i < l.length; i++) c1 = open ? c1.with(formals[i], l[i]) : c1.arg(formals[i], l[i]); return c1;
+  }
+  /** sTLA+: whether the user has brought an operator in Java. */
+  boolean guests;
+  /** sTLA+: whether somebody could notice that there are no names around an expression: there is a TLCEval, which then keeps the value, and something that prints, counts or draws. */
+  boolean bare;
+  /** sTLA+: whether `Stirs` has looked at all definitions; and whether the constants have their values, so that what a name stands for doesn't change any more. They have no first value here, like `direct`. */
+  private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker. */ private boolean only;
   /** sTLA+: an expression of a fairness condition, see `Once`. */
-  final Value once(final Once o, final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
-    final Value k = o.value(s0); if (k != null && !Once.CHECK) return k; final long w = tlc2.output.MP.warned; final Quick.Def q = this.quick(d);
-    final Value v = q != null ? Quick.call(q, this, args, c, s0, s1, control, cm) : this.eval(d.getBody(), this.scope(d, args, c, cm), s0, s1, control, cm);
+  final Value once(final Once o, final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
+    final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final long w = tlc2.output.MP.warned;
+    final Value v = this.part(d.getBody(), this.scope(d, e, c, m), m);
     if (k != null && !Once.same(k, v, new java.util.IdentityHashMap<>(), new java.util.IdentityHashMap<>())) throw new IllegalStateException("another value was kept for " + d.getName() + ": " + k + " and not " + v); // for tests
-    o.keep(s0, v, w); return v;
+    o.keep(m.s0, v, w); return v;
   }
-  /** sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. */
-  public long work, most = Long.MAX_VALUE; public boolean counts = TLCGlobals.getNumWorkers() == 1;
-  /** sTLA+: with several workers, after an error of one of them: each thread counts what it works out (`stla.spec.Few.stop`), and that in TLC's own way, without `Quick`: see `stla.spec.Turns`. */
-  public final void tells(final boolean on) { if (on == this.counts) return; if (on) { this.fast = this.quick; this.quick = false; this.most = -1; this.counts = true; } else { this.counts = false; this.most = Long.MAX_VALUE; this.quick = this.fast; } } private boolean fast;
-  /** sTLA+: the same, but a state takes long. So it goes on with `Quick`. */
-  public final void hurry() { if (this.counts) this.quick = this.fast; }
-  /** sTLA+: how large the stack of a thread is, for `stla.spec.Turns`. */
-  public static double megabytes() { return Quick.megabytes(); }
-  /** sTLA+: whether definitions are worked out by `Quick`: when nobody wants to see TLC at work. It has no first value here, and neither has `made`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
-  private boolean quick;
-  /** sTLA+: how often a constant definition has got its value. Whoever asked for its name before that found the definition, so nothing that was made from the answers is good any more. */
-  private int made;
-  /** sTLA+: `SpecProcessor` begins with the constants, if `all`, else one more has its value. Which definitions ask for the next state (`Stirs`) only has to be looked at in the beginning: a value asks for less than its definition. */
-  final void constants(final ModuleNode[] all) { if (all == null) { if (this.quick) this.anew(); } else if (Quick.ON && this instanceof FastTool && !coverage) this.close(all); }
-  private final void anew() { this.made++; this.rings = null; this.needs = null; }
-  final Quick.Def quick(final SymbolNode d) {
-    if (tlc2.value.impl.Foreign.any || d.closed == 0) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
+  /**
+   * sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. For each expression only `left` goes down, until somebody has to look: the number of all of them is `sum - left`.
+   * With several workers nobody counts here until `Turns` wants it, see `tells`. They may have the same tool, so `left` never gets above 0 then: each expression of each of them comes to `over`, whoever has written what in between.
+   */
+  private long sum, most = Long.MAX_VALUE; private int left; private boolean counts = TLCGlobals.getNumWorkers() == 1;
+  public final long work() { return this.sum - this.left; }
+  public final long most() { return this.most; }
+  /** `n`: how many there were until now, and `most`: after how many somebody has to stop. */
+  public final void count(final long n, final long most) { this.most = most; this.left = (int) Math.max(0, Math.min(most - n, 1 << 30)); this.sum = n + this.left; }
+  /** The one that has just come was one too many, or 1,073,741,824 have come. `stops`: whether the evaluation can end here because there were enough of them. */
+  @Apart private final void over(final boolean stops) {
+    if (this.most < 0) { this.left = 0; stla.spec.Few.stop(this); return; }
+    final long n = this.work(); this.count(n, this.most); if (n > this.most && stops) stla.spec.Few.stop(this);
   }
-  /** sTLA+: the value of an expression with no name around it, which is worked out once: a constant definition, or an assumption. */
-  final Value whole(final ExprNode e, final int control) {
-    final Quick.Def q = this.quick && !tlc2.value.impl.Foreign.any ? Quick.whole(e, this) : null;
-    return q == null ? this.eval(e, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD) : Quick.call(q, this, NO_ARGS, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD);
+  /** sTLA+: with several workers: one of them works alone, and counts like a single one; or not any more. */
+  public final void alone(final boolean on) { if (on) this.counts = true; else if (TLCGlobals.getNumWorkers() != 1 && this.most >= 0) this.counts = false; }
+  /** sTLA+: with several workers, after an error of one of them: each thread counts what it works out (`stla.spec.Few.stop`), see `stla.spec.Turns`. */
+  public final void tells(final boolean on) { if (on == this.counts) return; this.count(0, on ? -1 : Long.MAX_VALUE); this.counts = on; }
+  /** sTLA+: the value of `e`, whose operator is `v`. */
+  private final Value java(final OpValue v, final OpApplNode e, final Context c, final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
+    final SymbolNode o = e.getOperator(); return o.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !o.bound && Forms.java(this, Expr.of(e)) ? Operators.worked(this, Expr.of(e), c, new Moment(s0, s1, control, cm)) : v.eval(this, e.getArgs(), c, s0, s1, control, cm);
   }
-  private static final ExprOrOpArgNode[] NO_ARGS = new ExprOrOpArgNode[0];
-  /** sTLA+: whoever works out the condition of a filter for its members, see `Quick.Picks`; null if TLC has to. The name of the filter belongs to nobody else, so it has room for it. `one`: somebody only asks for one member, and a frame for that only pays off if there is a loop in the condition. */
-  public final tlc2.value.impl.SetPredValue.Quick quick(final tlc2.value.impl.SetPredValue f, final boolean one) {
-    if (!this.quick || tlc2.value.impl.Foreign.any || f.pstate == null || EvalControl.isEnabled(f.control) || EvalControl.isPrimed(f.control)) return null; final boolean name = f.vars instanceof FormalParamNode; if (!name && ((FormalParamNode[]) f.vars).length == 0) return null; final FormalParamNode at = name ? (FormalParamNode) f.vars : ((FormalParamNode[]) f.vars)[0];
-    Quick.Picks p = (Quick.Picks) at.quick; if (p == null || p.tool != this.toolId || p.made != this.made) at.quick = p = new Quick.Picks(f.pred, name ? new FormalParamNode[] {at} : (FormalParamNode[]) f.vars, this, this.made); return one && !p.loop ? null : p.of(this, f);
+  /** sTLA+: one more, and so many more. */
+  final void tick() { if (this.counts && --this.left < 0) this.over(true); } // in this order: several workers can have the same tool, and none of them may write into it all the time
+  /**
+   * sTLA+: counts `n` expressions if nobody has to look at the number for that; else nothing happens. Whoever finds out what an expression is only by looking at values that are there already asks this at the end. If the answer is no, the expression is worked out from its beginning, in TLC's way.
+   */
+  @Here final boolean passed(final int n) { if (!this.counts) return true; if (this.left < n) return false; this.left -= n; return true; }
+  final void ticks(final int n) { if (this.counts) { if (this.left >= n) this.left -= n; else for (int i = n; i > 0; i--) this.tick(); } }
+  /**
+   * sTLA+: `eval` for a part of an expression. In `FastTool` without -coverage, `eval`, `evalImpl` and `evalAppl` only hand it on, and each of them is a call with nine arguments. So the evaluator calls itself, and a number or a string stands in its node.
+   */
+  @Here final Value part(final SemanticNode e, final Context c, final Moment m) { return this.swift() ? this.go(Expr.of(e), c, m) : this.eval(e, c, m.s0, m.s1, m.control, m.cm); }
+  /** sTLA+: whether expressions are worked out by their forms: not with -coverage, and not any more as soon as the user has a class of his own that extends a value, see `Foreign`. */
+  @Here final boolean swift() { return this.swift && !tlc2.value.impl.Foreign.any; }
+  /**
+   * sTLA+: the same for `FastTool` without -coverage. Numbers, strings and constants stand in their nodes, and the value of a name is mostly one of the last two in the chain. `form` does the others.
+   */
+  @Here final Value go(final Expr e, final Context c, final Moment m) {
+    final int k = e.form; if (k == Forms.NAME) { this.tick(); final Value v = c.near(e.held); return v != null ? v : this.name(e, c, m); } if (k == Forms.FIELD) return this.field(e, c, m); if (k == Forms.VALUE || k == Forms.NUMBER) return e.value; return this.form(e, c, m);
   }
-  /** sTLA+: which definitions can come back to themselves. */
-  private stla.spec.Rings rings; final synchronized stla.spec.Rings rings() { if (this.rings == null) this.rings = new stla.spec.Rings(this); return this.rings; }
-  /** sTLA+: which constants and variables a definition can ask for. */
-  private Quick.Needs needs; final synchronized Quick.Needs needs() { if (this.needs == null) this.needs = new Quick.Needs(this); return this.needs; }
-  /** sTLA+: the value of a constant that a definition stands in place of, if nobody can notice that it is not worked out again. While the definitions get their values, that only holds until the next one has its value, as everything that `Quick` makes then. */
+  /** sTLA+: the same for the first and the second part of `e`, which knows their names if they are ones. */
+  @Here final Value one(final Expr e, final Context c, final Moment m) { final Object n = e.held; return n == null ? this.go(e.one, c, m) : this.named(e.one, n, c, m); }
+  @Here final Value two(final Expr e, final Context c, final Moment m) { final Object n = e.also; return n == null ? this.go(e.two, c, m) : this.named(e.two, n, c, m); }
+  /** sTLA+: the value of the name `n`, whose node is `e`. It counts before anybody has its value: so no method has to tell the collector about that. */
+  @Here private final Value named(final Expr e, final Object n, final Context c, final Moment m) { this.tick(); final Value v = c.near(n); return v != null ? v : this.name(e, c, m); }
+  /** sTLA+: the value of an expression that only has to be looked up, see `Forms.straight`; null if something isn't there, or isn't what it has to be. Then nothing has happened. */
+  @Jump private final Value there(final Expr p, final Context c) { switch (p.way) { case Forms.SIMPLE: return this.simple(p, c); case Forms.ENTRY: return this.entry(p, c); case Forms.ENTRY2: return this.entry2(p, c); case Forms.PART: return this.partOf(p, c); default: return null; } }
+  /** sTLA+: the same for the first and the second part of `e`. If they are names, `e` knows which, and then nobody has to look at the part itself: it lies somewhere else in the memory. */
+  @Here private final Value there1(final Expr e, final Context c) { final Object n = e.held; return n != null ? c.near(n) : this.there(e.one, c); }
+  @Here private final Value there2(final Expr e, final Context c) { final Object n = e.also; return n != null ? c.near(n) : this.there(e.two, c); }
+  @Here final Value simple1(final Expr e, final Context c) { final Object n = e.held; return n != null ? c.near(n) : this.simple(e.one, c); }
+  @Here final Value simple2(final Expr e, final Context c) { final Object n = e.also; return n != null ? c.near(n) : this.simple(e.two, c); }
+  @Here final Value simple(final Expr p, final Context c) { final int k = p.form; return k == Forms.NAME || k == Forms.AT ? c.near(p.held) : k == Forms.FIELD ? this.path(p, c) : k >= Forms.VALUE && k <= Forms.CONSTANT || k == Forms.FIRM ? p.value : null; } // 0 if a context has got the name of a constant since then: its value doesn't count any more
+  /** a.b for a name a: all that this needs stands in the node itself. And a.b.c, a.b.c.d, and the same for f[x].b.c. */
+  @Jump private final Value path(final Expr e, final Context c) { final Object n = e.also; if (n != null) return this.field(e, c.near(n)); final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, c.near(p.name)); }
+  private final Value partOf(final Expr e, final Context c) { final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, p.base.way == Forms.ENTRY ? this.entry(p.base, c) : this.entry2(p.base, c)); }
+  private final Value field(final Expr e, final Value v) {
+    if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!this.only && !r.isNormalized()) return null; final int had = e.place, k = r.place(e.field, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) e.place = k; return r.values[k];
+  }
+  private final Value fields(final Forms.Path p, final Value from) {
+    if (!(from instanceof RecordValue)) return null; final RecordValue r = (RecordValue) from; if (!this.only && !r.isNormalized()) return null; int had = p.k1, k = r.place(p.f1, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k1 = k; final Value v = r.values[k];
+    final int n = p.length; if (n == 1) return v; if (!(v instanceof RecordValue)) return null; final RecordValue s = (RecordValue) v; if (!this.only && !s.isNormalized()) return null; had = p.k2; k = s.place(p.f2, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k2 = k; final Value w = s.values[k];
+    if (n == 2) return w; if (!(w instanceof RecordValue)) return null; final RecordValue t = (RecordValue) w; if (!this.only && !t.isNormalized()) return null; had = p.k3; k = t.place(p.f3, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k3 = k; return t.values[k];
+  }
+  /** f[x], and f[x][y]. */
+  @Jump private final Value entry(final Expr e, final Context c) {
+    final Value f = this.simple1(e, c); if (f == null) return null; Value x = e.value; if (x == null) { if (e.also != null) x = c.near(e.also); else if (e.two.way == Forms.SUM) { final long i = Operators.sum(this, e.two, c); return i == Operators.NONE ? null : Operators.entry(f, (int) i); } else x = this.simple(e.two, c); }
+    if (x instanceof IntValue) { final Value v = Operators.entry(f, ((IntValue) x).val); if (v != null) return v; } return x == null ? null : Operators.listed(f, x);
+  }
+  @Jump private final Value entry2(final Expr e, final Context c) { final Value f = this.entry(e.one, c); if (f == null) return null; final long i = this.index2(e, c); return i == Operators.NONE ? null : Operators.entry(f, (int) i); }
+  /** The number that comes out, or `NONE`: for x in f[x], which is simple or a sum, and for all others. */
+  @Here private final long index(final Expr p, final Context c) { if (p.form == Forms.NUMBER) return p.place; if (p.way == Forms.SUM) return Operators.sum(this, p, c); final Value v = this.simple(p, c); return v instanceof IntValue ? ((IntValue) v).val : Operators.NONE; }
+  @Here private final long index2(final Expr e, final Context c) { if (e.value != null) return e.value instanceof IntValue ? e.place : Operators.NONE; final Object n = e.also; if (n == null) return this.index(e.two, c); final Value v = c.near(n); return v instanceof IntValue ? ((IntValue) v).val : Operators.NONE; }
+  @Here private final long numeral1(final Expr e, final Context c) { final Object n = e.held; if (n == null) return this.numeral(e.one, c); final Value v = c.near(n); return v instanceof IntValue ? ((IntValue) v).val : Operators.NONE; }
+  @Here private final long numeral2(final Expr e, final Context c) { final Object n = e.also; if (n == null) return this.numeral(e.two, c); final Value v = c.near(n); return v instanceof IntValue ? ((IntValue) v).val : Operators.NONE; }
+  @Here private final long numeral(final Expr p, final Context c) { if (p.form == Forms.NUMBER) return p.place; if (p.way == Forms.SUM) return Operators.sum(this, p, c); final Value v = this.there(p, c); return v instanceof IntValue ? ((IntValue) v).val : Operators.NONE; }
+  /**
+   * Whether a comparison of two values that are there holds, for the forms with `Forms.TEST`: 1 or 0; -1 if one of them isn't there, or if they are of kinds that TLC compares in another way. Then nothing has happened. If it is known, these were `e.count` expressions, and nobody has counted them yet.
+   */
+  @Jump private final int known(final Expr e, final int k, final Context c) {
+    if (e.sort == Forms.WORD && (k == Forms.SAME || k == Forms.DIFFERENT)) { final Value a = this.there1(e, c); if (!(a instanceof StringValue)) return -1; final UniqueString s = ((StringValue) a).val, t = e.field; return (s == t || s.equals(t)) == (k == Forms.SAME) ? 1 : 0; }
+    if (k == Forms.ORDER) { final long x = this.numeral1(e, c), y = e.value != null ? e.place : this.numeral2(e, c); return x != Operators.NONE && y != Operators.NONE ? Operators.ordered(e.sort, (int) x, (int) y) : -1; }
+    if (k == Forms.IN || k == Forms.NOTIN) { final int is = this.among(e, c); return is < 0 ? -1 : k == Forms.IN ? is : 1 - is; }
+    final boolean yes = k == Forms.EQUAL || k == Forms.SAME, there = k == Forms.SAME || k == Forms.DIFFERENT; // in x = y, `value` can be there from the time when nobody had y in a context
+    if (e.held == null && e.one.way == Forms.SUM || !there && e.also == null && e.two.way == Forms.SUM) { final long x = this.numeral1(e, c), y = there ? e.value instanceof IntValue ? e.place : Operators.NONE : this.numeral2(e, c); return x != Operators.NONE && y != Operators.NONE ? x == y == yes ? 1 : 0 : -1; }
+    if (e.sort == Forms.NOTHING && !there) { final Value a = this.there1(e, c); if (a instanceof FcnRcdValue && (((FcnRcdValue) a).intv != null || ((FcnRcdValue) a).isNormalized())) return ((FcnRcdValue) a).values.length == 0 == yes ? 1 : 0; return a instanceof TupleValue ? ((TupleValue) a).elems.length == 0 == yes ? 1 : 0 : -1; }
+    if (e.sort == Forms.EMPTY && !there) return Loops.empty(this.there1(e, c), yes);
+    final Value a = this.there1(e, c), b = a == null ? null : there ? e.value : this.there2(e, c);
+    if (b instanceof StringValue) { if (!(a instanceof StringValue)) return -1; final UniqueString s = ((StringValue) a).val, t = ((StringValue) b).val; return (s == t || s.equals(t)) == yes ? 1 : 0; }
+    if (b instanceof IntValue) return a instanceof IntValue ? ((IntValue) a).val == ((IntValue) b).val == yes ? 1 : 0 : -1;
+    if (b instanceof BoolValue) return a instanceof BoolValue ? ((BoolValue) a).val == ((BoolValue) b).val == yes ? 1 : 0 : -1;
+    return b instanceof ModelValue && ((ModelValue) b).type == 0 ? (a instanceof ModelValue && ((ModelValue) a).val.equals(((ModelValue) b).val)) == yes ? 1 : 0 : a != null && a == b && Itself.whole(a) ? yes ? 1 : 0 : -1; // the very same record or sequence, in which nobody has to sort anything, see `Itself`
+  }
+  /** x \in {"a", "b"} and x \in DOMAIN f, if x and f are there, and x is a string, or for a sequence f a number. DOMAIN of a record is a list of its names, that of a sequence an interval, see `Loops.has`. */
+  @Jump private final int among(final Expr e, final Context c) {
+    final Value x = this.there1(e, c); if (x == null) return -1;
+    if (e.sort == Loops.WORDS) { final Loops.Words w = (Loops.Words) e.known; if (!w.plain || !(x instanceof StringValue)) return w.models && (x instanceof RecordValue || x instanceof IntValue || x instanceof TupleValue || x instanceof FcnRcdValue || x instanceof BoolValue) ? 0 : -1; /* TLC asks each model value whether x is the same, and it says no */ final UniqueString s = ((StringValue) x).val; final Value[] l = w.values; for (int i = 0; i < l.length; i++) { final Value v = l[i]; if (v instanceof StringValue) { final UniqueString t = ((StringValue) v).val; if (t == s || t.equals(s)) return 1; } } return 0; }
+    final Value f = this.there1(e.two, c); if (f instanceof RecordValue && x instanceof StringValue && (this.only || ((RecordValue) f).isNormalized())) return ((RecordValue) f).place(((StringValue) x).val, 0) >= 0 ? 1 : 0;
+    if (f instanceof TupleValue && x instanceof IntValue) { final int i = ((IntValue) x).val; return i > 0 && i <= ((TupleValue) f).elems.length ? 1 : 0; }
+    if (f instanceof FcnRcdValue && x instanceof IntValue) { final tlc2.value.impl.IntervalValue d = ((FcnRcdValue) f).intv; if (d != null) { final int i = ((IntValue) x).val; return i >= d.low && i <= d.high ? 1 : 0; } return Operators.listed(f, x) != null ? 1 : -1; } return -1;
+  }
+  /** What `holds` says; -1 if there is no way to look it up. */
+  @Here private final int tried(final Expr p, final Context c) { return p.way == 0 ? -1 : this.holds(p, c); }
+  /**
+   * Whether it is TRUE, for all that only has to be looked up: 1 or 0, and twice the number of expressions that TLC has counted then. Nobody has counted these yet. If it isn't known, also for what is neither TRUE nor FALSE, below 0, and for a chain it says from which part on: see `along`. A node that has to be looked at once more has no form at this moment.
+   */
+  @Jump private final int holds(final Expr p, final Context c) {
+    final int w = p.way; if (w == Forms.CHAIN) return p.form != 0 ? this.along(p, c) : -1; final int is = this.sure(p, w, c); return is >= 0 ? is + 2 * p.count : -1;
+  }
+  @Here private final int sure(final Expr p, final int w, final Context c) {
+    if (w == Forms.TEST) { final int k = p.form; return k != 0 && p.far < FAR ? this.known(p, k, c) : -1; } final Value v = this.there(p, c); return v instanceof BoolValue ? ((BoolValue) v).val ? 1 : 0 : -1;
+  }
+  /** The parts of a chain, one after the other. If one of them isn't known: -2 - (n * 32 + i) for part `i`, with `n` expressions in front of it. All of these were known, and nobody has to look at them again, see `chained`. */
+  @Jump private final int along(final Expr e, final Context c) {
+    final Forms.Chain h = (Forms.Chain) e.known; int i = 0, n = 0;
+    do { final Expr p = h.parts[i]; final int is = this.sure(p, p.way, c); if (is < 0) return -2 - (32 * n + i); n += p.count + h.more[i]; i = is > 0 ? h.yes[i] : h.no[i]; } while (i >= 0);
+    return 2 * n + (i == Forms.Chain.YES ? 1 : 0);
+  }
+  /** sTLA+: for `LazyValue`. */
+  public final Value worked(final Expr e, final Context c, final Moment m) { return this.swift() ? this.go(e, c, m) : this.eval(e.node, c, m.s0, m.s1, m.control, m.cm); }
+  /** sTLA+: whether the value of an expression with this form is TRUE or FALSE, or an error. */
+  @Here private final boolean asks(final int k) { return k >= Forms.EQUAL && k <= Forms.IMPLIES; }
+  /**
+   * sTLA+: what `evalImpl` and `evalApplImpl` do for the most frequent expressions, by the form that the node has, see `Forms`. Everything else goes there. Each line has to do what the case there does, in the same order and with the same errors: if a value isn't of the kind that is expected, the methods at the end say what TLC says. The variables have the names that they have in TLC: if there is no value at all, Java's text names the one that has none.
+   */
+  @Jump final Value form(final Expr e, final Context c, final Moment m) {
+    switch (e.form) { // all of these have the same arguments, so this is only a jump
+      case 0: case Forms.ONCE: return this.learn(e, c, m);
+      case Forms.VALUE: case Forms.NUMBER: return this.stands(e, c, m);
+      case Forms.CONSTANT: return this.constant(e, c, m);
+      case Forms.NAME: case Forms.VARIABLE: return this.far(e, c, m);
+      case Forms.FIELD: return this.field(e, c, m);
+      case Forms.CALL: return this.call(e, c, m);
+      case Forms.CALL1: return this.call1(e, c, m);
+      case Forms.CALL2: return this.call2(e, c, m);
+      case Forms.CALL3: return this.call3(e, c, m);
+      case Forms.JAVA: return Operators.value(this, e, c, m);
+      case Forms.EQUAL: case Forms.UNEQUAL: case Forms.SAME: case Forms.DIFFERENT: case Forms.NOT: case Forms.IN: case Forms.NOTIN: case Forms.ORDER: case Forms.ALL: case Forms.ANY: case Forms.AND: case Forms.OR: case Forms.IMPLIES: return this.truth(e, c, m);
+      case Forms.IF: return this.either(e, c, m);
+      case Forms.APPLY: return this.apply(e, c, m);
+      case Forms.LET: return this.lets(e, c, m);
+      case Forms.LABEL: return this.label(e, c, m);
+      case Forms.AT: return this.at(e, c, m);
+      case Forms.TUPLE: return this.tuple(e, c, m); case Forms.FIRM: return this.firm(e, c, m);
+      case Forms.SET: return this.set(e, c, m);
+      case Forms.RECORD: return this.record(e, c, m);
+      case Forms.CASE: return this.cases(e, c, m);
+      case Forms.EXCEPT: return this.except(e, c, m);
+      case Forms.DOMAIN: return this.domain(e, c, m);
+      case Forms.EACH: return Loops.each(this, e, c, m);
+      case Forms.COPY: return this.copy(e, c, m);
+      case Forms.FUNCTION: return Loops.function(this, e, c, m); case Forms.SETS: return Loops.sets(this, e, c, m); case Forms.CHOOSE: return Loops.choose(this, e, c, m);
+      default: return this.other(e, c, m);
+    }
+  }
+  @Apart private final void look(final Expr e) { Forms.look(this, e); }
+  /** sTLA+: nobody has looked at this node yet. `Operators` also works while the constants get their values, and then nobody may count on them. */
+  @Apart private final Value learn(final Expr e, final Context c, final Moment m) { if (!this.swift()) return this.eval(e.node, c, m.s0, m.s1, m.control, m.cm); if (e.form == 0 && Forms.first(e)) return this.other(e, c, m); Forms.look(this, e); return this.form(e, c, m); }
+  @Jump private final Value stands(final Expr e, final Context c, final Moment m) { return e.value; }
+  @Jump private final Value constant(final Expr e, final Context c, final Moment m) { this.tick(); return e.value; }
+  @Jump private final Value firm(final Expr e, final Context c, final Moment m) { this.ticks(e.count); return e.value; }
+  @Jump private final Value far(final Expr e, final Context c, final Moment m) { this.tick(); return this.name(e, c, m); }
+  @Jump private final Value at(final Expr e, final Context c, final Moment m) { final Value v = c.near(EXCEPT_AT); return v != null ? v : (Value) c.lookup(EXCEPT_AT); }
+  @Jump private final Value truth(final Expr e, final Context c, final Moment m) { return this.test(e, e.form, c, m) ? BoolValue.ValTrue : BoolValue.ValFalse; }
+  /** sTLA+: the call of a small definition, whose body stands here with the arguments in it, see `Small`. */
+  @Apart private final Value copy(final Expr e, final Context c, final Moment m) { this.tick(); return this.go(e.one, c, m); }
+  @Apart private final Value other(final Expr e, final Context c, final Moment m) { return e.node instanceof OpApplNode ? this.appl((OpApplNode) e.node, c, m) : this.evalImpl(e.node, c, m.s0, m.s1, m.control, m.cm); }
+  @Apart private final Value label(final Expr e, final Context c, final Moment m) { return this.go(e.one, c, m); }
+  /** sTLA+: IF. It has a frame, and so does every other one of these that goes on with `go` or `form`: then `form` itself needs none, although an expression can stand in itself as deep as it wants. */
+  @Apart private final Value either(final Expr e, final Context c, final Moment m) {
+    final Expr p = e.one; final int r = this.tried(p, c); if (r >= 0 && this.passed(1 + (r >> 1))) return this.go((r & 1) != 0 ? e.two : e.three, c, m);
+    this.tick(); final int k = p.form; boolean b;
+    if (this.asks(k)) b = this.rest(p, k, r, c, m); else { final Value bval = this.go(p, c, m); if (!(bval instanceof BoolValue)) this.condition(e, bval, c); b = ((BoolValue) bval).val; }
+    return this.go(b ? e.two : e.three, c, m);
+  }
+  /**
+   * sTLA+: [f EXCEPT ![a].b = x, ...]. TLC makes a new value for each part, with everything that is in the one before, and nobody but the next part sees it. Here a record or a sequence is copied once, and the parts with one field or one place write into that copy: `mine` is its list.
+   * A record is only copied when the first new value is there: whatever that compares can sort the record, and then the copy is sorted, too. With several workers another one could be sorting it now, so it has to be sorted already.
+   */
+  @Apart private final Value except(final Expr e, final Context c, final Moment m) {
+    this.tick(); final Forms.Updates u = (Forms.Updates) e.known; Value result = this.go(e.one, c, m); Value[] mine = null;
+    for (int i = 0; i < u.to.length; i++) {
+      final Expr[] cmpts = u.paths[i]; final UniqueString f = u.fields[i];
+      if (f != null && result instanceof RecordValue && (this.only || result.isNormalized() || mine == ((RecordValue) result).values)) {
+        final RecordValue q = (RecordValue) result; int k = q.place(f, u.places[i]);
+        if (k >= 0) {
+          final Value x = this.go(u.to[i], c.with(EXCEPT_AT, q.values[k]), m);
+          if (mine != q.values) { final boolean b = q.isNormalized(); final UniqueString[] n = q.names; k = q.place(f, k); if (this.only) u.places[i] = k; mine = q.values.clone(); result = new RecordValue(b ? n : n.clone(), mine, b); }
+          mine[k] = x; continue;
+        }
+      }
+      final Value[] lhs = new Value[cmpts.length]; for (int j = 0; j < lhs.length; j++) lhs[j] = this.go(cmpts[j], c, m);
+      if (lhs.length == 1 && result instanceof TupleValue && lhs[0] instanceof IntValue) {
+        final TupleValue q = (TupleValue) result; final int k = ((IntValue) lhs[0]).val - 1;
+        if (k >= 0 && k < q.elems.length) { if (mine != q.elems) { mine = q.elems.clone(); result = new TupleValue(mine); } final Value x = this.go(u.to[i], c.with(EXCEPT_AT, mine[k]), m); mine[k] = x; continue; }
+      }
+      final Value atVal = result.select(lhs);
+      if (atVal == null) MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[] {((OpApplNode) e.node).getArgs()[0].toString()});
+      else { result = (Value) result.takeExcept(new ValueExcept(lhs, this.go(u.to[i], c.with(EXCEPT_AT, atVal), m))); mine = null; }
+    }
+    return result;
+  }
+  @Apart private final Value domain(final Expr e, final Context c, final Moment m) { this.tick(); final Value arg = this.one(e, c, m); if (!(arg instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + arg.getKindString() + ")\n" + e, e.node, c); return ((FunctionValue) arg).getDomain(); }
+  @Apart private final Value tuple(final Expr e, final Context c, final Moment m) { this.tick(); return new TupleValue(this.all(e, c, m), m.cm); }
+  @Apart private final Value set(final Expr e, final Context c, final Moment m) { this.tick(); return new SetEnumValue(new ValueVec(this.all(e, c, m)), false, m.cm); }
+  /** sTLA+: a record gets a list of names of its own, because it can sort it. If they stand in their order here (`sort`), nobody ever moves them, and all records from here can have the same list. Such a record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */
+  @Apart private final Value record(final Expr e, final Context c, final Moment m) {
+    this.tick(); final Value[] v = this.all(e, c, m); final UniqueString[] n = (UniqueString[]) e.held; if (e.sort != 0) return new RecordValue(n, v, false, m.cm); final UniqueString[] names = new UniqueString[n.length]; System.arraycopy(n, 0, names, 0, names.length); return new RecordValue(names, v, false, m.cm);
+  }
+  /** sTLA+: the values of all parts, one after the other. */
+  private final Value[] all(final Expr e, final Context c, final Moment m) {
+    final Expr[] l = e.all; final Forms.Fixed f = (Forms.Fixed) e.known; final Value[] v; int i = 0; if (f == null) { v = new Value[l.length]; for (; i < v.length; i++) v[i] = this.go(l[i], c, m); return v; }
+    final Value[] w = f.values; v = w.clone(); for (; i < v.length; i++) if (w[i] == null) v[i] = this.go(l[i], c, m); return v;
+  }
+  /**
+   * sTLA+: the same for the forms from `Forms.EQUAL` to `Forms.IMPLIES`, whose value is TRUE or FALSE, or else an error: whoever asks only wants to know which. So nobody makes a value of the answer and looks into it again.
+   */
+  @Jump final boolean test(final Expr e, final int k, final Context c, final Moment m) {
+    // Whatever only has to be looked up is done here, and everything else below.
+    final int r = this.tried(e, c); return r >= 0 && this.passed(r >> 1) ? (r & 1) != 0 : this.rest(e, k, r, c, m);
+  }
+  /** sTLA+: the same for whoever has tried it already: `r` is what `tried` has said. */
+  @Here private final boolean rest(final Expr e, final int k, final int r, final Context c, final Moment m) { return e.way == Forms.CHAIN ? this.chained(e, r, c, m) : k >= Forms.AND || k == Forms.NOT ? this.linked(e, k, c, m) : this.testFar(e, k, c, m); }
+  /**
+   * sTLA+: a chain that isn't known as a whole. It goes on with the part that wasn't: that is worked out here, and then the next ones are looked up again, as far as possible. Each of them comes once, in TLC's order.
+   */
+  @Apart private final boolean chained(final Expr e, final int r, final Context c, final Moment m) {
+    final Forms.Chain h = (Forms.Chain) e.known; int i = 0; if (r < -1) { final int at = -2 - r; if (this.passed(at >> 5)) i = at & 31; } // if they have to be counted one by one, it begins at the first one
+    for (;;) {
+      this.ticks(h.more[i]); final Expr p = h.parts[i]; final int k = p.form; final boolean b;
+      if (this.asks(k)) b = p.way == Forms.CHAIN ? this.test(p, k, c, m) : this.rest(p, k, -1, c, m); else { final Value v = this.go(p, c, m); if (!(v instanceof BoolValue)) this.wrong(h.of[i], h.at[i], v, c); b = ((BoolValue) v).val; }
+      i = b ? h.yes[i] : h.no[i];
+      while (i >= 0) { final Expr q = h.parts[i]; final int is = this.sure(q, q.way, c); if (is < 0 || !this.passed(q.count + h.more[i])) break; i = is > 0 ? h.yes[i] : h.no[i]; }
+      if (i < 0) return i == Forms.Chain.YES;
+    }
+  }
+  /** sTLA+: part `i` of a list, of P /\ Q, P \/ Q, P => Q or of ~P is neither TRUE nor FALSE. */
+  @Apart private final void wrong(final Expr e, final int i, final Value v, final Context c) {
+    final int op = Calls.code(((OpApplNode) e.node).getOperator()); if (op == OPCODE_cl || op == OPCODE_dl) this.formula(((OpApplNode) e.node).getArgs()[i], v, op == OPCODE_cl ? "conjunction" : "disjunction", c); // the text names the part as it was written, and not what stands for it
+    else if (op == OPCODE_lnot) this.not(e, v, c); else { final String s = op == OPCODE_land ? "/\\" : op == OPCODE_lor ? "\\/" : "=>"; if (i == 0) this.first(e, v, s, c); else this.second(e, v, s, c); }
+  }
+  /** sTLA+: P /\ Q, P \/ Q, P => Q and ~P if they are no chain: one of the two has to be worked out in any case. */
+  @Apart private final boolean linked(final Expr e, final int k, final Context c, final Moment m) {
+    final Expr p = e.one; final int r = this.tried(p, c); final boolean b;
+    if (r >= 0 && this.passed(1 + (r >> 1))) b = (r & 1) != 0; else { this.tick(); final int k1 = p.form; if (this.asks(k1)) b = this.rest(p, k1, r, c, m); else { final Value v = this.go(p, c, m); if (!(v instanceof BoolValue)) this.wrong(e, 0, v, c); b = ((BoolValue) v).val; } }
+    if (k == Forms.NOT) return !b; if (b == (k == Forms.OR)) return k != Forms.AND; // TRUE \/ Q, FALSE => Q, and FALSE /\ Q
+    final Expr q = e.two; final int k2 = q.form; if (this.asks(k2)) return this.test(q, k2, c, m); final Value v = this.go(q, c, m); if (!(v instanceof BoolValue)) this.wrong(e, 1, v, c); return ((BoolValue) v).val;
+  }
+  /** After so many times `x = y` compares two records, sequences or the like: from then on nobody tries to look it up first. */
+  private static final int FAR = 4;
+  @Apart private final boolean testFar(final Expr e, final int k, final Context c, final Moment m) {
+    if (e.way == Forms.TEST && (k == Forms.EQUAL || k == Forms.UNEQUAL) && e.sort == 0) { final Value a = this.there1(e, c), b = a == null ? null : this.there2(e, c); if (b != null) { if (e.far < FAR) e.far++; if (this.passed(e.count)) return Among.equal(a, b) == (k == Forms.EQUAL); } }
+    this.tick();
+    switch (k) {
+      case Forms.EQUAL: { final Value arg1 = this.one(e, c, m), arg2 = this.two(e, c, m); return arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2); }
+      case Forms.SAME: { final Value arg1 = this.one(e, c, m), arg2 = e.value; return arg1 instanceof IntValue && arg2 instanceof IntValue ? ((IntValue) arg1).val == e.place : arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2); }
+      case Forms.DIFFERENT: { final Value arg1 = this.one(e, c, m), arg2 = e.value; return !(arg1 instanceof IntValue && arg2 instanceof IntValue ? ((IntValue) arg1).val == e.place : arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2)); }
+      case Forms.ORDER: return Operators.order(this, e, e.sort, c, m);
+      case Forms.UNEQUAL: { final Value arg1 = this.one(e, c, m), arg2 = this.two(e, c, m); return !(arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2)); }
+      case Forms.ALL: { final Expr[] l = e.all; for (int i = 0; i < l.length; i++) if (!this.item(e, i, l[i], c, m)) return false; return true; }
+      case Forms.ANY: { final Expr[] l = e.all; for (int i = 0; i < l.length; i++) if (this.item(e, i, l[i], c, m)) return true; return false; }
+      default: { final Value a = this.one(e, c, m); final int w = e.sort; return (w == Loops.WORDS ? Loops.among(this, e, a, c, m) : w > Loops.NONE ? Loops.has(this, e, a, c, m) : Loops.member(this.two(e, c, m), a)) == (k == Forms.IN); }
+    }
+  }
+  /** sTLA+: whether one part of a list holds. */
+  @Here private final boolean item(final Expr e, final int i, final Expr p, final Context c, final Moment m) {
+    final int k = p.form; if (this.asks(k)) return this.test(p, k, c, m); final Value v = this.go(p, c, m); if (!(v instanceof BoolValue)) this.wrong(e, i, v, c); return ((BoolValue) v).val;
+  }
+  @Apart private final void condition(final Expr p, final Value bval, final Context c, final int i) { Assert.fail("A non-boolean expression (" + bval.getKindString() + ") was used as a condition of a CASE. " + p, p.node, c); }
+  /** sTLA+: CASE. `Loops` has a shorter way for some. */
+  @Apart private final Value cases(final Expr e, final Context c, final Moment m) {
+    if (e.sort != 0) return Loops.chosen(this, e, c, m); this.tick(); final Forms.Cases h = (Forms.Cases) e.known; final Expr[] l = h.when; Expr other = null;
+    for (int i = 0; i < l.length; i++) {
+      final Expr p = l[i]; if (p == null) { other = h.then[i]; continue; } final int r = this.tried(p, c); int is = r & 1;
+      if (r < 0 || !this.passed(r >> 1)) { final int k = p.form; if (this.asks(k)) is = this.rest(p, k, r, c, m) ? 1 : 0; else { final Value bval = this.go(p, c, m); if (!(bval instanceof BoolValue)) this.condition(Expr.of(((OpApplNode) ((OpApplNode) e.node).getArgs()[i]).getArgs()[0]), bval, c, i); is = ((BoolValue) bval).val ? 1 : 0; } }
+      if (is > 0) return this.go(h.then[i], c, m);
+    }
+    if (other == null) Assert.fail("Attempted to evaluate a CASE with no conditions true.\n" + e, e.node, c); return this.go(other, c, m);
+  }
+  /** sTLA+: the call of a definition, see `Forms.CALL`: its body gets a chain with nothing but the arguments. Those that it asks for first are worked out before, see `Calls.first`. */
+  @Apart private final Value call(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; if (!this.once(m)) return this.appl((OpApplNode) e.node, c, m); this.tick();
+    final Expr[] l = s.args; if (l.length == 0) return this.go(s.body, base(c), m); if (this.loud) return this.go(s.body, this.call(s.d, (OpApplNode) e.node, c, m), m);
+    if (c.isOpen()) { Context c1 = c.seen(); for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
+    Context c1 = this.first(s.formals[0], l[0], s.first[0], c, m); for (int i = 1; i < l.length; i++) c1 = this.next(c1, s.formals[i], l[i], s.first[i], c, m); return this.go(s.body, c1, m);
+  }
+  /** sTLA+: the same for one, two and three arguments. */
+  @Jump private final Value call1(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; final Value v = this.given(s.n1, s.a1, c); if (v == null || this.careful(s, c, m) || !this.passed(s.k1)) return this.call1Far(e, c, m);
+    return this.go(s.body, Context.first(s.p1, v), m);
+  }
+  /** sTLA+: the value of an argument that only has to be looked up, also if the body asks for it later or never: that can't fail, and nobody can notice it. Else null. */
+  @Here private final Value given(final Object n, final Expr a, final Context c) { return n != null ? c.near(n) : this.there(a, c); }
+  /**
+   * sTLA+: the value of an argument that the body asks for later, or maybe never, if that costs no more than to put it off: whatever only has to be looked up, a number or a truth value that comes out of such parts, and a sequence or a record of them. None of these can fail here, and nobody can notice when it happens: if a part isn't there, or if TLC would fail,
+   * it is put off. TLC works out an argument once for all who ask for it, so it is one object here, too.
+   */
+  private final Value early(final Expr a, final Context c, final Moment m) {
+    switch (a.way) {
+      case 0: return null; case Forms.SUM: { final long n = Operators.sum(this, a, c); return n == Operators.NONE ? null : IntValue.gen((int) n); }
+      case Forms.TEST: case Forms.CHAIN: { final int is = this.holds(a, c); return is < 0 ? null : (is & 1) != 0 ? BoolValue.ValTrue : BoolValue.ValFalse; }
+      case Forms.ROW: return a.form != 0 ? this.row(a, c, m) : null; default: return this.there(a, c);
+    }
+  }
+  @Apart private final Value row(final Expr a, final Context c, final Moment m) {
+    final Expr[] l = a.all; final Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) { final Value x = this.there(l[i], c); if (x == null) return null; v[i] = x; } if (a.form == Forms.TUPLE) return new TupleValue(v, m.cm);
+    final UniqueString[] n = (UniqueString[]) a.held; return new RecordValue(a.sort != 0 ? n : n.clone(), v, false, m.cm);
+  }
+  @Apart private final Value call1Far(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; if (this.careful(s, c, m)) return this.call(e, c, m); this.tick(); return this.go(s.body, this.first(s.p1, s.a1, s.h1, c, m), m);
+  }
+  @Jump private final Value call2(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; final Value v = this.given(s.n1, s.a1, c), w = v == null ? null : this.given(s.n2, s.a2, c); if (w == null || this.careful(s, c, m) || !this.passed(s.k1 + s.k2)) return this.call2Far(e, c, m);
+    return this.go(s.body, Context.first(s.p1, v).arg(s.p2, w), m);
+  }
+  @Apart private final Value call2Far(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; if (this.careful(s, c, m)) return this.call(e, c, m); this.tick(); return this.go(s.body, this.next(this.first(s.p1, s.a1, s.h1, c, m), s.p2, s.a2, s.h2, c, m), m);
+  }
+  @Jump private final Value call3(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; final Value v = this.given(s.n1, s.a1, c), w = v == null ? null : this.given(s.n2, s.a2, c), x = w == null ? null : this.given(s.n3, s.a3, c);
+    if (x == null || this.careful(s, c, m) || !this.passed(s.k1 + s.k2 + s.k3)) return this.call3Far(e, c, m); return this.go(s.body, Context.first(s.p1, v).arg(s.p2, w).arg(s.p3, x), m);
+  }
+  @Apart private final Value call3Far(final Expr e, final Context c, final Moment m) {
+    final Calls.Site s = (Calls.Site) e.known; if (this.careful(s, c, m)) return this.call(e, c, m); this.tick(); final Context c1 = this.next(this.first(s.p1, s.a1, s.h1, c, m), s.p2, s.a2, s.h2, c, m); return this.go(s.body, this.next(c1, s.p3, s.a3, s.h3, c, m), m);
+  }
+  @Here private final boolean careful(final Calls.Site s, final Context c, final Moment m) { return m.s1 == null && !this.hushed || c.isOpen() || this.loud; }
+  /**
+   * sTLA+: the value of an argument that is there or is asked for first anyway; null if somebody has to work it out later. What comes out of an expression is never put off itself, and no operator: only a method of a user's class could give that, and then the specification is `loud`. So nobody has to look at the value, which can lie anywhere in the memory.
+   */
+  @Here private final Value first(final Expr a, final int h, final Context c, final Moment m) { return h == Calls.LATER ? this.early(a, c, m) : this.go(a, c, h == Calls.NOW ? m : m.lazy()); }
+  /** The first link of a chain, and one more, for an argument of a definition. */
+  @Here private final Context first(final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { final Value v = this.first(a, h, c, m); return v != null ? Context.first(p, v) : Context.first(p, Calls.given(this, a, c, m)); }
+  @Here private final Context next(final Context c1, final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { final Value v = this.first(a, h, c, m); return v != null ? c1.arg(p, v) : c1.arg(p, Calls.given(this, a, c, m)); }
+  /** sTLA+: LET, see `Forms.LET`. */
+  @Jump private final Value lets(final Expr e, final Context c, final Moment m) {
+    final Calls.Names n = (Calls.Names) e.known; if (!n.simple || m.s1 == null && !this.hushed || c.isOpen() || this.loud) return this.letsFar(e, c, m);
+    final Expr p = n.texts[0]; final Value v = this.there(p, c); if (v == null || !this.passed(p.count)) return this.letsFar(e, c, m); return this.go(n.body, c.with(n.names[0], v), m);
+  }
+  @Apart private final Value letsFar(final Expr e, final Context c, final Moment m) {
+    if (!this.once(m)) return this.evalImplLetInKind((LetInNode) e.node, c, m); final Calls.Names n = (Calls.Names) e.known; final Expr[] l = n.texts; Context c1 = c;
+    for (int i = 0; i < l.length; i++) { final int h = this.loud ? Calls.LATER : n.first[i]; final Value v = this.first(l[i], h, c1, m); c1 = v != null ? c1.with(n.names[i], v) : c1.with(n.names[i], Calls.given(this, l[i], c1, m)); }
+    return this.go(n.body, c1, m);
+  }
+  /** sTLA+: f[x], with one argument. */
+  @Jump private final Value apply(final Expr e, final Context c, final Moment m) {
+    if (e.way != 0) { final Value v = e.way == Forms.ENTRY ? this.entry(e, c) : this.entry2(e, c); if (v != null && this.passed(e.count)) return v; }
+    return this.applyFar(e, c, m);
+  }
+  @Apart private final Value applyFar(final Expr e, final Context c, final Moment m) {
+    this.tick(); final Value fval = this.one(e, c, m.lazy()); final Expr x = e.two;
+    if (!(fval instanceof FcnRcdValue || fval instanceof FcnLambdaValue || fval instanceof TupleValue || fval instanceof RecordValue)) Assert.fail("A non-function (" + fval.getKindString() + ") was applied" + " as a function.\n" + e, e.node, c);
+    final int k = Operators.of(x); if (k != 0) { this.tick(); final int n = Operators.number(this, x, k, c, m); final Value v = Operators.entry(fval, n); return v != null ? v : ((FunctionValue) fval).apply(IntValue.gen(n), m.control); }
+    final Value argVal = this.two(e, c, m); if (argVal instanceof IntValue) { final Value v = Operators.entry(fval, ((IntValue) argVal).val); if (v != null) return v; } if (argVal != null) { final Value v = Operators.listed(fval, argVal); if (v != null) return v; } return ((FunctionValue) fval).apply(argVal, m.control);
+  }
+  private final void condition(final Expr e, final Value bval, final Context c) { Assert.fail("A non-boolean expression (" + bval.getKindString() + ") was used as the condition of an IF.\n" + e, e.node, c); }
+  private final void first(final Expr e, final Value arg1, final String op, final Context c) { Assert.fail("Attempted to evaluate an expression of form P " + op + " Q when P was\n" + arg1.getKindString() + ".\n" + e, e.node, c); }
+  private final void second(final Expr e, final Value arg2, final String op, final Context c) { Assert.fail("Attempted to evaluate an expression of form P " + op + " Q when Q was\n" + arg2.getKindString() + ".\n" + e, e.node, c); }
+  private final void not(final Expr e, final Value arg, final Context c) { Assert.fail("Attempted to apply the operator ~ to a non-boolean\n(" + arg.getKindString() + ")\n" + e, ((OpApplNode) e.node).getArgs()[0], c); }
+  private final void formula(final SemanticNode p, final Value bval, final String what, final Context c) { Assert.fail("A non-boolean expression (" + bval.getKindString() + ") was used as a formula in a " + what + ".\n" + p, p, c); }
+  /** sTLA+: a name without arguments that isn't one of the last two in the chain, or whose value somebody has to work out first; and a variable. It has been counted already. If it is something else, `applied` says what. */
+  @Apart private final Value name(final Expr e, final Context c, final Moment m) {
+    final Object v = Calls.found((SymbolNode) e.held, c, m);
+    if (v instanceof LazyValue) { if (m.s1 != null || this.hushed && ((LazyValue) v).isCalm(m.control)) { final Value w = ((LazyValue) v).getValue(this, m); if (!this.loud && ((LazyValue) v).isCalm()) c.settle(e.held, v, w); return w; } } else if (v instanceof Value && !(v instanceof OpValue)) return (Value) v;
+    return this.applied((OpApplNode) e.node, c, m);
+  }
+  /** sTLA+: r.field. The node knows the field as soon as it was there once in a record, and the name of r, if it is one. */
+  @Jump private final Value field(final Expr e, final Context c, final Moment m) {
+    if (e.way != 0) { final Value v = e.way == Forms.SIMPLE ? this.path(e, c) : this.partOf(e, c); if (v != null && this.passed(e.count)) return v; }
+    return this.fieldFar(e, c, m);
+  }
+  @Apart private final Value fieldFar(final Expr e, final Context c, final Moment m) {
+    this.tick(); final Value r = this.one(e, c, m), v = this.there(e, r); return v != null ? v : this.select((OpApplNode) e.node, ((OpApplNode) e.node).getArgs(), r, c, m.control);
+  }
+  /** sTLA+: r.field for the value of r, if that is a record and has it; else null. */
+  @Here final Value there(final Expr e, final Value r) { final UniqueString f = e.field; return r instanceof RecordValue && f != null ? ((RecordValue) r).select(f, e) : null; }
+  /** r.field, when the value of r is there. */
+  @Apart private final Value select(final OpApplNode expr, final ExprOrOpArgNode[] args, final Value rval, final Context c, final int control) {
+            Value sval = (Value) args[1].getToolObject(toolId);
+            if (rval instanceof RecordValue) {
+              Value result = (Value) ((RecordValue)rval).select(sval);
+              if (sval instanceof StringValue) Expr.of(expr).field = ((StringValue) sval).val; // sTLA+
+              if (result == null) {
+                Assert.fail("Attempted to select nonexistent field " + sval + " from the" +
+                            " record\n" + Values.ppr(rval.toString()) + "\n" + expr, expr, c);
+              }
+              return result;
+            }
+            else {
+              FcnRcdValue fcn = (FcnRcdValue) rval.toFcnRcd();
+              if (fcn == null) {
+                Assert.fail("Attempted to select field " + sval + " from a non-record" +
+                            " value " + Values.ppr(rval.toString()) + "\n" + expr, expr, c);
+              }
+              return fcn.apply(sval, control);
+            }
+  }
+  /** sTLA+: whether the well-known operators in Java are worked out without a call, see `Operators`. It has no first value here: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
+  boolean direct;
+  /** sTLA+: what a definition, or the name of a theorem or an assumption, stands for. */
+  static SemanticNode text(final SymbolNode d) { return d instanceof OpDefNode ? ((OpDefNode) d).getBody() : d instanceof ThmOrAssumpDefNode ? ((ThmOrAssumpDefNode) d).getBody() : null; }
+  private static FormalParamNode[] params(final SymbolNode d) { return d instanceof OpDefNode ? ((OpDefNode) d).getParams() : d instanceof ThmOrAssumpDefNode ? ((ThmOrAssumpDefNode) d).getParams() : null; }
+  /**
+   * sTLA+: `SpecProcessor` begins with the constants. From here until the tool is ready (`young`), one definition after the other gets its value. An expression has its form in this time, too, but whoever counts on a definition that has no value yet hears of it when it gets one (`SymbolNode.valued`), and in the end all of them are looked at once more.
+   */
+  final void constants(final ModuleNode[] all) { if (this instanceof FastTool && !coverage) { this.close(all); this.only = TLCGlobals.getNumWorkers() == 1; this.young = this.swift = true; } }
+  /** sTLA+: while the constants get their values. It has no first value here, and neither has `swift`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
+  boolean young;
+  /** sTLA+: the value of a constant that a definition stands in place of, if nobody can notice that it is not worked out again. While the definitions get their values, that only holds until the next one has its value. */
   final Value steady(final SymbolNode n) { return this.steadies != null ? this.steadies.get(n) : this.early != null ? this.early.early(n) : null; }
   private final void close() { if (this.getSpecProcessor().getSpecObj() != null) this.close(modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())); }
   /** All modules, also those that are written inside of another one. */
   static ModuleNode[] modules(final ModuleNode[] all) { final java.util.LinkedHashSet<ModuleNode> l = new java.util.LinkedHashSet<>(); for (final ModuleNode m : all) with(m, l); return l.toArray(new ModuleNode[0]); }
   private static void with(final ModuleNode m, final java.util.Set<ModuleNode> l) { if (l.add(m)) for (final ModuleNode i : m.getInnerModules()) with(i, l); }
+  /** sTLA+: what is known since the constants began; null afterwards. No first value: see `young`. */
+  private Stirs stirs;
   private final void close(final ModuleNode[] all) {
-    this.quick = false; this.anew();
+    this.guests = false; for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
+    this.settled = false; if (this instanceof FastTool && !coverage && !LazyValue.LAZYEVAL_OFF) { this.stirs = Stirs.mark(this, all, this.stirs); this.settled = this.stirs.settled; } this.calm = this.settled; this.loud = Stirs.loud(); this.hushed = this.settled && !this.stirs.heard; this.bare = this.stirs == null || this.stirs.heard && this.stirs.keeps;
+    if (this instanceof FastTool && !coverage) { for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) d.java = Operators.kind(d, this.lookup(d)); this.direct = true; }
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
     for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
-    // A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, also through other definitions. So what a definition gives can depend on whoever has called it, and nobody can leave names out or keep a value.
+    // A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, also through other definitions. So what a definition gives can depend on whoever has called it, and nobody can leave names out or keep a value. Also with `-coverage`, where nobody asks `Stirs`.
     for (final ModuleNode m : all) if (SymbolNode.odd(m)) return;
-    for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (Quick.text(d) == null || Quick.params(d) == null) continue; for (final FormalParamNode p : Quick.params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
-    this.quick = Quick.ON && this instanceof FastTool && !coverage; if (this.quick) this.quick = Stirs.mark(this, all);
+    for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (text(d) == null || params(d) == null) continue; for (final FormalParamNode p : params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
@@ -320,13 +730,14 @@ public abstract class Tool
 	  this.actions = other.actions;
 	  this.actionVec = other.actionVec;
 	  this.toolMode = other.toolMode;
+	  this.direct = this instanceof FastTool && !coverage; this.settled = other.settled; this.loud = other.loud; this.hushed = other.hushed; this.guests = other.guests; this.bare = other.bare; this.calm = this.direct && this.settled; this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this.direct && other.toolMode != Mode.MC_DEBUG; // sTLA+
 	  if (this instanceof DebugTool) this.open(); // sTLA+
   }
 
   /** sTLA+: the debugger shows all names of whoever has called a definition, also with `-simulate`, where the mode doesn't say that there is one. */
   private final void open() {
     if (this.getSpecProcessor().getSpecObj() == null) return;
-    for (final ModuleNode m : modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) d.closed = 0; for (final ThmOrAssumpDefNode d : m.getThmOrAssDefs()) d.closed = 0; }
+    for (final ModuleNode m : modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) { d.closed = 0; d.again(); } for (final ThmOrAssumpDefNode d : m.getThmOrAssDefs()) { d.closed = 0; d.again(); } } // whoever has found out about a call has to look again, see `Calls.Site`
   }
 
   @Override
@@ -654,7 +1065,7 @@ public abstract class Tool
 
   protected void getInitStatesAppl(OpApplNode init, ActionItemList acts,
                                        Context c, TLCState ps, IStateFunctor states, CostModel cm) {
-    if (this.work > this.most) stla.spec.Few.stop(this); // sTLA+: the same
+    if (this.work() > this.most) stla.spec.Few.stop(this); // sTLA+: the same
     if (coverage) {cm = cm.get(init);}
         ExprOrOpArgNode[] args = init.getArgs();
         int alen = args.length;
@@ -701,7 +1112,7 @@ public abstract class Tool
 
           Object bval = val;
           if (val instanceof OpValue) {
-            bval = ((OpValue) val).eval(this, args, c, ps, TLCState.Empty, EvalControl.Init, cm);
+            bval = this.java((OpValue) val, init, c, ps, TLCState.Empty, EvalControl.Init, cm); // sTLA+
           }
 
           if (opcode == 0)
@@ -1196,7 +1607,7 @@ public abstract class Tool
   
   protected final TLCState getNextStatesApplImpl(final Action action, final OpApplNode pred, final ActionItemList acts, final Context c,
                                            final TLCState s0, final TLCState s1, final INextStateFunctor nss, final CostModel cm) {
-        if (this.counts) { this.work++; if (this.most < 0) stla.spec.Few.stop(this); } // sTLA+
+        if (this.counts && --this.left < 0) this.over(false); // sTLA+
         final ExprOrOpArgNode[] args = pred.getArgs();
         final int alen = args.length;
         final SymbolNode opNode = pred.getOperator();
@@ -1240,7 +1651,7 @@ public abstract class Tool
           // OpDefNode above has been substed with a built-in operator. In other words, a user defines an operator Op1,
           // and re-defines Op1 with a TLA+ built-in one in a TLC model (not assumed to be common). => No point in trying
           // to move this call into if(opcode==0) because this will be the case most of the time anyway.
-          final Object bval = getNextStatesApplEvalAppl(alen, args, c, s0, s1, cm, val);
+          final Object bval = getNextStatesApplEvalAppl(pred, c, s0, s1, cm, val); // sTLA+
 
 	      // opcode == 0 is a user-defined operator.
           if (opcode == 0)
@@ -1252,10 +1663,10 @@ public abstract class Tool
         return getNextStatesApplSwitch(action, pred, acts, c, s0, s1, nss, cm, args, alen, opcode);
   }
   
-  private final Object getNextStatesApplEvalAppl(final int alen, final ExprOrOpArgNode[] args, final Context c,
+  private final Object getNextStatesApplEvalAppl(final OpApplNode pred, final Context c,
 			final TLCState s0, final TLCState s1, final CostModel cm, final Object val) {
       if (val instanceof OpValue) { // EvaluatingValue sub-class of OpValue!
-        return ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Clear, cm);
+        return this.java((OpValue) val, pred, c, s0, s1, EvalControl.Clear, cm); // sTLA+
       }
       return val;
   }
@@ -1908,7 +2319,7 @@ public abstract class Tool
           }
         case LetInKind:
           {
-            return evalImplLetInKind((LetInNode) expr, c, s0, s1, control, cm);
+            return evalImplLetInKind((LetInNode) expr, c, new Moment(s0, s1, control, cm)); // sTLA+
           }
         case SubstInKind:
           {
@@ -1943,18 +2354,18 @@ public abstract class Tool
   }
 
   @ExpectInlined
-  private final Value evalImplLetInKind(LetInNode expr1, Context c, TLCState s0, TLCState s1, final int control, final CostModel cm) {
+  private final Value evalImplLetInKind(LetInNode expr1, Context c, final Moment m) { // sTLA+: `Moment`
 	OpDefNode[] letDefs = expr1.getLets();
 	int letLen = letDefs.length;
 	Context c1 = c;
 	for (int i = 0; i < letLen; i++) {
 	  OpDefNode opDef = letDefs[i];
 	  if (opDef.getArity() == 0) {
-	    Value rhs = new LazyValue(opDef.getBody(), c1, cm);
+	    Value rhs = new LazyValue(opDef.getBody(), c1, m.cm);
 	    c1 = c1.let(opDef, rhs); // sTLA+: see `Context.isOpen`
 	  }
 	}
-	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
+	return this.part(expr1.getBody(), c1, m);
   }
 
   @ExpectInlined
@@ -1964,7 +2375,8 @@ public abstract class Tool
   	Context c1 = c;
   	for (int i = 0; i < slen; i++) {
   	  Subst sub = subs[i];
-  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, true, coverage ? cm.getSubst(sub) : cm, toolId));
+  	  final Value there = this.swift() && sub.getOp().getKind() == ConstantDeclKind ? Calls.constant(this, sub.getExpr(), c) : null; // sTLA+
+  	  c1 = c1.cons(sub.getOp(), there != null ? there : this.getVal(sub.getExpr(), c, true, coverage ? cm.getSubst(sub) : cm, toolId));
   	}
   	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
   }
@@ -1976,7 +2388,8 @@ public abstract class Tool
   	Context c1 = c;
   	for (int i = 0; i < slen; i++) {
   	  Subst sub = subs[i];
-  	  c1 = c1.cons(sub.getOp(), this.getVal(sub.getExpr(), c, true, cm, toolId));
+  	  final Value there = this.swift() && sub.getOp().getKind() == ConstantDeclKind ? Calls.constant(this, sub.getExpr(), c) : null; // sTLA+
+  	  c1 = c1.cons(sub.getOp(), there != null ? there : this.getVal(sub.getExpr(), c, true, cm, toolId));
   	}
   	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
   }
@@ -1998,24 +2411,33 @@ public abstract class Tool
           TLCState s1, final int control, final CostModel cm);
 
   protected final Value evalApplImpl(final OpApplNode expr, Context c, TLCState s0,
-                              TLCState s1, final int control, CostModel cm) {
-    if (this.counts && ++this.work > this.most) stla.spec.Few.stop(this); // sTLA+: code goes on
+                              TLCState s1, final int control, CostModel cm) { return this.appl(expr, c, new Moment(s0, s1, control, cm)); }
+  /** sTLA+: this is TLC's `evalApplImpl`. Its four last arguments are one here, and its parts get that one, see `Moment`. */
+  private final Value appl(final OpApplNode expr, final Context c, final Moment m) { if (this.counts && --this.left < 0) this.over(true); return this.applied(expr, c, m); }
+  /** The same for one that has been counted. */
+  private final Value applied(final OpApplNode expr, final Context c, Moment m) {
+    final TLCState s0 = m.s0, s1 = m.s1; final int control = m.control; CostModel cm = m.cm;
     if (coverage){
-    	cm = cm.getAndIncrement(expr);
+    	cm = cm.getAndIncrement(expr); m = m.with(cm);
     }
         ExprOrOpArgNode[] args = expr.getArgs();
         SymbolNode opNode = expr.getOperator();
-        int opcode = BuiltInOPs.getOpCode(opNode.getName());
+        if (opNode.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !opNode.bound && Forms.java(this, Expr.of(expr))) return Operators.worked(this, Expr.of(expr), c, m); // sTLA+
+        int opcode = Calls.code(opNode); // sTLA+
 
         if (opcode == 0) {
           // This is a user-defined operator with one exception: it may
           // be substed by a builtin operator. This special case occurs
           // when the lookup returns an OpDef with opcode # 0.
-          Object val = this.lookup(opNode, c, s0, EvalControl.isPrimed(control));
+          Object val;
+          if (this.swift()) { // sTLA+: the same, see `Calls.stands`
+            val = opNode.bound ? c.lookup(opNode, opNode.getKind() == VariableDeclKind && EvalControl.isPrimed(control)) : null;
+            if (val == null) { val = opNode.stands; if (val == null) val = Calls.stands(this, opNode); if (val == opNode && opNode.getKind() != UserDefinedOpKind) { final Object v = Calls.variable(opNode, s0); if (v != null) val = v; } }
+          } else val = this.lookup(opNode, c, s0, EvalControl.isPrimed(control));
 
           // sTLA+: a constant that the configuration replaces by an operator is not worked out each time if nobody can notice that. After an error TLC lists what it was working
           // out, and there the definition has to be, so not in that evaluation.
-          if (steadies != null && val instanceof OpDefNode && args.length == 0) {
+          if (this.swift && !this.young || tlc2.value.impl.Foreign.any) { } else if (steadies != null && val instanceof OpDefNode && args.length == 0) {
             final Value kept = steadies.get(opNode);
             if (kept != null) return kept;
           } else if (early != null && val instanceof OpDefNode && args.length == 0) {
@@ -2044,13 +2466,14 @@ public abstract class Tool
                   //   (2) I am worried that this branch serves some subtle purpose I do not yet understand.
                   //       I do not want to remove it unless I am sure that I understand why it was here to
                   //       begin with.
-                  val = this.eval(lv.expr, lv.con, s0, TLCState.Null, control, lv.getCostModel());
+                  val = this.part(lv.expr, lv.con, new Moment(s0, TLCState.Null, control, lv.getCostModel()));
               } else {
+                  final Value there = lv.there(control); if (there != null) return there; // sTLA+
                   // NOTE 2023/6/15: TLC has historically had a few critical bugs due to mishandling of cached
                   // LazyValues.  With a little refactoring we think we have finally squashed them by moving
                   // the safety responsibility out of this method and into the LazyValue class itself.  So,
                   // this branch can be simply:
-                  return lv.getValue(this, s0, s1, control);
+                  return lv.getValue(this, m); // sTLA+: the same
                   // However, I am retaining the big comment that used to live here about LazyValues.  It contains
                   // some out-of-date notes about the code, but also some useful insights that are still relevant.
                   //
@@ -2141,15 +2564,13 @@ public abstract class Tool
 			Value res = null;
           if (val instanceof OpDefNode) {
             OpDefNode opDef = (OpDefNode)val;
-            opcode = BuiltInOPs.getOpCode(opDef.getName());
+            opcode = Calls.code(opDef); // sTLA+
             if (opcode == 0) {
-              if (this.quick && s1 != null && !c.isOpen()) { // sTLA+
-                final Once o = (Once) expr.getToolObject(Once.ID); if (o != null && o.tool == toolId && !EvalControl.isKeepLazy(control)) return this.once(o, opDef, args, c, s0, s1, control, cm);
-                final Quick.Def q = this.quick(opDef); if (q != null) return Quick.call(q, this, args, c, s0, s1, control, cm);
+              if (this.direct && !tlc2.value.impl.Foreign.any && s1 != null && !c.isOpen()) { // sTLA+: and not for `CallStackTool`, which lists what it works out
+                final Once o = (Once) expr.getToolObject(Once.ID); if (o != null && o.tool == toolId && !EvalControl.isKeepLazy(control)) return this.once(o, opDef, expr, c, m);
               }
-              else if (this.quick && s1 != null) { final Quick.Def q = this.quick(opDef); final Value v = q == null ? null : Quick.inside(q, this, args, c, s0, s1, control, cm); if (v != null) return v; } // sTLA+: in an instance
-              Context c1 = this.scope(opDef, args, c, cm); // sTLA+
-              res = this.eval(opDef.getBody(), c1, s0, s1, control, cm);
+              Context c1 = this.scope(opDef, expr, c, m); // sTLA+
+              res = this.part(opDef.getBody(), c1, m);
             }
           }
           else if (val instanceof Value) {
@@ -2170,10 +2591,8 @@ public abstract class Tool
 //                         + opNode.getName() + "'. \nUse `" + opNode.getName()
 //                         + "!:' instead.\n" +expr);
             ThmOrAssumpDefNode opDef = (ThmOrAssumpDefNode) val ;
-            final Quick.Def q = this.quick && s1 != null ? this.quick(opDef) : null; // sTLA+
-            if (q != null) { if (!c.isOpen()) return Quick.call(q, this, args, c, s0, s1, control, cm); final Value v = Quick.inside(q, this, args, c, s0, s1, control, cm); if (v != null) return v; }
             Context c1 = this.getOpContext(opDef, args, c, true);
-            return this.eval(opDef.getBody(), c1, s0, s1, control, cm);
+            return this.part(opDef.getBody(), c1, m);
           }
           else {
 				if (!EvalControl.isEnabled(control) && EvalControl.isPrimed(control) && opNode instanceof OpDeclNode) {
@@ -2231,7 +2650,7 @@ public abstract class Tool
           {
             SemanticNode pred = args[0];
             SemanticNode inExpr = expr.getBdedQuantBounds()[0];
-            Value inVal = this.eval(inExpr, c, s0, s1, control, cm);
+            Value inVal = this.part(inExpr, c, m);
             if (!(inVal instanceof Enumerable)) {
               Assert.fail("Attempted to compute the value of an expression of\n" +
                           "form CHOOSE x \\in S: P, but S was not enumerable.\n" + expr, expr, c);
@@ -2286,7 +2705,7 @@ public abstract class Tool
                 for (int i = 0; i < cnt; i++) {
                   c1 = c1.cons(bvars[i], tv.elems[i]);
                 }
-                Value bval = this.eval(pred, c1, s0, s1, control, cm);
+                Value bval = this.part(pred, c1, m);
                 if (!(bval instanceof BoolValue)) {
                   Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, pred, c1);
                 }
@@ -2301,7 +2720,7 @@ public abstract class Tool
               Value val;
               while ((val = enumSet.nextElement()) != null) {
                 Context c1 = c.cons(name, val);
-                Value bval = this.eval(pred, c1, s0, s1, control, cm);
+                Value bval = this.part(pred, c1, m);
                 if (!(bval instanceof BoolValue)) {
                   Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, pred, c1);
                 }
@@ -2316,11 +2735,12 @@ public abstract class Tool
           }
         case OPCODE_be:     // BoundedExists
           {
+            if (this.swift() && Loops.of(expr, opcode) >= Loops.PLACES) { final Expr x = Expr.of(expr); this.look(x); return Loops.each(this, x, c, m); } // sTLA+: only if somebody has just looked at the node once more
             ContextEnumerator Enum = this.contexts(expr, c, s0, s1, control, cm);
             SemanticNode body = args[0];
             Context c1;
             while ((c1 = Enum.nextElement()) != null) {
-              Value bval = this.eval(body, c1, s0, s1, control, cm);
+              Value bval = this.part(body, c1, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, body, c1);
               }
@@ -2332,11 +2752,12 @@ public abstract class Tool
           }
         case OPCODE_bf:     // BoundedForall
           {
+            if (this.swift() && Loops.of(expr, opcode) >= Loops.PLACES) { final Expr x = Expr.of(expr); this.look(x); return Loops.each(this, x, c, m); } // sTLA+: only if somebody has just looked at the node once more
             ContextEnumerator Enum = this.contexts(expr, c, s0, s1, control, cm);
             SemanticNode body = args[0];
             Context c1;
             while ((c1 = Enum.nextElement()) != null) {
-              Value bval = this.eval(body, c1, s0, s1, control, cm);
+              Value bval = this.part(body, c1, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, body, c1);
               }
@@ -2355,30 +2776,30 @@ public abstract class Tool
               ExprOrOpArgNode[] pairArgs = pairNode.getArgs();
               if (pairArgs[0] == null) {
                 other = pairArgs[1];
-                if (coverage) { cm = cm.get(pairNode); }
+                if (coverage) { cm = cm.get(pairNode); m = m.with(cm); }
                }
               else {
-                Value bval = this.eval(pairArgs[0], c, s0, s1, control, coverage ? cm.get(pairNode) : cm);
+                Value bval = this.part(pairArgs[0], c, coverage ? m.with(cm.get(pairNode)) : m);
                 if (!(bval instanceof BoolValue)) {
                   Assert.fail("A non-boolean expression (" + bval.getKindString() +
                               ") was used as a condition of a CASE. " + pairArgs[0], pairArgs[0], c);
                 }
                 if (((BoolValue)bval).val) {
-                  return this.eval(pairArgs[1], c, s0, s1, control, coverage ? cm.get(pairNode) : cm);
+                  return this.part(pairArgs[1], c, coverage ? m.with(cm.get(pairNode)) : m);
                 }
               }
             }
             if (other == null) {
               Assert.fail("Attempted to evaluate a CASE with no conditions true.\n" + expr, expr, c);
             }
-            return this.eval(other, c, s0, s1, control, cm);
+            return this.part(other, c, m);
           }
         case OPCODE_cp:     // CartesianProd
           {
             int alen = args.length;
             Value[] sets = new Value[alen];
             for (int i = 0; i < alen; i++) {
-              sets[i] = this.eval(args[i], c, s0, s1, control, cm);
+              sets[i] = this.part(args[i], c, m);
             }
             return setSource(expr, new SetOfTuplesValue(sets, cm));
           }
@@ -2386,7 +2807,7 @@ public abstract class Tool
           {
             int alen = args.length;
             for (int i = 0; i < alen; i++) {
-              Value bval = this.eval(args[i], c, s0, s1, control, cm);
+              Value bval = this.part(args[i], c, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail("A non-boolean expression (" + bval.getKindString() +
                             ") was used as a formula in a conjunction.\n" + args[i], args[i], c);
@@ -2401,7 +2822,7 @@ public abstract class Tool
           {
             int alen = args.length;
             for (int i = 0; i < alen; i++) {
-              Value bval = this.eval(args[i], c, s0, s1, control, cm);
+              Value bval = this.part(args[i], c, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail("A non-boolean expression (" + bval.getKindString() +
                             ") was used as a formula in a disjunction.\n" + args[i], args[i], c);
@@ -2415,7 +2836,7 @@ public abstract class Tool
         case OPCODE_exc:    // Except
           {
             int alen = args.length;
-            Value result = this.eval(args[0], c, s0, s1, control, cm);
+            Value result = this.part(args[0], c, m);
             // SZ: variable not used ValueExcept[] expts = new ValueExcept[alen-1];
             for (int i = 1; i < alen; i++) {
               OpApplNode pairNode = (OpApplNode)args[i];
@@ -2424,7 +2845,7 @@ public abstract class Tool
 
               Value[] lhs = new Value[cmpts.length];
               for (int j = 0; j < lhs.length; j++) {
-                lhs[j] = this.eval(cmpts[j], c, s0, s1, control,  coverage ? cm.get(pairNode).get(pairArgs[0]) : cm);
+                lhs[j] = this.part(cmpts[j], c, coverage ? m.with(cm.get(pairNode).get(pairArgs[0])) : m);
               }
               Value atVal = result.select(lhs);
               if (atVal == null) {
@@ -2433,7 +2854,7 @@ public abstract class Tool
               }
               else {
                 Context c1 = c.let(EXCEPT_AT, atVal); // sTLA+: the same
-                Value rhs = this.eval(pairArgs[1], c1, s0, s1, control,  coverage ? cm.get(pairNode) : cm);
+                Value rhs = this.part(pairArgs[1], c1, coverage ? m.with(cm.get(pairNode)) : m);
                 ValueExcept vex = new ValueExcept(lhs, rhs);
                 result = (Value) result.takeExcept(vex);
               }
@@ -2443,11 +2864,12 @@ public abstract class Tool
         case OPCODE_fa:     // FcnApply
           {
             Value result = null;
-            Value fval = this.eval(args[0], c, s0, s1, EvalControl.setKeepLazy(control), cm);
+            Value fval = this.part(args[0], c, m.lazy());
             if ((fval instanceof FcnRcdValue) ||
                 (fval instanceof FcnLambdaValue)) {
               FunctionValue fcn = (FunctionValue)fval;
-              Value argVal = this.eval(args[1], c, s0, s1, control, cm);
+              if (this.direct && !tlc2.value.impl.Foreign.any && args.length == 2 && Operators.of(Expr.of(args[1])) != 0) return Operators.at(this, fcn, Expr.of(args[1]), Operators.of(Expr.of(args[1])), c, m); // sTLA+
+              Value argVal = this.part(args[1], c, m);
               result = fcn.apply(argVal, control);
             }
             else if ((fval instanceof TupleValue) ||
@@ -2457,7 +2879,8 @@ public abstract class Tool
                 Assert.fail("Attempted to evaluate an expression of form f[e1, ... , eN]" +
                             "\nwith f a tuple or record and N > 1.\n" + expr, expr, c);
               }
-              Value aval = this.eval(args[1], c, s0, s1, control, cm);
+              if (this.direct && !tlc2.value.impl.Foreign.any && Operators.of(Expr.of(args[1])) != 0) return Operators.at(this, fcn, Expr.of(args[1]), Operators.of(Expr.of(args[1])), c, m); // sTLA+
+              Value aval = this.part(args[1], c, m);
               result = fcn.apply(aval, control);
             }
             else {
@@ -2477,7 +2900,7 @@ public abstract class Tool
             Value[] dvals = new Value[domains.length];
             boolean isFcnRcd = true;
             for (int i = 0; i < dvals.length; i++) {
-              dvals[i] = this.eval(domains[i], c, s0, s1, control, cm);
+              dvals[i] = this.part(domains[i], c, m);
               isFcnRcd = isFcnRcd && (dvals[i] instanceof Reducible);
             }
             FcnParams params = new FcnParams(formals, isTuples, dvals);
@@ -2496,15 +2919,15 @@ public abstract class Tool
           }
         case OPCODE_ite:    // IfThenElse
           {
-            Value bval = this.eval(args[0], c, s0, s1, control, cm);
+            Value bval = this.part(args[0], c, m);
             if (!(bval instanceof BoolValue)) {
               Assert.fail("A non-boolean expression (" + bval.getKindString() +
                           ") was used as the condition of an IF.\n" + expr, expr, c);
             }
             if (((BoolValue)bval).val) {
-              return this.eval(args[1], c, s0, s1, control, cm);
+              return this.part(args[1], c, m);
             }
-            return this.eval(args[2], c, s0, s1, control, cm);
+            return this.part(args[2], c, m);
           }
         case OPCODE_rc:     // RcdConstructor
           {
@@ -2515,48 +2938,34 @@ public abstract class Tool
               OpApplNode pairNode = (OpApplNode)args[i];
               ExprOrOpArgNode[] pair = pairNode.getArgs();
               names[i] = ((StringValue)pair[0].getToolObject(toolId)).getVal();
-              vals[i] = this.eval(pair[1], c, s0, s1, control, coverage ? cm.get(pairNode) : cm);
+              vals[i] = this.part(pair[1], c, coverage ? m.with(cm.get(pairNode)) : m);
             }
             return setSource(expr, new RecordValue(names, vals, false, cm));
           }
         case OPCODE_rs:     // RcdSelect
           {
-            Value rval = this.eval(args[0], c, s0, s1, control, cm);
-            Value sval = (Value) args[1].getToolObject(toolId);
-            if (rval instanceof RecordValue) {
-              Value result = (Value) ((RecordValue)rval).select(sval);
-              if (result == null) {
-                Assert.fail("Attempted to select nonexistent field " + sval + " from the" +
-                            " record\n" + Values.ppr(rval.toString()) + "\n" + expr, expr, c);
-              }
-              return result;
-            }
-            else {
-              FcnRcdValue fcn = (FcnRcdValue) rval.toFcnRcd();
-              if (fcn == null) {
-                Assert.fail("Attempted to select field " + sval + " from a non-record" +
-                            " value " + Values.ppr(rval.toString()) + "\n" + expr, expr, c);
-              }
-              return fcn.apply(sval, control);
-            }
+            Value rval = this.part(args[0], c, m);
+            if (rval instanceof RecordValue && expr.expr != null && expr.expr.field != null) { final Value v = ((RecordValue) rval).select(expr.expr.field, expr.expr); if (v != null) return v; } // sTLA+
+            return this.select(expr, args, rval, c, control); // sTLA+: what follows is there
           }
         case OPCODE_se:     // SetEnumerate
           {
             int alen = args.length;
             ValueVec vals = new ValueVec(alen);
             for (int i = 0; i < alen; i++) {
-              vals.addElement(this.eval(args[i], c, s0, s1, control, cm));
+              vals.addElement(this.part(args[i], c, m));
             }
             return setSource(expr, new SetEnumValue(vals, false, cm));
           }
         case OPCODE_soa:    // SetOfAll: {e(x) : x \in S}
           {
+            if (this.swift() && Loops.of(expr, opcode) >= Loops.PLACES) { final Expr x = Expr.of(expr); this.look(x); return Loops.each(this, x, c, m); } // sTLA+: only if somebody has just looked at the node once more
             ValueVec vals = new ValueVec();
             ContextEnumerator Enum = this.contexts(expr, c, s0, s1, control, cm);
             SemanticNode body = args[0];
             Context c1;
             while ((c1 = Enum.nextElement()) != null) {
-              Value val = this.eval(body, c1, s0, s1, control, cm);
+              Value val = this.part(body, c1, m);
               vals.addElement(val);
               // vals.addElement1(val);
             }
@@ -2571,21 +2980,22 @@ public abstract class Tool
               OpApplNode pairNode = (OpApplNode)args[i];
               ExprOrOpArgNode[] pair = pairNode.getArgs();
               names[i] = ((StringValue)pair[0].getToolObject(toolId)).getVal();
-              vals[i] = this.eval(pair[1], c, s0, s1, control, coverage ? cm.get(pairNode) : cm);
+              vals[i] = this.part(pair[1], c, coverage ? m.with(cm.get(pairNode)) : m);
             }
             return setSource(expr, new SetOfRcdsValue(names, vals, false, cm));
           }
         case OPCODE_sof:    // SetOfFcns
           {
-            Value lhs = this.eval(args[0], c, s0, s1, control, cm);
-            Value rhs = this.eval(args[1], c, s0, s1, control, cm);
+            Value lhs = this.part(args[0], c, m);
+            Value rhs = this.part(args[1], c, m);
             return setSource(expr, new SetOfFcnsValue(lhs, rhs, cm));
           }
         case OPCODE_sso:    // SubsetOf: {x \in S : P(x)}
           {
+            if (this.swift() && Loops.of(expr, opcode) >= Loops.PLACES) { final Expr x = Expr.of(expr); this.look(x); return Loops.each(this, x, c, m); } // sTLA+: only if somebody has just looked at the node once more
             SemanticNode pred = args[0];
             SemanticNode inExpr = expr.getBdedQuantBounds()[0];
-            Value inVal = this.eval(inExpr, c, s0, s1, control, cm);
+            Value inVal = this.part(inExpr, c, m);
             boolean isTuple = expr.isBdedQuantATuple()[0];
             FormalParamNode[] bvars = expr.getBdedQuantSymbolLists()[0];
             if (inVal instanceof Reducible) {
@@ -2608,7 +3018,7 @@ public abstract class Tool
                   for (int i = 0; i < bvars.length; i++) {
                     c1 = c1.cons(bvars[i], tuple[i]);
                   }
-                  Value bval = this.eval(pred, c1, s0, s1, control, cm);
+                  Value bval = this.part(pred, c1, m);
                   if (!(bval instanceof BoolValue)) {
                     Assert.fail("Attempted to evaluate an expression of form {x \\in S : P(x)}" +
                                 " when P was " + bval.getKindString() + ".\n" + pred, pred, c1);
@@ -2622,7 +3032,7 @@ public abstract class Tool
                 SymbolNode idName = bvars[0];
                 while ((elem = enumSet.nextElement()) != null) {
                   Context c1 = c.cons(idName, elem);
-                  Value bval = this.eval(pred, c1, s0, s1, control, cm);
+                  Value bval = this.part(pred, c1, m);
                   if (!(bval instanceof BoolValue)) {
                     Assert.fail("Attempted to evaluate an expression of form {x \\in S : P(x)}" +
                                 " when P was " + bval.getKindString() + ".\n" + pred, pred, c1);
@@ -2646,7 +3056,7 @@ public abstract class Tool
             int alen = args.length;
             Value[] vals = new Value[alen];
             for (int i = 0; i < alen; i++) {
-              vals[i] = this.eval(args[i], c, s0, s1, control, cm);
+              vals[i] = this.part(args[i], c, m);
             }
             return setSource(expr, new TupleValue(vals, cm));
           }
@@ -2673,7 +3083,7 @@ public abstract class Tool
           }
         case OPCODE_lnot:
           {
-            Value arg = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg = this.part(args[0], c, m);
             if (!(arg instanceof BoolValue)) {
               Assert.fail("Attempted to apply the operator ~ to a non-boolean\n(" +
                           arg.getKindString() + ")\n" + expr, args[0], c);
@@ -2682,17 +3092,17 @@ public abstract class Tool
           }
         case OPCODE_subset:  // SUBSET prefix operator (aka powerset)
           {
-            Value arg = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg = this.part(args[0], c, m);
 			return setSource(expr, new SubsetValue(arg, cm));
           }
         case OPCODE_union:
           {
-            Value arg = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg = this.part(args[0], c, m);
             return setSource(expr, UnionValue.union(arg));
           }
         case OPCODE_domain:
           {
-            Value arg = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg = this.part(args[0], c, m);
             if (!(arg instanceof FunctionValue)) {
               Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" +
                           arg.getKindString() + ")\n" + expr, expr, c);
@@ -2708,19 +3118,19 @@ public abstract class Tool
           }
         case OPCODE_eq:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
-            return (arg1.equals(arg2)) ? BoolValue.ValTrue : BoolValue.ValFalse;
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
+            return (arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2)) ? BoolValue.ValTrue : BoolValue.ValFalse; // sTLA+: the same, also what Java says about null
           }
         case OPCODE_land:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
             if (!(arg1 instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form P /\\ Q" +
                           " when P was\n" + arg1.getKindString() + ".\n" + expr, expr, c);
             }
             if (((BoolValue)arg1).val) {
-              Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+              Value arg2 = this.part(args[1], c, m);
               if (!(arg2 instanceof BoolValue)) {
                 Assert.fail("Attempted to evaluate an expression of form P /\\ Q" +
                             " when Q was\n" + arg2.getKindString() + ".\n" + expr, expr, c);
@@ -2731,7 +3141,7 @@ public abstract class Tool
           }
         case OPCODE_lor:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
             if (!(arg1 instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form P \\/ Q" +
                           " when P was\n" + arg1.getKindString() + ".\n" + expr, expr, c);
@@ -2739,7 +3149,7 @@ public abstract class Tool
             if (((BoolValue)arg1).val) {
               return BoolValue.ValTrue;
             }
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg2 = this.part(args[1], c, m);
             if (!(arg2 instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form P \\/ Q" +
                           " when Q was\n" + arg2.getKindString() + ".\n" + expr, expr, c);
@@ -2748,13 +3158,13 @@ public abstract class Tool
           }
         case OPCODE_implies:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
             if (!(arg1 instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form P => Q" +
                           " when P was\n" + arg1.getKindString() + ".\n" + expr, expr, c);
             }
             if (((BoolValue)arg1).val) {
-              Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+              Value arg2 = this.part(args[1], c, m);
               if (!(arg2 instanceof BoolValue)) {
                 Assert.fail("Attempted to evaluate an expression of form P => Q" +
                             " when Q was\n" + arg2.getKindString() + ".\n" + expr, expr, c);
@@ -2765,8 +3175,8 @@ public abstract class Tool
           }
         case OPCODE_equiv:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             if (!(arg1 instanceof BoolValue) || !(arg2 instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form P <=> Q" +
                           " when P or Q was not a boolean.\n" + expr, expr, c);
@@ -2777,14 +3187,14 @@ public abstract class Tool
           }
         case OPCODE_noteq:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
-            return arg1.equals(arg2) ? BoolValue.ValFalse : BoolValue.ValTrue;
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
+            return (arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2)) ? BoolValue.ValFalse : BoolValue.ValTrue; // sTLA+: the same
           }
         case OPCODE_subseteq:   // P \subseteq Q
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             if (!(arg1 instanceof Enumerable)) {
               Assert.fail("Attempted to evaluate an expression of form S \\subseteq T," +
                           " but S was not enumerable.\n" + expr, expr, c);
@@ -2793,20 +3203,20 @@ public abstract class Tool
           }
         case OPCODE_in:  // e \in S
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             return (arg2.member(arg1)) ? BoolValue.ValTrue : BoolValue.ValFalse;
           }
         case OPCODE_notin:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             return (arg2.member(arg1)) ? BoolValue.ValFalse : BoolValue.ValTrue;
           }
         case OPCODE_setdiff:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             if (arg1 instanceof Reducible) {
               return setSource(expr, ((Reducible)arg1).diff(arg2));
             }
@@ -2814,8 +3224,8 @@ public abstract class Tool
           }
         case OPCODE_cap:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             if (arg1 instanceof Reducible) {
               return setSource(expr, ((Reducible)arg1).cap(arg2));
             }
@@ -2831,8 +3241,8 @@ public abstract class Tool
           }
         case OPCODE_cup:
           {
-            Value arg1 = this.eval(args[0], c, s0, s1, control, cm);
-            Value arg2 = this.eval(args[1], c, s0, s1, control, cm);
+            Value arg1 = this.part(args[0], c, m);
+            Value arg2 = this.part(args[1], c, m);
             if (arg1 instanceof Reducible) {
               return setSource(expr, ((Reducible)arg1).cup(arg2));
             }
@@ -2857,17 +3267,17 @@ public abstract class Tool
 //                  Assert.fail("Attempted to evaluate the following expression," +
 //                          " but expression failed to evaluate.\n" + expr);
 //        	  }
-            return this.eval(args[0], c, s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm);
+            return this.part(args[0], c, new Moment(s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm));
           }
         case OPCODE_unchanged:
           {
-            Value v0 = this.eval(args[0], c, s0, TLCState.Empty, control, cm);
-            Value v1 = this.eval(args[0], c, s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm);
+            Value v0 = this.part(args[0], c, new Moment(s0, TLCState.Empty, control, cm));
+            Value v1 = this.part(args[0], c, new Moment(s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm));
             return (v0.equals(v1)) ? BoolValue.ValTrue : BoolValue.ValFalse;
           }
         case OPCODE_aa:     // <A>_e
           {
-            Value res = this.eval(args[0], c, s0, s1, control, cm);
+            Value res = this.part(args[0], c, m);
             if (!(res instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form <A>_e," +
                           " but A was not a boolean.\n" + expr, expr, c);
@@ -2875,13 +3285,13 @@ public abstract class Tool
             if (!((BoolValue)res).val) {
               return BoolValue.ValFalse;
             }
-            Value v0 = this.eval(args[1], c, s0, TLCState.Empty, control, cm);
-            Value v1 = this.eval(args[1], c, s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm);
+            Value v0 = this.part(args[1], c, new Moment(s0, TLCState.Empty, control, cm));
+            Value v1 = this.part(args[1], c, new Moment(s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm));
             return v0.equals(v1) ? BoolValue.ValFalse : BoolValue.ValTrue;
           }
         case OPCODE_sa:     // [A]_e
           {
-            Value res = this.eval(args[0], c, s0, s1, control, cm);
+            Value res = this.part(args[0], c, m);
             if (!(res instanceof BoolValue)) {
               Assert.fail("Attempted to evaluate an expression of form [A]_e," +
                           " but A was not a boolean.\n" + expr, expr, c);
@@ -2889,8 +3299,8 @@ public abstract class Tool
             if (((BoolValue)res).val) {
               return BoolValue.ValTrue;
             }
-            Value v0 = this.eval(args[1], c, s0, TLCState.Empty, control, cm);
-            Value v1 = this.eval(args[1], c, s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm);
+            Value v0 = this.part(args[1], c, new Moment(s0, TLCState.Empty, control, cm));
+            Value v1 = this.part(args[1], c, new Moment(s1, TLCState.Null, EvalControl.setPrimedIfEnabled(control), cm));
             return (v0.equals(v1)) ? BoolValue.ValTrue : BoolValue.ValFalse;
           }
         case OPCODE_cdot:
@@ -2918,7 +3328,7 @@ public abstract class Tool
 					for (int i = 0; i < sz; i++) {
 						t = iss.elementAt(i);
 						
-						final Value res = this.eval(args[1], c, t, s1, control, cm);
+						final Value res = this.part(args[1], c, new Moment(t, s1, control, cm));
 						if (((BoolValue) res).val) {
 							return BoolValue.ValTrue;
 						}
@@ -3196,7 +3606,7 @@ public abstract class Tool
 
   protected final TLCState enabledApplImpl(OpApplNode pred, ActionItemList acts, Context c, TLCState s0, TLCState s1, CostModel cm)
   {
-        if (this.counts) { this.work++; if (this.most < 0) stla.spec.Few.stop(this); } // sTLA+
+        if (this.counts && --this.left < 0) this.over(false); // sTLA+
     if (coverage) {cm = cm.get(pred);}
         ExprOrOpArgNode[] args = pred.getArgs();
         int alen = args.length;
@@ -3245,7 +3655,7 @@ public abstract class Tool
           Object bval = val;
           if (val instanceof OpValue)
           {
-          	bval = ((OpValue) val).eval(this, args, c, s0, s1, EvalControl.Enabled, cm);
+          	bval = this.java((OpValue) val, pred, c, s0, s1, EvalControl.Enabled, cm); // sTLA+
           }
 
           if (opcode == 0)
@@ -3768,7 +4178,7 @@ public abstract class Tool
 
     @Override
 	public boolean isValid(ExprNode expr, Context ctxt) {
-	    IValue val = ctxt == Context.Empty ? this.whole(expr, EvalControl.Const) : this.eval(expr, ctxt, TLCState.Empty, TLCState.Empty, // sTLA+
+	    IValue val = this.eval(expr, ctxt, TLCState.Empty, TLCState.Empty, // sTLA+
 	    		EvalControl.Const, CostModel.DO_NOT_RECORD);
 	    if (!(val instanceof BoolValue)) {
 	      Assert.fail(EC.TLC_EXPECTED_VALUE, new String[]{"boolean", expr.toString()}, expr);

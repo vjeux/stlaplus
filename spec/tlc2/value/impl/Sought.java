@@ -15,7 +15,7 @@ final class Sought {
 
   /** Whether a value is in this list: 1 yes, 0 no, -1 if TLC has to look. Several workers can ask at once. */
   synchronized int has(final ValueVec l, final Value v) {
-    if (never || asked < LEAST && ++asked < LEAST || Filled.apart || Foreign.any) return -1; final int n = l.size();
+    if (never || asked < LEAST && ++asked < LEAST || Mixed.apart || Foreign.any) return -1; final int n = l.size();
     if (table == null) { if (off()) { never = true; return -1; } final Table t = new Table(n); for (int i = 0; i < n; i++) if (!t.fits(l.elementAt(i))) { never = true; return -1; } else t.add(l.elementAt(i)); t.n = n; table = t; }
     // Whoever still adds something to the list has a table of his own, see `union`.
     if (table.n != n || !table.fits(v)) { never = true; table = null; return -1; } return table.at[table.place(v)] != null ? 1 : 0;
@@ -26,7 +26,7 @@ final class Sought {
     final Table t = new Table((int) n); for (int i = 0; i < sets.size(); i++) { final ValueVec l = ((SetEnumValue) sets.elementAt(i)).elems; for (int j = 0; j < l.size(); j++) if (!t.fits(l.elementAt(j))) return null; }
     final ValueVec r = new ValueVec(); for (int i = 0; i < sets.size(); i++) { final ValueVec l = ((SetEnumValue) sets.elementAt(i)).elems; for (int j = 0; j < l.size(); j++) if (t.add(l.elementAt(j))) r.addElement(l.elementAt(j)); } return r;
   }
-  private static boolean off() { return Value.coverage || Foreign.any || Filled.apart || Filled.types() != 1; }
+  private static boolean off() { return Value.coverage || Foreign.any || Mixed.apart || Filled.types() != 1; }
 
   private static final class Table {
     final Value[] at; private final int mask; int n; private stla.spec.Engine.Fits all; private Value number;

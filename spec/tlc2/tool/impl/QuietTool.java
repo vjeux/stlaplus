@@ -73,8 +73,8 @@ public final class QuietTool extends Tool {
     int n = 0; if (e.getBdedQuantSymbolLists() == null) return; for (FormalParamNode[] l : e.getBdedQuantSymbolLists()) n += l.length; e.getArgs()[0].setToolObject(mine, bodies.body(e.getArgs()[0], n));
   }
 
-  // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function. LOOPS: it goes through the arguments of a function with a loop of its own, see `Filled.loops`.
-  private static final int PURE = 1, STRINGS = 2, FOLD = 4, FINITE = 8, EVAL = 16, LOOPS = 32;
+  // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function. LOOPS: it goes through the arguments of a function with a loop of its own, see `Filled.loops`. TEXT: it makes a text of a value, and that can show how the value was written, but for numbers, booleans, strings and model values: these always have the same one.
+  private static final int PURE = 1, STRINGS = 2, FOLD = 4, FINITE = 8, EVAL = 16, LOOPS = 32, TEXT = 64;
   private static final String[] CLASSES = {"tlc2.module.Naturals", "tlc2.module.Integers", "tlc2.module.Sequences", "tlc2.module.FiniteSets", "tlc2.module.Bags", "tlc2.overrides.FiniteSetsExt", "tlc2.overrides.Functions", "tlc2.overrides.SequencesExt",
       "tlc2.overrides.BagsExt", "tlc2.overrides.Bitwise", "tlc2.overrides.Combinatorics", "tlc2.overrides.DyadicRationals", "tlc2.overrides.Graphs", "tlc2.overrides.UndirectedGraphs", "tlc2.overrides.VectorClocks"};
   private static final String[] METHODS = {"tlc2.module.Strings.STRING", "tlc2.module.TLC.Assert", "tlc2.module.TLC.MakeFcn", "tlc2.module.TLC.CombineFcn", "tlc2.module.TLC.SortSeq", "tlc2.module.TLC.Permutations", "tlc2.module.TLC.Any", "tlc2.module.TLCExt.tlcNoOp"};
@@ -91,7 +91,7 @@ public final class QuietTool extends Tool {
   private static int kind1(Object v) {
     if (v instanceof EvaluatingValue) return method(v).equals("tlc2.module.TLCEval.tlcEval") ? EVAL : 0;
     String s = method(v), c = s.substring(0, Math.max(0, s.lastIndexOf('.')));
-    if (!in(CLASSES, c) && !in(METHODS, s)) return 0;
+    if (s.equals("tlc2.module.TLC.ToString")) return PURE | STRINGS | TEXT; if (!in(CLASSES, c) && !in(METHODS, s)) return 0;
     return PURE | (c.equals("tlc2.module.Sequences") && !s.endsWith(".Len") && !s.endsWith(".Seq") || s.equals("tlc2.overrides.SequencesExt.longestCommonPrefix") ? STRINGS : 0) | (in(FOLDS, s) ? FOLD : 0) | (s.equals("tlc2.module.FiniteSets.IsFiniteSet") || s.equals("tlc2.overrides.Functions.IsInjective") ? FINITE : 0) | (c.equals("tlc2.module.Bags") || c.equals("tlc2.overrides.Functions") && !in(FOLDS, s) || s.equals("tlc2.module.TLC.CombineFcn") ? LOOPS : 0);
   }
   private final Map<Object, Integer> kinds = new IdentityHashMap<>();
@@ -106,8 +106,10 @@ public final class QuietTool extends Tool {
   public static boolean asserts(Object v) { return v instanceof MethodValue && method(v).equals("tlc2.module.TLC.Assert"); }
   /** `TLCGet` of the module TLC. */
   public static boolean gets(Object v) { return v != null && v.getClass() == EvaluatingValue.class && method(v).equals("tlc2.module.TLCGetSet.TLCGetEval"); }
-  /** The operators in Java that only look at their arguments. */
-  public static boolean pure(Object v) { return v instanceof OpLambdaValue || kind(v) != 0; }
+  /** The operators in Java that only look at their arguments. `ToString` is none: only its caller knows whether the value has always the same text, see `one`. */
+  public static boolean pure(Object v) { if (v instanceof OpLambdaValue) return true; int k = kind(v); return k != 0 && (k & TEXT) == 0; }
+  /** Whether a value has the same text however it was written. */
+  private static boolean one(Value v) { return v instanceof tlc2.value.impl.IntValue || v instanceof tlc2.value.impl.BoolValue || v instanceof StringValue || v instanceof tlc2.value.impl.ModelValue; }
   public static boolean folds(Object v) { return v instanceof MethodValue && (kind(v) & FOLD) != 0; }
   public static boolean finite(Object v) { return v instanceof MethodValue && (kind(v) & FINITE) != 0; }
   // Classes that do the same with a function whether TLC keeps it as it was written or as a list of its values, as long as it has that list. All of TLC's own and all of the CommunityModules do, but for `IsFiniteSet` and `IsInjective`: the one fails for the first kind, and the other one sorts the values of the first kind, and so it also compares those behind two equal ones.
@@ -118,7 +120,7 @@ public final class QuietTool extends Tool {
   }
   public static boolean evaluates(Object v) { return v instanceof EvaluatingValue && kind(v) == EVAL; }
   /** TLC has strings in the order in which they were made. So who works something out ahead of time must not make a new one. */
-  public static boolean makes(Object v, Value[] args) { return args.length > 0 && (kind(v) & STRINGS) != 0 && strings(args[0]); }
+  public static boolean makes(Object v, Value[] args) { return args.length > 0 && (kind(v) & STRINGS) != 0 && ((kind(v) & TEXT) != 0 || strings(args[0])); }
   /**
    * TLC has strings in the order in which they were made, so nobody else may make a new one. A string that is there already is nothing new: then the operator gives that one. Stops if TLC has not made it yet.
    *
@@ -131,6 +133,7 @@ public final class QuietTool extends Tool {
       case "tlc2.module.Sequences.Tail": if (s == null || s.isEmpty()) return; r = s.substring(1); break;
       case "tlc2.module.Sequences.SubSeq": { if (s == null || !(a[1] instanceof tlc2.value.impl.IntValue) || !(a[2] instanceof tlc2.value.impl.IntValue)) return; int i = ((tlc2.value.impl.IntValue) a[1]).val, j = ((tlc2.value.impl.IntValue) a[2]).val; if (i <= j && (i < 1 || j > s.length())) return; r = i > j ? "" : s.substring(i - 1, j); break; }
       case "tlc2.module.Sequences.Append": case "tlc2.module.Sequences.Head": case "tlc2.module.Sequences.SelectSeq": case "tlc2.module.Sequences.Len": return; // they fail for a string
+      case "tlc2.module.TLC.ToString": if (!one(a[0])) throw new Stop("the method " + m); r = a[0].toStringUnchecked(); break;
       default: throw new Stop("a new string");
     }
     if (util.UniqueString.internTbl.find(r) == null) throw new NewString();
@@ -175,7 +178,7 @@ public final class QuietTool extends Tool {
   private Value called1(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); int q = tlc2.value.impl.Filled.begin(); Value r; try { r = called(v, k, a, EvalControl.Clear); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return r; }
   private Value called(OpValue v, int k, Value[] a, int control) {
     if (k == EVAL) { Value x = a[0].toSetEnum(); if (x == null) x = a[0].toFcnRcd(); return x == null ? a[0] : x; }
-    if ((k & LOOPS) != 0) tlc2.value.impl.Filled.loops(method(v), a); if ((k & STRINGS) != 0 && a.length > 0 && strings(a[0])) made(method(v), a);
+    if ((k & LOOPS) != 0) tlc2.value.impl.Filled.loops(method(v), a); if ((k & STRINGS) != 0 && a.length > 0 && ((k & TEXT) != 0 || strings(a[0]))) made(method(v), a);
     if ((k & FOLD) != 0) for (Value x : a) if (early || x instanceof Enumerable && !stla.spec.Engine.steady(x) || x instanceof FunctionValue && !stla.spec.Engine.steady(((FunctionValue) x).getDomain())) throw new Stop("a set in an order that can change");
     Value r = v.eval(a, control); if (rough && a.length == 1 && r instanceof UserValue && ((UserValue) r).userObj instanceof tlc2.module.Sequences) of.put(r, a[0]); return r;
   }

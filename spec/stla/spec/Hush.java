@@ -29,6 +29,8 @@ public final class Hush {
    * was written, and with the list the next error has another text.
    */
   private static final ThreadLocal<java.util.ArrayList<FcnLambdaValue>> lists = ThreadLocal.withInitial(java.util.ArrayList::new);
+  /** Whether somebody has to know of each function that gets its list. */
+  public static boolean hears() { return now.get()[0] == STOP; }
   /** For `FcnLambdaValue`: it has just got its list. */
   public static void listed(FcnLambdaValue f) { if (now.get()[0] == STOP) lists.get().add(f); }
   /** The evaluation has failed, and TLC does it again. All other workers stand still, or there are none. */

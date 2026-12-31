@@ -21,7 +21,9 @@ import java.util.stream.Stream;
 import tla2sany.semantic.OpDeclNode;
 import tla2sany.semantic.OpDefNode;
 import tla2sany.semantic.SymbolNode;
+import tla2sany.semantic.OpApplNode;
 import tla2sany.st.Location;
+import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.Action;
@@ -533,6 +535,22 @@ public class RecordValue extends Value implements FunctionValue {
       if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
       else { throw e; }
     }
+  }
+
+  /**
+   * sTLA+: `select` for a field that stands in the specification. Nearly all records that come to one place have the same fields, so it is where it was in the last one, or, with several workers, in the first one: if each of them wrote down the place each time, all others would have to wait for that piece of memory.
+   * If the fields are not sorted yet, another worker may be doing that now, so then it takes TLC's lock.
+   */
+  public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
+    if (!this.isNorm && TLCGlobals.getNumWorkers() != 1) return this.lookup(name);
+    final UniqueString[] l = this.names; final int k = at.place; if (k < l.length && (l[k] == name || l[k].equals(name))) return this.values[k];
+    for (int i = 0; i < l.length; i++) if (l[i].equals(name)) { if (k == 0 || TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
+    return null;
+  }
+
+  /** sTLA+: where a field is, or -1; `k`: where it was in the last record that came by. Nobody else may be sorting it now. */
+  public final int place(final UniqueString name, final int k) {
+    final UniqueString[] l = this.names; if (k < l.length && (l[k] == name || l[k].equals(name))) return k; for (int i = 0; i < l.length; i++) if (l[i].equals(name)) return i; return -1;
   }
 
   // Comparing UniqueStrings locks nothing, so the search may hold the lock.

@@ -1,12 +1,12 @@
 import java.nio.file.*; import java.util.*;
 /**
- * Within DIR SEED COUNT: random specifications with instances, for the second evaluator (`Quick`) and for everything that follows definitions by their names. Two modules inside of each other have constants and variables of their own, and the ones around them put something in place of these: the variable of the
+ * Within DIR SEED COUNT: random specifications with instances, for the evaluator and for everything that follows definitions by their names. Two modules inside of each other have constants and variables of their own, and the ones around them put something in place of these: the variable of the
  * same name, another one, an expression, one that prints or fails, or an argument, `J(p) == INSTANCE In WITH v <- p`. The definitions of all three modules call each other, also with an operator as an argument, with LET, quantifiers, functions, EXCEPT, a prime, UNCHANGED and ENABLED, and with the names of
  * theorems, whole or a part of one. Some have the same names inside and outside. They stand in values, and directly in an action, the initial predicate, a constraint and an invariant: there TLC works out what an instance puts in place of a name in ways of its own.
  *
  * In half of the models, a module stands inside of the one that has an instance of it, and uses names of that one: constants, variables, and definitions in front of it.
  *
- * What counts is the whole output: with -Dstla.compile=false, with -Dstla.quick=false, and with neither. So the prints show how often and in which order TLC works something out, and `out` has the values of all that was asked.
+ * What counts is the whole output, with -Dstla.compile=false and without. So the prints show how often and in which order TLC works something out, and `out` has the values of all that was asked.
  */
 public class Within {
   private final Random r; private final boolean loud, bad; private int names, prints; private Within(long s) { r = new Random(s * 7919 + 17); loud = p(2); bad = p(4); }

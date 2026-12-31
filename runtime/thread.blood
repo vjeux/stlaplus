@@ -36,13 +36,13 @@ pub const W_SLEEP: u32 = 3
 pub const W_CALLED: u32 = 4
 pub const W_STOPPED: u32 = 5
 
-// The upper half of an object's first word is its monitor: owner, how often it entered again, whether others wait.
-pub const M_ALL: u32 = 0xffff8000
+// The upper half of an object's first word is its monitor: owner, how often it entered again, whether others wait. One bit between the first two is not a part of it, see `OLD_BITS`.
+pub const M_ALL: u32 = 0xfbff8000
 pub const M_OWNER: u32 = 0x03ff8000
 /// Where the owner's number begins.
 pub const M_AT: u32 = 15
-pub const M_AGAIN: u32 = 0x7c000000
-pub const M_ONE: u32 = 0x04000000
+pub const M_AGAIN: u32 = 0x78000000
+pub const M_ONE: u32 = 0x08000000
 pub const M_WAITERS: u32 = 0x80000000
 
 pub struct Park {
@@ -52,7 +52,7 @@ pub struct Park {
     pub heads: Vec<std.sync.Atomic<u32>>
     pub tails: Vec<std.sync.Atomic<u32>>
     pub locks: Vec<std.sync.Atomic<u32>>
-    /// Monitors that one thread entered more than 31 times.
+    /// Monitors that one thread entered more than 15 times.
     pub deep: Vec<std.sync.Atomic<u32>>
 }
 /// Nobody ever opens this gate: for short waits.
@@ -197,11 +197,12 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
     let w = vm.waiting(o, W_ENTER, 0)
     let more = w != 0 && vm.waiting(o, W_ENTER, w) != 0
     if w != 0 { vm.remove(w, W_CALLED) }
-    vm.stv(o, (vm.ldv(o) & ~M_ALL) | (if more { M_WAITERS } else { 0 }))
+    // Another thread can write a reference into the object at the same time, and that changes this word, too.
+    loop { let h = vm.ldv(o); if vm.cas(o, h, (h & ~M_ALL) | (if more { M_WAITERS } else { 0 })) { break } }
     vm.park.unlock(b)
     if w != 0 { vm.open(w) }
 }
-/// Counts entries beyond the 32 that fit into the object. Going down answers false if there are none left.
+/// Counts entries beyond the 16 that fit into the object. Going down answers false if there are none left.
 @overflow(wrap) fn VM.deeper(vm: VM, o: u32, d: u32) -> bool {
     let v: [std.sync.Atomic<u32>] = vm.park.deep.view_of()
     vm.spin(G_DEEP_LOCK)
@@ -357,7 +358,7 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
 /// What a new thread does.
 @overflow(wrap) pub fn threadMain(id: u32, vm: VM) needs { Os } {
     let base = vm.t(id, T_BASE)
-    let th = Th { sp: base, limit: base + vm.t(id, T_ROOM) - 4 * SHADOW_RESERVE, low: lowest(vm.deep), id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0, full: 0 }
+    let th = Th { sp: base, limit: base + vm.t(id, T_ROOM) - 4 * SHADOW_RESERVE, low: lowest(vm.deep), id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, spare: 0, full: 0 }
     th.inside(vm)
     try { Thread { r: vm.t(id, T_OBJ) }.main_(id.to_i32(), vm, mut th)? } catch { x => {} }
     th.outside(vm)

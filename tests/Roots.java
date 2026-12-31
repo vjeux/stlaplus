@@ -30,6 +30,7 @@ public class Roots {
     boolean never, gcs, gc, tight = true; // never comes back; can collect at all; can collect and come back; returns only what can be reached from its arguments
     BitSet parts = new BitSet(); // which arguments these are
     boolean asks; // uses its arguments after a collection, so the caller has to keep them
+    boolean silent, relies; // a setter that does not say that it writes into the object; writes in this way into the object that it gets first, so that one must not be old
     boolean th; // gets the thread
     final Map<Fn, int[]> calls = new ConcurrentHashMap<>(); // the functions that it calls, and the fewest words of its frame when it does: all, and those of a frame for which it looked at the end of the stacks
     int bytes; // of the native stack
@@ -272,8 +273,11 @@ public class Roots {
     final boolean ref, fixed, lost; final Keeps at; final String type;
     /** The arguments that it can be reached from, if it is fixed. */
     final BitSet of;
+    /** Whether the object cannot be old: 2 if it was made here and nothing was collected since then, 1 if it is the one that the function got as `this`, as long as nothing was. */
+    final int young;
     V(boolean ref, boolean fixed, boolean lost, Keeps at, String type) { this(ref, fixed, lost, at, type, NOBODY); }
-    V(boolean ref, boolean fixed, boolean lost, Keeps at, String type, BitSet of) { boolean stays = ref && stay.contains(type); this.ref = ref; this.fixed = fixed || stays; this.lost = lost && !stays; this.at = at; this.type = type; this.of = of; }
+    V(boolean ref, boolean fixed, boolean lost, Keeps at, String type, BitSet of) { this(ref, fixed, lost, at, type, of, 0); }
+    V(boolean ref, boolean fixed, boolean lost, Keeps at, String type, BitSet of, int young) { boolean stays = ref && stay.contains(type); this.young = young; this.ref = ref; this.fixed = fixed || stays; this.lost = lost && !stays; this.at = at; this.type = type; this.of = of; }
     static V argument(String t, int i, boolean kept) { BitSet b = new BitSet(); b.set(i); return new V(true, kept, false, NONE, t, b); }
     static BitSet union(BitSet a, BitSet b) { if (a.equals(b)) return a; BitSet c = (BitSet) a.clone(); c.or(b); return c; }
     static final Keeps NONE = new Keeps(List.of(new BitSet()));
@@ -282,10 +286,11 @@ public class Roots {
     static V fresh(String t) { return new V(true, false, false, NONE, t); }
     static V fixed(String t) { return new V(true, true, false, NONE, t); }
     boolean safe() { return !ref || fixed || at.safe(); }
-    V as(String t) { return new V(ref, fixed, lost, at, t, of); }
-    V with(int k) { return !ref || fixed ? this : new V(ref, fixed, lost, at.with(k), type, of); }
-    V without(int from, int to) { Keeps b = at.without(from, to); return b == at ? this : new V(ref, fixed, lost, b, type, of); }
-    V collected() { return safe() || lost ? this : new V(ref, fixed, true, at, type, of); }
+    V as(String t) { return new V(ref, fixed, lost, at, t, of, young); }
+    V young(int y) { return new V(ref, fixed, lost, at, type, of, y); }
+    V with(int k) { return !ref || fixed ? this : new V(ref, fixed, lost, at.with(k), type, of, young); }
+    V without(int from, int to) { Keeps b = at.without(from, to); return b == at ? this : new V(ref, fixed, lost, b, type, of, young); }
+    V collected() { return safe() || lost ? young == 0 ? this : young(0) : new V(ref, fixed, true, at, type, of); }
     V meet(V o) {
       if (this == o || o == null) return this;
       if (!ref) return o; if (!o.ref) return this;
@@ -293,10 +298,11 @@ public class Roots {
       boolean fx = fixed && o.fixed;
       if (fixed) b = o.at; else if (o.fixed) b = at; else b = at.and(o.at);
       boolean l = lost || o.lost;
-      if (fx == fixed && l == lost && b.equals(at) && of.equals(o.of)) return this;
-      return new V(true, fx, l, b, type, union(of, o.of));
+      int y = Math.min(young, o.young);
+      if (fx == fixed && l == lost && y == young && b.equals(at) && of.equals(o.of)) return this;
+      return new V(true, fx, l, b, type, union(of, o.of), y);
     }
-    boolean same(V o) { return ref == o.ref && fixed == o.fixed && lost == o.lost && at.equals(o.at) && of.equals(o.of); }
+    boolean same(V o) { return ref == o.ref && fixed == o.fixed && lost == o.lost && young == o.young && at.equals(o.at) && of.equals(o.of); }
   }
 
   static final class S {
@@ -381,11 +387,43 @@ public class Roots {
       String n = f.name.substring(f.name.indexOf('.') + 1);
       Fn g = fns.get(f.name.substring(0, f.name.length() - n.length()) + n + "put");
       if (g == null) continue;
-      if (!Arrays.stream(g.toks, g.from, g.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ replace \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? \\}")) { bad++; System.out.println(g.name + " does not register what was there"); }
+      if (!Arrays.stream(g.toks, g.from, g.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ replace \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? ; vm \\. wrote \\( this \\. r \\) \\}")) { bad++; System.out.println(g.name + " does not register what was there"); }
       replaced.add(f.name);
+    }
+    // Most collections leave out what is old. So whoever writes a reference into an object says so (`VM.wrote` in runtime/heap.blood), unless it is one to an object that stays in any case, or the collector always looks at the object. The setters for new objects do not say so: who uses them is looked at below.
+    java.util.Set<String> busy = busy(t, name, number, facts);
+    int[] says = new int[4];
+    for (Fn f : l) if (f.name.matches(".*_(set|init|new)") && f.params.size() == 3 && f.params.get(0)[0].equals("this") && f.params.get(1)[0].equals("v")) {
+      String s = Arrays.stream(f.toks, f.from, f.to).map(y -> y.s).collect(Collectors.joining(" ")), type = f.params.get(1)[1];
+      if (!s.contains("store ( v . r ,")) continue;
+      boolean said = s.endsWith("; vm . wrote ( this . r ) }"), looks = busy.contains(f.name.substring(0, f.name.indexOf('.')));
+      if (f.name.endsWith("_new")) f.silent = true;
+      says[said ? 0 : f.silent ? 3 : looks ? 2 : 1]++;
+      if (!said && !f.silent && !looks && !stay.contains(type)) { bad++; System.out.println(f.name + " writes a reference to " + type + " and does not say so"); }
+    }
+    System.out.printf("%d setters of references say so, %d do not have to, %d are for objects that the collector always looks at, %d for new ones%n", says[0], says[1], says[2], says[3]);
+    // Outside of setters only the text of the program itself writes into objects: `vm.st`, `vm.putL` and `vm.cas` are for the runtime, which is read by hand. A frame's words are no objects.
+    for (Fn f : l) for (int i = f.from; i < f.to - 3; i++) if (f.toks[i].s.equals("vm") && f.toks[i + 1].s.equals(".") && f.toks[i + 2].s.matches("st|st64|putL|putLv|putLr|cas|words") && f.toks[i + 3].s.equals("(")) {
+      String at = f.toks[i + 4].s; boolean frame = at.matches("sf|base\\d*|at") || at.equals("th"), fresh = f.name.matches(".*\\.new(_.*)?") && at.equals("this") && f.toks[i + 2].s.startsWith("put");
+      if (!frame && !fresh) { bad++; System.out.println(f.file + ":" + f.toks[i].line + ": " + f.name + " writes into memory by itself: vm." + f.toks[i + 2].s + "(" + at); }
     }
     System.out.printf("%d classes whose objects stay, made in %d functions, %d arrays that others can replace%n", stay.size(), made, replaced.size());
     return bad;
+  }
+  /** The classes whose objects the collector looks at each time: `busy` in the generated code, and `busyUser` for the user's classes below them. All classes below one have to be in it, too. */
+  static java.util.Set<String> busy(String t, Map<Integer, String> name, Map<String, Integer> number, int[] facts) {
+    java.util.Set<String> r = new HashSet<>();
+    Matcher m = Pattern.compile("pub fn busy\\(c: u32\\) -> bool \\{ (.*) \\}").matcher(t), u = Pattern.compile("pub fn busyUser\\(c: u32, vm: VM\\) -> bool \\{ (.*) \\}").matcher(t);
+    if (!m.find() || !u.find()) return r;
+    java.util.Set<Integer> in = new HashSet<>();
+    for (Matcher k = Pattern.compile("c == C_(\\w+)|c >= C_(\\w+) && c <= (\\d+)").matcher(m.group(1)); k.find(); ) if (k.group(1) != null) in.add(number.get(k.group(1))); else for (int c = number.get(k.group(2)); c <= Integer.parseInt(k.group(3)); c++) in.add(c);
+    for (int c : in) {
+      boolean all = u.group(1).contains("vm.isUser(c, C_" + name.get(c) + ")");
+      for (int d : name.keySet()) for (int k = d; k != 0; k = facts[8 * k]) all &= k != c || in.contains(d);
+      for (int k = facts[8 * c]; k != 0 && !all; k = facts[8 * k]) all = in.contains(k);
+      if (all) r.add(name.get(c));
+    }
+    return r;
   }
   static final java.util.Set<String> mutable = Collections.synchronizedSet(new HashSet<>());
   static boolean verbose, setters = true;
@@ -415,7 +453,7 @@ public class Roots {
   /** The runtime does the same in `ofChars`, with a new object, and what reflection writes keeps the old value: see Reflection.keep. */
   /** Reflection keeps what it overwrites. */
   static boolean keeps(Fn f) { return f.name.matches("member[0-9]+") && Arrays.stream(f.toks, f.from, f.to).anyMatch(t -> t.s.equals("keep")); }
-  static void change(String fn, Fn f) { if (keeps(f)) return; String n = fn.substring(0, fn.length() - (fn.endsWith("_set") ? 3 : 4)); Fn g = fns.get(n); if (g != null && g.field != null && mutable.add(n) && verbose) System.out.println("changes " + n + " in " + f.name); }
+  static void change(String fn, Fn f) { if (keeps(f)) return; String n = fn.substring(0, fn.length() - (fn.endsWith("_init") ? 4 : 3)); Fn g = fns.get(n); if (g != null && g.field != null && mutable.add(n) && verbose) System.out.println("changes " + n + " in " + f.name); }
   static final Map<String, Integer> unknown = new TreeMap<>();
 
   static final class Flow {
@@ -426,7 +464,7 @@ public class Roots {
     S s;
     S brk, cont, thrown; boolean inTry;
     S exit;
-    boolean gcs, tight = true; final BitSet from = new BitSet(); // found
+    boolean gcs, relies, tight = true; final BitSet from = new BitSet(); // found
     final java.util.Set<String> said = new HashSet<>();
     final boolean asks;
     Flow(Fn f, boolean report, List<String> out) { this(f, f.asks, report, out); }
@@ -439,7 +477,7 @@ public class Roots {
       s = new S(new HashMap<>(), -1, false);
       scopes.push(new HashMap<>());
       int i = 0;
-      for (String[] p : f.params) { declare(p[0], !isRef(p[1]) ? V.plain(p[1]) : V.argument(p[1], i, asks)); i++; }
+      for (String[] p : f.params) { declare(p[0], !isRef(p[1]) ? V.plain(p[1]) : V.argument(p[1], i, asks).young(i == 0 && p[0].equals("this") ? 1 : 0)); i++; }
       V r = block(f.body, true);
       if (s != null) leave(r, f.body.line);
     }
@@ -609,7 +647,7 @@ public class Roots {
         V v = eval(d.e);
         return d.name.equals("r") ? v.as("u32") : V.plain("?");
       }
-      if (n instanceof Make) { Make m = (Make) n; V v = V.plain(m.type); for (Node e : m.es) { V x = eval(e); if (x.ref) v = x.as(m.type); else if (isRef(m.type)) v = e instanceof Lit ? V.fixed(m.type) : V.fresh(m.type); } return v; }
+      if (n instanceof Make) { Make m = (Make) n; V v = V.plain(m.type); for (Node e : m.es) { V x = eval(e); if (x.ref) v = x.as(m.type); else if (isRef(m.type)) v = e instanceof Lit ? V.fixed(m.type) : V.fresh(m.type).young(x.type.equals("alloc") ? 2 : 0); } return v; }
       if (n instanceof Call) return call((Call) n);
       if (n instanceof Fail || n instanceof Ret || n instanceof Set || n instanceof Try || n instanceof Loop || n instanceof Let || n instanceof Brk || n instanceof Cont) { V v = stm(n, true); return v; }
       throw new IllegalStateException(f.name + ": " + n.getClass());
@@ -679,7 +717,7 @@ public class Roots {
         if (k.fn.equals("nn")) { fails(); return self; }
         if (k.fn.equals("ref")) return self.as("u32");
         fn = self.type + "." + k.fn;
-        if (setters && (k.fn.endsWith("_set") || k.fn.endsWith("_init")) && !(k.self instanceof Name && ((Name) k.self).s.equals("this") && f.name.startsWith(self.type + ".") && maker(f.name))) change(fn, f);
+        if (setters && (k.fn.endsWith("_set") || k.fn.endsWith("_init") || k.fn.endsWith("_new")) && !(k.self instanceof Name && ((Name) k.self).s.equals("this") && f.name.startsWith(self.type + ".") && maker(f.name))) change(fn, f);
         if (!fns.containsKey(fn)) {
           // A number: `.to_i32()`.
           for (Node a : k.args) eval(a);
@@ -688,7 +726,7 @@ public class Roots {
         }
         held.add(hold(self));
       }
-      else if (setters && (fn.endsWith("_set") || fn.endsWith("_init")) && !f.name.startsWith(fn.substring(0, fn.indexOf('.') + 1) + "clinit")) change(fn, f);
+      else if (setters && (fn.endsWith("_set") || fn.endsWith("_init") || fn.endsWith("_new")) && !f.name.startsWith(fn.substring(0, fn.indexOf('.') + 1) + "clinit")) change(fn, f);
       if (fn.endsWith("_set") && replaced.contains(fn.substring(0, fn.length() - 3)) && !keeps(f)) say(k.line, "puts another array into a field and does not register what was there");
       for (Node a : k.args) { held.add(hold(eval(a))); if (s == null) return V.plain("?"); }
       if (fn.endsWith(".cast") || fn.endsWith(".is")) {
@@ -730,23 +768,43 @@ public class Roots {
         if (g.isStatic) return V.fixed(g.ret);
         // A constructor can still change its own fields.
         if (f.name.startsWith(g.name.substring(0, g.name.indexOf('.') + 1)) && maker(f.name)) return V.fresh(g.ret);
-        return vs.get(0).as(g.ret);
+        // It can be old, also if the object that has it is not.
+        return vs.get(0).as(g.ret).young(0);
       }
       if (fn.equals("thrown") || fn.equals("npe")) return vs.isEmpty() ? V.plain("Ex") : vs.get(0).as("Ex");
       if (fn.equals("classOf")) return V.fixed("Class");
       if (report) f.calls.merge(g, new int[] {Math.max(0, s.has), s.blind ? 0 : Math.max(0, s.has)}, (y, z) -> new int[] {Math.min(y[0], z[0]), Math.min(y[1], z[1])});
       boolean gc = g.gc, gcs = g.gcs;
+      // Nobody asks there whether the object is old. So it must not be, or somebody has just put it into the collector's list.
+      if (g.silent || g.relies && !again(k)) { int y = vs.get(0).young; relies |= y == 1; if (y == 0) say(k.line, "the object that " + fn + " writes into can be old, and nobody says so"); }
       if (gcs) {
         if (g.runtime ? gc : g.asks) for (int i = 0; i < vs.size(); i++) if (!vs.get(i).safe()) if (!(vs.get(i).type.equals("Ex") && fn.equals("initFailed"))) say(k.line, "argument " + (i + 1) + " of " + fn + " is not kept");
         collect(false);
       } else fails();
       if (g.never) { s = null; return V.plain("?"); }
       if (gc) collect(true);
+      if (fn.equals("alloc")) return V.plain("alloc");
       if (!isRef(g.ret)) return V.plain(g.ret);
       if (g.runtime || !g.tight) return V.fresh(g.ret);
       V r = null;
       for (int i = 0; i < vs.size(); i++) { V v = vs.get(i); if (v.ref && g.parts.get(i)) r = r == null ? v : both(r, v); }
-      return r == null ? V.fixed(g.ret) : r.as(g.ret);
+      return r == null ? V.fixed(g.ret) : r.as(g.ret).young(0);
+    }
+    /** `C.init(o, ..., vm.again(o.r), mut th)`: the same object, and nothing can be collected any more before the constructor begins. */
+    static boolean again(Call k) {
+      int n = k.args.size() - 1; if (n >= 0 && k.args.get(n) instanceof Name && ((Name) k.args.get(n)).s.equals("th")) n--;
+      if (n < 0 || !(k.args.get(n) instanceof Call)) return false;
+      Call a = (Call) k.args.get(n);
+      String o = object(k.self != null ? k.self : k.args.get(0));
+      return a.fn.equals("again") && a.self instanceof Name && ((Name) a.self).s.equals("vm") && o != null && a.args.get(0) instanceof Dot && o.equals(object(a.args.get(0)));
+    }
+    /** The local that has the object: `o`, `o.r`, `C { r: o.r }`, `C.cast(o.r, vm)?`. */
+    static String object(Node n) {
+      if (n instanceof Name) return ((Name) n).s;
+      if (n instanceof Dot) return ((Dot) n).name.equals("r") ? object(((Dot) n).e) : null;
+      if (n instanceof Q) return object(((Q) n).e);
+      if (n instanceof Make) return ((Make) n).es.size() == 1 ? object(((Make) n).es.get(0)) : null;
+      return n instanceof Call && ((Call) n).self == null && ((Call) n).fn.endsWith(".cast") ? object(((Call) n).args.get(0)) : null;
     }
     /** What keeps a value that can come from one or the other. */
     static V both(V a, V b) {
@@ -843,7 +901,7 @@ public class Roots {
     for (Fn f : gen) if (f.name.endsWith("_") && f.to - f.from < 160) { String body = Arrays.stream(f.toks, f.from, f.to).map(t -> t.s).collect(Collectors.joining(" ")); if (body.contains("load (") || body.matches("\\{ vm \\. get\\wv .*")) { f.field = f.name; f.isStatic = f.params.size() == 1; } }
     int bad = 0;
     for (Fn f : gen) {
-      if (f.field != null || f.name.matches(".*\\.(nn|keep|is|cast)") || f.name.endsWith("_set") || f.name.endsWith("_init") && f.to - f.from < 160 || f.name.matches("serialData|description")) continue;
+      if (f.field != null || f.name.matches(".*\\.(nn|keep|is|cast)") || f.name.endsWith("_set") || (f.name.endsWith("_init") || f.name.endsWith("_new")) && f.to - f.from < 160 || f.name.matches("serialData|description")) continue;
       P p = new P(f.toks, f.from, f.file);
       try { f.body = p.block(); } catch (RuntimeException x) { if (bad++ < 20) System.out.println("CANNOT READ " + f.name + ": " + x); }
     }
@@ -868,24 +926,28 @@ public class Roots {
         boolean never = w.exit == null, gc = w.exit != null && w.exit.collected, tight = w.tight;
         boolean asks = f.asks;
         if (!asks) { Flow u = new Flow(f, false, false, null); u.run(); asks = u.lost; }
-        if (never != f.never || w.gcs && !f.gcs || gc != f.gc && gc || !tight && f.tight || !V.union(f.parts, w.from).equals(f.parts) || asks != f.asks) synchronized (n) { n[0]++; }
+        if (never != f.never || w.relies && !f.relies || w.gcs && !f.gcs || gc != f.gc && gc || !tight && f.tight || !V.union(f.parts, w.from).equals(f.parts) || asks != f.asks) synchronized (n) { n[0]++; }
         f.asks = asks;
         if (never != f.never) synchronized (n) { n[1]++; }
-        f.never = never; f.gcs |= w.gcs; f.gc |= gc; f.tight &= tight; f.parts = V.union(f.parts, w.from);
+        f.never = never; f.relies |= w.relies; f.gcs |= w.gcs; f.gc |= gc; f.tight &= tight; f.parts = V.union(f.parts, w.from);
       });
       if (verbose) System.out.println("round " + round + ": " + n[0]);
       // First which functions never come back: that decides about the rest.
-      if (first && n[1] == 0) { first = false; for (Fn f : all) { f.gc = f.gcs = f.asks = false; f.tight = true; f.parts = new BitSet(); } for (Fn f : base) f.gc = f.gcs = true; continue; }
+      if (first && n[1] == 0) { first = false; for (Fn f : all) { f.gc = f.gcs = f.asks = f.relies = false; f.tight = true; f.parts = new BitSet(); } for (Fn f : base) f.gc = f.gcs = true; continue; }
       if (n[0] == 0) break;
       if (round > 300) { System.out.println("does not settle"); break; }
     }
     if (verbose) { System.out.println("of the runtime, only before an exception: " + hand.stream().filter(f -> f.gcs && !f.gc).map(f -> f.name).sorted().toList()); System.out.println("of the runtime, never: " + hand.stream().filter(f -> !f.gcs).map(f -> f.name).sorted().toList()); }
     List<String> out = new ArrayList<>();
     work.parallelStream().forEach(f -> { try { new Flow(f, f.asks, true, out).run(); } catch (RuntimeException x) { synchronized (out) { out.add(f.file + ": " + f.name + ": " + x); } } });
+    // Only constructors may do that. The runtime's own code does not run any: nobody follows the objects there.
+    for (Fn f : work) if (f.relies && !f.name.matches("\\w+\\.init(_.*)?")) out.add(f.file + ":" + f.line + ": " + f.name + ": does not ask whether its object is old, and is no constructor");
+    for (Fn f : all) if (f.runtime) for (int i = f.from; i < f.to - 1; i++) if (f.toks[i].s.equals(".") && f.toks[i + 1].s.matches("init(_.*)?|.*_new")) out.add(f.file + ":" + f.toks[i].line + ": " + f.name + ": runs a constructor, or writes into an object without asking whether it is old");
     Collections.sort(out);
     out.stream().limit(Integer.getInteger("top", 60)).forEach(System.out::println);
     if (verbose) unknown.entrySet().stream().sorted((x, y) -> y.getValue() - x.getValue()).limit(60).forEach(e -> System.out.println("unknown " + e.getKey() + " " + e.getValue()));
     System.out.printf("%d functions can collect and come back, %d collect only before an exception, %d never come back, %d need their arguments after a collection, %d return what their arguments hold%n", work.stream().filter(f -> f.gc).count(), work.stream().filter(f -> f.gcs && !f.gc).count(), work.stream().filter(f -> f.never).count(), work.stream().filter(f -> f.asks).count(), work.stream().filter(f -> f.tight && isRef(f.ret)).count());
+    System.out.printf("%d functions write into the object that they get without asking whether it is old%n", work.stream().filter(f -> f.relies).count());
     System.out.printf("%d mistakes, %d functions could not be read, %.1f s%n", out.size() + late, bad, (System.nanoTime() - t0) / 1e9);
     if (System.getProperty("program") != null) stack(work, hand, System.getProperty("program"));
     if (Integer.getInteger("without") != null) without(work, Integer.getInteger("without"));

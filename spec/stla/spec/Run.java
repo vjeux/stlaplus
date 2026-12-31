@@ -48,7 +48,7 @@ public final class Run {
   /** Whether the store can have states with a view, or up to symmetry. */
   private boolean keyed() { return engine != null ? engine.keyed() : (keyed = Keys.can(tool)); }
   /** It is time for code. All that TLC has done until now is in `done`. */
-  private void begin() { waits = false; Few.end(tool); if (COUNTS) count("code after " + worker.generated() + " states and " + tool.work + " expressions"); try { engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); stop(); } }
+  private void begin() { waits = false; Few.end(tool); if (COUNTS) count("code after " + worker.generated() + " states and " + tool.work() + " expressions"); try { engine = new Engine(tool, Engine.heap()); if (keyed && !engine.keyed()) { stop(); return; } Deopt.engine(engine); } catch (OutOfMemoryError | RuntimeException x) { mine(x); stop(); } }
   /** While the workers are made, one after the other: one that may get a store; one that works with code of its own; and one that gets this code only when it turns out that there will be no store. */
   private static final int ONE = 0, OWN = 1, LATE = 2; private static int kind;
   /**

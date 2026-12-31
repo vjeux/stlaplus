@@ -1,0 +1,745 @@
+namespace stla
+
+// Translated from tlc2/tool/impl/Calls.java
+
+// What TLC's evaluator does for the use of a name and for the call of a definition, without the parts that come to the same each time. `spec/WHY.md`, "Names and calls", says why nobody can notice any of it.
+//
+// TLC looks for a name in the context, then for a value of its symbol, then for one of its body. The last two don't change any more once the tool is there ({@link #stands}). And it makes a {@link LazyValue} for each argument, which works it out when somebody asks. For a definition that only asks for values in the state that it is
+// worked out in (`Stirs`), an argument that has its value already can go along as a value ({@link #given}), and one that the body asks for before it does anything else can be worked out at the call ({@link #first}).
+// class tlc2.tool.impl.Calls implements tlc2.tool.ToolGlobals
+@derive(Copy, Eq) pub struct Calls_impl { pub r: u32 }
+pub const Calls_impl.null: Calls_impl = Calls_impl { r: 0 }
+@inline(always) pub fn Calls_impl.nn(this: Calls_impl, site: u64) -> Calls_impl fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Calls_impl.keep(this: Calls_impl, sf: u32, k: u64, vm: VM) -> Calls_impl { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Calls_impl.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Calls_impl }
+@inline(always) pub fn Calls_impl.cast(o: u32, vm: VM) -> Calls_impl fails { Ex } { if o != 0 && !Calls_impl.is(o, vm) { fail badCast(o, C_Calls_impl, vm) }; Calls_impl { r: o } }
+pub const Calls_impl.LATER: i32 = 0
+pub const Calls_impl.NOW: i32 = 1
+pub const Calls_impl.LISTLESS: i32 = 2
+
+@inline(always) pub fn Calls_impl.init(this: Calls_impl) {
+    return ()
+}
+pub fn Calls_impl.new(vm: VM, mut th: Th) -> Calls_impl needs { Os } fails { Ex } {
+    let this = Calls_impl { r: alloc(C_Calls_impl, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+/// The value of a variable. If there is no state, Java names what is null in its text, and in TLC (`Spec.lookup`) that is `s`.
+@inline(always) pub fn Calls_impl.variable(n: SymbolNode, s: TLCState, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Object { r: ({ let t1: TLCState = s; let t2: UniqueString = SymbolNode.getName(n.nn(0xa65aa51)?, vm); TLCState.lookup_UniqueString_v(t1.nn(0x6ef0c19)?, t2, vm, mut th)? }).r }
+}
+
+/// What TLC has for a name without arguments: a value, one that somebody has to work out first, or something else.
+@inline(always) pub fn Calls_impl.found(n: SymbolNode, c: Context_util, m: Moment, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    if FormalParamNode.is(n.r, vm) {
+        return Context_util.lookup_SymbolNode(c.nn(0xdd2f4bc)?, n, vm)?
+    }
+    let v: Object = if n.nn(0xa4b7ee2)?.bound_(vm) { { let t1: Context_util = c; let t2: SymbolNode = n; let t3: bool = (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind) && EvalControl.isPrimed(m.nn(0x2108fc2)?.control_(vm)); Context_util.lookup_SymbolNode_boolean(t1.nn(0x6e0f94a)?, t2, t3, vm, mut th)? } } else { Object.null }
+    if v.r == 0 {
+        v = n.nn(0x0007827)?.stands_(vm)
+        if ((v.r == n.r) && (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind)) {
+            v = Calls_impl.variable(n, m.nn(0x64fe0ad)?.s0_(vm), vm, mut th)?
+        }
+    }
+    return v
+}
+
+/// The value of a name without arguments, if it is there already: then nothing happens when somebody asks for it. Else null.
+pub fn Calls_impl.now(n: SymbolNode, c: Context_util, m: Moment, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let v: Object = Calls_impl.found(n, c, m, vm, mut th)?
+    return if LazyValue.is(v.r, vm) { if m.nn(0xd6d239b)?.s1_(vm).r != 0 { LazyValue.there(LazyValue { r: v.r }, m.nn(0x2108fc2)?.control_(vm), vm) } else { Value.null } } else { if Value.is(v.r, vm) && !OpValue.is(v.r, vm) { Value { r: v.r } } else { Value.null } }
+}
+
+// The symbols of those that are only names: then nobody has to look at the argument itself.
+// How many expressions TLC counts before the body begins, for those that only have to be looked up: these three together with the call.
+// Whether there is only one name, and the body asks for it first, and it only has to be looked up.
+/// Null if somebody could ask for one of them in another state: then TLC does it. All names of a LET have the same mark, see `Stirs`.
+@overflow(wrap)
+pub fn Calls_impl.names(t: Tool, e: Expr, a: LetInNode, vm: VM, mut th: Th) -> Calls_Names needs { Os } fails { Ex } {
+    let d: Arr = LetInNode.getLets(a.nn(0xf2ee16d)?, vm, mut th)?
+    if (((d.len(0x669e72e, vm)? == 0) || !SymbolNode { r: OpDefNode { r: d.at(0, 0x959b1c5, vm)? }.r }.nn(0xc40831a)?.still_(vm)) || !t.nn(0x4bac8a3)?.calm_(vm)) {
+        return Calls_Names.null
+    }
+    let sf = th.open(4, 4, vm)?
+    let f: IntArr = Calls_impl.first_Tool_LetInNode_OpDefNodes(t, a, d, vm, mut th)?.keep(sf, 0, vm)
+    let n: i32 = 0
+    {
+        let arr_: Arr = d
+        let len_: i32 = arr_.len(0xbd0f76c, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let x: OpDefNode = OpDefNode { r: arr_.at(i_, 0xd4ace85, vm)? }
+            if OpDefNode.getArity(x.nn(0x49bc670)?, vm) == 0 {
+                n = n + 1
+            }
+            i_ = i_ + 1
+        }
+    }
+    let names: Arr = Arr.new(n, C_OpDefNode, vm, mut th)?.keep(sf, 1, vm)
+    let texts: Arr = Arr.new(n, C_Expr, vm, mut th)?.keep(sf, 2, vm)
+    let first: IntArr = IntArr.new(n, vm, mut th)?.keep(sf, 3, vm)
+    n = 0
+    {
+        let i: i32 = 0
+        while i < d.len(0x669e72e, vm)? {
+            th.poll(vm)
+            if (OpDefNode.getArity(OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.nn(0x39450bb)?, vm) == 0) {
+                if (!SymbolNode { r: OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.r }.nn(0x7da479c)?.bound_(vm)) {
+                    SymbolNode.bind(SymbolNode { r: OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.r }.nn(0x0cd631f)?, vm, mut th)?
+                }
+                names.set(n, OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.r, C_OpDefNode, 0xc00d3b2, vm)?
+                texts.set(n, Forms_impl.in__Tool_Expr_SemanticNode(t, e, SemanticNode { r: OpDefNode.getBody(OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.nn(0x08ada3e)?, vm).r }, Forms_impl.on(vm, mut th)?, mut th)?.r, C_Expr, 0x2ff24ca, vm)?
+                first.set({ let t1: i32 = n; n = t1 + 1; t1 }, f.at(i, 0x76ef86f, vm)?, 0x4722c71, vm)?
+            }
+            i = i + 1
+        }
+    }
+    return leave(Calls_Names.new(names, texts, first, Forms_impl.in__Tool_Expr_SemanticNode(t, e, SemanticNode { r: LetInNode.getBody(a.nn(0xd9aaf0c)?, vm).r }, Forms_impl.on(vm, mut th)?, mut th)?, vm, mut th)?, sf, mut th)
+}
+
+/// The number of the built-in operator with this name; 0 if there is none.
+@inline(always) pub fn Calls_impl.code(n: SymbolNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let k: i32 = n.nn(0x6748ff2)?.code_(vm)
+    return if k > 0 { k } else { if k < 0 { 0 } else { Calls_impl.learn(n, vm, mut th)? } }
+}
+
+@inline(always) pub fn Calls_impl.learn(n: SymbolNode, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let k: i32 = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(n.nn(0xa65aa51)?, vm), BuiltInOPs.on(vm, mut th)?)?
+    n.nn(0x29d8a60)?.code_set(if k == 0 { -1 } else { k }, vm)
+    return k
+}
+
+/// What TLC finds for a name that no context has: the symbol itself if there is nothing else. A constant with a definition in its place stands for the value, if nobody can notice that. Only for a tool that is ready.
+pub fn Calls_impl.stands(t: Tool, n: SymbolNode, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let v: Object = ({ let t1: Tool = t; let t2: SymbolNode = n; let t3: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t1.nn(0xae4bf5a)?, t2, t3, false, vm, mut th)? }).keep(sf, 0, vm)
+    if t.nn(0x07697e8)?.young_(vm) {
+        Forms_impl.young(n, Forms_impl.on(vm, mut th)?, mut th)?
+        n.nn(0x5d48cf9)?.stands_set(v, vm)
+        return leave(v, sf, mut th)
+    }
+    // the value of a steady constant only counts until the next definition has its own
+    if OpDefNode.is(v.r, vm) && (SymbolNode.getArity_v(n.nn(0xf2763a9)?, vm, mut th)? == 0) {
+        let k: Value = Tool.steady(t.nn(0xe77aae0)?, n, vm, mut th)?
+        if k.r != 0 {
+            v = Object { r: k.r }.keep(sf, 0, vm)
+        }
+    }
+    n.nn(0x5d48cf9)?.stands_set(v, vm)
+    return leave(v, sf, mut th)
+}
+
+/// What goes into the context for an argument, if everybody who can ask for it asks in the state `s0`: its value if it is there already, or if it is a field of a record that is there; else what works it out later. `c`: the names at the call.
+@inline(never) pub fn Calls_impl.given(t: Tool, e: Expr, c: Context_util, m: Moment, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let k: i32 = e.nn(0xa480630)?.form_(vm).to_i32()
+    if (k == 0) && t.nn(0x103f2be)?.swift_(vm) {
+        Forms_impl.look(t, e, Forms_impl.on(vm, mut th)?, mut th)?
+        k = e.nn(0xa480630)?.form_(vm).to_i32()
+    }
+    match k {
+        2 | 3 | 4 | 43 => {
+            return leave(Object { r: e.nn(0xc3a9eb2)?.value_(vm).r }, sf, mut th)
+        }
+        5 => {
+            {
+                let v: Value = { let t1: Context_util = c; let t2: Object = e.nn(0xaeba388)?.held_(vm); Context_util.near(t1.nn(0xb0f217f)?, t2, vm)? }
+                if v.r != 0 {
+                    return leave(Object { r: v.r }, sf, mut th)
+                }
+            }
+        }
+        7 => {
+            {
+                let v: Value = { let t5: Tool = t; let t6: Expr = e; let t7: Value = ({ let t3: Context_util = c; let t4: Object = e.nn(0xaeba388)?.held_(vm); Context_util.near(t3.nn(0xb0f217f)?, t4, vm)? }).keep(sf, 0, vm); Tool.there_Expr_Value(t5.nn(0xf9af02a)?, t6, t7, vm, mut th)? }
+                if v.r != 0 {
+                    return leave(Object { r: v.r }, sf, mut th)
+                }
+                let w: Value = Calls_impl.field(t, OpApplNode.cast(e.nn(0x34350fe)?.node_(vm).r, vm)?, c, m, vm, mut th)?
+                if w.r != 0 {
+                    return leave(Object { r: w.r }, sf, mut th)
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    let n: SemanticNode = e.nn(0x34350fe)?.node_(vm)
+    if OpApplNode.is(n.r, vm) {
+        let a: OpApplNode = OpApplNode { r: n.r }
+        if (OpApplNode.getArgs(a.nn(0x3575a8f)?, vm).len(0xd238382, vm)? == 0) && (Calls_impl.code(OpApplNode.getOperator(a.nn(0x6cb583f)?, vm), vm, mut th)? == 0) {
+            let v: Object = Calls_impl.there(t, OpApplNode.getOperator(a.nn(0x6cb583f)?, vm), c, m, vm, mut th)?
+            if v.r != 0 {
+                return leave(v, sf, mut th)
+            }
+        }
+    } else if NumeralNode.is(n.r, vm) || StringNode.is(n.r, vm) {
+        let v: Object = { let t8: SemanticNode = n; let t9: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SemanticNode.getToolObject(t8.nn(0xcd0012c)?, t9, vm)? }
+        if v.r != 0 {
+            return leave(v, sf, mut th)
+        }
+    } else if AtNode.is(n.r, vm) {
+        let v: Object = { let t10: Context_util = c; let t11: SymbolNode = SymbolNode { r: ToolGlobals.EXCEPT_AT_(ToolGlobals.on(vm, mut th)?).r }; Context_util.lookup_SymbolNode(t10.nn(0xdd2f4bc)?, t11, vm)? }
+        if Value.is(v.r, vm) {
+            return leave(v, sf, mut th)
+        }
+    } else if !ExprNode.is(n.r, vm) {
+        return leave({ let t12: SymbolNodeValueLookupProvider = SymbolNodeValueLookupProvider { r: t.r }; let t13: ExprOrOpArgNode = ExprOrOpArgNode.cast(n.r, vm)?; let t14: Context_util = c; let t15: CostModel = m.nn(0xf9724ab)?.cm_(vm); let t16: i32 = Spec.toolId_(Spec.on(vm, mut th)?); SymbolNodeValueLookupProvider.getVal_ExprOrOpArgNode_Context_util_boolean_CostModel_int_v(t12.nn(0x79b70a9)?, t13, t14, true, t15, t16, vm, mut th)? }, sf, mut th)
+    }
+    return leave(Object { r: LazyValue.calm_Expr_Context_util_int_CostModel(e, c, m.nn(0x2108fc2)?.control_(vm), m.nn(0xf9724ab)?.cm_(vm), LazyValue.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+}
+
+/// What an instance puts in place of a constant, if it is a number, a string, a constant or a name that has its value already: that is the same in each state, so nobody has to work it out for one of them. Else null.
+pub fn Calls_impl.constant(t: Tool, n: SemanticNode, c: Context_util, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    if !ExprNode.is(n.r, vm) {
+        return Value.null
+    }
+    let e: Expr = Expr.of_SemanticNode(n, Expr.on(vm, mut th)?, mut th)?
+    if (e.nn(0xa480630)?.form_(vm) == 0) || (e.nn(0xa480630)?.form_(vm) == Forms_impl.ONCE) {
+        Forms_impl.look(t, e, Forms_impl.on(vm, mut th)?, mut th)?
+    }
+    match e.nn(0xa480630)?.form_(vm) {
+        Forms_impl.VALUE | Forms_impl.NUMBER | Forms_impl.CONSTANT => {
+            return e.nn(0xc3a9eb2)?.value_(vm)
+        }
+        Forms_impl.NAME => {
+            return { let t1: Context_util = c; let t2: Object = e.nn(0xaeba388)?.held_(vm); Context_util.near(t1.nn(0xb0f217f)?, t2, vm)? }
+        }
+        _ => {
+            return Value.null
+        }
+    }
+    return Value.null
+}
+
+/// The value of a name if it is there, or what TLC has put off for it, if all who ask that do so in the same state. Null if somebody has to work something out.
+pub fn Calls_impl.there(t: Tool, n: SymbolNode, c: Context_util, m: Moment, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let v: Object = if n.nn(0xa4b7ee2)?.bound_(vm) { { let t1: Context_util = c; let t2: SymbolNode = n; let t3: bool = (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind) && EvalControl.isPrimed(m.nn(0x2108fc2)?.control_(vm)); Context_util.lookup_SymbolNode_boolean(t1.nn(0x6e0f94a)?, t2, t3, vm, mut th)? } } else { Object.null }
+    if v.r == 0 {
+        v = if t.nn(0x103f2be)?.swift_(vm) { n.nn(0x0007827)?.stands_(vm) } else { { let t4: Tool = t; let t5: SymbolNode = n; let t6: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t4.nn(0xae4bf5a)?, t5, t6, false, vm, mut th)? } }
+        if v.r == 0 {
+            v = Calls_impl.stands(t, n, vm, mut th)?
+        }
+        if v.r == n.r {
+            return if (SemanticNode.getKind(SemanticNode { r: n.r }.nn(0xa934bcc)?, vm) == ASTConstants.VariableDeclKind) { Calls_impl.variable(n, m.nn(0x64fe0ad)?.s0_(vm), vm, mut th)? } else { Object.null }
+        }
+    } else if LazyValue.is(v.r, vm) {
+        let l: LazyValue = LazyValue { r: v.r }
+        if t.nn(0x11c00b1)?.loud_(vm) || !LazyValue.isCalm(l.nn(0x8625d77)?, vm) {
+            return Object.null
+        }
+        let w: Value = { let t7: LazyValue = l; let t8: i32 = m.nn(0x2108fc2)?.control_(vm); LazyValue.there(t7.nn(0x3f7b1bb)?, t8, vm) }
+        return if w.r != 0 { Object { r: w.r } } else { Object { r: l.r } }
+    }
+    return if (Value.is(v.r, vm) && !OpValue.is(v.r, vm)) && !LazyValue.is(v.r, vm) { v } else { Object.null }
+}
+
+/// r.f and r.f.g, where the value of r is there and has that field. Nothing can fail then, and nothing is printed.
+pub fn Calls_impl.field(t: Tool, a: OpApplNode, c: Context_util, m: Moment, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    let l: Arr = OpApplNode.getArgs(a.nn(0x3575a8f)?, vm)
+    if (!OpApplNode.is(ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r, vm)) {
+        return Value.null
+    }
+    let b: OpApplNode = OpApplNode.cast(ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r, vm)?
+    let k: i32 = Calls_impl.code(OpApplNode.getOperator(b.nn(0x799d616)?, vm), vm, mut th)?
+    let sf = th.open(1, 1, vm)?
+    let r: Object = (if k == ToolGlobals.OPCODE_rs { Object { r: Calls_impl.field(t, b, c, m, vm, mut th)?.r } } else { if (k == 0) && (OpApplNode.getArgs(b.nn(0x425d866)?, vm).len(0xd238382, vm)? == 0) { Calls_impl.there(t, OpApplNode.getOperator(b.nn(0x799d616)?, vm), c, m, vm, mut th)? } else { Object.null } }).keep(sf, 0, vm)
+    if (!RecordValue.is(r.r, vm) || (Expr.of_SemanticNode(SemanticNode { r: a.r }, Expr.on(vm, mut th)?, mut th)?.nn(0x1ea9549)?.field_(vm).r == 0)) {
+        return leave(Value.null, sf, mut th)
+    }
+    return leave(RecordValue.select_UniqueString_Expr(RecordValue { r: r.r }, Expr.of_SemanticNode(SemanticNode { r: a.r }, Expr.on(vm, mut th)?, mut th)?.nn(0x1ea9549)?.field_(vm), Expr.of_SemanticNode(SemanticNode { r: a.r }, Expr.on(vm, mut th)?, mut th)?, vm, mut th)?, sf, mut th)
+}
+
+// How a call treats an argument: it is worked out when somebody asks for it, before the call, or before the call and as a function that is only applied (`EvalControl.KeepLazy`).
+/// One of these for each argument of `d`. Those that its body asks for before anything else can be worked out before the call, in the order in which it asks. That is only done as long as this is also the order in which they stand: the first one that would come before another one that has been there already ends the list.
+@overflow(wrap)
+pub fn Calls_impl.first_Tool_OpDefNode(t: Tool, d: OpDefNode, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(3, 4, vm)?
+    let l: IntArr = SymbolNode { r: d.r }.nn(0xe6a2498)?.first_(vm).keep(sf, 0, vm)
+    if l.r != 0 {
+        return leave(l, sf, mut th)
+    }
+    let p: Arr = OpDefNode.getParams(d.nn(0xaa4bafb)?, vm)
+    {
+        let arr_: Arr = p
+        let len_: i32 = arr_.len(0x9ce7d5e, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            th.poll(vm)
+            let n: FormalParamNode = FormalParamNode { r: arr_.at(i_, 0xb485477, vm)? }
+            if (!SymbolNode { r: n.r }.nn(0xa4b7ee2)?.bound_(vm)) {
+                SymbolNode.bind(SymbolNode { r: n.r }.nn(0x2a1029d)?, vm, mut th)?
+            }
+            i_ = i_ + 1
+        }
+    }
+    let none: IntArr = IntArr.new(p.len(0x017cd42, vm)?, vm, mut th)?.keep(sf, 1, vm)
+    SymbolNode { r: d.r }.nn(0x76077d8)?.first_set(none, vm)
+    // for one that calls itself
+    let a: Calls_Asks = Calls_Asks.new(t, p, Arr.null, vm, mut th)?.keep(sf, 2, vm)
+    { let t1: Calls_Asks = a; let t2: SemanticNode = SemanticNode { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }; Calls_Asks.go(t1.nn(0xb11ed0c)?, t2, false, vm, mut th)? }
+    l = IntArr.new(p.len(0x017cd42, vm)?, vm, mut th)?.keep(sf, 0, vm)
+    let last: i32 = -1
+    let any: bool = false
+    {
+        th.more(sf, 3, 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: a.nn(0xbfeab13)?.first_(vm).r }.nn(0x1c165c5)?, vm, mut th)?.keep(sf, 3, vm)
+        while Iterator.hasNext_v(i_.nn(0xdf20bb9)?, vm, mut th)? {
+            th.poll(vm)
+            let x: i32 = Integer.intValue(Integer.cast(Iterator.next_v(i_.nn(0x30fb450)?, vm, mut th)?.r, vm)?.nn(0x600cc41)?, vm)
+            {
+                let i: i32 = x >> 1
+                if i <= last {
+                    break
+                }
+                last = i
+                l.set(i, if (x & 1) != 0 { Calls_impl.LISTLESS } else { Calls_impl.NOW }, 0x73525b1, vm)?
+                any = true
+            }
+        }
+        th.sp = sf + 3
+    }
+    if !any {
+        return leave(none, sf, mut th)
+    }
+    SymbolNode { r: d.r }.nn(0x76077d8)?.first_set(l, vm)
+    return leave(l, sf, mut th)
+}
+
+/// The same for the names of a LET: those that its body asks for before anything else. They are worked out where the LET begins, one after the other, and each one only sees those in front of it. So the list ends where somebody asks for one that stands further up. An operator that is one of them counts as a number, but is never asked for here.
+@overflow(wrap)
+pub fn Calls_impl.first_Tool_LetInNode_OpDefNodes(t: Tool, e: LetInNode, d: Arr, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } {
+    let sf = th.enter(3, 4, vm)?
+    let l: IntArr = SymbolNode { r: OpDefNode { r: d.at(0, 0x959b1c5, vm)? }.r }.nn(0x9865883)?.first_(vm).keep(sf, 0, vm)
+    if l.r != 0 {
+        return leave(l, sf, mut th)
+    }
+    l = IntArr.new(d.len(0x669e72e, vm)?, vm, mut th)?.keep(sf, 0, vm)
+    let x: Arr = Arr.new(d.len(0x669e72e, vm)?, C_SemanticNode, vm, mut th)?.keep(sf, 1, vm)
+    {
+        let i: i32 = 0
+        while i < x.len(0x68bbbf9, vm)? {
+            th.poll(vm)
+            x.set(i, SemanticNode { r: OpDefNode.getBody(OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.nn(0x08ada3e)?, vm).r }.r, C_SemanticNode, 0xea3f5b7, vm)?
+            if (OpDefNode.getInRecursive_v(OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.nn(0xc96b22a)?, vm, mut th)?) {
+                SymbolNode { r: OpDefNode { r: d.at(0, 0x959b1c5, vm)? }.r }.nn(0xaa87eb8)?.first_set(l, vm)
+                return leave(l, sf, mut th)
+            }
+            i = i + 1
+        }
+    }
+    let a: Calls_Asks = Calls_Asks.new(t, d, x, vm, mut th)?.keep(sf, 2, vm)
+    { let t1: Calls_Asks = a; let t2: SemanticNode = SemanticNode { r: LetInNode.getBody(e.nn(0x0d4a668)?, vm).r }; Calls_Asks.go(t1.nn(0xb11ed0c)?, t2, false, vm, mut th)? }
+    let last: i32 = -1
+    {
+        th.more(sf, 3, 4, vm)
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: a.nn(0xbfeab13)?.first_(vm).r }.nn(0x1c165c5)?, vm, mut th)?.keep(sf, 3, vm)
+        while Iterator.hasNext_v(i_.nn(0x4f0ceb2)?, vm, mut th)? {
+            th.poll(vm)
+            let y: i32 = Integer.intValue(Integer.cast(Iterator.next_v(i_.nn(0xa0e7749)?, vm, mut th)?.r, vm)?.nn(0x600cc41)?, vm)
+            {
+                let i: i32 = y >> 1
+                if ((i <= last) || (OpDefNode.getArity(OpDefNode { r: d.at(i, 0x959b1c5, vm)? }.nn(0x39450bb)?, vm) != 0)) {
+                    break
+                }
+                last = i
+                l.set(i, if (y & 1) != 0 { Calls_impl.LISTLESS } else { Calls_impl.NOW }, 0x73525b1, vm)?
+            }
+        }
+        th.sp = sf + 3
+    }
+    SymbolNode { r: OpDefNode { r: d.at(0, 0x959b1c5, vm)? }.r }.nn(0xaa87eb8)?.first_set(l, vm)
+    return leave(l, sf, mut th)
+}
+
+// A place where a definition is called, see `Forms.CALL`.
+// class tlc2.tool.impl.Calls$Site extends tlc2.tool.impl.Known
+@derive(Copy, Eq) pub struct Calls_Site { pub r: u32 }
+pub const Calls_Site.null: Calls_Site = Calls_Site { r: 0 }
+@inline(always) pub fn Calls_Site.nn(this: Calls_Site, site: u64) -> Calls_Site fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Calls_Site.keep(this: Calls_Site, sf: u32, k: u64, vm: VM) -> Calls_Site { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Calls_Site.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Calls_Site }
+@inline(always) pub fn Calls_Site.cast(o: u32, vm: VM) -> Calls_Site fails { Ex } { if o != 0 && !Calls_Site.is(o, vm) { fail badCast(o, C_Calls_Site, vm) }; Calls_Site { r: o } }
+@inline(always) pub fn Calls_Site.body_(this: Calls_Site, vm: VM) -> Expr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Expr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.body_set(this: Calls_Site, v: Expr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.a1_(this: Calls_Site, vm: VM) -> Expr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Expr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.a1_set(this: Calls_Site, v: Expr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.a2_(this: Calls_Site, vm: VM) -> Expr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Expr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.a2_set(this: Calls_Site, v: Expr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.a3_(this: Calls_Site, vm: VM) -> Expr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Expr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.a3_set(this: Calls_Site, v: Expr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.p1_(this: Calls_Site, vm: VM) -> FormalParamNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FormalParamNode { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.p1_set(this: Calls_Site, v: FormalParamNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.p2_(this: Calls_Site, vm: VM) -> FormalParamNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FormalParamNode { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.p2_set(this: Calls_Site, v: FormalParamNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.p3_(this: Calls_Site, vm: VM) -> FormalParamNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; FormalParamNode { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.p3_set(this: Calls_Site, v: FormalParamNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h1_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h1_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h2_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h2_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 9].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h3_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.h3_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 10].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.n1_(this: Calls_Site, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.n1_set(this: Calls_Site, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Site.n2_(this: Calls_Site, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 12].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.n2_set(this: Calls_Site, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 12].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Site.n3_(this: Calls_Site, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Object { r: m[this.r.to_u64() + 13].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.n3_set(this: Calls_Site, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 13].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k1_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k1_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 14].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k2_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k2_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k3_(this: Calls_Site, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Site.k3_set(this: Calls_Site, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.d_(this: Calls_Site, vm: VM) -> OpDefNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; OpDefNode { r: m[this.r.to_u64() + 17].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Site.d_set(this: Calls_Site, v: OpDefNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 17].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.formals_(this: Calls_Site, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 18].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Site.formals_new(this: Calls_Site, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.formals_set(this: Calls_Site, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 18].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Site.args_(this: Calls_Site, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 19].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Site.args_new(this: Calls_Site, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 19].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.args_set(this: Calls_Site, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 19].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Site.first_(this: Calls_Site, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 20].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Site.first_new(this: Calls_Site, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 20].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Site.first_set(this: Calls_Site, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 20].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+
+@overflow(wrap)
+pub fn Calls_Site.init(this: Calls_Site, t: Tool, d: OpDefNode, args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Known.init(Known { r: this.r })
+    this.d_set(d, vm)
+    this.formals_new(OpDefNode.getParams(d.nn(0xaa4bafb)?, vm), vm)
+    this.args_new(args, vm)
+    this.first_set(Calls_impl.first_Tool_OpDefNode(t, d, vm, mut th)?, vm)
+    this.body_set(Expr.of_SemanticNode(SemanticNode { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }, Expr.on(vm, mut th)?, mut th)?, vm)
+    let n: i32 = args.len(0x21f5f7c, vm)?
+    this.a1_set(if n > 0 { Expr { r: args.at(0, 0x0e7bf55, vm)? } } else { Expr.null }, vm)
+    this.a2_set(if n > 1 { Expr { r: args.at(1, 0x0e7bf55, vm)? } } else { Expr.null }, vm)
+    this.a3_set(if n > 2 { Expr { r: args.at(2, 0x0e7bf55, vm)? } } else { Expr.null }, vm)
+    this.p1_set(if n > 0 { FormalParamNode { r: this.formals_(vm).at(0, 0x7c82ab3, vm)? } } else { FormalParamNode.null }, vm)
+    this.p2_set(if n > 1 { FormalParamNode { r: this.formals_(vm).at(1, 0x7c82ab3, vm)? } } else { FormalParamNode.null }, vm)
+    this.p3_set(if n > 2 { FormalParamNode { r: this.formals_(vm).at(2, 0x7c82ab3, vm)? } } else { FormalParamNode.null }, vm)
+    this.h1_set(if n > 0 { this.first_(vm).at(0, 0x477607e, vm)? } else { 0 }, vm)
+    this.h2_set(if n > 1 { this.first_(vm).at(1, 0x477607e, vm)? } else { 0 }, vm)
+    this.h3_set(if n > 2 { this.first_(vm).at(2, 0x477607e, vm)? } else { 0 }, vm)
+    this.n1_set(Calls_Site.name(this.a1_(vm), vm), vm)
+    this.n2_set(Calls_Site.name(this.a2_(vm), vm), vm)
+    this.n3_set(Calls_Site.name(this.a3_(vm), vm), vm)
+    this.k1_set(1 + Calls_Site.costs(this.a1_(vm), this.h1_(vm), vm), vm)
+    this.k2_set(Calls_Site.costs(this.a2_(vm), this.h2_(vm), vm), vm)
+    this.k3_set(Calls_Site.costs(this.a3_(vm), this.h3_(vm), vm), vm)
+    return ()
+}
+pub fn Calls_Site.new(a0: Tool, a1: OpDefNode, a2: Arr, vm: VM, mut th: Th) -> Calls_Site needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Calls_Site { r: alloc(C_Calls_Site, 21, vm, mut th)? }.keep(sf, 0, vm)
+    Lasting.add(Object { r: this.r }, vm, mut th)?
+    th.sp = sf
+    this.init(a0, a1, a2, vm.again(this.r), mut th)?
+    published()
+    return this
+}
+
+@inline(always) pub fn Calls_Site.name(a: Expr, vm: VM) -> Object {
+    return if (a.r != 0) && (a.form_(vm) == Forms_impl.NAME) { a.held_(vm) } else { Object.null }
+}
+
+@inline(always) pub fn Calls_Site.costs(a: Expr, h: i32, vm: VM) -> i32 {
+    return if (a.r != 0) && (h != Calls_impl.LATER) { a.count_(vm) } else { 0 }
+}
+
+// The names of a LET without arguments, see `Forms.LET`; `first` as for a call.
+// class tlc2.tool.impl.Calls$Names extends tlc2.tool.impl.Known
+@derive(Copy, Eq) pub struct Calls_Names { pub r: u32 }
+pub const Calls_Names.null: Calls_Names = Calls_Names { r: 0 }
+@inline(always) pub fn Calls_Names.nn(this: Calls_Names, site: u64) -> Calls_Names fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Calls_Names.keep(this: Calls_Names, sf: u32, k: u64, vm: VM) -> Calls_Names { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Calls_Names.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Calls_Names }
+@inline(always) pub fn Calls_Names.cast(o: u32, vm: VM) -> Calls_Names fails { Ex } { if o != 0 && !Calls_Names.is(o, vm) { fail badCast(o, C_Calls_Names, vm) }; Calls_Names { r: o } }
+@inline(always) pub fn Calls_Names.names_(this: Calls_Names, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Names.names_new(this: Calls_Names, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Names.names_set(this: Calls_Names, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Names.texts_(this: Calls_Names, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Names.texts_new(this: Calls_Names, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Names.texts_set(this: Calls_Names, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Names.first_(this: Calls_Names, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; IntArr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Names.first_new(this: Calls_Names, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Names.first_set(this: Calls_Names, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Names.body_(this: Calls_Names, vm: VM) -> Expr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Expr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Names.body_set(this: Calls_Names, v: Expr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Names.simple_(this: Calls_Names, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Calls_Names.simple_set(this: Calls_Names, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+
+pub fn Calls_Names.init(this: Calls_Names, n: Arr, x: Arr, f: IntArr, b: Expr, vm: VM) fails { Ex } {
+    Known.init(Known { r: this.r })
+    this.names_new(n, vm)
+    this.texts_new(x, vm)
+    this.first_new(f, vm)
+    this.body_set(b, vm)
+    this.simple_set(((n.len(0xe7ad194, vm)? == 1) && (f.at(0, 0x76ef86f, vm)? != Calls_impl.LATER)) && (Expr { r: x.at(0, 0x97b8690, vm)? }.nn(0xc77fb5d)?.way_(vm) != 0), vm)
+    return ()
+}
+pub fn Calls_Names.new(a0: Arr, a1: Arr, a2: IntArr, a3: Expr, vm: VM, mut th: Th) -> Calls_Names needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Calls_Names { r: alloc(C_Calls_Names, 6, vm, mut th)? }.keep(sf, 0, vm)
+    Lasting.add(Object { r: this.r }, vm, mut th)?
+    th.sp = sf
+    this.init(a0, a1, a2, a3, vm.again(this.r))?
+    published()
+    return this
+}
+
+// If the first thing that a body does is to ask for x, nothing has happened between the call and that, so x can be worked out at the call. The same for y, if it comes directly behind x. As soon as something comes that can fail, print, or be left out, everything behind it stays put off.
+// class tlc2.tool.impl.Calls$Asks
+@derive(Copy, Eq) pub struct Calls_Asks { pub r: u32 }
+pub const Calls_Asks.null: Calls_Asks = Calls_Asks { r: 0 }
+@inline(always) pub fn Calls_Asks.nn(this: Calls_Asks, site: u64) -> Calls_Asks fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Calls_Asks.keep(this: Calls_Asks, sf: u32, k: u64, vm: VM) -> Calls_Asks { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Calls_Asks.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Calls_Asks }
+@inline(always) pub fn Calls_Asks.cast(o: u32, vm: VM) -> Calls_Asks fails { Ex } { if o != 0 && !Calls_Asks.is(o, vm) { fail badCast(o, C_Calls_Asks, vm) }; Calls_Asks { r: o } }
+@inline(always) pub fn Calls_Asks.tool_(this: Calls_Asks, vm: VM) -> Tool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Tool { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Asks.tool_new(this: Calls_Asks, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Asks.tool_set(this: Calls_Asks, v: Tool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.formals_(this: Calls_Asks, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Asks.formals_new(this: Calls_Asks, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Asks.formals_set(this: Calls_Asks, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.texts_(this: Calls_Asks, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Asks.texts_new(this: Calls_Asks, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Asks.texts_set(this: Calls_Asks, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.first_(this: Calls_Asks, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+/// For an object that was just made: nothing was collected since then.
+@inline(always) pub fn Calls_Asks.first_new(this: Calls_Asks, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Calls_Asks.first_set(this: Calls_Asks, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.had_(this: Calls_Asks, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Asks.had_set(this: Calls_Asks, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.lets_(this: Calls_Asks, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Map { r: m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Calls_Asks.lets_set(this: Calls_Asks, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Calls_Asks.open_(this: Calls_Asks, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Calls_Asks.open_set(this: Calls_Asks, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 7].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Calls_Asks.left_(this: Calls_Asks, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Calls_Asks.left_set(this: Calls_Asks, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 8].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+
+// Whose names these are; and for the names of a LET: what each one stands for.
+pub fn Calls_Asks.init(this: Calls_Asks, t: Tool, l: Arr, d: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.first_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
+    this.had_set(Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; HashSet.new(vm, mut th)? }).r }, vm)
+    this.lets_set(Map { r: IdentityHashMap.new(vm, mut th)?.r }, vm)
+    this.open_set(true, vm)
+    this.left_set(2000, vm)
+    this.tool_set(t, vm)
+    this.formals_set(l, vm)
+    this.texts_set(d, vm)
+    return ()
+}
+pub fn Calls_Asks.new(a0: Tool, a1: Arr, a2: Arr, vm: VM, mut th: Th) -> Calls_Asks needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let this = Calls_Asks { r: alloc(C_Calls_Asks, 9, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    published()
+    return leave(this, sf, mut th)
+}
+
+/// Somebody asks for a name of the LET. It is worked out as a whole then, and the first thing in that is what its own text asks for. So these come before it, and what the body asks for next comes behind it.
+@overflow(wrap)
+pub fn Calls_Asks.mine(this: Calls_Asks, i: i32, keep: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.texts_(vm).r != 0 {
+        Calls_Asks.go(this, SemanticNode { r: this.texts_(vm).at(i, 0x58ed295, vm)? }, keep, vm, mut th)?
+        this.open_set(this.left_(vm) > 0, vm)
+    }
+    let sf = th.enter(1, 1, vm)?
+    let _ = { let t1: List_java = this.first_(vm); let t2: Object = Object { r: Integer.valueOf_int((2 * i) + (if keep { 1i32 } else { 0 }), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); List_java.add_Object_v(t1.nn(0x6f6dc98)?, t2, vm, mut th)? }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Calls_Asks.all_(this: Calls_Asks, l: Arr, keep: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    {
+        let arr_: Arr = l
+        let len_: i32 = arr_.len(0x0cd4057, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            th.poll(vm)
+            let e: SemanticNode = SemanticNode { r: arr_.at(i_, 0x2471770, vm)? }
+            Calls_Asks.go(this, e, keep, vm, mut th)?
+            i_ = i_ + 1
+        }
+    }
+    return ()
+}
+
+/// What is worked out in any case if somebody asks for this, in its order.
+@overflow(wrap)
+pub fn Calls_Asks.go(this: Calls_Asks, e: SemanticNode, keep: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 2, vm)?
+    if (!this.open_(vm) || NumeralNode.is(e.r, vm)) || StringNode.is(e.r, vm) {
+        th.sp = sf; return ()
+    }
+    if (({ let t1: i32 = this.left_(vm) - 1; this.left_set(t1, vm); t1 }) < 0) {
+        this.open_set(false, vm)
+        th.sp = sf; return ()
+    }
+    if LabelNode.is(e.r, vm) {
+        Calls_Asks.go(this, SemanticNode { r: LabelNode.getBody_v(LabelNode { r: e.r }, vm, mut th)?.r }, keep, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    if LetInNode.is(e.r, vm) {
+        {
+            let arr_: Arr = LetInNode.getLets(LetInNode { r: e.r }, vm, mut th)?
+            let len_: i32 = arr_.len(0x0cd4057, vm)?
+            let i_: i32 = 0
+            while i_ < len_ {
+                th.poll(vm)
+                let d: OpDefNode = OpDefNode { r: arr_.at(i_, 0x2471770, vm)? }
+                if OpDefNode.getArity(d.nn(0x479f1a6)?, vm) == 0 {
+                    let _ = { let t2: Map = this.lets_(vm); let t3: Object = Object { r: d.r }; let t4: Object = Object { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }; Map.put_v(t2.nn(0x5576b1c)?, t3, t4, vm, mut th)? }
+                }
+                i_ = i_ + 1
+            }
+        }
+        Calls_Asks.go(this, SemanticNode { r: LetInNode.getBody(LetInNode { r: e.r }, vm).r }, keep, vm, mut th)?
+        th.sp = sf; return ()
+    }
+    if !OpApplNode.is(e.r, vm) {
+        this.open_set(false, vm)
+        th.sp = sf; return ()
+    }
+    let a: OpApplNode = OpApplNode { r: e.r }
+    let n: SymbolNode = OpApplNode.getOperator(a.nn(0x6cb583f)?, vm)
+    let l: Arr = OpApplNode.getArgs(a.nn(0x3575a8f)?, vm)
+    let k: i32 = Calls_impl.code(n, vm, mut th)?
+    if k == 0 {
+        if l.len(0xcddd5e6, vm)? == 0 {
+            {
+                let i: i32 = 0
+                while i < this.formals_(vm).len(0x3aa7c59, vm)? {
+                    th.poll(vm)
+                    if (SymbolNode { r: this.formals_(vm).at(i, 0x7c82ab3, vm)? }.r == n.r) {
+                        if (Collection.add_v(Collection { r: this.had_(vm).r }.nn(0x76be11d)?, Object { r: n.r }, vm, mut th)?) {
+                            Calls_Asks.mine(this, i, keep, vm, mut th)?
+                        }
+                        th.sp = sf; return ()
+                    }
+                    i = i + 1
+                }
+            }
+            let d: SemanticNode = SemanticNode.cast(Map.get_v(this.lets_(vm).nn(0xa02e2e7)?, Object { r: n.r }, vm, mut th)?.r, vm)?
+            if d.r != 0 {
+                if (Collection.add_v(Collection { r: this.had_(vm).r }.nn(0x76be11d)?, Object { r: n.r }, vm, mut th)?) {
+                    Calls_Asks.go(this, d, keep, vm, mut th)?
+                }
+                th.sp = sf; return ()
+            }
+        }
+        let v: Object = (if n.nn(0xa4b7ee2)?.bound_(vm) && !OpDefNode.is(n.r, vm) { Object.null } else { { let t5: Tool = this.tool_(vm); let t6: SymbolNode = n; let t7: Context_util = Context_util.Empty_(Context_util.on(vm, mut th)?); Tool.lookup_v(t5.nn(0xc86410e)?, t6, t7, false, vm, mut th)? } }).keep(sf, 0, vm)
+        if MethodValue.is(v.r, vm) {
+            {
+                let arr_: Arr = l
+                let len_: i32 = arr_.len(0xdd3717a, vm)?
+                let i_: i32 = 0
+                while i_ < len_ {
+                    let x: ExprOrOpArgNode = ExprOrOpArgNode { r: arr_.at(i_, 0xf4d4894, vm)? }
+                    if !ExprNode.is(x.r, vm) {
+                        this.open_set(false, vm)
+                        th.sp = sf; return ()
+                    }
+                    i_ = i_ + 1
+                }
+            }
+            Calls_Asks.all_(this, l, keep, vm, mut th)?
+        } else if ((Value.is(v.r, vm) && !OpValue.is(v.r, vm)) && !LazyValue.is(v.r, vm)) && (l.len(0xcddd5e6, vm)? == 0) {
+            th.sp = sf; return ()
+        } else if (((((OpDefNode.is(v.r, vm) && SymbolNode { r: OpDefNode { r: v.r }.r }.still_(vm)) && (SymbolNode { r: OpDefNode { r: v.r }.r }.closed_(vm) != 0)) && (Calls_impl.code(SymbolNode { r: OpDefNode { r: v.r }.r }, vm, mut th)? == 0)) && (l.len(0xcddd5e6, vm)? > 0)) && (v.r == n.r)) {
+            th.more(sf, 1, 2, vm)
+            let h: IntArr = Calls_impl.first_Tool_OpDefNode(this.tool_(vm), OpDefNode { r: v.r }, vm, mut th)?.keep(sf, 1, vm)
+            {
+                let i: i32 = 0
+                while (i < l.len(0xcddd5e6, vm)?) && (i < h.len(0x9a3de8a, vm)?) {
+                    th.poll(vm)
+                    if h.at(i, 0x90bf41c, vm)? != Calls_impl.LATER {
+                        Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: l.at(i, 0xfcda07c, vm)? }.r }, keep || (h.at(i, 0x90bf41c, vm)? == Calls_impl.LISTLESS), vm, mut th)?
+                    }
+                    i = i + 1
+                }
+            }
+            th.sp = sf + 1
+        }
+        this.open_set(false, vm)
+        th.sp = sf; return ()
+    }
+    match k {
+        ToolGlobals.OPCODE_tup | ToolGlobals.OPCODE_se | ToolGlobals.OPCODE_cp | ToolGlobals.OPCODE_sof => {
+            Calls_Asks.all_(this, l, keep, vm, mut th)?
+            th.sp = sf; return ()
+        }
+        ToolGlobals.OPCODE_rc => {
+            {
+                let arr_: Arr = l
+                let len_: i32 = arr_.len(0x4d23473, vm)?
+                let i_: i32 = 0
+                while i_ < len_ {
+                    th.poll(vm)
+                    let x: ExprOrOpArgNode = ExprOrOpArgNode { r: arr_.at(i_, 0x64c0b8d, vm)? }
+                    Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(OpApplNode.cast(x.r, vm)?.nn(0x5e4a8de)?, vm).at(1, 0xeb5113b, vm)? }.r }, keep, vm, mut th)?
+                    i_ = i_ + 1
+                }
+            }
+            th.sp = sf; return ()
+        }
+        ToolGlobals.OPCODE_sor => {
+            // From here on, something can fail as soon as the parts have their values, or decides what comes next.
+            {
+                let arr_: Arr = l
+                let len_: i32 = arr_.len(0x4d23473, vm)?
+                let i_: i32 = 0
+                while i_ < len_ {
+                    th.poll(vm)
+                    let x: ExprOrOpArgNode = ExprOrOpArgNode { r: arr_.at(i_, 0x64c0b8d, vm)? }
+                    Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: OpApplNode.getArgs(OpApplNode.cast(x.r, vm)?.nn(0x5e4a8de)?, vm).at(1, 0xeb5113b, vm)? }.r }, keep, vm, mut th)?
+                    i_ = i_ + 1
+                }
+            }
+        }
+        ToolGlobals.OPCODE_eq | ToolGlobals.OPCODE_noteq | ToolGlobals.OPCODE_in | ToolGlobals.OPCODE_notin | ToolGlobals.OPCODE_cup | ToolGlobals.OPCODE_cap | ToolGlobals.OPCODE_setdiff | ToolGlobals.OPCODE_subseteq => {
+            Calls_Asks.all_(this, l, keep, vm, mut th)?
+        }
+        ToolGlobals.OPCODE_rs | ToolGlobals.OPCODE_ite | ToolGlobals.OPCODE_land | ToolGlobals.OPCODE_lor | ToolGlobals.OPCODE_implies | ToolGlobals.OPCODE_lnot | ToolGlobals.OPCODE_domain | ToolGlobals.OPCODE_union | ToolGlobals.OPCODE_subset | ToolGlobals.OPCODE_exc => {
+            Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r }, keep, vm, mut th)?
+        }
+        ToolGlobals.OPCODE_cl | ToolGlobals.OPCODE_dl => {
+            if l.len(0xcddd5e6, vm)? > 0 {
+                Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r }, keep, vm, mut th)?
+            }
+        }
+        ToolGlobals.OPCODE_fa => {
+            Calls_Asks.go(this, SemanticNode { r: ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r }, true, vm, mut th)?
+        }
+        ToolGlobals.OPCODE_case => {
+            // and not the argument: before that, TLC looks whether it is a function
+            {
+                let x: ExprOrOpArgNode = ExprOrOpArgNode { r: OpApplNode.getArgs(OpApplNode.cast(ExprOrOpArgNode { r: l.at(0, 0xfcda07c, vm)? }.r, vm)?.nn(0x02437fc)?, vm).at(0, 0xeb5113b, vm)? }
+                if x.r != 0 {
+                    Calls_Asks.go(this, SemanticNode { r: x.r }, keep, vm, mut th)?
+                }
+            }
+        }
+        ToolGlobals.OPCODE_be | ToolGlobals.OPCODE_bf | ToolGlobals.OPCODE_bc | ToolGlobals.OPCODE_soa | ToolGlobals.OPCODE_sso | ToolGlobals.OPCODE_fc | ToolGlobals.OPCODE_nrfs => {
+            Calls_Asks.go(this, SemanticNode { r: ExprNode { r: OpApplNode.getBdedQuantBounds(a.nn(0x980e4dc)?, vm).at(0, 0x3b4ddca, vm)? }.r }, keep, vm, mut th)?
+        }
+        _ => {
+        }
+    }
+    this.open_set(false, vm)
+    th.sp = sf; return ()
+}

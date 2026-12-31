@@ -1,0 +1,9 @@
+---- MODULE LookedUpInSetsFails3 ----
+\* Kinds that TLC can't compare, or can: the text and the place of the error.
+EXTENDS Integers
+CONSTANT M
+VARIABLES n, out
+D(x, y) == IF y > 1 THEN x \in {1, "a"} ELSE 0
+Init == n = 0 /\ out = 0
+Next == n < 4 /\ n' = n + 1 /\ out' = D("a", n)
+====

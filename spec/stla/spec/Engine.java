@@ -190,8 +190,9 @@ public final class Engine {
   /** Whether a value of `s` is outside of all that this variable has had in any state with words, whichever way it is written. Then `s` is a state that is not there. */
   boolean beyond(TLCState s) { for (int i = 0; i < shapes.length; i++) try { if (shapes[i].beyond(given(s, i), kept)) return true; } catch (Code.Ask | Terms.Full e) { } return false; }
   /** The forms that have room for `s`, too. Null if one of its values would have to be kept as it is. */
-  Shape[] wider(TLCState s) {
-    Shape[] l = shapes.clone(); kept.clear();
+  /** `from`: forms that are wider than the present ones already, or null. */
+  Shape[] wider(TLCState s, Shape[] from) {
+    Shape[] l = (from == null ? shapes : from).clone(); kept.clear();
     for (int i = 0; i < l.length; i++) try { Value v = given(s, i); while (!l[i].write(v, new long[l[i].words()], new int[1], kept)) l[i] = l[i].widen(v, kept); } catch (Code.Ask | Terms.Full x) { return null; }
     for (Shape x : l) if (x.holds()) return null;
     if (keys == null) return l; Shape[] r = keys.close(l); for (Shape x : r) if (x.holds()) return null; return r;

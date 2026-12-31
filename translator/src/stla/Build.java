@@ -120,7 +120,18 @@ void images() {
 }
 
 /** Java initializes the superclass first, and those superinterfaces that have default methods. */
-  void starters() { for (Cls c : List.copyOf(w.classes.values())) starter(c, new HashSet<>()); }
+  void starters() {
+    for (Cls c : List.copyOf(w.classes.values())) starter(c, new HashSet<>());
+    for (Cls c : eager()) c.eager = true;
+  }
+
+  /**
+   * Classes that are initialized when the program starts, in this order. Else each method that uses one of their fields has to ask whether that has happened, and to do it if not. Then the collector could run there, so the method needs a frame, and so does each one that calls it: every constructor of a value
+   * of TLC asks for `CostModel.DO_NOT_RECORD`. Nobody may be able to notice when the initializer of such a class runs: it only makes objects, doesn't read anything that can change, and can't fail.
+   */
+  private static final String[] EAGER = System.getProperty("eager", "tlc2.tool.coverage.CostModel").split(",");
+  /** Those of them that this program has. */
+  List<Cls> eager() { List<Cls> l = new ArrayList<>(); for (String s : EAGER) { Cls c = w.classes.get(s); if (c != null && c.starter == c) l.add(c); } return l; }
 
   final Set<Cls> started = new HashSet<>();
 
@@ -443,7 +454,7 @@ void images() {
     if (c.clinit != null) c.clinit.name = unique(c, "clinit");
     for (Fld v : c.fields) {
       if (v.constant != null && v.isStatic) v.name = unique(c, ident(v.jname));
-      else { v.name = unique(c, ident(v.jname) + "_"); c.used.add(v.name + "set"); }
+      else { v.name = unique(c, ident(v.jname) + "_"); c.used.add(v.name + "set"); c.used.add(v.name + "new"); }
     }
   }
 
@@ -487,10 +498,17 @@ void images() {
   // ---------------------------------------------------------------- virtual calls
 
   /**
-   * Classes whose objects stay: nodes of the syntax tree, their names, and counters for them. Nobody needs to tell the collector where the code still uses one, so references to them need no
+   * Classes with few objects that are written all the time: the parser that JavaCC has made puts every token that it looks at into its fields. It has 75 objects for each module. The collector looks at those that are alive each time, as if somebody had just written into them.
+   * So nobody has to ask whether one of them is old, see `VM.wrote` in runtime/heap.blood.
+   */
+  private static final String[] BUSY = System.getProperty("busy", "tla2sany.parser.TLAplusParser,tla2sany.parser.TLAplusParser$JJCalls").split(",");
+  List<Cls> busy() { List<Cls> l = new ArrayList<>(); for (String s : BUSY) { Cls c = w.classes.get(s); if (c != null) { if (c.words >= 1000) throw new IllegalStateException(c + " is too large for that"); l.add(c); } } return l; }
+  boolean busy(Cls c) { for (String s : BUSY) for (Cls k = c; k != null; k = k.sup) if (k.flat.equals(s)) return true; return false; }
+  /**
+   * Classes whose objects stay: nodes of the syntax tree, what the evaluator knows about them, their names, and counters for them. Nobody needs to tell the collector where the code still uses one, so references to them need no
    * place. Each object registers itself when it is made, see `java.lang.Lasting`.
    */
-  private static final String[] LASTING = {"tla2sany.semantic.SemanticNode", "util.UniqueString", "tlc2.tool.coverage.CostModel"};
+  private static final String[] LASTING = {"tla2sany.semantic.SemanticNode", "util.UniqueString", "tlc2.tool.coverage.CostModel", "tlc2.tool.impl.Known"};
   private final Map<Cls, Boolean> lasting = new java.util.concurrent.ConcurrentHashMap<>();
   List<Cls> lasting() { List<Cls> l = new ArrayList<>(); for (String s : LASTING) if (w.classes.get(s) != null) l.add(w.classes.get(s)); return l; }
   boolean lasts(Cls c) { return lasting.computeIfAbsent(c, k -> lasting().stream().anyMatch(k::isSubOf)); }

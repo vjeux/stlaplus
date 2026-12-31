@@ -85,9 +85,6 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
   public final TLCState state;
   public final TLCState pstate;
   public final int control;
-  /** sTLA+: the condition for one who goes through the set, see `tlc2.tool.impl.Quick`: 1 if it holds for a member, 0 if not, 2 if it isn't a boolean. */
-  public abstract static class Quick { public abstract int test(Value v); public abstract int test(Value[] l); /** The same for `x \in S`, which asks once. */ public abstract int asked(Value v); public abstract int asked(Value[] l); }
-  private Quick quick(final boolean one) { return this.tool instanceof tlc2.tool.impl.FastTool ? ((tlc2.tool.impl.Tool) this.tool).quick(this, one) : null; }
   public final CostModel cm() { return this.cm; }
 
   /* Constructor */
@@ -98,9 +95,9 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     this.pred = pred;
     this.tool = tool;
     this.con = con;
-    this.state = s0.copy();
+    this.state = s0.twin(); // sTLA+
     if (s1 != null) {
-        this.pstate = s1.copy();
+        this.pstate = s1.twin(); // sTLA+
     } else {
         this.pstate = null;
     }
@@ -158,10 +155,8 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
       if (this.tool instanceof tlc2.tool.impl.QuietTool) ((tlc2.tool.impl.QuietTool) this.tool).meets(this.inVal, elem); // sTLA+: TLC's own set may have a list by now, and is searched in another way
       try {
         if (this.tool instanceof tlc2.tool.impl.QuietTool ? Filled.member(this.inVal, elem) : this.inVal.member(elem)) {
-          final Quick quick = quick(true); int holds = -1; // sTLA+: as in `Enumerator.nextElement`
           Context con1 = this.con;
           if (this.vars instanceof FormalParamNode) {
-            if (quick != null) holds = quick.asked(elem); else // sTLA+
             con1 = con1.cons((FormalParamNode)this.vars, elem);
           }
           else {
@@ -169,7 +164,6 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
             TupleValue tv = (TupleValue) elem.toTuple();
             if ((tv != null) && (tv.elems.length == ids.length)) {
               Value [] vals = ((TupleValue)tv).elems;
-              if (quick != null) holds = quick.asked(vals); else // sTLA+
               for (int i = 0; i < ids.length; i++) {
                 con1 = con1.cons(ids[i], vals[i]);
               }
@@ -179,7 +173,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
               "\nis an element of a set of " + ids.length + "-tuples.", getSource());
             }
           }
-          Value  res = holds >= 0 ? holds == 1 ? BoolValue.ValTrue : holds == 0 ? BoolValue.ValFalse : null : (Value) this.tool.eval(this.pred, con1, this.state, this.pstate, this.control); // sTLA+
+          Value  res = (Value) this.tool.eval(this.pred, con1, this.state, this.pstate, this.control);
           if (!(res instanceof IBoolValue)) {
             Assert.fail("The evaluation of predicate " + this.pred +
                   " yielded non-Boolean value.", getSource());
@@ -418,7 +412,6 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     ValueEnumeration Enum;
     private Again had = constant ? new Again() : null; // sTLA+: what has come so far, if it may be kept
     private Again.Members again; // sTLA+: the list, for whoever begins again and finds one
-    private Quick quick; private boolean asked; // sTLA+: see `Quick`
 
     public Enumerator() {
       if (!(inVal instanceof Enumerable)) {
@@ -437,14 +430,11 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     @Override
     public final Value nextElement() {
     	if (again != null) return again.nextElement(); // sTLA+
-    	if (!asked) { asked = true; quick = quick(false); } // sTLA+
     	Value  elem;
       while ((elem = this.Enum.nextElement()) != null) {
     	  if (coverage) { cm.incSecondary(); }
         Context con1 = con;
-        int holds = -1; // sTLA+: the answer of `quick`
         if (vars instanceof FormalParamNode) {
-          if (quick != null) holds = quick.test(elem); else // sTLA+
           con1 = con1.cons((FormalParamNode)vars, elem);
         }
         else {
@@ -453,7 +443,6 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
           if ((tv != null) &&
               (((TupleValue)tv).elems.length == ids.length)) {
             Value [] vals = ((TupleValue)tv).elems;
-            if (quick != null) holds = quick.test(vals); else // sTLA+
             for (int i = 0; i < ids.length; i++) {
               con1 = con1.cons(ids[i], vals[i]);
             }
@@ -463,7 +452,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
             "\nis an element of a set of " + ids.length + "-tuples.", getSource());
           }
         }
-        Value  res = holds >= 0 ? holds == 1 ? BoolValue.ValTrue : holds == 0 ? BoolValue.ValFalse : null : (Value) tool.eval(pred, con1, state, pstate, control, cm); // sTLA+
+        Value  res = (Value) tool.eval(pred, con1, state, pstate, control, cm);
         if (!(res instanceof IBoolValue)) {
           Assert.fail("Evaluating predicate " + pred + " yielded non-Boolean value.", getSource());
         }

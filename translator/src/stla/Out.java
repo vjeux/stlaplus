@@ -25,6 +25,7 @@ final class Out {
 
   void write() throws IOException {
     for (Cls c : w.classes.values()) if (c.id == 0) { c.id = c.last = b.classCount++; b.size(c); }
+    fresh();
     Pattern call = Pattern.compile("\\.([A-Za-z_][A-Za-z0-9_]*)\\(");
     for (Cls c : w.classes.values()) {
       List<Meth> ms = new ArrayList<>(c.meths.values());
@@ -165,9 +166,10 @@ final class Out {
       String self = v.isStatic ? "" : "this: " + n + ", ", base = v.isStatic ? String.valueOf(v.off) : "this.r", off = v.isStatic ? "0" : String.valueOf(v.off);
       s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append('(').append(self).append("vm: VM) -> ").append(t).append(" { ");
       s.append(getter(v, t, base, off)).append(" }\n");
-      if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, Model.wide(v.ty) ? "Relaxed" : "Release")).append(" }\n");
-      if (b.replaced(v) && called.contains(v.name + "put")) s.append("/// Somebody can still use what was there, so it stays.\npub fn ").append(n).append('.').append(v.name).append("put(this: ").append(n).append(", v: ").append(t).append(", vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + ").append(v.off).append(", v.r, vm, mut th)? }\n");
-      if (called.contains(v.name + "set")) s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "SeqCst" : "Relaxed")).append(" }\n");
+      if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, Model.wide(v.ty) ? "Relaxed" : "Release", asks(c, v))).append(" }\n");
+      if (called.contains(v.name + "new") && asks(c, v)) s.append("/// For an object that was just made: nothing was collected since then.\n@inline(always) pub fn ").append(n).append('.').append(v.name).append("new(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "Release" : "Relaxed", false)).append(" }\n");
+      if (b.replaced(v) && called.contains(v.name + "put")) s.append("/// Somebody can still use what was there, so it stays.\npub fn ").append(n).append('.').append(v.name).append("put(this: ").append(n).append(", v: ").append(t).append(", vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + ").append(v.off).append(", v.r, vm, mut th)?; vm.wrote(this.r) }\n");
+      if (called.contains(v.name + "set")) s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "SeqCst" : "Relaxed", asks(c, v))).append(" }\n");
     }
   }
 
@@ -191,10 +193,11 @@ final class Out {
       default: { String w = x + ".to_u64() | (" + place(v, base, off, 1) + l + ".to_u64() << 32)"; return MEM + (v.ty.equals("D") ? "std.f64.from_bits(" + w + ")" : "(" + w + ").to_i64()"); }
     }
   }
-  String setter(Fld v, String base, String off, String order) {
+  String setter(Fld v, String base, String off, String order, boolean asks) {
     if (Model.wide(v.ty) && v.vol && order.equals("SeqCst")) return "vm.put" + v.ty + "v(" + base + ", " + off + ", v)";
     String a = place(v, base, off, 0) + ".store(", o = ", std.sync.Ordering." + order + ")";
-    if (Model.isRef(v.ty)) return MEM + a + "v.r" + o;
+    // The collector has to look at an old object again that somebody has written a reference into. But objects of some classes are in a list from the start, so it finds them there: see `java.lang.Lasting`.
+    if (Model.isRef(v.ty)) return MEM + a + "v.r" + o + (asks ? "; vm.wrote(this.r)" : "");
     switch (v.ty) {
       case "I": case "C": return MEM + a + "v.to_u32()" + o;
       case "Z": return MEM + a + "if v { 1 } else { 0 }" + o;
@@ -272,6 +275,59 @@ final class Out {
     return r;
   }
 
+  private static final Pattern THREAD = Pattern.compile("\\bth\\b"), LOOP = Pattern.compile("^( *)(?:while|loop|for)\\b.*\\{$");
+  /** How many lines of a method run before anything can be collected. For that a function needs the thread. In a loop where one does, no line counts: it can come again after that. */
+  private static int quiet(List<String> l) {
+    for (int i = 0; i < l.size(); i++) {
+      if (note(l.get(i))) continue;
+      if (THREAD.matcher(l.get(i)).find()) return i;
+      Matcher x = LOOP.matcher(l.get(i));
+      if (x.find()) for (int j = i + 1; !l.get(j).startsWith(x.group(1) + "}"); j++) if (!note(l.get(j)) && THREAD.matcher(l.get(j)).find()) return i;
+    }
+    return l.size();
+  }
+  private static boolean note(String t) { return t.stripLeading().startsWith("//"); }
+  /**
+   * An object that was just made is not old, as long as nothing was collected since then. So what a constructor writes into it before anything can be needs no question (`VM.wrote`). For that, no object is old when one of its constructors begins: `new` has just made it, and
+   * who runs one later, because its arguments had to be made first or the object was there already, says so right before (`VM.again`). tests/Roots.java checks both in the finished code.
+   */
+  private void fresh() {
+    for (Cls c : w.classes.values()) for (Meth m : c.meths.values()) if (m.ctor && m.body != null) {
+      int at = m.body.indexOf("{\n") + 2;
+      List<String> l = new ArrayList<>(m.body.substring(at).lines().toList());
+      int n = quiet(l); boolean seen = leaks(m);
+      for (int i = 0; i < l.size(); i++) if (!note(l.get(i))) {
+        if (i < n) { l.set(i, silent(m, l.get(i), seen)); continue; }
+        for (Meth k : m.callees) if (k.ctor && c.isSubOf(k.cls)) l.set(i, later(l.get(i), k, i > n));
+      }
+      m.body = m.body.substring(0, at) + String.join("\n", l) + "\n";
+    }
+  }
+  /** Where a line runs the constructor `k` for the object of its own constructor: if something can have been collected by then, before the line (`old`) or in it, it says so when the arguments are there. */
+  private static String later(String t, Meth k, boolean old) {
+    Matcher x = Pattern.compile("\\b" + Pattern.quote(k.cls.name + "." + k.name) + "\\((?=(?:this|\\w+ \\{ r: this\\.r \\})[,)])").matcher(t);
+    if (!x.find()) return t;
+    int i = close(t, x.end()), end = t.startsWith(", mut th", i - 8) ? i - 8 : i;
+    if (i == t.length()) throw new IllegalStateException("a constructor over several lines: " + t);
+    if (!t.startsWith(", vm", end - 4) || !old && !THREAD.matcher(t.substring(0, end)).find()) return t;
+    return t.substring(0, end) + ".again(this.r)" + t.substring(end);
+  }
+  /** Where the bracket ends that begins before `i`; the end of the line if it isn't there. */
+  private static int close(String t, int i) { for (int d = 1; i < t.length(); i++) { char c = t.charAt(i); if (c == '(') d++; else if (c == ')' && --d == 0) break; } return i; }
+  /** The line without questions for the object of the constructor. If the call goes on in the next line, something can be collected before it writes. */
+  private String silent(Meth m, String t, boolean seen) {
+    StringBuilder s = new StringBuilder(); Matcher x = OWN.matcher(t); int at = 0;
+    while (x.find()) {
+      Fld f = null;
+      for (Cls k = m.cls; k != null; k = k.sup) if (x.group(1) == null ? k == m.cls : k.name.equals(x.group(1))) for (Fld v : k.fields) if (asks(k, v) && x.group(2).equals(v.name + (v.vol ? "init" : "set")) && !(v.vol && seen)) f = v;
+      if (f == null || close(t, x.end()) == t.length()) continue;
+      s.append(t, at, x.start(2)).append(f.name).append("new"); at = x.end(2);
+    }
+    return s.append(t.substring(at)).toString();
+  }
+  /** Whether who writes this field has to ask if the object is old: not for a reference to one that stays in any case, and not for an object that the collector always looks at. */
+  private boolean asks(Cls c, Fld v) { return Model.isRef(v.ty) && !v.isStatic && !b.lasts(v.ty) && !b.busy(c); }
+
   /** `new`: makes the object, then runs the constructor on it. */
   void constructor(StringBuilder s, Meth m) {
     Cls c = m.cls;
@@ -287,6 +343,8 @@ final class Out {
     String init = "this." + m.name + "(" + args + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
     s.append("pub fn ").append(c.name).append('.').append(m.name.replaceFirst("^init", "new")).append('(').append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(Body.effects(fx)).append(" {\n");
     if (b.lasts(c)) {
+      // Something can be collected before the constructor begins.
+      if ((m.fx & Model.VM) != 0) init = "this." + m.name + "(" + as + "vm.again(this.r)" + ((m.fx & Model.TH) != 0 ? ", mut th" : "") + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
       s.append("    let sf = th.enter(1, 1, vm)?\n");
       s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
       s.append("    Lasting.add(Object { r: this.r }, vm, mut th)?\n    th.sp = sf\n");
@@ -364,6 +422,11 @@ final class Out {
     s.append("pub const CLASS_WORDS: u32 = ").append(words).append('\n');
     s.append("/// The class with `main` if the program stands for a script, see runtime/native/launcher.blood.\npub const STARTS: str = \"").append(starts).append("\"\n");
     s.append("\n/// Whether objects of a class stay in memory, see Build.LASTING in the translator.\npub fn lasting(c: u32, vm: VM) -> bool { ").append(b.lasting().isEmpty() ? "false" : b.lasting().stream().map(k -> "vm.isSub(c, C_" + k.name + ")").collect(Collectors.joining(" || "))).append(" }\n");
+    s.append("\n/// Whether the collector looks at objects of a class each time, see Build.BUSY in the translator; and the same for a class of the user.\n@inline(always) pub fn busy(c: u32) -> bool { ").append(b.busy().isEmpty() ? "false" : b.busy().stream().map(k -> k.id == k.last ? "c == C_" + k.name : "c >= C_" + k.name + " && c <= " + k.last).collect(Collectors.joining(" || "))).append(" }\n");
+    s.append("pub fn busyUser(c: u32, vm: VM) -> bool { ").append(b.busy().isEmpty() ? "false" : b.busy().stream().map(k -> "vm.isUser(c, C_" + k.name + ")").collect(Collectors.joining(" || "))).append(" }\n");
+    s.append("\n/// Initializes the classes that begin with the program, see Build.EAGER in the translator.\npub fn beginning(vm: VM, mut th: Th) needs { Os } fails { Ex } {\n");
+    for (Cls c : b.eager()) s.append("    let _ = ").append(c.name).append(".on(vm, mut th)?\n");
+    s.append("    return ()\n}\n");
     // Numbers, so that nobody has to read a text when the program starts.
     s.append("\n// For each class eight numbers: superclass, last class below it, words, flags, and where its words with references, its interfaces (all of them) and its name begin in the lists behind this one, and the next class whose name has the same hash, or 0.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
     int[][] of = new int[b.classCount + 1][8];

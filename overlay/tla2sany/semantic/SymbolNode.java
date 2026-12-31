@@ -39,14 +39,37 @@ public abstract class SymbolNode extends LevelNode {
    * sTLA+: whether a context of TLC has ever had a value for this symbol. TLC looks for the name of each operator in the context before it takes its definition, and most of them are in none. It is set before the context is there, and never taken back, so whoever has the context sees it.
    */
   public boolean bound;
+  /** sTLA+: the expressions of which `tlc2.tool.impl.Forms` has found out something that only holds as long as no context has this name. */
+  private java.util.ArrayList<tlc2.tool.impl.Expr> counting;
+  /**
+   * sTLA+: a context has it from now on. If somebody has counted on the opposite, all expressions are looked at again: what is known about one of them also goes into those that it is a part of. Whoever is working out one of them at this moment has a context without the name, so what they know still holds for them.
+   * That is rare: what an instance puts something in place of is `bound` as soon as the parser has read the instance (`Subst`), and the names of arguments, loops and LETs before anybody looks at an expression with them. A definition that gets a value for a POSTCONDITION is what's left.
+   */
+  public final void bind() { synchronized (SymbolNode.class) { bound = true; if (counting != null) { counting = null; tlc2.tool.impl.Expr.again(); } } }
+  /** sTLA+: whether no context has had it. If so, `e` is told as soon as that changes. Whoever asks holds the lock of `SymbolNode` until `e` has its form: else `bind` could come in between. */
+  public final boolean unbound(final tlc2.tool.impl.Expr e) { if (bound) return false; if (counting == null) counting = new java.util.ArrayList<>(); counting.add(e); return true; }
+  /** sTLA+: all who counted on something about this name have to look again. */
+  public final void again() { synchronized (SymbolNode.class) { if (counting != null) for (final tlc2.tool.impl.Expr e : counting) e.form = 0; counting = null; } }
+  /** sTLA+: it has a value from now on. */
+  public final void valued() { synchronized (SymbolNode.class) { this.stands = null; this.again(); } }
   /** sTLA+: 1 if this is a definition of a module that needs no name of whoever uses it. See `Tool.scope`. */
   public byte closed;
   /** sTLA+: whether a name of a LET in this module is declared RECURSIVE and has no arguments. The parser has a list of all these declarations, wherever they stand, also in a LAMBDA. */
   public static boolean odd(ModuleNode m) { for (OpDefNode d : m.recursiveDecls) if (d.letInLevel > 0 && d.getArity() == 0) return true; return false; }
-  /** sTLA+: whether nothing that it comes to asks for a value in another state, see `tlc2.tool.impl.Stirs`. */
+  /** sTLA+: whether calls of it are worked out where they stand: 1 no, 2 yes, 0 as long as nobody has asked. See `tlc2.tool.impl.Small`. */
+  public byte small;
+  /** sTLA+: which of the operators in Java that the evaluator works out itself this is, or 0. See `tlc2.tool.impl.Operators`. */
+  public byte java;
+  /** sTLA+: the number of the built-in operator with this name, -1 if there is none, 0 if nobody has asked yet. See `tlc2.tool.impl.Calls`. */
+  public int code;
+  /** sTLA+: what TLC finds for this name where no context has it: the symbol itself, another definition, or a value. Null if nobody has asked yet. See `tlc2.tool.impl.Calls`. */
+  public Object stands;
+  /** sTLA+: for a definition of a module: whether nothing that it comes to asks for a value in another state. For a name of a LET: whether that holds for all definitions that it stands in. See `tlc2.tool.impl.Stirs`. */
   public boolean still;
   /** sTLA+: only while `Stirs` works: which definition this is. */
   public int number;
+  /** sTLA+: the arguments that the body asks for before anything else, see `tlc2.tool.impl.Calls`. Null if nobody has looked yet. The first name of a LET has that for all names of the LET. */
+  public volatile int[] first;
   /** sTLA+: the set with this symbol alone, which each use of its name has. */
   private Params alone; final Params alone() { if (alone == null) alone = Params.of(this); return alone; }
   /** sTLA+: what each use of this definition brings in. */
@@ -54,8 +77,6 @@ public abstract class SymbolNode extends LevelNode {
   final Params params(final HashSet<SymbolNode> s) { if (s.isEmpty()) return Params.NONE; if (params == null) params = new Shut(); return params.of(s); }
   final Params all(final HashSet<SymbolNode> s) { if (s.isEmpty()) return Params.NONE; if (all == null) all = new Shut(); return all.of(s); }
   final SetOfLevelConstraints cons(final SetOfLevelConstraints s) { if (s.shut() || s.isEmpty()) return SetOfLevelConstraints.of(s); if (cons != s || consShut.size() != s.size()) { cons = s; consShut = SetOfLevelConstraints.of(s); } return consShut; }
-  /** sTLA+: the same definition for `tlc2.tool.impl.Quick`. */
-  public volatile Object quick;
 
   protected SymbolNode(int kind, TreeNode stn, UniqueString name) {
     super(kind, stn);

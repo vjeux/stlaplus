@@ -1,6 +1,6 @@
 import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.util.*; import java.util.concurrent.*; import java.util.regex.*;
 /**
- * Output TLC LIBRARY DIR JOBS [WHAT ...]: runs all models in DIR with TLC's own classes in the jar TLC and with each WHAT, and compares the exit code, all that is printed, and all states with their values. WHAT is `java:CLASSES` or `bin:PROGRAM`, with options in front of it: `-Dstla.quick=false,java:CLASSES`.
+ * Output TLC LIBRARY DIR JOBS [WHAT ...]: runs all models in DIR with TLC's own classes in the jar TLC and with each WHAT, and compares the exit code, all that is printed, and all states with their values. WHAT is `java:CLASSES` or `bin:PROGRAM`, with options in front of it: `-Dstla.compile=false,java:CLASSES`.
  *
  * Each model runs in three ways (`-Dways=dump,plain,values`):
  * - `dump`: with TLC's `-dump`, which writes down all states. The compiler has no store of its own then, so this way alone doesn't check what most people use.

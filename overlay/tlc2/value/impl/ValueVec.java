@@ -145,7 +145,7 @@ public class ValueVec implements Serializable {
   /** sTLA+: see `Among`. */ final boolean has(final Value x) { return Among.place(this.elementData, this.elementCount, x) >= 0; } final byte asked(final byte known) { return Among.asked(known, this.elementData, this.elementCount); }
   /** sTLA+: the same for the arguments of a function. */
   static boolean search(final Value[] elementData, final int elementCount, final Value elem, final boolean sorted) {
-    if (Filled.apart) Filled.look(elementData, elementCount, elem);
+    if (Mixed.apart) Filled.look(elementData, elementCount, elem);
     if (sorted) {
       int cmp = 0, mid = 0, low = 0, high = elementCount;
       //@ maintaining 0 <= low && high <= elementCount;
@@ -174,7 +174,7 @@ public class ValueVec implements Serializable {
 
   //@ requires 0 <= elementCount && elementCount <= elementData.length;
   public final ValueVec sort(boolean noDup) {
-    if (Filled.apart) Filled.sorts(this.elementData, this.elementCount); // sTLA+
+    if (Mixed.apart) Filled.sorts(this.elementData, this.elementCount); // sTLA+
     if (noDup && this.elementCount > 1) { final int k = Sorting.sort(this.elementData, this.elementCount); if (k > 0) { this.elementCount = k; return this; } } // sTLA+
     int newCount = (this.elementCount == 0) ? 0 : 1;
     //@ maintaining 1 <= i;
