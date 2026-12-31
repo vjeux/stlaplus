@@ -2617,14 +2617,32 @@ static final long[] jjbitVec19 = {
 /** A list of states, sorted, each one once. For each ASCII character: the list behind it, and the kind of token that can end with it, 0x7fffffff if there is none. */
 private static final class Steps { final int[] states; final Steps[] next = new Steps[128]; final int[] kind = new int[128]; Steps(int[] s) { states = s; } }
 /** All lists that there were so far, and those that have one state: here -1 stands for none, and the ones from 269 on for several others together. */
-private static final class Table { final java.util.HashMap<String, Steps> all = new java.util.HashMap<String, Steps>(); final Steps[] first = new Steps[300]; }
+private static final class Table
+{
+   final java.util.HashMap<String, Steps> all = new java.util.HashMap<String, Steps>();
+   final Steps[] first = new Steps[300];
+   /** The words, numbers and strings that were there. The place of one follows from its key, or is the next free one behind that. Never more than half full. */
+   Token.Word[] words = new Token.Word[2048];
+   int count;
+   /** One for each kind of token that has only one text, or that `getNextToken` makes itself. */
+   final Token.Word[] signs = new Token.Word[tokenImage.length];
+   static int place(long key) { long h = key * 0x9E3779B97F4A7C15L; return (int) (h ^ h >>> 32); }
+   void put(Token.Word w)
+   {
+      if (2 * ++count > words.length) { Token.Word[] old = words; words = new Token.Word[2 * old.length]; for (Token.Word x : old) if (x != null) set(x); }
+      set(w);
+   }
+   private void set(Token.Word w) { int k = place(w.key); for (;; k++) if (words[k & words.length - 1] == null) { words[k & words.length - 1] = w; return; } }
+   Token.Word sign(int kind, String s) { Token.Word w = signs[kind]; return w != null ? w : (signs[kind] = new Token.Word(0, null, s, kind)); }
+}
 /** The table of the last lexer that is done, for the next one. It belongs to one at a time, because it changes while it is used. */
 private static Table spare;
 private Table table;
 private static synchronized Table take() { Table t = spare; spare = null; return t == null ? new Table() : t; }
-private static synchronized void give(Table t) { spare = t; }
+/** With the words, unless there are very many. */
+private static synchronized void give(Table t) { if (t.count > 8192) { t.words = new Token.Word[2048]; t.count = 0; } spare = t; }
 /** This lexer is not needed any more. */
-final void done() { if (table != null) { give(table); table = null; } }
+final void done() { if (table != null) { give(table); table = null; } input_stream.Done(); }
 private Steps list(int[] of, int from, int to)
 {
    int[] l = java.util.Arrays.copyOfRange(of, from, to);
@@ -5190,6 +5208,7 @@ protected Token jjFillToken()
    Token t = Token.newToken(jjmatchedKind);
    t.kind = jjmatchedKind;
    String im = jjstrLiteralImages[jjmatchedKind];
+   if (im != null && jjmatchedKind != 0) { if (table == null) table = take(); t.word = table.sign(jjmatchedKind, im); } // sTLA+
    t.image = (im == null) ? input_stream.GetImage() : im;
    t.beginLine = input_stream.getBeginLine();
    t.beginColumn = input_stream.getBeginColumn();
@@ -5205,10 +5224,181 @@ int jjround;
 int jjmatchedPos;
 int jjmatchedKind;
 
-public Token getNextToken() 
+/** 1 for the characters that a word can have, 2 for those between two tokens. */
+private static final byte[] SORT = new byte[128];
+static
+{
+   for (int c = 0; c < 128; c++) SORT[c] = (byte) (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' ? 1 : c == ' ' || c == '\t' || c == '\n' || c == '\r' ? 2 : 0);
+}
+
+/**
+ * sTLA+: JavaCC's way (`next`) goes through a list of states for each character, and through each character of a comment as if it was a token. Nearly all tokens of a specification are words that were there before, or signs. For these
+ * the text itself says what they are, so they are made here, and so are comments without another one inside. Everything else goes JavaCC's way, from the end of the token before: the first time that a word comes, the end of the text, all
+ * errors, and all that is rare. For which texts both ways do the same is not only a matter of reading the grammar: tests/compare/Tokens.java goes through all texts of three characters.
+ */
+public Token getNextToken()
+{
+   if (curLexState != 2) return next(null);
+   if (table == null) table = take();
+   final SimpleCharStream in = input_stream;
+   final char[] t = in.text();
+   final int size = in.size();
+   final byte[] sort = SORT;
+   Token before = null;
+   for (;;)
+   {
+      int p = in.bufpos;
+      if (p + 1 >= size) return next(before);
+      in.count(p);
+      int line = in.line, column = in.column;
+      char x = p < 0 ? ' ' : t[p];
+      do
+      {
+         final char last = x;
+         if (++p >= size) return next(before);
+         x = t[p];
+         column++;
+         if (last == '\n' || last == '\r' && x != '\n') { column = 1; line++; }
+         if (x == '\t') { column--; column += SimpleCharStream.TAB - column % SimpleCharStream.TAB; }
+      }
+      while (x < 128 && sort[x] == 2);
+      if (x >= 128) return next(before);
+
+      final char y = p + 1 < size ? t[p + 1] : 0, z = p + 2 < size ? t[p + 2] : 0;
+      Token.Word w = null;
+      boolean word = sort[x] == 1;
+      switch (x)
+      {
+         case ',': w = table.sign(COMMA, ","); break;
+         case ')': w = table.sign(RBR, ")"); break;
+         case '}': w = table.sign(RBC, "}"); break;
+         case '{': w = table.sign(LBC, "{"); break;
+         case '\'': w = table.sign(op_57, "'"); break;
+         case ']': w = y == '_' ? table.sign(ARSB, "]_") : table.sign(RSB, "]"); break;
+         // `[]ASSUME` and `[]PROVE` are one token.
+         case '[': if (y != ']') w = table.sign(LSB, "["); else if (z != 'A' && z != 'P') w = table.sign(CASESEP, "[]"); break;
+         case '(':
+            if (y == '*')
+            {
+               int q = p + 2;
+               while (q + 1 < size && !(t[q] == '*' && t[q + 1] == ')') && !(t[q] == '(' && t[q + 1] == '*')) q++;
+               if (q + 1 >= size || t[q] == '(') return next(before);
+               before = comment(30, p, q + 1, line, column, before);
+               continue;
+            }
+            // `(+)` and the like, and `(\X)`
+            if (z != ')' && !(y == '\\' && z == 'X')) w = table.sign(LBR, "(");
+            break;
+         case ':': if (y == '>') w = table.sign(op_104, ":>"); else if (y != ':' && y != '=') w = table.sign(COLON, ":"); break;
+         case '=':
+            if (y == '=') { if (z != '=') w = table.sign(DEF, "=="); }
+            else if (y == '>') w = table.sign(op_62, "=>");
+            else if (y != '<' && y != '|') w = table.sign(EQUALS, "=");
+            break;
+         case '|': if (y == '-' && z == '>') w = table.sign(MAPTO, "|->"); break;
+         case '<':
+            if (y == '<') w = table.sign(LAB, "<<");
+            else if (y == '=') { if (z != '>') w = table.sign(op_84, "<="); }
+            else if (y == ' ') w = table.sign(op_85, "<");
+            break;
+         case '>': if (y == '>') { if (z != '_') w = table.sign(RAB, ">>"); } else w = y == '=' ? table.sign(op_86, ">=") : table.sign(op_87, ">"); break;
+         case '/': if (y == '\\') w = table.sign(AND, "/\\"); break;
+         case '.': if (y != '.') w = table.sign(DOT, "."); else if (z != '.') w = table.sign(op_89, ".."); break;
+         case '!': if (y != '!') w = table.sign(BANG, "!"); break;
+         case '#': if (y != '#') w = table.sign(op_67, "#"); break;
+         case '@': w = y == '@' ? table.sign(op_102, "@@") : table.sign(IDENTIFIER, "@"); break;
+         case '~': if (y != '>') w = table.sign(op_58, "~"); break;
+         case '+': if (y != '+') w = table.sign(op_81, "+"); break;
+         case '*': if (y != '*') w = table.sign(op_79, "*"); break;
+         case '%': if (y != '%') w = table.sign(op_101, "%"); break;
+         case '-': if (y == '>') w = table.sign(ARROW, "->"); else if (y != '-' && y != '.' && y != '|' && y != '+') w = table.sign(op_77, "-"); break;
+         case '\\':
+            if (y == '/') w = table.sign(OR, "\\/");
+            else if (y == '*')
+            {
+               int q = p + 2;
+               while (q < size && t[q] != '\n' && t[q] != '\r') q++;
+               if (q >= size) return next(before);
+               if (t[q] == '\r' && q + 1 < size && t[q + 1] == '\n') q++;
+               before = comment(33, p, q, line, column, before);
+               continue;
+            }
+            else if (y == ' ') w = table.sign(op_56, "\\");
+            else word = y < 128 && sort[y] == 1;
+            break;
+         case '"': word = true; break;
+         default: break;
+      }
+      if (w == null)
+      {
+         // The text that says what comes: all characters of the word, or those up to the next `"`.
+         if (!word) return next(before);
+         int q = p + 1;
+         char c = x, all = 0;
+         long key = x;
+         if (x == '"')
+            do
+            {
+               if (q >= size) return next(before);
+               c = t[q++];
+               if (c < ' ') return next(before);
+               all |= c;
+               key = key * 256 + c;
+            }
+            while (c != '"');
+         else
+         {
+            for (; q < size; q++) { c = t[q]; if (c >= 128 || sort[c] != 1) break; key = key * 256 + c; }
+            // At the end of the text, and for `a.\/` and `a./\`, which are one token.
+            if (q >= size || c == '.' && (q + 1 >= size || t[q + 1] == '\\' || t[q + 1] == '/')) return next(before);
+         }
+         final int n = q - p;
+         final boolean whole = n <= 8 && all < 128;
+         if (!whole) { int h = n; for (int k = p; k < q; k++) h = h * 31 + t[k]; key = h | Long.MIN_VALUE; }
+         final Token.Word[] words = table.words;
+         for (int k = Table.place(key);; k++)
+         {
+            w = words[k & words.length - 1];
+            if (w == null || w.key == key && (whole || same(w.text, t, p, n))) break;
+         }
+         if (w == null)
+         {
+            final Token m = next(before);
+            // For a string with `\"` in it this was not the whole text: then nothing is kept.
+            if (in.bufpos < q) { m.word = new Token.Word(key, whole ? null : java.util.Arrays.copyOfRange(t, p, q), m.image, m.kind); table.put(m.word); }
+            return m;
+         }
+      }
+      final int e = p + w.size - 1;
+      final Token m = new Token();
+      m.kind = w.kind;
+      m.image = w.image;
+      m.word = w;
+      m.beginLine = m.endLine = line;
+      m.beginColumn = column;
+      m.endColumn = column + w.size - 1;
+      m.specialToken = before;
+      in.set(p, line, column, e, line, column + w.size - 1);
+      return m;
+   }
+}
+private static boolean same(char[] a, char[] t, int from, int n) { if (a.length != n) return false; for (int k = 0; k < n; k++) if (a[k] != t[from + k]) return false; return true; }
+
+/** The comment from `p` to `q`, behind those in `before`. */
+private Token comment(int kind, int p, int q, int line, int column, Token before)
+{
+   final SimpleCharStream in = input_stream;
+   in.set(p, line, column, p, line, column);
+   in.bufpos = q;
+   jjmatchedKind = kind;
+   final Token c = jjFillToken();
+   if (before != null) { c.specialToken = before; before.next = c; }
+   return c;
+}
+
+private Token next(Token specialToken)
 {
   int kind;
-  Token specialToken = null;
   Token matchedToken;
   int curPos = 0;
 

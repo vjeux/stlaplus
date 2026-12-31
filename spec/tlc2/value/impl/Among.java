@@ -19,7 +19,7 @@ public final class Among {
   /** `a.equals(b)`. */
   @Here public static boolean equal(final Value a, final Value b) {
     if (a instanceof IntValue) { if (b instanceof IntValue) return ((IntValue) a).val == ((IntValue) b).val; }
-    else if (a instanceof StringValue && b instanceof StringValue) { final UniqueString s = ((StringValue) a).val, t = ((StringValue) b).val; return s == t || s.equals(t); }
+    else if (a instanceof StringValue && b instanceof StringValue) { final UniqueString s = ((StringValue) a).val, t = ((StringValue) b).val; if (s != null) return s == t || s.equals(t); }
     return a.equals(b);
   }
   /** The same for the evaluator, which only asks without -coverage. */
@@ -27,7 +27,7 @@ public final class Among {
   /** `a.compareTo(b)`. */
   @Here static int order(final Value a, final Value b) {
     if (a instanceof IntValue) { if (b instanceof IntValue) return Integer.compare(((IntValue) a).val, ((IntValue) b).val); }
-    else if (a instanceof StringValue && b instanceof StringValue) return ((StringValue) a).val.compareTo(((StringValue) b).val);
+    else if (a instanceof StringValue && b instanceof StringValue) { final UniqueString s = ((StringValue) a).val; if (s != null) return s.compareTo(((StringValue) b).val); } // else Java's text about it is that of TLC's method
     return a.compareTo(b);
   }
 

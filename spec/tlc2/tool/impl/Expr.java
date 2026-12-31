@@ -15,6 +15,9 @@ import tla2sany.semantic.SemanticNode;
  * All of them are there before `form` says so, and `form` is volatile: with several workers, one of them can find out about an expression while another one uses it. If an expression has to be looked at once more, nobody takes away what the form before needs: see `SymbolNode.bind`.
  */
 public final class Expr extends Known {
+  /** For `place`, and those in `Forms.Path`: no record has so many fields, so nobody finds one there, and nobody writes down another place. */ public static final int NOWHERE = Integer.MAX_VALUE;
+  /** This is r.f, for the field `f`. Whoever finds that out says so here: the place comes first, because `field` tells the other workers that it is there. */
+  void selects(final util.UniqueString f) { if (this.field == null) { if (tlc2.value.impl.Claims.brings) this.place = NOWHERE; this.field = f; } }
   public volatile byte form; public byte sort, way, far; public int place, count; public Object held, also; public Known known; public tlc2.value.impl.Value value; public Expr one, two, three; public util.UniqueString field; public Expr[] all; public SemanticNode node;
   private Expr() { }
   /** No parts. */ static final Expr[] NONE = new Expr[0];

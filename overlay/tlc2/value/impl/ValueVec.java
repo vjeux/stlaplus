@@ -141,7 +141,12 @@ public class ValueVec implements Serializable {
 
   /* Assume that the elements are sorted. */
   //@ requires 0 <= elementCount && elementCount <= elementData.length;
-  public final boolean search(Value  elem, boolean sorted) { return search(this.elementData, this.elementCount, elem, sorted); }
+  /** sTLA+: with a null in the list, Java's text names what stands in TLC's lines. */
+  public final boolean search(Value  elem, boolean sorted) {
+    if (sorted || Mixed.apart) return search(this.elementData, this.elementCount, elem, sorted);
+    for (int i = 0; i < this.elementCount; i++) { if (this.elementData[i] != null ? Among.equal(this.elementData[i], elem) : this.elementData[i].equals(elem)) return true; }
+    return false;
+  }
   /** sTLA+: see `Among`. */ final boolean has(final Value x) { return Among.place(this.elementData, this.elementCount, x) >= 0; } final byte asked(final byte known) { return Among.asked(known, this.elementData, this.elementCount); }
   /** sTLA+: the same for the arguments of a function. */
   static boolean search(final Value[] elementData, final int elementCount, final Value elem, final boolean sorted) {
@@ -151,7 +156,7 @@ public class ValueVec implements Serializable {
       //@ maintaining 0 <= low && high <= elementCount;
       while (low < high) {
 	mid = low + ((high - low) >> 1);
-	cmp = Among.order(elem, elementData[mid]);
+	cmp = elem != null ? Among.order(elem, elementData[mid]) : elem.compareTo(elementData[mid]);
 	if (cmp == 0) return true;
 	if (cmp < 0) {
 	  high = mid;
@@ -164,7 +169,7 @@ public class ValueVec implements Serializable {
     else {
       //@ maintaining 0 <= i;
       for (int i = 0; i < elementCount; i++) {
-	if (Among.equal(elementData[i], elem)) {
+	if ((elementData[i] != null ? Among.equal(elementData[i], elem) : elementData[i].equals(elem))) {
 	  return true;
 	}
       }
@@ -186,7 +191,7 @@ public class ValueVec implements Serializable {
       //@ maintaining 0 <= idx && idx < newCount;
       while (low < high) {
 	idx = low + ((high - low) >> 1);
-	cmp = Among.order(elem, this.elementData[idx]); // sTLA+: the same
+	cmp = (elem != null ? Among.order(elem, this.elementData[idx]) : elem.compareTo(this.elementData[idx])); // sTLA+: the same
 	if (cmp == 0) break;
 	if (cmp < 0) {
 	  high = idx;

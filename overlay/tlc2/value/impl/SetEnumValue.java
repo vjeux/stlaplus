@@ -37,7 +37,7 @@ implements Enumerable, Reducible {
   /** sTLA+: for whoever looks for many values while nobody has sorted the members, see {@link Sought}. */
   private transient volatile Sought sought;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain;
+  transient boolean whole, plain, right;
 public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), true);
   /* Constructor */
   public SetEnumValue(Value[] elems, boolean isNorm) {
@@ -122,7 +122,7 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
       int cmp = sz - setElems.size();
       if (cmp != 0) return cmp;
       for (int i = 0; i < sz; i++) {
-        cmp = Among.order(elems.elementAt(i), setElems.elementAt(i)); // sTLA+: the same
+        cmp = (elems.elementAt(i) != null ? Among.order(elems.elementAt(i), setElems.elementAt(i)) : elems.elementAt(i).compareTo(setElems.elementAt(i))); // sTLA+: the same
         if (cmp != 0) return cmp;
       }
       return 0;
@@ -152,7 +152,7 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
         return false;
       }
       for (int i = 0; i < sz; i++) {
-        if (!Among.equal(elems.elementAt(i), setElems.elementAt(i))) { // sTLA+: the same
+        if (!(elems.elementAt(i) != null ? Among.equal(elems.elementAt(i), setElems.elementAt(i)) : elems.elementAt(i).equals(setElems.elementAt(i)))) { // sTLA+: the same
           return false;
         }
       }

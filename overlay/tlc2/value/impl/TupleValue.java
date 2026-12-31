@@ -31,7 +31,7 @@ import util.Assert;
 public class TupleValue extends Value implements FunctionValue, ITupleValue {
   public final Value[] elems;          // the elements of this tuple.
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain;
+  transient boolean whole, plain, right;
   public static final TupleValue EmptyTuple = new TupleValue(new Value[0]);
 
   /* Constructor */
@@ -82,7 +82,7 @@ public class TupleValue extends Value implements FunctionValue, ITupleValue {
 		// tuple is 1..N where N is Len(tuple). Thus, we can compare the values one by
 		// one.
         for (int i = 0; i < len; i++) {
-          cmp = Among.order(this.elems[i], tv.elems[i]); // sTLA+: the same
+          cmp = (this.elems[i] != null ? Among.order(this.elems[i], tv.elems[i]) : this.elems[i].compareTo(tv.elems[i])); // sTLA+: the same
           if (cmp != 0) break;
         }
       }
@@ -109,7 +109,7 @@ public class TupleValue extends Value implements FunctionValue, ITupleValue {
 	// tuple is 1..N where N is Len(tuple). Thus, we can check equality of the
 	// values one by one.
       for (int i = 0; i < len; i++) {
-        if (!Among.equal(this.elems[i], tv.elems[i])) // sTLA+: the same
+        if (!(this.elems[i] != null ? Among.equal(this.elems[i], tv.elems[i]) : this.elems[i].equals(tv.elems[i]))) // sTLA+: the same
           return false;
       }
       return true;

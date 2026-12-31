@@ -34,16 +34,18 @@ public final class InternTable implements Serializable
     /** sTLA+: how many names there are, for `stla.spec.Store`. */
     public int names() { return tokenCnt; }
     /**
-     * sTLA+: where the strings stand now, for whoever keeps some of them. As long as it is the same one, the same text gives the same string. That can change when the table has grown: a checkpoint brings in all strings that it has, also those that are there already, and which of the two comes
+     * sTLA+: a number for whoever keeps some of the strings. As long as it is the same one, the same text gives the same string. That can change when the table has grown: a checkpoint brings in all strings that it has, also those that are there already. Which one of two comes
      * first then depends on the length of the table.
      */
-    public Object place() { return this.table; }
+    public static int turn() { return turn; }
+    private static int turn;
 
      private InternRMI internSource = null;
 
     public InternTable(int size)
     {
         this.table = new UniqueString[size];
+        turn++;
         this.count = 0;
         this.length = size;
         this.thresh = this.length / 2;
@@ -57,6 +59,7 @@ public final class InternTable implements Serializable
         this.length = (int) Math.min(2L * this.length + 1, Integer.MAX_VALUE);
         this.thresh = this.length / 2;
         this.table = new UniqueString[this.length];
+        turn++;
         //@ maintaining 0 <= i;
         //@ loop_writes i, content;
         for (int i = 0; i < old.length; i++)

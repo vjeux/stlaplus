@@ -15,13 +15,16 @@ public final class Ours {
   /** The operators whose class is known. One that nobody has told of here counts as the user's. */
   private static final Set<Object> all = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>())); private static final Map<Class<?>, Boolean> known = Collections.synchronizedMap(new IdentityHashMap<>());
   /** TLC has made `v` for a method in Java. */
-  static <V> V of(Method m, V v) { brings(m); if (is(m.getDeclaringClass())) all.add(v); return v; }
-  /** The same for a method that shares an operator with others. */
+  static <V> V of(Method m, V v) { works(m); if (is(m.getDeclaringClass())) all.add(v); return v; }
+  /** The same for a method that gets the values of its arguments. TLC calls it at once if it has none and is `final`: so whose it is has to be known before. */
+  static tlc2.value.impl.Value get(Method m, int level) { brings(m); final tlc2.value.impl.Value v = tlc2.value.impl.MethodValue.get(m, level); if (is(m.getDeclaringClass())) { all.add(v); return v; } return tlc2.value.impl.Claims.theirs(v); }
+  /** One that works out its arguments itself, or does something later: it gets TLC's evaluator and the states. If it is the user's, nobody knows what it does with them. */
+  static void works(Method m) { brings(m); if (!is(m.getDeclaringClass())) tlc2.value.impl.Foreign.comes(); }
   static void brings(Method m) { if (!is(m.getDeclaringClass())) { tlc2.value.impl.Claims.brings = true; look(m); } }
   /** An operator of the user's: whether its class can bring values that nobody here knows. If so, TLC does everything itself, from before the first evaluation on. In Java nobody asks: that is only for tests. */
   static void look(Method m) {
     final Class<?> c = m.getDeclaringClass(); if (tlc2.value.impl.Foreign.any || is(c)) return; String s = looked.get(c); if (s == null) { try { s = (String) Class.forName("java.lang.Harmless").getMethod("not", Class.class).invoke(null, c); } catch (ReflectiveOperationException e) { return; } looked.put(c, s == null ? s = "" : s); stla.spec.Run.said(c, s); }
-    if (!s.isEmpty()) tlc2.value.impl.Foreign.comes();
+    if (s.startsWith("~")) tlc2.value.impl.Claims.shares = true; else if (!s.isEmpty()) tlc2.value.impl.Foreign.comes();
   }
   private static final Map<Class<?>, String> looked = Collections.synchronizedMap(new IdentityHashMap<>());
   /** An operator of the user's that gets another operator has a value that TLC works out at each use, and can give it back. */

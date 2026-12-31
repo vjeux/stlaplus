@@ -61,7 +61,7 @@ public class RecordValue extends Value implements FunctionValue {
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain, narrow;
+  transient boolean whole, plain, narrow, right;
   public static final RecordValue EmptyRcd = new RecordValue(new UniqueString[0], new Value[0], true);
 
   /* Constructor */
@@ -338,7 +338,7 @@ public class RecordValue extends Value implements FunctionValue {
         }
         // Then, compare values iff domains are equal.
         for (int i = 0; i < len; i++) {
-          cmp = Among.order(this.values[i], rcd.values[i]); // sTLA+: the same
+          cmp = (this.values[i] != null ? Among.order(this.values[i], rcd.values[i]) : this.values[i].compareTo(rcd.values[i])); // sTLA+: the same
           if (cmp != 0) return cmp;
         }
       }
@@ -377,7 +377,7 @@ public class RecordValue extends Value implements FunctionValue {
       }
       // Then, compare values iff domains are equal.
       for (int i = 0; i < len; i++) {
-        if (!Among.equal(this.values[i], rcd.values[i])) { // sTLA+: the same
+        if (!(this.values[i] != null ? Among.equal(this.values[i], rcd.values[i]) : this.values[i].equals(rcd.values[i]))) { // sTLA+: the same
         	  return false;
         }
       }
@@ -544,11 +544,11 @@ public class RecordValue extends Value implements FunctionValue {
   public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
     if (!this.isNorm && TLCGlobals.getNumWorkers() != 1) return this.lookup(name);
     final UniqueString[] l = this.names; final int k = at.place; if (k < l.length && (l[k] == name || l[k].equals(name))) return this.values[k];
-    for (int i = 0; i < l.length; i++) if (l[i].equals(name)) { if (k == 0 || TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
+    for (int i = 0; i < l.length; i++) if (l[i].equals(name)) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
     return null;
   }
 
-  /** sTLA+: where a field is, or -1; `k`: where it was in the last record that came by. Nobody else may be sorting it now. */
+  /** sTLA+: where a field is, or -1; `k`: where it was in the last record that came by. Nobody else may be sorting it now. TLC takes the first field with this name, and an operator of the user's can make a record that has it twice. So if there is such an operator (`Claims.brings`), `k` is always `Expr.NOWHERE` or 0, and all of them are looked at from there on. */
   public final int place(final UniqueString name, final int k) {
     final UniqueString[] l = this.names; if (k < l.length && (l[k] == name || l[k].equals(name))) return k; for (int i = 0; i < l.length; i++) if (l[i].equals(name)) return i; return -1;
   }
@@ -652,7 +652,7 @@ public class RecordValue extends Value implements FunctionValue {
 
   private final void sort() {
         int len = this.names.length;
-        int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; // sTLA+: they are in order already
+        if (!Foreign.any) { int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; } // sTLA+: they are in order already. If a name or a value is missing, TLC fails while it sorts
         for (int i = 1; i < len; i++) {
           int cmp = this.names[0].compareTo(this.names[i]);
           if (cmp == 0) {

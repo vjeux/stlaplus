@@ -219,7 +219,7 @@ public abstract class Tool
 
       this.toolMode = mode;
       if (mode != Mode.MC_DEBUG) this.close(); else { this.settled = false; this.calm = false; } this.stirs = null; // sTLA+: the debugger shows all names
-      this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this instanceof FastTool && !coverage && mode != Mode.MC_DEBUG; this.young = false; if (this.swift) Forms.ready(); // sTLA+
+      this.only = alone(); this.swift = this instanceof FastTool && !coverage && mode != Mode.MC_DEBUG; this.young = false; if (this.swift) Forms.ready(); // sTLA+
 		// set variables to the static filed in the state
 		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG || Boolean.getBoolean(TLCSTATEMUTEXT_KEY)) {
 			assert TLCState.Empty instanceof TLCStateMutExt;
@@ -285,7 +285,7 @@ public abstract class Tool
   /** sTLA+: whether calls with operators as arguments can go the short way: none of these operators asks for something in another state (`Stirs.tame`), and nobody needs TLC's whole chain. */
   boolean hands;
   /** sTLA+: whether `Stirs` has looked at all definitions; and whether the constants have their values, so that what a name stands for doesn't change any more. They have no first value here, like `direct`. */
-  private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker. */ private boolean only;
+  private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker, and no operator of the user's, see `alone`. */ private boolean only;
   /** sTLA+: an expression of a fairness condition, see `Once`. */
   final Value once(final Once o, final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
     final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final long w = tlc2.output.MP.warned;
@@ -350,6 +350,8 @@ public abstract class Tool
   /** a.b for a name a: all that this needs stands in the node itself. And a.b.c, a.b.c.d, and the same for f[x].b.c. */
   @Jump private final Value path(final Expr e, final Context c) { final Object n = e.also; if (n != null) return this.field(e, c.near(n)); final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, c.near(p.name)); }
   private final Value partOf(final Expr e, final Context c) { final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, p.base.way == Forms.ENTRY ? this.entry(p.base, c) : this.entry2(p.base, c)); }
+  /** Whether the nodes write down where a field was in the last record, and whether a record that isn't sorted can be read without a lock. With an operator of the user's nobody does: it can give a record that has a field twice, and TLC takes the first one. That is known before anything is worked out, so nobody asks for it at each r.f, see `Expr.NOWHERE`. */
+  private static boolean alone() { return TLCGlobals.getNumWorkers() == 1 && !tlc2.value.impl.Claims.brings; }
   private final Value field(final Expr e, final Value v) {
     if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!this.only && !r.isNormalized()) return null; final int had = e.place, k = r.place(e.field, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) e.place = k; return r.values[k];
   }
@@ -692,7 +694,7 @@ public abstract class Tool
             Value sval = (Value) args[1].getToolObject(toolId);
             if (rval instanceof RecordValue) {
               Value result = (Value) ((RecordValue)rval).select(sval);
-              if (sval instanceof StringValue) Expr.of(expr).field = ((StringValue) sval).val; // sTLA+
+              if (sval instanceof StringValue) Expr.of(expr).selects(((StringValue) sval).val); // sTLA+
               if (result == null) {
                 Assert.fail("Attempted to select nonexistent field " + sval + " from the" +
                             " record\n" + Values.ppr(rval.toString()) + "\n" + expr, expr, c);
@@ -716,7 +718,7 @@ public abstract class Tool
   /**
    * sTLA+: `SpecProcessor` begins with the constants. From here until the tool is ready (`young`), one definition after the other gets its value. An expression has its form in this time, too, but whoever counts on a definition that has no value yet hears of it when it gets one (`SymbolNode.valued`), and in the end all of them are looked at once more.
    */
-  final void constants(final ModuleNode[] all) { if (this instanceof FastTool && !coverage) { this.close(all); this.only = TLCGlobals.getNumWorkers() == 1; this.young = this.swift = true; } }
+  final void constants(final ModuleNode[] all) { if (this instanceof FastTool && !coverage) { this.close(all); this.only = alone(); this.young = this.swift = true; } }
   /** sTLA+: while the constants get their values. It has no first value here, and neither has `swift`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
   boolean young;
   /** sTLA+: the value of a constant that a definition stands in place of, if nobody can notice that it is not worked out again. While the definitions get their values, that only holds until the next one has its value. */
@@ -751,7 +753,7 @@ public abstract class Tool
 	  this.actions = other.actions;
 	  this.actionVec = other.actionVec;
 	  this.toolMode = other.toolMode;
-	  this.direct = this instanceof FastTool && !coverage; this.settled = other.settled; this.loud = other.loud; this.hushed = other.hushed; this.guests = other.guests; this.bare = other.bare; this.hands = other.hands; this.calm = this.direct && this.settled; this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this.direct && other.toolMode != Mode.MC_DEBUG; // sTLA+
+	  this.direct = this instanceof FastTool && !coverage; this.settled = other.settled; this.loud = other.loud; this.hushed = other.hushed; this.guests = other.guests; this.bare = other.bare; this.hands = other.hands; this.calm = this.direct && this.settled; this.only = alone(); this.swift = this.direct && other.toolMode != Mode.MC_DEBUG; // sTLA+
 	  if (this instanceof DebugTool) this.open(); // sTLA+
   }
 

@@ -25,6 +25,8 @@ pub const MethodValue.null: MethodValue = MethodValue { r: 0 }
 @inline(always) pub fn MethodValue.md_set(this: MethodValue, v: Method, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
 @inline(always) @overflow(wrap) pub fn MethodValue.minLevel_(this: MethodValue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
 @inline(always) @overflow(wrap) pub fn MethodValue.minLevel_set(this: MethodValue, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MethodValue.theirs_(this: MethodValue, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn MethodValue.theirs_set(this: MethodValue, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 6].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn MethodValue.get_Method(md: Method, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
     // Call from e.g. STRING (see tlc2.module.Strings.STRING()), which has no operator
@@ -42,6 +44,7 @@ pub fn MethodValue.get_Method_int(md: Method, minLevel: i32, vm: VM, mut th: Th)
     return leave(if isConstant { { let t1: MethodValue = mv; let t2: Arr = Tool.EmptyArgs_(Tool.on(vm, mut th)?); MethodValue.eval(t1.nn(0xeb243fd)?, t2, EvalControl.Clear, vm, mut th)? } } else { Value { r: mv.r } }, sf, mut th)
 }
 
+// sTLA+: whether the method is the user's, see `Claims`.
 // Constructor
 pub fn MethodValue.init(this: MethodValue, md: Method, minLevel: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     OpValue.init(OpValue { r: this.r }, vm)
@@ -80,7 +83,7 @@ pub fn MethodValue.init(this: MethodValue, md: Method, minLevel: i32, vm: VM, mu
 }
 pub fn MethodValue.new(a0: Method, a1: i32, vm: VM, mut th: Th) -> MethodValue needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = MethodValue { r: alloc(C_MethodValue, 6, vm, mut th)? }.keep(sf, 0, vm)
+    let this = MethodValue { r: alloc(C_MethodValue, 7, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -281,7 +284,9 @@ pub fn MethodValue.eval(this: MethodValue, args: Arr, control: i32, vm: VM, mut 
             MethodValue.eval_x1(this, ee1, vm, mut th)?
             return Value.null
         } }
-        return res
+        let sf = th.open(1, 1, vm)?
+        return leave(if this.theirs_(vm) { Claims.made(res.keep(sf, 0, vm), Claims.on(vm, mut th)?, mut th)? } else { res }, sf, mut th)
+        // sTLA+: a result of the user's is looked at once, before anybody else gets to see it
     } catch { ee2 => {
         th.sp = base1
         MethodValue.eval_x2(this, ee2, vm, mut th)?

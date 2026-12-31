@@ -137,6 +137,89 @@ public class TLC implements ValueConstants
      * f @@ g == [x \in (DOMAIN f) \cup (DOMAIN g) |->
      *            IF x \in DOMAIN f THEN f[x] ELSE g[x]]
      */
+    /** sTLA+: TLC's way. */
+    private static Value combine(final FcnRcdValue fcn1, final FcnRcdValue fcn2)
+    {
+        ValueVec dom = new ValueVec();
+        ValueVec vals = new ValueVec();
+        Value [] vals1 = fcn1.values;
+        Value [] vals2 = fcn2.values;
+
+        Value [] dom1 = fcn1.domain;
+        if (dom1 == null)
+        {
+            IntervalValue intv1 = fcn1.intv;
+            final int sz = intv1.size();
+            for (int i = 0; i < sz; i++)
+            {
+                dom.addElement(IntValue.gen(intv1.low + i));
+                vals.addElement(vals1[i]);
+            }
+        } else
+        {
+            for (int i = 0; i < dom1.length; i++)
+            {
+                dom.addElement(dom1[i]);
+                vals.addElement(vals1[i]);
+            }
+        }
+
+        int len1 = dom.size();
+        Value [] dom2 = fcn2.domain;
+        if (dom2 == null)
+        {
+            IntervalValue intv2 = fcn2.intv;
+            final int sz = intv2.size();
+            for (int i = 0; i < sz; i++)
+            {
+                Value val = IntValue.gen(intv2.low + i);
+                boolean found = false;
+                for (int j = 0; j < len1; j++)
+                {
+                    if (val.equals(dom.elementAt(j)))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    dom.addElement(val);
+                    vals.addElement(vals2[i]);
+                }
+            }
+        } else
+        {
+            for (int i = 0; i < dom2.length; i++)
+            {
+            	Value  val = dom2[i];
+                boolean found = false;
+                for (int j = 0; j < len1; j++)
+                {
+                    if (val.equals(dom.elementAt(j)))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    dom.addElement(val);
+                    vals.addElement(vals2[i]);
+                }
+            }
+        }
+
+        Value [] domain = new Value[dom.size()];
+        Value [] values = new Value[dom.size()];
+        for (int i = 0; i < domain.length; i++)
+        {
+            domain[i] = dom.elementAt(i);
+            values[i] = vals.elementAt(i);
+        }
+        return new FcnRcdValue(domain, values, false);
+    }
+
     public static Value CombineFcn(Value f1, Value f2)
     {
         FcnRcdValue fcn1 = (FcnRcdValue) f1.toFcnRcd();
@@ -154,6 +237,7 @@ public class TLC implements ValueConstants
         // Another worker may sort a shared fcn1 or fcn2 while this one reads it.
         fcn1 = fcn1.snapshot();
         fcn2 = fcn2.snapshot();
+        if (tlc2.value.impl.Foreign.any) return combine(fcn1, fcn2); // sTLA+: an operator of the user's can make a function with fewer values than arguments
         // sTLA+: the same without lists that grow, and names and numbers are compared here: nothing can go wrong with two of one kind.
         final Value[] vals1 = fcn1.values, vals2 = fcn2.values, dom1 = fcn1.domain, dom2 = fcn2.domain;
         final int len1 = vals1.length;

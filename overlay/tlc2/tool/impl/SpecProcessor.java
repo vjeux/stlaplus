@@ -556,7 +556,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 				// should not be accessed by application code. Thus, exclude
 				// synthetic members from being processed.
                 if (!ms[i].isSynthetic()) {
-                	this.defns.put(name, Ours.of(ms[i], MethodValue.get(ms[i]))); // sTLA+: `Ours`: whose class it is, here and below
+                	this.defns.put(name, Ours.get(ms[i], 0)); // sTLA+: `Ours`: whose class it is, here and below
                 }
             }
         }
@@ -2302,7 +2302,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 							continue;
 						}
                     	final int acnt = method.getParameterCount();
-                    	final Value val = Ours.of(method, MethodValue.get(method));
+                    	final Value val = Ours.get(method, 0);
                         
                         if (!BuiltInModuleHelper.isBuiltInModule(userModule)) {
                     		final URL resource = userModule.getResource(userModule.getSimpleName() + ".class");
@@ -2385,12 +2385,12 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 								// a Value.
 								final Object toolObject = opDef.getBody().getToolObject(toolId);
 								if (toolObject instanceof EvaluatingValue) {
-									Ours.brings(m); final Value val = new PriorityEvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef, (EvaluatingValue) toolObject);
+									Ours.works(m); final Value val = new PriorityEvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef, (EvaluatingValue) toolObject);
 									opDef.getBody().setToolObject(toolId, val);
 				                    this.defns.put(evaluation.definition(), val);
 								} else if (toolObject instanceof PriorityEvaluatingValue) {
 									final PriorityEvaluatingValue mev = (PriorityEvaluatingValue) toolObject;
-									Ours.brings(m); mev.add(new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
+									Ours.works(m); mev.add(new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 								} else {
 									final Value val = Ours.of(m, new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 									opDef.getBody().setToolObject(toolId, val);
@@ -2426,7 +2426,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 									continue LOOP;
 								}
 								
-								final Value val = new CallableValue(m, jev.minLevel(), opDef);
+								Ours.works(m); final Value val = new CallableValue(m, jev.minLevel(), opDef); // sTLA+: `Ours`
 								opDef.getBody().setToolObject(toolId, val);
 			                    this.defns.put(jev.definition(), val);
 			                    hasCallableValue = true;
@@ -2455,7 +2455,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 									continue LOOP;
 								}
 
-								final Value val = Ours.of(m, MethodValue.get(m, opOverrideCandidate.minLevel()));
+								final Value val = Ours.get(m, opOverrideCandidate.minLevel());
 								if (opDef.getArity() != m.getParameterCount()) {
 									if (opOverrideCandidate.warn()) MP.printWarning(EC.TLC_MODULE_VALUE_JAVA_METHOD_OVERRIDE_MISMATCH,
 											opDef.getName().toString(), c.getName(), val.toString());

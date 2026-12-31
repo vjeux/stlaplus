@@ -176,8 +176,9 @@ final class Forms implements ToolGlobals {
   static final class Fixed extends Known { final Value[] values; Fixed(final Value[] v) { values = v; } }
   private static Fixed fixed(final Expr[] l) { Value[] v = null; for (int i = 0; i < l.length; i++) if (l[i].form == VALUE || l[i].form == NUMBER) { if (v == null) v = new Value[l.length]; v[i] = l[i].value; } return v == null ? null : new Fixed(v); }
   /** a.b.c: what stands in front, and the names of the fields; `places`: where each one was in the last record that came by. */
+  /** Where a field was last time, to begin with. */ private static int nowhere() { return Claims.brings ? Expr.NOWHERE : 0; }
   static final class Path extends Known {
-    final Expr base; final Object name; final int length; final UniqueString f1, f2, f3; int k1, k2, k3;
+    final Expr base; final Object name; final int length; final UniqueString f1, f2, f3; int k1 = nowhere(), k2 = k1, k3 = k1;
     Path(final Expr b, final Object name, final int n, final Expr e) { base = b; this.name = name; length = n; f1 = n == 1 ? e.field : n == 2 ? e.one.field : e.one.one.field; f2 = n == 1 ? null : n == 2 ? e.field : e.one.field; f3 = n == 3 ? e.field : null; }
   }
   /** CASE: the conditions, null for OTHER, and what comes out. */
@@ -217,11 +218,11 @@ final class Forms implements ToolGlobals {
     final boolean pairs = k == OPCODE_rc || k == OPCODE_case || k == OPCODE_exc, binds = k == OPCODE_be || k == OPCODE_bf || k == OPCODE_soa || k == OPCODE_sso || k == OPCODE_fc || k == OPCODE_nrfs; final Expr[] q = pairs || binds ? Expr.NONE : in(t, e, l);
     if (q.length > 0) e.one = q[0]; if (q.length > 1) e.two = q[1]; if (q.length > 2) e.three = q[2]; e.all = q; e.held = q.length > 0 ? name(t, q[0]) : null; e.also = q.length > 1 && k != OPCODE_rs ? name(t, q[1]) : null;
     switch (k) {
-      case OPCODE_rs: { final Object v = l[1].getToolObject(Tool.toolId); if (v instanceof StringValue) e.field = ((StringValue) v).val; e.known = null; return FIELD; }
+      case OPCODE_rs: { final Object v = l[1].getToolObject(Tool.toolId); if (v instanceof StringValue) e.selects(((StringValue) v).val); e.known = null; return FIELD; }
       case OPCODE_eq: return stands(t, e, q[1]) ? SAME : EQUAL; case OPCODE_noteq: return stands(t, e, q[1]) ? DIFFERENT : UNEQUAL; case OPCODE_land: return AND; case OPCODE_lor: return OR; case OPCODE_implies: return IMPLIES; case OPCODE_lnot: return NOT; case OPCODE_ite: return IF;
       case OPCODE_cl: return ALL; case OPCODE_dl: return ANY; case OPCODE_se: if (firm(t, e, q, true)) return FIRM; e.value = null; e.known = fixed(q); return SET; case OPCODE_exc: e.one = in(t, e, l[0]); e.known = updates(t, e, l); return EXCEPT; case OPCODE_domain: return DOMAIN;
       case OPCODE_fa: if (l.length != 2) return OTHER; if (!stands(t, e, q[1])) e.value = null; return APPLY;
-      case OPCODE_in: case OPCODE_notin: e.sort = (byte) Loops.of(a, k); if (e.sort == Loops.WORDS) e.known = Loops.words(t, e, ((OpApplNode) l[1]).getArgs()); return k == OPCODE_in ? IN : NOTIN;
+      case OPCODE_in: case OPCODE_notin: e.sort = (byte) Loops.of(a, k); if (e.sort == Loops.FIELDS && Claims.brings) e.sort = Loops.NONE; /* a record from an operator of the user's can say that its names are in order when they aren't, and then TLC doesn't find each of them */ if (e.sort == Loops.WORDS) e.known = Loops.words(t, e, ((OpApplNode) l[1]).getArgs()); return k == OPCODE_in ? IN : NOTIN;
       case OPCODE_be: case OPCODE_bf: case OPCODE_soa: case OPCODE_sso: if (Loops.of(a, k) < Loops.PLACES) return OTHER; e.sort = (byte) Loops.of(a, k); e.place = k; e.held = Loops.bound(a); e.one = Expr.of(a.getBdedQuantBounds()[0]); e.two = Expr.of(l[0]); if (e.sort == Loops.PLACES) e.three = Expr.of(((OpApplNode) e.one.node).getArgs()[0]); return EACH;
       case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: case OPCODE_subseteq: case OPCODE_equiv: case OPCODE_subset: case OPCODE_union: e.place = k; return SETS;
       case OPCODE_bc: if (Loops.of(a, k) != Loops.EACH) return OTHER; e.held = Loops.bound(a); e.one = in(t, e, a.getBdedQuantBounds()[0]); e.two = in(t, e, l[0]); return CHOOSE;

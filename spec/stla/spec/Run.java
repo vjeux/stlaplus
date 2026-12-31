@@ -161,7 +161,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /** Nobody needs this engine any more: its reports are written now, so that it does not stay in memory until the end. Not under the lock of the list: `count` takes the one of this class, and whoever makes an engine in `late` has that one and waits for the list. */
   private static void gone(Engine e) { if (COUNT != null) { boolean had; synchronized (reports) { had = reports.remove(e); } if (had) says(e); } Deopt.gone(e); }
   /** For tests: what was found out about a class with operators of the user's, see `Ours.look`. */
-  public static void said(Class<?> c, String why) { count("class " + c.getName() + ": " + (why.isEmpty() ? "harmless" : "not harmless, " + why)); if (!why.isEmpty() && Deopt.ON) Deopt.once("no code", "", "", "the class " + c.getName() + " of the user's: " + why); }
+  public static void said(Class<?> c, String why) { count("class " + c.getName() + ": " + (why.isEmpty() ? "harmless" : why.startsWith("~") ? "harmless, but " + why.substring(1) : "not harmless, " + why)); if (why.startsWith("~")) return; if (!why.isEmpty() && Deopt.ON) Deopt.once("no code", "", "", "the class " + c.getName() + " of the user's: " + why); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
   /** With one worker, TLC's set of fingerprints, made when it gets the first one that the small table has no room for; null if TLC has to make it now. See {@link Handful}. */
