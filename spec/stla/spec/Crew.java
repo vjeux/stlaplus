@@ -153,7 +153,7 @@ final class Crew {
   /** The store does not need the helpers any more. */
   synchronized void close() {
     over = true; for (Hand h : hands) synchronized (h) { h.notify(); } if (phases == 0) return;
-    StringBuilder b = new StringBuilder("crew of " + size + (order ? " in the order of one" : "") + ", at most " + highest + " at once: " + phases + " phases"); for (int i = 0; i < WHY.length; i++) if (ends[i] > 0) b.append(", ").append(WHY[i]).append(' ').append(ends[i]); Run.count(b.append("; ").append(pieces).append(" pieces, taken ").append(takes).append(" times").toString()); phases = 0;
+    StringBuilder b = new StringBuilder("crew of " + size + (order ? " in the order of one" : "") + ", at most " + highest + " at once: " + phases + " phases"); for (int i = 0; i < WHY.length; i++) if (ends[i] > 0) b.append(", ").append(WHY[i]).append(' ').append(ends[i]); if (paged > 0) b.append(", ").append(ends1).append(" of them at the end of a page of the queue, ").append(paged).append(" states up to there"); Run.count(b.append("; ").append(pieces).append(" pieces, taken ").append(takes).append(" times").toString()); phases = 0;
   }
 
   /** So many parts of the work wait. If they are enough for more than the workers of now, others come. Those that have nothing to do come first, and somebody else has told them. */
@@ -231,11 +231,11 @@ final class Crew {
    */
   private long taken1, seen1; private int top1;
   /** The others get to know what this thread has done since the last time. */
-  private void tell() { int had = ready1; taken = taken1; done = first1; states = ready1 = top = top1; seen1 = begun1; if (idle > 0 && (ready1 > had || next1 < ready1) && begun1 - taken <= ring.length / 2) wakes(); }
+  private void tell() { int had = ready1; taken = taken1; done = first1; states = top = top1; ready1 = Math.min(top1, until1); seen1 = begun1; if (idle > 0 && (ready1 > had || next1 < ready1) && begun1 - taken <= ring.length / 2) wakes(); }
   /** Whether it is time for that: after some lists, or if somebody waits who is needed. */
   private boolean tells() { long n = taken1 - taken; return n >= Math.min(8, ring.length / 4) || idle > 0 && seen1 - taken1 <= ring.length / 2; }
   /** The next state that nobody makes a list for, and the end of those that are there; the level of the state that is taken now, and where the next level begins. */
-  private int next1, ready1, level1, turn1;
+  private int next1, ready1, level1, turn1; /** The first state that this phase must not do; and for the report: how many phases ended there, and how many states were done in phases with such an end. */ private int until1, ends1, paged;
   /**
    * So many states get their lists together: as many as take about 50 microseconds, with many workers more. Each list means a visit to this monitor. When all lists were short, 32 workers waited for it or for work for 78 to 104 seconds in `VSR`, all together, in runs of 9 to 10 seconds. How long a list takes is measured all the time: at the beginning everything is slower.
    */
@@ -246,11 +246,12 @@ final class Crew {
   private void comes() { if (waits1) { waits1 = false; synchronized (gate) { came = true; gate.notify(); } } }
   /** Wakes as many of those that wait for work as there are lists to make. */
   private void wakes() { for (int i = Math.min(idle, (ready1 - next1 + share1 - 1) / share1); i > 0; i--) notify(); }
-  /** One phase. The states from `head` to `end` wait; the first of them has the level `level`, and those from `turn` on the next one. Afterwards {@link #first} is the first state that is not done, and {@link #top} the end of all. */
-  void line(int head, int end, int level, int turn) {
-    next1 = first1 = head; ready1 = top = end; level1 = level; turn1 = turn; begun1 = taken = taken1 = seen1 = 0; top1 = end; waits1 = false; for (Lists l : ring) l.there = 0; states = end; done = before = head; tested = 0; s.engine.terms.again();
+  /** One phase. The states from `head` to `end` wait; the first of them has the level `level`, and those from `turn` on the next one. Nobody goes further than `until`. Afterwards {@link #first} is the first state that is not done, and {@link #top} the end of all. */
+  void line(int head, int end, int level, int turn, int until) {
+    until1 = until; next1 = first1 = head; top = end; ready1 = Math.min(end, until); level1 = level; turn1 = turn; begun1 = taken = taken1 = seen1 = 0; top1 = end; waits1 = false; for (Lists l : ring) l.there = 0; states = end; done = before = head; tested = 0; s.engine.terms.again();
     phases++; busy = true; begin = System.nanoTime(); synchronized (this) { moving = false; ending = false; idle = 0; joined = active = 1; }
     try { hands[0].takes(); } catch (Throwable e) { failed(e); } synchronized (this) { tell(); if (!ending) finish(STOP); active--; while (active > 0) try { wait(); } catch (InterruptedException e) { } }
+    if (until1 < Integer.MAX_VALUE) { paged += first1 - head; if (first1 == until1) ends1++; }
     if (bad != null) throw new IllegalStateException("a worker has failed: " + bad, bad); ends[why]++; judge(System.nanoTime() - begin); if (FAST && done >= asks1) { asks1 = (long) done * 4; pause = 0; stale = true; } vain = why == GROW && done == before ? vain + 1 : 0;
     if (Terms.TWICE) s.engine.terms.sound(); for (int i = 0; i < joined; i++) hands[i].through();
   }
@@ -440,7 +441,7 @@ final class Crew {
         if (END > 0 && ++tested > END) { give(TESTED); break; }
         // The store looks for an early counterexample at the same places as with one worker, see `Live.early`.
         if (graph && s.live.soon() && s.live.whole(first1) && s.live.due(s.host.generated() + made + w[Loop.WORDS] / n)) { give(STOP); break; }
-        if (s.engine.terms.written) { give(STOP); break; } // from now on the store has to look at each page of TLC's queue, see `Store.turn`
+        if (until1 == Integer.MAX_VALUE && s.engine.terms.written) { give(STOP); break; } // from now on the store has to look at each page of TLC's queue, and a phase ends where one ends, see `Store.turn`
         Lists l = ring[(int) (taken1 % ring.length)], mine = null; int more = 0;
         if (l.there != taken1 + 1) synchronized (Crew.this) {
           l = null; tell(); if (first1 == ready1) { finish(LEFT); break; } if (taken == begun1 && (first1 < turn1 ? level1 : level1 + 1) >= Store.DEEP) { finish(STOP); break; }

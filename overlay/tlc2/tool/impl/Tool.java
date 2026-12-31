@@ -282,6 +282,8 @@ public abstract class Tool
   boolean guests;
   /** sTLA+: whether somebody could notice that there are no names around an expression: there is a TLCEval, which then keeps the value, and something that prints, counts or draws. */
   boolean bare;
+  /** sTLA+: whether calls with operators as arguments can go the short way: none of these operators asks for something in another state (`Stirs.tame`), and nobody needs TLC's whole chain. */
+  boolean hands;
   /** sTLA+: whether `Stirs` has looked at all definitions; and whether the constants have their values, so that what a name stands for doesn't change any more. They have no first value here, like `direct`. */
   private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker. */ private boolean only;
   /** sTLA+: an expression of a fairness condition, see `Once`. */
@@ -443,6 +445,7 @@ public abstract class Tool
       case Forms.DOMAIN: return this.domain(e, c, m);
       case Forms.EACH: return Loops.each(this, e, c, m);
       case Forms.COPY: return this.copy(e, c, m);
+      case Forms.OPERATOR: return this.operator(e, c, m); case Forms.HANDS: return this.hands(e, c, m); case Forms.METHOD: return this.method(e, c, m);
       case Forms.FUNCTION: return Loops.function(this, e, c, m); case Forms.SETS: return Loops.sets(this, e, c, m); case Forms.CHOOSE: return Loops.choose(this, e, c, m);
       default: return this.other(e, c, m);
     }
@@ -578,6 +581,23 @@ public abstract class Tool
     if (c.isOpen()) { Context c1 = c.seen(); for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
     Context c1 = this.first(s.formals[0], l[0], s.first[0], c, m); for (int i = 1; i < l.length; i++) c1 = this.next(c1, s.formals[i], l[i], s.first[i], c, m); return this.go(s.body, c1, m);
   }
+  /** sTLA+: an operator in Java, see `Forms.METHOD`: what `OpValue.eval` does. An operator that is an argument looks for its names in this chain. */
+  @Apart private final Value method(final Expr e, final Context c, final Moment m) {
+    this.tick(); final Expr[] l = e.all; final Value[] a = new Value[l.length]; for (int i = 0; i < a.length; i++) a[i] = this.go(l[i], c, m); return ((tlc2.value.impl.OpValue) e.value).eval(a, m.control);
+  }
+  /** sTLA+: the call of a definition that gets an operator, see `Forms.HANDS`: as `call`, but all names stay. The operator looks for its own ones in the chain of whoever applies it. */
+  @Apart private final Value hands(final Expr e, final Context c, final Moment m) {
+    if (this.loud || !this.once(m)) return this.appl((OpApplNode) e.node, c, m); final Calls.Site s = (Calls.Site) e.known; this.tick(); return this.go(s.body, this.with(c, s.formals, s.args, s.first, c, m), m);
+  }
+  private final Context with(Context c1, final FormalParamNode[] p, final Expr[] l, final int[] first, final Context c, final Moment m) {
+    for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], first[i], c, m); c1 = v != null ? c1.with(p[i], v) : c1.with(p[i], Calls.given(this, l[i], c, m)); } return c1;
+  }
+  /** sTLA+: F(x) for an operator F that the definition gets, see `Forms.OPERATOR`. If that is a LAMBDA or an operator of a LET, its body sees all names that there are here, as in TLC; a definition of a module only what each call of it sees. */
+  @Apart private final Value operator(final Expr e, final Context c, final Moment m) {
+    final Object v = c.found((SymbolNode) e.held); final Expr[] l = e.all; if (!(v instanceof OpDefNode) || this.loud || !this.once(m)) return this.appl((OpApplNode) e.node, c, m);
+    final OpDefNode d = (OpDefNode) v; final FormalParamNode[] p = d.getParams(); if (!d.still || p.length != l.length || Calls.code(d) != 0) return this.appl((OpApplNode) e.node, c, m);
+    final int[] first = Calls.first(this, d); this.tick(); return this.go(Expr.of(d.getBody()), this.with(d.closed != 0 ? base(c) : c, p, l, first, c, m), m);
+  }
   /** sTLA+: the same for one, two and three arguments. */
   @Jump private final Value call1(final Expr e, final Context c, final Moment m) {
     final Calls.Site s = (Calls.Site) e.known; final Value v = this.given(s.n1, s.a1, c); if (v == null || this.careful(s, c, m) || !this.passed(s.k1)) return this.call1Far(e, c, m);
@@ -708,7 +728,7 @@ public abstract class Tool
   /** sTLA+: what is known since the constants began; null afterwards. No first value: see `young`. */
   private Stirs stirs;
   private final void close(final ModuleNode[] all) {
-    this.guests = false; for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
+    this.hands = false; this.guests = false; for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
     this.settled = false; if (this instanceof FastTool && !coverage && !LazyValue.LAZYEVAL_OFF) { this.stirs = Stirs.mark(this, all, this.stirs); this.settled = this.stirs.settled; } this.calm = this.settled; this.loud = Stirs.loud(); this.hushed = this.settled && !this.stirs.heard; this.bare = this.stirs == null || this.stirs.heard && this.stirs.keeps;
     if (this instanceof FastTool && !coverage) { for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) d.java = Operators.kind(d, this.lookup(d)); this.direct = true; }
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
@@ -716,6 +736,7 @@ public abstract class Tool
     // A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, also through other definitions. So what a definition gives can depend on whoever has called it, and nobody can leave names out or keep a value. Also with `-coverage`, where nobody asks `Stirs`.
     for (final ModuleNode m : all) if (SymbolNode.odd(m)) return;
     for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (text(d) == null || params(d) == null) continue; for (final FormalParamNode p : params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
+    this.hands = this.settled && this.stirs.tame;
   }
 
   // sTLA+: see `SpecProcessor.steadies`; null if there are none
@@ -730,7 +751,7 @@ public abstract class Tool
 	  this.actions = other.actions;
 	  this.actionVec = other.actionVec;
 	  this.toolMode = other.toolMode;
-	  this.direct = this instanceof FastTool && !coverage; this.settled = other.settled; this.loud = other.loud; this.hushed = other.hushed; this.guests = other.guests; this.bare = other.bare; this.calm = this.direct && this.settled; this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this.direct && other.toolMode != Mode.MC_DEBUG; // sTLA+
+	  this.direct = this instanceof FastTool && !coverage; this.settled = other.settled; this.loud = other.loud; this.hushed = other.hushed; this.guests = other.guests; this.bare = other.bare; this.hands = other.hands; this.calm = this.direct && this.settled; this.only = TLCGlobals.getNumWorkers() == 1; this.swift = this.direct && other.toolMode != Mode.MC_DEBUG; // sTLA+
 	  if (this instanceof DebugTool) this.open(); // sTLA+
   }
 

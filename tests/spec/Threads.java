@@ -8,8 +8,9 @@ import java.nio.file.*;
  * - `./stla -Xmx4g stla.spec.BesideT - 1 10 8 60` has to say "all the same".
  * - `./stla -Xmx4g -Dstla.plant=1 stla.spec.BesideT - 1 0 8 60` has to fail: there others can find a value before its words are written. If it doesn't, this test sees nothing on that machine.
  * - `./stla -Xmx4g -Dstla.plant=2 stla.spec.BesideT - 1 0 8 60`: a value comes into the tables without a release. Only ARM can show that, and it need not: then a run without a mistake only says that nothing has broken, not that the release is needed.
+ * - `./stla -Xmx4g -Dstla.plant=3 stla.spec.BesideT - 1 0 8 60` has to fail: there nobody looks for a pair of types once more under its lock, so two workers can give it two numbers. The order in which a pair and its number are written is no such mistake: whoever sees only one of them doesn't find the pair, and looks again under the lock.
  *
- * Only the copy has these two mistakes. If something in the code isn't as it is expected here, this fails.
+ * Only the copy has these three mistakes. If something in the code isn't as it is expected here, this fails.
  */
 public class Threads {
   static Path dir;
@@ -25,7 +26,7 @@ public class Threads {
     put("threads/stla/spec/BesideT.java", "    System.load(a[0]); long seed", "    long seed"); // its code is a part of the program
     put("translator/tools.txt", "--src spec\n", "--src spec\n--src threads\n", "--reflect java.,", "--reflect stla.spec.BesideT!,java.,");
     put("spec/stla/spec/Machine.java", "static native boolean takes(int[] a, int at, int v);\n", "static native boolean takes(int[] a, int at, int v);\n  @Fx(\"vm\") static native boolean plainly(int[] a, int at, int v);\n  static final int PLANT = Integer.getInteger(\"stla.plant\", 0);\n  static boolean puts(int[] a, int at, int v) { return PLANT == 2 ? plainly(a, at, v) : takes(a, at, v); }\n");
-    put("spec/stla/spec/Terms.java", "if (Machine.takes(l, q, f)) break;", "if (Machine.puts(l, q, f)) break;", "|| !Machine.takes(l, q, f))", "|| !Machine.puts(l, q, f))", "long[] p = cells; System.arraycopy(w, 0, p, f + 2, m); p[f + 1] =", "long[] p = cells; if (Machine.PLANT != 1) System.arraycopy(w, 0, p, f + 2, m); p[f + 1] =", "if (base.enters(f, h) != f) extra++; return f;", "if (base.enters(f, h) != f) extra++; if (Machine.PLANT == 1) System.arraycopy(w, 0, p, f + 2, m); return f;");
+    put("spec/stla/spec/Terms.java", "if (Machine.takes(l, q, f)) break;", "if (Machine.puts(l, q, f)) break;", "|| !Machine.takes(l, q, f))", "|| !Machine.puts(l, q, f))", "long[] p = cells; System.arraycopy(w, 0, p, f + 2, m); p[f + 1] =", "long[] p = cells; if (Machine.PLANT != 1) System.arraycopy(w, 0, p, f + 2, m); p[f + 1] =", "if (base.enters(f, h) != f) extra++; return f;", "if (base.enters(f, h) != f) extra++; if (Machine.PLANT == 1) System.arraycopy(w, 0, p, f + 2, m); return f;", "int x = l.get(k, h); if (x != 0) return x; l.put(k, h, t);", "int x = Machine.PLANT == 3 ? 0 : l.get(k, h); if (x != 0) return x; l.put(k, h, t);");
     String t = "/// The same as `show` for a place that others may want, too. False if it isn't empty.\n";
     put("runtime/sys.blood", t, "/// The same without a release: a mistake on purpose.\n@inline(always) @overflow(wrap) pub fn Machine.plainly(a: IntArr, at: i32, v: i32, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let (_, ok) = m[a.r + 2 + at.to_u32()].compare_exchange(0, v.to_u32(), std.sync.Ordering.Relaxed, std.sync.Ordering.Relaxed); ok }\n" + t);
   }

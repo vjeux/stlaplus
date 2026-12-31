@@ -962,7 +962,7 @@ final class Compiler implements ToolGlobals {
         if (x < 0) { given(e, rest, c, now); return; }
         if (now[x] != null) { V v = eval(args[1], c, s0(now), s1(now)); int k = op == OPCODE_eq ? equal(now[x], v) : op == OPCODE_in ? member(now[x], v) : subset(now[x], v); code.when(k, () -> go(rest, now)); return; }
         if (op == OPCODE_eq) { V v = toward(shapes == null ? null : shapes[x], () -> eval(args[1], c, s0(now), s1(now))); near(x, v); V[] n = now.clone(); n[x] = v; go(rest, n); return; }
-        Consumer<V> then = y -> { V[] n = now.clone(); n[x] = y; go(rest, n); }; if (op == OPCODE_in && (initial ? through(x, args[1], c, now, then) : rounds(x, args[1], c, now, rest))) return;
+        Consumer<V> then = y -> { V[] n = now.clone(); n[x] = y; go(rest, n); }; if (op == OPCODE_in && (initial ? through(x, args[1], c, now, rest, then) : rounds(x, args[1], c, now, rest))) return;
         V v = op == OPCODE_in ? ordered(args[1], c, s0(now), s1(now), shapes == null ? null : shapes[x]) : subsets(told(eval(args[1], c, s0(now), s1(now))));
         if (initial) { elements(v, then); return; } elements(v, y -> { near(x, y); V[] n = now.clone(); n[x] = y; go(rest, n); });
         return;
@@ -1149,7 +1149,7 @@ final class Compiler implements ToolGlobals {
     try { Rest r = null; for (int i = l.size() - 1; i > 0; i--) r = new Rest(l.elementAt(i).pred, scope(l.elementAt(i).con), r, PRED); next(l.elementAt(0).pred, r, scope(l.elementAt(0).con), new V[old.length]); } finally { initial = false; times = copies = 1; }
   }
   /** A set whose members come one after the other: a list of them, or a set of functions, records or tuples with a set for each part. The last part goes fastest. `sets`: several of these, one after the other. */
-  private static final class Members1 { Value[] list; int form; Value[] dom; Members1[] parts, sets; long size() { if (sets != null) { long n = 0; for (Members1 s : sets) n += s.size(); return n; } if (parts == null) return list.length; long n = 1; for (Members1 p : parts) { n *= p.size(); if (n > LOTS) return n; } return n; } }
+  private static final class Members1 { /** For `sets`: the set itself. */ Value of; Value[] list; int form; Value[] dom; Members1[] parts, sets; long size() { if (sets != null) { long n = 0; for (Members1 s : sets) n += s.size(); return n; } if (parts == null) return list.length; long n = 1; for (Members1 p : parts) { n *= p.size(); if (n > LOTS) return n; } return n; } }
   /** Sequences of several lengths: UNION {[1..n -> S] : ...}. TLC has the sets in the order of their sizes, which is that of the lengths; two of one length would have members in common. Null if it is something else. */
   private Members1 lengths(UnionValue v) {
     if (!(v.set instanceof SetEnumValue)) return null; TreeMap<Integer, Members1> l = new TreeMap<>(); Value range = null;
@@ -1157,13 +1157,13 @@ final class Compiler implements ToolGlobals {
       if (!(x instanceof SetOfFcnsValue)) return null; SetOfFcnsValue f = (SetOfFcnsValue) x; if (range != null && f.range != range && !(plain(f.range) && plain(range) && Questions.alike(f.range, range) && f.range.equals(range))) return null; range = f.range;
       if (!(f.domain instanceof IntervalValue) || ((IntervalValue) f.domain).low != 1 || ((IntervalValue) f.domain).high < 1 || many((IntervalValue) f.domain, LISTED)) return null; Members1 p = parts(f); if (p.parts == null || l.put(((IntervalValue) f.domain).high, p) != null) return null;
     }
-    if (l.isEmpty() || l.firstEntry().getValue().size() < 2) return null; Members1 r = new Members1(); r.sets = l.values().toArray(new Members1[0]); return r;
+    if (l.isEmpty() || l.firstEntry().getValue().size() < 2) return null; Members1 r = new Members1(); r.of = v; r.sets = l.values().toArray(new Members1[0]); return r;
   }
   private Members1 parts(Value v) {
     if (v instanceof UnionValue) { Members1 u = lengths((UnionValue) v); if (u != null) return u; } Members1 r = new Members1(); Value[] p = v instanceof SetOfFcnsValue ? null : v instanceof SetOfRcdsValue ? ((SetOfRcdsValue) v).values : v instanceof SetOfTuplesValue ? ((SetOfTuplesValue) v).sets : new Value[0];
     if (p == null) { Value d = ((SetOfFcnsValue) v).domain; List<Value> l = d instanceof Enumerable ? list(d, true) : null; p = new Value[l == null ? 0 : l.size()]; Arrays.fill(p, ((SetOfFcnsValue) v).range); }
     if (p.length > 0) {
-      ValueEnumeration n = ((Enumerable) fresh(v)).elements(); Value one = n.nextElement(); if (one == null) { r.list = new Value[0]; return r; } one.deepNormalize(); V.Fcn f = plain(one) ? V2.open(one) : null;
+      ValueEnumeration n = ((Enumerable) fresh(v, true)).elements(); Value one = n.nextElement(); if (one == null) { r.list = new Value[0]; return r; } one.deepNormalize(); V.Fcn f = plain(one) ? V2.open(one) : null;
       if (f != null && f.vals.length == p.length) { r.form = f.kind; r.dom = f.dom; r.parts = new Members1[p.length]; for (int i = 0; i < p.length; i++) r.parts[i] = i > 0 && p[i] == p[i - 1] ? r.parts[i - 1] : parts(p[i]); return r; }
     }
     r.list = list(v, false).toArray(new Value[0]); return r;
@@ -1201,15 +1201,15 @@ final class Compiler implements ToolGlobals {
    * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: `go_through` and `begin_rounds`, from src/code.blood, which do this for initial states.
    */
   private boolean rounds(int x, SemanticNode e, Scope c, V[] now, Rest rest) {
-    if (here != null) return false; Members1 p; Value s; try { s = q.constant(this, e, c, s0(now), s1(now), STEPS, control()); if (s == null || plain(s) || !flat(s)) return false; p = parts(s); } catch (Code.Ask y) { return false; }
-    long n = p.size(); if (p.parts == null || n <= ROUNDS || n > LOTS) return false; if (n * times > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
+    if (here != null) return false; Members1 p; Value s; boolean even; try { s = q.constant(this, e, c, s0(now), s1(now), STEPS, control()); if (s == null || plain(s)) return false; even = flat(s); if (!even && !(s instanceof Enumerable && tlc2.value.impl.Filled.quiet(s))) return false; p = parts(s); } catch (Code.Ask y) { return false; }
+    long n = p.size(); if (p.parts == null || n <= ROUNDS || n > LOTS || !even && fair) return false; if (n * times > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; } if (!fair && pruned(p, x, rest, now)) return true; if (!even) return false;
     near(new V.Other(s, null)); boolean was = apiece; apiece = false; try { rounds(p, shapes == null ? null : shapes[x], v -> alone(() -> { V[] m = now.clone(); m[x] = v; go(rest, m); })); } finally { apiece = was; } return true;
   }
   /**
    * x \in S for a variable without a value, where S is known and has many members: a loop for each part of a member. A filter is tested in the loops, and one over another filter behind that one, as in TLC. The set below all of them has its members in order, each once, so it doesn't matter which of the filters TLC has listed before.
    * False if there is none; then nothing is written.
    */
-  private boolean through(int x, SemanticNode e, Scope c, V[] now, Consumer<V> then) {
+  private boolean through(int x, SemanticNode e, Scope c, V[] now, Rest rest, Consumer<V> then) {
     SemanticNode m = e; Scope k = c; OpApplNode f = null; SetPredValue made = null;
     for (int i = 0; i < 20; i++) {
       if (m instanceof LabelNode) { m = ((LabelNode) m).getBody(); continue; } if (m instanceof LetInNode) { k = lets((LetInNode) m, k); m = ((LetInNode) m).getBody(); continue; } if (m instanceof SubstInNode) { k = subst(((SubstInNode) m).getSubsts(), k); m = ((SubstInNode) m).getBody(); continue; }
@@ -1223,7 +1223,96 @@ final class Compiler implements ToolGlobals {
     } catch (Code.Ask y) { return false; }
     long n = p.size(); boolean test = g != null || !below.isEmpty(); if (test && s instanceof Reducible && Questions.many(n)) return false; // TLC lists such a filter, and may fail
     boolean few = n < 2 || n * copies <= TOO_MANY || n <= TOO_MANY && p.list != null && test; if (n > LOTS || few && !test) return false; if (n * times * copies > MANY_FIRST && !many) { many = true; effort.left += WORK - FEW_LOOKS; }
+    if (!test && !few && pruned(p, x, rest, now)) return true;
     boolean was = apiece; apiece = few; try { rounds(p, shapes == null ? null : shapes[x], v -> { apiece = was; try { tested(below, of, below.size() - 1, v, now.length, () -> { if (g == null) then.accept(v); else code.when(truth(g.getArgs()[0], in.cons(g.getBdedQuantSymbolLists()[0][0], v), now, null), () -> then.accept(v)); }); } finally { apiece = few; } }); } finally { apiece = was; } return true;
+  }
+  // ---------------------------------------------------------------- conditions on parts of a member
+
+  /** A condition behind x' \in S. `parts`: which parts of x' it reads. `at`: the last of the parts that have to be known where it is tested, -1 for none. `asks`: whether its code can leave something to TLC. */
+  private static final class Clause { final SemanticNode e; final Scope c; final BitSet parts = new BitSet(); int at; boolean asks = true; Clause(SemanticNode e, Scope c) { this.e = e; this.c = c; } }
+  /** `-Dstla.compile.clauses=false`, for tests: conditions on a member are only tested when all of it is known. */ private static final boolean CLAUSES = !"false".equals(System.getProperty("stla.compile.clauses")); private static final int MOST_CLAUSES = 64;
+  /** Whether `x` is the last variable without a value. What comes behind it is evaluated as a formula then, see `go`. */
+  private boolean last(int x, V[] now) { if (!initial && !TLCGlobals_warn()) return false; for (int i = 0; i < now.length; i++) if (i != x && now[i] == null) return false; return true; }
+  /**
+   * Takes the first part of what stands behind x' \in S apart, or puts it into `l` if it's a condition that can't be taken apart. Gives what is left then; `r` itself if it is more than a condition: there it can give a variable a value, or there are several ways to go on. `all`: whether everything is a formula.
+   * The order is the one in which TLC evaluates them, and that is another one for \A in an action, see `ways`.
+   */
+  private Rest clause(Rest r, int x, V[] now, boolean all, List<Clause> l) {
+    SemanticNode e = r.pred; Scope c = r.scope; Rest n = r.next; if (e instanceof LabelNode) return new Rest(((LabelNode) e).getBody(), c, n, PRED);
+    if (e instanceof LetInNode) return new Rest(((LetInNode) e).getBody(), all ? lets((LetInNode) e, c) : anew((LetInNode) e, c), n, PRED); if (e instanceof SubstInNode) return new Rest(((SubstInNode) e).getBody(), all ? subst(((SubstInNode) e).getSubsts(), c) : fresh(((SubstInNode) e).getSubsts(), c), n, PRED);
+    if (e instanceof OpApplNode) {
+      OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+      if (op == 0) { Object v = lookup(a.getOperator(), c); if (v instanceof OpDefNode) { OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0 && !loops(f)) return new Rest(f.getBody(), call(f, args, c), n, PRED); } }
+      if (op == OPCODE_cl || op == OPCODE_land) { for (int i = args.length - 1; i >= 0; i--) n = new Rest(args[i], c, n, PRED); return n; }
+      if (op == OPCODE_bf) { List<Scope> b = new ArrayList<>(); if (idle(() -> b.addAll(bindings(a, c, initial ? null : old))) && b.size() <= MOST_CLAUSES) { int k = b.size(); for (int i = 1; i < k; i++) n = new Rest(args[0], b.get(all ? k - i : i), n, PRED); return k == 0 ? n : new Rest(args[0], b.get(0), n, PRED); } }
+    }
+    if (!all && !mere(e, c, x, now, 0) || !inside() && makes(e, c)) return r; l.add(new Clause(e, c)); return n;
+  }
+  /** Whether something in an action is one condition for TLC, and the order in it is that of a formula: no variable gets a value in it, there is one way through it, and no \A or LET. */
+  private boolean mere(SemanticNode e, Scope c, int x, V[] now, int d) {
+    if (d > 40) return false; if (e instanceof LabelNode) return mere(((LabelNode) e).getBody(), c, x, now, d + 1); if (!(e instanceof OpApplNode)) return false; OpApplNode a = (OpApplNode) e; ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName());
+    if (op == 0) { Object v = lookup(a.getOperator(), c); if (!(v instanceof OpDefNode)) return v instanceof Value; OpDefNode f = (OpDefNode) v; op = BuiltInOPs.getOpCode(f.getName()); if (op == 0) return !loops(f) && mere(f.getBody(), call(f, args, c), x, now, d + 1); }
+    switch (op) {
+      case OPCODE_dl: case OPCODE_lor: case OPCODE_be: case OPCODE_bf: case OPCODE_case: case OPCODE_sa: case OPCODE_aa: case OPCODE_unchanged: case OPCODE_cdot: case OPCODE_fa: return false;
+      case OPCODE_cl: case OPCODE_land: case OPCODE_nop: for (ExprOrOpArgNode y : args) if (!mere(y, c, x, now, d + 1)) return false; return true;
+      case OPCODE_implies: return mere(args[1], c, x, now, d + 1); case OPCODE_ite: return mere(args[1], c, x, now, d + 1) && mere(args[2], c, x, now, d + 1);
+      case OPCODE_eq: case OPCODE_in: case OPCODE_subseteq: { int k = initial ? variable(args[0], c) : primed(args[0], c); return k < 0 || k == x || now[k] != null; }
+      default: return true;
+    }
+  }
+  /** How often the code behind a member is written: once for each length of a sequence, and that for each part. */
+  private static long lengths(Members1 p) { long n = p.sets != null ? 0 : 1; if (p.sets != null) for (Members1 q : p.sets) n += lengths(q); else if (p.parts != null) for (Members1 q : p.parts) n = Math.min(n * lengths(q), LOTS); return n; }
+  /** The same members with a list in place of a set for each length. Asks if TLC has them in another order. */
+  private static Members1 listed(Members1 p) {
+    if (p.sets == null && p.parts == null) return p; Members1 r = new Members1(); if (p.sets != null) { if (Questions.many(p.size())) throw ask("a large set"); r.list = list(p.of, false).toArray(new Value[0]); return r; }
+    r.form = p.form; r.dom = p.dom; r.parts = new Members1[p.parts.length]; for (int i = 0; i < r.parts.length; i++) r.parts[i] = i > 0 && p.parts[i] == p.parts[i - 1] ? r.parts[i - 1] : listed(p.parts[i]); return r;
+  }
+  /** x' \in S for a set of functions, records or tuples with conditions on x' behind it, as in `x' \in [D -> T] /\ x'[i] = 1 /\ \A j \in D \ {i} : x'[j] = x[j]`. False if no condition can be tested before the whole member is known; then nothing is written. */
+  private boolean pruned(Members1 m, int x, Rest rest, V[] now) {
+    if (!CLAUSES || m.parts == null || m.parts.length < 2 || m.size() <= ROUNDS) return false; Members1 p; try { p = lengths(m) > TOO_MANY ? listed(m) : m; } catch (Code.Ask y) { return false; } boolean all = last(x, now); List<Clause> l = new ArrayList<>(); Rest r = rest;
+    for (int i = 0; i < 16 * MOST_CLAUSES && r != null && r.kind == PRED && l.size() < MOST_CLAUSES; i++) { code.step(); Rest n = clause(r, x, now, all, l); if (n == r) break; r = n; }
+    boolean was = apiece; apiece = false; try { boolean good = !l.isEmpty() && new Pruned(p, x, now, l, r).write(); if (good && Run.COUNTS) Run.count("conditions on parts: " + l.size() + " for " + p.size() + " members"); return good; } finally { apiece = was; }
+  }
+  /**
+   * TLC makes each member and tests all conditions. Here there is a loop for each part, and each condition is tested as soon as the parts that it reads are known: 40 values for each of three parts are 120 rounds then, and not 64,000.
+   *
+   * The members that are left come in TLC's order. But a condition that fails ends the search, so none that can fail may be left out. If one can, all that stand behind it wait until the parts are known that it reads, and it waits for all in front of it: else the code would ask where TLC doesn't come to it.
+   * Only the conditions at the front that all read the same part need no such care. TLC evaluates them for each value of that part, whatever the others say. So the code does the same before the loops, and there are only loops if they hold for one of these values.
+   */
+  private final class Pruned {
+    final Members1 p; final int x, n, hole; final V[] now; final List<Clause> l; final Rest rest; /** Whether something reads a part that is not known there, or can ask although it was found that it can't. */ private boolean bad; /** The same for the condition that was written last. */ private boolean left;
+    Pruned(Members1 p, int x, V[] now, List<Clause> l, Rest rest) { this.p = p; this.x = x; this.now = now; this.l = l; this.rest = rest; n = p.parts.length; hole = code.regs; code.regs += n; }
+    private Shape shape(int i) { Shape s = shapes == null ? null : shapes[x]; return s != null && s.kind == Shape.FCN && s.form == p.form && s.parts.length == n && V2.same(s.list, p.dom) ? s.parts[i] : null; }
+    /** The state with a member of which some parts are known. In place of each other one stands a register that nobody writes: code that reads it shows, and `verify` would not let it pass either. */
+    private V[] state(V[] part) { V[] v = part.clone(), m = now.clone(); for (int i = 0; i < n; i++) if (v[i] == null) v[i] = new V.Any(hole + i); m[x] = new V.Fcn(p.form, p.dom, v); return m; }
+    private void hole(int r, BitSet b) { if (r >= hole && r < hole + n) b.set(r - hole); }
+    private void holes(Code.Text t, BitSet b) {
+      if (t != null) for (Code.Ins i = t.first; i != null; i = i == t.last ? null : i.next) { switch (i.op) { case Code.CONST: case Code.ASK: break; case Code.CALL: for (int r : i.in) hole(r, b); break; case Code.PICK: hole(i.c, b); default: hole(i.a, b); hole(i.b, b); } holes(i.yes, b); holes(i.no, b); }
+    }
+    /** Writes a condition. `open`: gets the parts that it reads and that are not known. */
+    private int truth(Clause y, V[] m, BitSet open) { Code.Text t = code.cur; Code.Ins from = t.last; int k = Compiler.this.truth(y.e, y.c, s0(m), s1(m)); Code.Text w = t.behind(from); holes(w, open); hole(k, open); left = leaves(w); return k; }
+    private int test(Clause y, V[] m) { BitSet b = new BitSet(); int k; try { k = truth(y, m, b); } catch (Code.Ask e) { bad |= !y.asks; throw e; } bad |= !b.isEmpty() || left && !y.asks; return k; }
+    /** Goes through all values of the parts that a condition reads. */
+    private void each(Clause y, int i, V[] part, Consumer<V[]> then) { int j = y.parts.nextSetBit(i); if (j < 0) { then.accept(state(part)); return; } rounds(p.parts[j], shape(j), v -> { V[] a = part.clone(); a[j] = v; each(y, j + 1, a, then); }); }
+    /** Finds out which parts a condition reads, and whether it can ask. */
+    private void look(Clause y) {
+      boolean[] k = {false}; code.attempt(() -> { truth(y, state(new V[n]), y.parts); k[0] = true; throw BRANCH; }); if (!k[0]) y.parts.set(0, n); y.at = y.parts.length() - 1;
+      code.attempt(() -> { BitSet b = new BitSet(); Code.Text t = code.block(() -> each(y, 0, new V[n], m -> truth(y, m, b))); y.asks = leaves(t) || !b.isEmpty(); throw BRANCH; });
+    }
+    boolean write() {
+      for (Clause y : l) look(y); BitSet b = new BitSet(); int k = 0; for (; k < l.size(); k++) { BitSet u = (BitSet) b.clone(); u.or(l.get(k).parts); if (u.cardinality() > 1) break; b = u; } int part = b.length() - 1, front = k; boolean first = false, some = false;
+      for (int j = 0; j < l.size(); j++) { Clause y = l.get(j); for (int i = 0; i < j; i++) { Clause z = l.get(i); if (y.at < z.at && (y.asks || z.asks)) { if (i < front) first = true; else y.at = z.at; } } }
+      for (Clause y : l) some |= y.at < n - 1; if (!some) return false; boolean before = first;
+      return code.attempt(() -> {
+        if (!before) next(-1, new V[n]); else { int ok = code.cell(code.constant(0)); rounds(p.parts[part], shape(part), v -> { V[] a = new V[n]; a[part] = v; front(0, front, state(a), ok); }); code.when(code.get(ok), () -> next(-1, new V[n])); }
+        if (bad) throw BRANCH;
+      });
+    }
+    /** The conditions at the front for one value of the part that they read. */
+    private void front(int j, int k, V[] m, int ok) { if (j == k) code.set(ok, code.constant(1)); else code.when(test(l.get(j), m), () -> front(j + 1, k, m, ok)); }
+    /** The parts up to `i` are known: tests what can be tested now, and goes on with the next part. */
+    private void next(int i, V[] part) { V[] m = state(part); tested(0, i, m, () -> { if (i == n - 1) alone(() -> go(rest, m)); else rounds(p.parts[i + 1], shape(i + 1), v -> { V[] a = part.clone(); a[i + 1] = v; next(i + 1, a); }); }); }
+    private void tested(int j, int i, V[] m, Runnable then) { while (j < l.size() && l.get(j).at != i) j++; if (j == l.size()) { then.run(); return; } int k = j; code.when(test(l.get(k), m), () -> tested(k + 1, i, m, then)); }
   }
   /** What comes behind the conditions of these filters, from the last one on. */
   private void tested(List<SetPredValue> l, List<Scope> of, int i, V v, int state, Runnable then) { if (i < 0) then.run(); else code.when(truth(l.get(i).pred, of.get(i).cons((FormalParamNode) l.get(i).vars, v), new V[state], null), () -> tested(l, of, i - 1, v, state, then)); }

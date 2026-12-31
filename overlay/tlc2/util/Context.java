@@ -134,6 +134,9 @@ public final class Context implements Iterator<Context> {
 	/** All bits: every name can be in there, also one that isn't `bound`. */
 	private static final int ANY = -1;
 
+	/** sTLA+: `lookup` for the operators that a definition gets as arguments: these are no values, and they are nearly always among the last names. */
+	public final Object found(final SymbolNode n) { Context c = this; for (int left = 12; left > 0 && c != null; left--, c = c.next) if (c.name == n) return c.value; return this.lookup(n); }
+
 	/** sTLA+: the same for a name of a LET, or for the @ of an EXCEPT. */
 	public final Context let(SymbolNode name, Object value) {
 		return new Context(name, value, this, false);

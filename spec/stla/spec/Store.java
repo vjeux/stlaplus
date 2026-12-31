@@ -149,12 +149,13 @@ final class Store implements States {
 
   /** The same in the order of one worker. With a SYMMETRY or VIEW the first state that is found stands for all that count as the same one, so the numbers of states can depend on the order. */
   private boolean line() {
-    Crew c = line; long open = size - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null || engine.terms.written) return false;
+    // Where TLC keeps sets as they were written, a page of its queue has other values after it was on the disk. So these workers only go to the end of the page that TLC reads now, and `turn` looks at the next one before they go on.
+    int until = engine.terms.written ? bound : Integer.MAX_VALUE; Crew c = line; long open = Math.min(size, until) - head; if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; int l = level(head); if (old != null) return false;
     // With temporal properties the search writes the behavior graph, state by state in this order. Whatever else has to happen for each state is for one worker alone.
     if (live != null && (graph == null || hand != null || live.due(host.generated()) || !records(out.length))) return false;
     if (c == null) { c = new Crew(this, crews, true); c.alone(single, spent); line = c; if (!c.ready(open)) return false; } if (!share()) { crews = 0; return false; } sifts();
     long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; } more(Math.min(Rows.MOST, size + c.rows()));
-    int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0;
+    int o = Run.doing(Run.CODE); try { c.line(head, size, l, step + 2 < steps ? levels[step + 2] : size, until); } finally { Run.doing(o); head = c.first(); size = c.top(); } Run.byCode += c.finished(); if (c.stands()) crews = 0;
     // With a behavior graph the first worker had these words, and it may have made lists for states further behind.
     words[Loop.LISTS] = 0; words[Loop.AHEAD] = head; cant = null; c.rests(); if (THIN) slims(); return true;
   }

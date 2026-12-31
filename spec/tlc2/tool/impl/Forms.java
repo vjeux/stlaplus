@@ -44,6 +44,12 @@ final class Forms implements ToolGlobals {
   static final byte SETS = 41, CHOOSE = 42;
   /** A sequence that is always the same, or {}, see `firm`: `value`, and `count` expressions. */
   static final byte FIRM = 43;
+  /** F(x) for an operator F that the definition gets as an argument, or an operator of a definition around it: `held` is its symbol. */
+  static final byte OPERATOR = 44;
+  /** A call of a definition that gets an operator, or of an operator of a LET: the operator, or the body, looks for its names among those at the call, so all of these stay. `known` is a `Calls.Site`, as for `CALL`. */
+  static final byte HANDS = 45;
+  /** An operator in Java that `Operators` doesn't know: `value` is what calls the method, and `all` its arguments. */
+  static final byte METHOD = 46;
 
   static { if (!EXCEPT_AT.bound) EXCEPT_AT.bind(); }
 
@@ -200,8 +206,10 @@ final class Forms implements ToolGlobals {
         if (v instanceof Value && !(v instanceof OpValue) && !(v instanceof LazyValue) && n.unbound(e)) { e.value = (Value) v; return CONSTANT; }
         if (n.bound) return NAME; if (v != n || !calls(t, e, n)) return OTHER; e.known = new Calls.Site(t, (OpDefNode) n, Expr.NONE); return CALL;
       }
-      if (n.java != 0) return java(t, e) ? e.form : OTHER;
+      if (n.java != 0) return java(t, e) ? e.form : OTHER; if (t.hands && n instanceof FormalParamNode && e.node.getToolObject(Once.ID) == null) { e.held = n; e.all = in(t, e, l); return OPERATOR; }
       Object v = n.stands; if (v == null) v = Calls.stands(t, n);
+      if (v instanceof MethodValue && e.node.getToolObject(Once.ID) == null && n.unbound(e)) { e.value = (Value) v; e.all = in(t, e, l); return METHOD; }
+      if (v == n && hands(t, e, n)) { e.known = new Calls.Site(t, (OpDefNode) n, in(t, e, l)); return HANDS; }
       if (v != n || !calls(t, e, n)) return OTHER; final SemanticNode x = Small.of(t, a, (OpDefNode) n); if (x != null) { e.one = Expr.of(x); return COPY; }
       e.known = new Calls.Site(t, (OpDefNode) n, in(t, e, l)); return l.length == 1 ? CALL1 : l.length == 2 ? CALL2 : l.length == 3 ? CALL3 : CALL;
     }
@@ -226,6 +234,10 @@ final class Forms implements ToolGlobals {
       }
       default: return OTHER;
     }
+  }
+  /** Whether `n` keeps all names that there are at the call, and everybody who asks for one of its arguments does so in the same states, see `Stirs.tame`. */
+  private static boolean hands(final Tool t, final Expr e, final SymbolNode n) {
+    if (!t.hands || !(n instanceof OpDefNode) || !n.still || n.closed != 0 || Calls.code(n) != 0 || ((OpDefNode) n).getBody() == null || e.node.getToolObject(Once.ID) != null) return false; return ((OpApplNode) e.node).getArgs().length == ((OpDefNode) n).getParams().length && n.unbound(e);
   }
   /** Whether each call of `n` here gets a chain with nothing but its arguments, and everybody who asks for one of these does so in the same states, see `Tool.scope`. And nobody has marked this place, see `Once`. */
   private static boolean calls(final Tool t, final Expr e, final SymbolNode n) {

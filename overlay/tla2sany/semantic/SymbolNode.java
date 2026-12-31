@@ -68,8 +68,8 @@ public abstract class SymbolNode extends LevelNode {
   public boolean still;
   /** sTLA+: only while `Stirs` works: which definition this is. */
   public int number;
-  /** sTLA+: the arguments that the body asks for before anything else, see `tlc2.tool.impl.Calls`. Null if nobody has looked yet. The first name of a LET has that for all names of the LET. */
-  public volatile int[] first;
+  /** sTLA+: the arguments that the body asks for before anything else, see `tlc2.tool.impl.Calls`. Null if nobody has looked yet. `names`: the first name of a LET has the same for all names of the LET. */
+  public volatile int[] first, names;
   /** sTLA+: the set with this symbol alone, which each use of its name has. */
   private Params alone; final Params alone() { if (alone == null) alone = Params.of(this); return alone; }
   /** sTLA+: what each use of this definition brings in. */

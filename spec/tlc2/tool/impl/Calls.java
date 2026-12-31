@@ -106,8 +106,8 @@ final class Calls implements ToolGlobals {
    * The same for the names of a LET: those that its body asks for before anything else. They are worked out where the LET begins, one after the other, and each one only sees those in front of it. So the list ends where somebody asks for one that stands further up. An operator that is one of them counts as a number, but is never asked for here.
    */
   static int[] first(final Tool t, final LetInNode e, final OpDefNode[] d) {
-    int[] l = d[0].first; if (l != null) return l; l = new int[d.length]; final SemanticNode[] x = new SemanticNode[d.length]; for (int i = 0; i < x.length; i++) { x[i] = d[i].getBody(); if (d[i].getInRecursive()) { d[0].first = l; return l; } }
-    final Asks a = new Asks(t, d, x); a.go(e.getBody(), false); int last = -1; for (final int y : a.first) { final int i = y >> 1; if (i <= last || d[i].getArity() != 0) break; last = i; l[i] = (y & 1) != 0 ? LISTLESS : NOW; } d[0].first = l; return l;
+    int[] l = d[0].names; if (l != null) return l; l = new int[d.length]; final SemanticNode[] x = new SemanticNode[d.length]; for (int i = 0; i < x.length; i++) { x[i] = d[i].getBody(); if (d[i].getInRecursive()) { d[0].names = l; return l; } }
+    final Asks a = new Asks(t, d, x); a.go(e.getBody(), false); int last = -1; for (final int y : a.first) { final int i = y >> 1; if (i <= last || d[i].getArity() != 0) break; last = i; l[i] = (y & 1) != 0 ? LISTLESS : NOW; } d[0].names = l; return l;
   }
   /**
    * If the first thing that a body does is to ask for x, nothing has happened between the call and that, so x can be worked out at the call. The same for y, if it comes directly behind x. As soon as something comes that can fail, print, or be left out, everything behind it stays put off.

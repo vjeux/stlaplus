@@ -368,13 +368,14 @@ static void tests(Path base, List<Case> out) throws IOException {
    */
   static String value(Path p) {
     if (jar == null || !jar.endsWith(".jar")) return null;
-    try {
-      if (reads == null) reads = new java.net.URLClassLoader(new java.net.URL[] {Path.of(jar).toUri().toURL()}, null) {{ Class<?> m = loadClass("tlc2.value.impl.ModelValue"); for (int i = 0; i < 1000; i++) m.getMethod("make", String.class).invoke(null, "model value " + i); m.getMethod("setValues").invoke(null); }};
-      synchronized (Compare.class) {
+    // Everything under the lock, also the making of TLC's classes: with two sets of them, the value of one isn't a value for the other.
+    synchronized (Compare.class) {
+      try {
+        if (reads == null) reads = new java.net.URLClassLoader(new java.net.URL[] {Path.of(jar).toUri().toURL()}, null) {{ Class<?> m = loadClass("tlc2.value.impl.ModelValue"); for (int i = 0; i < 1000; i++) m.getMethod("make", String.class).invoke(null, "model value " + i); m.getMethod("setValues").invoke(null); }};
         Class<?> c = reads.loadClass("tlc2.value.ValueInputStream"); Object in = c.getConstructor(File.class, boolean.class).newInstance(p.toFile(), true);
         try { return "the value " + reads.loadClass("tlc2.value.IValue").getMethod("toString").invoke(c.getMethod("read").invoke(in)) + "\n"; } finally { c.getMethod("close").invoke(in); }
-      }
-    } catch (ReflectiveOperationException | IOException | LinkageError | RuntimeException e) { return null; }
+      } catch (ReflectiveOperationException | IOException | LinkageError | RuntimeException e) { return null; }
+    }
   }
   private static ClassLoader reads;
 

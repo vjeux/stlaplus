@@ -116,8 +116,6 @@ final class Terms {
     } finally { crowd = was; }
   }
   /** How often one of several workers did not find a value at once. */ private long visits; long visits() { return visits; }
-  /** The number for a pair of types. */
-  private synchronized int entered(int a, int b) { crowd = true; try { return type(a, b); } finally { crowd = false; } }
   /** Where the words of a function that is made can stand until `here`: they begin at `at`. */
   private long[] space(int m) { if (base != null) { at = 0; return aside(m); } room(m); at = end + 2; return cells; } private int at;
   Terms(Kept kept, long bytes) { locks = new Lock[LOCKS]; for (int i = 0; i < LOCKS; i++) locks[i] = new Lock(); this.kept = kept; share = new Share(bytes); share.spare(this::loose); base = null; pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
@@ -242,9 +240,38 @@ final class Terms {
   /** The types of so many values one after the other, as one number: that of the first half and that of the second one. So another value at one place only makes some new numbers, also in a function with thousands of values. */
   private int types(long[] w, int o, int k) { if (k == 1) return type(form(w[o])); int a = types(w, o, k >> 1), b = a == 0 ? 0 : types(w, o + (k >> 1), k - (k >> 1)); return b == 0 ? 0 : type(HALF | a, b); }
   /** The types of an empty set and of a function without arguments; all numbers from `NEXT` on are for pairs. What stands in front of a pair says what it is for: SET, RECORD, FUNCTION, `MODEL` for a type of model values, or the number of a pair with one of the last two, or `HALF` with the number of the first half. */
-  static final int NONE = 5, EMPTY = 6, MODEL = 12, NEXT = 16; private static final int HALF = 1 << 28; private Constants types = new Constants(); /** Of so many a worker remembers the numbers. */ private static final int KNOWN = 1 << 14; private int typed = NEXT;
+  static final int NONE = 5, EMPTY = 6, MODEL = 12, NEXT = 16; private static final int HALF = 1 << 28;
   private int common(long[] w, int from, int to) { int t = type(form(w[from])); for (int i = from + 1; i < to && t != 0; i++) if (type(form(w[i])) != t) t = 0; return t; }
-  private int type(int a, int b) { if (a == 0 || typed >= 1 << 27) return 0; long k = (long) a << 32 | b & 0xffffffffL; int t = types.get(k); if (t >= 0) return t; if (base != null) { t = base.entered(a, b); if (types.size() > KNOWN) types = new Constants(); if (t != 0) types.put(k, t); return t; } long need = types.needs(); if (!share.has(need)) throw full(); try { types.put(k, typed); } catch (OutOfMemoryError e) { throw full(); } share.take(need / 2); return typed++; }
+  /**
+   * The numbers of pairs, also while several workers put in new ones. A place is empty (0), or somebody is about to fill it (-1), or it has the number of a pair, which stands at the same place of `keys`. The pair is written first, so whoever sees the number mostly sees the pair, too; if not, it only looks once more under the lock. Whoever puts one in has the lock for its hash, so nobody else can put in the
+   * same one meanwhile. Somebody with another lock can want the same place, so a place is taken in one step. A larger table is another object: then both arrays of it are there.
+   */
+  private static final class Types {
+    final long[] keys; final int[] numbers; Types(int places) { keys = new long[places]; numbers = new int[places]; }
+    static int hash(long k) { long h = k * 0x9e3779b97f4a7c15L; return (int) (h ^ h >>> 32); }
+    /** The number of a pair, or 0, when nobody else is at work. */
+    int find(long k, int h) { int m = keys.length - 1, x; for (int i = h & m; (x = numbers[i]) != 0; i = i + 1 & m) if (keys[i] == k) return x; return 0; }
+    /** The same while others put in new ones. */
+    int get(long k, int h) { int m = keys.length - 1, x; for (int i = h & m; (x = Machine.shown(numbers, i)) != 0; i = i + 1 & m) if (x > 0 && keys[i] == k) return x; return 0; }
+    void add(long k, int h, int x) { int m = keys.length - 1, i = h & m; while (numbers[i] != 0) i = i + 1 & m; keys[i] = k; numbers[i] = x; }
+    void put(long k, int h, int x) { int m = keys.length - 1, i = h & m; while (Machine.shown(numbers, i) != 0 || !Machine.takes(numbers, i, -1)) i = i + 1 & m; keys[i] = k; Machine.show(numbers, i, x); }
+  }
+  private volatile Types types = new Types(64); /** The next number. Those in front of it were given away, and each of them can stand in the table. */ private int typed = NEXT; /** There are no more of them: then a new type has no number, and 0 stands for it. */ private static final int TYPES = 1 << 27;
+  /** For one of several workers: the next number that it may give to a type, and the end of these. It keeps them until there is no crew any more. */ private int type1, types1;
+  private int type(int a, int b) {
+    if (a == 0) return 0; long k = (long) a << 32 | b & 0xffffffffL; int h = Types.hash(k), t; if (base == null && !crowd) { if ((t = types.find(k, h)) != 0) return t; if (typed >= TYPES) return 0; places(1); types.add(k, h, typed); return typed++; }
+    Terms o = base == null ? this : base; if ((t = o.types.get(k, h)) != 0) return t;
+    // Before the lock, as for a value: whoever makes the table larger has the monitor of `base` and wants all locks.
+    if (base == null) { if (typed >= TYPES) return 0; places(1); t = typed++; } else { if (type1 == types1 && !base.types(this)) return 0; t = type1; }
+    synchronized (o.lock(h)) { Types l = o.types; int x = l.get(k, h); if (x != 0) return x; l.put(k, h, t); } if (base != null) type1++; return t;
+  }
+  /** Some numbers for a worker; false if there are none left. */
+  private synchronized boolean types(Terms v) { int n = Math.max(1, Math.min(NUMBERS, typed >> 5)); if (typed + n > TYPES) return false; boolean was = crowd; crowd = true; try { places(n); } finally { crowd = was; } v.type1 = typed; v.types1 = typed += n; return true; }
+  /** Makes room for `n` more types. No more than half of the table is in use. */
+  private void places(int n) {
+    int had = types.keys.length, want = had; while ((typed - NEXT + n) * 2L > want) want *= 2; if (want == had) return; long need = want * 12L; if (!share.has(need)) throw full(); Types l; try { l = new Types(want); } catch (OutOfMemoryError e) { throw full(); }
+    Runnable r = () -> { Types o = types; for (int i = 0; i < o.keys.length; i++) if (o.numbers[i] != 0) l.add(o.keys[i], Types.hash(o.keys[i]), o.numbers[i]); types = l; }; if (crowd) all(0, r); else r.run(); share.take(need - had * 12L);
+  }
 
   /** Room for a value with so many cells behind the two in front. Whoever has it can write them there, and `here` makes them a value if there is none like that yet. */
   private void room(int m) {
@@ -864,6 +891,7 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
       if (find(k, c, w, 0, l, hash(k, c, k < SET ? 0 : run(NOTHING, w, k == SET ? 0 : 1, l), w, 0, l)) != f) throw new IllegalStateException("a value that nobody finds: " + tlc(f)); if (k > MOD && k != WRITTEN && cls(f) == f) { own++; if (!firsts.get(f)) throw new IllegalStateException("a class that nobody finds: " + tlc(f)); } if (cls(f) != first(f)) throw new IllegalStateException("another class for " + tlc(f)); if (k == FUNCTION && c > 0) { int d = domain(f), z = kind(d) == SET ? kind(member(d, 0)) : INT; if (z == INT && (numbers >>> Math.min(c, 63) & 1) == 0 || z == MOD && (named >>> Math.min(c, 63) & 1) == 0) throw new IllegalStateException("nobody knows of the arguments of " + tlc(f)); }
       if (type(f) != type(k, c, w, 0)) throw new IllegalStateException("another type for " + tlc(f)); f += l + 2;
     }
+    Types y = types; Set<Long> pairs = new HashSet<>(); BitSet numbered = new BitSet(); for (int i = 0; i < y.keys.length; i++) if (y.numbers[i] != 0) { int x = y.numbers[i]; if (x < NEXT || x >= typed || numbered.get(x) || !pairs.add(y.keys[i]) || y.find(y.keys[i], Types.hash(y.keys[i])) != x) throw new IllegalStateException("a type with the number of another one, with two, or that nobody finds"); numbered.set(x); }
     if (m > n) throw new IllegalStateException("more values than numbers"); int places = 0; for (int f : forms) if (f != 0) places++;
     if (firsts.cardinality() != own || own > many || places != m - 1 || (n + many) * 4L > forms.length * 3L + 4L * LOCKS) throw new IllegalStateException(own + " classes, " + firsts.cardinality() + " of them in their table, and " + places + " values in tables with " + forms.length + " places, but " + many + " and " + (m - 1) + " were counted"); if (shown != null && (shown != runs || known != forms || answers != table)) throw new IllegalStateException("workers look into an old table"); had.clear(); int answers = 0;
     for (int p = 4; p < table.length; p += 4) { long k = table[p + 2]; if (k == 0) continue; answers++; if (k == GONE) continue; if (k < 0 || k > questions.size()) throw new IllegalStateException("a place without a question"); if (had.put(k + " " + table[p] + " " + table[p + 1], p) != null) throw new IllegalStateException("a question with two answers: " + Questions.what(this, k)); if (find(table, k, table[p], table[p + 1]) != p) throw new IllegalStateException("an answer that nobody finds"); }

@@ -10,7 +10,7 @@ import tlc2.value.impl.*;
  * All of them have to get the same answer to the same question, and it has to be the one that a single thread finds with values of its own. After each round everything is looked through, see `Terms.sound` and `Terms.finds`. The values and the answers begin small, so their tables grow while everybody uses them.
  * Then each thread asks other questions than the rest at the same moment, or the same ones in another order, and every answer is known: many of them want the same place in the table.
  * Then each thread makes other values than the rest, so that different new values come into the tables at the same moment.
- * At the end, for so many seconds (2), all of them make equal values at the same moment, see {@link #races}. That needs little time for each value, so with 0 rounds it is the test for a machine on which only this counts.
+ * At the end, for so many seconds (2), all of them make equal values at the same moment, see {@link #races}, and half as long values with types that nobody has made before, see {@link #types}. That needs little time for each value, so with 0 rounds it is the test for a machine on which only this counts.
  */
 public final class BesideT {
   static Random r; static final int STEPS = 400, FIRST = 40;
@@ -60,6 +60,26 @@ public final class BesideT {
         } finally { at.set(me * 16, Integer.MAX_VALUE); } return f; })); }
       int[][] f = new int[n][]; for (int c = 0; c < n; c++) f[c] = l.get(c).get(300, TimeUnit.SECONDS); for (int i = 0; i < m; i++) for (int c = 0; c < n; c++) if (f[c][2 * i + 1] != t.cls(f[0][2 * i])) throw new IllegalStateException("two classes for equal values: " + t.value(t.word(f[c][2 * i])) + " and " + t.value(t.word(f[0][2 * i])));
       if (k % 16 == 0) { t.sound(); for (Terms v : views) v.gives(); t.sound(); } all += m;
+    }
+    return all;
+  }
+  /** A value of a form that nobody has made before, for a number: a tuple of ten parts, each of them an integer, a boolean, a string, or a set or a tuple with one of these. So its type is made of several new pairs. */
+  private static int shape(Terms t, int x) {
+    int[] e = new int[10]; for (int i = 0; i < e.length; i++, x /= 9) { int o = x % 3, y = t.atom(o == 0 ? Terms.INT : o == 1 ? Terms.BOOL : Terms.STR, o == 0 ? 5 : 1); e[i] = x % 9 < 3 ? y : t.tuple(x % 9 < 6 ? Terms.SET : Terms.TUPLE, new int[] {y}, 1); } return t.tuple(Terms.TUPLE, e, e.length);
+  }
+  /**
+   * The same for types (`Terms.Types`): all threads make values with new types at the same moment, and half of them the same value at the same step. All have to get the same number for one type, and different ones for different types. What a single thread finds with values of its own says which are which: there two values
+   * have the same type exactly if they have it here. Answers how many values there were.
+   */
+  private static long types(ExecutorService x, int n, long seed, long nanos) throws Exception {
+    long all = 0, begin = System.nanoTime(); for (int k = 0; System.nanoTime() - begin < nanos; k++) {
+      Kept kept = new Kept(), kept1 = new Kept(); Terms t = new Terms(kept, 1L << 30), u = new Terms(kept1, 1L << 30); kept.terms = t; kept1.terms = u; t.cells = Arrays.copyOf(t.cells, 1 << 20); int m = 32 << k % 5, from = new Random(seed * 1000003 + k).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
+      for (int c = 0; c < n; c++) { int me = c; Terms v = views[c] = new Terms(t); l.add(x.submit(() -> {
+        int[] f = new int[2 * m]; v.look(); try {
+          for (int i = 0; i < m; i++) { at.set(me * 16, i + 1); for (int o = 0; o < n; o++) for (int z = 0; at.get(o * 16) <= i; z++) if (z > 100) Thread.yield(); else Thread.onSpinWait(); int y = from + 7 * i + (me % 2 == 0 ? 0 : 1000003 * (1 + me)), g = shape(v, y); f[2 * i] = y; f[2 * i + 1] = v.type(g); }
+        } finally { at.set(me * 16, Integer.MAX_VALUE); } return f; })); }
+      Map<Integer, Integer> here = new HashMap<>(), there = new HashMap<>(); for (Future<int[]> z : l) { int[] f = z.get(300, TimeUnit.SECONDS); for (int i = 0; i < f.length; i += 2) { int one = u.type(shape(u, f[i])); Integer a = here.put(one, f[i + 1]), b = there.put(f[i + 1], one); if (a != null && a != f[i + 1] || b != null && b != one) throw new IllegalStateException("two numbers for one type, or one for two: " + u.value(u.word(shape(u, f[i])))); } }
+      t.sound(); for (Terms v : views) v.gives(); t.sound(); all += (long) m * n;
     }
     return all;
   }
@@ -117,7 +137,7 @@ public final class BesideT {
       t.sound(); for (Terms v : views) v.gives(); t.sound(); new Terms(t).finds(); Kept kept1 = new Kept(); Terms u = new Terms(kept1, 1L << 30); kept1.terms = u;
       for (Map.Entry<Long, Long> e : one.entrySet()) { int y = (int) (e.getKey() / KINDS), z = (int) (e.getKey() % KINDS), v = value(u, y, z); if (u.print(v, 17) != t.print(f(e.getValue()), 17)) throw new IllegalStateException("another value: " + t.value(e.getValue()) + " and not " + u.value(u.word(v))); for (int same : z < 2 ? new int[] {0, 1} : z == 2 || z == 5 || z == 6 ? new int[] {2, 5, 6} : new int[0]) { Long o = one.get((long) y * KINDS + same); if (o != null && !t.equal(f(e.getValue()), f(o))) throw new IllegalStateException("two equal values are not: " + t.value(e.getValue()) + " and " + t.value(o)); } }
     }
-    long races = races(x, n, seed, 1000000000L * (a.length > 4 ? Long.parseLong(a[4]) : 2));
-    x.shutdown(); System.out.println(n + " threads, " + rounds + " rounds, " + steps + " steps, " + none + " of them without an answer, and " + asked + " questions and " + made + " values apart, " + races + " values of all at the same moment: all the same");
+    long time = 1000000000L * (a.length > 4 ? Long.parseLong(a[4]) : 2), races = races(x, n, seed, time), types = types(x, n, seed, time / 2);
+    x.shutdown(); System.out.println(n + " threads, " + rounds + " rounds, " + steps + " steps, " + none + " of them without an answer, and " + asked + " questions and " + made + " values apart, " + races + " values of all at the same moment, and " + types + " with new types: all the same");
   }
 }
