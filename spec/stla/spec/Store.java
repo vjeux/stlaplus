@@ -857,13 +857,15 @@ final class Store implements States {
   static Store first(Run r, Engine e, Worker h, Set s, Queue q, Trace f, Start x) {
     boolean good = false; try { Store t = first1(r, e, h, s, q, f, x); good = t != null; return t; } finally { if (!good) none(r, e); }
   }
+  /** The table was made for the other kind of entries, so all rows go into a new one. */
+  private boolean enters(int n) { if (!rows.larger(rows.places(), (a, b, c, d) -> { })) return false; long[] y = new long[width]; for (int i = 0; i < n; i++) { rows.get(i, y, 0); long c = pack.hash(y, 0); rows.enter(c, entry(inside, y, 0, c, i)); } return true; }
   private static Store first1(Run r, Engine e, Worker h, Set s, Queue q, Trace f, Start x) {
     synchronized (q) {
       // TLC can have some of them already, the first ones.
       int n = x.size(), had = x.known(); if (n == 0 || q.wanted() || q.tlc.size() != had || s.tlc.size() != had || e.terms.full) return null;
       if (r.live != null) Tests.fair(r.live, e); if (e.codes == null && (!e.useful() || Run.MACHINE == 2 && !e.machine())) return null;
       Store t = new Store(r, e, h, s, q, f);
-      t.pack = x.pack(); t.width = t.pack.total; t.compared = t.pack.width; t.rows = x.rows(); if (t.inside = t.inside(t.pack)) { long[] y = new long[1]; if (!t.rows.larger(t.rows.places(), (a, b, c, d) -> { })) return null; for (int i = 0; i < n; i++) { t.rows.get(i, y, 0); long c = t.pack.hash(y, 0); t.rows.enter(c, entry(true, y, 0, c, i)); } }
+      t.pack = x.pack(); t.width = t.pack.total; t.compared = t.pack.width; t.rows = x.rows(); if ((t.inside = t.inside(t.pack)) != x.inside() && !t.enters(n)) return null;
       t.most = t.rows.places() / 2; if (!t.count(t.rows.rooms(), t.width, t.rows.places())) return null;
       t.levels[0] = 0; t.levels[1] = TLCState.INIT_LEVEL; t.steps = 2; t.roots = t.size = t.stays = n; t.known = had; t.rootAt = new long[had]; t.rootBy = new int[had]; int[] j = {0};
       try { q.disk.each(y -> { t.rootAt[j[0]] = y.uid; t.rootBy[j[0]++] = y.workerId; }); } catch (IOException y) { return null; }
@@ -1208,8 +1210,8 @@ final class Store implements States {
 
   /** TLC's usual set, and what the rest of TLC sees of it: the table while the store is in use, and at the end. */
   static final class Set extends FPSet {
-    /** With one worker TLC's set has a small table in front, see {@link Handful}; with several this is TLC's set itself. */ final FPSet tlc; private final int bits; volatile Store store;
-    private Set(MultiFPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); tlc = TLCGlobals.getNumWorkers() == 1 ? new Handful(s) : s; bits = s.getConfiguration().getFpBits(); }
+    /** TLC's set with a small table in front, see {@link Handful}. */ final Handful tlc; private final int bits; volatile Store store;
+    private Set(MultiFPSet s) throws java.rmi.RemoteException { super(s.getConfiguration()); tlc = new Handful(s); bits = s.getConfiguration().getFpBits(); }
     Set(Handful h) throws java.rmi.RemoteException { super(h.getConfiguration()); tlc = h; bits = h.getConfiguration().getFpBits(); }
     static FPSet of(FPSet s) throws java.rmi.RemoteException {
       if (!(s instanceof MultiFPSet)) return s;
@@ -1229,7 +1231,7 @@ final class Store implements States {
     /** Whether the store has found all states itself, or has got them from TLC one by one. */
     boolean exact() { Store s = store; return s != null && s.old == null; }
     /** What TLC's set may still take: it has a quarter of the heap, and each piece of 16 fingerprints is an array of its own. */
-    long later() { long n = Blocks.HEAP / 4; if (tlc instanceof Handful) { long m = ((Handful) tlc).room(); n -= m < 0 ? -Blocks.HEAP / 128 : m * 9; } else for (FPSet x : ((MultiFPSet) tlc).getFPSets()) n -= ((MSBDiskFPSet) x).getBucketCapacity() * 9; return Math.max(0, n); }
+    long later() { long m = tlc.room(), n = Blocks.HEAP / 4 - (m < 0 ? -Blocks.HEAP / 128 : m * 9); return Math.max(0, n); }
     public long checkFPs() throws IOException { Store s = store; return s != null ? s.distance(bits) : tlc.checkFPs(); }
     public void beginChkpt() throws IOException { complete(); tlc.beginChkpt(); }
     public void commitChkpt() throws IOException { tlc.commitChkpt(); }
@@ -1295,6 +1297,9 @@ final class Store implements States {
     TLCState out() { synchronized (tlc) { return tlc.dequeue(); } }
     /** Before the workers begin: the first one shall begin alone. */
     void begin(Thread w) { first = w; closed = true; disk.stopAll(); }
+    /** TLC's set, if there are several workers. Its small table is for one thread at a time, so it goes before the others begin; once is enough. */ private Handful set;
+    void has(Handful h) { set = h; if (!closed) many(); }
+    private void many() { Handful h = set; set = null; if (h != null) try { h.all(); } catch (IOException e) { throw new java.io.UncheckedIOException(e); } }
     /**
      * Whether somebody may hold a state now whose next states have too many steps for TLC's disk (see `DEEP`): each state is counted here before it waits. The others do not stop at once. One of them can be in the middle of a state with many next
      * states, and if nobody takes any of these meanwhile, they fill a page that would never get full in TLC.
@@ -1306,10 +1311,10 @@ final class Store implements States {
       if (disk.stopOthers(this::deep)) return true;
       synchronized (this) { closed = false; notifyAll(); } return false;
     }
-    /** All workers go on. */
-    synchronized void open() { while (suspended && !finished) pause(); closed = false; notifyAll(); disk.resumeAll(); }
+    /** All workers go on. If no state is left, they only see that the search is over, and none of them needs TLC's set. */
+    synchronized void open() { while (suspended && !finished) pause(); if (!disk.isEmpty()) many(); closed = false; notifyAll(); disk.resumeAll(); }
     /** The same in the middle of a state, after an error. If somebody wants the workers to stop now, that goes on in TLC's way, which waits for the end of the state. */
-    synchronized void release() { closed = false; notifyAll(); if (!suspended) disk.resumeAll(); }
+    synchronized void release() { many(); closed = false; notifyAll(); if (!suspended) disk.resumeAll(); }
     public TLCState sDequeue() {
       if (first != null && Thread.currentThread() != first) return tlc.sDequeue();
       Store t = store; TLCState s = t == null ? null : t.take(); if (s != null) return s;

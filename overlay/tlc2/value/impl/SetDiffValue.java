@@ -59,7 +59,7 @@ public class SetDiffValue extends EnumerableValue implements Enumerable, Parenth
   @Override
   public final boolean member(Value elem) {
     try {
-      if (this.levels >= Nested.ASKED) return Nested.member(this, elem); // sTLA+
+      if (this.levels >= Nested.ASKED && !Foreign.any) return Nested.member(this, elem); // sTLA+
       return (this.set1.member(elem) && !this.set2.member(elem));
     }
     catch (RuntimeException | OutOfMemoryError e) {
@@ -274,7 +274,7 @@ public class SetDiffValue extends EnumerableValue implements Enumerable, Parenth
     try {
       final SetEnumValue diffSet = this.diffSet;
       if (diffSet == null) {
-        if (this.levels >= Nested.LEAST && !coverage) return Nested.of(this); // sTLA+
+        if (this.levels >= Nested.LEAST && !coverage && !Foreign.any) return Nested.of(this); // sTLA+
         return new Enumerator();
       }
       return diffSet.elements();

@@ -13,9 +13,10 @@ import util.FileUtil;
  * table, and to clear these takes longer than everything else that is done for the states. Most runs have fewer states than this table has room for, or {@link Store} takes them over before. If there are more, or if somebody wants something else than to put
  * and to look, TLC's set gets all of them, once, and is asked directly from then on.
  *
- * As long as nobody has chosen another one, TLC's set isn't even made before that, see `late`: it needs a thread, twelve open files and two large arrays, which took a sixteenth of the time of a small run.
+ * With one worker, and as long as nobody has chosen another one, TLC's set isn't even made before that, see `late`: it needs a thread, twelve open files and two large arrays, which took a sixteenth of the time of a small run.
  *
- * It is only made for one worker, see {@link Store.Set}. This table has one lock, and TLC's set has many: with four workers that changed how often a run ended with each of two errors that it can have.
+ * With several workers it's only for the time in which the first one works alone, see `Run.of`. Before the others begin, TLC's set gets all of them (`Store.Queue.open`): this table has one lock, and TLC's set has many, and with four workers that changed how often a run ended with each of two errors that it can have. For the same reason TLC makes its set at the
+ * beginning then: if the others had to wait for that, another one of them would often be the first to come to an error (`howoften/FailsBeforeItIsViolated`).
  */
 final class Handful extends FPSet {
   /** Null as long as nobody has made it. */ private MultiFPSet set; private String dir, file;
@@ -37,7 +38,7 @@ final class Handful extends FPSet {
   }
   /** TLC's set, made and with its files if it wasn't there before. If somebody has deleted the folder since, it is there for a moment, and then the files are open and have no names: that is how it is with TLC, which goes on. */
   private synchronized MultiFPSet made() throws IOException {
-    if (set != null) return set; MultiFPSet s = (MultiFPSet) FPSetFactory.getFPSet(getConfiguration()); File d = new File(dir); boolean gone = !d.exists() && d.mkdirs(); s.init(1, dir, file); if (gone) FileUtil.deleteDir(d, true); return set = s;
+    if (set != null) return set; MultiFPSet s = (MultiFPSet) FPSetFactory.getFPSet(getConfiguration()); File d = new File(dir); boolean gone = !d.exists() && d.mkdirs(); s.init(TLCGlobals.getNumWorkers(), dir, file); if (gone) FileUtil.deleteDir(d, true); return set = s;
   }
   /** How many fingerprints its arrays have room for; -1 before it is made. */
   synchronized long room() { if (set == null) return -1; long n = 0; for (FPSet x : set.getFPSets()) n += ((MSBDiskFPSet) x).getBucketCapacity(); return n; }
@@ -59,7 +60,7 @@ final class Handful extends FPSet {
   @Override public boolean contains(long fp) throws IOException { if (few) synchronized (this) { if (few) return fp != 0 && table[place(table, fp)] == fp; } return set.contains(fp); }
   @Override public long size() { if (few) synchronized (this) { if (few) return n; } return set.size(); }
   /** TLC's set gets all of them. */
-  private synchronized void all() throws IOException { if (!few) return; MultiFPSet set = made(); for (long x : table) if (x != 0) set.put(x); table = null; few = false; }
+  synchronized void all() throws IOException { if (!few) return; MultiFPSet set = made(); for (long x : table) if (x != 0) set.put(x); table = null; few = false; }
 
   // It is TLC's set that has the files.
   @Override public FPSet init(int threads, String dir, String file) throws IOException { set.init(threads, dir, file); return this; }

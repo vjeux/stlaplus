@@ -89,6 +89,7 @@ public class ModelChecker extends AbstractChecker
 			this.workers[i] = this.trace.addWorker(
 					new Worker(i, this, i == 0 ? tool : tool.noDebug(), this.metadir, this.tool.getRootName()));
         }
+        stla.spec.Run.workers(this.theFPSet, this.theStateQueue); // sTLA+
     }
     
     public ModelChecker(ITool tool, String metadir, final IStateWriter stateWriter, boolean deadlock, String fromChkpt,
@@ -103,6 +104,7 @@ public class ModelChecker extends AbstractChecker
 			this.workers[i] = this.trace.addWorker(
 					new Worker(i, this, i == 0 ? tool : tool.noDebug(), this.metadir, this.tool.getRootName()));
         }
+        stla.spec.Run.workers(this.theFPSet, this.theStateQueue); // sTLA+
     }
     
     /**

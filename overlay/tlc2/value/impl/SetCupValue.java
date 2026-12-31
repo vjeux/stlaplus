@@ -65,7 +65,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable, Parenthe
   @Override
   public final boolean member(Value elem) {
     try {
-      if (this.levels >= Nested.ASKED) return Nested.member(this, elem); // sTLA+
+      if (this.levels >= Nested.ASKED && !Foreign.any) return Nested.member(this, elem); // sTLA+
       return this.set1.member(elem) || this.set2.member(elem);
     }
     catch (RuntimeException | OutOfMemoryError e) {
@@ -264,7 +264,7 @@ public class SetCupValue extends EnumerableValue implements Enumerable, Parenthe
     try {
       final SetEnumValue cupSet = this.cupSet;
       if (cupSet == null) {
-        if (this.levels >= Nested.LEAST && !coverage) return Nested.of(this); // sTLA+
+        if (this.levels >= Nested.LEAST && !coverage && !Foreign.any) return Nested.of(this); // sTLA+
         return new Enumerator();
       }
       return cupSet.elements();

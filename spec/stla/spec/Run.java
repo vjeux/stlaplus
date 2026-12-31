@@ -162,9 +162,11 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   private static void gone(Engine e) { if (COUNT != null) { boolean had; synchronized (reports) { had = reports.remove(e); } if (had) says(e); } Deopt.gone(e); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
-  /** With one worker, TLC's set of fingerprints, made when it gets the first one; null if TLC has to make it now. See {@link Handful}. */
+  /** With one worker, TLC's set of fingerprints, made when it gets the first one that the small table has no room for; null if TLC has to make it now. See {@link Handful}. */
   public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSetConfiguration c, String dir, String file) { if (!ON || !STORE) return null; Handful h = Handful.late(c, dir, file); try { return h == null ? null : new Store.Set(h); } catch (java.rmi.RemoteException e) { return null; } }
   public static tlc2.tool.fp.FPSet set(tlc2.tool.fp.FPSet s) throws java.rmi.RemoteException { return ON && STORE ? Store.Set.of(s) : s; }
+  /** All workers are there, and none has begun. With several, only the first one may put fingerprints into the small table, see {@link Handful}. */
+  public static void workers(tlc2.tool.fp.FPSet s, tlc2.tool.queue.IStateQueue q) throws java.io.IOException { if (TLCGlobals.getNumWorkers() == 1 || !(s instanceof Store.Set)) return; Handful h = ((Store.Set) s).tlc; if (q instanceof Store.Queue) ((Store.Queue) q).has(h); else h.all(); }
   public static tlc2.tool.queue.IStateQueue queue(tlc2.tool.queue.IStateQueue q) { return ON && STORE ? Store.Queue.of(q) : q; }
   /** `-Dstla.compile.store=false`: all states stay with TLC. */
   static final boolean STORE = !"false".equals(System.getProperty("stla.compile.store"));

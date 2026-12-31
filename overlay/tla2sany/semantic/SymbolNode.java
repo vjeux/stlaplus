@@ -39,8 +39,10 @@ public abstract class SymbolNode extends LevelNode {
    * sTLA+: whether a context of TLC has ever had a value for this symbol. TLC looks for the name of each operator in the context before it takes its definition, and most of them are in none. It is set before the context is there, and never taken back, so whoever has the context sees it.
    */
   public boolean bound;
-  /** sTLA+: whether this is a definition of a module that needs no name of whoever uses it: 1 if nobody has looked closely yet, 2 yes. See `Tool.scope`. */
+  /** sTLA+: 1 if this is a definition of a module that needs no name of whoever uses it. See `Tool.scope`. */
   public byte closed;
+  /** sTLA+: whether a name of a LET in this module is declared RECURSIVE and has no arguments. The parser has a list of all these declarations, wherever they stand, also in a LAMBDA. */
+  public static boolean odd(ModuleNode m) { for (OpDefNode d : m.recursiveDecls) if (d.letInLevel > 0 && d.getArity() == 0) return true; return false; }
   /** sTLA+: whether nothing that it comes to asks for a value in another state, see `tlc2.tool.impl.Stirs`. */
   public boolean still;
   /** sTLA+: only while `Stirs` works: which definition this is. */

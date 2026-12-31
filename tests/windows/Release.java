@@ -34,7 +34,7 @@ public class Release {
     List<String> l = new ArrayList<>();
     for (String s : text.replace("\r\n", "\n").split("\n", -1)) {
       if (s.matches("(Progress\\(|Checking temporal properties|Finished checking temporal|Running |Starting\\.\\.\\.|Finished in|TLC2 Version|\tat |Warning: Please run the Java|\\(Use the -nowarning|\\s*\\.\\.\\. \\d+ more).*")) continue;
-      s = s.replace(dir, "DIR").replaceAll("^Parsing file .*?([^\\\\/ ]+\\.tla).*", "Parsing file $1").replaceAll("20\\d\\d-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d", "TIME").replaceAll("\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d(\\.\\d+)?", "STAMP").replaceAll("[\\d,]+(\\.\\d+)?\\s*(ms|s/min|ds/min)", "N $2").replaceAll("_TTrace_\\d+", "_TTrace_N").replaceAll("__DebuggerExpr__\\d+", "__DebuggerExpr__N");
+      s = s.replace(dir, "DIR").replaceAll("^Parsing file .*?([^\\\\/ ]+\\.tla).*", "Parsing file $1").replaceAll("^(Loading .* operator override from )file:.*/([^/ ]+\\.class)", "$1$2").replaceAll("20\\d\\d-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d", "TIME").replaceAll("\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d(\\.\\d+)?", "STAMP").replaceAll("[\\d,]+(\\.\\d+)?\\s*(ms|s/min|ds/min)", "N $2").replaceAll("_TTrace_\\d+", "_TTrace_N").replaceAll("__DebuggerExpr__\\d+", "__DebuggerExpr__N");
       l.add(s);
     }
     return l;
@@ -100,7 +100,7 @@ public class Release {
         f.put(n, x.submit(() -> {
           Path d = Files.createTempDirectory("rel");
           try {
-            copy(models, d, Pattern.compile(".*\\.tla"));
+            copy(models, d, Pattern.compile(".*\\.(tla|class)")); // a class of the user's own stands beside the module
             Files.copy(p, d.resolve(n + ".cfg"));
             int[] c = new int[1];
             // The options that the answers were made with.

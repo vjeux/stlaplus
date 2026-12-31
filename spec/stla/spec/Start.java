@@ -67,7 +67,7 @@ public final class Start {
   public <T extends To & IStateFunctor> boolean all(T to) { if (few) { long n = Few.inits(tool, to); if (n < 0) return true; had = n; if (Run.COUNTS) Run.count("code after " + n + " initial states and " + tool.work + " expressions"); } boolean r = all1(to); gave |= r; return r; }
   private boolean all1(To to) {
     int h = Hush.stop(), o = Run.doing(Run.START);
-    try { engine = new Engine(tool); comp = engine.comp; make(); why(made + " by code, " + size + " of them new"); return give(to); }
+    try { graph = to.only(); engine = new Engine(tool); comp = engine.comp; make(); why(made + " by code, " + size + " of them new"); return give(to); }
     catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (e instanceof IllegalStateException && Run.MACHINE == 2) throw e; Run.mine(e); why(e.toString()); if (Deopt.ON) Deopt.once("initial states", "", "", String.valueOf(e.getMessage())); return false; }
     finally { Run.doing(o); Hush.back(h); for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); if (!given) { if (rows != null) rows.leave(); rows = null; if (expect == null && engine != null) engine.leave(); } }
   }
@@ -116,7 +116,7 @@ public final class Start {
     tested = true; int[] holds = {-1, -1, -1, -1}; int most = pack.total + 2; words = new long[Loop.LENGTH + emits.size()]; Arrays.fill(words, Loop.LENGTH, words.length, -1);
     for (int i = 0; i < 4; i++) if (tests[i] != null) { if (Code.always(tests[i].all)) throw new Late("a test that always asks: " + tests[i].reasons); test[i] = Whole.test(tests[i], pack, 1, 0); Mach t = new Mach(test[i], false); words[Loop.TEST + i] = code(t); holds[i] = test[i].hold; most = Math.max(most, test[i].slots); }
     rows = Rows.of(pack.total, pack.width, 1 << 13, Store.MOST); if (rows == null) throw new Late("no memory for the states");
-    tregs = new long[most]; Loop s = new Loop(pack.total, pack.width, false, 1, 0, holds, false, false, false, true, false, null, new boolean[5], false); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
+    tregs = new long[most]; inside = !graph && pack.small(); Loop s = new Loop(pack.total, pack.width, inside, 1, 0, holds, false, false, false, true, false, null, new boolean[5], false); search = code(s.code(), s.n); why(m.n + " bytes, " + emits.size() + " places");
     out = new long[ROOM + m.most]; regs = new long[Math.max(m.slots, all.inputs)]; out[1] = Math.min(ROOM, SOME * (pack.total + 2)); Terms t = engine.terms; int d = t.dropped; regs[all.hold] = 0; words[Loop.CODE] = code(m); Call c0 = new Call(); long at = code(c0.code(), c0.n);
     while (true) {
       out[0] = 2; rows.tell(words); int k; while ((k = Machine.search(at, words, out, regs, tregs, t.table, t.cells)) == 3) { t.missed(regs, all.ask); if (t.dropped != d) throw t.much(); }
@@ -140,6 +140,7 @@ public final class Start {
       w[Loop.PHASE] = 4;
     }
   }
+  /** Whether the table has the states themselves, see `Store.inside`. The code is the same as in the search, so a state that is one word needs no look at its row here either. With temporal properties the store needs the number of a state, which such a table doesn't have. */ private boolean inside; boolean inside() { return inside; } /** Whether there are temporal properties. */ private boolean graph;
   private final long[] regs2 = new long[1];
   /** What a test says about the state at this place. If an answer was missing, it is there now, and the code goes on with this state. */
   private long says(int i, int p) { for (int j = 1; j <= pack.total; j++) tregs[j] = out[p + j]; if (Machine.go(words[Loop.TEST + i], tregs, regs2, engine.terms, test[i]) != 1) throw new Late("a test that asks: " + test[i].reasons.get((int) tregs[0])); return tregs[0]; }
@@ -147,6 +148,6 @@ public final class Start {
   private void room() {
     if (size >= 1 << 28) throw new Late("many states");
     if (size == rows.rooms() && !rows.room(size + Math.max(PART, size / 8))) throw new Late("no memory for the states");
-    long n = rows.places() * 4; if (size >= n / 8 && !rows.larger(n, (from, places, to, shift) -> { if (!Grow.move(from, places, to, n, shift, false)) for (long q = 0; q < places; q++) { long x = Machine.get(from + 8 * q); if (x != 0) Rows.enter(to, n, shift, x, x); } })) throw new Late("no memory for the states");
+    long n = rows.places() * 4; if (size >= n / 8 && !rows.larger(n, (from, places, to, shift) -> { if (!Grow.move(from, places, to, n, shift, inside)) for (long q = 0; q < places; q++) { long x = Machine.get(from + 8 * q); if (x != 0) Rows.enter(to, n, shift, inside ? Pack.hash(x & Long.MAX_VALUE) : x, x); } })) throw new Late("no memory for the states");
   }
 }

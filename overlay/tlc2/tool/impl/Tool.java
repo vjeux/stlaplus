@@ -249,14 +249,8 @@ public abstract class Tool
    * So it gets a chain of its own. That holds if no argument is an operator, since that one looks for its names in the chain of whoever applies it, and if no constant, variable or definition has a value in the chain, as in an instance and in ENABLED.
    */
   private final Context scope(final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final CostModel cm) {
-    if (d.closed == 0 || c.isOpen() || tlc2.value.impl.Foreign.any || d.closed == 1 && !closed(d)) return this.getOpContext(d, args, c, true, cm, toolId);
+    if (d.closed == 0 || c.isOpen() || tlc2.value.impl.Foreign.any) return this.getOpContext(d, args, c, true, cm, toolId);
     final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, cm, toolId)); return c1;
-  }
-  /** A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, if it is asked for in its own definition. */
-  private static boolean closed(final SymbolNode d) { final boolean k = !loops(Quick.text(d)); d.closed = (byte) (k ? 2 : 0); return k; }
-  private static boolean loops(final SemanticNode e) {
-    if (e == null) return false; if (e instanceof LetInNode) for (final OpDefNode d : ((LetInNode) e).getLets()) if (d.getInRecursive() && d.getArity() == 0 || loops(d.getBody())) return true;
-    final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if (!(x instanceof OpDefNode) && loops(x)) return true; return false;
   }
   /** sTLA+: an expression of a fairness condition, see `Once`. */
   final Value once(final Once o, final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
@@ -281,7 +275,7 @@ public abstract class Tool
   final void constants(final ModuleNode[] all) { if (all == null) { if (this.quick) this.anew(); } else if (Quick.ON && this instanceof FastTool && !coverage) this.close(all); }
   private final void anew() { this.made++; this.rings = null; this.needs = null; }
   final Quick.Def quick(final SymbolNode d) {
-    if (tlc2.value.impl.Foreign.any || d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
+    if (tlc2.value.impl.Foreign.any || d.closed == 0) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
   }
   /** sTLA+: the value of an expression with no name around it, which is worked out once: a constant definition, or an assumption. */
   final Value whole(final ExprNode e, final int control) {
@@ -308,6 +302,8 @@ public abstract class Tool
     this.quick = false; this.anew();
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
     for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
+    // A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, also through other definitions. So what a definition gives can depend on whoever has called it, and nobody can leave names out or keep a value.
+    for (final ModuleNode m : all) if (SymbolNode.odd(m)) return;
     for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (Quick.text(d) == null || Quick.params(d) == null) continue; for (final FormalParamNode p : Quick.params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
     this.quick = Quick.ON && this instanceof FastTool && !coverage; if (this.quick) this.quick = Stirs.mark(this, all);
   }
